@@ -228,6 +228,37 @@ impl StashTabReader {
         self.tabs.iter().map(|t| t.spec.kind.as_str()).collect()
     }
 
+    /// Diagnostic helper: return top-N tab correlation scores across all placements even if below threshold.
+    pub fn diagnose_top_scores(&self, bgr: &ImageBgr, top_n: usize) -> Vec<(String, UiMode, i32, i32, f64, f64)> {
+        let a = &self.layout.template_area;
+        let mut scores = Vec::new();
+        for (mode, dx, dy) in self.placements(bgr.width as i32) {
+            let roi = Rect::new(a.x + dx, a.y + dy, a.width, a.height);
+            if roi.x < 0
+                || roi.y < 0
+                || roi.right() > bgr.width as i32
+                || roi.bottom() > bgr.height as i32
+            {
+                continue;
+            }
+            let crop_bgr = bgr.crop(roi);
+            let gray = cvt_bgr_to_gray(&crop_bgr);
+            let img_hp = high_pass(&gray, self.width, self.height);
+            let blank_max = self
+                .blank
+                .iter()
+                .map(|bt| score_tiles(&img_hp, bt, 1.0))
+                .fold(0.0f64, f64::max);
+            for tab in &self.tabs {
+                let s = score_tiles(&img_hp, &tab.tiles, BEST_TILES);
+                scores.push((tab.spec.kind.clone(), mode, dx, dy, s, blank_max));
+            }
+        }
+        scores.sort_by(|x, y| y.4.total_cmp(&x.4));
+        scores.truncate(top_n);
+        scores
+    }
+
     fn placements(&self, img_w: i32) -> [(UiMode, i32, i32); 3] {
         let wider = img_w - REFERENCE_WIDTH;
         let shift = if wider >= 0 {

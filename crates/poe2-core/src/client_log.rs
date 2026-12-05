@@ -36,16 +36,18 @@ impl ClientLogTailer {
 
     pub fn new(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref().to_path_buf();
-        let offset = std::fs::metadata(&p)
-            .map(|m| m.len().saturating_sub(Self::INITIAL_TAIL_BYTES))
-            .unwrap_or(0);
-        Self {
+        let file_len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let mut tailer = Self {
             path: p,
-            offset,
+            offset: file_len.saturating_sub(Self::INITIAL_TAIL_BYTES),
             current_area: None,
             game_version: None,
             is_afk: false,
-        }
+        };
+        // Bootstrap current_area / game_version silently to EOF without emitting historical
+        // transitions into MapRunTracker (so old Client.txt entries never create fake runs).
+        let _ = tailer.poll();
+        tailer
     }
 
     pub fn poll(&mut self) -> Vec<LogEvent> {

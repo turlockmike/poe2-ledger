@@ -5,8 +5,9 @@
 use crate::client_log::{ClientLogTailer, LogEvent};
 use crate::market::{Price, PriceBook};
 use crate::models::{
-    AppearanceModel, Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, PriceTier,
+    AppearanceModel, Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, PriceTier, UiMode,
 };
+use serde::Serialize;
 use crate::occluder::{InventoryPanel, NumberGlyphs, OccluderDetector};
 use crate::recognizer::{FavoursLocator, OmenGroups, RarityCorners, Recognizer, SelectionDetector};
 use crate::rumours::{RumourBook, RumourPanelLocator, RumourShapes};
@@ -67,6 +68,46 @@ pub enum FrameOutcome {
     Draw(HudScene),
     Unchanged,
     Clear,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StashScoreDiag {
+    pub kind: String,
+    pub mode: UiMode,
+    pub dx: i32,
+    pub dy: i32,
+    pub score: f64,
+    pub blank_score: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TooltipDiag {
+    pub kind: String,
+    pub bounds: PixelBox,
+    pub ocr_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiagnosticReport {
+    pub raw_width: usize,
+    pub raw_height: usize,
+    pub ref_width: i32,
+    pub ref_height: i32,
+    pub scale: f64,
+    pub league: String,
+    pub price_book_items: usize,
+    pub ex_per_div: f64,
+    pub stash_top_scores: Vec<StashScoreDiag>,
+    pub stash_detected: Option<crate::stash::StashTabWindow>,
+    pub stash_present_slots: usize,
+    pub stash_sample_slots: Vec<(usize, Option<String>, Option<u32>, bool)>,
+    pub inventory_detected: Option<crate::occluder::InventoryWindow>,
+    pub favours_detected: Option<crate::recognizer::FavoursGrid>,
+    pub remnants_detected: Option<crate::runes::RemnantWindow>,
+    pub rumours_detected: Option<PixelBox>,
+    pub tooltips: Vec<TooltipDiag>,
+    pub last_scene_labels: usize,
+    pub last_scene_summary: Vec<String>,
 }
 
 impl OverlayEngine {
@@ -396,5 +437,87 @@ impl OverlayEngine {
         }
         self.last_scene = Some(scene.clone());
         FrameOutcome::Draw(scene)
+    }
+
+    /// Run full non-mutating diagnostic pass on a captured frame (`Alt+Shift+F`).
+    pub fn diagnose_frame(&self, raw_frame: &ImageBgr, ocr: &dyn OcrProvider) -> DiagnosticReport {
+        let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
+        let frame = view.normalize(raw_frame);
+        let stash_top_scores = self
+            .stash_reader
+            .diagnose_top_scores(&frame, 6)
+            .into_iter()
+            .map(|(kind, mode, dx, dy, score, blank_score)| StashScoreDiag {
+                kind,
+                mode,
+                dx,
+                dy,
+                score,
+                blank_score,
+            })
+            .collect();
+        let stash_detected = self.stash_reader.locate(&frame);
+        let (stash_present_slots, stash_sample_slots) = if let Some(ref w) = stash_detected {
+            let slots = self.stash_reader.read(&frame, w);
+            let present: Vec<_> = slots.into_iter().filter(|s| s.present).collect();
+            let count = present.len();
+            let sample = present
+                .into_iter()
+                .take(12)
+                .map(|s| (s.index, s.name, s.stack_count, s.covered))
+                .collect();
+            (count, sample)
+        } else {
+            (0, Vec::new())
+        };
+        let inventory_detected = self.inventory.locate(&frame);
+        let favours_detected = self.favours_locator.locate(&frame);
+        let remnants_detected = self.remnant_reader.locate(&frame);
+        let rumours_detected = self
+            .rumour_locator
+            .locate(&frame, self.config.popup_scale);
+        let tooltips = self
+            .occluders
+            .find_tooltips(
+                &frame,
+                PixelBox::new(0, 0, frame.width as i32, frame.height as i32),
+                self.config.popup_scale,
+            )
+            .into_iter()
+            .map(|tt| {
+                let crop = frame.crop(tt.bounds.to_rect());
+                let ocr_lines = ocr.recognize_lines(&crop).unwrap_or_default();
+                TooltipDiag {
+                    kind: tt.kind,
+                    bounds: tt.bounds,
+                    ocr_lines,
+                }
+            })
+            .collect();
+        DiagnosticReport {
+            raw_width: raw_frame.width,
+            raw_height: raw_frame.height,
+            ref_width: view.ref_w,
+            ref_height: view.ref_h,
+            scale: view.scale,
+            league: self.price_book.league.clone(),
+            price_book_items: self.price_book.by_name.len(),
+            ex_per_div: self.price_book.ex_per_div,
+            stash_top_scores,
+            stash_detected,
+            stash_present_slots,
+            stash_sample_slots,
+            inventory_detected,
+            favours_detected,
+            remnants_detected,
+            rumours_detected,
+            tooltips,
+            last_scene_labels: self.last_scene.as_ref().map(|s| s.labels.len()).unwrap_or(0),
+            last_scene_summary: self
+                .last_scene
+                .as_ref()
+                .map(|s| s.summary_lines.clone())
+                .unwrap_or_default(),
+        }
     }
 }

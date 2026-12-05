@@ -9,6 +9,7 @@ pub fn read_clipboard_text() -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
     ToggleOverlay,
+    Diagnose,
     ExactPrice,
     CheckRareClipboard,
     EscapeObserved,
@@ -18,12 +19,13 @@ pub enum HotkeyAction {
 pub mod win {
     use super::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_C, VK_D, VK_ESCAPE, VK_F, VK_MENU,
+        GetAsyncKeyState, VK_C, VK_D, VK_ESCAPE, VK_F, VK_MENU, VK_SHIFT,
     };
 
     #[derive(Default)]
     pub struct KeyEdgeTracker {
         prev_alt_f: bool,
+        prev_alt_shift_f: bool,
         prev_alt_d: bool,
         prev_alt_c: bool,
         prev_esc: bool,
@@ -35,15 +37,20 @@ pub mod win {
             let mut out = Vec::new();
             unsafe {
                 let alt = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+                let shift = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 let f = (GetAsyncKeyState(VK_F.0 as i32) as u16 & 0x8000) != 0;
                 let d = (GetAsyncKeyState(VK_D.0 as i32) as u16 & 0x8000) != 0;
                 let c = (GetAsyncKeyState(VK_C.0 as i32) as u16 & 0x8000) != 0;
                 let esc = (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0;
 
-                let alt_f = alt && f;
+                let alt_shift_f = alt && shift && f;
+                let alt_f = alt && !shift && f;
                 let alt_d = alt && d;
                 let alt_c = alt && c;
 
+                if alt_shift_f && !self.prev_alt_shift_f {
+                    out.push(HotkeyAction::Diagnose);
+                }
                 if alt_f && !self.prev_alt_f {
                     out.push(HotkeyAction::ToggleOverlay);
                 }
@@ -57,6 +64,7 @@ pub mod win {
                     out.push(HotkeyAction::EscapeObserved);
                 }
 
+                self.prev_alt_shift_f = alt_shift_f;
                 self.prev_alt_f = alt_f;
                 self.prev_alt_d = alt_d;
                 self.prev_alt_c = alt_c;

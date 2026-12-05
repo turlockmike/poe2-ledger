@@ -167,7 +167,10 @@ fn run_windows_loop(
     let mut last_seen_win = false;
     let scan_interval = Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.15, 2.0));
 
-    tracing::info!(%league, "poe2-hud running (Alt+F toggle, Alt+C rare clipboard check, Ctrl+C to exit)");
+    tracing::info!(
+        %league,
+        "poe2-hud running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check, Ctrl+C to exit)"
+    );
 
     loop {
         pump_messages();
@@ -179,6 +182,46 @@ fn run_windows_loop(
 
         for act in keys.poll() {
             match act {
+                HotkeyAction::Diagnose => {
+                    let diag_dir = state_dir.join("diag");
+                    let _ = std::fs::create_dir_all(&diag_dir);
+                    if let Some(win) = find_poe2_window() {
+                        match capture_region_gdi(win.client_box) {
+                            Ok(frame) => {
+                                let png_path = diag_dir.join("latest.png");
+                                let json_path = diag_dir.join("latest.json");
+                                let _ = poe2_cv::imwrite_bgr_png(&png_path, &frame);
+                                let report = engine.diagnose_frame(&frame, &ocr);
+                                let payload = serde_json::json!({
+                                    "window": {
+                                        "pid": win.pid,
+                                        "x": win.client_box.x,
+                                        "y": win.client_box.y,
+                                        "width": win.client_box.width,
+                                        "height": win.client_box.height,
+                                        "in_front": win.in_front,
+                                        "client_txt": win.client_txt_path(),
+                                    },
+                                    "report": report,
+                                });
+                                if let Ok(s) = serde_json::to_string_pretty(&payload) {
+                                    let _ = std::fs::write(&json_path, s);
+                                }
+                                tracing::info!(
+                                    png = ?png_path,
+                                    json = ?json_path,
+                                    stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
+                                    inv = report.inventory_detected.is_some(),
+                                    tooltips = report.tooltips.len(),
+                                    "saved diagnostic snapshot (Alt+Shift+F)"
+                                );
+                            }
+                            Err(e) => tracing::warn!(error = %e, "diagnose capture failed"),
+                        }
+                    } else {
+                        tracing::warn!("diagnose pressed but PoE2 window not found");
+                    }
+                }
                 HotkeyAction::ToggleOverlay => {
                     enabled = !enabled;
                     tracing::info!(enabled, "overlay toggled");
