@@ -1,0 +1,132 @@
+//! PoE2 `Client.txt` tailer for map/hideout/AFK tracking and Expedition/Logbook boundaries.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaEvent {
+    pub timestamp: DateTime<Utc>,
+    pub area_level: u32,
+    pub area_name: String,
+    pub seed: u64,
+    pub is_haven: bool,
+    pub is_logbook: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogEvent {
+    Area(AreaEvent),
+    GameVersion(String),
+    AfkChanged(bool),
+}
+
+pub struct ClientLogTailer {
+    path: PathBuf,
+    offset: u64,
+    pub current_area: Option<AreaEvent>,
+    pub game_version: Option<String>,
+    pub is_afk: bool,
+}
+
+impl ClientLogTailer {
+    const INITIAL_TAIL_BYTES: u64 = 256 * 1024;
+
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        let p = path.as_ref().to_path_buf();
+        let offset = std::fs::metadata(&p)
+            .map(|m| m.len().saturating_sub(Self::INITIAL_TAIL_BYTES))
+            .unwrap_or(0);
+        Self {
+            path: p,
+            offset,
+            current_area: None,
+            game_version: None,
+            is_afk: false,
+        }
+    }
+
+    pub fn poll(&mut self) -> Vec<LogEvent> {
+        let Ok(mut file) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        if meta.len() < self.offset {
+            // Log rotated/truncated
+            self.offset = 0;
+        }
+        if meta.len() == self.offset {
+            return Vec::new();
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = String::new();
+        if file.read_to_string(&mut buf).is_err() {
+            return Vec::new();
+        }
+        self.offset += buf.len() as u64;
+
+        let mut events = Vec::new();
+        for line in buf.lines() {
+            if let Some(ev) = parse_client_line(line) {
+                match &ev {
+                    LogEvent::Area(a) => self.current_area = Some(a.clone()),
+                    LogEvent::GameVersion(v) => self.game_version = Some(v.clone()),
+                    LogEvent::AfkChanged(afk) => self.is_afk = *afk,
+                }
+                events.push(ev);
+            }
+        }
+        events
+    }
+}
+
+pub fn parse_client_line(line: &str) -> Option<LogEvent> {
+    if let Some(idx) = line.find("poe2_production/tags/") {
+        let rest = &line[idx + "poe2_production/tags/".len()..];
+        let tag = rest.split_whitespace().next().unwrap_or("");
+        if !tag.is_empty() {
+            return Some(LogEvent::GameVersion(tag.to_string()));
+        }
+    }
+    if line.contains("AFK mode is now ON") {
+        return Some(LogEvent::AfkChanged(true));
+    }
+    if line.contains("AFK mode is now OFF") {
+        return Some(LogEvent::AfkChanged(false));
+    }
+    // `Generating level 82 area "MapMire" with seed 123456789`
+    let g_idx = line.find("Generating level ")?;
+    let rest = &line[g_idx + "Generating level ".len()..];
+    let space = rest.find(' ')?;
+    let level: u32 = rest[..space].parse().ok()?;
+    let after_area = rest[space..].strip_prefix(" area \"")?;
+    let end_quote = after_area.find('"')?;
+    let area_name = &after_area[..end_quote];
+    let after_seed = after_area[end_quote + 1..].strip_prefix(" with seed ")?;
+    let seed_str = after_seed.split_whitespace().next()?;
+    let seed: u64 = seed_str.parse().ok()?;
+
+    let is_haven = area_name.contains("Hideout")
+        || area_name.ends_with("_town")
+        || area_name == "Kingsmarch"
+        || area_name.starts_with("G1_town")
+        || area_name.starts_with("G2_town")
+        || area_name.starts_with("G3_town");
+    let is_logbook = area_name.starts_with("ExpeditionLogBook_")
+        || area_name.starts_with("ExpeditionSubArea_");
+
+    Some(LogEvent::Area(AreaEvent {
+        timestamp: Utc::now(),
+        area_level: level,
+        area_name: area_name.to_string(),
+        seed,
+        is_haven,
+        is_logbook,
+    }))
+}

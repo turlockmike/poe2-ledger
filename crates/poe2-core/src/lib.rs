@@ -1,0 +1,15 @@
+//! Core vision, market, stash, inventory, and run-ledger logic for poe2pricer (pure Rust).
+
+pub mod client_log;
+pub mod engine;
+pub mod market;
+pub mod models;
+pub mod occluder;
+pub mod rare;
+pub mod recognizer;
+pub mod rumours;
+pub mod runes;
+pub mod stack_digits;
+pub mod stash;
+pub mod state;
+pub mod waystones;

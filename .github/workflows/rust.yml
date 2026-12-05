@@ -1,0 +1,22 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [main, rust-migration]
+  pull_request:
+
+jobs:
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace --release
+      - name: Self-test poe2-hud
+        run: cargo run --release -p poe2-hud -- --selftest --data-dir data

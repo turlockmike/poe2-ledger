@@ -1,0 +1,404 @@
+use poe2_cv::{
+    ImageBgr, ImageGray, Interpolation, Rect, StructuringElement, bitwise_and, cvt_bgr_to_gray,
+    dilate_gray, in_range_3ch, resize_bgr, resize_bgr_cubic, threshold_binary_inv,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+pub const REFERENCE_HEIGHT: i32 = 1440;
+pub const REFERENCE_WIDTH: i32 = 2560;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UiMode {
+    KeyboardMouse,
+    Controller,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct PixelBox {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl PixelBox {
+    pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub const fn right(self) -> i32 {
+        self.x + self.width
+    }
+
+    pub const fn bottom(self) -> i32 {
+        self.y + self.height
+    }
+
+    pub const fn center_x(self) -> i32 {
+        self.x + self.width / 2
+    }
+
+    pub const fn center_y(self) -> i32 {
+        self.y + self.height / 2
+    }
+
+    pub const fn holds(self, px: i32, py: i32) -> bool {
+        px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+
+    pub fn overlaps(self, other: PixelBox, margin: i32) -> bool {
+        let ox = self.right().min(other.right()) - self.x.max(other.x);
+        let oy = self.bottom().min(other.bottom()) - self.y.max(other.y);
+        ox >= margin && oy >= margin
+    }
+
+    pub const fn inflate(self, pad: i32) -> Self {
+        Self {
+            x: self.x - pad,
+            y: self.y - pad,
+            width: self.width + pad * 2,
+            height: self.height + pad * 2,
+        }
+    }
+
+    pub const fn to_rect(self) -> Rect {
+        Rect::new(self.x, self.y, self.width, self.height)
+    }
+
+    pub const fn from_rect(r: Rect) -> Self {
+        Self::new(r.x, r.y, r.width, r.height)
+    }
+}
+
+/// Resolution normalization to 1440p reference coordinates (exact port of GameView.cs).
+#[derive(Debug, Clone, Copy)]
+pub struct GameView {
+    pub screen_w: i32,
+    pub screen_h: i32,
+    pub crop_left: i32,
+    pub crop_w: i32,
+    pub ref_w: i32,
+    pub ref_h: i32,
+    pub up: i32,
+    pub down: i32,
+    pub scale: f64,
+}
+
+fn gcd(mut a: i32, mut b: i32) -> i32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.abs().max(1)
+}
+
+impl GameView {
+    pub fn new(w: i32, h: i32) -> Self {
+        let mut shown = w.min(((h as f64) * 2.4).round() as i32);
+        let left = (w - shown) / 2;
+        let (up, down) = if ((h as f64 / REFERENCE_HEIGHT as f64) - 1.0).abs() < 0.02 {
+            (1, 1)
+        } else {
+            let g = gcd(h, REFERENCE_HEIGHT);
+            (h / g, REFERENCE_HEIGHT / g)
+        };
+        let (ref_w, ref_h) = if down <= 64 {
+            shown -= shown % up;
+            (shown / up * down, if up == down { h } else { REFERENCE_HEIGHT })
+        } else {
+            (
+                ((shown as f64) * down as f64 / up as f64).round() as i32,
+                if up == down { h } else { REFERENCE_HEIGHT },
+            )
+        };
+        let scale = up as f64 / down as f64;
+        Self {
+            screen_w: w,
+            screen_h: h,
+            crop_left: left,
+            crop_w: shown,
+            ref_w,
+            ref_h,
+            up,
+            down,
+            scale,
+        }
+    }
+
+    /// Normalize a full captured BGR frame to 1440p reference resolution.
+    pub fn normalize(&self, frame: &ImageBgr) -> ImageBgr {
+        let cropped = if self.crop_left > 0 || self.crop_w != frame.width as i32 {
+            frame.crop(Rect::new(self.crop_left, 0, self.crop_w, frame.height as i32))
+        } else {
+            frame.clone()
+        };
+        if self.up == self.down && cropped.width as i32 == self.ref_w && cropped.height as i32 == self.ref_h {
+            return cropped;
+        }
+        if self.up > self.down {
+            resize_bgr(&cropped, self.ref_w as usize, self.ref_h as usize, Interpolation::Area)
+        } else {
+            resize_bgr_cubic(&cropped, self.ref_w as usize, self.ref_h as usize)
+        }
+    }
+}
+
+/// PoE2 client popup/text scale config (GameConfig.cs).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct GameConfig {
+    pub popup_scale: f64,
+    pub text_scale: f64,
+}
+
+impl Default for GameConfig {
+    fn default() -> Self {
+        Self {
+            popup_scale: 1.0,
+            text_scale: 1.0,
+        }
+    }
+}
+
+impl GameConfig {
+    pub fn scaled(&self, std_px: i32) -> i32 {
+        if (self.popup_scale - 1.0).abs() < 1e-6 {
+            std_px
+        } else {
+            (std_px as f64 * self.popup_scale).round() as i32
+        }
+    }
+
+    pub fn text_scale_from_name(name: &str) -> f64 {
+        match name.to_ascii_lowercase().as_str() {
+            "large" => 1.15,
+            "extra_large" => 1.30,
+            _ => 1.0,
+        }
+    }
+}
+
+/// BGR pixel ground classifier (ItemGround.cs).
+pub struct ItemGround;
+
+impl ItemGround {
+    #[inline]
+    pub fn is_blue(bgr: [u8; 3]) -> bool {
+        let (b, g, r) = (bgr[0] as f32, bgr[1] as f32, bgr[2] as f32);
+        b > r * 1.3 + 4.0 && b > g * 1.15 + 3.0
+    }
+
+    #[inline]
+    pub fn is_red(bgr: [u8; 3]) -> bool {
+        let (b, g, r) = (bgr[0] as f32, bgr[1] as f32, bgr[2] as f32);
+        r > b * 1.3 + 4.0 && r > g * 1.3 + 4.0
+    }
+
+    #[inline]
+    pub fn is_green(bgr: [u8; 3]) -> bool {
+        let (b, g, r) = (bgr[0] as f32, bgr[1] as f32, bgr[2] as f32);
+        g > b * 1.3 + 4.0 && g > r * 1.3 + 4.0
+    }
+
+    #[inline]
+    pub fn is_any(bgr: [u8; 3]) -> bool {
+        Self::is_blue(bgr) || Self::is_red(bgr) || Self::is_green(bgr)
+    }
+}
+
+/// Masks bright white stack numbers & tier lettering in stash slots (GameText.cs).
+pub fn slot_lettering_mask(slot_bgr: &ImageBgr, surround: usize) -> ImageGray {
+    let w = slot_bgr.width;
+    let h = slot_bgr.height;
+    let mut white = in_range_3ch(slot_bgr, [200, 200, 200], [255, 255, 255]);
+    let black = in_range_3ch(slot_bgr, [0, 0, 0], [45, 45, 45]);
+
+    // neutral = (max(B,G,R) - min(B,G,R)) <= 30
+    let mut spread = ImageGray::new(w, h, 0);
+    for (i, p) in slot_bgr.data.chunks_exact(3).enumerate() {
+        let mx = p[0].max(p[1]).max(p[2]);
+        let mn = p[0].min(p[1]).min(p[2]);
+        spread.data[i] = mx - mn;
+    }
+    let neutral = threshold_binary_inv(&spread, 30, 255);
+    white = bitwise_and(&white, &neutral);
+
+    // Restrict to top-left [0..0.62w, 0..0.50h] and bottom-right [0.30w..w, 0.50h..h]
+    let tl_x = (w as f64 * 0.62) as usize;
+    let tl_y = (h as f64 * 0.50) as usize;
+    let br_x = (w as f64 * 0.30) as usize;
+    let br_y = (h as f64 * 0.50) as usize;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let in_tl = x < tl_x && y < tl_y;
+            let in_br = x >= br_x && y >= br_y;
+            if !in_tl && !in_br {
+                white.data[row + x] = 0;
+            }
+        }
+    }
+
+    let near_black = dilate_gray(&black, StructuringElement::Ellipse, 5, 5);
+    let glyphs = bitwise_and(&white, &near_black);
+    let k = surround * 2 + 1;
+    dilate_gray(&glyphs, StructuringElement::Rect, k, k)
+}
+
+/// Undimmed filter: zero out pixels where max(B, G, R) < threshold (TitleReader::Undimmed).
+pub fn undimmed_gray(bgr: &ImageBgr, min_max_channel: u8) -> ImageGray {
+    let gray = cvt_bgr_to_gray(bgr);
+    let mut out = ImageGray::new(bgr.width, bgr.height, 0);
+    for (i, p) in bgr.data.chunks_exact(3).enumerate() {
+        if p[0].max(p[1]).max(p[2]) >= min_max_channel {
+            out.data[i] = gray.data[i];
+        }
+    }
+    out
+}
+
+pub fn undimmed_bgr(bgr: &ImageBgr, min_max_channel: u8) -> ImageBgr {
+    let mut out = bgr.clone();
+    for p in out.data.chunks_exact_mut(3) {
+        if p[0].max(p[1]).max(p[2]) < min_max_channel {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        }
+    }
+    out
+}
+
+// ----------------------------------------------------------------------------- Catalog schemas
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    pub version: String,
+    pub retrieved_at: String,
+    pub items: Vec<CatalogItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogItem {
+    pub id: String,
+    pub name_en: String,
+    #[serde(default)]
+    pub name_ko: Option<String>,
+    pub kind: String,
+    pub image: String,
+    pub width: i32,
+    pub height: i32,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub image_source: String,
+    #[serde(default)]
+    pub max_stack_size: Option<i32>,
+    #[serde(default)]
+    pub art: String,
+}
+
+impl Catalog {
+    pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn by_name_en(&self) -> HashMap<String, &CatalogItem> {
+        let mut map = HashMap::with_capacity(self.items.len());
+        for item in &self.items {
+            map.entry(item.name_en.clone()).or_insert(item);
+        }
+        map
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceModel {
+    pub schema_version: i32,
+    pub catalog_version: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    pub prototypes: Vec<AppearancePrototype>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearancePrototype {
+    pub catalog_id: String,
+    pub columns: i32,
+    pub rows: i32,
+    pub gray: Vec<f32>,
+    pub edge: Vec<f32>,
+    pub color: Vec<f32>,
+    #[serde(default)]
+    pub source_hash: Option<String>,
+}
+
+impl AppearanceModel {
+    pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        let model: Self = serde_json::from_str(&raw)?;
+        anyhow::ensure!(
+            model.schema_version == 1,
+            "unsupported recognition-model schemaVersion {}",
+            model.schema_version
+        );
+        Ok(model)
+    }
+}
+
+// ----------------------------------------------------------------------------- Recognition & Overlay Scene
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemMatch {
+    pub cell_x: i32,
+    pub cell_y: i32,
+    pub cols: i32,
+    pub rows: i32,
+    pub bounds: PixelBox,
+    pub catalog_id: String,
+    pub name: String,
+    pub score: f64,
+    pub margin: f64,
+    pub uncertain: bool,
+    pub group: Option<Vec<String>>,
+    pub resolved_by: Option<String>,
+    pub stack_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PriceTier {
+    Low,
+    Normal,
+    High,
+    Divine,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudLabel {
+    pub bounds: PixelBox,
+    pub text: String,
+    pub tier: PriceTier,
+    pub mark: Option<String>,
+    pub caption: Option<String>,
+    pub highlight: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudScene {
+    pub screen: PixelBox,
+    pub scale: f64,
+    pub labels: Vec<HudLabel>,
+    pub summary_lines: Vec<String>,
+}

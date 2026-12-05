@@ -1,0 +1,875 @@
+//! Special stash tab detector, slot reader, stack-count integrator, and icon identifier.
+//! Exact Rust port of `StashTab.cs` and `StashIdentifier.cs`, extended with stack counts.
+
+use crate::models::{
+    Catalog, ItemGround, PixelBox, REFERENCE_HEIGHT, REFERENCE_WIDTH, UiMode, slot_lettering_mask,
+};
+use crate::stack_digits::StackDigitReader;
+use poe2_cv::{
+    ImageBgr, ImageF32, ImageGray, Interpolation, MatchMethod, Rect, StructuringElement,
+    bitwise_and, bitwise_not, count_non_zero, cvt_bgr_to_gray, dilate_gray, draw_rect_filled_gray,
+    gaussian_blur_f32, imread_bgra, imread_gray, match_template_bgr, match_template_bgr_masked,
+    mean_bgr, min_max_loc, resize_bgr, resize_bgra_area, resize_gray,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const HEIGHT_TOLERANCE: i32 = 30;
+const SHRINK: usize = 4;
+const TILES_ACROSS: usize = 5;
+const MINIMUM_TILE_PIXELS: usize = 30;
+const SLOT_MASK_MARGIN: i32 = 12;
+const BEST_TILES: f64 = 0.4;
+pub const MINIMUM_SCORE: f64 = 0.75;
+const BLANK_SCORE: f64 = 0.60;
+const CONTROLLER_NARROWER: i32 = 5;
+const FOLDER_DROP: i32 = 47;
+const MINIMUM_GLOW_LEAD: f64 = 25.0;
+const MINIMUM_LIT_GLOW: f64 = 70.0;
+const MINIMUM_FULL_SCORE: f64 = 0.60;
+const SLOT_INSET: i32 = 5;
+const RING: usize = 6;
+const MINIMUM_BLUE: f64 = 0.05;
+const MINIMUM_BRIGHT: u8 = 130;
+const BRIGHT_PERCENTILE_SHARE: usize = 20;
+const EVIDENCE_SHARE: f64 = 0.30;
+const LABEL_PARTS: usize = 3;
+const COVERED_BELOW: f64 = 0.35;
+const COVERED_QUARTER_BELOW: f64 = 0.40;
+const RING_COVERED_BELOW: f64 = 0.85;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Region {
+    x: i32,
+    y: i32,
+    #[serde(default)]
+    width: i32,
+    #[serde(default)]
+    height: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SlotSpec {
+    x: f64,
+    y: f64,
+    w: i32,
+    h: i32,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    free: bool,
+    #[serde(default)]
+    alternatives: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtabSpec {
+    active: Region,
+    #[serde(default)]
+    other: Option<Region>,
+    #[serde(default)]
+    others: Option<Vec<Region>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabSpec {
+    kind: String,
+    template: String,
+    categories: Vec<String>,
+    slots: Vec<SlotSpec>,
+    #[serde(default)]
+    masks: Option<Vec<Region>>,
+    #[serde(default)]
+    active_subtab: Option<SubtabSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Layout {
+    template_area: Region,
+    controller_offset: Region,
+    tabs: Vec<TabSpec>,
+}
+
+#[derive(Debug, Clone)]
+struct Tile {
+    pixels: Vec<usize>,
+    values: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+struct TabModel {
+    spec: TabSpec,
+    tiles: Vec<Tile>,
+    full: Vec<Tile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StashTabWindow {
+    pub kind: String,
+    pub mode: UiMode,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub anchor_score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StashSlot {
+    pub index: usize,
+    pub name: Option<String>,
+    pub bounds: PixelBox,
+    pub present: bool,
+    pub blue: f64,
+    pub free: bool,
+    pub named_by: Option<String>,
+    pub alternatives: Option<Vec<String>>,
+    pub covered: bool,
+    /// Stack count read from top-left digits (`Some(1)` when present with no count drawn).
+    pub stack_count: Option<u32>,
+}
+
+pub struct StashTabReader {
+    layout: Layout,
+    tabs: Vec<TabModel>,
+    blank: Vec<Vec<Tile>>,
+    width: usize,
+    height: usize,
+    digits: Option<StackDigitReader>,
+}
+
+impl StashTabReader {
+    pub fn load(ui_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let ui_dir = ui_dir.as_ref();
+        let raw = std::fs::read_to_string(ui_dir.join("stash-tabs.json"))?;
+        let layout: Layout = serde_json::from_str(&raw)?;
+        let a = &layout.template_area;
+        let width = a.width as usize / SHRINK;
+        let height = a.height as usize / SHRINK;
+
+        let mut tabs = Vec::with_capacity(layout.tabs.len());
+        for spec in &layout.tabs {
+            let full = imread_gray(ui_dir.join(&spec.template))?;
+            let mut full_mask = ImageGray::new(full.width, full.height, 255);
+            for s in &spec.slots {
+                let rx = (s.x - s.w as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.x;
+                let ry = (s.y - s.h as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.y;
+                draw_rect_filled_gray(
+                    &mut full_mask,
+                    Rect::new(
+                        rx,
+                        ry,
+                        s.w + 2 * SLOT_MASK_MARGIN,
+                        s.h + 2 * SLOT_MASK_MARGIN,
+                    ),
+                    0,
+                );
+            }
+            if let Some(masks) = &spec.masks {
+                for m in masks {
+                    draw_rect_filled_gray(
+                        &mut full_mask,
+                        Rect::new(m.x - a.x, m.y - a.y, m.width, m.height),
+                        0,
+                    );
+                }
+            }
+            let hp = high_pass(&full, width, height);
+            let mask_small = resize_gray(&full_mask, width, height, Interpolation::Nearest);
+            let tiles = build_tiles(&hp, width, height, |x, y| mask_small.get(x, y) != 0);
+            let full_tiles = build_tiles(&hp, width, height, |_, _| true);
+            tabs.push(TabModel {
+                spec: spec.clone(),
+                tiles,
+                full: full_tiles,
+            });
+        }
+
+        let mut blank = Vec::new();
+        for fname in ["stash-blank.png", "stash-blank-keyboard.png"] {
+            let p = ui_dir.join(fname);
+            if p.exists() {
+                let g = imread_gray(p)?;
+                let hp = high_pass(&g, width, height);
+                blank.push(build_tiles(&hp, width, height, |_, _| true));
+            }
+        }
+
+        let digits_dir = ui_dir.join("stack-digits");
+        let digits = if digits_dir.is_dir() {
+            StackDigitReader::load(digits_dir).ok()
+        } else {
+            None
+        };
+
+        Ok(Self {
+            layout,
+            tabs,
+            blank,
+            width,
+            height,
+            digits,
+        })
+    }
+
+    pub fn categories_of(&self, kind: &str) -> &[String] {
+        self.tabs
+            .iter()
+            .find(|t| t.spec.kind == kind)
+            .map(|t| t.spec.categories.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn tab_kinds(&self) -> Vec<&str> {
+        self.tabs.iter().map(|t| t.spec.kind.as_str()).collect()
+    }
+
+    fn placements(&self, img_w: i32) -> [(UiMode, i32, i32); 3] {
+        let wider = img_w - REFERENCE_WIDTH;
+        let shift = if wider >= 0 {
+            wider / 2
+        } else {
+            CONTROLLER_NARROWER
+        };
+        [
+            (UiMode::KeyboardMouse, 0, 0),
+            (
+                UiMode::Controller,
+                self.layout.controller_offset.x + shift,
+                self.layout.controller_offset.y,
+            ),
+            (UiMode::KeyboardMouse, 0, FOLDER_DROP),
+        ]
+    }
+
+    pub fn locate(&self, bgr: &ImageBgr) -> Option<StashTabWindow> {
+        if (bgr.height as i32 - REFERENCE_HEIGHT).abs() > HEIGHT_TOLERANCE {
+            return None;
+        }
+        let a = &self.layout.template_area;
+        let mut best: Option<(StashTabWindow, f64)> = None;
+
+        for (mode, dx, dy) in self.placements(bgr.width as i32) {
+            let roi = Rect::new(a.x + dx, a.y + dy, a.width, a.height);
+            if roi.x < 0
+                || roi.y < 0
+                || roi.right() > bgr.width as i32
+                || roi.bottom() > bgr.height as i32
+            {
+                continue;
+            }
+            let crop_bgr = bgr.crop(roi);
+            let gray = cvt_bgr_to_gray(&crop_bgr);
+            let img_hp = high_pass(&gray, self.width, self.height);
+
+            // Reject bare stash ground between tabs
+            if self
+                .blank
+                .iter()
+                .any(|bt| score_tiles(&img_hp, bt, 1.0) >= BLANK_SCORE)
+            {
+                continue;
+            }
+
+            for tab in &self.tabs {
+                let s = score_tiles(&img_hp, &tab.tiles, BEST_TILES);
+                if s < MINIMUM_SCORE {
+                    continue;
+                }
+                let mut rank = s;
+                if let Some(sub) = &tab.spec.active_subtab {
+                    let active = glow(bgr, &sub.active, dx, dy);
+                    let others_slice: Vec<&Region> = if let Some(os) = &sub.others {
+                        os.iter().collect()
+                    } else if let Some(o) = &sub.other {
+                        vec![o]
+                    } else {
+                        vec![]
+                    };
+                    let other = others_slice
+                        .iter()
+                        .map(|r| glow(bgr, r, dx, dy))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    if active - other < MINIMUM_GLOW_LEAD {
+                        if active.max(other) >= MINIMUM_LIT_GLOW {
+                            continue;
+                        }
+                        rank = score_tiles(&img_hp, &tab.full, BEST_TILES);
+                        if rank < MINIMUM_FULL_SCORE {
+                            continue;
+                        }
+                    }
+                }
+                if best.as_ref().is_none_or(|(_, br)| rank > *br) {
+                    best = Some((
+                        StashTabWindow {
+                            kind: tab.spec.kind.clone(),
+                            mode,
+                            offset_x: dx,
+                            offset_y: dy,
+                            anchor_score: s,
+                        },
+                        rank,
+                    ));
+                }
+            }
+        }
+
+        best.map(|(w, _)| w)
+    }
+
+    pub fn read(&self, bgr: &ImageBgr, window: &StashTabWindow) -> Vec<StashSlot> {
+        let Some(tab) = self.tabs.iter().find(|t| t.spec.kind == window.kind) else {
+            return Vec::new();
+        };
+        let dx = window.offset_x;
+        let dy = window.offset_y;
+
+        struct RawSlot {
+            index: usize,
+            spec: SlotSpec,
+            bounds: PixelBox,
+            inner: Rect,
+            present: bool,
+            blue: f64,
+        }
+
+        let mut raw_slots = Vec::with_capacity(tab.spec.slots.len());
+        let mut present_grounds = Vec::new();
+
+        for (index, s) in tab.spec.slots.iter().enumerate() {
+            let bx = s.x.round() as i32 + dx - s.w / 2;
+            let by = s.y.round() as i32 + dy - s.h / 2;
+            let bounds = PixelBox::new(bx, by, s.w, s.h);
+            let inner = Rect::new(
+                bx + SLOT_INSET,
+                by + SLOT_INSET,
+                (s.w - 2 * SLOT_INSET).max(1),
+                (s.h - 2 * SLOT_INSET).max(1),
+            )
+            .intersect(bgr.bounds());
+
+            if inner.is_empty() {
+                raw_slots.push(RawSlot {
+                    index,
+                    spec: s.clone(),
+                    bounds,
+                    inner,
+                    present: false,
+                    blue: 0.0,
+                });
+                continue;
+            }
+
+            let crop = bgr.crop(inner);
+            let (blue_share, ground_bright) = ring_stats(&crop, None);
+            let bright = bright_percentile(&crop);
+            let present = blue_share >= MINIMUM_BLUE && bright >= MINIMUM_BRIGHT;
+            if present && ground_bright > 0.0 {
+                present_grounds.push(ground_bright);
+            }
+            raw_slots.push(RawSlot {
+                index,
+                spec: s.clone(),
+                bounds,
+                inner,
+                present,
+                blue: blue_share,
+            });
+        }
+
+        present_grounds.sort_by(|a, b| a.total_cmp(b));
+        let usual = if present_grounds.is_empty() {
+            0.0
+        } else {
+            present_grounds[present_grounds.len() / 2]
+        };
+
+        let mut out = Vec::with_capacity(raw_slots.len());
+        for rs in raw_slots {
+            let mut covered = false;
+            let mut stack_count = None;
+
+            if rs.present {
+                let crop = bgr.crop(rs.inner);
+                let lettering = slot_lettering_mask(&crop, 6);
+                if usual > 0.0 {
+                    let strip_val = bottom_strip_value(&crop, &lettering);
+                    let (_, ring_bright) = ring_stats(&crop, Some(&lettering));
+                    covered = strip_val < usual
+                        || (ring_bright >= 0.0 && ring_bright < usual * RING_COVERED_BELOW);
+                }
+
+                // Read stack count (defaults to 1 if slot is present and no multi-stack count drawn)
+                stack_count = if let Some(dr) = &self.digits {
+                    Some(dr.read_slot(bgr, rs.bounds.to_rect()).unwrap_or(1))
+                } else {
+                    Some(1)
+                };
+            }
+
+            out.push(StashSlot {
+                index: rs.index,
+                name: rs.spec.name,
+                bounds: rs.bounds,
+                present: rs.present,
+                blue: rs.blue,
+                free: rs.spec.free,
+                named_by: None,
+                alternatives: rs.spec.alternatives,
+                covered,
+                stack_count,
+            });
+        }
+        out
+    }
+}
+
+fn high_pass(gray: &ImageGray, w: usize, h: usize) -> Vec<f32> {
+    let small = resize_gray(gray, w, h, Interpolation::Area);
+    let f = ImageF32 {
+        width: w,
+        height: h,
+        data: small.data.into_iter().map(|v| v as f32).collect(),
+    };
+    let blurred = gaussian_blur_f32(&f, 0, 2.0);
+    f.data
+        .iter()
+        .zip(&blurred.data)
+        .map(|(&a, &b)| a - b)
+        .collect()
+}
+
+fn build_tiles<F>(hp: &[f32], w: usize, h: usize, allow: F) -> Vec<Tile>
+where
+    F: Fn(usize, usize) -> bool,
+{
+    let mut tiles = Vec::new();
+    for ty in 0..TILES_ACROSS {
+        let y0 = ty * h / TILES_ACROSS;
+        let y1 = (ty + 1) * h / TILES_ACROSS;
+        for tx in 0..TILES_ACROSS {
+            let x0 = tx * w / TILES_ACROSS;
+            let x1 = (tx + 1) * w / TILES_ACROSS;
+            let mut pixels = Vec::new();
+            let mut vals = Vec::new();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if allow(x, y) {
+                        let idx = y * w + x;
+                        pixels.push(idx);
+                        vals.push(hp[idx]);
+                    }
+                }
+            }
+            if pixels.len() < MINIMUM_TILE_PIXELS {
+                continue;
+            }
+            let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+            let mut norm2 = 0.0f32;
+            for v in &mut vals {
+                *v -= mean;
+                norm2 += *v * *v;
+            }
+            let inv = 1.0 / (norm2.sqrt() + 1e-6);
+            for v in &mut vals {
+                *v *= inv;
+            }
+            tiles.push(Tile {
+                pixels,
+                values: vals,
+            });
+        }
+    }
+    tiles
+}
+
+fn score_tiles(img_hp: &[f32], tiles: &[Tile], share: f64) -> f64 {
+    if tiles.is_empty() {
+        return 0.0;
+    }
+    let mut scores = Vec::with_capacity(tiles.len());
+    for tile in tiles {
+        let n = tile.pixels.len() as f32;
+        let mut mean = 0.0f32;
+        for &idx in &tile.pixels {
+            mean += img_hp[idx];
+        }
+        mean /= n;
+        let mut dot = 0.0f32;
+        let mut norm2 = 0.0f32;
+        for (&idx, &tv) in tile.pixels.iter().zip(&tile.values) {
+            let v = img_hp[idx] - mean;
+            dot += v * tv;
+            norm2 += v * v;
+        }
+        let c = if norm2 > 0.0 {
+            (dot / norm2.sqrt()) as f64
+        } else {
+            0.0
+        };
+        scores.push(c);
+    }
+    scores.sort_by(|a, b| a.total_cmp(b));
+    let take = ((scores.len() as f64 * share).ceil() as usize).clamp(1, scores.len());
+    let start = scores.len() - take;
+    scores[start..].iter().sum::<f64>() / take as f64
+}
+
+fn glow(bgr: &ImageBgr, reg: &Region, dx: i32, dy: i32) -> f64 {
+    let crop = bgr.crop(Rect::new(reg.x + dx, reg.y + dy, reg.width, reg.height));
+    if crop.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    let m = mean_bgr(&crop, None);
+    m[2] - m[0] // mean(R) - mean(B)
+}
+
+fn ring_stats(crop: &ImageBgr, exclude_mask: Option<&ImageGray>) -> (f64, f64) {
+    let w = crop.width;
+    let h = crop.height;
+    let mut total = 0usize;
+    let mut matched = 0usize;
+    let mut brights = Vec::new();
+    for y in 0..h {
+        let in_y_ring = y < RING || y + RING >= h;
+        for x in 0..w {
+            if !in_y_ring && x >= RING && x + RING < w {
+                continue;
+            }
+            if let Some(m) = exclude_mask
+                && m.get(x, y) != 0
+            {
+                continue;
+            }
+            total += 1;
+            let p = crop.get(x, y);
+            if ItemGround::is_any(p) {
+                matched += 1;
+                brights.push(p[0].max(p[1]).max(p[2]));
+            }
+        }
+    }
+    let share = if total == 0 {
+        0.0
+    } else {
+        matched as f64 / total as f64
+    };
+    let med = if brights.is_empty() {
+        -1.0
+    } else {
+        brights.sort_unstable();
+        brights[brights.len() / 2] as f64
+    };
+    (share, med)
+}
+
+fn bright_percentile(crop: &ImageBgr) -> u8 {
+    let mut hist = [0usize; 256];
+    for p in crop.data.chunks_exact(3) {
+        hist[p[0].max(p[1]).max(p[2]) as usize] += 1;
+    }
+    let target = (crop.width * crop.height) / BRIGHT_PERCENTILE_SHARE;
+    let mut count = 0usize;
+    for v in (0..=255).rev() {
+        count += hist[v];
+        if count > target {
+            return v as u8;
+        }
+    }
+    0
+}
+
+fn bottom_strip_value(crop: &ImageBgr, lettering: &ImageGray) -> f64 {
+    let w = crop.width;
+    let h = crop.height;
+    let y0 = h.saturating_sub(RING);
+    let strip_area = w * (h - y0);
+    let mut all_vals = Vec::new();
+    let mut part_vals = [Vec::new(), Vec::new(), Vec::new()];
+    let part_w = (w / LABEL_PARTS).max(1);
+
+    for y in y0..h {
+        for x in 0..w {
+            if lettering.get(x, y) != 0 {
+                continue;
+            }
+            let p = crop.get(x, y);
+            let v = p[0].max(p[1]).max(p[2]);
+            all_vals.push(v);
+            let pi = (x / part_w).min(LABEL_PARTS - 1);
+            part_vals[pi].push(v);
+        }
+    }
+    if (all_vals.len() as f64) < (strip_area as f64) * EVIDENCE_SHARE {
+        return f64::INFINITY;
+    }
+    all_vals.sort_unstable();
+    let quarter = all_vals[all_vals.len() / 4] as f64 / COVERED_QUARTER_BELOW;
+    let mut darkest_part = f64::INFINITY;
+    for pv in &mut part_vals {
+        if !pv.is_empty() {
+            pv.sort_unstable();
+            let med = pv[pv.len() / 2] as f64 / COVERED_BELOW;
+            darkest_part = darkest_part.min(med);
+        }
+    }
+    darkest_part.min(quarter)
+}
+
+// ----------------------------------------------------------------------------- StashIdentifier
+
+struct PreparedArt {
+    bgr: ImageBgr,
+    mask: ImageGray,
+    thumb: Vec<f32>,
+}
+
+pub struct StashIdentifier {
+    catalog_dir: PathBuf,
+    image_paths: HashMap<String, PathBuf>,
+    art_cache: HashMap<(String, usize), PreparedArt>,
+    slot_cache: HashMap<String, Option<String>>,
+}
+
+impl StashIdentifier {
+    pub fn new(catalog: &Catalog, catalog_dir: impl AsRef<Path>) -> Self {
+        let dir = catalog_dir.as_ref().to_path_buf();
+        let mut image_paths = HashMap::new();
+        for item in &catalog.items {
+            image_paths
+                .entry(item.name_en.clone())
+                .or_insert_with(|| dir.join(&item.image));
+        }
+        Self {
+            catalog_dir: dir,
+            image_paths,
+            art_cache: HashMap::new(),
+            slot_cache: HashMap::new(),
+        }
+    }
+
+    pub fn catalog_dir(&self) -> &Path {
+        &self.catalog_dir
+    }
+
+    fn prepare_art(&mut self, name: &str, size: usize) -> Option<&PreparedArt> {
+        let key = (name.to_string(), size);
+        if !self.art_cache.contains_key(&key) {
+            let path = self.image_paths.get(name)?.clone();
+            let (bgra, _) = imread_bgra(&path).ok()?;
+            let resized = resize_bgra_area(&bgra, size, size);
+            let bgr = resized.composite_over([55, 14, 14]);
+            let alpha = resized.alpha_channel();
+            let mask_data = alpha
+                .data
+                .iter()
+                .map(|&a| if a > 160 { 255 } else { 0 })
+                .collect();
+            let mask = ImageGray {
+                width: size,
+                height: size,
+                data: mask_data,
+            };
+            let thumb = thumb_vector(&bgr);
+            self.art_cache.insert(key.clone(), PreparedArt { bgr, mask, thumb });
+        }
+        self.art_cache.get(&key)
+    }
+
+    pub fn score(&mut self, frame_bgr: &ImageBgr, slot: PixelBox, name: &str) -> f64 {
+        let slot_roi = frame_bgr.crop(slot.to_rect());
+        if slot_roi.is_empty() {
+            return -1.0;
+        }
+        let lettering = slot_lettering_mask(&slot_roi, 6);
+        let keep = bitwise_not(&lettering);
+        let min_dim = slot.width.min(slot.height) as f64;
+        let mut best = -1.0f64;
+
+        for factor in [0.84f64, 0.90, 0.96] {
+            let sz = (min_dim * factor).round().max(8.0) as usize;
+            let Some(art) = self.prepare_art(name, sz) else {
+                continue;
+            };
+            let art_bgr = art.bgr.clone();
+            let art_mask = art.mask.clone();
+
+            let shift = 3i32;
+            let cx = slot.width / 2;
+            let cy = slot.height / 2;
+            let sx = (cx - sz as i32 / 2 - shift).max(0);
+            let sy = (cy - sz as i32 / 2 - shift).max(0);
+            let sw = (sz as i32 + shift * 2).min(slot.width - sx);
+            let sh = (sz as i32 + shift * 2).min(slot.height - sy);
+            if sw < sz as i32 || sh < sz as i32 {
+                continue;
+            }
+            let search_bgr = slot_roi.crop(Rect::new(sx, sy, sw, sh));
+            let keep_crop = keep.crop(Rect::new(
+                (cx - sz as i32 / 2).max(0),
+                (cy - sz as i32 / 2).max(0),
+                sz as i32,
+                sz as i32,
+            ));
+
+            let (corr_map, lettered, within_mask) =
+                if keep_crop.width == sz && keep_crop.height == sz {
+                    let both = bitwise_and(&art_mask, &keep_crop);
+                    let art_px = count_non_zero(&art_mask);
+                    if art_px > 0 && count_non_zero(&both) * 4 >= art_px {
+                        let dilated = dilate_gray(&art_mask, StructuringElement::Ellipse, 5, 5);
+                        let compared = bitwise_and(&dilated, &keep_crop);
+                        (
+                            match_template_bgr_masked(
+                                &search_bgr,
+                                &art_bgr,
+                                &compared,
+                                MatchMethod::CcoeffNormed,
+                            ),
+                            true,
+                            both,
+                        )
+                    } else {
+                        (
+                            match_template_bgr(&search_bgr, &art_bgr, MatchMethod::CcoeffNormed),
+                            false,
+                            art_mask.clone(),
+                        )
+                    }
+                } else {
+                    (
+                        match_template_bgr(&search_bgr, &art_bgr, MatchMethod::CcoeffNormed),
+                        false,
+                        art_mask.clone(),
+                    )
+                };
+
+            let mm = min_max_loc(&corr_map);
+            let matched_crop = search_bgr.crop(Rect::new(
+                mm.max_loc.x,
+                mm.max_loc.y,
+                sz as i32,
+                sz as i32,
+            ));
+            let mask_ref = if lettered { &within_mask } else { &art_mask };
+            let c_slot = norm_mean_colour(&matched_crop, mask_ref);
+            let c_art = norm_mean_colour(&art_bgr, mask_ref);
+            let diff = (c_slot[0] - c_art[0]).abs()
+                + (c_slot[1] - c_art[1]).abs()
+                + (c_slot[2] - c_art[2]).abs();
+            let s = mm.max_val - 2.0 * diff;
+            if s > best {
+                best = s;
+            }
+        }
+        best
+    }
+
+    pub fn verify_or_identify(
+        &mut self,
+        frame_bgr: &ImageBgr,
+        kind: &str,
+        slot: &StashSlot,
+        candidates: &[String],
+    ) -> Option<String> {
+        let sig = slot_signature(frame_bgr, kind, slot);
+        if let Some(cached) = self.slot_cache.get(&sig) {
+            return cached.clone();
+        }
+        let result = if let Some(alts) = &slot.alternatives {
+            alts.iter()
+                .map(|a| (a, self.score(frame_bgr, slot.bounds, a)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, s)| *s >= 0.25)
+                .map(|(a, _)| a.clone())
+        } else if let Some(name) = &slot.name {
+            if self.score(frame_bgr, slot.bounds, name) >= 0.25 {
+                Some(name.clone())
+            } else {
+                None
+            }
+        } else {
+            // Free/unnamed slot: thumbnail preselect top 24, then full score
+            let slot_crop = frame_bgr.crop(slot.bounds.to_rect());
+            let slot_thumb = thumb_vector(&slot_crop);
+            let sz = (slot.bounds.width.min(slot.bounds.height) as f64 * 0.9).round() as usize;
+            let mut pre: Vec<(String, f32)> = candidates
+                .iter()
+                .filter_map(|c| {
+                    let art = self.prepare_art(c, sz.max(8))?;
+                    let dot: f32 = slot_thumb
+                        .iter()
+                        .zip(&art.thumb)
+                        .map(|(&a, &b)| a * b)
+                        .sum();
+                    Some((c.clone(), dot))
+                })
+                .collect();
+            pre.sort_by(|a, b| b.1.total_cmp(&a.1));
+            pre.truncate(24);
+
+            let mut scored: Vec<(String, f64)> = pre
+                .into_iter()
+                .map(|(name, _)| {
+                    let s = self.score(frame_bgr, slot.bounds, &name);
+                    (name, s)
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            match scored.as_slice() {
+                [(best_name, best), (_, second), ..] if *best >= 0.50 && best - second >= 0.20 => {
+                    Some(best_name.clone())
+                }
+                [(best_name, best)] if *best >= 0.50 => Some(best_name.clone()),
+                _ => None,
+            }
+        };
+        self.slot_cache.insert(sig, result.clone());
+        result
+    }
+}
+
+fn thumb_vector(bgr: &ImageBgr) -> Vec<f32> {
+    let small = resize_bgr(bgr, 12, 12, Interpolation::Area);
+    let n = small.data.len() as f32;
+    let mean = small.data.iter().map(|&v| v as f32).sum::<f32>() / n.max(1.0);
+    let mut out = Vec::with_capacity(small.data.len());
+    let mut sum2 = 0.0f32;
+    for &v in &small.data {
+        let x = v as f32 - mean;
+        sum2 += x * x;
+        out.push(x);
+    }
+    let inv = 1.0 / (sum2.sqrt() + 1e-6);
+    for x in &mut out {
+        *x *= inv;
+    }
+    out
+}
+
+fn norm_mean_colour(bgr: &ImageBgr, mask: &ImageGray) -> [f64; 3] {
+    let m = mean_bgr(bgr, Some(mask));
+    let s = m[0] + m[1] + m[2] + 1e-6;
+    [m[0] / s, m[1] / s, m[2] / s]
+}
+
+fn slot_signature(frame_bgr: &ImageBgr, kind: &str, slot: &StashSlot) -> String {
+    let crop = frame_bgr.crop(slot.bounds.to_rect());
+    let small = resize_bgr(&crop, 6, 6, Interpolation::Area);
+    let mut hex = String::with_capacity(small.data.len());
+    for &b in &small.data {
+        hex.push(char::from_digit((b / 16) as u32, 16).unwrap_or('0'));
+    }
+    format!(
+        "{}/{}/{}/{}",
+        kind,
+        slot.index,
+        slot.name.as_deref().unwrap_or(""),
+        hex
+    )
+}

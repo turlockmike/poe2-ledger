@@ -1,0 +1,457 @@
+//! Interim API-swappable state contract (`state.json` + append-only `runs.jsonl`),
+//! per-map profit tracker (Client.txt + inventory diff + hovered Waystone/Tablet mods),
+//! persistent Settings, and EN/DE item-name localization (`data/names/de.json`).
+
+use crate::client_log::{AreaEvent, LogEvent};
+use crate::market::{PriceBook, atomic_write_json};
+use crate::occluder::BagSnapshot;
+use crate::stash::StashSlot;
+use crate::waystones::{TabletReading, WaystoneReading};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+
+// ----------------------------------------------------------------------------- Interim JSON State Contract
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricedItemCount {
+    pub name: String,
+    pub count: u32,
+    pub unit_div: f64,
+    pub total_div: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashTabState {
+    pub kind: String,
+    pub seen_at: DateTime<Utc>,
+    pub total_div: f64,
+    pub items: Vec<PricedItemCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AngeSummary {
+    pub checked_at: DateTime<Utc>,
+    pub uncollected_div: f64,
+    pub recent_sales_count: usize,
+    pub recent_sales_div: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerState {
+    pub schema_version: u32,
+    /// `"screen_capture"` today; swap to `"ggg_api"` when GGG ships an official PoE2 API.
+    pub source: String,
+    pub updated_at: DateTime<Utc>,
+    pub league: String,
+    pub current_zone: Option<String>,
+    pub stash_total_div: f64,
+    pub stash: HashMap<String, StashTabState>,
+    pub inventory_seen_at: Option<DateTime<Utc>>,
+    pub inventory_total_div: f64,
+    pub inventory: Vec<PricedItemCount>,
+    pub ange: Option<AngeSummary>,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            schema_version: STATE_SCHEMA_VERSION,
+            source: "screen_capture".to_string(),
+            updated_at: Utc::now(),
+            league: String::new(),
+            current_zone: None,
+            stash_total_div: 0.0,
+            stash: HashMap::new(),
+            inventory_seen_at: None,
+            inventory_total_div: 0.0,
+            inventory: Vec::new(),
+            ange: None,
+        }
+    }
+}
+
+impl PlayerState {
+    pub fn update_stash_tab(&mut self, kind: &str, slots: &[StashSlot], book: &PriceBook) {
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        for s in slots {
+            if !s.present {
+                continue;
+            }
+            if let Some(name) = &s.name {
+                *counts.entry(name.clone()).or_insert(0) += s.stack_count.unwrap_or(1);
+            }
+        }
+        let mut items = Vec::with_capacity(counts.len());
+        let mut total = 0.0;
+        for (name, count) in counts {
+            let unit_div = book.find(&name).map(|p| p.divine).unwrap_or(0.0);
+            let total_div = unit_div * count as f64;
+            total += total_div;
+            items.push(PricedItemCount {
+                name,
+                count,
+                unit_div,
+                total_div,
+            });
+        }
+        items.sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
+        self.stash.insert(
+            kind.to_string(),
+            StashTabState {
+                kind: kind.to_string(),
+                seen_at: Utc::now(),
+                total_div: total,
+                items,
+            },
+        );
+        self.stash_total_div = self.stash.values().map(|t| t.total_div).sum();
+        self.updated_at = Utc::now();
+    }
+
+    pub fn update_inventory(&mut self, bag: &BagSnapshot, book: &PriceBook) {
+        let mut items = Vec::with_capacity(bag.items.len());
+        let mut total = 0.0;
+        for (name, &count) in &bag.items {
+            let unit_div = book.find(name).map(|p| p.divine).unwrap_or(0.0);
+            let total_div = unit_div * count as f64;
+            total += total_div;
+            items.push(PricedItemCount {
+                name: name.clone(),
+                count,
+                unit_div,
+                total_div,
+            });
+        }
+        items.sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
+        self.inventory = items;
+        self.inventory_total_div = total;
+        self.inventory_seen_at = Some(Utc::now());
+        self.updated_at = Utc::now();
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> anyhow::Result<()> {
+        atomic_write_json(path, self)
+    }
+
+    pub fn load_or_default(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+}
+
+// ----------------------------------------------------------------------------- Per-Map Run Ledger (`runs.jsonl`)
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LootDeltaItem {
+    pub name: String,
+    pub count_delta: i64,
+    pub unit_div: f64,
+    pub value_div: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MapRunRecord {
+    pub run_id: String,
+    pub league: String,
+    pub area: String,
+    pub area_level: u32,
+    pub seed: u64,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub duration_s: f64,
+    pub active_s: f64,
+    pub waystone: Option<WaystoneReading>,
+    pub tablets: Vec<TabletReading>,
+    pub loot_delta: Vec<LootDeltaItem>,
+    pub gross_div: f64,
+    pub cost_div: f64,
+    pub net_div: f64,
+    pub div_per_hr: f64,
+}
+
+pub struct MapRunTracker {
+    runs_path: PathBuf,
+    league: String,
+    active_area: Option<AreaEvent>,
+    afk_since: Option<DateTime<Utc>>,
+    afk_accum_s: f64,
+    pre_map_bag: Option<BagSnapshot>,
+    staged_waystone: Option<(WaystoneReading, f64)>,
+    staged_tablets: Vec<(TabletReading, f64)>,
+    pub session_runs: Vec<MapRunRecord>,
+}
+
+impl MapRunTracker {
+    pub fn new(runs_path: impl AsRef<Path>, league: impl Into<String>) -> Self {
+        Self {
+            runs_path: runs_path.as_ref().to_path_buf(),
+            league: league.into(),
+            active_area: None,
+            afk_since: None,
+            afk_accum_s: 0.0,
+            pre_map_bag: None,
+            staged_waystone: None,
+            staged_tablets: Vec::new(),
+            session_runs: Vec::new(),
+        }
+    }
+
+    pub fn stage_waystone(&mut self, reading: WaystoneReading, estimated_cost_div: f64) {
+        self.staged_waystone = Some((reading, estimated_cost_div));
+    }
+
+    pub fn stage_tablet(&mut self, reading: TabletReading, estimated_cost_div: f64) {
+        if self.staged_tablets.len() >= 3 {
+            self.staged_tablets.remove(0);
+        }
+        self.staged_tablets.push((reading, estimated_cost_div));
+    }
+
+    pub fn observe_hideout_bag(&mut self, bag: BagSnapshot) {
+        if self.active_area.is_none() {
+            self.pre_map_bag = Some(bag);
+        }
+    }
+
+    /// Process a `Client.txt` event and optionally finalize the active map run when returning to hideout.
+    pub fn on_log_event(
+        &mut self,
+        event: &LogEvent,
+        post_map_bag: Option<&BagSnapshot>,
+        book: &PriceBook,
+    ) -> Option<MapRunRecord> {
+        match event {
+            LogEvent::AfkChanged(true) => {
+                if self.afk_since.is_none() {
+                    self.afk_since = Some(Utc::now());
+                }
+                None
+            }
+            LogEvent::AfkChanged(false) => {
+                if let Some(since) = self.afk_since.take() {
+                    self.afk_accum_s += (Utc::now() - since).num_milliseconds().max(0) as f64 / 1000.0;
+                }
+                None
+            }
+            LogEvent::GameVersion(_) => None,
+            LogEvent::Area(area) => {
+                if area.is_haven {
+                    // Returned to hideout/town: finalize active map if any
+                    let finished = self.finalize_active_run(area.timestamp, post_map_bag, book);
+                    if let Some(b) = post_map_bag {
+                        self.pre_map_bag = Some(b.clone());
+                    }
+                    finished
+                } else {
+                    // Entering a map (or new seed)
+                    let same_map = self
+                        .active_area
+                        .as_ref()
+                        .is_some_and(|a| a.area_name == area.area_name && a.seed == area.seed);
+                    if !same_map {
+                        let prev = self.finalize_active_run(area.timestamp, post_map_bag, book);
+                        self.active_area = Some(area.clone());
+                        self.afk_accum_s = 0.0;
+                        self.afk_since = None;
+                        prev
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    fn finalize_active_run(
+        &mut self,
+        ended_at: DateTime<Utc>,
+        post_bag: Option<&BagSnapshot>,
+        book: &PriceBook,
+    ) -> Option<MapRunRecord> {
+        let active = self.active_area.take()?;
+        let duration_s = ((ended_at - active.timestamp).num_milliseconds().max(1000)) as f64 / 1000.0;
+        let active_s = (duration_s - self.afk_accum_s).max(1.0);
+
+        let mut loot_delta = Vec::new();
+        let mut gross_div = 0.0;
+        let mut bag_consumed_div = 0.0;
+
+        if let (Some(before), Some(after)) = (&self.pre_map_bag, post_bag) {
+            for (name, delta) in before.diff(after) {
+                let unit_div = book.find(&name).map(|p| p.divine).unwrap_or(0.0);
+                let val = unit_div * delta as f64;
+                if delta > 0 {
+                    gross_div += val;
+                } else {
+                    bag_consumed_div += -val;
+                }
+                loot_delta.push(LootDeltaItem {
+                    name,
+                    count_delta: delta,
+                    unit_div,
+                    value_div: val,
+                });
+            }
+            loot_delta.sort_by(|a, b| b.value_div.abs().total_cmp(&a.value_div.abs()));
+        }
+
+        let (waystone, ws_cost) = match self.staged_waystone.take() {
+            Some((w, c)) => (Some(w), c),
+            None => (None, 0.0),
+        };
+        let staged_tabs = std::mem::take(&mut self.staged_tablets);
+        let tab_cost: f64 = staged_tabs.iter().map(|(_, c)| *c).sum();
+        let tablets: Vec<TabletReading> = staged_tabs.into_iter().map(|(t, _)| t).collect();
+
+        let cost_div = bag_consumed_div + ws_cost + tab_cost;
+        let net_div = gross_div - cost_div;
+        let div_per_hr = net_div / (active_s / 3600.0);
+
+        let rec = MapRunRecord {
+            run_id: format!("{}-{}", active.seed, active.timestamp.timestamp()),
+            league: self.league.clone(),
+            area: active.area_name,
+            area_level: active.area_level,
+            seed: active.seed,
+            started_at: active.timestamp,
+            ended_at,
+            duration_s,
+            active_s,
+            waystone,
+            tablets,
+            loot_delta,
+            gross_div,
+            cost_div,
+            net_div,
+            div_per_hr,
+        };
+
+        let _ = append_jsonl(&self.runs_path, &rec);
+        self.session_runs.push(rec.clone());
+        Some(rec)
+    }
+
+    pub fn session_div_per_hr(&self) -> f64 {
+        let total_net: f64 = self.session_runs.iter().map(|r| r.net_div).sum();
+        let total_s: f64 = self.session_runs.iter().map(|r| r.active_s).sum();
+        if total_s <= 0.0 {
+            0.0
+        } else {
+            total_net / (total_s / 3600.0)
+        }
+    }
+}
+
+fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", serde_json::to_string(rec)?)?;
+    Ok(())
+}
+
+// ----------------------------------------------------------------------------- Settings & i18n
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub league: Option<String>,
+    pub toggle_key: String,
+    pub diagnose_key: String,
+    pub exact_key: String,
+    pub live_trade_price: bool,
+    pub trade_in_person: bool,
+    pub auto_interval_seconds: f64,
+    pub glance_interval_seconds: f64,
+    pub auto_ritual: bool,
+    pub auto_rumours: bool,
+    pub auto_remnant: bool,
+    pub auto_stash: bool,
+    pub floor_value: f64,
+    pub floor_unit: String,
+    pub price_unit: String,
+    pub capture_game_window: bool,
+    pub language: String,
+    pub data_directory: String,
+    pub state_directory: String,
+    pub pob2_build_xml: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            league: None,
+            toggle_key: "Alt+F".into(),
+            diagnose_key: "Alt+Shift+F".into(),
+            exact_key: "Alt+D".into(),
+            live_trade_price: false,
+            trade_in_person: false,
+            auto_interval_seconds: 0.2,
+            glance_interval_seconds: 0.05,
+            auto_ritual: true,
+            auto_rumours: true,
+            auto_remnant: true,
+            auto_stash: true,
+            floor_value: 0.0,
+            floor_unit: "ex".into(),
+            price_unit: "ex".into(),
+            capture_game_window: true,
+            language: "en".into(),
+            data_directory: String::new(),
+            state_directory: String::new(),
+            pob2_build_xml: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load_with_backup(path: &Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        match serde_json::from_str::<Self>(&raw) {
+            Ok(s) => s,
+            Err(_) => {
+                let broken = path.with_extension("broken.json");
+                let _ = std::fs::copy(path, broken);
+                Self::default()
+            }
+        }
+    }
+}
+
+/// EN <-> DE item name dictionary (`data/names/de.json`).
+#[derive(Debug, Default)]
+pub struct NameDictionary {
+    en_to_de: HashMap<String, String>,
+    de_to_en: HashMap<String, String>,
+}
+
+impl NameDictionary {
+    pub fn load_de(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let en_to_de: HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let mut de_to_en = HashMap::with_capacity(en_to_de.len());
+        for (en, de) in &en_to_de {
+            de_to_en.insert(de.clone(), en.clone());
+        }
+        Ok(Self { en_to_de, de_to_en })
+    }
+
+    pub fn to_en<'a>(&'a self, name: &'a str) -> &'a str {
+        self.de_to_en.get(name).map(|s| s.as_str()).unwrap_or(name)
+    }
+
+    pub fn to_de<'a>(&'a self, name: &'a str) -> &'a str {
+        self.en_to_de.get(name).map(|s| s.as_str()).unwrap_or(name)
+    }
+}

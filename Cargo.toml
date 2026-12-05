@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/poe2-cv",
+    "crates/poe2-core",
+    "crates/poe2-win",
+    "crates/poe2-hud",
+    "crates/poe2-cli",
+    "crates/poe2-ange",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/turlockmike/poe2pricer"
+authors = ["saxe78 (upstream poe2pricer)", "turlockmike"]
+
+[workspace.dependencies]
+poe2-cv = { path = "crates/poe2-cv" }
+poe2-core = { path = "crates/poe2-core" }
+poe2-win = { path = "crates/poe2-win" }
+
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+rustfft = "6.4"
+rayon = "1.12"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+ttf-parser = "0.25"
+arboard = "3.6"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+ureq = { version = "3.5", default-features = false, features = ["rustls", "json", "gzip"] }
+windows = "0.62"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
