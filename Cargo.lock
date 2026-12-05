@@ -1002,21 +1002,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "poe2-ange"
-version = "2.0.0-alpha.1"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "poe2-core",
- "poe2-cv",
- "serde",
- "serde_json",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "poe2-cli"
 version = "2.0.0-alpha.1"
 dependencies = [

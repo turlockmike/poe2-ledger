@@ -11,7 +11,6 @@ Fork of `saxe78/poe2pricer` (MIT) migrated to a pure-Rust, zero-.NET, zero-OpenC
 | `poe2-win` | Native Win32/WinRT layer (`windows 0.62`): game window discovery, GDI/WGC capture, DirectComposition + Direct2D/DirectWrite click-through HUD (`WDA_EXCLUDEFROMCAPTURE`), WinRT `Windows.Media.Ocr`, non-invasive key polling |
 | `poe2-hud` | Main 100% passive, zero-input click-through overlay binary |
 | `poe2-cli` | Offline market, stash-screenshot scanner, Trade2 item pricer, and `runs.jsonl` profit reporter |
-| `poe2-ange` | Strictly isolated, read-only Ange sales sync CLI (never linked into `poe2-hud`) |
 
 ## Interim Local State Contract (`%LOCALAPPDATA%\poe2-hud\`)
 

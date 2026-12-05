@@ -6,7 +6,6 @@ members = [
     "crates/poe2-win",
     "crates/poe2-hud",
     "crates/poe2-cli",
-    "crates/poe2-ange",
 ]
 
 [workspace.package]
