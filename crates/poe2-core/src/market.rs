@@ -51,13 +51,15 @@ pub struct Price {
 }
 
 impl Price {
+    /// Color tiers in Divines:
+    /// - `< 1.0d`        -> Low (grey)
+    /// - `1.0d ..= 5.0d` -> High (light yellow)
+    /// - `> 5.0d`        -> Divine (green)
     pub fn tier(&self) -> PriceTier {
-        if self.divine >= 1.0 {
+        if self.divine > 5.0 {
             PriceTier::Divine
-        } else if self.divine >= 0.2 {
+        } else if self.divine >= 1.0 {
             PriceTier::High
-        } else if self.divine >= 0.02 {
-            PriceTier::Normal
         } else {
             PriceTier::Low
         }
@@ -69,8 +71,11 @@ impl Price {
         } else {
             ""
         };
+        if unit == "div" || unit == "d" || unit == "divine" {
+            return format!("{prefix}{:.2}d", self.divine);
+        }
         if self.divine >= 1.0 {
-            format!("{prefix}{:.2} div", self.divine)
+            format!("{prefix}{:.2}d", self.divine)
         } else if unit == "chaos" && self.chaos > 0.0 {
             format!("{prefix}{} chaos", trim_dec(self.chaos, 2))
         } else {

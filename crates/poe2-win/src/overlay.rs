@@ -198,7 +198,7 @@ pub mod win {
                     DWRITE_FONT_WEIGHT_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    14.0,
+                    12.5,
                     w!("en-US"),
                 )?;
                 text_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -289,10 +289,12 @@ pub mod win {
 
                 let s = scene.scale as f32;
                 for lbl in &scene.labels {
-                    let bx = lbl.bounds.x as f32 * s;
-                    let by = (lbl.bounds.bottom() - 22) as f32 * s;
-                    let bw = (lbl.bounds.width as f32 * s).max(56.0);
-                    let bh = 22.0 * s;
+                    let min_w = (lbl.text.len() as f32 * 7.2 + 10.0) * s;
+                    let cell_w = lbl.bounds.width as f32 * s;
+                    let bw = cell_w.max(min_w);
+                    let bx = lbl.bounds.x as f32 * s - (bw - cell_w) * 0.5;
+                    let by = (lbl.bounds.bottom() - 20) as f32 * s;
+                    let bh = 20.0 * s;
                     let rect = D2D_RECT_F {
                         left: bx,
                         top: by,
@@ -413,10 +415,27 @@ pub mod win {
 
     fn tier_color(tier: PriceTier) -> D2D1_COLOR_F {
         match tier {
-            PriceTier::Low => D2D1_COLOR_F { r: 0.68, g: 0.68, b: 0.72, a: 1.0 },
-            PriceTier::Normal => D2D1_COLOR_F { r: 0.96, g: 0.96, b: 0.96, a: 1.0 },
-            PriceTier::High => D2D1_COLOR_F { r: 1.0, g: 0.88, b: 0.32, a: 1.0 },
-            PriceTier::Divine => D2D1_COLOR_F { r: 1.0, g: 0.55, b: 0.16, a: 1.0 },
+            // < 1.0d -> grey
+            PriceTier::Low | PriceTier::Normal => D2D1_COLOR_F {
+                r: 0.68,
+                g: 0.68,
+                b: 0.72,
+                a: 1.0,
+            },
+            // 1.0d ..= 5.0d -> light yellow
+            PriceTier::High => D2D1_COLOR_F {
+                r: 1.0,
+                g: 0.94,
+                b: 0.50,
+                a: 1.0,
+            },
+            // > 5.0d -> bright green
+            PriceTier::Divine => D2D1_COLOR_F {
+                r: 0.30,
+                g: 0.95,
+                b: 0.45,
+                a: 1.0,
+            },
         }
     }
 

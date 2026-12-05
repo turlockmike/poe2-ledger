@@ -284,7 +284,7 @@ impl OverlayEngine {
                         )
                     {
                         let count = slot.stack_count.unwrap_or(1);
-                        let text = if count > 1 {
+                        let (text, tier) = if count > 1 {
                             let stack_div = price.divine * count as f64;
                             let stack_price = Price {
                                 divine: stack_div,
@@ -293,18 +293,24 @@ impl OverlayEngine {
                                 listings: price.listings,
                                 category: price.category.clone(),
                             };
-                            format!(
-                                "{} ({})",
-                                price.format_in(&self.settings.price_unit),
-                                stack_price.format_in(&self.settings.price_unit)
+                            (
+                                format!(
+                                    "{} ({})",
+                                    price.format_in(&self.settings.price_unit),
+                                    stack_price.format_in(&self.settings.price_unit)
+                                ),
+                                stack_price.tier(),
                             )
                         } else {
-                            price.format_in(&self.settings.price_unit)
+                            (
+                                price.format_in(&self.settings.price_unit),
+                                price.tier(),
+                            )
                         };
                         labels.push(HudLabel {
                             bounds: slot.bounds,
                             text,
-                            tier: price.tier(),
+                            tier,
                             mark: None,
                             caption: Some(name.clone()),
                             highlight: false,
@@ -317,7 +323,7 @@ impl OverlayEngine {
                 let _ = self.state.save_atomic(&self.state_path);
                 if let Some(ts) = self.state.stash.get(&win.kind) {
                     summary_lines.push(format!(
-                        "{}: {:.2} div | Stash Total: {:.2} div",
+                        "{}: {:.2}d | Stash Total: {:.2}d",
                         win.kind, ts.total_div, self.state.stash_total_div
                     ));
                 }

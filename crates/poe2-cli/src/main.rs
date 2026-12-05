@@ -94,7 +94,7 @@ fn main() -> Result<()> {
             }
             entries.sort_by(|a, b| b.1.divine.total_cmp(&a.1.divine));
             for (name, p) in entries.into_iter().take(25) {
-                println!("  {:42} {:>10}  [{}]", name, p.format_in("ex"), p.category);
+                println!("  {:42} {:>10}  [{}]", name, p.format_in("div"), p.category);
             }
         }
         Cmd::ScanStash { image, json } => {
