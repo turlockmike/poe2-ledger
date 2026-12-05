@@ -12,6 +12,8 @@ pub struct GameWindowInfo {
     pub client_box: PixelBox,
     pub exe_dir: Option<PathBuf>,
     pub in_front: bool,
+    /// True when PoE2 is foreground OR the foreground window is on another monitor (not covering PoE2).
+    pub visible_unobstructed: bool,
 }
 
 impl GameWindowInfo {
@@ -41,8 +43,8 @@ pub mod win {
         QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible,
+        EnumWindows, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
     use windows::core::PWSTR;
 
@@ -91,13 +93,30 @@ pub mod win {
         unsafe {
             GetWindowThreadProcessId(fg_hwnd, Some(&mut fg_pid));
         }
+        let in_front = fg_pid == pid;
+        let visible_unobstructed = if in_front {
+            true
+        } else {
+            let mut fg_rc = RECT::default();
+            let fg_covers = unsafe { GetWindowRect(fg_hwnd, &mut fg_rc).is_ok() } && {
+                let fg_box = PixelBox::new(
+                    fg_rc.left,
+                    fg_rc.top,
+                    fg_rc.right - fg_rc.left,
+                    fg_rc.bottom - fg_rc.top,
+                );
+                client_box.overlaps(fg_box, 50)
+            };
+            !fg_covers
+        };
         let exe_dir = process_exe_dir(pid);
         Some(GameWindowInfo {
             hwnd: hwnd.0 as isize,
             pid,
             client_box,
             exe_dir,
-            in_front: fg_pid == pid,
+            in_front,
+            visible_unobstructed,
         })
     }
 

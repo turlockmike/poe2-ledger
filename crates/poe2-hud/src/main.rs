@@ -284,7 +284,7 @@ fn run_windows_loop(
                     tracing::info!(path = ?p, "attached Client.txt tailer");
                     engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
                 }
-                if win.in_front {
+                if win.visible_unobstructed {
                     let t0 = Instant::now();
                     match capture_region_gdi(win.client_box) {
                         Ok(frame) => match engine.process_frame(&frame, win.client_box, &ocr) {
