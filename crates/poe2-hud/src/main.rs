@@ -189,8 +189,17 @@ fn run_windows_loop(
                         match capture_region_gdi(win.client_box) {
                             Ok(frame) => {
                                 let png_path = diag_dir.join("latest.png");
+                                let hud_png_path = diag_dir.join("latest_hud.png");
                                 let json_path = diag_dir.join("latest.json");
                                 let _ = poe2_cv::imwrite_bgr_png(&png_path, &frame);
+                                if let Some(ref h) = hud {
+                                    h.set_capture_visible(true);
+                                    std::thread::sleep(Duration::from_millis(40));
+                                    if let Ok(hud_frame) = capture_region_gdi(win.client_box) {
+                                        let _ = poe2_cv::imwrite_bgr_png(&hud_png_path, &hud_frame);
+                                    }
+                                    h.set_capture_visible(false);
+                                }
                                 let report = engine.diagnose_frame(&frame, &ocr);
                                 let payload = serde_json::json!({
                                     "window": {

@@ -120,8 +120,15 @@ impl StackDigitReader {
         let mut digits = String::with_capacity(run.len());
         for b in run {
             let crop = white.crop(b.rect());
-            let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
-            let (ch, score) = self.match_digit(&resized)?;
+            let aspect = crop.width as f32 / crop.height.max(1) as f32;
+            let (ch, score) = if aspect <= 0.42 {
+                // In PoE2's UI font, '1' is the only narrow glyph (aspect ~0.28–0.36; all
+                // other digits are >= 0.50). Stretching '1' to 14x22 skews correlation toward '3'.
+                ('1', 0.99)
+            } else {
+                let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
+                self.match_digit(&resized, aspect >= 0.48)?
+            };
             if score < 0.45 {
                 return None;
             }
@@ -130,7 +137,7 @@ impl StackDigitReader {
         digits.parse::<u32>().ok().filter(|&v| v > 0)
     }
 
-    fn match_digit(&self, glyph: &ImageGray) -> Option<(char, f32)> {
+    fn match_digit(&self, glyph: &ImageGray, exclude_one: bool) -> Option<(char, f32)> {
         let (vec, l2) = normalize_vec(&glyph.data);
         if l2 < 1e-5 {
             return None;
@@ -138,6 +145,9 @@ impl StackDigitReader {
         let mut best_ch = '0';
         let mut best_score = -1.0f32;
         for (ch, tv, tl2) in &self.templates {
+            if exclude_one && *ch == '1' {
+                continue;
+            }
             if *tl2 < 1e-5 {
                 continue;
             }

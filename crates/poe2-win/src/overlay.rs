@@ -42,7 +42,7 @@ pub mod win {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTTRANSPARENT,
         HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
         SW_SHOWNA, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-        SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WM_NCHITTEST,
+        SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCHITTEST,
         WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
@@ -367,6 +367,18 @@ pub mod win {
                 let _ = self.swap_chain.Present(0, Default::default());
                 let _ = self.dcomp.Commit();
                 Ok(())
+            }
+        }
+
+        /// Temporarily allow/exclude the overlay from screen capture (used for Alt+Shift+F HUD snapshot).
+        pub fn set_capture_visible(&self, visible: bool) {
+            unsafe {
+                let flag = if visible {
+                    WDA_NONE
+                } else {
+                    WDA_EXCLUDEFROMCAPTURE
+                };
+                let _ = SetWindowDisplayAffinity(self.hwnd, flag);
             }
         }
 
