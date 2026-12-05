@@ -3,7 +3,7 @@
 //! boundaries, inventory bag diffing, and atomic `state.json` / `runs.jsonl` persistence.
 
 use crate::client_log::{ClientLogTailer, LogEvent};
-use crate::market::{Price, PriceBook};
+use crate::market::PriceBook;
 use crate::models::{
     AppearanceModel, Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, PriceTier, UiMode,
 };
@@ -14,7 +14,10 @@ use crate::rumours::{RumourBook, RumourPanelLocator, RumourShapes};
 use crate::runes::{CounterDigits, RemnantReader, RuneBook, RuneChain};
 use crate::stack_digits::StackDigitReader;
 use crate::stash::{StashIdentifier, StashTabReader};
-use crate::state::{MapRunTracker, NameDictionary, PlayerState, Settings};
+use crate::state::{
+    MapRunTracker, NameDictionary, PlayerState, Settings, StashHistoryPoint, append_stash_history,
+    load_stash_history,
+};
 use crate::waystones::{TabletCatalog, WaystoneCatalog};
 use poe2_cv::ImageBgr;
 use std::path::{Path, PathBuf};
@@ -59,6 +62,8 @@ pub struct OverlayEngine {
     pub tablets: TabletCatalog,
     pub client_log: Option<ClientLogTailer>,
     pub state_path: PathBuf,
+    pub history_path: PathBuf,
+    pub stash_history: Vec<StashHistoryPoint>,
     pub state: PlayerState,
     pub run_tracker: MapRunTracker,
     pub last_scene: Option<HudScene>,
@@ -69,7 +74,7 @@ pub struct OverlayEngine {
 }
 
 pub enum FrameOutcome {
-    Draw(HudScene),
+    Draw(Box<HudScene>),
     Unchanged,
     Clear,
 }
@@ -154,7 +159,9 @@ impl OverlayEngine {
             .clone()
             .unwrap_or_else(|| "Standard".to_string());
         let state_path = state_dir.join("state.json");
+        let history_path = state_dir.join("history.jsonl");
         let runs_path = state_dir.join("runs.jsonl");
+        let stash_history = load_stash_history(&history_path);
         let mut state = PlayerState::load_or_default(&state_path);
         if state.league.is_empty() {
             state.league = league.clone();
@@ -190,6 +197,8 @@ impl OverlayEngine {
             tablets,
             client_log,
             state_path,
+            history_path,
+            stash_history,
             state,
             run_tracker,
             last_scene: None,
@@ -296,14 +305,7 @@ impl OverlayEngine {
                         if stack_div + 1e-9 < min_div {
                             continue;
                         }
-                        let stack_price = Price {
-                            divine: stack_div,
-                            exalted: stack_div * self.price_book.ex_per_div,
-                            chaos: stack_div * self.price_book.chaos_per_div,
-                            listings: price.listings,
-                            category: price.category.clone(),
-                        };
-                        let unit_hint = if count > 1 && price.divine >= 0.25 {
+                        let unit_hint = if count > 1 && price.divine >= self.settings.theme.unit_hint_min_div {
                             Some(fmt_compact_num(price.divine))
                         } else {
                             None
@@ -311,7 +313,7 @@ impl OverlayEngine {
                         labels.push(HudLabel {
                             bounds: slot.bounds,
                             text: fmt_compact_num(stack_div),
-                            tier: stack_price.tier(),
+                            tier: self.settings.theme.classify(stack_div),
                             mark: None,
                             caption: Some(name.clone()),
                             highlight: false,
@@ -324,6 +326,24 @@ impl OverlayEngine {
                 self.state
                     .update_stash_tab(&win.kind, &slots, &self.price_book);
                 let _ = self.state.save_atomic(&self.state_path);
+                let should_record_hist = match self.stash_history.last() {
+                    None => self.state.stash_total_div > 0.0,
+                    Some(last) => {
+                        (self.state.stash_total_div - last.total_div).abs() >= 0.5
+                            || (chrono::Utc::now() - last.timestamp).num_seconds() >= 300
+                    }
+                };
+                if should_record_hist {
+                    let pt = StashHistoryPoint {
+                        timestamp: chrono::Utc::now(),
+                        total_div: self.state.stash_total_div,
+                    };
+                    let _ = append_stash_history(&self.history_path, &pt);
+                    self.stash_history.push(pt);
+                    if self.stash_history.len() > 200 {
+                        self.stash_history.remove(0);
+                    }
+                }
                 if let Some(ts) = self.state.stash.get(&win.kind) {
                     summary_lines.push(format!(
                         "{} {}d  ·  Stash {}d",
@@ -378,7 +398,7 @@ impl OverlayEngine {
                     labels.push(HudLabel {
                         bounds: it.bounds,
                         text: fmt_compact_num(p.divine),
-                        tier: p.tier(),
+                        tier: self.settings.theme.classify(p.divine),
                         mark: None,
                         caption: Some(it.name.clone()),
                         highlight: false,
@@ -496,12 +516,13 @@ impl OverlayEngine {
             labels,
             summary_lines,
             summary_anchor,
+            theme: self.settings.theme.clone(),
         };
         if self.last_scene.as_ref() == Some(&scene) {
             return FrameOutcome::Unchanged;
         }
         self.last_scene = Some(scene.clone());
-        FrameOutcome::Draw(scene)
+        FrameOutcome::Draw(Box::new(scene))
     }
 
     /// Run full non-mutating diagnostic pass on a captured frame (`Alt+Shift+F`).

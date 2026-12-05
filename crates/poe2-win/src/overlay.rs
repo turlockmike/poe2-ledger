@@ -97,7 +97,9 @@ pub mod win {
         swap_chain: IDXGISwapChain1,
         _d2d_device: ID2D1Device,
         d2d_ctx: ID2D1DeviceContext,
+        dwrite: IDWriteFactory,
         div_bitmap: Option<ID2D1Bitmap1>,
+        cached_sizes: (f32, f32, f32),
         fmt_small: IDWriteTextFormat,
         fmt_med: IDWriteTextFormat,
         fmt_large: IDWriteTextFormat,
@@ -276,7 +278,9 @@ pub mod win {
                     swap_chain,
                     _d2d_device: d2d_device,
                     d2d_ctx,
+                    dwrite,
                     div_bitmap,
+                    cached_sizes: (10.0, 12.0, 13.5),
                     fmt_small,
                     fmt_med,
                     fmt_large,
@@ -352,9 +356,48 @@ pub mod win {
                     },
                     None,
                 )?;
-                let grey_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::Low), None)?;
-                let yellow_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::High), None)?;
-                let green_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::Divine), None)?;
+                // Rebuild text formats dynamically if user edited tier font sizes
+                let want_sizes = (
+                    scene.theme.low_size.clamp(8.0, 20.0),
+                    scene.theme.mid_size.clamp(8.0, 22.0),
+                    scene.theme.high_size.clamp(8.0, 24.0),
+                );
+                if want_sizes != self.cached_sizes {
+                    let mk = |sz: f32, weight| -> anyhow::Result<IDWriteTextFormat> {
+                        let f = self.dwrite.CreateTextFormat(
+                            w!("Segoe UI"),
+                            None,
+                            weight,
+                            DWRITE_FONT_STYLE_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            sz,
+                            w!("en-US"),
+                        )?;
+                        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR)?;
+                        Ok(f)
+                    };
+                    if let (Ok(fs), Ok(fm), Ok(fl)) = (
+                        mk(want_sizes.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+                        mk(want_sizes.1, DWRITE_FONT_WEIGHT_BOLD),
+                        mk(want_sizes.2, DWRITE_FONT_WEIGHT_BOLD),
+                    ) {
+                        self.fmt_small = fs;
+                        self.fmt_med = fm;
+                        self.fmt_large = fl;
+                        self.cached_sizes = want_sizes;
+                    }
+                }
+
+                let grey_brush = self
+                    .d2d_ctx
+                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.low_color, 0.88), None)?;
+                let yellow_brush = self
+                    .d2d_ctx
+                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.mid_color, 1.0), None)?;
+                let green_brush = self
+                    .d2d_ctx
+                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.high_color, 1.0), None)?;
 
                 let grad_stops = [
                     D2D1_GRADIENT_STOP {
@@ -409,11 +452,26 @@ pub mod win {
                         self.d2d_ctx.PopAxisAlignedClip();
                     }
 
-                    // 3-tier progressive scaling: small (<1d), medium (1-5d), large (>5d)
+                    // 3-tier progressive scaling driven by user's custom HudTheme
                     let (icon_sz, text_fmt, fg_brush, icon_alpha) = match lbl.tier {
-                        PriceTier::Low | PriceTier::Normal => (10.5 * s, &self.fmt_small, &grey_brush, 0.82f32),
-                        PriceTier::High => (12.5 * s, &self.fmt_med, &yellow_brush, 1.0f32),
-                        PriceTier::Divine => (14.5 * s, &self.fmt_large, &green_brush, 1.0f32),
+                        PriceTier::Low | PriceTier::Normal => (
+                            (self.cached_sizes.0 + 0.5) * s,
+                            &self.fmt_small,
+                            &grey_brush,
+                            0.84f32,
+                        ),
+                        PriceTier::High => (
+                            (self.cached_sizes.1 + 0.5) * s,
+                            &self.fmt_med,
+                            &yellow_brush,
+                            1.0f32,
+                        ),
+                        PriceTier::Divine => (
+                            (self.cached_sizes.2 + 1.0) * s,
+                            &self.fmt_large,
+                            &green_brush,
+                            1.0f32,
+                        ),
                     };
 
                     let pad = 4.0 * s;
@@ -710,29 +768,28 @@ pub mod win {
         Ok(bmp)
     }
 
-    fn tier_color(tier: PriceTier) -> D2D1_COLOR_F {
-        match tier {
-            // < 1.0d -> quiet grey
-            PriceTier::Low | PriceTier::Normal => D2D1_COLOR_F {
-                r: 0.67,
-                g: 0.69,
-                b: 0.74,
-                a: 0.88,
-            },
-            // 1.0d ..= 5.0d -> light yellow
-            PriceTier::High => D2D1_COLOR_F {
-                r: 1.0,
-                g: 0.94,
-                b: 0.48,
-                a: 1.0,
-            },
-            // > 5.0d -> bright green
-            PriceTier::Divine => D2D1_COLOR_F {
-                r: 0.30,
-                g: 0.95,
-                b: 0.45,
-                a: 1.0,
-            },
+    fn parse_hex_color(hex: &str, alpha: f32) -> D2D1_COLOR_F {
+        let h = hex.trim().trim_start_matches('#');
+        if h.len() == 6
+            && h.is_ascii()
+            && let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&h[0..2], 16),
+                u8::from_str_radix(&h[2..4], 16),
+                u8::from_str_radix(&h[4..6], 16),
+            )
+        {
+            return D2D1_COLOR_F {
+                r: r as f32 / 255.0,
+                g: g as f32 / 255.0,
+                b: b as f32 / 255.0,
+                a: alpha,
+            };
+        }
+        D2D1_COLOR_F {
+            r: 0.70,
+            g: 0.70,
+            b: 0.74,
+            a: alpha,
         }
     }
 

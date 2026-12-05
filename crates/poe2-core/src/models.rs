@@ -410,4 +410,7 @@ pub struct HudScene {
     /// Optional explicit anchor box (1440p ref coords) for the summary pill (e.g. Stash header).
     #[serde(default)]
     pub summary_anchor: Option<PixelBox>,
+    /// Live user-customizable colors, thresholds, and font/icon sizes.
+    #[serde(default)]
+    pub theme: crate::state::HudTheme,
 }

@@ -1,0 +1,3876 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>poe2-hud — Stash Tracker &amp; Companion</title>
+<style>
+  :root {
+    --bg: #0a0908;
+    --bg-elev: #110f0d;
+    --card: #14120f;
+    --card-2: #1b1713;
+    --card-3: #241f18;
+    --border: #32291e;
+    --border-hi: #665236;
+    --gold: #c8aa6e;
+    --gold-hi: #f0d79e;
+    --gold-dim: #7f6a44;
+    --text: #ece6da;
+    --text-soft: #cfc6b6;
+    --muted: #93897a;
+    --muted-2: #6c6356;
+    --green: #4df273;
+    --red: #e86868;
+    --amber: #f0b94a;
+    --radius: 6px;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+
+  body {
+    background:
+      radial-gradient(ellipse 85% 42% at 50% -4%, rgba(128, 96, 48, 0.16), transparent 68%),
+      radial-gradient(ellipse 60% 40% at 15% 100%, rgba(78, 56, 30, 0.08), transparent 65%),
+      var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Custom scrollbars */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: #0e0c0a; }
+  ::-webkit-scrollbar-thumb { background: #362c1f; border-radius: 4px; border: 1px solid #1b1611; }
+  ::-webkit-scrollbar-thumb:hover { background: #5a4830; }
+
+  /* Persistent Compact Top Status Bar (leaner, high-signal) */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(12, 10, 9, 0.93);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid #2b2319;
+    box-shadow: 0 2px 16px rgba(0, 0, 0, 0.5);
+  }
+  .topbar-inner {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 7px 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .brand-mark {
+    font-family: Georgia, "Palatino Linotype", "Times New Roman", serif;
+    font-weight: 700;
+    font-size: 13.5px;
+    letter-spacing: 0.6px;
+    color: var(--gold-hi);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 10px;
+    border-right: 1px solid var(--border);
+  }
+  .brand-mark svg { width: 15px; height: 15px; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #171410;
+    border: 1px solid #2e251a;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .pill.league {
+    border-color: rgba(200, 170, 110, 0.35);
+    color: var(--gold-hi);
+    background: rgba(200, 170, 110, 0.08);
+  }
+  .pill.muted { color: var(--muted); }
+  .pill.warn {
+    border-color: rgba(240, 185, 74, 0.45);
+    color: var(--amber);
+    background: rgba(240, 185, 74, 0.1);
+  }
+  .pill.offline {
+    border-color: rgba(232, 104, 104, 0.45);
+    color: #f3a1a1;
+    background: rgba(232, 104, 104, 0.1);
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .status-dot.on {
+    background: var(--green);
+    box-shadow: 0 0 8px rgba(77, 242, 115, 0.75);
+    animation: pulseDot 2.2s ease-in-out infinite;
+  }
+  .status-dot.off {
+    background: var(--red);
+    box-shadow: 0 0 6px rgba(232, 104, 104, 0.45);
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.85); }
+  }
+
+  .quick-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Buttons */
+  button, a.btn-link {
+    font-family: inherit;
+    background: linear-gradient(180deg, #211c16, #171410);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-decoration: none;
+    transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease, transform 0.08s ease;
+    white-space: nowrap;
+  }
+  button svg, a.btn-link svg { width: 13px; height: 13px; flex-shrink: 0; }
+  button:hover, a.btn-link:hover { border-color: var(--gold); color: var(--gold-hi); background: linear-gradient(180deg, #2b241a, #1d1812); }
+  button:active, a.btn-link:active { transform: translateY(1px); }
+  button:disabled { opacity: 0.42; cursor: not-allowed; pointer-events: none; }
+  button.primary {
+    background: linear-gradient(180deg, #3b2f1c, #261e12);
+    border-color: var(--gold);
+    color: var(--gold-hi);
+    box-shadow: inset 0 1px 0 rgba(240, 215, 158, 0.18);
+  }
+  button.primary:hover {
+    background: linear-gradient(180deg, #4b3b23, #312617);
+    box-shadow: 0 0 14px rgba(200, 170, 110, 0.2), inset 0 1px 0 rgba(240, 215, 158, 0.25);
+  }
+  button.ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+  }
+  button.ghost:hover {
+    background: rgba(200, 170, 110, 0.08);
+    border-color: rgba(200, 170, 110, 0.2);
+    color: var(--gold-hi);
+  }
+  button.sm, a.btn-link.sm { padding: 4px 9px; font-size: 11.5px; }
+  .spin { animation: spin 0.9s linear infinite; }
+  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+  /* Main Container */
+  .shell {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 18px 20px 56px;
+    display: grid;
+    gap: 16px;
+  }
+
+  /* Ornate PoE2 Header Frame (Baroque double-scrollwork filigree) */
+  .hero-frame {
+    position: relative;
+    background:
+      radial-gradient(ellipse 70% 120% at 18% 50%, rgba(200, 170, 110, 0.08), transparent 65%),
+      linear-gradient(180deg, #171410 0%, #100e0b 100%);
+    border: 1px solid #6b5638;
+    border-radius: 5px;
+    padding: 20px 30px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    box-shadow:
+      inset 0 0 0 1px rgba(200, 170, 110, 0.14),
+      inset 0 1px 0 rgba(240, 215, 158, 0.16),
+      var(--shadow);
+  }
+  .hero-corner {
+    position: absolute;
+    width: 36px;
+    height: 36px;
+    pointer-events: none;
+    color: #c6a566;
+    opacity: 0.94;
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  }
+  .hero-corner.tl { top: -4px; left: -4px; }
+  .hero-corner.tr { top: -4px; right: -4px; transform: scaleX(-1); }
+  .hero-corner.bl { bottom: -4px; left: -4px; transform: scaleY(-1); }
+  .hero-corner.br { bottom: -4px; right: -4px; transform: scale(-1, -1); }
+
+  .hero-title h1 {
+    margin: 0;
+    font-family: Georgia, "Palatino Linotype", "Times New Roman", serif;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    color: var(--gold-hi);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+  }
+  .hero-title .subtitle {
+    margin-top: 3px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* Navigation Tabs */
+  .nav-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .nav-tab {
+    position: relative;
+    background: rgba(15, 13, 10, 0.85);
+    border: 1px solid #352b1f;
+    color: var(--muted);
+    padding: 8px 14px;
+    border-radius: 4px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .nav-tab:hover {
+    color: var(--gold-hi);
+    border-color: var(--gold-dim);
+  }
+  .nav-tab.active {
+    background: linear-gradient(180deg, #2d2417, #1c160e);
+    border-color: var(--gold);
+    color: var(--gold-hi);
+    box-shadow: inset 0 1px 0 rgba(240, 215, 158, 0.2), 0 0 12px rgba(200, 170, 110, 0.12);
+  }
+  .nav-badge {
+    background: rgba(200, 170, 110, 0.16);
+    border: 1px solid rgba(200, 170, 110, 0.3);
+    color: var(--gold-hi);
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dirty-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 6px var(--amber);
+    display: none;
+  }
+  .dirty-dot.show { display: inline-block; }
+
+  /* Cards & Grid */
+  .panel-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+    gap: 16px;
+  }
+  @media (max-width: 980px) { .panel-grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: linear-gradient(180deg, #151310 0%, #110f0c 100%);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    box-shadow: inset 0 1px 0 rgba(255, 240, 210, 0.03), 0 6px 20px rgba(0, 0, 0, 0.32);
+  }
+  .card-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .card-head h2 {
+    margin: 0;
+    font-family: Georgia, "Palatino Linotype", "Times New Roman", serif;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text);
+    letter-spacing: 0.25px;
+  }
+  .card-head .hint {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .div-inline {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+    vertical-align: -3px;
+    margin-left: 3px;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+  }
+  .div-inline.lg { width: 22px; height: 22px; vertical-align: -4px; }
+
+  .big-val {
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .muted-note {
+    font-size: 11px;
+    color: var(--amber);
+    margin-left: 6px;
+    font-weight: 500;
+  }
+  .delta {
+    font-size: 12.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    margin-right: 10px;
+  }
+  .delta.pos { color: var(--green); }
+  .delta.neg { color: var(--red); }
+  .delta.flat { color: var(--muted); }
+
+  /* Segmented Control */
+  .seg {
+    display: inline-flex;
+    background: #0d0b09;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg button {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 10px;
+    font-size: 11.5px;
+    border-radius: 3px;
+  }
+  .seg button:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
+  .seg button.active {
+    background: #2b2318;
+    border-color: rgba(200, 170, 110, 0.45);
+    color: var(--gold-hi);
+  }
+
+  /* Chart Containers & Tooltips */
+  .chart-box {
+    position: relative;
+    min-height: 226px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .chart-tooltip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 15;
+    background: rgba(15, 13, 10, 0.96);
+    border: 1px solid var(--border-hi);
+    border-radius: 5px;
+    padding: 7px 10px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity 0.1s ease, transform 0.1s ease;
+    font-variant-numeric: tabular-nums;
+  }
+  .chart-tooltip.show { opacity: 1; transform: translateY(0); }
+  .chart-tooltip .tt-title { color: var(--gold-hi); font-weight: 600; margin-bottom: 2px; }
+  .chart-tooltip .tt-sub { color: var(--muted); font-size: 11px; }
+
+  /* Donut Breakdown (240x240, generous legend) */
+  .donut-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    gap: 18px;
+    flex-wrap: wrap;
+    min-height: 244px;
+  }
+  .donut-slice {
+    cursor: pointer;
+    transition: transform 0.16s ease, opacity 0.16s ease, filter 0.16s ease;
+    transform-origin: 120px 120px;
+  }
+  .donut-slice:hover, .donut-slice.active {
+    transform: scale(1.036);
+    filter: brightness(1.12);
+  }
+  .donut-slice.dimmed { opacity: 0.42; }
+  .donut-label {
+    pointer-events: none;
+    fill: #f6f0e3;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 6px rgba(0, 0, 0, 0.7);
+  }
+  .legend-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 5px;
+    min-width: 195px;
+    max-width: 270px;
+    flex: 1;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+    padding: 5px 8px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .legend-item:hover { background: var(--card-2); border-color: var(--border); }
+  .legend-item.active {
+    background: rgba(200, 170, 110, 0.12);
+    border-color: rgba(200, 170, 110, 0.5);
+  }
+  .legend-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .legend-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); }
+  .legend-swatch { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.2); }
+  .legend-val { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--gold-hi); white-space: nowrap; }
+  .legend-pct { color: var(--muted); font-size: 11px; font-weight: 400; margin-left: 4px; }
+
+  /* Filters & Inputs */
+  .filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 10px;
+    align-items: center;
+  }
+  .search-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 220px;
+  }
+  .search-wrap svg {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 2px 6px;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .search-clear:hover { color: var(--gold-hi); background: transparent; }
+
+  input[type="text"], input[type="number"], select {
+    background: #0d0c0a;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    font-family: inherit;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .search-wrap input[type="text"] { width: 100%; padding-left: 32px; padding-right: 28px; }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    outline: none;
+    border-color: var(--gold);
+    box-shadow: 0 0 0 2px rgba(200, 170, 110, 0.14);
+  }
+  input[type="color"] {
+    background: #0d0c0a;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    width: 38px;
+    height: 28px;
+    cursor: pointer;
+    padding: 2px;
+  }
+  input[type="range"] {
+    accent-color: var(--gold);
+    cursor: pointer;
+    height: 5px;
+  }
+
+  /* Collapsible Value Filters Bar */
+  .vfilter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    padding: 11px 14px;
+    margin-bottom: 12px;
+    background: #0f0d0b;
+    border: 1px solid #352b1e;
+    border-radius: 5px;
+  }
+  .vfilter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .vfilter-group input[type="number"] {
+    width: 78px;
+    padding: 4px 7px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .tier-pills { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .tier-pill {
+    padding: 4px 9px;
+    font-size: 11.5px;
+    border-radius: 999px;
+    background: #171410;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .tier-pill.active {
+    background: rgba(200, 170, 110, 0.16);
+    border-color: var(--gold);
+    color: var(--gold-hi);
+  }
+
+  /* Snapshot Table */
+  .table-wrap {
+    max-height: 560px;
+    overflow: auto;
+    border: 1px solid #262018;
+    border-radius: 5px;
+    background: #0f0d0b;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: #171410;
+    text-align: left;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 10px 11px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+    letter-spacing: 0.25px;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  thead th:hover { color: var(--gold-hi); }
+  thead th.sorted { color: var(--gold-hi); }
+  thead th.nosort { cursor: default; }
+  thead th.nosort:hover { color: var(--muted); }
+  td {
+    padding: 9px 11px;
+    border-bottom: 1px solid rgba(255, 240, 210, 0.045);
+    vertical-align: middle;
+  }
+  tbody tr.item-row:hover td { background: rgba(200, 170, 110, 0.055); }
+  tbody tr.item-row.muted-row td { opacity: 0.44; }
+  tbody tr.item-row.muted-row:hover td { opacity: 0.74; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .item-cell { display: flex; align-items: center; gap: 11px; min-width: 190px; }
+  .item-icon-box {
+    width: 34px;
+    height: 34px;
+    border-radius: 4px;
+    background: radial-gradient(circle at 50% 45%, #241f18, #0e0c0a);
+    border: 1px solid #30271d;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+  .item-icon-box img { width: 28px; height: 28px; object-fit: contain; display: block; }
+  .item-fallback {
+    font-family: Georgia, serif;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--gold-dim);
+  }
+  .stash-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: #1b1712;
+    border: 1px solid #32291e;
+    color: var(--text-soft);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .stash-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+  tr.group-row td {
+    background: linear-gradient(180deg, #211c15, #191510);
+    border-top: 1px solid #3f3323;
+    border-bottom: 1px solid #382d1f;
+    color: var(--gold-hi);
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+  }
+  tr.group-row:hover td { background: linear-gradient(180deg, #2a2319, #201b14); }
+  tr.trunc-row td {
+    background: #14120f;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 10px;
+  }
+
+  .eye-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted-2);
+    padding: 4px 6px;
+    border-radius: 4px;
+  }
+  .eye-btn:hover { color: var(--gold-hi); border-color: rgba(200, 170, 110, 0.25); background: rgba(200, 170, 110, 0.08); }
+  .eye-btn.is-hidden { color: var(--amber); }
+
+  .hidden-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(240, 185, 74, 0.1);
+    border: 1px solid rgba(240, 185, 74, 0.35);
+    color: var(--amber);
+    font-size: 11.5px;
+  }
+  .hidden-pill button.inline-link {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--gold-hi);
+    text-decoration: underline;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .hidden-pill button.inline-link:hover { color: #fff; background: transparent; border: none; }
+
+  /* TAB 2: Live PoE2 Stash Slot Simulator & Theme Customizer */
+  .preset-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    background: #0f0d0b;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+  }
+  .preset-label { font-size: 12px; color: var(--muted); font-weight: 600; margin-right: 4px; }
+  .preset-btn { padding: 5px 11px; font-size: 12px; border-radius: 4px; }
+  .preset-swatches { display: inline-flex; gap: 3px; margin-right: 2px; }
+  .preset-swatches i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  .validation-banner {
+    margin-bottom: 14px;
+    padding: 9px 13px;
+    border-radius: 5px;
+    background: rgba(232, 104, 104, 0.12);
+    border: 1px solid rgba(232, 104, 104, 0.45);
+    color: #f6a4a4;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  /* Authentic PoE2 Dark Stone Stash Simulator Frame */
+  .sim-stage {
+    position: relative;
+    background:
+      radial-gradient(ellipse 80% 60% at 50% 45%, rgba(110, 38, 28, 0.13), transparent 70%),
+      repeating-linear-gradient(135deg, rgba(255,255,255,0.012) 0 2px, transparent 2px 9px),
+      linear-gradient(180deg, #1b1715 0%, #120f0e 55%, #0e0c0b 100%);
+    border: 2px solid #493a27;
+    border-radius: 6px;
+    padding: 18px 20px 16px;
+    margin-bottom: 18px;
+    box-shadow:
+      inset 0 0 32px rgba(0, 0, 0, 0.8),
+      inset 0 0 0 1px rgba(200, 170, 110, 0.18),
+      0 8px 26px rgba(0, 0, 0, 0.55);
+  }
+  .sim-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(200, 170, 110, 0.16);
+  }
+  .sim-title { font-family: Georgia, serif; font-size: 14px; color: var(--gold-hi); letter-spacing: 0.4px; }
+  .sim-legend { font-size: 11.5px; color: var(--muted); }
+  .sim-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(112px, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 900px) { .sim-grid { grid-template-columns: repeat(3, minmax(110px, 1fr)); } }
+  @media (max-width: 540px) { .sim-grid { grid-template-columns: repeat(2, minmax(110px, 1fr)); } }
+
+  .sim-slot-col { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+  .poe-cell {
+    position: relative;
+    width: 84px;
+    height: 84px;
+    background: radial-gradient(circle at 50% 45%, #161829 0%, #090a12 72%, #050508 100%);
+    border: 2px solid #4c4132;
+    box-shadow:
+      inset 0 0 0 1px rgba(100, 118, 170, 0.25),
+      inset 0 0 14px rgba(0, 0, 0, 0.9),
+      0 4px 12px rgba(0, 0, 0, 0.65);
+    border-radius: 2px;
+    overflow: hidden;
+    user-select: none;
+  }
+  .poe-cell-art {
+    position: absolute;
+    inset: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .poe-cell-art img {
+    width: 58px;
+    height: 58px;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.85));
+  }
+  .ggg-stack {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: #f4f1ea;
+    text-shadow: 0 1px 2px #000, 1px 0 1px #000, -1px 0 1px #000, 0 -1px 1px #000;
+    line-height: 1;
+    z-index: 3;
+    font-variant-numeric: tabular-nums;
+  }
+  .ggg-roman {
+    position: absolute;
+    bottom: 2px;
+    right: 4px;
+    font-family: Georgia, serif;
+    font-size: 10px;
+    font-weight: 700;
+    color: #b7aa8e;
+    text-shadow: 0 1px 2px #000, 1px 0 2px #000;
+    line-height: 1;
+    z-index: 2;
+    opacity: 0.88;
+  }
+  /* #5 Dual-Corner HUD Overlay inside cell (exact parity with overlay.rs) */
+  .hud-vignette {
+    position: absolute;
+    left: 1px;
+    right: 1px;
+    bottom: 1px;
+    height: 36px;
+    background: radial-gradient(ellipse 46px 32px at 20px 26px, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0.36) 65%, rgba(0,0,0,0) 100%);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .hud-bl {
+    position: absolute;
+    left: 4px;
+    bottom: 2px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    z-index: 5;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    text-shadow:
+      -1px -1px 0 rgba(0,0,0,0.95),
+       1px -1px 0 rgba(0,0,0,0.95),
+      -1px  1px 0 rgba(0,0,0,0.95),
+       1px  1px 0 rgba(0,0,0,0.95),
+       0 1px 3px rgba(0,0,0,0.95);
+  }
+  .hud-bl img { object-fit: contain; display: block; flex-shrink: 0; }
+  .hud-tr {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: rgba(194, 201, 217, 0.85);
+    line-height: 1;
+    z-index: 5;
+    font-variant-numeric: tabular-nums;
+    text-shadow:
+      -1px -1px 0 rgba(0,0,0,0.95),
+       1px -1px 0 rgba(0,0,0,0.95),
+      -1px  1px 0 rgba(0,0,0,0.95),
+       1px  1px 0 rgba(0,0,0,0.95);
+  }
+  .sim-meta { text-align: center; font-size: 11px; line-height: 1.35; }
+  .sim-meta .sim-name {
+    color: var(--text-soft);
+    font-weight: 600;
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sim-meta .sim-calc { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tier-chip {
+    display: inline-block;
+    margin-top: 2px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    border: 1px solid var(--border);
+    background: #14120f;
+  }
+
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+    gap: 14px;
+  }
+  .tier-card {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 15px;
+    display: grid;
+    gap: 11px;
+    align-content: start;
+  }
+  .tier-card h3 {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--gold-hi);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(200, 170, 110, 0.14);
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .field input[type="number"] { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+  .color-control { display: inline-flex; align-items: center; gap: 8px; }
+  .hex-tag {
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12px;
+    color: var(--text-soft);
+    background: #0e0c0a;
+    border: 1px solid var(--border);
+    padding: 3px 7px;
+    border-radius: 4px;
+    text-transform: uppercase;
+  }
+  .slider-control { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
+  .slider-control input[type="range"] { width: 108px; }
+  .slider-val {
+    min-width: 46px;
+    text-align: right;
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+  }
+  .preview-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: #0b0a08;
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    border-radius: 4px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* TAB 3: Screenshots & Split Compare & Diag Folder Browser */
+  .shot-stage {
+    position: relative;
+    background: #080706;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    min-height: 260px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shot-stage img.single-shot { width: 100%; height: auto; display: block; cursor: zoom-in; }
+  .compare-wrap {
+    position: relative;
+    width: 100%;
+    user-select: none;
+    touch-action: none;
+    overflow: hidden;
+    background: #050504;
+  }
+  .compare-wrap img { width: 100%; height: auto; display: block; pointer-events: none; }
+  .compare-top { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .compare-top img { width: 100%; height: 100%; object-fit: fill; }
+  .compare-divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--gold-hi);
+    box-shadow: 0 0 12px rgba(200, 170, 110, 0.85), 0 0 2px #000;
+    cursor: ew-resize;
+    z-index: 6;
+  }
+  .compare-handle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: linear-gradient(180deg, #2d2418, #18130d);
+    border: 2px solid var(--gold-hi);
+    color: var(--gold-hi);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.8);
+  }
+  .compare-badge {
+    position: absolute;
+    top: 12px;
+    padding: 4px 10px;
+    border-radius: 4px;
+    background: rgba(12, 10, 8, 0.84);
+    border: 1px solid rgba(200, 170, 110, 0.4);
+    color: var(--gold-hi);
+    font-size: 11.5px;
+    font-weight: 600;
+    z-index: 5;
+    pointer-events: none;
+  }
+  .compare-badge.left { left: 12px; }
+  .compare-badge.right { right: 12px; }
+
+  .diag-browser {
+    display: grid;
+    grid-template-columns: 330px minmax(0, 1fr);
+    gap: 14px;
+    min-height: 380px;
+  }
+  @media (max-width: 920px) { .diag-browser { grid-template-columns: 1fr; } }
+  .diag-list-pane {
+    background: #0f0d0b;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    display: flex;
+    flex-direction: column;
+    max-height: 520px;
+  }
+  .diag-list-head {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+  .diag-files { overflow: auto; flex: 1; padding: 6px; display: grid; gap: 4px; align-content: start; }
+  .diag-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    background: transparent;
+    text-align: left;
+    width: 100%;
+  }
+  .diag-item:hover { background: var(--card-2); border-color: var(--border); }
+  .diag-item.active {
+    background: rgba(200, 170, 110, 0.12);
+    border-color: rgba(200, 170, 110, 0.55);
+  }
+  .diag-item-main { min-width: 0; flex: 1; }
+  .diag-item-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .diag-item-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .kind-tag {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+  .kind-tag.image { background: rgba(77, 242, 115, 0.12); color: #7ef29a; border: 1px solid rgba(77, 242, 115, 0.3); }
+  .kind-tag.json { background: rgba(200, 170, 110, 0.14); color: var(--gold-hi); border: 1px solid rgba(200, 170, 110, 0.35); }
+  .kind-tag.other { background: rgba(147, 137, 122, 0.14); color: var(--muted); border: 1px solid rgba(147, 137, 122, 0.3); }
+
+  .diag-preview-pane {
+    background: #0d0c0a;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    display: flex;
+    flex-direction: column;
+    max-height: 520px;
+    overflow: hidden;
+  }
+  .diag-preview-bar {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: #15120f;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .diag-preview-body { flex: 1; overflow: auto; padding: 12px; }
+  .diag-preview-body img {
+    max-width: 100%;
+    height: auto;
+    display: block;
+    margin: 0 auto;
+    border-radius: 4px;
+    cursor: zoom-in;
+    border: 1px solid #2b2319;
+  }
+  .diag-summary-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #262018;
+  }
+  .trunc-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px;
+    margin-bottom: 10px;
+    border-radius: 4px;
+    background: rgba(240, 185, 74, 0.1);
+    border: 1px solid rgba(240, 185, 74, 0.4);
+    color: var(--amber);
+    font-size: 12px;
+  }
+  pre.code-view {
+    margin: 0;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text-soft);
+  }
+  .jk { color: #d9bc82; }
+  .js { color: #9cd49c; }
+  .jn { color: #7cc4e8; }
+  .jb { color: #e2997a; }
+  .jl { color: #8c8274; }
+  .jc { color: #7b7062; font-style: italic; }
+
+  /* TAB 4: Map Runs */
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 820px) { .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi-tile {
+    background: linear-gradient(180deg, #191612, #12100d);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 12px 14px;
+  }
+  .kpi-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi-value {
+    margin-top: 4px;
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--gold-hi);
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .kpi-sub { margin-top: 2px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  tr.run-row { cursor: pointer; }
+  tr.run-row:hover td { background: rgba(200, 170, 110, 0.06); }
+  tr.run-row.expanded td { background: rgba(200, 170, 110, 0.09); border-bottom-color: transparent; }
+  tr.run-detail-row td { background: #100e0b; padding: 0; border-bottom: 1px solid #3c3020; }
+  .run-drawer {
+    padding: 14px 18px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 16px;
+    border-top: 1px dashed #2e251a;
+  }
+  @media (max-width: 860px) { .run-drawer { grid-template-columns: 1fr; } }
+  .drawer-section h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--gold);
+  }
+  .mod-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; color: var(--text-soft); }
+  .mod-list li {
+    padding: 4px 8px;
+    background: #161310;
+    border-left: 2px solid var(--gold-dim);
+    border-radius: 0 3px 3px 0;
+  }
+  .loot-list { display: grid; gap: 5px; max-height: 240px; overflow: auto; }
+  .loot-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 9px;
+    background: #161310;
+    border: 1px solid #262018;
+    border-radius: 4px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .loot-row.gain { border-left: 2px solid var(--green); }
+  .loot-row.loss { border-left: 2px solid var(--red); }
+  .corrupt-tag {
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(232, 104, 104, 0.14);
+    border: 1px solid rgba(232, 104, 104, 0.4);
+    color: #f08a8a;
+    margin-left: 6px;
+  }
+
+  /* Lightbox Modal */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: rgba(5, 4, 3, 0.92);
+    backdrop-filter: blur(4px);
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+  }
+  .lightbox-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: #15120f;
+    border: 1px solid var(--border-hi);
+    border-radius: 5px;
+    margin-bottom: 12px;
+  }
+  .lightbox-body { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; }
+  .lightbox-body img.fit { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; border: 1px solid #352b1e; }
+  .lightbox-body img.actual { max-width: none; max-height: none; cursor: zoom-out; border: 1px solid #352b1e; }
+
+  /* Toast Stack */
+  .toast-stack {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 120;
+    display: grid;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    background: linear-gradient(180deg, #241e16, #16120d);
+    border: 1px solid var(--gold);
+    color: var(--gold-hi);
+    padding: 10px 14px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.7);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    animation: toastIn 0.18s ease-out;
+  }
+  .toast.err { border-color: var(--red); color: #f6a0a0; }
+  .toast.warn { border-color: var(--amber); color: #f7d27a; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+  .empty { color: var(--muted); padding: 30px 16px; text-align: center; font-size: 12.5px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<!-- PERSISTENT COMPACT STATUS BAR -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="status-strip">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <polygon points="12 2 21 8.5 18 20 6 20 3 8.5" stroke="#c8aa6e" fill="rgba(200,170,110,0.14)"/>
+          <circle cx="12" cy="12" r="3" fill="#f0d79e"/>
+        </svg>
+        poe2-hud
+      </span>
+      <span class="pill" id="attachPill" title="PoE2 game window attachment status">
+        <span class="status-dot off" id="attachDot"></span>
+        <span id="attachTxt">Connecting...</span>
+      </span>
+      <span class="pill league" id="leagueTxt">Standard</span>
+      <span class="pill" id="ratesTxt">Loading rates...</span>
+      <span class="pill muted" id="zoneTxt">Zone: -</span>
+      <span class="pill muted hidden" id="drawTxt">HUD: 0ms</span>
+    </div>
+    <div class="quick-actions">
+      <button class="primary sm" id="btnQuickShot">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        Take HUD Screenshot
+      </button>
+      <button class="sm" id="btnToggleHud" aria-pressed="true">
+        <span class="status-dot on" id="hudBtnDot"></span>
+        <span id="hudBtnTxt">HUD: ON</span>
+      </button>
+      <button class="sm" id="btnRefreshPrices">
+        <svg id="refreshIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        Refresh Prices
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+  <!-- ORNATE POE2 HEADER FRAME WITH BAROQUE DOUBLE-SCROLLWORK CORNERS -->
+  <section class="hero-frame">
+    <svg class="hero-corner tl" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+      <path d="M2 28V8a6 6 0 0 1 6-6h20"/>
+      <path d="M6 22V11a5 5 0 0 1 5-5h11"/>
+      <path d="M2 16c5.5 0 9-3.5 9-9 0-2.5-2-3.8-4-2.6s-2 4.2.5 5.4c2.4 1.1 5.5-.2 6.8-3.3"/>
+      <path d="M16 2c0 5.5-3.5 9-9 9-2.5 0-3.8-2-2.6-4s4.2-2 5.4.5"/>
+      <circle cx="14.5" cy="14.5" r="1.6" fill="currentColor" stroke="none"/>
+      <circle cx="24" cy="6" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="6" cy="24" r="1.1" fill="currentColor" stroke="none"/>
+    </svg>
+    <svg class="hero-corner tr" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+      <path d="M2 28V8a6 6 0 0 1 6-6h20"/>
+      <path d="M6 22V11a5 5 0 0 1 5-5h11"/>
+      <path d="M2 16c5.5 0 9-3.5 9-9 0-2.5-2-3.8-4-2.6s-2 4.2.5 5.4c2.4 1.1 5.5-.2 6.8-3.3"/>
+      <path d="M16 2c0 5.5-3.5 9-9 9-2.5 0-3.8-2-2.6-4s4.2-2 5.4.5"/>
+      <circle cx="14.5" cy="14.5" r="1.6" fill="currentColor" stroke="none"/>
+      <circle cx="24" cy="6" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="6" cy="24" r="1.1" fill="currentColor" stroke="none"/>
+    </svg>
+    <svg class="hero-corner bl" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+      <path d="M2 28V8a6 6 0 0 1 6-6h20"/>
+      <path d="M6 22V11a5 5 0 0 1 5-5h11"/>
+      <path d="M2 16c5.5 0 9-3.5 9-9 0-2.5-2-3.8-4-2.6s-2 4.2.5 5.4c2.4 1.1 5.5-.2 6.8-3.3"/>
+      <path d="M16 2c0 5.5-3.5 9-9 9-2.5 0-3.8-2-2.6-4s4.2-2 5.4.5"/>
+      <circle cx="14.5" cy="14.5" r="1.6" fill="currentColor" stroke="none"/>
+      <circle cx="24" cy="6" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="6" cy="24" r="1.1" fill="currentColor" stroke="none"/>
+    </svg>
+    <svg class="hero-corner br" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+      <path d="M2 28V8a6 6 0 0 1 6-6h20"/>
+      <path d="M6 22V11a5 5 0 0 1 5-5h11"/>
+      <path d="M2 16c5.5 0 9-3.5 9-9 0-2.5-2-3.8-4-2.6s-2 4.2.5 5.4c2.4 1.1 5.5-.2 6.8-3.3"/>
+      <path d="M16 2c0 5.5-3.5 9-9 9-2.5 0-3.8-2-2.6-4s4.2-2 5.4.5"/>
+      <circle cx="14.5" cy="14.5" r="1.6" fill="currentColor" stroke="none"/>
+      <circle cx="24" cy="6" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="6" cy="24" r="1.1" fill="currentColor" stroke="none"/>
+    </svg>
+
+    <div class="hero-title">
+      <h1 id="heroHeading">Stash Tracker</h1>
+      <div class="subtitle" id="heroSub">See your full stash value, category breakdown, and live item ledger.</div>
+    </div>
+
+    <nav class="nav-tabs" aria-label="Companion Sections">
+      <button class="nav-tab active" data-tab="stash" id="navStash" aria-pressed="true">Stash Tracker</button>
+      <button class="nav-tab" data-tab="theme" id="navTheme" aria-pressed="false">
+        HUD Colors &amp; Thresholds
+        <span class="dirty-dot" id="navDirtyDot" title="Unsaved changes"></span>
+      </button>
+      <button class="nav-tab" data-tab="shots" id="navShots" aria-pressed="false">Screenshots &amp; Diag</button>
+      <button class="nav-tab" data-tab="runs" id="navRuns" aria-pressed="false">
+        Map Runs <span class="nav-badge" id="runCount">0</span>
+      </button>
+    </nav>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- TAB 1: STASH TRACKER -->
+  <!-- ====================================================================== -->
+  <section id="tabStash" style="display:grid;gap:16px;">
+    <div class="panel-grid">
+      <!-- Stash Value Over Time -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Stash Value Over Time</h2>
+            <div class="hint">Total stash value across snapshots.</div>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
+            <div style="display:flex;align-items:baseline;flex-wrap:wrap;justify-content:flex-end;">
+              <span class="delta flat" id="histDelta">0.0d (0.00%)</span>
+              <span class="big-val">
+                <span id="totalVal">0.00</span><span style="color:var(--muted);font-weight:500;font-size:16px;">×</span><img class="div-inline lg" src="/api/div-icon.png" alt="div" />
+              </span>
+              <span class="muted-note hidden" id="totalMutedNote"></span>
+            </div>
+            <div class="seg" id="tfSeg" role="group" aria-label="Chart timeframe">
+              <button data-tf="all" class="active" aria-pressed="true">All</button>
+              <button data-tf="24h" aria-pressed="false">24h</button>
+              <button data-tf="6h" aria-pressed="false">6h</button>
+              <button data-tf="1h" aria-pressed="false">1h</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-box" id="lineChartWrap">
+          <div class="empty">Waiting for stash snapshots...</div>
+        </div>
+      </div>
+
+      <!-- Value Breakdown -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Value Breakdown</h2>
+            <div class="hint">Click any slice or category to filter Snapshot Details.</div>
+          </div>
+          <div id="donutFilterChip"></div>
+        </div>
+        <div class="donut-wrap" id="donutOuter">
+          <div id="donutChartWrap" style="position:relative;"></div>
+          <ul class="legend-list" id="donutLegend"></ul>
+          <div class="chart-tooltip" id="donutTooltip"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Snapshot Details -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Snapshot Details</h2>
+          <div class="hint" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:4px;">
+            <span id="snapTime">Waiting for first stash scan...</span>
+            <span id="hiddenBanner" class="hidden"></span>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <div class="seg" role="group" aria-label="Snapshot view mode">
+            <button id="btnList" class="active" aria-pressed="true">LIST</button>
+            <button id="btnStashes" aria-pressed="false">STASHES</button>
+          </div>
+          <button id="btnValueFilters" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+            Value Filters
+            <span class="nav-badge hidden" id="vfilterCount">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="searchBox" placeholder="Search items..." autocomplete="off" aria-label="Search items" />
+          <button class="search-clear hidden" id="btnClearSearch" aria-label="Clear search" title="Clear search">&times;</button>
+        </div>
+        <select id="stashFilter" aria-label="Filter by stash tab">
+          <option value="">All Stashes</option>
+        </select>
+        <span class="pill muted" id="visibleSummary">0 items</span>
+        <button class="sm ghost hidden" id="btnResetFilters">Reset Filters</button>
+      </div>
+
+      <!-- Collapsible Value Filters Bar -->
+      <div class="vfilter-bar hidden" id="vfilterBar">
+        <label class="vfilter-group">
+          <span>Min Total (d)</span>
+          <input type="number" id="fltMinTotal" step="0.1" min="0" placeholder="0" />
+        </label>
+        <label class="vfilter-group">
+          <span>Min Unit (d)</span>
+          <input type="number" id="fltMinUnit" step="0.05" min="0" placeholder="0" />
+        </label>
+        <div class="vfilter-group">
+          <span>Tier</span>
+          <div class="tier-pills" id="tierPills" role="group" aria-label="Price tier filter">
+            <button class="tier-pill active" data-tier="all" aria-pressed="true">All</button>
+            <button class="tier-pill" data-tier="low" id="pillLow" aria-pressed="false">Low</button>
+            <button class="tier-pill" data-tier="mid" id="pillMid" aria-pressed="false">Mid</button>
+            <button class="tier-pill" data-tier="high" id="pillHigh" aria-pressed="false">High</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap" id="detailsTableWrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="name" id="thName">Item</th>
+              <th data-sort="tab" id="thTab">Stash</th>
+              <th class="num" data-sort="count" id="thCount">Units</th>
+              <th class="num" data-sort="unit_div" id="thUnit">Unit Value</th>
+              <th class="num sorted" data-sort="total_div" id="thTotal">Total Value ▼</th>
+              <th class="nosort" style="width:44px;text-align:center;" title="Mute / exclude item from displayed totals">
+                <svg style="width:14px;height:14px;vertical-align:-2px;opacity:0.75;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="detailsBody">
+            <tr><td colspan="6" class="empty">Open any specialty stash tab in PoE2 to populate.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- TAB 2: HUD COLORS & THRESHOLDS -->
+  <!-- ====================================================================== -->
+  <section id="tabTheme" class="card hidden">
+    <div class="card-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>HUD Colors, Thresholds &amp; Icon Sizes</h2>
+          <span class="pill warn hidden" id="themeDirtyBadge">Unsaved changes</span>
+        </div>
+        <div class="hint">Tune the live #5 Dual-Corner Direct2D overlay. Changes persist to settings.json and redraw immediately.</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button id="btnResetTheme">Reset Defaults</button>
+        <button class="primary" id="btnSaveTheme">Apply &amp; Save to Live HUD</button>
+      </div>
+    </div>
+
+    <div class="validation-banner hidden" id="themeValidationMsg" role="alert"></div>
+
+    <!-- One-Click Theme Presets -->
+    <div class="preset-bar">
+      <span class="preset-label">Presets:</span>
+      <button class="preset-btn" data-preset="default">
+        <span class="preset-swatches"><i style="background:#adb0ba"></i><i style="background:#fff078"></i><i style="background:#4df273"></i></span>
+        PoE2 Default
+      </button>
+      <button class="preset-btn" data-preset="contrast">
+        <span class="preset-swatches"><i style="background:#d8dce6"></i><i style="background:#ffcf33"></i><i style="background:#2bff88"></i></span>
+        High Contrast
+      </button>
+      <button class="preset-btn" data-preset="emerald">
+        <span class="preset-swatches"><i style="background:#9ba39d"></i><i style="background:#e8c468"></i><i style="background:#3ee68a"></i></span>
+        Emerald &amp; Gold
+      </button>
+      <button class="preset-btn" data-preset="ice">
+        <span class="preset-swatches"><i style="background:#9fb1c4"></i><i style="background:#7ad7ff"></i><i style="background:#78ffba"></i></span>
+        Clean Ice
+      </button>
+    </div>
+
+    <!-- Live Interactive PoE2 Stash Slot Simulator -->
+    <div class="sim-stage">
+      <div class="sim-header">
+        <span class="sim-title">Live Interactive PoE2 Stash Slot Simulator (#5 Dual-Corner HUD)</span>
+        <span class="sim-legend">Top-left: GGG stack · Top-right: unit hint · Bottom-left: HUD Divine total · Bottom-right: GGG badge</span>
+      </div>
+      <div class="sim-grid" id="simGrid"></div>
+    </div>
+
+    <!-- Individual Tier Cards & Visibility Filters -->
+    <div class="theme-grid">
+      <div class="tier-card">
+        <h3>
+          <span>Low Tier (Small)</span>
+          <span class="preview-pill" id="prevLow"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> .45</span>
+        </h3>
+        <div class="field">
+          <span>Applies below</span>
+          <strong id="lowRangeTxt" style="color:var(--text);font-variant-numeric:tabular-nums;">&lt; 1.0d</strong>
+        </div>
+        <div class="field">
+          <span>Color</span>
+          <span class="color-control">
+            <span class="hex-tag" id="tLowHex">#ADB0BA</span>
+            <input type="color" id="tLowColor" aria-label="Low tier color" />
+          </span>
+        </div>
+        <div class="field">
+          <span>Font / Icon Size</span>
+          <div class="slider-control">
+            <input type="range" id="tLowSize" min="8" max="20" step="0.5" aria-label="Low tier font size" />
+            <span class="slider-val" id="tLowSizeVal">10.0 px</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="tier-card">
+        <h3>
+          <span>Mid Tier (Medium)</span>
+          <span class="preview-pill" id="prevMid"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> 2.55</span>
+        </h3>
+        <div class="field">
+          <span>Min Threshold (div)</span>
+          <input type="number" id="tMidThresh" step="0.1" min="0" aria-label="Mid tier minimum threshold" />
+        </div>
+        <div class="field">
+          <span>Color</span>
+          <span class="color-control">
+            <span class="hex-tag" id="tMidHex">#FFF078</span>
+            <input type="color" id="tMidColor" aria-label="Mid tier color" />
+          </span>
+        </div>
+        <div class="field">
+          <span>Font / Icon Size</span>
+          <div class="slider-control">
+            <input type="range" id="tMidSize" min="8" max="22" step="0.5" aria-label="Mid tier font size" />
+            <span class="slider-val" id="tMidSizeVal">12.0 px</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="tier-card">
+        <h3>
+          <span>High Tier (Large)</span>
+          <span class="preview-pill" id="prevHigh"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> 90.5</span>
+        </h3>
+        <div class="field">
+          <span>Above Threshold (div)</span>
+          <input type="number" id="tHighThresh" step="0.5" min="0" aria-label="High tier threshold" />
+        </div>
+        <div class="field">
+          <span>Color</span>
+          <span class="color-control">
+            <span class="hex-tag" id="tHighHex">#4DF273</span>
+            <input type="color" id="tHighColor" aria-label="High tier color" />
+          </span>
+        </div>
+        <div class="field">
+          <span>Font / Icon Size</span>
+          <div class="slider-control">
+            <input type="range" id="tHighSize" min="8" max="24" step="0.5" aria-label="High tier font size" />
+            <span class="slider-val" id="tHighSizeVal">13.5 px</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="tier-card">
+        <h3><span>Visibility Filters</span></h3>
+        <div class="field">
+          <span>Hide stacks below (div)</span>
+          <input type="number" id="tFloor" step="0.05" min="0" aria-label="Hide stacks below div" />
+        </div>
+        <div class="field">
+          <span>Top-right unit hint &ge; (div)</span>
+          <input type="number" id="tUnitMin" step="0.05" min="0" aria-label="Top-right unit hint minimum div" />
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:2px;">
+          The bottom-left price &amp; top-right unit hint stay clear of GGG's top-left stack count and bottom-right item badge.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- TAB 3: SCREENSHOTS & DIAG FOLDER -->
+  <!-- ====================================================================== -->
+  <section id="tabShots" class="hidden" style="display:grid;gap:16px;">
+    <!-- Top Live Screenshot Viewer -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Live HUD Screenshot &amp; Compare</h2>
+          <div class="hint" id="shotStatus">Capture what poe2-hud is rendering over PoE2 right now (or press Alt+Shift+F in game).</div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <div class="seg" id="shotModeSeg" role="group" aria-label="Screenshot view mode">
+            <button data-mode="hud" class="active" aria-pressed="true">With HUD</button>
+            <button data-mode="raw" aria-pressed="false">Clean Game</button>
+            <button data-mode="split" aria-pressed="false">Split Compare</button>
+          </div>
+          <button class="primary" id="btnCaptureTab">Capture Now</button>
+          <button id="btnOpenDiagTab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            Open in Explorer
+          </button>
+        </div>
+      </div>
+      <div class="shot-stage" id="shotWrap">
+        <span class="empty">Click "Capture Now" or press Alt+Shift+F in game.</span>
+      </div>
+    </div>
+
+    <!-- Diag Folder Browser -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Diag Folder Browser</h2>
+          <div class="hint">Inspect captured screenshots and diagnostic JSON/JSONL reports directly from your local diag folder.</div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <div class="seg" id="diagKindSeg" role="group" aria-label="Diag file filter">
+            <button data-kind="all" class="active" aria-pressed="true">All</button>
+            <button data-kind="image" aria-pressed="false">Images</button>
+            <button data-kind="json" aria-pressed="false">JSON</button>
+          </div>
+          <button class="sm" id="btnRefreshDiag">Refresh List</button>
+        </div>
+      </div>
+
+      <div class="diag-browser">
+        <div class="diag-list-pane">
+          <div class="diag-list-head">
+            <span style="font-size:12px;color:var(--muted);font-weight:600;" id="diagCountTxt">0 files</span>
+            <span style="font-size:11px;color:var(--muted-2);">Newest first</span>
+          </div>
+          <div class="diag-files" id="diagFilesList">
+            <div class="empty">Loading diag files...</div>
+          </div>
+        </div>
+
+        <div class="diag-preview-pane">
+          <div class="diag-preview-bar">
+            <span id="diagPreviewTitle" style="font-weight:600;color:var(--gold-hi);">Select a file to inspect</span>
+            <div style="display:flex;gap:6px;align-items:center;" id="diagPreviewActions"></div>
+          </div>
+          <div class="diag-preview-body" id="diagPreviewBody">
+            <div class="empty">Select any image or JSON file on the left to preview it here.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- TAB 4: MAP RUNS (runs.jsonl) -->
+  <!-- ====================================================================== -->
+  <section id="tabRuns" class="card hidden">
+    <div class="card-head">
+      <div>
+        <h2>Per-Map Runs</h2>
+        <div class="hint">Current session runs (appended to runs.jsonl). Click any run row to inspect Waystone mods, Tablets, and itemized Loot Delta.</div>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi-tile">
+        <div class="kpi-label">Session Pace</div>
+        <div class="kpi-value" id="kpiPace">0.0 d/hr</div>
+        <div class="kpi-sub" id="kpiPaceSub">Active map time only</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">Total Net</div>
+        <div class="kpi-value" id="kpiNet">0.00 <img class="div-inline" src="/api/div-icon.png" alt="d" /></div>
+        <div class="kpi-sub" id="kpiGrossCost">Gross 0.0d · Cost 0.0d</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">Maps Completed</div>
+        <div class="kpi-value" id="kpiMaps">0</div>
+        <div class="kpi-sub" id="kpiWinRate">Profitable runs: -</div>
+      </div>
+      <div class="kpi-tile">
+        <div class="kpi-label">Avg Active Time</div>
+        <div class="kpi-value" id="kpiAvgTime">0.0m</div>
+        <div class="kpi-sub" id="kpiTotalTime">Total: 0.0m</div>
+      </div>
+    </div>
+
+    <div class="table-wrap" style="max-height:560px;">
+      <table>
+        <thead>
+          <tr>
+            <th class="nosort" style="width:28px;"></th>
+            <th class="nosort">Area</th>
+            <th class="nosort">Waystone</th>
+            <th class="num nosort">Active Time</th>
+            <th class="num nosort">Gross</th>
+            <th class="num nosort">Cost</th>
+            <th class="num nosort">Net</th>
+            <th class="num nosort">Pace</th>
+          </tr>
+        </thead>
+        <tbody id="runsBody">
+          <tr><td colspan="8" class="empty">No completed map runs recorded yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<!-- LIGHTBOX MODAL -->
+<div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Image Zoom Preview">
+  <div class="lightbox-bar">
+    <span id="lightboxTitle" style="font-weight:600;color:var(--gold-hi);">Screenshot</span>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button class="sm" id="btnLightboxZoom">1:1 Actual Size</button>
+      <button class="sm" id="btnLightboxClose">Close (Esc)</button>
+    </div>
+  </div>
+  <div class="lightbox-body" id="lightboxBody">
+    <img id="lightboxImg" class="fit" alt="Zoomed preview" />
+  </div>
+</div>
+
+<!-- TOAST STACK -->
+<div class="toast-stack" id="toastStack"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const PALETTE = [
+    '#9c8865', '#9d5b49', '#5d8567', '#527a96',
+    '#b59867', '#7b6796', '#94734d', '#4f8580',
+    '#8f606f', '#6d7f57'
+  ];
+
+  const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+  const MAX_HIGHLIGHT_BYTES = 512 * 1024;
+  const LIST_TRUNC_LIMIT = 200;
+  const GROUP_TRUNC_LIMIT = 120;
+
+  const THEME_PRESETS = {
+    default: {
+      floorDiv: 0.0,
+      theme: {
+        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
+        lowColor: '#adb0ba', midColor: '#fff078', highColor: '#4df273',
+        lowSize: 10.0, midSize: 12.0, highSize: 13.5, unitHintMinDiv: 0.25
+      }
+    },
+    contrast: {
+      floorDiv: 0.05,
+      theme: {
+        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
+        lowColor: '#d8dce6', midColor: '#ffcf33', highColor: '#2bff88',
+        lowSize: 10.5, midSize: 12.5, highSize: 14.5, unitHintMinDiv: 0.25
+      }
+    },
+    emerald: {
+      floorDiv: 0.0,
+      theme: {
+        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
+        lowColor: '#9ba39d', midColor: '#e8c468', highColor: '#3ee68a',
+        lowSize: 10.0, midSize: 12.0, highSize: 14.0, unitHintMinDiv: 0.2
+      }
+    },
+    ice: {
+      floorDiv: 0.0,
+      theme: {
+        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
+        lowColor: '#9fb1c4', midColor: '#7ad7ff', highColor: '#78ffba',
+        lowSize: 10.0, midSize: 12.0, highSize: 13.5, unitHintMinDiv: 0.25
+      }
+    }
+  };
+
+  // Sample stash items for the Live Interactive PoE2 Stash Slot Simulator
+  // Includes 0.04d Regal Orb stack so floor-filter presets (e.g. 0.05d) immediately demonstrate HIDDEN state
+  const SIM_ITEMS = [
+    { name: 'Regal Orb', count: 2, unit: 0.02, roman: null },
+    { name: 'Exalted Orb', count: 18, unit: 0.025, roman: null },
+    { name: 'Omen of Sinistral Annulment', count: 3, unit: 0.85, roman: null },
+    { name: "Perfect Jeweller's Orb", count: 1, unit: 3.40, roman: 'III' },
+    { name: 'Divine Orb', count: 14, unit: 1.00, roman: null },
+    { name: 'Omen of Dextral Erasure', count: 5, unit: 18.10, roman: null }
+  ];
+
+  // State
+  let latest = null;
+  let activeTab = 'stash';
+  let timeframe = 'all';
+  let listMode = 'list';
+  let sortKey = 'total_div';
+  let sortDir = -1;
+  let collapsedTabs = new Set();
+  let expandedRunIds = new Set();
+  let tierFilter = 'all';
+  let showMutedRows = false;
+  let showAllRows = false;
+  let hiddenItems = loadHiddenItems();
+
+  let themeInitialized = false;
+  let themeDirty = false;
+  let serverThemeBaseline = null;
+  let simNodes = [];
+
+  let shotMode = 'hud';
+  let splitPct = 50;
+  let lastDiagSeq = -1;
+  let shotNonce = Date.now();
+  let shotGen = 0;
+
+  let diagFiles = [];
+  let diagKindFilter = 'all';
+  let selectedDiagFile = null;
+  let lastDiagCopyRaw = '';
+  let diagGen = 0;
+
+  // Render signatures to prevent polling from clobbering DOM / scroll / focus
+  let sigHistory = '';
+  let sigDonut = '';
+  let sigDetails = '';
+  let sigRuns = '';
+
+  const $ = id => document.getElementById(id);
+
+  // Helpers & Sanitizers
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeHex(c, fb) {
+    return (typeof c === 'string' && HEX_RE.test(c)) ? c.toLowerCase() : fb;
+  }
+
+  function sanitizeTheme(raw) {
+    const d = THEME_PRESETS.default.theme;
+    const t = raw || d;
+    const num = (v, fb, lo, hi) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fb;
+      return Math.min(hi, Math.max(lo, n));
+    };
+    const midT = num(t.midThresholdDiv, d.midThresholdDiv, 0, 1e9);
+    const highT = Math.max(midT, num(t.highThresholdDiv, d.highThresholdDiv, 0, 1e9));
+    return {
+      midThresholdDiv: midT,
+      highThresholdDiv: highT,
+      lowColor: safeHex(t.lowColor, d.lowColor),
+      midColor: safeHex(t.midColor, d.midColor),
+      highColor: safeHex(t.highColor, d.highColor),
+      lowSize: num(t.lowSize, d.lowSize, 8, 24),
+      midSize: num(t.midSize, d.midSize, 8, 24),
+      highSize: num(t.highSize, d.highSize, 8, 24),
+      unitHintMinDiv: num(t.unitHintMinDiv, d.unitHintMinDiv, 0, 1e9)
+    };
+  }
+
+  function loadHiddenItems() {
+    try {
+      const raw = localStorage.getItem('poe2hud.hiddenItems');
+      const arr = JSON.parse(raw || '[]');
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function saveHiddenItems() {
+    try {
+      localStorage.setItem('poe2hud.hiddenItems', JSON.stringify([...hiddenItems]));
+    } catch {}
+  }
+
+  function itemHiddenKey(tab, name) {
+    return tab + '\u0000' + name;
+  }
+
+  function fmtDiv(v) {
+    const n = Number(v) || 0;
+    const abs = Math.abs(n);
+    if (abs >= 1000) return n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+    if (abs >= 100) return n.toFixed(0);
+    if (abs >= 10) return n.toFixed(1);
+    return n.toFixed(2);
+  }
+
+  // Exact match to Rust `fmt_compact_num` in poe2-core/src/engine.rs
+  function fmtCompactNum(v) {
+    const n = Math.max(0, Number(v) || 0);
+    if (n >= 100) return String(Math.round(n));
+    if (n >= 10) return n.toFixed(1);
+    if (n >= 1) return n.toFixed(2);
+    const s = n.toFixed(2);
+    return s.startsWith('0') ? s.slice(1) : s;
+  }
+
+  function fmtAxisDiv(v) {
+    if (v === 0) return '0div';
+    if (v >= 1000) {
+      const k = v / 1000;
+      return (Math.abs(k - Math.round(k)) < 0.05 ? Math.round(k) : Number(k.toFixed(1))) + 'Kdiv';
+    }
+    if (v >= 10) return Math.round(v) + 'div';
+    if (v >= 1) return Number(v.toFixed(1)) + 'div';
+    return Number(v.toFixed(2)) + 'div';
+  }
+
+  function fmtQty(n) {
+    const v = Number(n) || 0;
+    return v >= 1000 ? (v / 1000).toFixed(1) + 'K' : String(v);
+  }
+
+  function fmtBytes(b) {
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+    if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+    return b + ' B';
+  }
+
+  function fmtTimeShort(ms, spanMs) {
+    const d = new Date(ms);
+    if (spanMs > 36 * 3600 * 1000) {
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function activeTheme() {
+    return sanitizeTheme(latest?.theme);
+  }
+
+  function classifyTier(val, th) {
+    const t = th ? sanitizeTheme(th) : activeTheme();
+    if (val > t.highThresholdDiv) return 'high';
+    if (val >= t.midThresholdDiv) return 'mid';
+    return 'low';
+  }
+
+  function colorFor(val, th) {
+    const t = th ? sanitizeTheme(th) : activeTheme();
+    const tier = classifyTier(val, t);
+    if (tier === 'high') return safeHex(t.highColor, '#4df273');
+    if (tier === 'mid') return safeHex(t.midColor, '#fff078');
+    return safeHex(t.lowColor, '#adb0ba');
+  }
+
+  function toast(msg, level = 'ok') {
+    const stack = $('toastStack');
+    const el = document.createElement('div');
+    el.className = 'toast' + (level === 'err' ? ' err' : level === 'warn' ? ' warn' : '');
+    el.textContent = msg;
+    stack.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(8px)';
+      el.style.transition = 'opacity 0.2s, transform 0.2s';
+      setTimeout(() => el.remove(), 220);
+    }, 3000);
+  }
+
+  // Compute effective stash totals excluding muted items (so Hero Total & Donut stay synchronized)
+  function computeEffectiveStash(stashMap) {
+    const tabs = [];
+    let totalDiv = 0;
+    let mutedCount = 0;
+    for (const [kind, tab] of Object.entries(stashMap || {})) {
+      let tabTotal = 0;
+      let visibleCount = 0;
+      for (const it of (tab.items || [])) {
+        if (hiddenItems.has(itemHiddenKey(kind, it.name))) {
+          mutedCount++;
+          continue;
+        }
+        tabTotal += Number(it.total_div) || 0;
+        visibleCount++;
+      }
+      if (tabTotal > 0) {
+        tabs.push({ kind, total_div: tabTotal, itemCount: visibleCount });
+        totalDiv += tabTotal;
+      }
+    }
+    tabs.sort((a, b) => b.total_div - a.total_div);
+    return { tabs, totalDiv, mutedCount };
+  }
+
+  // Tab Switching
+  const TAB_TITLES = {
+    stash: ['Stash Tracker', 'See your full stash value, category breakdown, and live item ledger.'],
+    theme: ['HUD Colors & Thresholds', 'Customize the #5 Dual-Corner Direct2D overlay live with instant simulator preview.'],
+    shots: ['Screenshots & Diag Folder', 'Compare Clean Game vs Live HUD captures and inspect local diagnostic JSON files.'],
+    runs:  ['Map Runs Ledger', 'Current session profit pace, waystone & tablet modifiers, and itemized per-map loot deltas.']
+  };
+
+  function showTab(name) {
+    activeTab = name;
+    for (const t of ['stash', 'theme', 'shots', 'runs']) {
+      const cap = t[0].toUpperCase() + t.slice(1);
+      $('tab' + cap).classList.toggle('hidden', t !== name);
+      const navBtn = $('nav' + cap);
+      navBtn.classList.toggle('active', t === name);
+      navBtn.setAttribute('aria-pressed', String(t === name));
+    }
+    const [h, sub] = TAB_TITLES[name] || TAB_TITLES.stash;
+    $('heroHeading').textContent = h;
+    $('heroSub').textContent = sub;
+    if (name === 'shots') {
+      loadDiagFiles();
+      renderShotViewer();
+    }
+  }
+
+  // API Helpers (with CSRF protection header)
+  async function postCmd(url, okMsg) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'X-Poe2-Hud': '1' }
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (okMsg) toast(okMsg);
+      setTimeout(() => poll(false), 200);
+      return true;
+    } catch (e) {
+      toast('Action failed: ' + e.message, 'err');
+      return false;
+    }
+  }
+
+  async function takeScreenshot() {
+    if (!latest || !latest.poe_attached) {
+      toast('PoE2 window is not attached — launch or focus PoE2 before capturing.', 'warn');
+      return;
+    }
+    $('shotStatus').textContent = 'Capturing live HUD & clean game frame...';
+    const prevSeq = lastDiagSeq;
+    const ok = await postCmd('/api/screenshot', 'Capture requested...');
+    if (!ok) return;
+    showTab('shots');
+
+    let tries = 0;
+    const check = async () => {
+      tries++;
+      await poll(false);
+      // poll() already refreshes shot viewer & diag files when diag_seq advances
+      if (lastDiagSeq !== prevSeq) {
+        toast('Screenshot captured!');
+        return;
+      }
+      if (tries >= 8) {
+        $('shotStatus').textContent = 'Capture timed out — ensure PoE2 is visible and unobstructed.';
+        toast('Capture timed out — is PoE2 visible?', 'warn');
+        return;
+      }
+      setTimeout(check, 350);
+    };
+    setTimeout(check, 350);
+  }
+
+  // =========================================================================
+  // TAB 1A: STASH VALUE OVER TIME (Monotone Cubic Spline SVG Area Chart)
+  // =========================================================================
+  function filterHistoryByTimeframe(history) {
+    const arr = Array.isArray(history) ? history : [];
+    if (!arr.length || timeframe === 'all') return arr;
+    const msMap = { '1h': 3600e3, '6h': 6 * 3600e3, '24h': 24 * 3600e3 };
+    const cutoff = Date.now() - (msMap[timeframe] || 0);
+    const filtered = arr.filter(p => Date.parse(p.timestamp) >= cutoff);
+    return filtered.length ? filtered : arr.slice(-1);
+  }
+
+  // Clean 3-step Y-axis scale supporting both <1d and multi-Kd stashes
+  function niceTickStep(rawMax) {
+    const target = Math.max(0.03, rawMax * 1.1) / 3;
+    const mag = Math.pow(10, Math.floor(Math.log10(target)));
+    const norm = target / mag;
+    for (const mult of [1, 2, 2.5, 5, 10]) {
+      if (norm <= mult) return mult * mag;
+    }
+    return 10 * mag;
+  }
+
+  // Monotone Fritsch-Carlson cubic spline clamped >= baselineY (never dips below 0!)
+  function buildMonotonePath(coords, baselineY) {
+    const n = coords.length;
+    if (n === 0) return '';
+    if (n === 1) return `M${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)}`;
+    if (n === 2) {
+      return `M${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)} L${coords[1].x.toFixed(1)},${coords[1].y.toFixed(1)}`;
+    }
+    const dx = new Array(n - 1);
+    const dy = new Array(n - 1);
+    const m = new Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      dx[i] = coords[i + 1].x - coords[i].x;
+      dy[i] = coords[i + 1].y - coords[i].y;
+      m[i] = dx[i] > 1e-6 ? dy[i] / dx[i] : 0;
+    }
+    const tangents = new Array(n).fill(0);
+    tangents[0] = m[0];
+    tangents[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      if (m[i - 1] * m[i] <= 0) tangents[i] = 0;
+      else tangents[i] = (m[i - 1] + m[i]) * 0.5;
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(m[i]) < 1e-9) {
+        tangents[i] = 0;
+        tangents[i + 1] = 0;
+      } else {
+        const a = tangents[i] / m[i];
+        const b = tangents[i + 1] / m[i];
+        const s = a * a + b * b;
+        if (s > 9) {
+          const t = 3 / Math.sqrt(s);
+          tangents[i] = t * a * m[i];
+          tangents[i + 1] = t * b * m[i];
+        }
+      }
+    }
+    const clampY = y => Math.min(baselineY, y);
+    let d = `M${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const h = dx[i];
+      if (h <= 1e-6) {
+        d += ` L${coords[i + 1].x.toFixed(1)},${coords[i + 1].y.toFixed(1)}`;
+        continue;
+      }
+      const c1x = coords[i].x + h / 3;
+      const c1y = clampY(coords[i].y + (tangents[i] * h) / 3);
+      const c2x = coords[i + 1].x - h / 3;
+      const c2y = clampY(coords[i + 1].y - (tangents[i + 1] * h) / 3);
+      d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${coords[i + 1].x.toFixed(1)},${coords[i + 1].y.toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function renderHistory(history, stashMap, rawTotal) {
+    const eff = computeEffectiveStash(stashMap);
+    const hasStash = Object.keys(stashMap || {}).length > 0;
+    const displayTotal = hasStash ? eff.totalDiv : (rawTotal || 0);
+
+    const rawPts = filterHistoryByTimeframe(history);
+    const sig = timeframe + '|' + eff.mutedCount + '|' + Math.round(displayTotal * 100) + '|' + rawPts.length + '|' +
+      (rawPts.length ? rawPts[0].timestamp + ':' + rawPts[rawPts.length - 1].timestamp + ':' + rawPts[rawPts.length - 1].total_div : '');
+    if (sig === sigHistory) return;
+    sigHistory = sig;
+
+    $('totalVal').textContent = fmtDiv(displayTotal);
+    const mutedNote = $('totalMutedNote');
+    if (eff.mutedCount > 0) {
+      mutedNote.textContent = `(excl. ${eff.mutedCount} muted)`;
+      mutedNote.classList.remove('hidden');
+    } else {
+      mutedNote.classList.add('hidden');
+    }
+
+    const wrap = $('lineChartWrap');
+    const pts = rawPts
+      .map(p => ({ t: Date.parse(p.timestamp), ts: p.timestamp, v: Math.max(0, Number(p.total_div) || 0) }))
+      .filter(p => Number.isFinite(p.t));
+
+    if (!pts.length && displayTotal > 0) {
+      pts.push({ t: Date.now(), ts: new Date().toISOString(), v: displayTotal });
+    }
+
+    const dEl = $('histDelta');
+    if (!pts.length) {
+      dEl.className = 'delta flat';
+      dEl.textContent = '0.0d (0.00%)';
+      wrap.innerHTML = '<div class="empty">Open any specialty stash tab in PoE2 to begin tracking stash value history.</div>';
+      return;
+    }
+
+    const firstV = pts[0].v;
+    const lastV = pts[pts.length - 1].v;
+    const diff = lastV - firstV;
+    const pct = firstV > 0 ? (diff / firstV) * 100 : 0;
+    dEl.className = 'delta ' + (diff > 0.005 ? 'pos' : diff < -0.005 ? 'neg' : 'flat');
+    dEl.textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}d (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
+
+    const W = 560, H = 212, padL = 58, padR = 16, padT = 16, padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const baselineY = padT + plotH;
+
+    const tickStep = niceTickStep(Math.max(...pts.map(p => p.v), displayTotal || 0));
+    const maxV = tickStep * 3;
+
+    const tMin = pts[0].t;
+    const tMax = pts[pts.length - 1].t;
+    const tSpan = tMax - tMin;
+
+    const coords = pts.map((p, i) => {
+      let x;
+      if (pts.length === 1) x = padL + plotW * 0.5;
+      else if (tSpan > 0) x = padL + ((p.t - tMin) / tSpan) * plotW;
+      else x = padL + (i / (pts.length - 1)) * plotW;
+      const y = padT + (1 - Math.min(1, p.v / maxV)) * plotH;
+      return { ...p, x, y };
+    });
+
+    // Y gridlines (0, 1*step, 2*step, 3*step) + crisp Y-axis spine
+    const yTicks = [0, 1, 2, 3].map(idx => {
+      const val = tickStep * idx;
+      const y = padT + (1 - idx / 3) * plotH;
+      return `
+        <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${idx === 0 ? '#3f3425' : '#262018'}" ${idx === 0 ? '' : 'stroke-dasharray="3 4"'} />
+        <line x1="${padL - 4}" y1="${y.toFixed(1)}" x2="${padL}" y2="${y.toFixed(1)}" stroke="#3f3425" />
+        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="#8a7f70" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums;">${esc(fmtAxisDiv(val))}</text>`;
+    }).join('');
+    const ySpine = `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${baselineY}" stroke="#3f3425" stroke-width="1" />`;
+
+    // X-axis ticks
+    let xTicks = '';
+    if (coords.length === 1) {
+      xTicks = `<text x="${coords[0].x.toFixed(1)}" y="${H - 8}" fill="#8a7f70" font-size="11" text-anchor="middle">${esc(fmtTimeShort(coords[0].t, 0))}</text>`;
+    } else {
+      const tickCount = Math.min(5, coords.length);
+      for (let k = 0; k < tickCount; k++) {
+        const frac = tickCount === 1 ? 0 : k / (tickCount - 1);
+        const x = padL + frac * plotW;
+        const tsVal = tSpan > 0 ? (tMin + frac * tSpan) : coords[Math.round(frac * (coords.length - 1))].t;
+        const anchor = k === 0 ? 'start' : k === tickCount - 1 ? 'end' : 'middle';
+        xTicks += `<line x1="${x.toFixed(1)}" y1="${baselineY}" x2="${x.toFixed(1)}" y2="${baselineY + 4}" stroke="#3f3425" />`;
+        xTicks += `<text x="${x.toFixed(1)}" y="${H - 8}" fill="#8a7f70" font-size="11" text-anchor="${anchor}">${esc(fmtTimeShort(tsVal, tSpan))}</text>`;
+      }
+    }
+
+    let lineD = '';
+    let areaD = '';
+    if (coords.length === 1) {
+      const y = coords[0].y.toFixed(1);
+      lineD = `M${padL},${y} L${W - padR},${y}`;
+      areaD = `${lineD} L${W - padR},${baselineY} L${padL},${baselineY} Z`;
+    } else {
+      lineD = buildMonotonePath(coords, baselineY);
+      areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${baselineY} L${coords[0].x.toFixed(1)},${baselineY} Z`;
+    }
+
+    const singleDot = coords.length === 1
+      ? `<circle cx="${coords[0].x.toFixed(1)}" cy="${coords[0].y.toFixed(1)}" r="4.5" fill="#f0d79e" stroke="#14120f" stroke-width="2"/>`
+      : '';
+
+    wrap.innerHTML = `
+      <svg id="lineSvg" viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;overflow:visible;">
+        <defs>
+          <linearGradient id="gGoldArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#c8aa6e" stop-opacity="0.34"/>
+            <stop offset="75%" stop-color="#c8aa6e" stop-opacity="0.06"/>
+            <stop offset="100%" stop-color="#c8aa6e" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        ${yTicks}
+        ${ySpine}
+        ${xTicks}
+        <path d="${areaD}" fill="url(#gGoldArea)" />
+        <path d="${lineD}" fill="none" stroke="#c8aa6e" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+        ${singleDot}
+        <line id="hcLine" x1="0" y1="${padT}" x2="0" y2="${baselineY}" stroke="rgba(240,215,158,0.55)" stroke-dasharray="3 3" visibility="hidden" />
+        <circle id="hcDot" cx="0" cy="0" r="4.5" fill="#f0d79e" stroke="#14120f" stroke-width="2" visibility="hidden" />
+        <rect id="hcCatch" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />
+      </svg>
+      <div class="chart-tooltip" id="lineTooltip"></div>`;
+
+    const svg = $('lineSvg');
+    const catchRect = $('hcCatch');
+    const hcLine = $('hcLine');
+    const hcDot = $('hcDot');
+    const tt = $('lineTooltip');
+
+    catchRect.addEventListener('mousemove', e => {
+      const rect = svg.getBoundingClientRect();
+      const mx = ((e.clientX - rect.left) / rect.width) * W;
+      let best = coords[0];
+      let bestDist = Infinity;
+      for (const c of coords) {
+        const d = Math.abs(c.x - mx);
+        if (d < bestDist) { bestDist = d; best = c; }
+      }
+      hcLine.setAttribute('x1', best.x.toFixed(1));
+      hcLine.setAttribute('x2', best.x.toFixed(1));
+      hcLine.setAttribute('visibility', 'visible');
+      hcDot.setAttribute('cx', best.x.toFixed(1));
+      hcDot.setAttribute('cy', best.y.toFixed(1));
+      hcDot.setAttribute('visibility', 'visible');
+
+      const dFromStart = best.v - firstV;
+      const pFromStart = firstV > 0 ? (dFromStart / firstV) * 100 : 0;
+      const dColor = dFromStart >= 0 ? 'var(--green)' : 'var(--red)';
+      tt.innerHTML = `
+        <div class="tt-title">${esc(fmtDiv(best.v))} div <span style="color:${dColor};font-weight:600;margin-left:5px;">${dFromStart >= 0 ? '+' : ''}${dFromStart.toFixed(1)}d (${pFromStart >= 0 ? '+' : ''}${pFromStart.toFixed(1)}%)</span></div>
+        <div class="tt-sub">${esc(new Date(best.t).toLocaleString())}</div>`;
+
+      const wrapRect = wrap.getBoundingClientRect();
+      const px = e.clientX - wrapRect.left;
+      const py = e.clientY - wrapRect.top;
+      tt.classList.add('show');
+      const ttW = tt.offsetWidth || 160;
+      const left = px + 14 + ttW > wrapRect.width ? Math.max(6, px - ttW - 14) : px + 14;
+      const top = Math.max(6, py - 46);
+      tt.style.left = left + 'px';
+      tt.style.top = top + 'px';
+    });
+
+    catchRect.addEventListener('mouseleave', () => {
+      hcLine.setAttribute('visibility', 'hidden');
+      hcDot.setAttribute('visibility', 'hidden');
+      tt.classList.remove('show');
+    });
+  }
+
+  // =========================================================================
+  // TAB 1B: VALUE BREAKDOWN (Two-Pass 2π-Exact 240×240 Donut + Inline Labels)
+  // =========================================================================
+  function computeDonutSweeps(values) {
+    const n = values.length;
+    const TAU = Math.PI * 2;
+    if (n === 0) return [];
+    if (n === 1) return [TAU];
+    const total = values.reduce((a, b) => a + b, 0);
+    if (total <= 0) return values.map(() => TAU / n);
+
+    const minSweep = Math.min(0.04, TAU / (n * 2));
+    const clamped = new Array(n).fill(false);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      let fixedSum = 0;
+      let freeTotal = 0;
+      for (let i = 0; i < n; i++) {
+        if (clamped[i]) fixedSum += minSweep;
+        else freeTotal += values[i];
+      }
+      const avail = Math.max(0, TAU - fixedSum);
+      for (let i = 0; i < n; i++) {
+        if (!clamped[i]) {
+          const prop = freeTotal > 0 ? (values[i] / freeTotal) * avail : 0;
+          if (prop < minSweep) {
+            clamped[i] = true;
+            changed = true;
+          }
+        }
+      }
+    }
+    let fixedSum = 0;
+    let freeTotal = 0;
+    for (let i = 0; i < n; i++) {
+      if (clamped[i]) fixedSum += minSweep;
+      else freeTotal += values[i];
+    }
+    const avail = Math.max(0, TAU - fixedSum);
+    return values.map((v, i) => clamped[i] ? minSweep : (freeTotal > 0 ? (v / freeTotal) * avail : 0));
+  }
+
+  function tabColorMap(stashMap) {
+    const eff = computeEffectiveStash(stashMap);
+    const map = {};
+    eff.tabs.forEach((t, idx) => { map[t.kind] = PALETTE[idx % PALETTE.length]; });
+    return map;
+  }
+
+  function renderDonut(stashMap) {
+    const activeTabFilter = $('stashFilter').value || '';
+    const eff = computeEffectiveStash(stashMap);
+    const tabs = eff.tabs;
+    const sumDiv = eff.totalDiv;
+
+    const sig = activeTabFilter + '|' + eff.mutedCount + '|' + Math.round(sumDiv * 100) + '|' +
+      tabs.map(t => `${t.kind}:${Math.round(t.total_div * 100)}:${t.itemCount}`).join(',');
+    if (sig === sigDonut) return;
+    sigDonut = sig;
+
+    const chipBox = $('donutFilterChip');
+    if (activeTabFilter) {
+      chipBox.innerHTML = `<button class="sm" id="btnClearDonutFilter">Filtered: ${esc(activeTabFilter)} &times;</button>`;
+      $('btnClearDonutFilter').onclick = () => {
+        $('stashFilter').value = '';
+        sigDonut = '';
+        renderDonut(latest?.state?.stash);
+        renderDetails(true);
+      };
+    } else {
+      chipBox.innerHTML = '';
+    }
+
+    const cx = 120, cy = 120, rOut = 102, rIn = 54, rMid = (rOut + rIn) / 2;
+    let angle = -Math.PI / 2;
+    let slicesSvg = '';
+    let labelsSvg = '';
+
+    const legend = $('donutLegend');
+    legend.innerHTML = '';
+
+    if (!tabs.length) {
+      slicesSvg = `<circle cx="${cx}" cy="${cy}" r="${rMid}" fill="none" stroke="#262018" stroke-width="${rOut - rIn}" />`;
+      legend.innerHTML = '<li class="empty" style="padding:12px;">No visible stash items.</li>';
+    } else {
+      const sweeps = computeDonutSweeps(tabs.map(t => t.total_div));
+      tabs.forEach((t, idx) => {
+        const frac = sumDiv > 0 ? t.total_div / sumDiv : 0;
+        const sweep = sweeps[idx];
+        const a0 = angle;
+        const a1 = angle + sweep;
+        angle = a1;
+        const col = PALETTE[idx % PALETTE.length];
+        const isSel = activeTabFilter && activeTabFilter === t.kind;
+        const isDim = activeTabFilter && activeTabFilter !== t.kind;
+        const cls = 'donut-slice' + (isSel ? ' active' : '') + (isDim ? ' dimmed' : '');
+
+        if (tabs.length === 1) {
+          slicesSvg += `<circle class="${cls}" data-slice-tab="${esc(t.kind)}" data-slice-val="${t.total_div}" data-slice-pct="100" data-slice-cnt="${t.itemCount}" cx="${cx}" cy="${cy}" r="${rMid}" fill="none" stroke="${col}" stroke-width="${rOut - rIn}" />`;
+          labelsSvg += `<text class="donut-label" x="${cx + rMid}" y="${cy + 4}" text-anchor="middle">${esc(fmtDiv(t.total_div))}d</text>`;
+        } else {
+          const large = sweep > Math.PI ? 1 : 0;
+          const x0 = cx + rOut * Math.cos(a0), y0 = cy + rOut * Math.sin(a0);
+          const x1 = cx + rOut * Math.cos(a1), y1 = cy + rOut * Math.sin(a1);
+          const ix1 = cx + rIn * Math.cos(a1), iy1 = cy + rIn * Math.sin(a1);
+          const ix0 = cx + rIn * Math.cos(a0), iy0 = cy + rIn * Math.sin(a0);
+          const pctStr = (frac * 100).toFixed(1);
+          slicesSvg += `<path class="${cls}" data-slice-tab="${esc(t.kind)}" data-slice-val="${t.total_div}" data-slice-pct="${pctStr}" data-slice-cnt="${t.itemCount}" d="M${x0.toFixed(2)},${y0.toFixed(2)} A${rOut},${rOut} 0 ${large} 1 ${x1.toFixed(2)},${y1.toFixed(2)} L${ix1.toFixed(2)},${iy1.toFixed(2)} A${rIn},${rIn} 0 ${large} 0 ${ix0.toFixed(2)},${iy0.toFixed(2)} Z" fill="${col}" stroke="#13110e" stroke-width="3.5" />`;
+
+          // Inline label only on slices wide enough (>= 0.55 rad / ~31.5°)
+          if (sweep >= 0.55) {
+            const midA = a0 + sweep / 2;
+            const lx = cx + rMid * Math.cos(midA);
+            const ly = cy + rMid * Math.sin(midA) + 4;
+            labelsSvg += `<text class="donut-label" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle">${esc(fmtDiv(t.total_div))}d</text>`;
+          }
+        }
+
+        const li = document.createElement('li');
+        li.className = 'legend-item' + (isSel ? ' active' : '');
+        li.dataset.legendTab = t.kind;
+        li.innerHTML = `
+          <span class="legend-left">
+            <span class="legend-swatch" style="background:${col}"></span>
+            <span class="legend-name">${esc(t.kind)}</span>
+          </span>
+          <span class="legend-val">${esc(fmtDiv(t.total_div))}d<span class="legend-pct">${(frac * 100).toFixed(0)}%</span></span>`;
+        legend.appendChild(li);
+      });
+    }
+
+    const totalText = fmtDiv(sumDiv);
+    $('donutChartWrap').innerHTML = `
+      <svg width="240" height="240" viewBox="0 0 240 240" id="donutSvg" style="display:block;">
+        ${slicesSvg}
+        ${labelsSvg}
+      </svg>
+      <div style="position:absolute;inset:0;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+        <div style="display:inline-flex;align-items:center;gap:3px;font-size:16px;font-weight:700;color:#ece6da;font-variant-numeric:tabular-nums;line-height:1.1;">
+          <span>${esc(totalText)}<span style="color:var(--muted);font-weight:500;font-size:13px;">×</span></span>
+          <img src="/api/div-icon.png" alt="d" style="width:18px;height:18px;object-fit:contain;" />
+        </div>
+        <div style="font-size:11px;color:#93897a;margin-top:2px;">${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'}</div>
+        ${eff.mutedCount > 0 ? `<div style="font-size:10px;color:var(--amber);margin-top:1px;">excl. ${eff.mutedCount} muted</div>` : ''}
+      </div>`;
+
+    const donutSvg = $('donutSvg');
+    const outer = $('donutOuter');
+    const tt = $('donutTooltip');
+
+    donutSvg.querySelectorAll('.donut-slice').forEach(el => {
+      el.addEventListener('mousemove', e => {
+        const name = el.dataset.sliceTab;
+        const val = Number(el.dataset.sliceVal) || 0;
+        const pct = el.dataset.slicePct || '0';
+        const cnt = el.dataset.sliceCnt || '0';
+        tt.innerHTML = `
+          <div class="tt-title">${esc(name)}</div>
+          <div>${esc(fmtDiv(val))} div <span style="color:var(--muted);">(${esc(pct)}% · ${esc(cnt)} items)</span></div>`;
+        const oRect = outer.getBoundingClientRect();
+        const px = e.clientX - oRect.left;
+        const py = e.clientY - oRect.top;
+        tt.classList.add('show');
+        const ttW = tt.offsetWidth || 150;
+        tt.style.left = (px + 12 + ttW > oRect.width ? Math.max(4, px - ttW - 12) : px + 12) + 'px';
+        tt.style.top = Math.max(4, py - 42) + 'px';
+      });
+      el.addEventListener('mouseleave', () => tt.classList.remove('show'));
+      el.addEventListener('click', () => toggleStashFilter(el.dataset.sliceTab));
+    });
+  }
+
+  function toggleStashFilter(tabName) {
+    const sel = $('stashFilter');
+    sel.value = sel.value === tabName ? '' : tabName;
+    showAllRows = false;
+    sigDonut = '';
+    sigDetails = '';
+    renderDonut(latest?.state?.stash);
+    renderDetails(true);
+  }
+
+  function refreshAllStashViews() {
+    sigHistory = '';
+    sigDonut = '';
+    sigDetails = '';
+    if (latest) {
+      renderHistory(latest.history, latest.state?.stash, latest.state?.stash_total_div || 0);
+      renderDonut(latest.state?.stash);
+      renderDetails(true);
+    }
+  }
+
+  // =========================================================================
+  // TAB 1C: SNAPSHOT DETAILS TABLE (LIST / STASHES + Value Filters + Eye Mute)
+  // =========================================================================
+  function updateSortHeaders() {
+    const map = {
+      name: ['thName', 'Item'],
+      tab: ['thTab', 'Stash'],
+      count: ['thCount', 'Units'],
+      unit_div: ['thUnit', 'Unit Value'],
+      total_div: ['thTotal', 'Total Value']
+    };
+    for (const [k, [id, label]] of Object.entries(map)) {
+      const th = $(id);
+      if (!th) continue;
+      if (k === sortKey) {
+        th.classList.add('sorted');
+        th.textContent = label + (sortDir === -1 ? ' ▼' : ' ▲');
+      } else {
+        th.classList.remove('sorted');
+        th.textContent = label;
+      }
+    }
+  }
+
+  function updateFilterBadges() {
+    const th = activeTheme();
+    $('pillLow').textContent = `Low (<${th.midThresholdDiv}d)`;
+    $('pillMid').textContent = `Mid (${th.midThresholdDiv}–${th.highThresholdDiv}d)`;
+    $('pillHigh').textContent = `High (>${th.highThresholdDiv}d)`;
+
+    const minTotal = parseFloat($('fltMinTotal').value) || 0;
+    const minUnit = parseFloat($('fltMinUnit').value) || 0;
+    let activeCount = 0;
+    if (minTotal > 0) activeCount++;
+    if (minUnit > 0) activeCount++;
+    if (tierFilter !== 'all') activeCount++;
+
+    const badge = $('vfilterCount');
+    badge.textContent = String(activeCount);
+    badge.classList.toggle('hidden', activeCount === 0);
+
+    const anyFilter = activeCount > 0 || $('searchBox').value.trim().length > 0 || $('stashFilter').value !== '';
+    $('btnResetFilters').classList.toggle('hidden', !anyFilter);
+    $('btnClearSearch').classList.toggle('hidden', !$('searchBox').value);
+  }
+
+  function renderItemRowHtml(r, colors, isMuted) {
+    const key = itemHiddenKey(r.tab, r.name);
+    const dotCol = colors[r.tab] || '#8c7a5b';
+    const mono = (r.name || '?').slice(0, 2).toUpperCase();
+    const eyeSvg = isMuted
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeLabel = isMuted ? `Restore ${r.name} to view` : `Mute ${r.name} from view and totals`;
+    return `
+      <tr class="item-row${isMuted ? ' muted-row' : ''}">
+        <td>
+          <div class="item-cell">
+            <span class="item-icon-box">
+              <img src="/api/item-icon?name=${encodeURIComponent(r.name)}" alt="" loading="lazy"
+                   onerror="this.style.display='none';this.nextElementSibling.style.display='inline';" />
+              <span class="item-fallback" style="display:none;">${esc(mono)}</span>
+            </span>
+            <span>${esc(r.name)}</span>
+          </div>
+        </td>
+        <td><span class="stash-badge"><span class="stash-dot" style="background:${dotCol}"></span>${esc(r.tab)}</span></td>
+        <td class="num">${esc(fmtQty(r.count))}</td>
+        <td class="num" style="color:#ece6da;">${esc(fmtDiv(r.unit_div))}<img class="div-inline" src="/api/div-icon.png" alt="d" /></td>
+        <td class="num" style="font-weight:700;color:${colorFor(r.total_div)};">${esc(fmtDiv(r.total_div))}<img class="div-inline" src="/api/div-icon.png" alt="d" /></td>
+        <td style="text-align:center;">
+          <button class="eye-btn${isMuted ? ' is-hidden' : ''}" data-mute-key="${esc(key)}" aria-label="${esc(eyeLabel)}" aria-pressed="${isMuted ? 'true' : 'false'}" title="${esc(eyeLabel)}">${eyeSvg}</button>
+        </td>
+      </tr>`;
+  }
+
+  function renderDetails(force = false) {
+    if (!latest) return;
+    const stash = latest.state?.stash || {};
+    const sel = $('stashFilter');
+    const prevSelVal = sel.value;
+    const tabNames = Object.keys(stash).sort();
+    const curOpts = Array.from(sel.options).slice(1).map(o => o.value).join('|');
+    if (curOpts !== tabNames.join('|')) {
+      sel.innerHTML = '<option value="">All Stashes</option>' +
+        tabNames.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join('');
+      sel.value = prevSelVal;
+    }
+
+    updateFilterBadges();
+    updateSortHeaders();
+
+    const q = $('searchBox').value.trim().toLowerCase();
+    const filterTab = sel.value;
+    const minTotal = parseFloat($('fltMinTotal').value) || 0;
+    const minUnit = parseFloat($('fltMinUnit').value) || 0;
+
+    const dataSig = [
+      listMode, sortKey, sortDir, q, filterTab, minTotal, minUnit, tierFilter, showMutedRows, showAllRows,
+      [...collapsedTabs].sort().join(','),
+      [...hiddenItems].sort().join(','),
+      JSON.stringify(activeTheme()),
+      latest.state?.updated_at || '',
+      Math.round((latest.state?.stash_total_div || 0) * 100)
+    ].join('#');
+    if (!force && dataSig === sigDetails) return;
+    sigDetails = dataSig;
+
+    let visibleRows = [];
+    let mutedRows = [];
+
+    for (const [kind, tab] of Object.entries(stash)) {
+      if (filterTab && kind !== filterTab) continue;
+      for (const it of (tab.items || [])) {
+        const key = itemHiddenKey(kind, it.name);
+        const isMuted = hiddenItems.has(key);
+        if (q && !it.name.toLowerCase().includes(q)) continue;
+        if (minTotal > 0 && it.total_div < minTotal) continue;
+        if (minUnit > 0 && it.unit_div < minUnit) continue;
+        if (tierFilter !== 'all' && classifyTier(it.total_div) !== tierFilter) continue;
+        const row = { ...it, tab: kind };
+        if (isMuted) mutedRows.push(row);
+        else visibleRows.push(row);
+      }
+    }
+
+    const cmp = (a, b) => {
+      const va = a[sortKey], vb = b[sortKey];
+      return typeof va === 'string' ? va.localeCompare(vb) * sortDir : (va - vb) * sortDir;
+    };
+    visibleRows.sort(cmp);
+    mutedRows.sort(cmp);
+
+    const visibleTotal = visibleRows.reduce((s, r) => s + (r.total_div || 0), 0);
+    $('visibleSummary').textContent = `${visibleRows.length} items · ${fmtDiv(visibleTotal)}d`;
+
+    const hb = $('hiddenBanner');
+    if (hiddenItems.size > 0) {
+      hb.className = 'hidden-pill';
+      hb.innerHTML = `${hiddenItems.size} hidden · <button type="button" class="inline-link" id="lnkToggleMuted">${showMutedRows ? 'Hide muted' : 'Inspect'}</button> · <button type="button" class="inline-link" id="lnkShowAll">Show all</button>`;
+      $('lnkToggleMuted').onclick = () => { showMutedRows = !showMutedRows; renderDetails(true); };
+      $('lnkShowAll').onclick = () => {
+        hiddenItems.clear();
+        saveHiddenItems();
+        showMutedRows = false;
+        refreshAllStashViews();
+        toast('Restored all hidden items');
+      };
+    } else {
+      hb.className = 'hidden';
+      hb.innerHTML = '';
+    }
+
+    const wrap = $('detailsTableWrap');
+    const prevScroll = wrap.scrollTop;
+    const tb = $('detailsBody');
+    const colors = tabColorMap(stash);
+
+    const allDisplay = showMutedRows ? [...visibleRows, ...mutedRows] : visibleRows;
+    if (!allDisplay.length) {
+      const msg = Object.keys(stash).length === 0
+        ? 'Open any specialty stash tab in PoE2 to populate.'
+        : 'No items match the current filters.';
+      tb.innerHTML = `<tr><td colspan="6" class="empty">${esc(msg)}</td></tr>`;
+      return;
+    }
+
+    if (listMode === 'stashes') {
+      const groups = new Map();
+      for (const r of visibleRows) {
+        if (!groups.has(r.tab)) groups.set(r.tab, { tab: r.tab, total: 0, units: 0, items: [] });
+        const g = groups.get(r.tab);
+        g.total += r.total_div;
+        g.units += r.count;
+        g.items.push(r);
+      }
+      const sorted = [...groups.values()].sort((a, b) => {
+        if (sortKey === 'tab') return a.tab.localeCompare(b.tab) * sortDir;
+        if (sortKey === 'count') return (a.units - b.units) * sortDir;
+        if (sortKey === 'total_div') return (a.total - b.total) * sortDir;
+        return b.total - a.total;
+      });
+      let html = '';
+      let truncatedTotal = 0;
+      for (const g of sorted) {
+        const collapsed = collapsedTabs.has(g.tab);
+        const arrow = collapsed ? '▸' : '▾';
+        const dotCol = colors[g.tab] || '#c8aa6e';
+        html += `
+          <tr class="group-row" data-group-tab="${esc(g.tab)}">
+            <td colspan="2">
+              <span style="margin-right:6px;">${arrow}</span>
+              <span class="stash-dot" style="background:${dotCol};margin-right:6px;"></span>
+              ${esc(g.tab)}
+              <span style="color:var(--muted);font-weight:400;font-size:12px;margin-left:6px;">(${g.items.length} items)</span>
+            </td>
+            <td class="num" style="color:var(--muted);font-weight:500;">${esc(fmtQty(g.units))}</td>
+            <td></td>
+            <td class="num" style="color:var(--gold-hi);">${esc(fmtDiv(g.total))}<img class="div-inline" src="/api/div-icon.png" alt="d" /></td>
+            <td></td>
+          </tr>`;
+        if (!collapsed) {
+          const slice = showAllRows ? g.items : g.items.slice(0, GROUP_TRUNC_LIMIT);
+          truncatedTotal += g.items.length - slice.length;
+          html += slice.map(r => renderItemRowHtml(r, colors, false)).join('');
+        }
+      }
+      if (showMutedRows && mutedRows.length) {
+        const mCollapsed = collapsedTabs.has('__muted__');
+        html += `
+          <tr class="group-row" data-group-tab="__muted__">
+            <td colspan="6" style="color:var(--amber);">
+              <span style="margin-right:6px;">${mCollapsed ? '▸' : '▾'}</span>
+              Muted / Excluded Items (${mutedRows.length})
+            </td>
+          </tr>`;
+        if (!mCollapsed) {
+          const mSlice = showAllRows ? mutedRows : mutedRows.slice(0, GROUP_TRUNC_LIMIT);
+          truncatedTotal += mutedRows.length - mSlice.length;
+          html += mSlice.map(r => renderItemRowHtml(r, colors, true)).join('');
+        }
+      }
+      if (truncatedTotal > 0) {
+        html += `<tr class="trunc-row"><td colspan="6">${truncatedTotal} more items hidden for performance · <button class="sm" data-show-all="1">Show all items</button></td></tr>`;
+      }
+      tb.innerHTML = html;
+    } else {
+      const visSlice = showAllRows ? visibleRows : visibleRows.slice(0, LIST_TRUNC_LIMIT);
+      const mutSlice = showMutedRows ? (showAllRows ? mutedRows : mutedRows.slice(0, 80)) : [];
+      const hiddenCount = (visibleRows.length - visSlice.length) + (showMutedRows ? (mutedRows.length - mutSlice.length) : 0);
+      let html = visSlice.map(r => renderItemRowHtml(r, colors, false)).join('');
+      if (mutSlice.length) {
+        html += mutSlice.map(r => renderItemRowHtml(r, colors, true)).join('');
+      }
+      if (hiddenCount > 0) {
+        const shown = visSlice.length + mutSlice.length;
+        const total = visibleRows.length + (showMutedRows ? mutedRows.length : 0);
+        html += `<tr class="trunc-row"><td colspan="6">Showing ${shown} of ${total} items · <button class="sm" data-show-all="1">Show all ${total}</button></td></tr>`;
+      }
+      tb.innerHTML = html;
+    }
+
+    wrap.scrollTop = prevScroll;
+  }
+
+  // =========================================================================
+  // TAB 2: HUD COLORS, THRESHOLDS & DOM-REUSED LIVE STASH SIMULATOR
+  // =========================================================================
+  function initSimulator() {
+    const grid = $('simGrid');
+    grid.innerHTML = '';
+    simNodes = SIM_ITEMS.map(item => {
+      const col = document.createElement('div');
+      col.className = 'sim-slot-col';
+      const total = item.unit * item.count;
+      col.innerHTML = `
+        <div class="poe-cell">
+          <div class="poe-cell-art">
+            <img src="/api/item-icon?name=${encodeURIComponent(item.name)}" alt="${esc(item.name)}"
+                 onerror="this.style.display='none';this.nextElementSibling.style.display='block';" />
+            <svg style="display:none;width:44px;height:44px;opacity:0.75;" viewBox="0 0 48 48">
+              <circle cx="24" cy="24" r="16" fill="#2a2117" stroke="#b9985a" stroke-width="2"/>
+              <polygon points="24,11 33,24 24,37 15,24" fill="#c8aa6e" opacity="0.45"/>
+            </svg>
+          </div>
+          ${item.count > 1 ? `<span class="ggg-stack">${item.count}</span>` : ''}
+          ${item.roman ? `<span class="ggg-roman">${esc(item.roman)}</span>` : ''}
+          <div class="hud-vignette"></div>
+          <div class="hud-bl">
+            <img src="/api/div-icon.png" alt="d" />
+            <span>${esc(fmtCompactNum(total))}</span>
+          </div>
+          <span class="hud-tr">${esc(fmtCompactNum(item.unit))}</span>
+        </div>
+        <div class="sim-meta">
+          <div class="sim-name" title="${esc(item.name)}">${esc(item.name)}</div>
+          <div class="sim-calc">${item.count}× ${item.unit}d = ${esc(fmtDiv(total))}d</div>
+          <span class="tier-chip">LOW</span>
+        </div>`;
+      grid.appendChild(col);
+      return {
+        item,
+        total,
+        vignette: col.querySelector('.hud-vignette'),
+        bl: col.querySelector('.hud-bl'),
+        blImg: col.querySelector('.hud-bl img'),
+        blSpan: col.querySelector('.hud-bl span'),
+        tr: col.querySelector('.hud-tr'),
+        chip: col.querySelector('.tier-chip')
+      };
+    });
+  }
+
+  function updateSimulator(cfg) {
+    if (!simNodes.length) initSimulator();
+    const th = cfg.theme;
+    const minDiv = Math.max(cfg.floorDiv, 0.01);
+
+    for (const n of simNodes) {
+      const hiddenByFloor = n.total + 1e-9 < minDiv;
+      const tier = classifyTier(n.total, th);
+      const col = tier === 'high' ? safeHex(th.highColor, '#4df273')
+        : tier === 'mid' ? safeHex(th.midColor, '#fff078')
+        : safeHex(th.lowColor, '#adb0ba');
+      const fontSz = tier === 'high' ? th.highSize : tier === 'mid' ? th.midSize : th.lowSize;
+      const iconSz = tier === 'high' ? (th.highSize + 1.0) : (fontSz + 0.5);
+      const iconAlpha = tier === 'low' ? 0.84 : 1.0;
+      const textAlpha = tier === 'low' ? 0.88 : 1.0;
+      const weight = tier === 'low' ? '600' : '700';
+      const showUnitHint = !hiddenByFloor && n.item.count > 1 && n.item.unit >= th.unitHintMinDiv;
+
+      n.vignette.classList.toggle('hidden', hiddenByFloor);
+      n.bl.classList.toggle('hidden', hiddenByFloor);
+      if (!hiddenByFloor) {
+        n.bl.style.color = col;
+        n.bl.style.fontSize = fontSz + 'px';
+        n.bl.style.fontWeight = weight;
+        n.blSpan.style.opacity = String(textAlpha);
+        n.blImg.style.width = iconSz + 'px';
+        n.blImg.style.height = iconSz + 'px';
+        n.blImg.style.opacity = String(iconAlpha);
+      }
+      n.tr.classList.toggle('hidden', !showUnitHint);
+
+      if (hiddenByFloor) {
+        n.chip.textContent = 'HIDDEN';
+        n.chip.style.color = 'var(--muted)';
+        n.chip.style.borderColor = '#2c251c';
+      } else {
+        n.chip.textContent = tier.toUpperCase();
+        n.chip.style.color = col;
+        n.chip.style.borderColor = col + '55';
+      }
+    }
+  }
+
+  function validateThemeFormRaw() {
+    const errors = [];
+    const parseNonNeg = (id, label) => {
+      const raw = $(id).value.trim();
+      const v = Number(raw);
+      if (raw === '' || !Number.isFinite(v) || v < 0) {
+        errors.push(`${label} must be a number >= 0`);
+        return NaN;
+      }
+      return v;
+    };
+    const parseSize = (id, label) => {
+      const v = Number($(id).value);
+      if (!Number.isFinite(v) || v < 8 || v > 24) {
+        errors.push(`${label} must be between 8 and 24 px`);
+        return NaN;
+      }
+      return v;
+    };
+
+    const floorDiv = parseNonNeg('tFloor', 'Hide stacks below');
+    const midThresholdDiv = parseNonNeg('tMidThresh', 'Mid threshold');
+    const highThresholdDiv = parseNonNeg('tHighThresh', 'High threshold');
+    const unitHintMinDiv = parseNonNeg('tUnitMin', 'Unit hint minimum');
+    const lowSize = parseSize('tLowSize', 'Low size');
+    const midSize = parseSize('tMidSize', 'Mid size');
+    const highSize = parseSize('tHighSize', 'High size');
+
+    if (Number.isFinite(midThresholdDiv) && Number.isFinite(highThresholdDiv) && highThresholdDiv < midThresholdDiv) {
+      errors.push('High threshold must be greater than or equal to Mid threshold.');
+    }
+
+    const lowColor = $('tLowColor').value;
+    const midColor = $('tMidColor').value;
+    const highColor = $('tHighColor').value;
+    if (!HEX_RE.test(lowColor) || !HEX_RE.test(midColor) || !HEX_RE.test(highColor)) {
+      errors.push('All tier colors must be valid #RRGGBB hex values.');
+    }
+
+    const payload = {
+      floorDiv: Number.isFinite(floorDiv) ? floorDiv : 0,
+      theme: {
+        midThresholdDiv: Number.isFinite(midThresholdDiv) ? midThresholdDiv : 1.0,
+        highThresholdDiv: Number.isFinite(highThresholdDiv) ? highThresholdDiv : 5.0,
+        lowColor: safeHex(lowColor, '#adb0ba'),
+        midColor: safeHex(midColor, '#fff078'),
+        highColor: safeHex(highColor, '#4df273'),
+        lowSize: Number.isFinite(lowSize) ? lowSize : 10.0,
+        midSize: Number.isFinite(midSize) ? midSize : 12.0,
+        highSize: Number.isFinite(highSize) ? highSize : 13.5,
+        unitHintMinDiv: Number.isFinite(unitHintMinDiv) ? unitHintMinDiv : 0.25
+      }
+    };
+    return { valid: errors.length === 0, errors, payload };
+  }
+
+  function themePayloadEqual(a, b) {
+    if (!a || !b) return false;
+    return Math.abs(a.floorDiv - b.floorDiv) < 1e-6 &&
+      Math.abs(a.theme.midThresholdDiv - b.theme.midThresholdDiv) < 1e-6 &&
+      Math.abs(a.theme.highThresholdDiv - b.theme.highThresholdDiv) < 1e-6 &&
+      a.theme.lowColor.toLowerCase() === b.theme.lowColor.toLowerCase() &&
+      a.theme.midColor.toLowerCase() === b.theme.midColor.toLowerCase() &&
+      a.theme.highColor.toLowerCase() === b.theme.highColor.toLowerCase() &&
+      Math.abs(a.theme.lowSize - b.theme.lowSize) < 1e-4 &&
+      Math.abs(a.theme.midSize - b.theme.midSize) < 1e-4 &&
+      Math.abs(a.theme.highSize - b.theme.highSize) < 1e-4 &&
+      Math.abs(a.theme.unitHintMinDiv - b.theme.unitHintMinDiv) < 1e-6;
+  }
+
+  function setDirtyState(dirty) {
+    themeDirty = dirty;
+    $('themeDirtyBadge').classList.toggle('hidden', !dirty);
+    $('navDirtyDot').classList.toggle('show', dirty);
+  }
+
+  function loadThemeInputs(rawTheme, floorDiv, markBaseline = false) {
+    const th = sanitizeTheme(rawTheme);
+    const fl = Number.isFinite(Number(floorDiv)) ? Math.max(0, Number(floorDiv)) : 0;
+    $('tLowColor').value = th.lowColor;
+    $('tMidColor').value = th.midColor;
+    $('tHighColor').value = th.highColor;
+    $('tLowSize').value = th.lowSize;
+    $('tMidSize').value = th.midSize;
+    $('tHighSize').value = th.highSize;
+    $('tMidThresh').value = th.midThresholdDiv;
+    $('tHighThresh').value = th.highThresholdDiv;
+    $('tFloor').value = fl;
+    $('tUnitMin').value = th.unitHintMinDiv;
+    if (markBaseline) {
+      serverThemeBaseline = { floorDiv: fl, theme: th };
+      setDirtyState(false);
+    }
+    updateThemePreviews(false);
+  }
+
+  function updateThemePreviews(checkDirty = true) {
+    const { valid, errors, payload } = validateThemeFormRaw();
+    const th = payload.theme;
+
+    const vBanner = $('themeValidationMsg');
+    if (!valid) {
+      vBanner.textContent = errors[0];
+      vBanner.classList.remove('hidden');
+      $('btnSaveTheme').disabled = true;
+    } else {
+      vBanner.classList.add('hidden');
+      $('btnSaveTheme').disabled = false;
+    }
+
+    $('lowRangeTxt').textContent = `< ${th.midThresholdDiv}d`;
+    $('tLowHex').textContent = th.lowColor.toUpperCase();
+    $('tMidHex').textContent = th.midColor.toUpperCase();
+    $('tHighHex').textContent = th.highColor.toUpperCase();
+    $('tLowSizeVal').textContent = th.lowSize.toFixed(1) + ' px';
+    $('tMidSizeVal').textContent = th.midSize.toFixed(1) + ' px';
+    $('tHighSizeVal').textContent = th.highSize.toFixed(1) + ' px';
+
+    const stylePill = (id, col, sz, alpha = 1) => {
+      const el = $(id);
+      el.style.color = col;
+      el.style.fontSize = sz + 'px';
+      el.style.opacity = String(alpha);
+      const img = el.querySelector('img');
+      if (img) { img.style.width = (sz + 1) + 'px'; img.style.height = (sz + 1) + 'px'; }
+    };
+    stylePill('prevLow', th.lowColor, th.lowSize, 0.88);
+    stylePill('prevMid', th.midColor, th.midSize, 1.0);
+    stylePill('prevHigh', th.highColor, th.highSize, 1.0);
+
+    updateSimulator(payload);
+    if (checkDirty && serverThemeBaseline) {
+      setDirtyState(!themePayloadEqual(payload, serverThemeBaseline));
+    }
+  }
+
+  async function saveTheme() {
+    const { valid, errors, payload } = validateThemeFormRaw();
+    if (!valid) {
+      toast(errors[0], 'err');
+      return;
+    }
+    try {
+      const res = await fetch('/api/theme', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Poe2-Hud': '1'
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      serverThemeBaseline = payload;
+      if (latest) {
+        latest.theme = payload.theme;
+        latest.floor_div = payload.floorDiv;
+      }
+      setDirtyState(false);
+      sigDetails = '';
+      sigRuns = '';
+      renderDetails(true);
+      if (latest) renderRuns(latest.recent_runs, latest.session_div_per_hr);
+      toast('Theme saved & applied live to PoE2 HUD!');
+      setTimeout(() => poll(false), 200);
+    } catch (e) {
+      toast('Failed to save theme: ' + e.message, 'err');
+    }
+  }
+
+  // =========================================================================
+  // TAB 3: SCREENSHOTS (Stale-Proof, Zero Double-Download) & DIAG BROWSER
+  // =========================================================================
+  function openLightbox(url, title) {
+    const lb = $('lightbox');
+    const img = $('lightboxImg');
+    img.className = 'fit';
+    img.src = url;
+    $('lightboxTitle').textContent = title || 'Preview';
+    $('btnLightboxZoom').textContent = '1:1 Actual Size';
+    lb.classList.remove('hidden');
+  }
+
+  function closeLightbox() {
+    $('lightbox').classList.add('hidden');
+  }
+
+  function renderShotViewer() {
+    const gen = ++shotGen;
+    const wrap = $('shotWrap');
+    const hudUrl = `/api/screenshot/hud.png?t=${shotNonce}`;
+    const rawUrl = `/api/screenshot/raw.png?t=${shotNonce}`;
+
+    if (shotMode === 'split') {
+      const imgRaw = new Image();
+      const imgHud = new Image();
+      imgRaw.alt = 'Clean Game';
+      imgHud.alt = 'With HUD';
+      let rawOk = false, hudOk = false, done = 0;
+
+      const finish = () => {
+        if (gen !== shotGen) return;
+        done++;
+        if (done < 2) return;
+        if (!rawOk || !hudOk) {
+          wrap.innerHTML = '<div class="empty">Split Compare needs both Clean Game (latest.png) and With HUD (latest_hud.png). Click "Capture Now" while PoE2 is visible.</div>';
+          $('shotStatus').textContent = 'Waiting for both HUD and Clean captures...';
+          return;
+        }
+
+        const mismatch = imgRaw.naturalWidth !== imgHud.naturalWidth || imgRaw.naturalHeight !== imgHud.naturalHeight;
+        wrap.innerHTML = '';
+        const cw = document.createElement('div');
+        cw.className = 'compare-wrap';
+        cw.id = 'compareWrap';
+
+        // Reuse preloaded imgHud and imgRaw nodes directly (zero duplicate downloads!)
+        cw.appendChild(imgHud);
+
+        const cTop = document.createElement('div');
+        cTop.className = 'compare-top';
+        cTop.style.clipPath = `inset(0 ${100 - splitPct}% 0 0)`;
+        cTop.appendChild(imgRaw);
+        cw.appendChild(cTop);
+
+        const bLeft = document.createElement('span');
+        bLeft.className = 'compare-badge left';
+        bLeft.textContent = 'Clean Game';
+        const bRight = document.createElement('span');
+        bRight.className = 'compare-badge right';
+        bRight.textContent = 'With HUD';
+        cw.appendChild(bLeft);
+        cw.appendChild(bRight);
+
+        const cDiv = document.createElement('div');
+        cDiv.className = 'compare-divider';
+        cDiv.style.left = splitPct + '%';
+        cDiv.tabIndex = 0;
+        cDiv.setAttribute('role', 'slider');
+        cDiv.setAttribute('aria-label', 'Split compare slider');
+        cDiv.setAttribute('aria-valuemin', '0');
+        cDiv.setAttribute('aria-valuemax', '100');
+        cDiv.setAttribute('aria-valuenow', String(Math.round(splitPct)));
+        cDiv.innerHTML = '<div class="compare-handle">◂▸</div>';
+        cw.appendChild(cDiv);
+
+        wrap.appendChild(cw);
+
+        $('shotStatus').textContent = mismatch
+          ? `Warning: resolution mismatch (Clean ${imgRaw.naturalWidth}×${imgRaw.naturalHeight} vs HUD ${imgHud.naturalWidth}×${imgHud.naturalHeight}) — click Capture Now to resync.`
+          : `Split Compare (${imgHud.naturalWidth}×${imgHud.naturalHeight}) · drag divider left/right or use arrow keys.`;
+
+        const applySplit = pct => {
+          splitPct = Math.max(2, Math.min(98, pct));
+          cTop.style.clipPath = `inset(0 ${(100 - splitPct).toFixed(2)}% 0 0)`;
+          cDiv.style.left = splitPct.toFixed(2) + '%';
+          cDiv.setAttribute('aria-valuenow', String(Math.round(splitPct)));
+        };
+        const updateFromPointer = clientX => {
+          const r = cw.getBoundingClientRect();
+          if (r.width > 0) applySplit(((clientX - r.left) / r.width) * 100);
+        };
+        let dragging = false;
+        cw.addEventListener('pointerdown', e => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          dragging = true;
+          cw.setPointerCapture(e.pointerId);
+          updateFromPointer(e.clientX);
+        });
+        cw.addEventListener('pointermove', e => { if (dragging) updateFromPointer(e.clientX); });
+        cw.addEventListener('pointerup', () => { dragging = false; });
+        cw.addEventListener('pointercancel', () => { dragging = false; });
+        cDiv.addEventListener('keydown', e => {
+          if (e.key === 'ArrowLeft') { e.preventDefault(); applySplit(splitPct - 3); }
+          if (e.key === 'ArrowRight') { e.preventDefault(); applySplit(splitPct + 3); }
+        });
+      };
+      imgRaw.onload = () => { rawOk = true; finish(); };
+      imgRaw.onerror = finish;
+      imgHud.onload = () => { hudOk = true; finish(); };
+      imgHud.onerror = finish;
+      imgRaw.src = rawUrl;
+      imgHud.src = hudUrl;
+      return;
+    }
+
+    const url = shotMode === 'hud' ? hudUrl : rawUrl;
+    const label = shotMode === 'hud' ? 'With HUD (latest_hud.png)' : 'Clean Game (latest.png)';
+    const img = new Image();
+    img.className = 'single-shot';
+    img.alt = label;
+    img.onload = () => {
+      if (gen !== shotGen) return;
+      wrap.innerHTML = '';
+      img.onclick = () => openLightbox(url, `${label} · ${img.naturalWidth}×${img.naturalHeight}`);
+      wrap.appendChild(img);
+      $('shotStatus').textContent = `${label} · ${img.naturalWidth}×${img.naturalHeight} · click image to zoom`;
+    };
+    img.onerror = () => {
+      if (gen !== shotGen) return;
+      wrap.innerHTML = '<div class="empty">No capture found yet. Click "Capture Now" or press Alt+Shift+F in game.</div>';
+      $('shotStatus').textContent = 'No capture available yet.';
+    };
+    img.src = url;
+  }
+
+  function fileExtBadge(name) {
+    const idx = name.lastIndexOf('.');
+    if (idx <= 0 || idx === name.length - 1) return 'FILE';
+    return name.slice(idx + 1).toUpperCase().slice(0, 6);
+  }
+
+  async function loadDiagFiles() {
+    try {
+      const res = await fetch('/api/diag-files', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      diagFiles = await res.json();
+      renderDiagFileList();
+    } catch (e) {
+      $('diagFilesList').innerHTML = `<div class="empty">Could not load diag files (${esc(e.message)}).</div>`;
+    }
+  }
+
+  function renderDiagFileList() {
+    const filtered = diagFiles.filter(f => diagKindFilter === 'all' || f.kind === diagKindFilter);
+    $('diagCountTxt').textContent = `${filtered.length} ${filtered.length === 1 ? 'file' : 'files'}`;
+    const list = $('diagFilesList');
+    if (!filtered.length) {
+      list.innerHTML = '<div class="empty">No matching files in diag folder yet.</div>';
+      return;
+    }
+    list.innerHTML = filtered.map(f => {
+      const active = selectedDiagFile === f.name ? ' active' : '';
+      const modStr = f.modified_ms ? new Date(f.modified_ms).toLocaleString() : '-';
+      const tagLabel = fileExtBadge(f.name);
+      return `
+        <button class="diag-item${active}" data-diag-name="${esc(f.name)}" data-diag-kind="${esc(f.kind)}">
+          <div class="diag-item-main">
+            <div class="diag-item-name" title="${esc(f.name)}">${esc(f.name)}</div>
+            <div class="diag-item-meta">${esc(fmtBytes(f.size))} · ${esc(modStr)}</div>
+          </div>
+          <span class="kind-tag ${esc(f.kind)}">${esc(tagLabel)}</span>
+        </button>`;
+    }).join('');
+  }
+
+  // Safe raw-JSON tokenizer: escapes EVERY token inside callback (apostrophes & HTML never corrupted!)
+  function highlightJsonText(rawStr) {
+    const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[^"\w-]+|[\w-]+|./g;
+    return rawStr.replace(re, (m, q, colon, lit) => {
+      if (q) return colon ? `<span class="jk">${esc(q)}</span>${esc(colon)}` : `<span class="js">${esc(q)}</span>`;
+      if (lit) return lit === 'null' ? `<span class="jl">${esc(lit)}</span>` : `<span class="jb">${esc(lit)}</span>`;
+      if (/^-?\d/.test(m)) return `<span class="jn">${esc(m)}</span>`;
+      return esc(m);
+    });
+  }
+
+  async function inspectDiagFile(name, kind) {
+    const gen = ++diagGen;
+    selectedDiagFile = name;
+    renderDiagFileList();
+    $('diagPreviewTitle').textContent = name;
+    const actions = $('diagPreviewActions');
+    const body = $('diagPreviewBody');
+    const rawUrl = `/api/diag-file?name=${encodeURIComponent(name)}`;
+    const url = `${rawUrl}&t=${Date.now()}`;
+
+    if (kind === 'image') {
+      actions.innerHTML = `<button class="sm" id="btnZoomDiagImg">Zoom</button><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download</a>`;
+      body.innerHTML = '<div class="empty">Loading image...</div>';
+      const img = new Image();
+      img.onload = () => {
+        if (gen !== diagGen) return;
+        body.innerHTML = '';
+        img.onclick = () => openLightbox(url, `${name} · ${img.naturalWidth}×${img.naturalHeight}`);
+        body.appendChild(img);
+        const zb = $('btnZoomDiagImg');
+        if (zb) zb.onclick = () => openLightbox(url, `${name} · ${img.naturalWidth}×${img.naturalHeight}`);
+      };
+      img.onerror = () => {
+        if (gen !== diagGen) return;
+        body.innerHTML = '<div class="empty">Failed to load image.</div>';
+      };
+      img.src = url;
+      return;
+    }
+
+    actions.innerHTML = `<a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download</a>`;
+    body.innerHTML = '<div class="empty">Loading file...</div>';
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      if (gen !== diagGen) return;
+
+      const isLarge = text.length > MAX_HIGHLIGHT_BYTES;
+      const previewSlice = isLarge ? text.slice(0, MAX_HIGHLIGHT_BYTES) : text;
+      const truncBanner = isLarge
+        ? `<div class="trunc-banner"><span>Large file (${esc(fmtBytes(text.length))}) — preview truncated to first 512 KB.</span><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download full file</a></div>`
+        : '';
+
+      const lowName = name.toLowerCase();
+      if (lowName.endsWith('.jsonl')) {
+        lastDiagCopyRaw = text;
+        actions.innerHTML = `<button class="sm" id="btnCopyDiag">Copy JSONL</button><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download</a>`;
+        $('btnCopyDiag').onclick = async () => {
+          try { await navigator.clipboard.writeText(lastDiagCopyRaw); toast('Copied JSONL to clipboard'); }
+          catch { toast('Clipboard unavailable', 'err'); }
+        };
+        const lines = previewSlice.split(/\r?\n/).filter(l => l.trim().length > 0);
+        const rendered = lines.map((line, i) => {
+          const hdr = `<span class="jc">// Record ${i + 1}</span>\n`;
+          try {
+            const obj = JSON.parse(line);
+            return hdr + highlightJsonText(JSON.stringify(obj, null, 2));
+          } catch {
+            return hdr + esc(line);
+          }
+        }).join('\n\n');
+        body.innerHTML = `${truncBanner}<pre class="code-view">${rendered || '<span class="jc">(empty file)</span>'}</pre>`;
+        return;
+      }
+
+      if (kind === 'json') {
+        if (!isLarge) {
+          try {
+            const parsed = JSON.parse(text);
+            const pretty = JSON.stringify(parsed, null, 2);
+            lastDiagCopyRaw = pretty;
+            actions.innerHTML = `<button class="sm" id="btnCopyDiag">Copy JSON</button><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download</a>`;
+            $('btnCopyDiag').onclick = async () => {
+              try { await navigator.clipboard.writeText(lastDiagCopyRaw); toast('Copied JSON to clipboard'); }
+              catch { toast('Clipboard unavailable', 'err'); }
+            };
+            let chipsHtml = '';
+            if (parsed && typeof parsed === 'object' && parsed.report) {
+              const rep = parsed.report;
+              const win = parsed.window || {};
+              const chips = [];
+              if (win.width && win.height) chips.push(`Window: ${win.width}×${win.height}`);
+              if (rep.stash_detected?.kind) chips.push(`Stash: ${rep.stash_detected.kind}`);
+              if (rep.stash_present_slots != null) chips.push(`Slots: ${rep.stash_present_slots}`);
+              if (rep.last_scene_labels != null) chips.push(`HUD Labels: ${rep.last_scene_labels}`);
+              if (rep.price_book_items != null) chips.push(`Prices: ${rep.price_book_items}`);
+              if (chips.length) {
+                chipsHtml = `<div class="diag-summary-chips">${chips.map(c => `<span class="pill">${esc(c)}</span>`).join('')}</div>`;
+              }
+            }
+            const prettyLarge = pretty.length > MAX_HIGHLIGHT_BYTES;
+            const prettyBanner = prettyLarge
+              ? `<div class="trunc-banner"><span>Formatted JSON exceeds 512 KB — preview truncated.</span><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download full file</a></div>`
+              : '';
+            const highlighted = highlightJsonText(prettyLarge ? pretty.slice(0, MAX_HIGHLIGHT_BYTES) : pretty);
+            body.innerHTML = `${chipsHtml}${prettyBanner}<pre class="code-view">${highlighted}</pre>`;
+            return;
+          } catch {}
+        }
+        // Large JSON fallback: highlight truncated slice safely without hanging JSON.parse/stringify
+        lastDiagCopyRaw = text;
+        actions.innerHTML = `<button class="sm" id="btnCopyDiag">Copy Raw</button><a class="btn-link sm" href="${rawUrl}" download="${esc(name)}">Download</a>`;
+        $('btnCopyDiag').onclick = async () => {
+          try { await navigator.clipboard.writeText(lastDiagCopyRaw); toast('Copied to clipboard'); }
+          catch { toast('Clipboard unavailable', 'err'); }
+        };
+        body.innerHTML = `${truncBanner}<pre class="code-view">${highlightJsonText(previewSlice)}</pre>`;
+        return;
+      }
+
+      body.innerHTML = `${truncBanner}<pre class="code-view">${esc(previewSlice)}</pre>`;
+    } catch (e) {
+      if (gen !== diagGen) return;
+      body.innerHTML = `<div class="empty">Failed to load file (${esc(e.message)}).</div>`;
+    }
+  }
+
+  // =========================================================================
+  // TAB 4: MAP RUNS (KPIs + Reactive Theme + Negative Pace Coloring)
+  // =========================================================================
+  function formatModText(m) {
+    if (!m || !m.text) return '';
+    if (m.value != null && m.text.includes('#')) {
+      return m.text.replace('#', String(m.value));
+    }
+    return m.value != null ? `${m.text} (${m.value})` : m.text;
+  }
+
+  function renderRunDrawerHtml(r) {
+    let wsHtml = '<div style="color:var(--muted);font-size:12px;">No waystone tooltip captured for this run.</div>';
+    if (r.waystone) {
+      const w = r.waystone;
+      const stats = [];
+      if (w.tier != null) stats.push(`Tier ${w.tier}`);
+      if (w.item_rarity != null) stats.push(`IIR +${w.item_rarity}%`);
+      if (w.pack_size != null) stats.push(`Pack +${w.pack_size}%`);
+      if (w.monster_rarity != null) stats.push(`Rares +${w.monster_rarity}%`);
+      if (w.effectiveness != null) stats.push(`Magic +${w.effectiveness}%`);
+      if (w.drop_chance != null) stats.push(`Waystones +${w.drop_chance}%`);
+      if (w.revives != null) stats.push(`Revives: ${w.revives}`);
+      const badges = stats.map(s => `<span class="pill">${esc(s)}</span>`).join(' ') +
+        (w.corrupted ? '<span class="corrupt-tag">Corrupted</span>' : '') +
+        (w.unidentified ? '<span class="pill warn">Unidentified</span>' : '');
+      const modsHtml = (w.mods && w.mods.length)
+        ? `<ul class="mod-list" style="margin-top:8px;">${w.mods.map(m => `<li>${esc(formatModText(m))}</li>`).join('')}</ul>`
+        : '<div style="color:var(--muted);font-size:12px;margin-top:6px;">No parsed waystone modifiers.</div>';
+      wsHtml = `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">${badges}</div>${modsHtml}`;
+    }
+
+    let tabHtml = '';
+    if (r.tablets && r.tablets.length) {
+      tabHtml = `
+        <h4 style="margin-top:14px;">Tablets (${r.tablets.length})</h4>
+        <div style="display:grid;gap:8px;">
+          ${r.tablets.map(t => `
+            <div style="background:#15120f;border:1px solid #2b2319;border-radius:4px;padding:8px 10px;">
+              <div style="font-weight:600;color:var(--gold-hi);font-size:12px;">
+                ${esc(t.kind || 'Precursor Tablet')}
+                ${t.uses_remaining != null ? `<span style="color:var(--muted);font-weight:400;"> · ${t.uses_remaining} uses left</span>` : ''}
+              </div>
+              ${(t.mods && t.mods.length) ? `<ul class="mod-list" style="margin-top:5px;">${t.mods.map(m => `<li>${esc(formatModText(m))}</li>`).join('')}</ul>` : ''}
+            </div>`).join('')}
+        </div>`;
+    }
+
+    const deltas = Array.isArray(r.loot_delta) ? r.loot_delta : [];
+    const lootHtml = !deltas.length
+      ? '<div style="color:var(--muted);font-size:12px;">No inventory loot delta captured for this run.</div>'
+      : `<div class="loot-list">${deltas.map(item => {
+          const gain = item.count_delta >= 0;
+          const sign = gain ? '+' : '';
+          const valCol = gain ? 'var(--green)' : 'var(--red)';
+          return `
+            <div class="loot-row ${gain ? 'gain' : 'loss'}">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="item-icon-box" style="width:24px;height:24px;">
+                  <img style="width:20px;height:20px;" src="/api/item-icon?name=${encodeURIComponent(item.name)}" alt="" onerror="this.style.display='none'" />
+                </span>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(item.name)}</span>
+                <span style="color:${valCol};font-weight:700;">${sign}${item.count_delta}</span>
+              </div>
+              <div style="white-space:nowrap;font-weight:600;color:${valCol};">
+                ${sign}${esc(fmtDiv(item.value_div))}<img class="div-inline" src="/api/div-icon.png" alt="d" />
+              </div>
+            </div>`;
+        }).join('')}</div>`;
+
+    return `
+      <tr class="run-detail-row">
+        <td colspan="8">
+          <div class="run-drawer">
+            <div class="drawer-section">
+              <h4>Waystone &amp; Modifiers</h4>
+              ${wsHtml}
+              ${tabHtml}
+            </div>
+            <div class="drawer-section">
+              <h4>Itemized Loot Delta (${deltas.length})</h4>
+              ${lootHtml}
+            </div>
+          </div>
+        </td>
+      </tr>`;
+  }
+
+  function renderRuns(runs, pace) {
+    const list = Array.isArray(runs) ? runs : [];
+    const sig = (pace || 0).toFixed(2) + '|' + list.length + '|' +
+      (list[0]?.run_id || '') + '|' + [...expandedRunIds].sort().join(',') + '|' +
+      JSON.stringify(activeTheme());
+    if (sig === sigRuns) return;
+    sigRuns = sig;
+
+    $('runCount').textContent = String(list.length);
+
+    const totalNet = list.reduce((s, r) => s + (r.net_div || 0), 0);
+    const totalGross = list.reduce((s, r) => s + (r.gross_div || 0), 0);
+    const totalCost = list.reduce((s, r) => s + (r.cost_div || 0), 0);
+    const totalActiveS = list.reduce((s, r) => s + (r.active_s || 0), 0);
+    const avgMin = list.length ? (totalActiveS / list.length) / 60 : 0;
+    const profCount = list.filter(r => (r.net_div || 0) > 0).length;
+
+    const paceNum = Number(pace) || 0;
+    const kpiPace = $('kpiPace');
+    kpiPace.textContent = `${paceNum >= 0 ? '' : '-'}${Math.abs(paceNum).toFixed(1)} d/hr`;
+    kpiPace.style.color = paceNum < 0 ? 'var(--red)' : 'var(--gold-hi)';
+
+    $('kpiNet').innerHTML = `<span style="color:${totalNet >= 0 ? 'var(--green)' : 'var(--red)'}">${totalNet >= 0 ? '+' : ''}${esc(fmtDiv(totalNet))}</span><img class="div-inline" src="/api/div-icon.png" alt="d" />`;
+    $('kpiGrossCost').textContent = `Gross ${fmtDiv(totalGross)}d · Cost ${fmtDiv(totalCost)}d`;
+    $('kpiMaps').textContent = String(list.length);
+    $('kpiWinRate').textContent = list.length ? `Profitable: ${profCount}/${list.length} (${Math.round((profCount / list.length) * 100)}%)` : 'Profitable runs: -';
+    $('kpiAvgTime').textContent = `${avgMin.toFixed(1)}m`;
+    $('kpiTotalTime').textContent = `Total active: ${(totalActiveS / 60).toFixed(1)}m`;
+
+    const tb = $('runsBody');
+    if (!list.length) {
+      tb.innerHTML = '<tr><td colspan="8" class="empty">No completed map runs recorded yet. Enter &amp; finish a map with PoE2 running to record runs.</td></tr>';
+      return;
+    }
+
+    let html = '';
+    for (const r of list) {
+      const id = r.run_id || `${r.area}-${r.started_at}`;
+      const isExp = expandedRunIds.has(id);
+      const ws = r.waystone
+        ? `T${r.waystone.tier || '?'} · ${(r.waystone.mods || []).length}m${r.waystone.corrupted ? '<span class="corrupt-tag">Corrupted</span>' : ''}`
+        : '<span style="color:var(--muted);">-</span>';
+      const netCol = r.net_div >= 0 ? colorFor(r.net_div) : 'var(--red)';
+      const rPace = Number(r.div_per_hr) || 0;
+      const paceCol = rPace < 0 ? 'var(--red)' : colorFor(rPace);
+      html += `
+        <tr class="run-row${isExp ? ' expanded' : ''}" data-run-id="${esc(id)}">
+          <td style="text-align:center;color:var(--gold);">${isExp ? '▾' : '▸'}</td>
+          <td>
+            <div style="font-weight:600;">${esc(r.area)} <span style="color:var(--muted);font-weight:400;font-size:12px;">(L${esc(r.area_level)})</span></div>
+            <div style="font-size:11px;color:var(--muted);">${esc(r.ended_at ? new Date(r.ended_at).toLocaleTimeString() : '')}</div>
+          </td>
+          <td>${ws}</td>
+          <td class="num">${(r.active_s / 60).toFixed(1)}m</td>
+          <td class="num">${esc(fmtDiv(r.gross_div))}d</td>
+          <td class="num" style="color:var(--muted);">${esc(fmtDiv(r.cost_div))}d</td>
+          <td class="num" style="font-weight:700;color:${netCol};">${r.net_div >= 0 ? '+' : ''}${esc(fmtDiv(r.net_div))}d</td>
+          <td class="num" style="color:${paceCol};">${rPace.toFixed(1)}d/hr</td>
+        </tr>`;
+      if (isExp) {
+        html += renderRunDrawerHtml(r);
+      }
+    }
+    tb.innerHTML = html;
+  }
+
+  // =========================================================================
+  // POLLING LOOP (Offline Detection + Non-Destructive Sync)
+  // =========================================================================
+  function setOfflineUi() {
+    $('attachPill').className = 'pill offline';
+    $('attachDot').className = 'status-dot off';
+    $('attachTxt').textContent = 'Offline · Waiting for poe2-hud...';
+    $('drawTxt').classList.add('hidden');
+  }
+
+  async function poll(forceImg = false) {
+    try {
+      const res = await fetch('/api/data', { cache: 'no-store' });
+      if (!res.ok) {
+        setOfflineUi();
+        return;
+      }
+      const d = await res.json();
+      if (d && d.theme) d.theme = sanitizeTheme(d.theme);
+      latest = d;
+
+      // Update status bar
+      $('attachPill').className = 'pill';
+      $('attachDot').className = 'status-dot ' + (d.poe_attached ? 'on' : 'off');
+      $('attachTxt').textContent = d.poe_attached ? 'PoE2 Attached' : 'Waiting for PoE2';
+      $('leagueTxt').textContent = d.league || 'Standard';
+      $('ratesTxt').textContent = d.ex_per_div
+        ? `1d = ${Math.round(d.ex_per_div)} ex / ${(d.chaos_per_div || 0).toFixed(1)} c`
+        : 'Loading rates...';
+      $('zoneTxt').textContent = 'Zone: ' + (d.current_zone || '-');
+
+      if (d.last_draw_ms != null) {
+        $('drawTxt').textContent = `HUD: ${d.last_draw_ms}ms`;
+        $('drawTxt').classList.remove('hidden');
+      } else {
+        $('drawTxt').classList.add('hidden');
+      }
+
+      $('hudBtnDot').className = 'status-dot ' + (d.hud_enabled ? 'on' : 'off');
+      $('hudBtnTxt').textContent = d.hud_enabled ? 'HUD: ON' : 'HUD: OFF';
+      $('btnToggleHud').setAttribute('aria-pressed', String(Boolean(d.hud_enabled)));
+
+      if (d.state?.updated_at) {
+        $('snapTime').textContent = 'Captured ' + new Date(d.state.updated_at).toLocaleString();
+      }
+
+      // Sync theme inputs ONLY on initial load or when clean (never while editing!)
+      if (d.theme) {
+        const incoming = { floorDiv: d.floor_div || 0, theme: d.theme };
+        if (!themeInitialized) {
+          themeInitialized = true;
+          loadThemeInputs(d.theme, d.floor_div || 0, true);
+        } else if (!themeDirty && !themePayloadEqual(incoming, serverThemeBaseline)) {
+          loadThemeInputs(d.theme, d.floor_div || 0, true);
+        }
+      }
+
+      renderHistory(d.history, d.state?.stash, d.state?.stash_total_div || 0);
+      renderDonut(d.state?.stash);
+      renderDetails(false);
+      renderRuns(d.recent_runs, d.session_div_per_hr);
+
+      if (forceImg || (d.diag_seq !== lastDiagSeq && lastDiagSeq !== -1)) {
+        lastDiagSeq = d.diag_seq;
+        shotNonce = Date.now();
+        if (activeTab === 'shots' || forceImg) {
+          renderShotViewer();
+          if (activeTab === 'shots') loadDiagFiles();
+        }
+      } else if (lastDiagSeq === -1) {
+        lastDiagSeq = d.diag_seq;
+      }
+    } catch {
+      setOfflineUi();
+    }
+  }
+
+  // =========================================================================
+  // EVENT WIRING
+  // =========================================================================
+  $('btnQuickShot').addEventListener('click', takeScreenshot);
+  $('btnCaptureTab').addEventListener('click', takeScreenshot);
+  $('btnToggleHud').addEventListener('click', () => postCmd('/api/toggle', 'Toggled live PoE2 HUD'));
+  $('btnOpenDiagTab').addEventListener('click', () => postCmd('/api/open-diag', 'Opened diag folder in Explorer'));
+  $('btnRefreshPrices').addEventListener('click', async () => {
+    const ic = $('refreshIcon');
+    ic.classList.add('spin');
+    await postCmd('/api/refresh-prices', 'Refreshing poe.ninja prices in background...');
+    setTimeout(() => ic.classList.remove('spin'), 900);
+  });
+
+  // Main navigation tabs
+  document.querySelectorAll('.nav-tab').forEach(btn => {
+    btn.addEventListener('click', () => showTab(btn.dataset.tab));
+  });
+
+  // Timeframe selector
+  $('tfSeg').addEventListener('click', e => {
+    const b = e.target.closest('button[data-tf]');
+    if (!b) return;
+    timeframe = b.dataset.tf;
+    $('tfSeg').querySelectorAll('button').forEach(x => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-pressed', String(on));
+    });
+    sigHistory = '';
+    if (latest) renderHistory(latest.history, latest.state?.stash, latest.state?.stash_total_div || 0);
+  });
+
+  // Donut legend click delegation
+  $('donutLegend').addEventListener('click', e => {
+    const li = e.target.closest('li[data-legend-tab]');
+    if (li) toggleStashFilter(li.dataset.legendTab);
+  });
+
+  // Snapshot Details controls
+  $('btnList').addEventListener('click', () => {
+    listMode = 'list';
+    $('btnList').classList.add('active');
+    $('btnList').setAttribute('aria-pressed', 'true');
+    $('btnStashes').classList.remove('active');
+    $('btnStashes').setAttribute('aria-pressed', 'false');
+    renderDetails(true);
+  });
+  $('btnStashes').addEventListener('click', () => {
+    listMode = 'stashes';
+    $('btnStashes').classList.add('active');
+    $('btnStashes').setAttribute('aria-pressed', 'true');
+    $('btnList').classList.remove('active');
+    $('btnList').setAttribute('aria-pressed', 'false');
+    renderDetails(true);
+  });
+  $('btnValueFilters').addEventListener('click', () => {
+    const bar = $('vfilterBar');
+    const isNowOpen = bar.classList.toggle('hidden') === false;
+    $('btnValueFilters').setAttribute('aria-expanded', String(isNowOpen));
+  });
+  $('searchBox').addEventListener('input', () => { showAllRows = false; renderDetails(true); });
+  $('btnClearSearch').addEventListener('click', () => {
+    $('searchBox').value = '';
+    $('searchBox').focus();
+    showAllRows = false;
+    renderDetails(true);
+  });
+  $('stashFilter').addEventListener('change', () => {
+    showAllRows = false;
+    sigDonut = '';
+    renderDonut(latest?.state?.stash);
+    renderDetails(true);
+  });
+  $('fltMinTotal').addEventListener('input', () => { showAllRows = false; renderDetails(true); });
+  $('fltMinUnit').addEventListener('input', () => { showAllRows = false; renderDetails(true); });
+  $('tierPills').addEventListener('click', e => {
+    const b = e.target.closest('button[data-tier]');
+    if (!b) return;
+    tierFilter = b.dataset.tier;
+    showAllRows = false;
+    $('tierPills').querySelectorAll('button').forEach(x => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-pressed', String(on));
+    });
+    renderDetails(true);
+  });
+  $('btnResetFilters').addEventListener('click', () => {
+    $('searchBox').value = '';
+    $('stashFilter').value = '';
+    $('fltMinTotal').value = '';
+    $('fltMinUnit').value = '';
+    tierFilter = 'all';
+    showAllRows = false;
+    $('tierPills').querySelectorAll('button').forEach(x => {
+      const on = x.dataset.tier === 'all';
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-pressed', String(on));
+    });
+    sigDonut = '';
+    renderDonut(latest?.state?.stash);
+    renderDetails(true);
+  });
+
+  // Sortable table headers
+  document.querySelectorAll('thead th[data-sort]').forEach(th => {
+    th.addEventListener('click', () => {
+      const k = th.dataset.sort;
+      if (sortKey === k) sortDir *= -1;
+      else { sortKey = k; sortDir = (k === 'name' || k === 'tab') ? 1 : -1; }
+      renderDetails(true);
+    });
+  });
+
+  // Details table click delegation (group collapse, per-row eye mute, show-all truncation button)
+  $('detailsBody').addEventListener('click', e => {
+    const showAllBtn = e.target.closest('button[data-show-all]');
+    if (showAllBtn) {
+      showAllRows = true;
+      renderDetails(true);
+      return;
+    }
+    const eye = e.target.closest('button[data-mute-key]');
+    if (eye) {
+      e.stopPropagation();
+      const key = eye.dataset.muteKey;
+      if (hiddenItems.has(key)) hiddenItems.delete(key);
+      else hiddenItems.add(key);
+      saveHiddenItems();
+      refreshAllStashViews();
+      return;
+    }
+    const grp = e.target.closest('tr.group-row[data-group-tab]');
+    if (grp) {
+      const tab = grp.dataset.groupTab;
+      if (collapsedTabs.has(tab)) collapsedTabs.delete(tab);
+      else collapsedTabs.add(tab);
+      renderDetails(true);
+    }
+  });
+
+  // Theme customizer controls
+  const themeInputIds = [
+    'tLowColor', 'tMidColor', 'tHighColor',
+    'tLowSize', 'tMidSize', 'tHighSize',
+    'tMidThresh', 'tHighThresh', 'tFloor', 'tUnitMin'
+  ];
+  for (const id of themeInputIds) {
+    $(id).addEventListener('input', () => updateThemePreviews(true));
+  }
+  document.querySelectorAll('.preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = THEME_PRESETS[btn.dataset.preset];
+      if (!p) return;
+      loadThemeInputs(p.theme, p.floorDiv, false);
+      updateThemePreviews(true);
+      toast('Preset loaded — click "Apply & Save to Live HUD" to persist');
+    });
+  });
+  $('btnResetTheme').addEventListener('click', () => {
+    const p = THEME_PRESETS.default;
+    loadThemeInputs(p.theme, p.floorDiv, false);
+    updateThemePreviews(true);
+  });
+  $('btnSaveTheme').addEventListener('click', saveTheme);
+
+  // Screenshot viewer mode
+  $('shotModeSeg').addEventListener('click', e => {
+    const b = e.target.closest('button[data-mode]');
+    if (!b) return;
+    shotMode = b.dataset.mode;
+    $('shotModeSeg').querySelectorAll('button').forEach(x => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-pressed', String(on));
+    });
+    shotNonce = Date.now();
+    renderShotViewer();
+  });
+
+  // Diag browser controls
+  $('diagKindSeg').addEventListener('click', e => {
+    const b = e.target.closest('button[data-kind]');
+    if (!b) return;
+    diagKindFilter = b.dataset.kind;
+    $('diagKindSeg').querySelectorAll('button').forEach(x => {
+      const on = x === b;
+      x.classList.toggle('active', on);
+      x.setAttribute('aria-pressed', String(on));
+    });
+    renderDiagFileList();
+  });
+  $('btnRefreshDiag').addEventListener('click', loadDiagFiles);
+  $('diagFilesList').addEventListener('click', e => {
+    const btn = e.target.closest('button[data-diag-name]');
+    if (!btn) return;
+    inspectDiagFile(btn.dataset.diagName, btn.dataset.diagKind);
+  });
+
+  // Map runs expand/collapse delegation
+  $('runsBody').addEventListener('click', e => {
+    const row = e.target.closest('tr.run-row[data-run-id]');
+    if (!row) return;
+    const id = row.dataset.runId;
+    if (expandedRunIds.has(id)) expandedRunIds.delete(id);
+    else expandedRunIds.add(id);
+    sigRuns = '';
+    if (latest) renderRuns(latest.recent_runs, latest.session_div_per_hr);
+  });
+
+  // Lightbox controls
+  $('btnLightboxClose').addEventListener('click', closeLightbox);
+  $('lightbox').addEventListener('click', e => {
+    if (e.target === $('lightbox') || e.target === $('lightboxBody')) closeLightbox();
+  });
+  const toggleZoom = () => {
+    const img = $('lightboxImg');
+    const isFit = img.classList.contains('fit');
+    img.className = isFit ? 'actual' : 'fit';
+    $('btnLightboxZoom').textContent = isFit ? 'Fit to Screen' : '1:1 Actual Size';
+  };
+  $('btnLightboxZoom').addEventListener('click', toggleZoom);
+  $('lightboxImg').addEventListener('click', toggleZoom);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('lightbox').classList.contains('hidden')) closeLightbox();
+  });
+
+  // Build simulator DOM once, initialize with defaults, then start polling
+  initSimulator();
+  loadThemeInputs(THEME_PRESETS.default.theme, THEME_PRESETS.default.floorDiv, false);
+  poll(true);
+  setInterval(() => poll(false), 1800);
+})();
+</script>
+</body>
+</html>

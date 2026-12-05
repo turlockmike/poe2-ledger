@@ -146,6 +146,7 @@ fn run_windows_loop(
 
     // Fetch poe.ninja on a background thread so the HUD starts scanning immediately!
     let (price_tx, price_rx) = mpsc::channel::<PriceBook>();
+    let init_price_tx = price_tx.clone();
     let bg_league = league.clone();
     let bg_cache = ninja_cache.clone();
     std::thread::spawn(move || {
@@ -159,7 +160,7 @@ fn run_windows_loop(
                     chaos_per_div = book.chaos_per_div,
                     "poe.ninja price book ready"
                 );
-                let _ = price_tx.send(book);
+                let _ = init_price_tx.send(book);
             }
             Err(e) => tracing::warn!(error = %e, "poe.ninja fetch failed"),
         }
@@ -183,19 +184,39 @@ fn run_windows_loop(
     let mut diag_seq: u64 = 0;
     let scan_interval = Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
 
+    // Build item_name -> PNG path map for the Companion Web App icons
+    let item_icons: Arc<std::collections::HashMap<String, PathBuf>> = Arc::new(
+        engine
+            .catalog
+            .items
+            .iter()
+            .map(|i| (i.name_en.clone(), data_dir.join("catalog").join(&i.image)))
+            .collect(),
+    );
+
     // Start built-in local companion app on 127.0.0.1:<port>
+    let settings_path = state_dir.join("settings.json");
     let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
         league: league.clone(),
         hud_enabled: enabled,
         floor_div: engine.settings.floor_value,
+        theme: engine.settings.theme.clone(),
         state: engine.state.clone(),
+        history: engine.stash_history.clone(),
         ..Default::default()
     }));
     let (web_tx, web_rx) = mpsc::channel::<WebCmd>();
-    if let Ok(bound_port) =
-        spawn_companion_server(port, state_dir.clone(), Arc::clone(&web_snap), web_tx)
-    {
-        tracing::info!(url = format!("http://127.0.0.1:{bound_port}"), "companion web app ready");
+    if let Ok(bound_port) = spawn_companion_server(
+        port,
+        state_dir.clone(),
+        item_icons,
+        Arc::clone(&web_snap),
+        web_tx,
+    ) {
+        tracing::info!(
+            url = format!("http://127.0.0.1:{bound_port}"),
+            "companion web app ready"
+        );
     }
 
     tracing::info!(
@@ -211,6 +232,7 @@ fn run_windows_loop(
         if let Ok(book) = price_rx.try_recv() {
             engine.price_book = book;
             engine.last_scene = None; // force redraw with fresh prices
+            last_snap_sync = Instant::now() - Duration::from_secs(5);
         }
 
         // Handle commands from Companion Web App (buttons on 2nd monitor)
@@ -231,22 +253,41 @@ fn run_windows_loop(
                 WebCmd::RefreshPrices => {
                     let lg = league.clone();
                     let cache = ninja_cache.clone();
-                    if let Ok(book) = NinjaClient::new(cache).fetch_book(&lg, true) {
-                        engine.price_book = book;
-                        engine.last_scene = None;
-                    }
+                    let tx = price_tx.clone();
+                    std::thread::spawn(move || {
+                        match NinjaClient::new(cache).fetch_book(&lg, true) {
+                            Ok(book) => {
+                                tracing::info!(
+                                    items = book.by_name.len(),
+                                    ex_per_div = book.ex_per_div,
+                                    "refreshed poe.ninja prices in background"
+                                );
+                                let _ = tx.send(book);
+                            }
+                            Err(e) => tracing::warn!(error = %e, "poe.ninja manual refresh failed"),
+                        }
+                    });
                 }
                 WebCmd::OpenDiagFolder => {
                     let diag_dir = state_dir.join("diag");
                     let _ = std::fs::create_dir_all(&diag_dir);
                     let _ = std::process::Command::new("explorer.exe").arg(&diag_dir).spawn();
                 }
-                WebCmd::SetFloorDiv(v) => {
-                    engine.settings.floor_value = v;
+                WebCmd::UpdateTheme(payload) => {
+                    engine.settings.theme = payload.theme;
+                    engine.settings.floor_value = payload.floor_div.max(0.0);
                     engine.settings.floor_unit = "div".into();
-                    engine.last_scene = None;
+                    let _ = engine.settings.save_atomic(&settings_path);
+                    engine.last_scene = None; // instant live HUD redraw!
+                    tracing::info!(
+                        mid = engine.settings.theme.mid_threshold_div,
+                        high = engine.settings.theme.high_threshold_div,
+                        floor = engine.settings.floor_value,
+                        "updated live HUD theme & thresholds"
+                    );
                 }
             }
+            last_snap_sync = Instant::now() - Duration::from_secs(5);
         }
 
         for act in keys.poll() {
@@ -321,6 +362,7 @@ fn run_windows_loop(
                             let _ = std::fs::write(&json_path, s);
                         }
                         diag_seq += 1;
+                        last_snap_sync = Instant::now() - Duration::from_secs(5);
                         tracing::info!(
                             png = ?hud_png_path,
                             stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
@@ -420,9 +462,11 @@ fn run_windows_loop(
                 snap.current_zone = engine.state.current_zone.clone();
                 snap.last_draw_ms = last_draw_ms;
                 snap.floor_div = engine.settings.floor_value;
+                snap.theme = engine.settings.theme.clone();
                 snap.diag_seq = diag_seq;
                 snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
                 snap.state = engine.state.clone();
+                snap.history = engine.stash_history.clone();
                 snap.recent_runs = engine
                     .run_tracker
                     .session_runs

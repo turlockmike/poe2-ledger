@@ -7,6 +7,7 @@ use crate::market::{PriceBook, atomic_write_json};
 use crate::occluder::BagSnapshot;
 use crate::stash::StashSlot;
 use crate::waystones::{TabletReading, WaystoneReading};
+use crate::models::PriceTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -361,6 +362,68 @@ fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
 
 // ----------------------------------------------------------------------------- Settings & i18n
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudTheme {
+    pub mid_threshold_div: f64,
+    pub high_threshold_div: f64,
+    pub low_color: String,
+    pub mid_color: String,
+    pub high_color: String,
+    pub low_size: f32,
+    pub mid_size: f32,
+    pub high_size: f32,
+    pub unit_hint_min_div: f64,
+}
+
+impl Default for HudTheme {
+    fn default() -> Self {
+        Self {
+            mid_threshold_div: 1.0,
+            high_threshold_div: 5.0,
+            low_color: "#adb0ba".into(),
+            mid_color: "#fff078".into(),
+            high_color: "#4df273".into(),
+            low_size: 10.0,
+            mid_size: 12.0,
+            high_size: 13.5,
+            unit_hint_min_div: 0.25,
+        }
+    }
+}
+
+impl HudTheme {
+    pub fn classify(&self, div: f64) -> PriceTier {
+        if div > self.high_threshold_div {
+            PriceTier::Divine
+        } else if div >= self.mid_threshold_div {
+            PriceTier::High
+        } else {
+            PriceTier::Low
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StashHistoryPoint {
+    pub timestamp: DateTime<Utc>,
+    pub total_div: f64,
+}
+
+pub fn load_stash_history(path: &Path) -> Vec<StashHistoryPoint> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+pub fn append_stash_history(path: &Path, point: &StashHistoryPoint) -> anyhow::Result<()> {
+    append_jsonl(path, point)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -384,6 +447,8 @@ pub struct Settings {
     pub data_directory: String,
     pub state_directory: String,
     pub pob2_build_xml: Option<String>,
+    #[serde(default)]
+    pub theme: HudTheme,
 }
 
 impl Default for Settings {
@@ -409,11 +474,16 @@ impl Default for Settings {
             data_directory: String::new(),
             state_directory: String::new(),
             pob2_build_xml: None,
+            theme: HudTheme::default(),
         }
     }
 }
 
 impl Settings {
+    pub fn save_atomic(&self, path: &Path) -> anyhow::Result<()> {
+        atomic_write_json(path, self)
+    }
+
     pub fn load_with_backup(path: &Path) -> Self {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
