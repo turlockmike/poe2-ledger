@@ -5,6 +5,8 @@
 //! - `Client.txt` map timer + inventory bag diffing + staged Waystone/Tablet mods -> `runs.jsonl`
 //! - Opt-in `Alt+C` rare clipboard pricing + `pob2-core` upgrade DPS/EHP delta
 
+mod web;
+
 use anyhow::Result;
 use clap::Parser;
 use poe2_core::engine::{FrameOutcome, OverlayEngine};
@@ -14,8 +16,9 @@ use poe2_core::state::Settings;
 use poe2_win::input::{HotkeyAction, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+use web::{CompanionSnapshot, WebCmd, spawn_companion_server};
 
 #[derive(Parser, Debug)]
 #[command(name = "poe2-hud", version, about = "Passive Rust HUD overlay for Path of Exile 2")]
@@ -35,6 +38,9 @@ struct Args {
     /// Path to PoB2 build XML for upgrade deltas.
     #[arg(long)]
     build_xml: Option<PathBuf>,
+    /// Port for the built-in local companion web app (127.0.0.1).
+    #[arg(long, default_value_t = 47821)]
+    port: u16,
     /// Run offline self-test (verify assets + engine load) and exit.
     #[arg(long)]
     selftest: bool,
@@ -88,7 +94,7 @@ fn main() -> Result<()> {
     }
 
     #[cfg(windows)]
-    run_windows_loop(data_dir, state_dir, settings, args.pob2_exe, args.build_xml)?;
+    run_windows_loop(data_dir, state_dir, settings, args.pob2_exe, args.build_xml, args.port)?;
 
     #[cfg(not(windows))]
     anyhow::bail!("poe2-hud live overlay requires Windows");
@@ -103,6 +109,7 @@ fn run_windows_loop(
     mut settings: Settings,
     pob2_exe: Option<PathBuf>,
     build_xml: Option<PathBuf>,
+    port: u16,
 ) -> Result<()> {
     use poe2_win::capture::win::{capture_region_gdi, find_poe2_window};
     use poe2_win::input::win::KeyEdgeTracker;
@@ -172,12 +179,31 @@ fn run_windows_loop(
     let mut last_price_refresh = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_seen_win = false;
+    let mut last_draw_ms: Option<u64> = None;
+    let mut diag_seq: u64 = 0;
     let scan_interval = Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
+
+    // Start built-in local companion app on 127.0.0.1:<port>
+    let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
+        league: league.clone(),
+        hud_enabled: enabled,
+        floor_div: engine.settings.floor_value,
+        state: engine.state.clone(),
+        ..Default::default()
+    }));
+    let (web_tx, web_rx) = mpsc::channel::<WebCmd>();
+    if let Ok(bound_port) =
+        spawn_companion_server(port, state_dir.clone(), Arc::clone(&web_snap), web_tx)
+    {
+        tracing::info!(url = format!("http://127.0.0.1:{bound_port}"), "companion web app ready");
+    }
 
     tracing::info!(
         %league,
         "poe2-hud running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check, Ctrl+C to exit)"
     );
+
+    let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
 
     loop {
         pump_messages();
@@ -187,57 +213,45 @@ fn run_windows_loop(
             engine.last_scene = None; // force redraw with fresh prices
         }
 
-        for act in keys.poll() {
-            match act {
-                HotkeyAction::Diagnose => {
-                    let diag_dir = state_dir.join("diag");
-                    let _ = std::fs::create_dir_all(&diag_dir);
-                    if let Some(win) = find_poe2_window() {
-                        match capture_region_gdi(win.client_box) {
-                            Ok(frame) => {
-                                let png_path = diag_dir.join("latest.png");
-                                let hud_png_path = diag_dir.join("latest_hud.png");
-                                let json_path = diag_dir.join("latest.json");
-                                let _ = poe2_cv::imwrite_bgr_png(&png_path, &frame);
-                                if let Some(ref h) = hud {
-                                    h.set_capture_visible(true);
-                                    std::thread::sleep(Duration::from_millis(40));
-                                    if let Ok(hud_frame) = capture_region_gdi(win.client_box) {
-                                        let _ = poe2_cv::imwrite_bgr_png(&hud_png_path, &hud_frame);
-                                    }
-                                    h.set_capture_visible(false);
-                                }
-                                let report = engine.diagnose_frame(&frame, &ocr);
-                                let payload = serde_json::json!({
-                                    "window": {
-                                        "pid": win.pid,
-                                        "x": win.client_box.x,
-                                        "y": win.client_box.y,
-                                        "width": win.client_box.width,
-                                        "height": win.client_box.height,
-                                        "in_front": win.in_front,
-                                        "client_txt": win.client_txt_path(),
-                                    },
-                                    "report": report,
-                                });
-                                if let Ok(s) = serde_json::to_string_pretty(&payload) {
-                                    let _ = std::fs::write(&json_path, s);
-                                }
-                                tracing::info!(
-                                    png = ?png_path,
-                                    json = ?json_path,
-                                    stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
-                                    inv = report.inventory_detected.is_some(),
-                                    tooltips = report.tooltips.len(),
-                                    "saved diagnostic snapshot (Alt+Shift+F)"
-                                );
-                            }
-                            Err(e) => tracing::warn!(error = %e, "diagnose capture failed"),
-                        }
-                    } else {
-                        tracing::warn!("diagnose pressed but PoE2 window not found");
+        // Handle commands from Companion Web App (buttons on 2nd monitor)
+        let mut trigger_diag = false;
+        while let Ok(cmd) = web_rx.try_recv() {
+            match cmd {
+                WebCmd::TakeScreenshot => trigger_diag = true,
+                WebCmd::ToggleHud => {
+                    enabled = !enabled;
+                    tracing::info!(enabled, "overlay toggled from companion UI");
+                    if !enabled
+                        && let Some(h) = &mut hud
+                    {
+                        h.clear();
+                    }
+                    engine.last_scene = None;
+                }
+                WebCmd::RefreshPrices => {
+                    let lg = league.clone();
+                    let cache = ninja_cache.clone();
+                    if let Ok(book) = NinjaClient::new(cache).fetch_book(&lg, true) {
+                        engine.price_book = book;
+                        engine.last_scene = None;
                     }
                 }
+                WebCmd::OpenDiagFolder => {
+                    let diag_dir = state_dir.join("diag");
+                    let _ = std::fs::create_dir_all(&diag_dir);
+                    let _ = std::process::Command::new("explorer.exe").arg(&diag_dir).spawn();
+                }
+                WebCmd::SetFloorDiv(v) => {
+                    engine.settings.floor_value = v;
+                    engine.settings.floor_unit = "div".into();
+                    engine.last_scene = None;
+                }
+            }
+        }
+
+        for act in keys.poll() {
+            match act {
+                HotkeyAction::Diagnose => trigger_diag = true,
                 HotkeyAction::ToggleOverlay => {
                     enabled = !enabled;
                     tracing::info!(enabled, "overlay toggled");
@@ -246,6 +260,7 @@ fn run_windows_loop(
                     {
                         h.clear();
                     }
+                    engine.last_scene = None;
                 }
                 HotkeyAction::CheckRareClipboard => {
                     if let Some(txt) = read_clipboard_text()
@@ -268,6 +283,52 @@ fn run_windows_loop(
                     }
                 }
                 _ => {}
+            }
+        }
+
+        if trigger_diag {
+            let diag_dir = state_dir.join("diag");
+            let _ = std::fs::create_dir_all(&diag_dir);
+            if let Some(win) = find_poe2_window() {
+                match capture_region_gdi(win.client_box) {
+                    Ok(frame) => {
+                        let png_path = diag_dir.join("latest.png");
+                        let hud_png_path = diag_dir.join("latest_hud.png");
+                        let json_path = diag_dir.join("latest.json");
+                        let _ = poe2_cv::imwrite_bgr_png(&png_path, &frame);
+                        if let Some(ref h) = hud {
+                            h.set_capture_visible(true);
+                            std::thread::sleep(Duration::from_millis(40));
+                            if let Ok(hud_frame) = capture_region_gdi(win.client_box) {
+                                let _ = poe2_cv::imwrite_bgr_png(&hud_png_path, &hud_frame);
+                            }
+                            h.set_capture_visible(false);
+                        }
+                        let report = engine.diagnose_frame(&frame, &ocr);
+                        let payload = serde_json::json!({
+                            "window": {
+                                "pid": win.pid,
+                                "x": win.client_box.x,
+                                "y": win.client_box.y,
+                                "width": win.client_box.width,
+                                "height": win.client_box.height,
+                                "in_front": win.in_front,
+                                "client_txt": win.client_txt_path(),
+                            },
+                            "report": report,
+                        });
+                        if let Ok(s) = serde_json::to_string_pretty(&payload) {
+                            let _ = std::fs::write(&json_path, s);
+                        }
+                        diag_seq += 1;
+                        tracing::info!(
+                            png = ?hud_png_path,
+                            stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
+                            "saved diagnostic snapshot"
+                        );
+                    }
+                    Err(e) => tracing::warn!(error = %e, "diagnose capture failed"),
+                }
             }
         }
 
@@ -315,8 +376,10 @@ fn run_windows_loop(
                                 if let Err(e) = h.draw(&scene) {
                                     tracing::warn!(error = %e, "HUD draw error");
                                 }
+                                let elapsed = t0.elapsed().as_millis() as u64;
+                                last_draw_ms = Some(elapsed);
                                 tracing::info!(
-                                    ms = t0.elapsed().as_millis() as u64,
+                                    ms = elapsed,
                                     labels = scene.labels.len(),
                                     summary = ?scene.summary_lines,
                                     "drew HUD scene"
@@ -341,6 +404,33 @@ fn run_windows_loop(
                     h.clear();
                     engine.last_scene = None;
                 }
+            }
+        }
+
+        // Sync companion web dashboard snapshot ~every 500ms
+        if last_snap_sync.elapsed() >= Duration::from_millis(500) {
+            last_snap_sync = Instant::now();
+            if let Ok(mut snap) = web_snap.lock() {
+                snap.league = league.clone();
+                snap.ex_per_div = engine.price_book.ex_per_div;
+                snap.chaos_per_div = engine.price_book.chaos_per_div;
+                snap.price_items = engine.price_book.by_name.len();
+                snap.hud_enabled = enabled;
+                snap.poe_attached = last_seen_win;
+                snap.current_zone = engine.state.current_zone.clone();
+                snap.last_draw_ms = last_draw_ms;
+                snap.floor_div = engine.settings.floor_value;
+                snap.diag_seq = diag_seq;
+                snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
+                snap.state = engine.state.clone();
+                snap.recent_runs = engine
+                    .run_tracker
+                    .session_runs
+                    .iter()
+                    .rev()
+                    .take(50)
+                    .cloned()
+                    .collect();
             }
         }
 

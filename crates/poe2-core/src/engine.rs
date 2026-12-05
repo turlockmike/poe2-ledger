@@ -255,11 +255,18 @@ impl OverlayEngine {
                 stash_changed = true;
                 let mut slots = self.stash_reader.read(&frame, &win);
                 let cats = self.stash_reader.categories_of(&win.kind).to_vec();
-                let candidates: Vec<String> = self
+                let tab_candidates: Vec<String> = self
                     .price_book
                     .by_name
                     .iter()
                     .filter(|(_, p)| cats.is_empty() || cats.contains(&p.category))
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                let all_exchange: Vec<String> = self
+                    .price_book
+                    .by_name
+                    .iter()
+                    .filter(|(_, p)| crate::market::EXCHANGE_TYPES.contains(&p.category.as_str()))
                     .map(|(n, _)| n.clone())
                     .collect();
 
@@ -268,25 +275,25 @@ impl OverlayEngine {
                         continue;
                     }
                     if slot.name.is_none() || slot.alternatives.is_some() {
+                        let pool = if slot.free {
+                            &all_exchange
+                        } else {
+                            &tab_candidates
+                        };
                         slot.name = self
                             .stash_id
-                            .verify_or_identify(&frame, &win.kind, slot, &candidates);
+                            .verify_or_identify(&frame, &win.kind, slot, pool);
                     }
                     if slot.covered {
                         continue;
                     }
                     if let Some(name) = &slot.name
                         && let Some(price) = self.price_book.find(name)
-                        && !price.below_floor(
-                            self.settings.floor_value,
-                            &self.settings.floor_unit,
-                            self.price_book.ex_per_div,
-                            self.price_book.chaos_per_div,
-                        )
                     {
                         let count = slot.stack_count.unwrap_or(1);
                         let stack_div = price.divine * count as f64;
-                        if stack_div < 0.01 {
+                        let min_div = self.settings.floor_value.max(0.01);
+                        if stack_div + 1e-9 < min_div {
                             continue;
                         }
                         let stack_price = Price {
