@@ -63,6 +63,12 @@ pub struct OverlayEngine {
     pub last_scene: Option<HudScene>,
 }
 
+pub enum FrameOutcome {
+    Draw(HudScene),
+    Unchanged,
+    Clear,
+}
+
 impl OverlayEngine {
     pub fn load(
         data_dir: impl AsRef<Path>,
@@ -172,14 +178,14 @@ impl OverlayEngine {
         }
     }
 
-    /// Process a single raw captured game frame (any resolution) and produce the HUD scene +
+    /// Process a single raw captured game frame (any resolution) and produce the HUD outcome +
     /// update `state.json` passively.
     pub fn process_frame(
         &mut self,
         raw_frame: &ImageBgr,
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
-    ) -> Option<HudScene> {
+    ) -> FrameOutcome {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
         let frame = view.normalize(raw_frame);
         let mut labels = Vec::new();
@@ -372,7 +378,11 @@ impl OverlayEngine {
         }
 
         if labels.is_empty() && summary_lines.is_empty() {
-            return None;
+            if self.last_scene.is_some() {
+                self.last_scene = None;
+                return FrameOutcome::Clear;
+            }
+            return FrameOutcome::Unchanged;
         }
 
         let scene = HudScene {
@@ -382,9 +392,9 @@ impl OverlayEngine {
             summary_lines,
         };
         if self.last_scene.as_ref() == Some(&scene) {
-            return None;
+            return FrameOutcome::Unchanged;
         }
         self.last_scene = Some(scene.clone());
-        Some(scene)
+        FrameOutcome::Draw(scene)
     }
 }

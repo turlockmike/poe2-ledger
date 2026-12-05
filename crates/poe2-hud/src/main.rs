@@ -7,13 +7,14 @@
 
 use anyhow::Result;
 use clap::Parser;
-use poe2_core::engine::OverlayEngine;
-use poe2_core::market::{NinjaClient, TradeClient};
+use poe2_core::engine::{FrameOutcome, OverlayEngine};
+use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::rare::{build_rare_trade_query, evaluate_pob2_upgrade, parse_clipboard_item};
 use poe2_core::state::Settings;
 use poe2_win::input::{HotkeyAction, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Parser, Debug)]
@@ -105,9 +106,12 @@ fn run_windows_loop(
 ) -> Result<()> {
     use poe2_win::capture::win::{capture_region_gdi, find_poe2_window};
     use poe2_win::input::win::KeyEdgeTracker;
-    use poe2_win::overlay::win::CompositionHud;
+    use poe2_win::overlay::win::{CompositionHud, enable_per_monitor_dpi, pump_messages};
 
-    let ninja = NinjaClient::new(state_dir.join("ninja"));
+    enable_per_monitor_dpi();
+
+    let ninja_cache = state_dir.join("ninja");
+    let ninja = NinjaClient::new(&ninja_cache);
     let trade = TradeClient::new();
     let league = settings
         .league
@@ -116,13 +120,43 @@ fn run_windows_loop(
         .unwrap_or_else(|| "Standard".to_string());
     settings.league = Some(league.clone());
 
-    let client_txt = find_poe2_window().and_then(|w| w.client_txt_path());
-    let mut engine = OverlayEngine::load(&data_dir, &state_dir, settings, client_txt.as_deref())?;
-    tracing::info!(%league, "fetching poe.ninja price book...");
-    if let Ok(book) = ninja.fetch_book(&league, false) {
-        tracing::info!(items = book.by_name.len(), ex_per_div = book.ex_per_div, "price book loaded");
-        engine.price_book = book;
+    let init_win = find_poe2_window();
+    if let Some(ref w) = init_win {
+        tracing::info!(
+            pid = w.pid,
+            width = w.client_box.width,
+            height = w.client_box.height,
+            in_front = w.in_front,
+            client_txt = ?w.client_txt_path(),
+            "detected PoE2 window"
+        );
+    } else {
+        tracing::info!("PoE2 window not found yet; waiting...");
     }
+
+    let client_txt = init_win.as_ref().and_then(|w| w.client_txt_path());
+    let mut engine = OverlayEngine::load(&data_dir, &state_dir, settings, client_txt.as_deref())?;
+
+    // Fetch poe.ninja on a background thread so the HUD starts scanning immediately!
+    let (price_tx, price_rx) = mpsc::channel::<PriceBook>();
+    let bg_league = league.clone();
+    let bg_cache = ninja_cache.clone();
+    std::thread::spawn(move || {
+        let client = NinjaClient::new(bg_cache);
+        tracing::info!(league = %bg_league, "fetching poe.ninja prices in background...");
+        match client.fetch_book(&bg_league, false) {
+            Ok(book) => {
+                tracing::info!(
+                    items = book.by_name.len(),
+                    ex_per_div = book.ex_per_div,
+                    chaos_per_div = book.chaos_per_div,
+                    "poe.ninja price book ready"
+                );
+                let _ = price_tx.send(book);
+            }
+            Err(e) => tracing::warn!(error = %e, "poe.ninja fetch failed"),
+        }
+    });
 
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::default();
@@ -130,11 +164,19 @@ fn run_windows_loop(
     let mut enabled = true;
     let mut last_price_refresh = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
+    let mut last_seen_win = false;
     let scan_interval = Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.15, 2.0));
 
-    tracing::info!("poe2-hud running (Alt+F toggle, Alt+C rare clipboard check, Ctrl+C to exit)");
+    tracing::info!(%league, "poe2-hud running (Alt+F toggle, Alt+C rare clipboard check, Ctrl+C to exit)");
 
     loop {
+        pump_messages();
+
+        if let Ok(book) = price_rx.try_recv() {
+            engine.price_book = book;
+            engine.last_scene = None; // force redraw with fresh prices
+        }
+
         for act in keys.poll() {
             match act {
                 HotkeyAction::ToggleOverlay => {
@@ -181,26 +223,60 @@ fn run_windows_loop(
         if enabled && last_scan.elapsed() >= scan_interval {
             last_scan = Instant::now();
             if let Some(win) = find_poe2_window() {
+                if !last_seen_win {
+                    tracing::info!(
+                        pid = win.pid,
+                        x = win.client_box.x,
+                        y = win.client_box.y,
+                        w = win.client_box.width,
+                        h = win.client_box.height,
+                        in_front = win.in_front,
+                        "attached to PoE2 window"
+                    );
+                    last_seen_win = true;
+                }
                 if engine.client_log.is_none()
                     && let Some(p) = win.client_txt_path()
                 {
+                    tracing::info!(path = ?p, "attached Client.txt tailer");
                     engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
                 }
                 if win.in_front {
-                    if let Ok(frame) = capture_region_gdi(win.client_box)
-                        && let Some(scene) = engine.process_frame(&frame, win.client_box, &ocr)
-                    {
-                        let h = match &mut hud {
-                            Some(h) => h,
-                            None => hud.insert(CompositionHud::create(win.client_box)?),
-                        };
-                        let _ = h.draw(&scene);
+                    match capture_region_gdi(win.client_box) {
+                        Ok(frame) => match engine.process_frame(&frame, win.client_box, &ocr) {
+                            FrameOutcome::Draw(scene) => {
+                                tracing::info!(
+                                    labels = scene.labels.len(),
+                                    summary = ?scene.summary_lines,
+                                    "drawing HUD scene"
+                                );
+                                let h = match &mut hud {
+                                    Some(h) => h,
+                                    None => hud.insert(CompositionHud::create(win.client_box)?),
+                                };
+                                if let Err(e) = h.draw(&scene) {
+                                    tracing::warn!(error = %e, "HUD draw error");
+                                }
+                            }
+                            FrameOutcome::Clear => {
+                                if let Some(h) = &mut hud {
+                                    h.clear();
+                                }
+                            }
+                            FrameOutcome::Unchanged => {}
+                        },
+                        Err(e) => tracing::warn!(error = %e, "screen capture failed"),
                     }
                 } else if let Some(h) = &mut hud {
                     h.clear();
+                    engine.last_scene = None;
                 }
-            } else if let Some(h) = &mut hud {
-                h.clear();
+            } else {
+                last_seen_win = false;
+                if let Some(h) = &mut hud {
+                    h.clear();
+                    engine.last_scene = None;
+                }
             }
         }
 
