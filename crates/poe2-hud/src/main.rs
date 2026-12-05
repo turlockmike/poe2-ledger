@@ -165,7 +165,7 @@ fn run_windows_loop(
     let mut last_price_refresh = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_seen_win = false;
-    let scan_interval = Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.15, 2.0));
+    let scan_interval = Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
 
     tracing::info!(
         %league,
@@ -285,14 +285,10 @@ fn run_windows_loop(
                     engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
                 }
                 if win.in_front {
+                    let t0 = Instant::now();
                     match capture_region_gdi(win.client_box) {
                         Ok(frame) => match engine.process_frame(&frame, win.client_box, &ocr) {
                             FrameOutcome::Draw(scene) => {
-                                tracing::info!(
-                                    labels = scene.labels.len(),
-                                    summary = ?scene.summary_lines,
-                                    "drawing HUD scene"
-                                );
                                 let h = match &mut hud {
                                     Some(h) => h,
                                     None => hud.insert(CompositionHud::create(win.client_box)?),
@@ -300,6 +296,12 @@ fn run_windows_loop(
                                 if let Err(e) = h.draw(&scene) {
                                     tracing::warn!(error = %e, "HUD draw error");
                                 }
+                                tracing::info!(
+                                    ms = t0.elapsed().as_millis() as u64,
+                                    labels = scene.labels.len(),
+                                    summary = ?scene.summary_lines,
+                                    "drew HUD scene"
+                                );
                             }
                             FrameOutcome::Clear => {
                                 if let Some(h) = &mut hud {

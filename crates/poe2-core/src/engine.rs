@@ -62,6 +62,10 @@ pub struct OverlayEngine {
     pub state: PlayerState,
     pub run_tracker: MapRunTracker,
     pub last_scene: Option<HudScene>,
+    last_stash_sig: Option<u64>,
+    last_bag_sig: Option<u64>,
+    last_bag_scan: std::time::Instant,
+    last_tooltip_scan: std::time::Instant,
 }
 
 pub enum FrameOutcome {
@@ -189,6 +193,10 @@ impl OverlayEngine {
             state,
             run_tracker,
             last_scene: None,
+            last_stash_sig: None,
+            last_bag_sig: None,
+            last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
+            last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
         })
     }
 
@@ -231,75 +239,90 @@ impl OverlayEngine {
         let frame = view.normalize(raw_frame);
         let mut labels = Vec::new();
         let mut summary_lines = Vec::new();
+        let mut stash_changed = false;
 
-        // 1. Check Stash tab (if enabled)
-        if self.settings.auto_stash
-            && let Some(win) = self.stash_reader.locate(&frame)
-        {
-            let mut slots = self.stash_reader.read(&frame, &win);
-            let cats = self.stash_reader.categories_of(&win.kind).to_vec();
-            let candidates: Vec<String> = self
-                .price_book
-                .by_name
-                .iter()
-                .filter(|(_, p)| cats.is_empty() || cats.contains(&p.category))
-                .map(|(n, _)| n.clone())
-                .collect();
-
-            for slot in &mut slots {
-                if !slot.present {
-                    continue;
-                }
-                if slot.name.is_none() || slot.alternatives.is_some() {
-                    slot.name = self
-                        .stash_id
-                        .verify_or_identify(&frame, &win.kind, slot, &candidates);
-                }
-                if slot.covered {
-                    continue;
-                }
-                if let Some(name) = &slot.name
-                    && let Some(price) = self.price_book.find(name)
-                    && !price.below_floor(
-                        self.settings.floor_value,
-                        &self.settings.floor_unit,
-                        self.price_book.ex_per_div,
-                        self.price_book.chaos_per_div,
-                    )
-                {
-                    let count = slot.stack_count.unwrap_or(1);
-                    let text = if count > 1 {
-                        let stack_div = price.divine * count as f64;
-                        let stack_price = Price {
-                            divine: stack_div,
-                            exalted: stack_div * self.price_book.ex_per_div,
-                            chaos: stack_div * self.price_book.chaos_per_div,
-                            listings: price.listings,
-                            category: price.category.clone(),
-                        };
-                        format!("{} ({})", price.format_in(&self.settings.price_unit), stack_price.format_in(&self.settings.price_unit))
-                    } else {
-                        price.format_in(&self.settings.price_unit)
-                    };
-                    labels.push(HudLabel {
-                        bounds: slot.bounds,
-                        text,
-                        tier: price.tier(),
-                        mark: None,
-                        caption: Some(name.clone()),
-                        highlight: false,
-                    });
-                }
+        // 1. Fast path: Check Stash tab (~3-15ms)
+        if self.settings.auto_stash {
+            let stash_sig = region_hash(&frame, PixelBox::new(40, 200, 860, 840));
+            if self.last_stash_sig == Some(stash_sig) && self.last_scene.is_some() {
+                // Stash area pixel-identical: still poll Client.txt & skip heavy work!
+                self.poll_client_log(None);
+                return FrameOutcome::Unchanged;
             }
+            if let Some(win) = self.stash_reader.locate(&frame) {
+                self.last_stash_sig = Some(stash_sig);
+                stash_changed = true;
+                let mut slots = self.stash_reader.read(&frame, &win);
+                let cats = self.stash_reader.categories_of(&win.kind).to_vec();
+                let candidates: Vec<String> = self
+                    .price_book
+                    .by_name
+                    .iter()
+                    .filter(|(_, p)| cats.is_empty() || cats.contains(&p.category))
+                    .map(|(n, _)| n.clone())
+                    .collect();
 
-            self.state
-                .update_stash_tab(&win.kind, &slots, &self.price_book);
-            let _ = self.state.save_atomic(&self.state_path);
-            if let Some(ts) = self.state.stash.get(&win.kind) {
-                summary_lines.push(format!(
-                    "{}: {:.2} div | Stash Total: {:.2} div",
-                    win.kind, ts.total_div, self.state.stash_total_div
-                ));
+                for slot in &mut slots {
+                    if !slot.present {
+                        continue;
+                    }
+                    if slot.name.is_none() || slot.alternatives.is_some() {
+                        slot.name = self
+                            .stash_id
+                            .verify_or_identify(&frame, &win.kind, slot, &candidates);
+                    }
+                    if slot.covered {
+                        continue;
+                    }
+                    if let Some(name) = &slot.name
+                        && let Some(price) = self.price_book.find(name)
+                        && !price.below_floor(
+                            self.settings.floor_value,
+                            &self.settings.floor_unit,
+                            self.price_book.ex_per_div,
+                            self.price_book.chaos_per_div,
+                        )
+                    {
+                        let count = slot.stack_count.unwrap_or(1);
+                        let text = if count > 1 {
+                            let stack_div = price.divine * count as f64;
+                            let stack_price = Price {
+                                divine: stack_div,
+                                exalted: stack_div * self.price_book.ex_per_div,
+                                chaos: stack_div * self.price_book.chaos_per_div,
+                                listings: price.listings,
+                                category: price.category.clone(),
+                            };
+                            format!(
+                                "{} ({})",
+                                price.format_in(&self.settings.price_unit),
+                                stack_price.format_in(&self.settings.price_unit)
+                            )
+                        } else {
+                            price.format_in(&self.settings.price_unit)
+                        };
+                        labels.push(HudLabel {
+                            bounds: slot.bounds,
+                            text,
+                            tier: price.tier(),
+                            mark: None,
+                            caption: Some(name.clone()),
+                            highlight: false,
+                        });
+                    }
+                }
+
+                self.state
+                    .update_stash_tab(&win.kind, &slots, &self.price_book);
+                let _ = self.state.save_atomic(&self.state_path);
+                if let Some(ts) = self.state.stash.get(&win.kind) {
+                    summary_lines.push(format!(
+                        "{}: {:.2} div | Stash Total: {:.2} div",
+                        win.kind, ts.total_div, self.state.stash_total_div
+                    ));
+                }
+            } else {
+                self.last_stash_sig = None;
             }
         }
 
@@ -355,52 +378,76 @@ impl OverlayEngine {
             }
         }
 
-        // 3. Check Inventory panel -> Waystone/Tablet tooltips + bag snapshot
-        if let Some(inv_win) = self.inventory.locate(&frame) {
-            let tooltips = self.occluders.find_tooltips(
-                &frame,
-                PixelBox::new(0, 0, frame.width as i32, (frame.height as f64 * 0.85) as i32),
-                self.config.popup_scale,
-            );
-            for tt in tooltips {
-                let crop = frame.crop(tt.bounds.to_rect());
-                if let Ok(lines) = ocr.recognize_lines(&crop) {
-                    let ws = self.waystones.parse_tooltip(&lines);
-                    if ws.tier.is_some() {
-                        self.run_tracker.stage_waystone(ws.clone(), 0.0);
-                        summary_lines.push(format!(
-                            "Waystone T{} ({} mods)",
-                            ws.tier.unwrap_or(0),
-                            ws.mods.len()
-                        ));
-                        continue;
-                    }
-                    let tab = self.tablets.parse_tooltip(&lines);
-                    if tab.kind.is_some() {
-                        self.run_tracker.stage_tablet(tab.clone(), 0.0);
-                        summary_lines.push(format!(
-                            "{} ({} uses, {} mods)",
-                            tab.kind.as_deref().unwrap_or("Tablet"),
-                            tab.uses_remaining.unwrap_or(0),
-                            tab.mods.len()
-                        ));
+        // 3. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
+        // NEVER run heavy full-screen tooltip/bag scans on the same tick a stash tab switched!
+        let run_inv_checks = !stash_changed
+            && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
+                || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
+
+        if run_inv_checks && let Some(inv_win) = self.inventory.locate(&frame) {
+            if self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450) {
+                self.last_tooltip_scan = std::time::Instant::now();
+                let tooltips = self.occluders.find_tooltips(
+                    &frame,
+                    PixelBox::new(0, 0, frame.width as i32, (frame.height as f64 * 0.85) as i32),
+                    self.config.popup_scale,
+                );
+                for tt in tooltips {
+                    let crop = frame.crop(tt.bounds.to_rect());
+                    if let Ok(lines) = ocr.recognize_lines(&crop) {
+                        let ws = self.waystones.parse_tooltip(&lines);
+                        if ws.tier.is_some() {
+                            self.run_tracker.stage_waystone(ws.clone(), 0.0);
+                            summary_lines.push(format!(
+                                "Waystone T{} ({} mods)",
+                                ws.tier.unwrap_or(0),
+                                ws.mods.len()
+                            ));
+                            continue;
+                        }
+                        let tab = self.tablets.parse_tooltip(&lines);
+                        if tab.kind.is_some() {
+                            self.run_tracker.stage_tablet(tab.clone(), 0.0);
+                            summary_lines.push(format!(
+                                "{} ({} uses, {} mods)",
+                                tab.kind.as_deref().unwrap_or("Tablet"),
+                                tab.uses_remaining.unwrap_or(0),
+                                tab.mods.len()
+                            ));
+                        }
                     }
                 }
             }
 
-            // Passive hideout inventory scan for pre/post map bag diffing
-            let candidates: Vec<String> = self.price_book.by_name.keys().cloned().collect();
-            if !candidates.is_empty() {
-                let bag = InventoryPanel::scan_bag(
-                    &frame,
-                    &inv_win,
-                    &mut self.stash_id,
-                    self.stack_digits.as_ref(),
-                    &candidates,
-                );
-                self.state.update_inventory(&bag, &self.price_book);
-                self.run_tracker.observe_hideout_bag(bag.clone());
-                self.poll_client_log(Some(&bag));
+            // Passive hideout inventory scan at most once every 2s and only when bag pixels change
+            let bag_box = PixelBox::new(inv_win.panel.x, inv_win.panel.y + 650, inv_win.panel.width, 380);
+            let bag_sig = region_hash(&frame, bag_box);
+            if self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2)
+                && self.last_bag_sig != Some(bag_sig)
+            {
+                self.last_bag_scan = std::time::Instant::now();
+                self.last_bag_sig = Some(bag_sig);
+                let candidates: Vec<String> = self
+                    .price_book
+                    .by_name
+                    .iter()
+                    .filter(|(_, p)| crate::market::EXCHANGE_TYPES.contains(&p.category.as_str()))
+                    .map(|(n, _)| n.clone())
+                    .collect();
+                if !candidates.is_empty() {
+                    let bag = InventoryPanel::scan_bag(
+                        &frame,
+                        &inv_win,
+                        &mut self.stash_id,
+                        self.stack_digits.as_ref(),
+                        &candidates,
+                    );
+                    self.state.update_inventory(&bag, &self.price_book);
+                    self.run_tracker.observe_hideout_bag(bag.clone());
+                    self.poll_client_log(Some(&bag));
+                }
+            } else {
+                self.poll_client_log(None);
             }
         } else {
             self.poll_client_log(None);
@@ -520,4 +567,28 @@ impl OverlayEngine {
                 .unwrap_or_default(),
         }
     }
+}
+
+/// Ultra-fast subsampled FNV-1a pixel hash (~0.05 ms) to detect whether a UI region changed.
+fn region_hash(img: &ImageBgr, area: PixelBox) -> u64 {
+    let r = area.to_rect().intersect(img.bounds());
+    if r.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    let step_y = (r.height as usize / 24).max(1);
+    let step_x = (r.width as usize / 24).max(1);
+    for y in (r.y as usize..r.bottom() as usize).step_by(step_y) {
+        let row = y * img.width;
+        for x in (r.x as usize..r.right() as usize).step_by(step_x) {
+            let i = (row + x) * 3;
+            // Quantize to top 4 bits per channel to ignore 1-LSB dithering noise
+            let q = ((img.data[i] >> 4) as u64)
+                | (((img.data[i + 1] >> 4) as u64) << 4)
+                | (((img.data[i + 2] >> 4) as u64) << 8);
+            h ^= q;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
 }

@@ -348,6 +348,13 @@ impl StashTabReader {
                     ));
                 }
             }
+            if let Some((ref best_w, best_r)) = best
+                && best_r >= 0.90
+                && best_w.mode == mode
+            {
+                // High-confidence hit on this placement (e.g. KB+M at 0.98+): skip Controller/FolderDrop.
+                break;
+            }
         }
 
         best.map(|(w, _)| w)
