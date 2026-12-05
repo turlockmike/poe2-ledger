@@ -1,19 +1,27 @@
 //! Native click-through transparent HUD overlay built on Win32 + D3D11 + DXGI SwapChain +
 //! DirectComposition + Direct2D + DirectWrite (`WDA_EXCLUDEFROMCAPTURE`, zero-flicker, zero WPF).
+//! Implements the #5 Dual-Corner HUD with 3-tier progressive icon + text scaling.
 
 use poe2_core::models::{HudScene, PixelBox, PriceTier};
+use std::path::Path;
 
 #[cfg(windows)]
 pub mod win {
     use super::*;
+    use poe2_cv::imread_bgra;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+        D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
+        D2D1_PIXEL_FORMAT,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
-        D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+        D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+        D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
+        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
+        ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
     };
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     use windows::Win32::Graphics::Direct3D11::{
@@ -24,8 +32,10 @@ pub mod win {
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -87,11 +97,16 @@ pub mod win {
         swap_chain: IDXGISwapChain1,
         _d2d_device: ID2D1Device,
         d2d_ctx: ID2D1DeviceContext,
-        text_fmt: IDWriteTextFormat,
+        div_bitmap: Option<ID2D1Bitmap1>,
+        fmt_small: IDWriteTextFormat,
+        fmt_med: IDWriteTextFormat,
+        fmt_large: IDWriteTextFormat,
+        fmt_unit: IDWriteTextFormat,
+        fmt_summary: IDWriteTextFormat,
     }
 
     impl CompositionHud {
-        pub fn create(bounds: PixelBox) -> anyhow::Result<Self> {
+        pub fn create(bounds: PixelBox, div_icon_path: Option<&Path>) -> anyhow::Result<Self> {
             unsafe {
                 let hinst = GetModuleHandleW(None)?;
                 let class_name = w!("Poe2PricerRustHudOverlay");
@@ -128,10 +143,14 @@ pub mod win {
                     None,
                 )?;
 
-                let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+                let _ = SetLayeredWindowAttributes(
+                    hwnd,
+                    windows::Win32::Foundation::COLORREF(0),
+                    255,
+                    LWA_ALPHA,
+                );
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
-                // D3D11 Device (Hardware -> WARP fallback)
                 let mut d3d_dev = None;
                 let hr = D3D11CreateDevice(
                     None,
@@ -157,7 +176,8 @@ pub mod win {
                         None,
                     )?;
                 }
-                let d3d = d3d_dev.ok_or_else(|| anyhow::anyhow!("D3D11CreateDevice returned null"))?;
+                let d3d =
+                    d3d_dev.ok_or_else(|| anyhow::anyhow!("D3D11CreateDevice returned null"))?;
                 let dxgi_dev: IDXGIDevice = d3d.cast()?;
                 let adapter = dxgi_dev.GetAdapter()?;
                 let factory: IDXGIFactory2 = adapter.GetParent()?;
@@ -191,18 +211,59 @@ pub mod win {
                 let d2d_device = d2d_factory.CreateDevice(&dxgi_dev)?;
                 let d2d_ctx = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
 
+                let div_bitmap = div_icon_path.and_then(|p| load_trimmed_d2d_bitmap(&d2d_ctx, p).ok());
+
                 let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-                let text_fmt = dwrite.CreateTextFormat(
-                    w!("Segoe UI"),
-                    None,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    12.5,
-                    w!("en-US"),
+                let mk_fmt = |size: f32,
+                              weight,
+                              halign,
+                              valign|
+                 -> anyhow::Result<IDWriteTextFormat> {
+                    let f = dwrite.CreateTextFormat(
+                        w!("Segoe UI"),
+                        None,
+                        weight,
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        size,
+                        w!("en-US"),
+                    )?;
+                    f.SetTextAlignment(halign)?;
+                    f.SetParagraphAlignment(valign)?;
+                    Ok(f)
+                };
+
+                // 3-tier progressive scale: small (<1d), medium (1-5d), large (>5d)
+                let fmt_small = mk_fmt(
+                    10.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_FAR,
                 )?;
-                text_fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                text_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                let fmt_med = mk_fmt(
+                    12.0,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+                )?;
+                let fmt_large = mk_fmt(
+                    13.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+                )?;
+                let fmt_unit = mk_fmt(
+                    9.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                )?;
+                let fmt_summary = mk_fmt(
+                    12.0,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                )?;
 
                 Ok(Self {
                     hwnd,
@@ -215,7 +276,12 @@ pub mod win {
                     swap_chain,
                     _d2d_device: d2d_device,
                     d2d_ctx,
-                    text_fmt,
+                    div_bitmap,
+                    fmt_small,
+                    fmt_med,
+                    fmt_large,
+                    fmt_unit,
+                    fmt_summary,
                 })
             }
         }
@@ -268,94 +334,221 @@ pub mod win {
                     a: 0.0,
                 }));
 
-                let plate_bg = self.d2d_ctx.CreateSolidColorBrush(
+                let outline_brush = self.d2d_ctx.CreateSolidColorBrush(
                     &D2D1_COLOR_F {
-                        r: 0.06,
-                        g: 0.06,
-                        b: 0.09,
-                        a: 0.88,
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.96,
                     },
                     None,
                 )?;
-                let gold_border = self.d2d_ctx.CreateSolidColorBrush(
+                let unit_brush = self.d2d_ctx.CreateSolidColorBrush(
                     &D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 0.80,
-                        b: 0.20,
-                        a: 0.95,
+                        r: 0.76,
+                        g: 0.79,
+                        b: 0.85,
+                        a: 0.85,
                     },
                     None,
+                )?;
+                let grey_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::Low), None)?;
+                let yellow_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::High), None)?;
+                let green_brush = self.d2d_ctx.CreateSolidColorBrush(&tier_color(PriceTier::Divine), None)?;
+
+                let grad_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.76 },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.65,
+                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+                    },
+                ];
+                let stop_col = self.d2d_ctx.CreateGradientStopCollection(
+                    &grad_stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
                 )?;
 
                 let s = scene.scale as f32;
                 for lbl in &scene.labels {
-                    let min_w = (lbl.text.len() as f32 * 7.2 + 10.0) * s;
-                    let cell_w = lbl.bounds.width as f32 * s;
-                    let bw = cell_w.max(min_w);
-                    let bx = lbl.bounds.x as f32 * s - (bw - cell_w) * 0.5;
-                    let by = (lbl.bounds.bottom() - 20) as f32 * s;
-                    let bh = 20.0 * s;
-                    let rect = D2D_RECT_F {
-                        left: bx,
-                        top: by,
-                        right: bx + bw,
-                        bottom: by + bh,
+                    let x0 = lbl.bounds.x as f32 * s;
+                    let y0 = lbl.bounds.y as f32 * s;
+                    let w = lbl.bounds.width as f32 * s;
+                    let h = lbl.bounds.height as f32 * s;
+
+                    // Soft feathered bottom-left dark vignette (clipped to cell)
+                    let vig_rect = D2D_RECT_F {
+                        left: x0 + 2.0 * s,
+                        top: y0 + h - 32.0 * s,
+                        right: x0 + w - 2.0 * s,
+                        bottom: y0 + h - 1.0 * s,
                     };
-                    let rr = D2D1_ROUNDED_RECT {
-                        rect,
-                        radiusX: 4.0,
-                        radiusY: 4.0,
+                    let mut rprops = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        radiusX: 42.0 * s,
+                        radiusY: 32.0 * s,
+                        ..Default::default()
                     };
-                    self.d2d_ctx.FillRoundedRectangle(&rr, &plate_bg);
-                    if lbl.highlight {
-                        self.d2d_ctx.DrawRoundedRectangle(&rr, &gold_border, 2.0, None);
+                    rprops.center.X = x0 + 18.0 * s;
+                    rprops.center.Y = y0 + h - 9.0 * s;
+                    if let Ok(rbrush) =
+                        self.d2d_ctx
+                            .CreateRadialGradientBrush(&rprops, None, &stop_col)
+                    {
+                        self.d2d_ctx.PushAxisAlignedClip(&vig_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        self.d2d_ctx.FillRectangle(&vig_rect, &rbrush);
+                        self.d2d_ctx.PopAxisAlignedClip();
                     }
-                    let fg_col = tier_color(lbl.tier);
-                    let fg = self.d2d_ctx.CreateSolidColorBrush(&fg_col, None)?;
-                    let wide: Vec<u16> = lbl.text.encode_utf16().collect();
-                    self.d2d_ctx.DrawText(
-                        &wide,
-                        &self.text_fmt,
-                        &rect,
-                        &fg,
-                        Default::default(),
-                        Default::default(),
+
+                    // 3-tier progressive scaling: small (<1d), medium (1-5d), large (>5d)
+                    let (icon_sz, text_fmt, fg_brush, icon_alpha) = match lbl.tier {
+                        PriceTier::Low | PriceTier::Normal => (10.5 * s, &self.fmt_small, &grey_brush, 0.82f32),
+                        PriceTier::High => (12.5 * s, &self.fmt_med, &yellow_brush, 1.0f32),
+                        PriceTier::Divine => (14.5 * s, &self.fmt_large, &green_brush, 1.0f32),
+                    };
+
+                    let pad = 4.0 * s;
+                    let bottom_y = y0 + h - 2.5 * s;
+                    let mut text_left = x0 + pad;
+
+                    if lbl.show_div_icon
+                        && let Some(ref div_bmp) = self.div_bitmap
+                    {
+                        let icon_rect = D2D_RECT_F {
+                            left: x0 + pad,
+                            top: bottom_y - icon_sz,
+                            right: x0 + pad + icon_sz,
+                            bottom: bottom_y,
+                        };
+                        self.d2d_ctx.DrawBitmap(
+                            div_bmp,
+                            Some(&icon_rect),
+                            icon_alpha,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                        text_left = x0 + pad + icon_sz + 1.5 * s;
+                    }
+
+                    let text_rect = D2D_RECT_F {
+                        left: text_left,
+                        top: bottom_y - 20.0 * s,
+                        right: x0 + w + 24.0 * s,
+                        bottom: bottom_y + 1.0 * s,
+                    };
+                    draw_outlined_text(
+                        &self.d2d_ctx,
+                        &lbl.text,
+                        text_fmt,
+                        &text_rect,
+                        fg_brush,
+                        &outline_brush,
                     );
+
+                    // Top-right unit hint when count > 1 and unit >= 0.25d (free corner!)
+                    if let Some(ref unit_txt) = lbl.unit_hint {
+                        let unit_rect = D2D_RECT_F {
+                            left: x0 + 2.0 * s,
+                            top: y0 + 2.5 * s,
+                            right: x0 + w - pad,
+                            bottom: y0 + 18.0 * s,
+                        };
+                        draw_outlined_text(
+                            &self.d2d_ctx,
+                            unit_txt,
+                            &self.fmt_unit,
+                            &unit_rect,
+                            &unit_brush,
+                            &outline_brush,
+                        );
+                    }
                 }
 
-                // Top-center summary bar (stash total + session div/hr)
+                // Clean summary pill tucked into Stash top-right header (never covers top-center buffs!)
                 if !scene.summary_lines.is_empty() {
-                    let bar_w = 560.0 * s;
-                    let bar_h = (26.0 * scene.summary_lines.len() as f32 + 8.0) * s;
-                    let left = (self.width as f32 - bar_w) * 0.5;
-                    let rect = D2D_RECT_F {
-                        left,
-                        top: 8.0 * s,
-                        right: left + bar_w,
-                        bottom: 8.0 * s + bar_h,
+                    let plate_bg = self.d2d_ctx.CreateSolidColorBrush(
+                        &D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.07, a: 0.88 },
+                        None,
+                    )?;
+                    let gold_border = self.d2d_ctx.CreateSolidColorBrush(
+                        &D2D1_COLOR_F { r: 0.95, g: 0.79, b: 0.41, a: 0.55 },
+                        None,
+                    )?;
+                    let white = self.d2d_ctx.CreateSolidColorBrush(
+                        &D2D1_COLOR_F { r: 0.96, g: 0.94, b: 0.89, a: 1.0 },
+                        None,
+                    )?;
+
+                    let rect = if let Some(anc) = scene.summary_anchor {
+                        let extra_h = ((scene.summary_lines.len().saturating_sub(1)) as f32) * 20.0;
+                        D2D_RECT_F {
+                            left: anc.x as f32 * s,
+                            top: anc.y as f32 * s,
+                            right: (anc.x + anc.width) as f32 * s,
+                            bottom: (anc.y + anc.height) as f32 * s + extra_h * s,
+                        }
+                    } else {
+                        let bar_w = 340.0 * s;
+                        let bar_h = (26.0 * scene.summary_lines.len() as f32 + 4.0) * s;
+                        D2D_RECT_F {
+                            left: self.width as f32 - bar_w - 16.0 * s,
+                            top: 10.0 * s,
+                            right: self.width as f32 - 16.0 * s,
+                            bottom: 10.0 * s + bar_h,
+                        }
                     };
+
                     let rr = D2D1_ROUNDED_RECT {
                         rect,
-                        radiusX: 6.0,
-                        radiusY: 6.0,
+                        radiusX: 5.0,
+                        radiusY: 5.0,
                     };
                     self.d2d_ctx.FillRoundedRectangle(&rr, &plate_bg);
                     self.d2d_ctx.DrawRoundedRectangle(&rr, &gold_border, 1.0, None);
-                    let white = self.d2d_ctx.CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: 0.96,
-                            g: 0.95,
-                            b: 0.90,
-                            a: 1.0,
-                        },
-                        None,
-                    )?;
+
+                    let mut text_x = rect.left + 10.0 * s;
+                    if let Some(ref div_bmp) = self.div_bitmap {
+                        let sz = 16.0 * s;
+                        let cy = (rect.top + rect.bottom) * 0.5;
+                        let ir = D2D_RECT_F {
+                            left: rect.left + 8.0 * s,
+                            top: cy - sz * 0.5,
+                            right: rect.left + 8.0 * s + sz,
+                            bottom: cy + sz * 0.5,
+                        };
+                        self.d2d_ctx.DrawBitmap(
+                            div_bmp,
+                            Some(&ir),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                        text_x = rect.left + 28.0 * s;
+                    }
+
                     let joined = scene.summary_lines.join("\n");
                     let wide: Vec<u16> = joined.encode_utf16().collect();
+                    let trect = D2D_RECT_F {
+                        left: text_x,
+                        top: rect.top,
+                        right: rect.right - 8.0 * s,
+                        bottom: rect.bottom,
+                    };
                     self.d2d_ctx.DrawText(
                         &wide,
-                        &self.text_fmt,
-                        &rect,
+                        &self.fmt_summary,
+                        &trect,
                         &white,
                         Default::default(),
                         Default::default(),
@@ -425,20 +618,112 @@ pub mod win {
         }
     }
 
+    unsafe fn draw_outlined_text(
+        ctx: &ID2D1DeviceContext,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        rect: &D2D_RECT_F,
+        fg: &ID2D1SolidColorBrush,
+        outline: &ID2D1SolidColorBrush,
+    ) {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        for (dx, dy) in [
+            (-1.0f32, -1.0f32),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (-1.0, 1.0),
+            (0.0, 1.0),
+            (1.0, 1.0),
+        ] {
+            let r = D2D_RECT_F {
+                left: rect.left + dx,
+                top: rect.top + dy,
+                right: rect.right + dx,
+                bottom: rect.bottom + dy,
+            };
+            unsafe {
+                ctx.DrawText(&wide, fmt, &r, outline, Default::default(), Default::default());
+            }
+        }
+        unsafe {
+            ctx.DrawText(&wide, fmt, rect, fg, Default::default(), Default::default());
+        }
+    }
+
+    unsafe fn load_trimmed_d2d_bitmap(
+        ctx: &ID2D1DeviceContext,
+        path: &Path,
+    ) -> anyhow::Result<ID2D1Bitmap1> {
+        let (bgra, _) = imread_bgra(path)?;
+        // Trim transparent border so the Divine Orb fills the micro-icon cleanly
+        let mut min_x = bgra.width;
+        let mut min_y = bgra.height;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        for y in 0..bgra.height {
+            for x in 0..bgra.width {
+                if bgra.get(x, y)[3] > 20 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        anyhow::ensure!(max_x >= min_x && max_y >= min_y, "empty icon");
+        let w = max_x - min_x + 1;
+        let h = max_y - min_y + 1;
+        let mut premul = Vec::with_capacity(w * h * 4);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let p = bgra.get(x, y);
+                let a = p[3] as f32 / 255.0;
+                premul.push((p[0] as f32 * a).round() as u8);
+                premul.push((p[1] as f32 * a).round() as u8);
+                premul.push((p[2] as f32 * a).round() as u8);
+                premul.push(p[3]);
+            }
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            ..Default::default()
+        };
+        let bmp = unsafe {
+            ctx.CreateBitmap(
+                D2D_SIZE_U {
+                    width: w as u32,
+                    height: h as u32,
+                },
+                Some(premul.as_ptr() as *const _),
+                (w * 4) as u32,
+                &props,
+            )?
+        };
+        Ok(bmp)
+    }
+
     fn tier_color(tier: PriceTier) -> D2D1_COLOR_F {
         match tier {
-            // < 1.0d -> grey
+            // < 1.0d -> quiet grey
             PriceTier::Low | PriceTier::Normal => D2D1_COLOR_F {
-                r: 0.68,
-                g: 0.68,
-                b: 0.72,
-                a: 1.0,
+                r: 0.67,
+                g: 0.69,
+                b: 0.74,
+                a: 0.88,
             },
             // 1.0d ..= 5.0d -> light yellow
             PriceTier::High => D2D1_COLOR_F {
                 r: 1.0,
                 g: 0.94,
-                b: 0.50,
+                b: 0.48,
                 a: 1.0,
             },
             // > 5.0d -> bright green

@@ -158,6 +158,13 @@ fn run_windows_loop(
         }
     });
 
+    let div_icon_path: Option<PathBuf> = engine
+        .catalog
+        .items
+        .iter()
+        .find(|i| i.name_en == "Divine Orb")
+        .map(|i| data_dir.join("catalog").join(&i.image));
+
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::default();
     let mut hud: Option<CompositionHud> = None;
@@ -300,7 +307,10 @@ fn run_windows_loop(
                             FrameOutcome::Draw(scene) => {
                                 let h = match &mut hud {
                                     Some(h) => h,
-                                    None => hud.insert(CompositionHud::create(win.client_box)?),
+                                    None => hud.insert(CompositionHud::create(
+                                        win.client_box,
+                                        div_icon_path.as_deref(),
+                                    )?),
                                 };
                                 if let Err(e) = h.draw(&scene) {
                                     tracing::warn!(error = %e, "HUD draw error");

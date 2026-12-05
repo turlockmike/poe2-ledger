@@ -239,6 +239,7 @@ impl OverlayEngine {
         let frame = view.normalize(raw_frame);
         let mut labels = Vec::new();
         let mut summary_lines = Vec::new();
+        let mut summary_anchor: Option<PixelBox> = None;
         let mut stash_changed = false;
 
         // 1. Fast path: Check Stash tab (~3-15ms)
@@ -284,36 +285,31 @@ impl OverlayEngine {
                         )
                     {
                         let count = slot.stack_count.unwrap_or(1);
-                        let (text, tier) = if count > 1 {
-                            let stack_div = price.divine * count as f64;
-                            let stack_price = Price {
-                                divine: stack_div,
-                                exalted: stack_div * self.price_book.ex_per_div,
-                                chaos: stack_div * self.price_book.chaos_per_div,
-                                listings: price.listings,
-                                category: price.category.clone(),
-                            };
-                            (
-                                format!(
-                                    "{} ({})",
-                                    price.format_in(&self.settings.price_unit),
-                                    stack_price.format_in(&self.settings.price_unit)
-                                ),
-                                stack_price.tier(),
-                            )
+                        let stack_div = price.divine * count as f64;
+                        if stack_div < 0.01 {
+                            continue;
+                        }
+                        let stack_price = Price {
+                            divine: stack_div,
+                            exalted: stack_div * self.price_book.ex_per_div,
+                            chaos: stack_div * self.price_book.chaos_per_div,
+                            listings: price.listings,
+                            category: price.category.clone(),
+                        };
+                        let unit_hint = if count > 1 && price.divine >= 0.25 {
+                            Some(fmt_compact_num(price.divine))
                         } else {
-                            (
-                                price.format_in(&self.settings.price_unit),
-                                price.tier(),
-                            )
+                            None
                         };
                         labels.push(HudLabel {
                             bounds: slot.bounds,
-                            text,
-                            tier,
+                            text: fmt_compact_num(stack_div),
+                            tier: stack_price.tier(),
                             mark: None,
                             caption: Some(name.clone()),
                             highlight: false,
+                            unit_hint,
+                            show_div_icon: true,
                         });
                     }
                 }
@@ -323,9 +319,13 @@ impl OverlayEngine {
                 let _ = self.state.save_atomic(&self.state_path);
                 if let Some(ts) = self.state.stash.get(&win.kind) {
                     summary_lines.push(format!(
-                        "{}: {:.2}d | Stash Total: {:.2}d",
-                        win.kind, ts.total_div, self.state.stash_total_div
+                        "{} {}d  ·  Stash {}d",
+                        win.kind,
+                        ts.total_div.round() as i64,
+                        self.state.stash_total_div.round() as i64
                     ));
+                    // Dock cleanly in the unused stash top-right header (never covers top-center buffs!)
+                    summary_anchor = Some(PixelBox::new(562 + win.offset_x, 63, 286, 26));
                 }
             } else {
                 self.last_stash_sig = None;
@@ -358,6 +358,8 @@ impl OverlayEngine {
                         mark: Some("uncertain".into()),
                         caption: None,
                         highlight: false,
+                        unit_hint: None,
+                        show_div_icon: false,
                     });
                     continue;
                 }
@@ -368,11 +370,13 @@ impl OverlayEngine {
                     }
                     labels.push(HudLabel {
                         bounds: it.bounds,
-                        text: p.format_in(&self.settings.price_unit),
+                        text: fmt_compact_num(p.divine),
                         tier: p.tier(),
                         mark: None,
                         caption: Some(it.name.clone()),
                         highlight: false,
+                        unit_hint: None,
+                        show_div_icon: true,
                     });
                 }
                 let _ = idx;
@@ -484,6 +488,7 @@ impl OverlayEngine {
             scale: view.scale,
             labels,
             summary_lines,
+            summary_anchor,
         };
         if self.last_scene.as_ref() == Some(&scene) {
             return FrameOutcome::Unchanged;
@@ -572,6 +577,21 @@ impl OverlayEngine {
                 .map(|s| s.summary_lines.clone())
                 .unwrap_or_default(),
         }
+    }
+}
+
+/// Compact divine number formatting matching the #5 corner HUD design:
+/// `>=100 -> 1259`, `>=10 -> 48.1`, `>=1 -> 6.77`, `>=0.01 -> .85`.
+fn fmt_compact_num(v: f64) -> String {
+    if v >= 100.0 {
+        format!("{}", v.round() as i64)
+    } else if v >= 10.0 {
+        format!("{v:.1}")
+    } else if v >= 1.0 {
+        format!("{v:.2}")
+    } else {
+        let s = format!("{v:.2}");
+        s.strip_prefix('0').unwrap_or(&s).to_string()
     }
 }
 

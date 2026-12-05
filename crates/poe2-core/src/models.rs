@@ -393,6 +393,12 @@ pub struct HudLabel {
     pub mark: Option<String>,
     pub caption: Option<String>,
     pub highlight: bool,
+    /// Optional tiny unit price shown top-right when count > 1 and unit >= 0.25d.
+    #[serde(default)]
+    pub unit_hint: Option<String>,
+    /// Show the scaled Divine Orb micro-icon beside `text`.
+    #[serde(default)]
+    pub show_div_icon: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -401,4 +407,7 @@ pub struct HudScene {
     pub scale: f64,
     pub labels: Vec<HudLabel>,
     pub summary_lines: Vec<String>,
+    /// Optional explicit anchor box (1440p ref coords) for the summary pill (e.g. Stash header).
+    #[serde(default)]
+    pub summary_anchor: Option<PixelBox>,
 }
