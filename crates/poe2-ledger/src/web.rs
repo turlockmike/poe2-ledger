@@ -1231,5 +1231,7 @@ mod tests {
         assert!(DASHBOARD_HTML.contains("id=\"cardAddTier\""));
         assert!(DASHBOARD_HTML.contains("function addThemeTier()"));
         assert!(DASHBOARD_HTML.contains("function removeThemeTier("));
+        assert!(DASHBOARD_HTML.contains("visibilitychange"));
+        assert!(DASHBOARD_HTML.contains("if (!document.hidden) poll(false)"));
     }
 }

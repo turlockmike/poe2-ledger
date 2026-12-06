@@ -87,6 +87,7 @@ pub struct OverlayEngine {
     last_bag_sig: Option<u64>,
     last_bag_scan: std::time::Instant,
     last_tooltip_scan: std::time::Instant,
+    last_inv_locate: std::time::Instant,
 }
 
 pub enum FrameOutcome {
@@ -229,6 +230,7 @@ impl OverlayEngine {
             last_bag_sig: None,
             last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
+            last_inv_locate: std::time::Instant::now() - std::time::Duration::from_secs(10),
         })
     }
 
@@ -290,13 +292,14 @@ impl OverlayEngine {
         self.last_scene.is_some()
     }
 
-    /// Returns true when `Client.txt` confirms the player is inside a combat map or logbook
-    /// where stash tabs cannot be opened (safe fallback: `false` when unknown/hideout/town).
+    /// Returns true when `Client.txt` confirms the player is inside a non-haven combat zone
+    /// (maps, logbooks, pinnacle arenas, trials, campaign zones) where stash tabs cannot be opened.
+    /// Safe fallback: `false` when unknown, in a Hideout, or in Town.
     pub fn is_in_map(&self) -> bool {
         self.client_log
             .as_ref()
             .and_then(|t| t.current_area.as_ref())
-            .is_some_and(|a| !a.is_haven && (a.area_name.starts_with("Map") || a.is_logbook))
+            .is_some_and(|a| !a.is_haven)
     }
 
     pub fn active_stash_window(&self) -> Option<&StashTabWindow> {
@@ -743,12 +746,23 @@ impl OverlayEngine {
         }
 
         // 3. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
-        // NEVER run heavy full-screen tooltip/bag scans on the same tick a stash tab switched!
-        let run_inv_checks = !stash_changed
+        // - Completely skipped while inside a combat map (no Waystone staging or hideout bag diff).
+        // - Never run on the same tick a stash tab switched.
+        // - Throttled to >=900ms when closed so closed-inventory probing never spams 8 FFTs/frame.
+        let run_inv_checks = !self.is_in_map()
+            && !stash_changed
+            && self.last_inv_locate.elapsed() >= std::time::Duration::from_millis(900)
             && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
                 || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
 
-        if run_inv_checks && let Some(inv_win) = self.inventory.locate(frame) {
+        let inv_found = if run_inv_checks {
+            self.last_inv_locate = std::time::Instant::now();
+            self.inventory.locate(frame)
+        } else {
+            None
+        };
+
+        if let Some(inv_win) = inv_found {
             if self.settings.auto_map_runs
                 && self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(650)
             {

@@ -3,7 +3,7 @@
 //! Controller SelectionDetector.
 
 use crate::models::{
-    AppearanceModel, Catalog, CatalogItem, ItemGround, ItemMatch, PixelBox, UiMode,
+    AppearanceModel, Catalog, CatalogItem, GameView, ItemGround, ItemMatch, PixelBox, UiMode,
 };
 use poe2_cv::{
     ImageBgr, ImageBgra, ImageGray, Interpolation, MatchMethod, Point, Rect, bounding_rect,
@@ -50,16 +50,60 @@ impl FavoursGrid {
 
 pub struct FavoursLocator {
     anchor: ImageGray,
+    anchor_half: ImageGray,
 }
 
 impl FavoursLocator {
     pub const CELL: f64 = 70.18;
     const SEARCH_RADIUS: i32 = 16;
     const MIN_SCORE: f64 = 0.70;
+    const PROBE_MIN_SCORE: f64 = 0.60;
+    const PROBE_REF_Y0: i32 = 1040;
+    const PROBE_REF_H: i32 = 195;
 
     pub fn load(ui_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let anchor = imread_gray(ui_dir.as_ref().join("favours-tribute-bar.png"))?;
-        Ok(Self { anchor })
+        let anchor_half = resize_gray(
+            &anchor,
+            (anchor.width / 2).max(1),
+            (anchor.height / 2).max(1),
+            Interpolation::Area,
+        );
+        Ok(Self {
+            anchor,
+            anchor_half,
+        })
+    }
+
+    /// Screen-coordinate strip covering both KB+M and Controller Ritual tribute-bar positions
+    /// (~13% of screen height), used for ultra-cheap sub-rect probing while in a combat map.
+    pub fn probe_screen_rect(&self, client_box: PixelBox) -> PixelBox {
+        let view = GameView::new(client_box.width, client_box.height);
+        let sy = (Self::PROBE_REF_Y0 as f64 * view.scale).floor() as i32;
+        let sh = ((Self::PROBE_REF_H as f64 * view.scale).ceil() as i32)
+            .min(client_box.height - sy)
+            .max(1);
+        let sx = client_box.x + view.crop_left;
+        let sw = (client_box.width - 2 * view.crop_left).max(1);
+        PixelBox::new(sx, client_box.y + sy, sw, sh)
+    }
+
+    /// Ultra-fast (~0.5ms) half-resolution check on the sub-rect returned by `probe_screen_rect`.
+    /// Returns `true` only if the Ritual Favours tribute bar is likely visible.
+    pub fn probe_band(&self, band_bgr: &ImageBgr, client_box: PixelBox) -> bool {
+        if band_bgr.is_empty() {
+            return false;
+        }
+        let view = GameView::new(client_box.width, client_box.height);
+        let target_w = ((band_bgr.width as f64 / view.scale) * 0.5).round().max(1.0) as usize;
+        let target_h = ((band_bgr.height as f64 / view.scale) * 0.5).round().max(1.0) as usize;
+        if target_w < self.anchor_half.width || target_h < self.anchor_half.height {
+            return false;
+        }
+        let gray = cvt_bgr_to_gray(band_bgr);
+        let half = resize_gray(&gray, target_w, target_h, Interpolation::Area);
+        let map = match_template_gray(&half, &self.anchor_half, MatchMethod::CcoeffNormed);
+        min_max_loc(&map).max_val >= Self::PROBE_MIN_SCORE
     }
 
     pub fn locate(&self, bgr: &ImageBgr) -> Option<FavoursGrid> {

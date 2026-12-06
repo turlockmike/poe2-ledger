@@ -142,7 +142,13 @@ impl InventoryPanel {
 
         for (mode, set) in &self.pieces {
             let mut hits: Vec<(f64, Point)> = Vec::new();
-            for p in set {
+            let total_pieces = set.len();
+            for (idx, p) in set.iter().enumerate() {
+                // Early exit: at least 2 consistent piece hits are required to confirm Inventory.
+                let remaining = total_pieces - idx;
+                if hits.len() + remaining < 2 {
+                    break;
+                }
                 let band = Rect::new(
                     0,
                     p.offset.y + Self::ORIGIN_Y_FROM,

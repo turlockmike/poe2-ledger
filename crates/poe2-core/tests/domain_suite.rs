@@ -651,3 +651,76 @@ fn migrate_legacy_app_dir_copies_settings_leagues_cache_once_and_never_clobbers(
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn combat_zone_detection_covers_maps_and_arenas_while_recognizing_havens() {
+    let check_haven = |area: &str| -> bool {
+        let line = format!(
+            r#"2026/12/06 00:57:38 12345 [DEBUG Client 1] Generating level 79 area "{area}" with seed 123456"#
+        );
+        match parse_client_line(&line) {
+            Some(LogEvent::Area(a)) => a.is_haven,
+            other => panic!("expected Area event for {area}, got {other:?}"),
+        }
+    };
+
+    // Havens (stash accessible)
+    assert!(check_haven("HideoutSummit"));
+    assert!(check_haven("Kingsmarch"));
+    assert!(check_haven("G1_town"));
+    assert!(check_haven("ZigguratRefuge"));
+    assert!(check_haven("Clearfell_Encampment"));
+
+    // Combat zones (no stash; low-CPU map mode active)
+    assert!(!check_haven("MapSandspit"));
+    assert!(!check_haven("ChayulaLeague"));
+    assert!(!check_haven("ExpeditionLogBook_Lush"));
+    assert!(!check_haven("G2_3"));
+}
+
+#[test]
+fn favours_subrect_probe_is_small_rejects_blank_and_matches_tribute_bar() {
+    use poe2_core::recognizer::FavoursLocator;
+    use poe2_cv::imread_gray;
+    use std::path::Path;
+
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("data")
+        .join("ui");
+    let loc = FavoursLocator::load(&ui).expect("load FavoursLocator");
+    let screen = PixelBox::new(0, 0, 2560, 1440);
+    let band_rect = loc.probe_screen_rect(screen);
+    assert!(
+        band_rect.height > 100 && band_rect.height < 250,
+        "expected compact horizontal probe band, got {:?}",
+        band_rect
+    );
+
+    // Blank band -> false
+    let mut band = ImageBgr::new(band_rect.width as usize, band_rect.height as usize, [14, 14, 18]);
+    assert!(!loc.probe_band(&band, screen));
+
+    // Stamp real favours-tribute-bar.png into the band -> true
+    let tmpl = imread_gray(ui.join("favours-tribute-bar.png")).expect("load tribute bar");
+    for y in 0..tmpl.height {
+        for x in 0..tmpl.width {
+            let v = tmpl.data[y * tmpl.width + x];
+            let dx = x + 600;
+            let dy = y + 25;
+            if dx < band.width && dy < band.height {
+                let idx = (dy * band.width + dx) * 3;
+                band.data[idx] = v;
+                band.data[idx + 1] = v;
+                band.data[idx + 2] = v;
+            }
+        }
+    }
+    assert!(
+        loc.probe_band(&band, screen),
+        "probe_band must match when favours-tribute-bar is present"
+    );
+}

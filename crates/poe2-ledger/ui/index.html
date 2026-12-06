@@ -4786,12 +4786,18 @@
     if (e.key === 'Escape' && !$('lightbox').classList.contains('hidden')) closeLightbox();
   });
 
-  // Build simulator DOM once, initialize with defaults, then start polling
+  // Build simulator DOM once, initialize with defaults, then start visibility-aware polling
+  // (pauses completely when minimized/hidden in System Tray so WebView2 uses ~0% CPU in maps).
   initSimulator();
   loadThemeInputs(THEME_PRESETS.default.theme, THEME_PRESETS.default.floorDiv, false);
   loadSettingsInputs(settingsFromSnapshot(null), false);
   poll(true);
-  setInterval(() => poll(false), 1800);
+  setInterval(() => {
+    if (!document.hidden) poll(false);
+  }, 1800);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) poll(false);
+  });
 })();
 </script>
 </body>

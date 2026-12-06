@@ -141,10 +141,16 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
 
     let is_haven = area_name.contains("Hideout")
         || area_name.ends_with("_town")
+        || area_name.contains("_town_")
         || area_name == "Kingsmarch"
+        || area_name.contains("Encampment")
+        || area_name.contains("Caravan")
+        || area_name.contains("Refuge")
+        || area_name.contains("Ziggurat")
         || area_name.starts_with("G1_town")
         || area_name.starts_with("G2_town")
-        || area_name.starts_with("G3_town");
+        || area_name.starts_with("G3_town")
+        || area_name.starts_with("G4_town");
     let is_logbook = area_name.starts_with("ExpeditionLogBook_")
         || area_name.starts_with("ExpeditionSubArea_");
 

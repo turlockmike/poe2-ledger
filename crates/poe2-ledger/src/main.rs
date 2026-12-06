@@ -1031,25 +1031,30 @@ fn run_hud_worker(
         }
 
         // Map-aware & input-driven scan cadence:
-        // - In a map with auto_ritual OFF: skip captures completely, only tail Client.txt!
-        // - In a map with auto_ritual ON: relaxed >=400ms cadence only during recent input.
-        // - In hideout/town: fast glance during click/key bursts, relaxed on mouse move,
-        //   and near-zero (2.5s heartbeat) when completely idle.
+        // - In a combat zone with auto_ritual OFF: zero screen captures, only tail Client.txt!
+        // - In a combat zone with auto_ritual ON and no active scene: probe ONLY the tiny
+        //   Ritual tribute-bar sub-rect (~13% of screen, <1ms) every 750ms; skip full 1440p
+        //   capture completely unless Ritual Favours actually matches!
+        // - In hideout/town: fast glance (50ms) when a scene is open for live hover cutouts;
+        //   calm 150ms when waiting for a stash tab to open; 2.5s heartbeat when idle.
         let skip_capture_in_map = in_map && !engine.settings.auto_ritual && !engine.has_active_scene();
-        let scan_interval = if in_map {
+        let scan_interval = if in_map && !engine.has_active_scene() {
             if input_act.recent_input {
-                Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.4, 2.0))
+                Duration::from_millis(750)
             } else {
                 Duration::from_millis(2500)
             }
-        } else if input_act.action_burst
-            || (input_act.recent_input
-                && engine.has_active_scene()
-                && engine.settings.tooltip_cutout)
+        } else if in_map {
+            Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.2, 2.0))
+        } else if engine.has_active_scene()
+            && (input_act.action_burst
+                || (input_act.recent_input && engine.settings.tooltip_cutout))
         {
             Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.04, 0.5))
+        } else if input_act.action_burst {
+            Duration::from_millis(150)
         } else if input_act.recent_input {
-            Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.1, 2.0))
+            Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.15, 2.0))
         } else {
             Duration::from_millis(2500)
         };
@@ -1059,90 +1064,106 @@ fn run_hud_worker(
             if let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
-                let t0 = Instant::now();
-                match capturer.capture(win.client_box) {
-                    Ok(frame) => match engine.process_frame_with_mode(
-                        frame,
-                        win.client_box,
-                        &ocr,
-                        !input_act.action_burst,
-                    ) {
-                        FrameOutcome::Draw(scene) => {
-                            if hud.is_none() {
-                                let ready_to_create = hud_retry_after
-                                    .is_none_or(|retry_at| Instant::now() >= retry_at);
-                                if ready_to_create {
-                                    match CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
+                let should_full_capture = if in_map && !engine.has_active_scene() {
+                    let band_rect = engine.favours_locator.probe_screen_rect(win.client_box);
+                    watchdog_capturer
+                        .capture(band_rect)
+                        .map(|band| engine.favours_locator.probe_band(band, win.client_box))
+                        .unwrap_or(false)
+                } else {
+                    true
+                };
+
+                if should_full_capture {
+                    let t0 = Instant::now();
+                    match capturer.capture(win.client_box) {
+                        Ok(frame) => match engine.process_frame_with_mode(
+                            frame,
+                            win.client_box,
+                            &ocr,
+                            !input_act.action_burst,
+                        ) {
+                            FrameOutcome::Draw(scene) => {
+                                if hud.is_none() {
+                                    let ready_to_create = hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at);
+                                    if ready_to_create {
+                                        match CompositionHud::create(
+                                            win.client_box,
+                                            div_icon_path.as_deref(),
+                                        ) {
+                                            Ok(created) => {
+                                                hud = Some(created);
+                                                hud_retry_after = None;
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    "HUD create failed; retrying after 500ms backoff"
+                                                );
+                                                engine.last_scene = None;
+                                                hud_retry_after =
+                                                    Some(Instant::now() + Duration::from_millis(500));
+                                            }
+                                        }
+                                    } else {
+                                        engine.last_scene = None;
+                                    }
+                                }
+                                if let Some(h) = &mut hud {
+                                    match h.draw(&scene) {
+                                        Ok(()) => {
+                                            let elapsed = t0.elapsed().as_millis() as u64;
+                                            last_draw_ms = Some(elapsed);
+                                            hud_visible = true;
+                                            if let Ok(mut snap) = web_snap.lock() {
+                                                snap.hud_visible = true;
+                                            }
+                                            tracing::info!(
+                                                ms = elapsed,
+                                                labels = scene.labels.len(),
+                                                cutouts = scene.cutouts.len(),
+                                                summary = ?scene.summary_lines,
+                                                "drew HUD scene"
+                                            );
                                         }
                                         Err(e) => {
                                             tracing::warn!(
                                                 error = %e,
-                                                "HUD create failed; retrying after 500ms backoff"
+                                                "HUD draw error; resetting D3D11 overlay with 500ms backoff"
                                             );
-                                            engine.last_scene = None;
+                                            hud = None;
+                                            hud_visible = false;
+                                            engine.clear_active_stash();
                                             hud_retry_after =
                                                 Some(Instant::now() + Duration::from_millis(500));
                                         }
                                     }
-                                } else {
-                                    engine.last_scene = None;
                                 }
                             }
-                            if let Some(h) = &mut hud {
-                                match h.draw(&scene) {
-                                    Ok(()) => {
-                                        let elapsed = t0.elapsed().as_millis() as u64;
-                                        last_draw_ms = Some(elapsed);
-                                        hud_visible = true;
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            ms = elapsed,
-                                            labels = scene.labels.len(),
-                                            cutouts = scene.cutouts.len(),
-                                            summary = ?scene.summary_lines,
-                                            "drew HUD scene"
-                                        );
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "HUD draw error; resetting D3D11 overlay with 500ms backoff"
-                                        );
-                                        hud = None;
-                                        hud_visible = false;
-                                        engine.clear_active_stash();
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
+                            FrameOutcome::Clear => {
+                                if let Some(h) = &mut hud {
+                                    h.clear();
+                                }
+                                if hud_visible {
+                                    hud_visible = false;
+                                    tracing::info!(reason = "frame_clear", "cleared HUD scene");
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = false;
                                     }
                                 }
                             }
-                        }
-                        FrameOutcome::Clear => {
-                            if let Some(h) = &mut hud {
-                                h.clear();
-                            }
-                            if hud_visible {
-                                hud_visible = false;
-                                tracing::info!(reason = "frame_clear", "cleared HUD scene");
-                                if let Ok(mut snap) = web_snap.lock() {
-                                    snap.hud_visible = false;
-                                }
-                            }
-                        }
-                        FrameOutcome::Unchanged => {}
-                    },
-                    Err(e) => tracing::warn!(error = %e, "screen capture failed"),
+                            FrameOutcome::Unchanged => {}
+                        },
+                        Err(e) => tracing::warn!(error = %e, "screen capture failed"),
+                    }
                 }
             }
-        } else if last_log_poll.elapsed() >= Duration::from_millis(500) {
+        }
+
+        // Independently tail Client.txt every 500ms so map/hideout transitions are always
+        // detected promptly even when screen capture is skipped in combat zones.
+        if last_log_poll.elapsed() >= Duration::from_millis(500) {
             last_log_poll = Instant::now();
             engine.poll_client_log(None);
         }
@@ -1185,6 +1206,8 @@ fn run_hud_worker(
 
         let sleep_ms = if input_act.action_burst && engine.has_active_scene() {
             8
+        } else if in_map && !engine.has_active_scene() {
+            60
         } else if input_act.recent_input {
             20
         } else {
