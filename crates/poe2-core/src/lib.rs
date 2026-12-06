@@ -1,4 +1,4 @@
-//! Core vision, market, stash, inventory, and run-ledger logic for poe2pricer (pure Rust).
+//! Core vision, market, stash, inventory, and run-ledger logic for poe2-ledger (pure Rust).
 
 pub mod client_log;
 pub mod engine;

@@ -140,7 +140,7 @@ fn client_log_and_map_run_ledger_roundtrip() {
         _ => panic!("expected area"),
     }
 
-    let tmp = std::env::temp_dir().join("poe2pricer_test_ledger");
+    let tmp = std::env::temp_dir().join("poe2_ledger_test_ledger");
     let _ = std::fs::remove_dir_all(&tmp);
     let runs_path = tmp.join("runs.jsonl");
     let state_path = tmp.join("state.json");
@@ -296,7 +296,7 @@ fn player_state_reprice_updates_resorts_and_ignores_empty_book() {
 
 #[test]
 fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
-    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_tracker_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("poe2_ledger_test_tracker_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let runs_path = tmp.join("runs.jsonl");
 
@@ -408,7 +408,7 @@ fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
 
 #[test]
 fn client_log_tailer_handles_non_utf8_and_partial_lines() {
-    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_log_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("poe2_ledger_test_log_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let log_path = tmp.join("Client.txt");
@@ -495,7 +495,7 @@ fn settings_forward_compat_and_league_isolation() {
     assert_eq!(sanitize_league_dir("HC-Dawn_02"), "hc-dawn_02");
 
     // Legacy state migration & history 500-point cap
-    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_mig_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("poe2_ledger_test_mig_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let legacy = PlayerState {

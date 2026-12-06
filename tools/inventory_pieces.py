@@ -50,7 +50,7 @@ def main():
     parser.add_argument("--spiel", help="Spielordner (sonst POE2_DIR oder die Steam-Pfade)")
     parser.add_argument("--ziel", default="data/ui")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="poe2pricer-inventar-") as work:
+    with tempfile.TemporaryDirectory(prefix="poe2-ledger-inventar-") as work:
         command = ["node", TOOL, "dateien", work, ART]
         if args.spiel:
             command += ["--spiel", args.spiel]

@@ -13,7 +13,7 @@ version = "2.0.0-alpha.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/turlockmike/poe2-ledger"
-authors = ["saxe78 (upstream poe2pricer)", "turlockmike"]
+authors = ["turlockmike"]
 
 [workspace.dependencies]
 poe2-cv = { path = "crates/poe2-cv" }

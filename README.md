@@ -1,6 +1,6 @@
 # poe2-ledger
 
-Standalone Windows desktop app, stash wealth ledger, and passive click-through price HUD for **Path of Exile 2**, built as a pure-Rust 5-crate workspace. Originally forked from [`saxe78/poe2pricer`](https://github.com/saxe78/poe2pricer) (MIT — upstream C# v1.5.1 is preserved on branch `upstream-csharp`).
+Standalone Windows desktop app, stash wealth ledger, and passive click-through price HUD for **Path of Exile 2**, built as a pure-Rust 5-crate workspace.
 
 `poe2-ledger` is **100% passive**: it reads pixels from the game window, prices recognized items using `poe.ninja`, and draws a transparent DirectComposition/Direct2D HUD over PoE2. It never injects clicks, keystrokes, or game memory reads.
 
@@ -68,6 +68,5 @@ Stages `dist/poe2-ledger/`, bundles `data/` + icons, runs `poe2-ledger.exe --sel
 ## Contributing & Architecture
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the 5-crate workspace layout, offline simulator workflow, pixel-regression testing rules, and critical technical invariants.
 
-## License & Acknowledgements
+## License
 MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Originally forked from [`saxe78/poe2pricer`](https://github.com/saxe78/poe2pricer) (MIT), with game templates, catalogs, and recognition foundations carried forward into the pure-Rust workspace.

@@ -1,6 +1,5 @@
-//! `poe2-ledger-cli`: Offline PoE2 stash-screenshot analyzer, poe.ninja price fetcher, Trade2
-//! `status: securable` price checker, and `runs.jsonl` session profit reporter.
-//! Replaces the research/market CLI scripts formerly in `poe2-tools` and `poe2-stash-reader`.
+//! `poe2-ledger-cli`: Offline PoE2 stash-screenshot analyzer, HUD simulator, poe.ninja price
+//! fetcher, Trade2 `status: securable` price checker, and `runs.jsonl` session profit reporter.
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

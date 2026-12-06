@@ -149,7 +149,7 @@ def trade_ids(path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     else:
-        with urllib.request.urlopen(urllib.request.Request(TRADE_STATS, headers={"User-Agent": "poe2pricer-tools (local)"})) as r:
+        with urllib.request.urlopen(urllib.request.Request(TRADE_STATS, headers={"User-Agent": "poe2-ledger-tools (local)"})) as r:
             data = json.load(r)
     return {e["text"]: e["id"] for g in data["result"] if g["id"] == "explicit" for e in g["entries"]}
 

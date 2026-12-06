@@ -1,6 +1,6 @@
-# poe2-ledger (Pure Rust 2.0 Architecture)
+# poe2-ledger (Pure Rust Architecture)
 
-Originally forked from `saxe78/poe2pricer` (MIT), migrated to a pure-Rust, zero-.NET, zero-OpenCV-DLL workspace with unified PoE2 stash ledger, map tracker, and passive HUD tooling.
+Pure-Rust, zero-.NET, zero-OpenCV-DLL workspace powering the PoE2 stash ledger, map profit tracker, and passive DirectComposition/Direct2D HUD.
 
 ## Crates
 

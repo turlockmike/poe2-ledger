@@ -59,7 +59,7 @@ def trade_index(path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     else:
-        with urllib.request.urlopen(urllib.request.Request(wm.TRADE_STATS, headers={"User-Agent": "poe2pricer-tools (local)"})) as r:
+        with urllib.request.urlopen(urllib.request.Request(wm.TRADE_STATS, headers={"User-Agent": "poe2-ledger-tools (local)"})) as r:
             data = json.load(r)
     by_text, by_id = defaultdict(set), defaultdict(set)
     for group in data["result"]:

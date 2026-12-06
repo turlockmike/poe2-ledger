@@ -1,4 +1,4 @@
-//! Corner-digit stack-count reader ported from poe2-stash-reader (`stash_reader.py`).
+//! Corner-digit stack-count reader for PoE2 stash and inventory cells.
 //! Reads stack counts rendered in the top-left corner of stash and inventory cells using
 //! normalized 14×22 digit templates (`data/ui/stack-digits/{0..9}.png`).
 

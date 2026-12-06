@@ -22,7 +22,7 @@ Katalogversion gestempelt und mitkopiert.
                           [--unique-pictures poecdn|poe2db]
 
 --out: Zielordner (catalog.json, images/, recognition-model.json, report.txt); erst in einen
-  Probeordner, nach der Messung (Poe2Pricer.Cli analyze über testdata/favours, tools/evaluate.py)
+  Probeordner, nach der Messung (poe2-ledger-cli über testdata/favours)
   nach data/catalog. --existing: der bisherige Katalog, für die Id-Prüfung, das Modell und den
   Bericht (neu, weggefallen, andere Maße).
 --cache: heruntergeladene Antworten und Bilder; --fresh verwirft die Antworten, nie die Bilder.
@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 NINJA = "https://poe.ninja"
 STATIC = "https://www.pathofexile.com/api/trade2/data/static"
 POECDN = "https://web.poecdn.com"
-AGENT = "poe2pricer catalog_update (+https://github.com/saxe78/poe2pricer)"
+AGENT = "poe2-ledger catalog_update (+https://github.com/turlockmike/poe2-ledger)"
 # Wie NinjaClient.ExchangeTypes und UniqueTypes.
 EXCHANGE = ["Ritual", "Currency", "Fragments", "Essences", "SoulCores", "Idols", "Runes", "Delirium",
             "Verisium", "Expedition", "Abyss", "Breach", "UncutGems", "LineageSupportGems"]
@@ -185,7 +185,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
     ap.add_argument("--existing", default="data/catalog")
-    ap.add_argument("--cache", default=os.path.join(tempfile.gettempdir(), "poe2pricer-catalog-cache"))
+    ap.add_argument("--cache", default=os.path.join(tempfile.gettempdir(), "poe2-ledger-catalog-cache"))
     ap.add_argument("--league")
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--report-only", action="store_true")
