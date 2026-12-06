@@ -74,12 +74,14 @@ pub mod win {
     pub use super::{InputActivity, KeyEdgeTracker};
     use super::HotkeyAction;
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_A, VK_B, VK_C, VK_D, VK_DOWN,
         VK_ESCAPE, VK_F, VK_G, VK_I, VK_LBUTTON, VK_LEFT, VK_M, VK_MBUTTON, VK_MENU, VK_RBUTTON,
         VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_U, VK_UP, VK_W, VK_XBUTTON1,
         VK_XBUTTON2,
     };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
     const WATCHED_VKS: &[u16] = &[
         VK_LBUTTON.0,
@@ -112,6 +114,7 @@ pub mod win {
     /// near-zero captures when idle.
     pub struct InputActivityTracker {
         last_dw_time: u32,
+        last_cursor: (i32, i32),
         prev_down: [bool; 23],
         last_any_input: Instant,
         last_action: Instant,
@@ -128,6 +131,7 @@ pub mod win {
             let now = Instant::now();
             Self {
                 last_dw_time: query_last_input_time(),
+                last_cursor: query_cursor_pos(),
                 prev_down: [false; 23],
                 last_any_input: now,
                 last_action: now,
@@ -139,6 +143,11 @@ pub mod win {
             let dw = query_last_input_time();
             if dw != self.last_dw_time {
                 self.last_dw_time = dw;
+                self.last_any_input = now;
+            }
+            let cur = query_cursor_pos();
+            if (cur.0 - self.last_cursor.0).abs() > 2 || (cur.1 - self.last_cursor.1).abs() > 2 {
+                self.last_cursor = cur;
                 self.last_any_input = now;
             }
             let mut action_edge = false;
@@ -158,6 +167,17 @@ pub mod win {
             InputActivity {
                 action_burst: now.duration_since(self.last_action) <= Duration::from_millis(350),
                 recent_input: now.duration_since(self.last_any_input) <= Duration::from_millis(1000),
+            }
+        }
+    }
+
+    fn query_cursor_pos() -> (i32, i32) {
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                (pt.x, pt.y)
+            } else {
+                (0, 0)
             }
         }
     }

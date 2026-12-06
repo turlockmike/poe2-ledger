@@ -80,6 +80,7 @@ pub struct CompanionSnapshot {
     pub prices_refreshing: bool,
     pub available_leagues: Vec<String>,
     pub hud_enabled: bool,
+    pub hud_visible: bool,
     pub poe_attached: bool,
     pub current_zone: Option<String>,
     pub last_draw_ms: Option<u64>,

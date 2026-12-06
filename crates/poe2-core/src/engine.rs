@@ -510,8 +510,11 @@ impl OverlayEngine {
                 let tooltip_occluded = !detected_tooltips.is_empty();
 
                 if !any_covered && !tooltip_occluded {
-                    // Clean unoccluded frame: save full label snapshot for cutout mode & persist state
-                    self.last_clean_stash = Some((win.kind.clone(), labels.clone()));
+                    // Clean unoccluded frame with loaded prices: save full label snapshot for cutout mode
+                    // (never save an empty snapshot before prices load, which caused labels=0 on hover startup!).
+                    if has_prices && !labels.is_empty() {
+                        self.last_clean_stash = Some((win.kind.clone(), labels.clone()));
+                    }
                     if has_prices {
                         self.state
                             .update_stash_tab(&win.kind, &slots, &self.price_book);
@@ -529,13 +532,27 @@ impl OverlayEngine {
                     }
                 } else if self.settings.tooltip_cutout && !detected_tooltips.is_empty() {
                     // Render full clean stash labels and punch pixel-exact holes for each tooltip
-                    // in Direct2D so prices look cleanly tucked underneath PoE2's tooltip frame.
+                    // (plus any adjacent [ALT] Inspect / [CTRL] Quick Move hint pills) in Direct2D.
                     if let Some((ref clean_kind, ref clean_labels)) = self.last_clean_stash
                         && clean_kind == &win.kind
+                        && !clean_labels.is_empty()
                     {
                         labels = clean_labels.clone();
                     }
-                    cutouts = detected_tooltips;
+                    for tt in &detected_tooltips {
+                        cutouts.push(*tt);
+                        let hint_box = PixelBox::new(
+                            (tt.x + tt.width - 340).max(0),
+                            (tt.y + tt.height - 40).max(0),
+                            460,
+                            220,
+                        );
+                        cutouts.extend(self.occluders.find_hint_cutouts(
+                            frame,
+                            hint_box,
+                            self.config.popup_scale,
+                        ));
+                    }
                 }
 
                 let mut stash_summary_line = None;

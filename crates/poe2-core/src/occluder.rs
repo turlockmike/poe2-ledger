@@ -524,6 +524,45 @@ impl OccluderDetector {
         out
     }
 
+    /// Ultra-fast (~0.5ms) search around a detected tooltip for PoE2's floating
+    /// `[ALT] Inspect` / `[CTRL] Quick Move` hint pills so HUD labels tuck cleanly behind them.
+    pub fn find_hint_cutouts(&self, bgr: &ImageBgr, area: PixelBox, popup: f64) -> Vec<PixelBox> {
+        let Some(ref tpl) = self.hint_alt else {
+            return Vec::new();
+        };
+        let search = area.to_rect().intersect(bgr.bounds());
+        if search.is_empty() {
+            return Vec::new();
+        }
+        let sub_bgr = bgr.crop(search);
+        let sub_gray = cvt_bgr_to_gray(&sub_bgr);
+        let scaled = scale_gray(tpl, popup);
+        if scaled.width > sub_gray.width || scaled.height > sub_gray.height {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (pt, _) in find_peaks(&sub_gray, &scaled, 0.85) {
+            let ax = search.x + pt.x;
+            let ay = search.y + pt.y;
+            let s = popup;
+            // Top pill: [ALT] INSPECT
+            out.push(PixelBox::new(
+                ax - (6.0 * s).round() as i32,
+                ay - (8.0 * s).round() as i32,
+                (136.0 * s).round() as i32,
+                (32.0 * s).round() as i32,
+            ));
+            // Bottom pill: [CTRL] [mouse] QUICK MOVE
+            out.push(PixelBox::new(
+                ax - (6.0 * s).round() as i32,
+                ay + (24.0 * s).round() as i32,
+                (198.0 * s).round() as i32,
+                (34.0 * s).round() as i32,
+            ));
+        }
+        out
+    }
+
     pub fn find_notifications_and_hints(&self, bgr: &ImageBgr) -> Vec<Occluder> {
         let gray = cvt_bgr_to_gray(bgr);
         let mut out = Vec::new();
@@ -609,23 +648,49 @@ fn find_tooltip_bottom(gray: &ImageGray, lx: i32, ty: i32, w: i32, popup: f64) -
     let max_y = (ty + (800.0 * popup).round() as i32).min(gray.height as i32) as usize;
 
     let mut row_vals = Vec::with_capacity(span);
+    let mut exit_consec = 0u32;
     for y in start_y..max_y {
         row_vals.clear();
+        let mut dark_count = 0usize;
         for x in x0..x1 {
             let v = gray.get(x, y);
+            if v < 15 {
+                dark_count += 1;
+            }
             if v > 0 {
                 row_vals.push(v);
             }
         }
+        let frac_dark = dark_count as f64 / span.max(1) as f64;
         if row_vals.len() * 2 < span {
+            exit_consec = 0;
             continue;
         }
         row_vals.sort_unstable();
         let med = row_vals[row_vals.len() / 2];
         let p10 = row_vals[row_vals.len() / 10];
+
+        // Pixel-exact exit of PoE2's near-black tooltip body (works even over dark Ritual/Abyss stone
+        // where background median is ~20-28, below the legacy med >= 30 threshold).
+        if med >= 14 && frac_dark < 0.55 {
+            let above_mean = band_mean(gray, x0, x1, y.saturating_sub(8), y.saturating_sub(2));
+            let below_mean = band_mean(gray, x0, x1, y, (y + 6).min(gray.height));
+            if above_mean <= 16.0 && below_mean >= 1.6 * above_mean.max(5.0) {
+                exit_consec += 1;
+                if exit_consec >= 2 {
+                    return y as i32 - 1;
+                }
+            } else {
+                exit_consec = 0;
+            }
+        } else {
+            exit_consec = 0;
+        }
+
         if med >= 30 && p10 >= 6 {
             let above_mean = band_mean(gray, x0, x1, y.saturating_sub(10), y.saturating_sub(3));
-            let below_mean = band_mean(gray, x0, x1, (y + 4).min(gray.height), (y + 11).min(gray.height));
+            let below_mean =
+                band_mean(gray, x0, x1, (y + 4).min(gray.height), (y + 11).min(gray.height));
             let undimmed = below_mean >= 2.0 * above_mean.max(4.0);
             let dark_both = above_mean <= 8.0 && below_mean <= 8.0 && p10 >= 12;
             if undimmed || dark_both {

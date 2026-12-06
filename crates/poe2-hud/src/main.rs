@@ -535,6 +535,7 @@ fn run_hud_worker(
     let mut capturer = GdiCapturer::new();
     let mut watchdog_capturer = GdiCapturer::new();
     let mut hud: Option<CompositionHud> = None;
+    let mut hud_visible = false;
     let mut hud_retry_after: Option<Instant> = None;
     let mut enabled = true;
     let mut last_price_refresh = Instant::now();
@@ -845,6 +846,13 @@ fn run_hud_worker(
                     if let Some(h) = &mut hud {
                         h.clear();
                     }
+                    if hud_visible {
+                        hud_visible = false;
+                        tracing::info!(reason = "escape", "cleared HUD scene");
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.hud_visible = false;
+                        }
+                    }
                     engine.clear_active_stash();
                     last_scan = Instant::now();
                 }
@@ -924,10 +932,17 @@ fn run_hud_worker(
         // Fast-path 1: Immediately clear HUD on Alt-Tab / window minimized / occluded (<10ms)
         if let Some(ref win) = current_win
             && !win.visible_unobstructed
-            && (hud.is_some() || engine.has_active_scene())
+            && (hud_visible || engine.has_active_scene())
         {
             if let Some(h) = &mut hud {
                 h.clear();
+            }
+            if hud_visible {
+                hud_visible = false;
+                tracing::info!(reason = "unobstructed", "cleared HUD scene");
+                if let Ok(mut snap) = web_snap.lock() {
+                    snap.hud_visible = false;
+                }
             }
             engine.clear_active_stash();
         }
@@ -963,6 +978,13 @@ fn run_hud_worker(
             {
                 if let Some(h) = &mut hud {
                     h.clear();
+                }
+                if hud_visible {
+                    hud_visible = false;
+                    tracing::info!(reason = "watchdog", "cleared HUD scene");
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.hud_visible = false;
+                    }
                 }
                 engine.clear_active_stash();
                 // Trigger an immediate full scan right on this tick (handles instant tab switch)
@@ -1034,6 +1056,10 @@ fn run_hud_worker(
                                     Ok(()) => {
                                         let elapsed = t0.elapsed().as_millis() as u64;
                                         last_draw_ms = Some(elapsed);
+                                        hud_visible = true;
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
                                         tracing::info!(
                                             ms = elapsed,
                                             labels = scene.labels.len(),
@@ -1048,6 +1074,7 @@ fn run_hud_worker(
                                             "HUD draw error; resetting D3D11 overlay with 500ms backoff"
                                         );
                                         hud = None;
+                                        hud_visible = false;
                                         engine.clear_active_stash();
                                         hud_retry_after =
                                             Some(Instant::now() + Duration::from_millis(500));
@@ -1058,6 +1085,13 @@ fn run_hud_worker(
                         FrameOutcome::Clear => {
                             if let Some(h) = &mut hud {
                                 h.clear();
+                            }
+                            if hud_visible {
+                                hud_visible = false;
+                                tracing::info!(reason = "frame_clear", "cleared HUD scene");
+                                if let Ok(mut snap) = web_snap.lock() {
+                                    snap.hud_visible = false;
+                                }
                             }
                         }
                         FrameOutcome::Unchanged => {}
@@ -1084,6 +1118,7 @@ fn run_hud_worker(
                 snap.prices_refreshing = is_refreshing;
                 snap.available_leagues = available_leagues.clone();
                 snap.hud_enabled = enabled;
+                snap.hud_visible = hud_visible;
                 snap.poe_attached = last_seen_win;
                 snap.current_zone = engine.state.current_zone.clone();
                 snap.last_draw_ms = last_draw_ms;
