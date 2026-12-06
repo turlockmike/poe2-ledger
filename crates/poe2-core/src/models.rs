@@ -435,6 +435,10 @@ pub struct HudScene {
     /// Optional explicit anchor box (1440p ref coords) for the summary pill (e.g. Stash header).
     #[serde(default)]
     pub summary_anchor: Option<PixelBox>,
+    /// Optional reference-space (`1440p`) tooltip rectangles punched out cleanly in Direct2D
+    /// so overlay labels appear tucked underneath hovered in-game tooltips.
+    #[serde(default)]
+    pub cutouts: Vec<PixelBox>,
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,

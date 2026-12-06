@@ -20,6 +20,7 @@ pub mod win {
         D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
         D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
+        D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
         D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
         ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1RadialGradientBrush,
         ID2D1SolidColorBrush,
@@ -108,6 +109,7 @@ pub mod win {
         low_brush: ID2D1SolidColorBrush,
         mid_brush: ID2D1SolidColorBrush,
         high_brush: ID2D1SolidColorBrush,
+        clear_brush: ID2D1SolidColorBrush,
         radial_brush: ID2D1RadialGradientBrush,
         cached_theme_sizes: (f32, f32, f32),
         cached_format_key: (f32, f32, f32, f32),
@@ -328,6 +330,15 @@ pub mod win {
                 };
                 let radial_brush =
                     d2d_ctx.CreateRadialGradientBrush(&init_rprops, None, &stop_col)?;
+                let clear_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.0,
+                    },
+                    None,
+                )?;
 
                 let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
                 let mk_fmt = |size: f32,
@@ -402,6 +413,7 @@ pub mod win {
                     low_brush,
                     mid_brush,
                     high_brush,
+                    clear_brush,
                     radial_brush,
                     cached_theme_sizes: (10.0, 12.0, 13.5),
                     cached_format_key: (10.0, 12.0, 13.5, 1.0),
@@ -717,6 +729,24 @@ pub mod win {
                         Default::default(),
                         Default::default(),
                     );
+                }
+
+                // Punch pixel-exact transparent cutouts over hovered PoE2 tooltip boxes so
+                // labels appear cleanly tucked underneath the game's tooltip frame.
+                if !scene.cutouts.is_empty() {
+                    self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                    let pad = 2.0 * s;
+                    for c in &scene.cutouts {
+                        let r = D2D_RECT_F {
+                            left: (c.x as f32 * s + crop_left - pad).max(0.0),
+                            top: (c.y as f32 * s - pad).max(0.0),
+                            right: (c.x + c.width) as f32 * s + crop_left + pad,
+                            bottom: (c.y + c.height) as f32 * s + pad,
+                        };
+                        self.d2d_ctx.FillRectangle(&r, &self.clear_brush);
+                    }
+                    self.d2d_ctx
+                        .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 }
 
                 let end_res = self.d2d_ctx.EndDraw(None, None);

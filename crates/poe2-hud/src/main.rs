@@ -647,7 +647,7 @@ fn run_hud_worker(
                     engine.settings.floor_value = payload.floor_div.max(0.0);
                     engine.settings.floor_unit = "div".into();
                     let _ = engine.settings.save_atomic(&settings_path);
-                    engine.last_scene = None; // instant live HUD redraw!
+                    engine.clear_active_stash(); // instant live HUD redraw + refresh clean cache!
                     tracing::info!(
                         mid = engine.settings.theme.mid_threshold_div,
                         high = engine.settings.theme.high_threshold_div,
@@ -662,6 +662,7 @@ fn run_hud_worker(
                     engine.settings.auto_ritual = payload.auto_ritual;
                     engine.settings.auto_map_runs = payload.auto_map_runs;
                     engine.settings.enable_rare_check = payload.enable_rare_check;
+                    engine.settings.tooltip_cutout = payload.tooltip_cutout;
                     engine.settings.trade_in_person = payload.trade_in_person;
                     engine.settings.start_minimized = payload.start_minimized;
                     engine.settings.glance_interval_seconds =
@@ -981,7 +982,11 @@ fn run_hud_worker(
             } else {
                 Duration::from_millis(2500)
             }
-        } else if input_act.action_burst {
+        } else if input_act.action_burst
+            || (input_act.recent_input
+                && engine.has_active_scene()
+                && engine.settings.tooltip_cutout)
+        {
             Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.04, 0.5))
         } else if input_act.recent_input {
             Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.1, 2.0))

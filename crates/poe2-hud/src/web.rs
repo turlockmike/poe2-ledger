@@ -34,6 +34,10 @@ pub struct ThemeUpdatePayload {
     pub floor_div: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdatePayload {
@@ -43,6 +47,8 @@ pub struct SettingsUpdatePayload {
     pub auto_ritual: bool,
     pub auto_map_runs: bool,
     pub enable_rare_check: bool,
+    #[serde(default = "default_true")]
+    pub tooltip_cutout: bool,
     pub trade_in_person: bool,
     pub start_minimized: bool,
     pub glance_interval_ms: u64,
@@ -447,6 +453,7 @@ fn handle_client(
                 guard.settings.auto_ritual = payload.auto_ritual;
                 guard.settings.auto_map_runs = payload.auto_map_runs;
                 guard.settings.enable_rare_check = payload.enable_rare_check;
+                guard.settings.tooltip_cutout = payload.tooltip_cutout;
                 guard.settings.trade_in_person = payload.trade_in_person;
                 guard.settings.start_minimized = payload.start_minimized;
                 guard.settings.glance_interval_seconds =
@@ -837,6 +844,7 @@ mod tests {
             auto_ritual: true,
             auto_map_runs: true,
             enable_rare_check: true,
+            tooltip_cutout: true,
             trade_in_person: false,
             start_minimized: false,
             glance_interval_ms: 50,

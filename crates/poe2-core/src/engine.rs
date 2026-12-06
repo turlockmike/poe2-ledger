@@ -39,7 +39,9 @@ impl OcrProvider for NoopOcr {
 struct CachedStashRender {
     window: StashTabWindow,
     floor_value: f64,
+    tooltip_cutout: bool,
     labels: Vec<HudLabel>,
+    cutouts: Vec<PixelBox>,
     summary_line: Option<String>,
     summary_anchor: Option<PixelBox>,
 }
@@ -81,6 +83,7 @@ pub struct OverlayEngine {
     pub last_scene: Option<HudScene>,
     last_stash_sig: Option<u64>,
     last_stash_cache: Option<CachedStashRender>,
+    last_clean_stash: Option<(String, Vec<HudLabel>)>,
     last_bag_sig: Option<u64>,
     last_bag_scan: std::time::Instant,
     last_tooltip_scan: std::time::Instant,
@@ -222,6 +225,7 @@ impl OverlayEngine {
             last_scene: None,
             last_stash_sig: None,
             last_stash_cache: None,
+            last_clean_stash: None,
             last_bag_sig: None,
             last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
@@ -250,6 +254,7 @@ impl OverlayEngine {
         self.last_scene = None;
         self.last_stash_sig = None;
         self.last_stash_cache = None;
+        self.last_clean_stash = None;
         self.last_bag_sig = None;
         true
     }
@@ -276,6 +281,7 @@ impl OverlayEngine {
         self.last_scene = None;
         self.last_stash_sig = None;
         self.last_stash_cache = None;
+        self.last_clean_stash = None;
         self.last_bag_sig = None;
         self.settings.league = Some(new_league);
     }
@@ -301,6 +307,7 @@ impl OverlayEngine {
         self.last_scene = None;
         self.last_stash_sig = None;
         self.last_stash_cache = None;
+        self.last_clean_stash = None;
     }
 
     fn record_history_point(&mut self) {
@@ -367,6 +374,7 @@ impl OverlayEngine {
         let frame_cow = view.normalize(raw_frame);
         let frame: &ImageBgr = frame_cow.as_ref();
         let mut labels = Vec::new();
+        let mut cutouts = Vec::new();
         let mut summary_lines = Vec::new();
         let mut summary_anchor: Option<PixelBox> = None;
         let mut stash_changed = false;
@@ -386,12 +394,14 @@ impl OverlayEngine {
                     Some(c) => {
                         scene_matches_geom
                             && (c.floor_value - self.settings.floor_value).abs() < 1e-9
+                            && c.tooltip_cutout == self.settings.tooltip_cutout
                     }
                 };
 
             if can_reuse_stash {
                 if let Some(ref cached) = self.last_stash_cache {
                     labels = cached.labels.clone();
+                    cutouts = cached.cutouts.clone();
                     if let Some(ref line) = cached.summary_line {
                         summary_lines.push(line.clone());
                     }
@@ -463,36 +473,63 @@ impl OverlayEngine {
                     }
                 }
 
-                // Only persist state.json / history.jsonl when prices are loaded AND the stash
-                // tab is not occluded by a hovered item tooltip (C1 & C4).
+                // Detect hovered tooltips over the stash for both:
+                // 1) Protecting state.json / history.jsonl from tooltip occlusion (C1 & C4)
+                // 2) Pixel-exact Direct2D tooltip cutout masking when `settings.tooltip_cutout` is ON
                 let has_prices = !self.price_book.by_name.is_empty();
                 let any_covered = slots.iter().any(|s| s.present && s.covered);
-                let tooltip_occluded = if has_prices && !any_covered {
+                let prev_clean_count = self
+                    .last_clean_stash
+                    .as_ref()
+                    .filter(|(k, _)| k == &win.kind)
+                    .map(|(_, l)| l.len())
+                    .unwrap_or(0);
+                let might_have_tooltip = any_covered
+                    || (self.settings.tooltip_cutout && labels.len() < prev_clean_count)
+                    || has_prices;
+                let detected_tooltips: Vec<PixelBox> = if might_have_tooltip {
                     self.occluders
                         .find_tooltips(
                             frame,
-                            win.window_box.inflate(80),
+                            win.window_box.inflate(220),
                             self.config.popup_scale,
                         )
-                        .iter()
-                        .any(|tt| tt.bounds.overlaps(win.window_box, 10))
+                        .into_iter()
+                        .map(|tt| tt.bounds)
+                        .filter(|b| b.overlaps(win.window_box, 10))
+                        .collect()
                 } else {
-                    false
+                    Vec::new()
                 };
-                if has_prices && !any_covered && !tooltip_occluded {
-                    self.state
-                        .update_stash_tab(&win.kind, &slots, &self.price_book);
-                    let _ = self.state.save_atomic(&self.state_path);
-                    let should_record_hist = match self.stash_history.last() {
-                        None => self.state.stash_total_div > 0.0,
-                        Some(last) => {
-                            (self.state.stash_total_div - last.total_div).abs() >= 0.5
-                                || (chrono::Utc::now() - last.timestamp).num_seconds() >= 300
+                let tooltip_occluded = !detected_tooltips.is_empty();
+
+                if !any_covered && !tooltip_occluded {
+                    // Clean unoccluded frame: save full label snapshot for cutout mode & persist state
+                    self.last_clean_stash = Some((win.kind.clone(), labels.clone()));
+                    if has_prices {
+                        self.state
+                            .update_stash_tab(&win.kind, &slots, &self.price_book);
+                        let _ = self.state.save_atomic(&self.state_path);
+                        let should_record_hist = match self.stash_history.last() {
+                            None => self.state.stash_total_div > 0.0,
+                            Some(last) => {
+                                (self.state.stash_total_div - last.total_div).abs() >= 0.5
+                                    || (chrono::Utc::now() - last.timestamp).num_seconds() >= 300
+                            }
+                        };
+                        if should_record_hist {
+                            self.record_history_point();
                         }
-                    };
-                    if should_record_hist {
-                        self.record_history_point();
                     }
+                } else if self.settings.tooltip_cutout && !detected_tooltips.is_empty() {
+                    // Render full clean stash labels and punch pixel-exact holes for each tooltip
+                    // in Direct2D so prices look cleanly tucked underneath PoE2's tooltip frame.
+                    if let Some((ref clean_kind, ref clean_labels)) = self.last_clean_stash
+                        && clean_kind == &win.kind
+                    {
+                        labels = clean_labels.clone();
+                    }
+                    cutouts = detected_tooltips;
                 }
 
                 let mut stash_summary_line = None;
@@ -512,7 +549,9 @@ impl OverlayEngine {
                 self.last_stash_cache = Some(CachedStashRender {
                     window: win,
                     floor_value: self.settings.floor_value,
+                    tooltip_cutout: self.settings.tooltip_cutout,
                     labels: labels.clone(),
+                    cutouts: cutouts.clone(),
                     summary_line: stash_summary_line,
                     summary_anchor,
                 });
@@ -708,6 +747,7 @@ impl OverlayEngine {
             labels,
             summary_lines,
             summary_anchor,
+            cutouts,
             theme: self.settings.theme.clone(),
         };
         if self.last_scene.as_ref() == Some(&scene) {

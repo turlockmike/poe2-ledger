@@ -2019,6 +2019,16 @@
         </label>
         <label class="switch-row">
           <span class="switch-label">
+            <strong>Tooltip Cutout Mask (Under Tooltips)</strong>
+            <span>Punch hovered item tooltips cleanly out of the overlay instead of hiding whole slots</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setTooltipCutout" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
             <strong>Rare Item Check Hotkey (Alt+C)</strong>
             <span>Query Trade2 estimate for copied rare item</span>
           </span>
@@ -3919,6 +3929,7 @@
       autoRitual: s.autoRitual !== false,
       autoMapRuns: s.autoMapRuns !== false,
       enableRareCheck: s.enableRareCheck !== false,
+      tooltipCutout: s.tooltipCutout !== false,
       tradeInPerson: Boolean(s.tradeInPerson),
       startMinimized: Boolean(s.startMinimized),
       glanceIntervalMs: clamp(rawGlanceMs, 50, 40, 500),
@@ -3976,6 +3987,7 @@
     $('setAutoRitual').checked = Boolean(cfg.autoRitual);
     $('setAutoMapRuns').checked = Boolean(cfg.autoMapRuns);
     $('setEnableRareCheck').checked = Boolean(cfg.enableRareCheck);
+    $('setTooltipCutout').checked = Boolean(cfg.tooltipCutout);
     $('setTradeInPerson').checked = Boolean(cfg.tradeInPerson);
     $('setStartMinimized').checked = Boolean(cfg.startMinimized);
     $('setLanguage').value = cfg.language === 'de' ? 'de' : 'en';
@@ -4027,6 +4039,7 @@
       autoRitual: $('setAutoRitual').checked,
       autoMapRuns: $('setAutoMapRuns').checked,
       enableRareCheck: $('setEnableRareCheck').checked,
+      tooltipCutout: $('setTooltipCutout').checked,
       tradeInPerson: $('setTradeInPerson').checked,
       startMinimized: $('setStartMinimized').checked,
       glanceIntervalMs: Number.isFinite(glanceIntervalMs) ? glanceIntervalMs : 50,
@@ -4046,6 +4059,7 @@
       a.autoRitual === b.autoRitual &&
       a.autoMapRuns === b.autoMapRuns &&
       a.enableRareCheck === b.enableRareCheck &&
+      a.tooltipCutout === b.tooltipCutout &&
       a.tradeInPerson === b.tradeInPerson &&
       a.startMinimized === b.startMinimized &&
       a.glanceIntervalMs === b.glanceIntervalMs &&
@@ -4259,7 +4273,7 @@
   const settingsInputIds = [
     'setLeagueSelect', 'setLeagueCustom', 'setPriceRefresh',
     'setAutoStash', 'setAutoRitual', 'setAutoMapRuns',
-    'setEnableRareCheck', 'setTradeInPerson', 'setStartMinimized',
+    'setTooltipCutout', 'setEnableRareCheck', 'setTradeInPerson', 'setStartMinimized',
     'setLanguage', 'setGlanceMs', 'setAutoMs',
     'setPob2Exe', 'setPob2BuildXml'
   ];
