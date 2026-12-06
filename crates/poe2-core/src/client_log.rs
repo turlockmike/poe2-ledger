@@ -33,7 +33,7 @@ pub struct ClientLogTailer {
 }
 
 impl ClientLogTailer {
-    const INITIAL_TAIL_BYTES: u64 = 256 * 1024;
+    const INITIAL_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
     pub fn new(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref().to_path_buf();

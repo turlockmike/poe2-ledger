@@ -284,7 +284,8 @@ fn handle_client(
             if let Some(p) = item_icons.get("Divine Orb")
                 && let Ok(bytes) = std::fs::read(p)
             {
-                return send_bytes(&mut stream, "200 OK", "image/png", CACHE_ICON, &bytes);
+                let mime = icon_content_type(p);
+                return send_bytes(&mut stream, "200 OK", mime, CACHE_ICON, &bytes);
             }
             send_bytes(
                 &mut stream,
@@ -299,7 +300,8 @@ fn handle_client(
             if let Some(p) = item_icons.get(&name)
                 && let Ok(bytes) = std::fs::read(p)
             {
-                return send_bytes(&mut stream, "200 OK", "image/png", CACHE_ICON, &bytes);
+                let mime = icon_content_type(p);
+                return send_bytes(&mut stream, "200 OK", mime, CACHE_ICON, &bytes);
             }
             send_bytes(
                 &mut stream,
@@ -489,6 +491,19 @@ fn handle_client(
             CACHE_NO_STORE,
             b"Not Found",
         ),
+    }
+}
+
+fn icon_content_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("webp") => "image/webp",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => "image/png",
     }
 }
 

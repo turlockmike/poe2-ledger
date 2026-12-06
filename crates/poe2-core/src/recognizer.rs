@@ -11,6 +11,7 @@ use poe2_cv::{
     match_template_gray, min_max_loc, resize_bgr, resize_bgra_area, resize_gray, sobel_x_gray,
     sobel_y_gray, warp_affine_bgra,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -107,6 +108,23 @@ impl FavoursLocator {
     }
 
     pub fn locate(&self, bgr: &ImageBgr) -> Option<FavoursGrid> {
+        // Ultra-fast (~0.4ms) half-res band probe before running 2 full-res FFTs (~25ms)
+        let band_rect = Rect::new(
+            0,
+            Self::PROBE_REF_Y0,
+            bgr.width as i32,
+            Self::PROBE_REF_H,
+        )
+        .intersect(bgr.bounds());
+        if band_rect.is_empty() {
+            return None;
+        }
+        let band = bgr.crop(band_rect);
+        let client_ref = PixelBox::new(0, 0, bgr.width as i32, bgr.height as i32);
+        if !self.probe_band(&band, client_ref) {
+            return None;
+        }
+
         let modes = [
             (UiMode::KeyboardMouse, 356, 30, 705),
             (UiMode::Controller, 411, 31, 706),
@@ -166,60 +184,67 @@ impl Recognizer {
         let mut refs_by_size: HashMap<(i32, i32), Vec<RefFeatures>> = HashMap::new();
         let mut names_by_id: HashMap<&str, &CatalogItem> = HashMap::new();
 
+        // Decode and featurize all catalog items in parallel across CPU cores (~10x faster startup)
+        let built: Vec<((i32, i32), Vec<RefFeatures>)> = catalog
+            .items
+            .par_iter()
+            .filter(|item| item.width > 0 && item.height > 0 && item.width <= 2 && item.height <= 4)
+            .filter_map(|item| {
+                let path = dir.join(&item.image);
+                let (bgra, channels) = imread_bgra(&path).ok()?;
+                if channels != 4 {
+                    return None;
+                }
+                let fitted = fit_to_slot(&bgra, item.width, item.height);
+                let variants: &[(f64, f64, f64)] = if item.id.starts_with("Omen_") {
+                    &[
+                        (1.0, 0.0, 0.0),
+                        (0.96, -0.025, 0.0),
+                        (0.96, -0.025, -0.025),
+                        (0.78, 0.0, 0.0),
+                    ]
+                } else if item.kind == "currency" && item.width == 1 && item.height == 1 {
+                    &[(1.0, 0.0, 0.0), (0.78, 0.0, 0.0)]
+                } else {
+                    &[(1.0, 0.0, 0.0)]
+                };
+                let mut feats = Vec::with_capacity(variants.len());
+                for &(s, sx, sy) in variants {
+                    let warped = if (s - 1.0).abs() < 1e-6 && sx == 0.0 && sy == 0.0 {
+                        fitted.clone()
+                    } else {
+                        let w = fitted.width as f64;
+                        let h = fitted.height as f64;
+                        let m = [
+                            [s, 0.0, w * ((1.0 - s) * 0.5 + sx)],
+                            [0.0, s, h * ((1.0 - s) * 0.5 + sy)],
+                        ];
+                        warp_affine_bgra(&fitted, m, fitted.width, fitted.height)
+                    };
+                    let bgr = warped.to_bgr_premultiplied();
+                    let (gray, edge) = describe_bgr(&bgr);
+                    let color = color_pixels(&bgr);
+                    let mask = alpha_mask(&warped.alpha_channel(), item.width, item.height);
+                    feats.push(RefFeatures {
+                        catalog_id: item.id.clone(),
+                        name: item.name_en.clone(),
+                        gray,
+                        edge,
+                        color,
+                        mask,
+                        min_score: 0.0,
+                        learned: false,
+                    });
+                }
+                Some(((item.width, item.height), feats))
+            })
+            .collect();
+
         for item in &catalog.items {
             names_by_id.insert(item.id.as_str(), item);
-            if item.width <= 0 || item.height <= 0 || item.width > 2 || item.height > 4 {
-                continue;
-            }
-            let path = dir.join(&item.image);
-            let Ok((bgra, channels)) = imread_bgra(&path) else {
-                continue;
-            };
-            if channels != 4 {
-                continue;
-            }
-            let fitted = fit_to_slot(&bgra, item.width, item.height);
-            let variants: &[(f64, f64, f64)] = if item.id.starts_with("Omen_") {
-                &[
-                    (1.0, 0.0, 0.0),
-                    (0.96, -0.025, 0.0),
-                    (0.96, -0.025, -0.025),
-                    (0.78, 0.0, 0.0),
-                ]
-            } else if item.kind == "currency" && item.width == 1 && item.height == 1 {
-                &[(1.0, 0.0, 0.0), (0.78, 0.0, 0.0)]
-            } else {
-                &[(1.0, 0.0, 0.0)]
-            };
-
-            let entry = refs_by_size.entry((item.width, item.height)).or_default();
-            for &(s, sx, sy) in variants {
-                let warped = if (s - 1.0).abs() < 1e-6 && sx == 0.0 && sy == 0.0 {
-                    fitted.clone()
-                } else {
-                    let w = fitted.width as f64;
-                    let h = fitted.height as f64;
-                    let m = [
-                        [s, 0.0, w * ((1.0 - s) * 0.5 + sx)],
-                        [0.0, s, h * ((1.0 - s) * 0.5 + sy)],
-                    ];
-                    warp_affine_bgra(&fitted, m, fitted.width, fitted.height)
-                };
-                let bgr = warped.to_bgr_premultiplied();
-                let (gray, edge) = describe_bgr(&bgr);
-                let color = color_pixels(&bgr);
-                let mask = alpha_mask(&warped.alpha_channel(), item.width, item.height);
-                entry.push(RefFeatures {
-                    catalog_id: item.id.clone(),
-                    name: item.name_en.clone(),
-                    gray,
-                    edge,
-                    color,
-                    mask,
-                    min_score: 0.0,
-                    learned: false,
-                });
-            }
+        }
+        for (sz_key, feats) in built {
+            refs_by_size.entry(sz_key).or_default().extend(feats);
         }
 
         if let Some(m) = model

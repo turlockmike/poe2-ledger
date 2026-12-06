@@ -782,8 +782,19 @@ fn run_hud_worker(
             if let Some(p) = win.client_txt_path()
                 && engine.client_log.as_ref().map(|t| t.path()) != Some(p.as_path())
             {
-                tracing::info!(path = ?p, "attached Client.txt tailer");
-                engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
+                let tailer = poe2_core::client_log::ClientLogTailer::new(p.clone());
+                if let Some(ref area) = tailer.current_area {
+                    engine.state.current_zone = Some(area.area_name.clone());
+                    tracing::info!(
+                        path = ?p,
+                        zone = %area.area_name,
+                        is_haven = area.is_haven,
+                        "attached Client.txt tailer and seeded live zone"
+                    );
+                } else {
+                    tracing::info!(path = ?p, "attached Client.txt tailer");
+                }
+                engine.client_log = Some(tailer);
             }
         } else if last_seen_win {
             last_seen_win = false;
@@ -1058,7 +1069,7 @@ fn run_hud_worker(
         {
             Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.04, 0.5))
         } else if input_act.action_burst {
-            Duration::from_millis(150)
+            Duration::from_millis(220)
         } else if input_act.recent_input {
             Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.15, 2.0))
         } else {

@@ -11,6 +11,7 @@ use poe2_cv::{
     gaussian_blur_f32, imread_bgra, imread_gray, match_template_bgr, match_template_bgr_masked,
     mean_bgr, min_max_loc, resize_bgr, resize_bgra_area, resize_gray,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -155,43 +156,46 @@ impl StashTabReader {
         let width = a.width as usize / SHRINK;
         let height = a.height as usize / SHRINK;
 
-        let mut tabs = Vec::with_capacity(layout.tabs.len());
-        for spec in &layout.tabs {
-            let full = imread_gray(ui_dir.join(&spec.template))?;
-            let mut full_mask = ImageGray::new(full.width, full.height, 255);
-            for s in &spec.slots {
-                let rx = (s.x - s.w as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.x;
-                let ry = (s.y - s.h as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.y;
-                draw_rect_filled_gray(
-                    &mut full_mask,
-                    Rect::new(
-                        rx,
-                        ry,
-                        s.w + 2 * SLOT_MASK_MARGIN,
-                        s.h + 2 * SLOT_MASK_MARGIN,
-                    ),
-                    0,
-                );
-            }
-            if let Some(masks) = &spec.masks {
-                for m in masks {
+        let tabs: Vec<TabModel> = layout
+            .tabs
+            .par_iter()
+            .map(|spec| -> anyhow::Result<TabModel> {
+                let full = imread_gray(ui_dir.join(&spec.template))?;
+                let mut full_mask = ImageGray::new(full.width, full.height, 255);
+                for s in &spec.slots {
+                    let rx = (s.x - s.w as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.x;
+                    let ry = (s.y - s.h as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.y;
                     draw_rect_filled_gray(
                         &mut full_mask,
-                        Rect::new(m.x - a.x, m.y - a.y, m.width, m.height),
+                        Rect::new(
+                            rx,
+                            ry,
+                            s.w + 2 * SLOT_MASK_MARGIN,
+                            s.h + 2 * SLOT_MASK_MARGIN,
+                        ),
                         0,
                     );
                 }
-            }
-            let hp = high_pass(&full, width, height);
-            let mask_small = resize_gray(&full_mask, width, height, Interpolation::Nearest);
-            let tiles = build_tiles(&hp, width, height, |x, y| mask_small.get(x, y) != 0);
-            let full_tiles = build_tiles(&hp, width, height, |_, _| true);
-            tabs.push(TabModel {
-                spec: spec.clone(),
-                tiles,
-                full: full_tiles,
-            });
-        }
+                if let Some(masks) = &spec.masks {
+                    for m in masks {
+                        draw_rect_filled_gray(
+                            &mut full_mask,
+                            Rect::new(m.x - a.x, m.y - a.y, m.width, m.height),
+                            0,
+                        );
+                    }
+                }
+                let hp = high_pass(&full, width, height);
+                let mask_small = resize_gray(&full_mask, width, height, Interpolation::Nearest);
+                let tiles = build_tiles(&hp, width, height, |x, y| mask_small.get(x, y) != 0);
+                let full_tiles = build_tiles(&hp, width, height, |_, _| true);
+                Ok(TabModel {
+                    spec: spec.clone(),
+                    tiles,
+                    full: full_tiles,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
 
         let mut blank = Vec::new();
         for fname in ["stash-blank.png", "stash-blank-keyboard.png"] {
@@ -746,12 +750,14 @@ fn bottom_strip_value(crop: &ImageBgr, lettering: &ImageGray) -> f64 {
 struct PreparedArt {
     bgr: ImageBgr,
     mask: ImageGray,
-    thumb: Vec<f32>,
+    dilated: ImageGray,
+    art_px: usize,
 }
 
 pub struct StashIdentifier {
     catalog_dir: PathBuf,
     image_paths: HashMap<String, PathBuf>,
+    thumb_cache: HashMap<String, Vec<f32>>,
     art_cache: HashMap<(String, usize), PreparedArt>,
     slot_cache: HashMap<String, Option<String>>,
 }
@@ -768,6 +774,7 @@ impl StashIdentifier {
         Self {
             catalog_dir: dir,
             image_paths,
+            thumb_cache: HashMap::new(),
             art_cache: HashMap::new(),
             slot_cache: HashMap::new(),
         }
@@ -781,51 +788,109 @@ impl StashIdentifier {
         self.slot_cache.clear();
     }
 
+    /// Decode missing 12×12 candidate thumbnails in parallel (432 bytes each, never populates full art_cache).
+    fn ensure_thumbs(&mut self, candidates: &[String]) {
+        let missing: Vec<(String, PathBuf)> = candidates
+            .iter()
+            .filter(|c| !self.thumb_cache.contains_key(c.as_str()))
+            .filter_map(|c| Some((c.clone(), self.image_paths.get(c)?.clone())))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let decoded: Vec<(String, Vec<f32>)> = missing
+            .into_par_iter()
+            .filter_map(|(name, path)| {
+                let (bgra, _) = imread_bgra(&path).ok()?;
+                let small = resize_bgra_area(&bgra, 12, 12);
+                let bgr = small.composite_over([55, 14, 14]);
+                Some((name, thumb_vector(&bgr)))
+            })
+            .collect();
+        for (name, thumb) in decoded {
+            self.thumb_cache.insert(name, thumb);
+        }
+    }
+
+    fn build_prepared_art(path: &Path, size: usize) -> Option<PreparedArt> {
+        let (bgra, _) = imread_bgra(path).ok()?;
+        let resized = resize_bgra_area(&bgra, size, size);
+        let bgr = resized.composite_over([55, 14, 14]);
+        let alpha = resized.alpha_channel();
+        let mask_data = alpha
+            .data
+            .iter()
+            .map(|&a| if a > 160 { 255 } else { 0 })
+            .collect();
+        let mask = ImageGray {
+            width: size,
+            height: size,
+            data: mask_data,
+        };
+        let art_px = count_non_zero(&mask);
+        let dilated = dilate_gray(&mask, StructuringElement::Ellipse, 5, 5);
+        Some(PreparedArt {
+            bgr,
+            mask,
+            dilated,
+            art_px,
+        })
+    }
+
+    fn ensure_art_batch(&mut self, names: &[String], sizes: &[usize]) {
+        let missing: Vec<(String, usize, PathBuf)> = names
+            .iter()
+            .flat_map(|n| sizes.iter().map(move |&sz| (n, sz)))
+            .filter(|(n, sz)| !self.art_cache.contains_key(&(n.to_string(), *sz)))
+            .filter_map(|(n, sz)| Some((n.clone(), sz, self.image_paths.get(n)?.clone())))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if self.art_cache.len() + missing.len() > 256 {
+            self.art_cache.clear();
+        }
+        let built: Vec<((String, usize), PreparedArt)> = missing
+            .into_par_iter()
+            .filter_map(|(name, sz, path)| {
+                let art = Self::build_prepared_art(&path, sz)?;
+                Some(((name, sz), art))
+            })
+            .collect();
+        for (k, v) in built {
+            self.art_cache.insert(k, v);
+        }
+    }
+
     fn prepare_art(&mut self, name: &str, size: usize) -> Option<&PreparedArt> {
         let key = (name.to_string(), size);
         if !self.art_cache.contains_key(&key) {
+            if self.art_cache.len() >= 256 {
+                self.art_cache.clear();
+            }
             let path = self.image_paths.get(name)?.clone();
-            let (bgra, _) = imread_bgra(&path).ok()?;
-            let resized = resize_bgra_area(&bgra, size, size);
-            let bgr = resized.composite_over([55, 14, 14]);
-            let alpha = resized.alpha_channel();
-            let mask_data = alpha
-                .data
-                .iter()
-                .map(|&a| if a > 160 { 255 } else { 0 })
-                .collect();
-            let mask = ImageGray {
-                width: size,
-                height: size,
-                data: mask_data,
-            };
-            let thumb = thumb_vector(&bgr);
-            self.art_cache.insert(key.clone(), PreparedArt { bgr, mask, thumb });
+            let art = Self::build_prepared_art(&path, size)?;
+            self.art_cache.insert(key.clone(), art);
         }
         self.art_cache.get(&key)
     }
 
-    pub fn score(&mut self, frame_bgr: &ImageBgr, slot: PixelBox, name: &str) -> f64 {
-        let slot_roi = frame_bgr.crop(slot.to_rect());
-        if slot_roi.is_empty() {
-            return -1.0;
-        }
-        let lettering = slot_lettering_mask(&slot_roi, 6);
-        let keep = bitwise_not(&lettering);
-        let min_dim = slot.width.min(slot.height) as f64;
+    fn score_prepared(
+        slot_roi: &ImageBgr,
+        keep: &ImageGray,
+        slot: PixelBox,
+        sizes: &[usize],
+        arts: &[Option<&PreparedArt>],
+    ) -> f64 {
         let mut best = -1.0f64;
+        let shift = 3i32;
+        let cx = slot.width / 2;
+        let cy = slot.height / 2;
 
-        for factor in [0.84f64, 0.90, 0.96] {
-            let sz = (min_dim * factor).round().max(8.0) as usize;
-            let Some(art) = self.prepare_art(name, sz) else {
+        for (&sz, art_opt) in sizes.iter().zip(arts.iter()) {
+            let Some(art) = art_opt else {
                 continue;
             };
-            let art_bgr = art.bgr.clone();
-            let art_mask = art.mask.clone();
-
-            let shift = 3i32;
-            let cx = slot.width / 2;
-            let cy = slot.height / 2;
             let sx = (cx - sz as i32 / 2 - shift).max(0);
             let sy = (cy - sz as i32 / 2 - shift).max(0);
             let sw = (sz as i32 + shift * 2).min(slot.width - sx);
@@ -843,15 +908,13 @@ impl StashIdentifier {
 
             let (corr_map, lettered, within_mask) =
                 if keep_crop.width == sz && keep_crop.height == sz {
-                    let both = bitwise_and(&art_mask, &keep_crop);
-                    let art_px = count_non_zero(&art_mask);
-                    if art_px > 0 && count_non_zero(&both) * 4 >= art_px {
-                        let dilated = dilate_gray(&art_mask, StructuringElement::Ellipse, 5, 5);
-                        let compared = bitwise_and(&dilated, &keep_crop);
+                    let both = bitwise_and(&art.mask, &keep_crop);
+                    if art.art_px > 0 && count_non_zero(&both) * 4 >= art.art_px {
+                        let compared = bitwise_and(&art.dilated, &keep_crop);
                         (
                             match_template_bgr_masked(
                                 &search_bgr,
-                                &art_bgr,
+                                &art.bgr,
                                 &compared,
                                 MatchMethod::CcoeffNormed,
                             ),
@@ -860,16 +923,16 @@ impl StashIdentifier {
                         )
                     } else {
                         (
-                            match_template_bgr(&search_bgr, &art_bgr, MatchMethod::CcoeffNormed),
+                            match_template_bgr(&search_bgr, &art.bgr, MatchMethod::CcoeffNormed),
                             false,
-                            art_mask.clone(),
+                            art.mask.clone(),
                         )
                     }
                 } else {
                     (
-                        match_template_bgr(&search_bgr, &art_bgr, MatchMethod::CcoeffNormed),
+                        match_template_bgr(&search_bgr, &art.bgr, MatchMethod::CcoeffNormed),
                         false,
-                        art_mask.clone(),
+                        art.mask.clone(),
                     )
                 };
 
@@ -880,9 +943,9 @@ impl StashIdentifier {
                 sz as i32,
                 sz as i32,
             ));
-            let mask_ref = if lettered { &within_mask } else { &art_mask };
+            let mask_ref = if lettered { &within_mask } else { &art.mask };
             let c_slot = norm_mean_colour(&matched_crop, mask_ref);
-            let c_art = norm_mean_colour(&art_bgr, mask_ref);
+            let c_art = norm_mean_colour(&art.bgr, mask_ref);
             let diff = (c_slot[0] - c_art[0]).abs()
                 + (c_slot[1] - c_art[1]).abs()
                 + (c_slot[2] - c_art[2]).abs();
@@ -892,6 +955,28 @@ impl StashIdentifier {
             }
         }
         best
+    }
+
+    pub fn score(&mut self, frame_bgr: &ImageBgr, slot: PixelBox, name: &str) -> f64 {
+        let slot_roi = frame_bgr.crop(slot.to_rect());
+        if slot_roi.is_empty() {
+            return -1.0;
+        }
+        let lettering = slot_lettering_mask(&slot_roi, 6);
+        let keep = bitwise_not(&lettering);
+        let min_dim = slot.width.min(slot.height) as f64;
+        let sizes: Vec<usize> = [0.84f64, 0.90, 0.96]
+            .iter()
+            .map(|f| (min_dim * f).round().max(8.0) as usize)
+            .collect();
+        for &sz in &sizes {
+            let _ = self.prepare_art(name, sz);
+        }
+        let arts: Vec<Option<&PreparedArt>> = sizes
+            .iter()
+            .map(|&sz| self.art_cache.get(&(name.to_string(), sz)))
+            .collect();
+        Self::score_prepared(&slot_roi, &keep, slot, &sizes, &arts)
     }
 
     pub fn verify_or_identify(
@@ -922,39 +1007,62 @@ impl StashIdentifier {
                 None
             }
         } else {
-            // Free/unnamed slot: thumbnail preselect top 24, then full score
+            // Free/unnamed slot: parallel lightweight 12×12 thumbnail preselect top 12, then parallel full score
+            self.ensure_thumbs(candidates);
             let slot_crop = frame_bgr.crop(slot.bounds.to_rect());
+            if slot_crop.is_empty() {
+                return None;
+            }
             let slot_thumb = thumb_vector(&slot_crop);
-            let sz = (slot.bounds.width.min(slot.bounds.height) as f64 * 0.9).round() as usize;
             let mut pre: Vec<(String, f32)> = candidates
                 .iter()
                 .filter_map(|c| {
-                    let art = self.prepare_art(c, sz.max(8))?;
+                    let thumb = self.thumb_cache.get(c)?;
                     let dot: f32 = slot_thumb
                         .iter()
-                        .zip(&art.thumb)
+                        .zip(thumb)
                         .map(|(&a, &b)| a * b)
                         .sum();
                     Some((c.clone(), dot))
                 })
                 .collect();
             pre.sort_by(|a, b| b.1.total_cmp(&a.1));
-            pre.truncate(24);
+            pre.truncate(12);
 
-            let mut scored: Vec<(String, f64)> = pre
-                .into_iter()
-                .map(|(name, _)| {
-                    let s = self.score(frame_bgr, slot.bounds, &name);
-                    (name, s)
-                })
-                .collect();
-            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-            match scored.as_slice() {
-                [(best_name, best), (_, second), ..] if *best >= 0.50 && best - second >= 0.20 => {
-                    Some(best_name.clone())
+            // Fast reject non-currency equipment/junk items with very weak thumbnail correlation
+            if pre.first().is_none_or(|(_, dot)| *dot < 0.30) {
+                None
+            } else {
+                let min_dim = slot.bounds.width.min(slot.bounds.height) as f64;
+                let sizes: Vec<usize> = [0.84f64, 0.90, 0.96]
+                    .iter()
+                    .map(|f| (min_dim * f).round().max(8.0) as usize)
+                    .collect();
+                let top_names: Vec<String> = pre.into_iter().map(|(n, _)| n).collect();
+                self.ensure_art_batch(&top_names, &sizes);
+
+                let lettering = slot_lettering_mask(&slot_crop, 6);
+                let keep = bitwise_not(&lettering);
+                let cache_ref = &self.art_cache;
+                let mut scored: Vec<(String, f64)> = top_names
+                    .par_iter()
+                    .map(|name| {
+                        let arts: Vec<Option<&PreparedArt>> = sizes
+                            .iter()
+                            .map(|&sz| cache_ref.get(&(name.clone(), sz)))
+                            .collect();
+                        let s = Self::score_prepared(&slot_crop, &keep, slot.bounds, &sizes, &arts);
+                        (name.clone(), s)
+                    })
+                    .collect();
+                scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+                match scored.as_slice() {
+                    [(best_name, best), (_, second), ..] if *best >= 0.50 && best - second >= 0.20 => {
+                        Some(best_name.clone())
+                    }
+                    [(best_name, best)] if *best >= 0.50 => Some(best_name.clone()),
+                    _ => None,
                 }
-                [(best_name, best)] if *best >= 0.50 => Some(best_name.clone()),
-                _ => None,
             }
         };
         if !(candidates.is_empty() && result.is_none()) {

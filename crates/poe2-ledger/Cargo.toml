@@ -18,7 +18,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-gpui = "0.2.2"
+gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
 futures = "0.3"
 tray-icon = "0.21"
 windows = { workspace = true, features = [

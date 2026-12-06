@@ -724,3 +724,33 @@ fn favours_subrect_probe_is_small_rejects_blank_and_matches_tribute_bar() {
         "probe_band must match when favours-tribute-bar is present"
     );
 }
+
+#[test]
+fn client_log_seeds_mid_map_zone_across_large_tail_on_startup() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("poe2_ledger_midmap_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_path = dir.join("Client.txt");
+    {
+        let mut f = std::fs::File::create(&log_path).unwrap();
+        writeln!(
+            f,
+            "2026/12/06 02:47:42 12345 1 [INFO Client 1] Generating level 79 area \"MapExcavation\" with seed 998877"
+        )
+        .unwrap();
+        // Append >350 KB of noisy chat/combat lines (exceeding the old 256 KB tail!)
+        let noise = "2026/12/06 02:48:00 12346 1 [INFO Client 1] #Global: trading divines in hideout 1234567890\n";
+        for _ in 0..4200 {
+            f.write_all(noise.as_bytes()).unwrap();
+        }
+    }
+    let tailer = ClientLogTailer::new(&log_path);
+    let area = tailer
+        .current_area
+        .as_ref()
+        .expect("must find MapExcavation beyond 350 KB of trailing log noise");
+    assert_eq!(area.area_name, "MapExcavation");
+    assert!(!area.is_haven);
+    let _ = std::fs::remove_dir_all(&dir);
+}

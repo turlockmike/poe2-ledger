@@ -20,9 +20,11 @@ try {
     }
 
     if (-not $SkipBuild) {
-        Write-Host "Building release binaries (poe2-ledger, poe2-ledger-cli)..."
-        cargo build --release -p poe2-ledger -p poe2-ledger-cli
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+        Write-Host "Building release binaries (poe2-ledger, poe2-ledger-cli separately to avoid feature unification bloat)..."
+        cargo build --release -p poe2-ledger
+        if ($LASTEXITCODE -ne 0) { throw "cargo build poe2-ledger failed with exit code $LASTEXITCODE" }
+        cargo build --release -p poe2-ledger-cli
+        if ($LASTEXITCODE -ne 0) { throw "cargo build poe2-ledger-cli failed with exit code $LASTEXITCODE" }
     }
 
     $hudExe = Join-Path $RepoRoot "target\release\poe2-ledger.exe"
@@ -43,6 +45,12 @@ try {
     Copy-Item $hudExe (Join-Path $StageDir "poe2-ledger.exe")
     Copy-Item $cliExe (Join-Path $StageDir "poe2-ledger-cli.exe")
     Copy-Item (Join-Path $RepoRoot "data") (Join-Path $StageDir "data") -Recurse
+    # Strip unused doc screenshots and redundant JSON model when compact binary .bin is present
+    $stageGuide = Join-Path $StageDir "data\guide"
+    if (Test-Path $stageGuide) { Remove-Item $stageGuide -Recurse -Force }
+    if ((Test-Path (Join-Path $StageDir "data\catalog\recognition-model.bin")) -and (Test-Path (Join-Path $StageDir "data\catalog\recognition-model.json"))) {
+        Remove-Item (Join-Path $StageDir "data\catalog\recognition-model.json") -Force
+    }
     foreach ($doc in @("LICENSE", "README.md")) {
         $p = Join-Path $RepoRoot $doc
         if (Test-Path $p) { Copy-Item $p (Join-Path $StageDir $doc) }
@@ -77,9 +85,9 @@ try {
     }
     Copy-Item $hudExe $liveHud -Force
     Copy-Item $cliExe (Join-Path $LiveDir "poe2-ledger-cli.exe") -Force
-    if (-not (Test-Path (Join-Path $LiveDir "data"))) {
-        Copy-Item (Join-Path $RepoRoot "data") (Join-Path $LiveDir "data") -Recurse
-    }
+    $liveData = Join-Path $LiveDir "data"
+    if (Test-Path $liveData) { Remove-Item $liveData -Recurse -Force }
+    Copy-Item (Join-Path $StageDir "data") $liveData -Recurse
     foreach ($doc in @("LICENSE", "README.md")) {
         $p = Join-Path $RepoRoot $doc
         if (Test-Path $p) { Copy-Item $p (Join-Path $LiveDir $doc) -Force }

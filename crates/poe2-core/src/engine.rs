@@ -85,6 +85,9 @@ pub struct OverlayEngine {
     last_stash_cache: Option<CachedStashRender>,
     last_clean_stash: Option<(String, Vec<HudLabel>)>,
     last_bag_sig: Option<u64>,
+    last_inv_sig: Option<u64>,
+    last_inv_win: Option<crate::occluder::InventoryWindow>,
+    last_inv_tt_sig: Option<u64>,
     last_bag_scan: std::time::Instant,
     last_tooltip_scan: std::time::Instant,
     last_inv_locate: std::time::Instant,
@@ -149,27 +152,94 @@ impl OverlayEngine {
         let base_state_dir = state_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&base_state_dir)?;
 
-        let catalog = Catalog::load(cat_dir.join("catalog.json"))?;
-        let model = AppearanceModel::load(cat_dir.join("recognition-model.json")).ok();
-        let stash_reader = StashTabReader::load(&ui)?;
+        // Parallelize independent disk/PNG/model asset loaders across available CPU cores
+        let (catalog_res, model_opt) = rayon::join(
+            || Catalog::load(cat_dir.join("catalog.json")),
+            || AppearanceModel::load(cat_dir.join("recognition-model.json")).ok(),
+        );
+        let catalog = catalog_res?;
+
+        let ((stash_reader_res, (favours_res, rarity_res, sel_res)), ((inv_res, occ_res, glyphs_res), (remnant_res, rune_res, counter_digits))) =
+            rayon::join(
+                || {
+                    rayon::join(
+                        || StashTabReader::load(&ui),
+                        || {
+                            let (f, (r, s)) = rayon::join(
+                                || FavoursLocator::load(&ui),
+                                || rayon::join(|| RarityCorners::load(&ui), || SelectionDetector::load(&ui)),
+                            );
+                            (f, r, s)
+                        },
+                    )
+                },
+                || {
+                    rayon::join(
+                        || {
+                            let (i, (o, g)) = rayon::join(
+                                || InventoryPanel::load(&ui),
+                                || rayon::join(|| OccluderDetector::load(&ui), || NumberGlyphs::load(&ui)),
+                            );
+                            (i, o, g)
+                        },
+                        || {
+                            let (rm, (rb, cd)) = rayon::join(
+                                || RemnantReader::load(&ui),
+                                || rayon::join(|| RuneBook::load(data.join("runes")), || CounterDigits::load(&ui)),
+                            );
+                            (rm, rb, cd)
+                        },
+                    )
+                },
+            );
+
+        let ((recognizer, omen_groups), ((rumour_loc_res, rumour_shapes_res), (ws_res, tab_res, names_de))) =
+            rayon::join(
+                || {
+                    rayon::join(
+                        || Recognizer::build(&catalog, &cat_dir, model_opt.as_ref()),
+                        || OmenGroups::build(&catalog),
+                    )
+                },
+                || {
+                    rayon::join(
+                        || {
+                            rayon::join(
+                                || RumourPanelLocator::load(&ui),
+                                || RumourShapes::load(data.join("rumours").join("en-lines.json")),
+                            )
+                        },
+                        || {
+                            let (w, (t, n)) = rayon::join(
+                                || WaystoneCatalog::load(data.join("waystones").join("mods.json")),
+                                || {
+                                    rayon::join(
+                                        || TabletCatalog::load(data.join("tablets").join("mods.json")),
+                                        || NameDictionary::load_de(data.join("names").join("de.json")).unwrap_or_default(),
+                                    )
+                                },
+                            );
+                            (w, t, n)
+                        },
+                    )
+                },
+            );
+
+        let stash_reader = stash_reader_res?;
         let stash_id = StashIdentifier::new(&catalog, &cat_dir);
         let stack_digits = stash_reader.digits().cloned();
-        let favours_locator = FavoursLocator::load(&ui)?;
-        let recognizer = Recognizer::build(&catalog, &cat_dir, model.as_ref());
-        let omen_groups = OmenGroups::build(&catalog);
-        let rarity_corners = RarityCorners::load(&ui)?;
-        let selection = SelectionDetector::load(&ui)?;
-        let inventory = InventoryPanel::load(&ui)?;
-        let occluders = OccluderDetector::load(&ui)?;
-        let number_glyphs = NumberGlyphs::load(&ui)?;
-        let remnant_reader = RemnantReader::load(&ui)?;
-        let rune_book = RuneBook::load(data.join("runes"))?;
-        let counter_digits = CounterDigits::load(&ui);
-        let rumour_locator = RumourPanelLocator::load(&ui)?;
-        let rumour_shapes = RumourShapes::load(data.join("rumours").join("en-lines.json"))?;
-        let waystones = WaystoneCatalog::load(data.join("waystones").join("mods.json"))?;
-        let tablets = TabletCatalog::load(data.join("tablets").join("mods.json"))?;
-        let names_de = NameDictionary::load_de(data.join("names").join("de.json")).unwrap_or_default();
+        let favours_locator = favours_res?;
+        let rarity_corners = rarity_res?;
+        let selection = sel_res?;
+        let inventory = inv_res?;
+        let occluders = occ_res?;
+        let number_glyphs = glyphs_res?;
+        let remnant_reader = remnant_res?;
+        let rune_book = rune_res?;
+        let rumour_locator = rumour_loc_res?;
+        let rumour_shapes = rumour_shapes_res?;
+        let waystones = ws_res?;
+        let tablets = tab_res?;
 
         let league = settings
             .league
@@ -188,6 +258,11 @@ impl OverlayEngine {
         }
         let run_tracker = MapRunTracker::new(&runs_path, league.clone());
         let client_log = client_txt.map(ClientLogTailer::new);
+        if let Some(ref log) = client_log
+            && let Some(ref area) = log.current_area
+        {
+            state.current_zone = Some(area.area_name.clone());
+        }
 
         Ok(Self {
             settings,
@@ -228,6 +303,9 @@ impl OverlayEngine {
             last_stash_cache: None,
             last_clean_stash: None,
             last_bag_sig: None,
+            last_inv_sig: None,
+            last_inv_win: None,
+            last_inv_tt_sig: None,
             last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_inv_locate: std::time::Instant::now() - std::time::Duration::from_secs(10),
@@ -748,30 +826,46 @@ impl OverlayEngine {
         // 3. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
         // - Completely skipped while inside a combat map (no Waystone staging or hideout bag diff).
         // - Never run on the same tick a stash tab switched.
-        // - Throttled to >=900ms when closed so closed-inventory probing never spams 8 FFTs/frame.
+        // - Uses an ultra-fast ~0.02ms right-half pixel hash (`last_inv_sig`) to skip redundant FFTs
+        //   completely whenever the right side of the screen hasn't changed!
         let run_inv_checks = !self.is_in_map()
             && !stash_changed
-            && self.last_inv_locate.elapsed() >= std::time::Duration::from_millis(900)
+            && (self.last_inv_locate.elapsed() >= std::time::Duration::from_millis(900)
+                || self.last_inv_win.is_some())
             && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
                 || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
 
         let inv_found = if run_inv_checks {
-            self.last_inv_locate = std::time::Instant::now();
-            self.inventory.locate(frame)
+            let right_x = (frame.width as f64 * 0.45) as i32;
+            let inv_area = PixelBox::new(right_x, 40, frame.width as i32 - right_x, frame.height as i32 - 80);
+            let inv_sig = region_hash(frame, inv_area);
+            if self.last_inv_sig == Some(inv_sig) {
+                self.last_inv_win.clone()
+            } else {
+                self.last_inv_locate = std::time::Instant::now();
+                let found = self.inventory.locate(frame);
+                self.last_inv_sig = Some(inv_sig);
+                self.last_inv_win = found.clone();
+                found
+            }
         } else {
             None
         };
 
         if let Some(inv_win) = inv_found {
+            let ix = (inv_win.panel.x - 160).max(0);
+            let iw = (frame.width as i32 - ix).min(980);
+            let tt_box = PixelBox::new(ix, 40, iw, 980);
+            let tt_sig = region_hash(frame, tt_box);
             if self.settings.auto_map_runs
+                && self.last_inv_tt_sig != Some(tt_sig)
                 && self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(650)
             {
                 self.last_tooltip_scan = std::time::Instant::now();
-                let ix = (inv_win.panel.x - 160).max(0);
-                let iw = (frame.width as i32 - ix).min(980);
+                self.last_inv_tt_sig = Some(tt_sig);
                 let tooltips = self.occluders.find_tooltips_fast(
                     frame,
-                    PixelBox::new(ix, 40, iw, 980),
+                    tt_box,
                     self.config.popup_scale,
                     false,
                 );

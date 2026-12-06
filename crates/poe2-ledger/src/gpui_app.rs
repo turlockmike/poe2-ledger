@@ -173,7 +173,6 @@ pub struct LedgerApp {
     item_icons: Arc<HashMap<String, PathBuf>>,
     state_dir: PathBuf,
     cmd_tx: mpsc::Sender<WebCmd>,
-    window_visible: Arc<AtomicBool>,
 
     snap: CompanionSnapshot,
     last_fp: SnapshotFingerprint,
@@ -247,12 +246,13 @@ impl LedgerApp {
         let search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
 
-        let poll_vis = Arc::clone(&window_visible);
+        let poll_vis = window_visible;
         let poll_shared = Arc::clone(&snap_shared);
         let poll_task = cx.spawn(async move |this, cx| {
             loop {
+                let hidden = !poll_vis.load(Ordering::Acquire);
                 cx.background_executor()
-                    .timer(Duration::from_millis(750))
+                    .timer(Duration::from_millis(if hidden { 1500 } else { 750 }))
                     .await;
                 if !poll_vis.load(Ordering::Acquire) {
                     if crate::desktop::is_companion_window_visible() {
@@ -288,12 +288,11 @@ impl LedgerApp {
             }
         });
 
-        let mut app = Self {
+        Self {
             snap_shared,
             item_icons,
             state_dir,
             cmd_tx,
-            window_visible,
             snap: initial_snap,
             last_fp: initial_fp,
             active_tab: ActiveTab::Stash,
@@ -335,11 +334,7 @@ impl LedgerApp {
             expanded_run_id: None,
             toast: None,
             _poll_task: poll_task,
-        };
-        if app.window_visible.load(Ordering::Acquire) {
-            app.reload_diag_assets(true);
         }
-        app
     }
 
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
@@ -350,7 +345,9 @@ impl LedgerApp {
             .clone();
         self.last_fp = SnapshotFingerprint::from_snap(&latest);
         self.apply_snapshot(latest);
-        self.reload_diag_assets(true);
+        if self.active_tab == ActiveTab::Diag {
+            self.reload_diag_assets(true);
+        }
         cx.notify();
     }
 
@@ -361,12 +358,17 @@ impl LedgerApp {
     fn apply_snapshot(&mut self, latest: CompanionSnapshot) {
         let diag_changed = latest.diag_seq != self.snap.diag_seq;
         self.snap = latest;
-        if diag_changed {
+        if diag_changed && self.active_tab == ActiveTab::Diag {
             self.reload_diag_assets(true);
-            if self.active_tab == ActiveTab::Diag {
-                self.show_toast("Diagnostic screenshot captured", GOLD);
-            }
+            self.show_toast("Diagnostic screenshot captured", GOLD);
         }
+    }
+
+    fn release_diag_images(&mut self) {
+        self.diag_hud_image = None;
+        self.diag_raw_image = None;
+        self.selected_diag_image = None;
+        self.diag_loaded_seq = u64::MAX;
     }
 
     fn reload_diag_assets(&mut self, force: bool) {
@@ -831,6 +833,8 @@ impl LedgerApp {
                                     this.active_tab = tab;
                                     if tab == ActiveTab::Diag {
                                         this.reload_diag_assets(true);
+                                    } else {
+                                        this.release_diag_images();
                                     }
                                     cx.notify();
                                 }));

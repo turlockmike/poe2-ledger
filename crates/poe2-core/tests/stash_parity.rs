@@ -43,6 +43,46 @@ fn load_all_shipped_data_assets() {
 }
 
 #[test]
+fn binary_recognition_model_matches_json_and_catalog_images_exist() {
+    let cat_dir = repo_data_dir().join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog.json");
+    for item in &catalog.items {
+        let p = cat_dir.join(&item.image);
+        assert!(p.is_file(), "missing catalog image {}", p.display());
+    }
+
+    let json_model =
+        AppearanceModel::load_json(cat_dir.join("recognition-model.json")).expect("load json");
+    let bin_path = cat_dir.join("recognition-model.bin");
+    let bin_model = AppearanceModel::load_bin(&bin_path).expect("load bin");
+    assert_eq!(bin_model.catalog_version, json_model.catalog_version);
+    assert_eq!(bin_model.prototypes.len(), json_model.prototypes.len());
+
+    let mut max_rel_err = 0.0f32;
+    for (b, j) in bin_model.prototypes.iter().zip(&json_model.prototypes) {
+        assert_eq!(b.catalog_id, j.catalog_id);
+        assert_eq!(b.columns, j.columns);
+        assert_eq!(b.rows, j.rows);
+        for (bvec, jvec) in [(&b.gray, &j.gray), (&b.edge, &j.edge), (&b.color, &j.color)] {
+            assert_eq!(bvec.len(), jvec.len());
+            let scale = jvec
+                .iter()
+                .copied()
+                .map(f32::abs)
+                .fold(0.0f32, f32::max)
+                .max(1.0);
+            for (bv, jv) in bvec.iter().zip(jvec) {
+                max_rel_err = max_rel_err.max((bv - jv).abs() / scale);
+            }
+        }
+    }
+    assert!(
+        max_rel_err < 5e-5,
+        "quantized binary model relative error {max_rel_err} exceeded 5e-5"
+    );
+}
+
+#[test]
 fn real_1440p_stash_screenshots_detect_tabs_and_stack_counts() {
     let Ok(samples_env) = std::env::var("POE2_STASH_SAMPLES_DIR") else {
         return;

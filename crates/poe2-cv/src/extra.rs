@@ -484,12 +484,18 @@ pub fn match_template_bgr_masked(
     }
     let ow = img.width - tmpl.width + 1;
     let oh = img.height - tmpl.height + 1;
-    let active: Vec<(usize, usize, [f64; 3])> = (0..tmpl.height)
+    let stride = img.width * 3;
+    let active: Vec<(usize, f32, f32, f32)> = (0..tmpl.height)
         .flat_map(|ty| {
             (0..tmpl.width).filter_map(move |tx| {
                 if mask.get(tx, ty) != 0 {
                     let p = tmpl.get(tx, ty);
-                    Some((tx, ty, [p[0] as f64, p[1] as f64, p[2] as f64]))
+                    Some((
+                        ty * stride + tx * 3,
+                        p[0] as f32,
+                        p[1] as f32,
+                        p[2] as f32,
+                    ))
                 } else {
                     None
                 }
@@ -499,76 +505,92 @@ pub fn match_template_bgr_masked(
     if active.is_empty() {
         return ImageF32::new(ow, oh, 0.0);
     }
-    let n = active.len() as f64;
-    let mut t_mean = [0.0f64; 3];
-    for &(_, _, tv) in &active {
-        for c in 0..3 {
-            t_mean[c] += tv[c];
-        }
+    let n = active.len() as f32;
+    let mut t_mean = [0.0f32; 3];
+    for &(_, t0, t1, t2) in &active {
+        t_mean[0] += t0;
+        t_mean[1] += t1;
+        t_mean[2] += t2;
     }
     for tm in &mut t_mean {
         *tm /= n;
     }
-    let mut t_energy = 0.0f64;
-    for &(_, _, tv) in &active {
+    let mut t_energy = 0.0f32;
+    for &(_, t0, t1, t2) in &active {
+        let vals = [t0, t1, t2];
         for c in 0..3 {
             let v = match method {
-                MatchMethod::CcoeffNormed => tv[c] - t_mean[c],
-                _ => tv[c],
+                MatchMethod::CcoeffNormed => vals[c] - t_mean[c],
+                _ => vals[c],
             };
             t_energy += v * v;
         }
     }
 
+    let img_data = img.data.as_slice();
     let mut out = ImageF32::new(ow, oh, 0.0);
     for y in 0..oh {
+        let row_base = y * stride;
         for x in 0..ow {
-            let mut sum_i = [0.0f64; 3];
-            let mut sum_i2 = [0.0f64; 3];
-            let mut dot = [0.0f64; 3];
-            for &(tx, ty, tv) in &active {
-                let si = ((y + ty) * img.width + (x + tx)) * 3;
-                for c in 0..3 {
-                    let iv = img.data[si + c] as f64;
-                    sum_i[c] += iv;
-                    sum_i2[c] += iv * iv;
-                    dot[c] += iv * tv[c];
-                }
+            let base = row_base + x * 3;
+            let mut s0 = 0.0f32;
+            let mut s1 = 0.0f32;
+            let mut s2 = 0.0f32;
+            let mut q0 = 0.0f32;
+            let mut q1 = 0.0f32;
+            let mut q2 = 0.0f32;
+            let mut d0 = 0.0f32;
+            let mut d1 = 0.0f32;
+            let mut d2 = 0.0f32;
+            for &(off, t0, t1, t2) in &active {
+                let si = base + off;
+                let i0 = img_data[si] as f32;
+                let i1 = img_data[si + 1] as f32;
+                let i2 = img_data[si + 2] as f32;
+                s0 += i0;
+                s1 += i1;
+                s2 += i2;
+                q0 += i0 * i0;
+                q1 += i1 * i1;
+                q2 += i2 * i2;
+                d0 += i0 * t0;
+                d1 += i1 * t1;
+                d2 += i2 * t2;
             }
             let val = match method {
                 MatchMethod::CcoeffNormed => {
-                    let mut num = 0.0;
-                    let mut var_i = 0.0;
-                    for c in 0..3 {
-                        num += dot[c] - sum_i[c] * t_mean[c];
-                        var_i += (sum_i2[c] - (sum_i[c] * sum_i[c]) / n).max(0.0);
-                    }
+                    let num = (d0 - s0 * t_mean[0])
+                        + (d1 - s1 * t_mean[1])
+                        + (d2 - s2 * t_mean[2]);
+                    let var_i = (q0 - (s0 * s0) / n).max(0.0)
+                        + (q1 - (s1 * s1) / n).max(0.0)
+                        + (q2 - (s2 * s2) / n).max(0.0);
                     let denom = (var_i * t_energy).sqrt();
-                    if denom > 1e-9 {
+                    if denom > 1e-6 {
                         (num / denom).clamp(-1.0, 1.0)
                     } else {
                         0.0
                     }
                 }
                 MatchMethod::CcorrNormed => {
-                    let num: f64 = dot.iter().sum();
-                    let s2: f64 = sum_i2.iter().sum();
-                    let denom = (s2 * t_energy).sqrt();
-                    if denom > 1e-9 {
+                    let num = d0 + d1 + d2;
+                    let s2_tot = q0 + q1 + q2;
+                    let denom = (s2_tot * t_energy).sqrt();
+                    if denom > 1e-6 {
                         (num / denom).clamp(0.0, 1.0)
                     } else {
                         0.0
                     }
                 }
                 MatchMethod::SqdiffNormed => {
-                    let num: f64 = dot.iter().sum();
-                    let s2: f64 = sum_i2.iter().sum();
-                    let denom = (s2 * t_energy).sqrt();
-                    let sq = (s2 - 2.0 * num + t_energy).max(0.0);
-                    if denom > 1e-9 { sq / denom } else { 0.0 }
+                    let num = d0 + d1 + d2;
+                    let s2_tot = q0 + q1 + q2;
+                    let denom = (s2_tot * t_energy).sqrt();
+                    let sq = (s2_tot - 2.0 * num + t_energy).max(0.0);
+                    if denom > 1e-6 { sq / denom } else { 0.0 }
                 }
             };
-            out.set(x, y, val as f32);
+            out.set(x, y, val);
         }
     }
     out

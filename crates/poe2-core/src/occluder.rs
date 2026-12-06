@@ -57,7 +57,7 @@ impl BagSnapshot {
 }
 
 struct PanelPiece {
-    drawn: ImageGray,
+    drawn_half: ImageGray,
     offset: Point,
 }
 
@@ -112,15 +112,21 @@ impl InventoryPanel {
                     continue;
                 }
                 if *native {
+                    let drawn_half = resize_gray(
+                        img,
+                        (img.width / 2).max(1),
+                        (img.height / 2).max(1),
+                        Interpolation::Area,
+                    );
                     list.push(PanelPiece {
-                        drawn: img.clone(),
+                        drawn_half,
                         offset: Point::new(*x, *y),
                     });
                 } else {
-                    let nw = (img.width as f64 * sx).round().max(1.0) as usize;
-                    let nh = (img.height as f64 * sy).round().max(1.0) as usize;
+                    let nw = (img.width as f64 * sx * 0.5).round().max(1.0) as usize;
+                    let nh = (img.height as f64 * sy * 0.5).round().max(1.0) as usize;
                     list.push(PanelPiece {
-                        drawn: resize_gray(img, nw, nh, Interpolation::Area),
+                        drawn_half: resize_gray(img, nw, nh, Interpolation::Area),
                         offset: Point::new(
                             (*x as f64 * sx).round() as i32,
                             (*y as f64 * sy).round() as i32,
@@ -137,37 +143,46 @@ impl InventoryPanel {
     pub fn locate(&self, bgr: &ImageBgr) -> Option<InventoryWindow> {
         let left = (bgr.width as f64 * Self::SEARCH_FROM) as i32;
         let roi = bgr.crop(Rect::new(left, 0, bgr.width as i32 - left, bgr.height as i32));
-        let gray = cvt_bgr_to_gray(&roi);
+        let gray_full = cvt_bgr_to_gray(&roi);
+        let gray = resize_gray(
+            &gray_full,
+            (gray_full.width / 2).max(1),
+            (gray_full.height / 2).max(1),
+            Interpolation::Area,
+        );
         let mut best: Option<InventoryWindow> = None;
 
-        for (mode, set) in &self.pieces {
+        // Check KeyboardMouse first; skip Controller pieces if KB+M already matches strongly.
+        for mode in [UiMode::KeyboardMouse, UiMode::Controller] {
+            let Some(set) = self.pieces.get(&mode) else {
+                continue;
+            };
             let mut hits: Vec<(f64, Point)> = Vec::new();
             let total_pieces = set.len();
             for (idx, p) in set.iter().enumerate() {
-                // Early exit: at least 2 consistent piece hits are required to confirm Inventory.
                 let remaining = total_pieces - idx;
                 if hits.len() + remaining < 2 {
                     break;
                 }
-                let band = Rect::new(
-                    0,
-                    p.offset.y + Self::ORIGIN_Y_FROM,
-                    gray.width as i32,
-                    Self::ORIGIN_Y_TO - Self::ORIGIN_Y_FROM + p.drawn.height as i32,
-                )
-                .intersect(gray.bounds());
-                if (p.drawn.width as i32) > band.width || (p.drawn.height as i32) > band.height {
+                let band_y = (p.offset.y + Self::ORIGIN_Y_FROM) / 2;
+                let band_h = (Self::ORIGIN_Y_TO - Self::ORIGIN_Y_FROM) / 2
+                    + p.drawn_half.height as i32
+                    + 2;
+                let band = Rect::new(0, band_y, gray.width as i32, band_h).intersect(gray.bounds());
+                if (p.drawn_half.width as i32) > band.width
+                    || (p.drawn_half.height as i32) > band.height
+                {
                     continue;
                 }
                 let sub = gray.crop(band);
-                let map = match_template_gray(&sub, &p.drawn, MatchMethod::CcoeffNormed);
+                let map = match_template_gray(&sub, &p.drawn_half, MatchMethod::CcoeffNormed);
                 let mm = min_max_loc(&map);
                 if mm.max_val >= Self::PIECE_FROM {
                     hits.push((
                         mm.max_val,
                         Point::new(
-                            left + mm.max_loc.x - p.offset.x,
-                            band.y + mm.max_loc.y - p.offset.y,
+                            left + mm.max_loc.x * 2 - p.offset.x,
+                            (band.y + mm.max_loc.y) * 2 - p.offset.y,
                         ),
                     ));
                 }
@@ -186,7 +201,7 @@ impl InventoryPanel {
                             let ox = (hits[i].1.x + hits[j].1.x) / 2;
                             let oy = (hits[i].1.y + hits[j].1.y) / 2;
                             best = Some(InventoryWindow {
-                                mode: *mode,
+                                mode,
                                 panel: PixelBox::new(
                                     ox,
                                     oy,
@@ -198,6 +213,9 @@ impl InventoryPanel {
                         }
                     }
                 }
+            }
+            if best.as_ref().is_some_and(|b| b.score >= 0.65) {
+                break;
             }
         }
         best

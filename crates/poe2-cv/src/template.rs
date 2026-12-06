@@ -1,6 +1,11 @@
 use rustfft::{FftPlanner, num_complex::Complex};
+use std::cell::RefCell;
 
 use crate::{ImageBgr, ImageF32, ImageGray, Point};
+
+thread_local! {
+    static FFT_PLANNER_F32: RefCell<FftPlanner<f32>> = RefCell::new(FftPlanner::new());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchMethod {
@@ -44,7 +49,29 @@ pub fn min_max_loc(map: &ImageF32) -> MinMaxLoc {
     }
 }
 
-/// 2D cross-correlation via separable 1D FFTs: `out[y, x] = sum_{ty, tx} img[y+ty, x+tx] * tmpl[ty, tx]`.
+/// Cache-blocked 2D transpose (`w × h` -> `h × w`) so column FFTs stay L1-cache-friendly.
+fn transpose_complex(src: &[Complex<f32>], dst: &mut [Complex<f32>], w: usize, h: usize) {
+    const TILE: usize = 16;
+    let mut y0 = 0;
+    while y0 < h {
+        let y1 = (y0 + TILE).min(h);
+        let mut x0 = 0;
+        while x0 < w {
+            let x1 = (x0 + TILE).min(w);
+            for y in y0..y1 {
+                let srow = y * w;
+                for x in x0..x1 {
+                    dst[x * h + y] = src[srow + x];
+                }
+            }
+            x0 += TILE;
+        }
+        y0 += TILE;
+    }
+}
+
+/// Fast 2D cross-correlation via cached `Complex<f32>` separable 1D FFTs with zero-row skipping
+/// and cache-blocked transposes: `out[y, x] = sum_{ty, tx} img[y+ty, x+tx] * tmpl[ty, tx]`.
 fn correlate_2d_fft(
     img: &[f64],
     iw: usize,
@@ -58,70 +85,75 @@ fn correlate_2d_fft(
     let fw = iw.next_power_of_two();
     let fh = ih.next_power_of_two();
 
-    let mut planner = FftPlanner::<f64>::new();
-    let fft_row = planner.plan_fft_forward(fw);
-    let fft_col = planner.plan_fft_forward(fh);
-    let ifft_row = planner.plan_fft_inverse(fw);
-    let ifft_col = planner.plan_fft_inverse(fh);
+    let (fft_row, fft_col, ifft_row, ifft_col) = FFT_PLANNER_F32.with(|cell| {
+        let mut planner = cell.borrow_mut();
+        (
+            planner.plan_fft_forward(fw),
+            planner.plan_fft_forward(fh),
+            planner.plan_fft_inverse(fw),
+            planner.plan_fft_inverse(fh),
+        )
+    });
 
-    let mut a = vec![Complex::new(0.0, 0.0); fw * fh];
-    let mut b = vec![Complex::new(0.0, 0.0); fw * fh];
+    let scratch_len = fft_row
+        .get_inplace_scratch_len()
+        .max(fft_col.get_inplace_scratch_len())
+        .max(ifft_row.get_inplace_scratch_len())
+        .max(ifft_col.get_inplace_scratch_len());
+    let mut scratch = vec![Complex::new(0.0f32, 0.0f32); scratch_len];
+
+    let mut a = vec![Complex::new(0.0f32, 0.0f32); fw * fh];
+    let mut b = vec![Complex::new(0.0f32, 0.0f32); fw * fh];
 
     for y in 0..ih {
-        for x in 0..iw {
-            a[y * fw + x].re = img[y * iw + x];
+        let dst = &mut a[y * fw..y * fw + iw];
+        let src = &img[y * iw..(y + 1) * iw];
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            d.re = s as f32;
         }
+        fft_row.process_with_scratch(&mut a[y * fw..(y + 1) * fw], &mut scratch);
     }
-    // Reverse template for correlation (so circular convolution aligns at (y + th - 1, x + tw - 1))
-    // Equivalently, conjugate B in frequency domain!
+    // Only FFT the `th` nonzero template rows (skips up to 90% zero-padded rows!)
     for y in 0..th {
-        for x in 0..tw {
-            b[y * fw + x].re = tmpl[y * tw + x];
+        let dst = &mut b[y * fw..y * fw + tw];
+        let src = &tmpl[y * tw..(y + 1) * tw];
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            d.re = s as f32;
         }
+        fft_row.process_with_scratch(&mut b[y * fw..(y + 1) * fw], &mut scratch);
     }
 
-    // 2D FFT of A and B
-    let mut col_buf = vec![Complex::new(0.0, 0.0); fh];
-    for buf in [&mut a, &mut b] {
-        for y in 0..fh {
-            fft_row.process(&mut buf[y * fw..(y + 1) * fw]);
-        }
-        for x in 0..fw {
-            for y in 0..fh {
-                col_buf[y] = buf[y * fw + x];
-            }
-            fft_col.process(&mut col_buf);
-            for y in 0..fh {
-                buf[y * fw + x] = col_buf[y];
-            }
-        }
-    }
+    // Transpose -> contiguous column FFT -> multiply A * conj(B) -> contiguous column IFFT
+    let mut at = vec![Complex::new(0.0f32, 0.0f32); fw * fh];
+    let mut bt = vec![Complex::new(0.0f32, 0.0f32); fw * fh];
+    transpose_complex(&a, &mut at, fw, fh);
+    transpose_complex(&b, &mut bt, fw, fh);
+    drop(b);
 
-    // Pointwise A * conj(B)
-    for (av, bv) in a.iter_mut().zip(b.iter()) {
-        *av *= bv.conj();
-    }
-
-    // 2D IFFT
     for x in 0..fw {
-        for y in 0..fh {
-            col_buf[y] = a[y * fw + x];
+        let acol = &mut at[x * fh..(x + 1) * fh];
+        let bcol = &mut bt[x * fh..(x + 1) * fh];
+        fft_col.process_with_scratch(acol, &mut scratch);
+        fft_col.process_with_scratch(bcol, &mut scratch);
+        for (av, bv) in acol.iter_mut().zip(bcol.iter()) {
+            *av *= bv.conj();
         }
-        ifft_col.process(&mut col_buf);
-        for y in 0..fh {
-            a[y * fw + x] = col_buf[y];
-        }
+        ifft_col.process_with_scratch(acol, &mut scratch);
     }
-    let scale = 1.0 / (fw * fh) as f64;
-    for y in 0..oh {
-        let row = &mut a[y * fw..(y + 1) * fw];
-        ifft_row.process(row);
-    }
+    drop(bt);
 
+    // Transpose back only the `oh` output rows we actually need!
+    let scale = 1.0f64 / (fw * fh) as f64;
     let mut out = vec![0.0f64; ow * oh];
+    let mut row_buf = vec![Complex::new(0.0f32, 0.0f32); fw];
     for y in 0..oh {
-        for x in 0..ow {
-            out[y * ow + x] = a[y * fw + x].re * scale;
+        for x in 0..fw {
+            row_buf[x] = at[x * fh + y];
+        }
+        ifft_row.process_with_scratch(&mut row_buf, &mut scratch);
+        let dst = &mut out[y * ow..(y + 1) * ow];
+        for (d, rv) in dst.iter_mut().zip(row_buf.iter()) {
+            *d = rv.re as f64 * scale;
         }
     }
     out
