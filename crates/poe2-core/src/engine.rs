@@ -538,6 +538,9 @@ impl OverlayEngine {
                         } else {
                             None
                         };
+                        let (tier_idx, style) = self.settings.theme.resolve_tier(stack_div);
+                        let is_dim =
+                            tier_idx == 0 && self.settings.theme.effective_tiers().len() > 1;
                         labels.push(HudLabel {
                             bounds: slot.bounds,
                             text: fmt_compact_num(stack_div),
@@ -547,6 +550,9 @@ impl OverlayEngine {
                             highlight: false,
                             unit_hint,
                             show_div_icon: true,
+                            color: Some(style.color),
+                            font_size: Some(style.size),
+                            dim: is_dim,
                         });
                     }
                 }
@@ -700,6 +706,9 @@ impl OverlayEngine {
                         highlight: false,
                         unit_hint: None,
                         show_div_icon: false,
+                        color: None,
+                        font_size: None,
+                        dim: true,
                     });
                     continue;
                 }
@@ -708,6 +717,9 @@ impl OverlayEngine {
                         best_div = p.divine;
                         best_idx = Some(labels.len());
                     }
+                    let (tier_idx, style) = self.settings.theme.resolve_tier(p.divine);
+                    let is_dim =
+                        tier_idx == 0 && self.settings.theme.effective_tiers().len() > 1;
                     labels.push(HudLabel {
                         bounds: it.bounds,
                         text: fmt_compact_num(p.divine),
@@ -717,6 +729,9 @@ impl OverlayEngine {
                         highlight: false,
                         unit_hint: None,
                         show_div_icon: true,
+                        color: Some(style.color),
+                        font_size: Some(style.size),
+                        dim: is_dim,
                     });
                 }
             }

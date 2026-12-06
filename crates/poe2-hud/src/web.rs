@@ -393,7 +393,7 @@ fn handle_client(
             )
         }
         ("POST", "/api/theme") => {
-            let Ok(payload) = serde_json::from_slice::<ThemeUpdatePayload>(&body) else {
+            let Ok(mut payload) = serde_json::from_slice::<ThemeUpdatePayload>(&body) else {
                 return send_bytes(
                     &mut stream,
                     "400 Bad Request",
@@ -402,13 +402,14 @@ fn handle_client(
                     br#"{"ok":false,"error":"malformed json"}"#,
                 );
             };
-            if !validate_theme_payload(&payload) {
+            if let Err(msg) = validate_and_normalize_theme_payload(&mut payload) {
+                let err_json = serde_json::json!({"ok": false, "error": msg}).to_string();
                 return send_bytes(
                     &mut stream,
                     "400 Bad Request",
                     "application/json",
                     CACHE_NO_STORE,
-                    br#"{"ok":false,"error":"invalid theme values"}"#,
+                    err_json.as_bytes(),
                 );
             }
             {
@@ -504,26 +505,80 @@ fn is_valid_hex_color(s: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn validate_theme_payload(p: &ThemeUpdatePayload) -> bool {
-    let t = &p.theme;
-    let nums_ok = p.floor_div.is_finite()
-        && p.floor_div >= 0.0
-        && t.mid_threshold_div.is_finite()
-        && t.mid_threshold_div >= 0.0
-        && t.high_threshold_div.is_finite()
-        && t.high_threshold_div >= t.mid_threshold_div
-        && t.unit_hint_min_div.is_finite()
-        && t.unit_hint_min_div >= 0.0;
-    let sizes_ok = t.low_size.is_finite()
-        && (8.0..=24.0).contains(&t.low_size)
-        && t.mid_size.is_finite()
-        && (8.0..=24.0).contains(&t.mid_size)
-        && t.high_size.is_finite()
-        && (8.0..=24.0).contains(&t.high_size);
-    let colors_ok = is_valid_hex_color(&t.low_color)
-        && is_valid_hex_color(&t.mid_color)
-        && is_valid_hex_color(&t.high_color);
-    nums_ok && sizes_ok && colors_ok
+fn validate_and_normalize_theme_payload(p: &mut ThemeUpdatePayload) -> Result<(), &'static str> {
+    if !p.floor_div.is_finite() || p.floor_div < 0.0 {
+        return Err("floorDiv must be a finite number >= 0");
+    }
+    let t = &mut p.theme;
+    if !t.unit_hint_min_div.is_finite() || t.unit_hint_min_div < 0.0 {
+        return Err("unitHintMinDiv must be a finite number >= 0");
+    }
+
+    if !t.tiers.is_empty() {
+        if t.tiers.len() > poe2_core::state::MAX_HUD_TIERS {
+            return Err("too many tiers (maximum 10)");
+        }
+        let mut prev_min = -1.0f64;
+        for (idx, tier) in t.tiers.iter_mut().enumerate() {
+            tier.label = tier.label.trim().to_string();
+            if tier.label.is_empty()
+                || tier.label.chars().count() > 28
+                || tier.label.chars().any(char::is_control)
+            {
+                return Err("tier label must be 1..=28 printable characters");
+            }
+            if !tier.min_div.is_finite() || tier.min_div < 0.0 {
+                return Err("tier threshold must be a finite number >= 0");
+            }
+            if idx == 0 {
+                tier.min_div = 0.0;
+                prev_min = 0.0;
+            } else {
+                if tier.min_div <= prev_min {
+                    return Err("tier thresholds must be strictly increasing");
+                }
+                prev_min = tier.min_div;
+            }
+            if !is_valid_hex_color(&tier.color) {
+                return Err("tier color must be a valid #RRGGBB hex value");
+            }
+            tier.color = tier.color.to_ascii_lowercase();
+            if !tier.size.is_finite() || !(8.0..=24.0).contains(&tier.size) {
+                return Err("tier font size must be between 8 and 24 px");
+            }
+        }
+        t.sync_legacy_fields();
+        return Ok(());
+    }
+
+    // Legacy 3-tier payload fallback
+    if !t.mid_threshold_div.is_finite()
+        || t.mid_threshold_div < 0.0
+        || !t.high_threshold_div.is_finite()
+        || t.high_threshold_div < t.mid_threshold_div
+    {
+        return Err("invalid legacy thresholds");
+    }
+    if !t.low_size.is_finite()
+        || !(8.0..=24.0).contains(&t.low_size)
+        || !t.mid_size.is_finite()
+        || !(8.0..=24.0).contains(&t.mid_size)
+        || !t.high_size.is_finite()
+        || !(8.0..=24.0).contains(&t.high_size)
+    {
+        return Err("font sizes must be between 8 and 24 px");
+    }
+    if !is_valid_hex_color(&t.low_color)
+        || !is_valid_hex_color(&t.mid_color)
+        || !is_valid_hex_color(&t.high_color)
+    {
+        return Err("colors must be valid #RRGGBB hex values");
+    }
+    t.low_color = t.low_color.to_ascii_lowercase();
+    t.mid_color = t.mid_color.to_ascii_lowercase();
+    t.high_color = t.high_color.to_ascii_lowercase();
+    t.tiers = t.effective_tiers();
+    Ok(())
 }
 
 fn normalize_optional_path(val: Option<String>) -> Result<Option<String>, &'static str> {
@@ -1005,5 +1060,173 @@ mod tests {
             assert!(guard.prices_refreshing);
         }
         assert!(matches!(rx.try_recv(), Ok(WebCmd::UpdateSettings(_))));
+    }
+
+    #[test]
+    fn theme_endpoint_supports_dynamic_add_delete_tiers_and_rejects_invalid() {
+        let snap = Arc::new(Mutex::new(CompanionSnapshot {
+            league: "Standard".to_string(),
+            ..Default::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        let port = spawn_companion_server(
+            0,
+            std::env::temp_dir(),
+            Arc::new(HashMap::new()),
+            Arc::clone(&snap),
+            tx,
+        )
+        .expect("spawn server");
+
+        let post_theme = |body: &str| {
+            send_http(
+                port,
+                &format!(
+                    "POST /api/theme HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+
+        // 1. Add custom 5-tier theme -> 200 OK and snapshot + legacy fields sync
+        let five_body = serde_json::json!({
+            "floorDiv": 0.05,
+            "theme": {
+                "unitHintMinDiv": 0.25,
+                "tiers": [
+                    { "label": "Low", "minDiv": 0.0, "color": "#8F96A3", "size": 9.5 },
+                    { "label": "Mid", "minDiv": 0.5, "color": "#E6D28A", "size": 11.0 },
+                    { "label": "High", "minDiv": 2.0, "color": "#63E6BE", "size": 12.5 },
+                    { "label": "Mega", "minDiv": 10.0, "color": "#5EC8FF", "size": 14.0 },
+                    { "label": "Mirror", "minDiv": 50.0, "color": "#F472FF", "size": 16.0 }
+                ]
+            }
+        })
+        .to_string();
+        let r5 = post_theme(&five_body);
+        assert!(r5.starts_with("HTTP/1.1 200 OK"), "unexpected resp: {r5}");
+        {
+            let guard = snap.lock().unwrap();
+            assert_eq!(guard.theme.tiers.len(), 5);
+            assert_eq!(guard.theme.tiers[4].color, "#f472ff");
+            assert_eq!(guard.theme.high_color, "#f472ff");
+            assert!((guard.theme.high_threshold_div - 50.0).abs() < 1e-6);
+            assert!((guard.floor_div - 0.05).abs() < 1e-6);
+        }
+        assert!(matches!(rx.try_recv(), Ok(WebCmd::UpdateTheme(_))));
+
+        // 2. Delete thresholds down to 1 base tier -> 200 OK
+        let one_body = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": {
+                "unitHintMinDiv": 0.25,
+                "tiers": [
+                    { "label": "All", "minDiv": 0.0, "color": "#ffd45c", "size": 12.0 }
+                ]
+            }
+        })
+        .to_string();
+        let r1 = post_theme(&one_body);
+        assert!(r1.starts_with("HTTP/1.1 200 OK"), "unexpected resp: {r1}");
+        assert_eq!(snap.lock().unwrap().theme.tiers.len(), 1);
+        assert!(matches!(rx.try_recv(), Ok(WebCmd::UpdateTheme(_))));
+
+        // 3. Reject non-increasing thresholds -> 400 Bad Request
+        let dup_body = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": {
+                "unitHintMinDiv": 0.25,
+                "tiers": [
+                    { "label": "Low", "minDiv": 0.0, "color": "#adb0ba", "size": 10.0 },
+                    { "label": "Mid", "minDiv": 5.0, "color": "#fff078", "size": 12.0 },
+                    { "label": "High", "minDiv": 5.0, "color": "#4df273", "size": 14.0 }
+                ]
+            }
+        })
+        .to_string();
+        assert!(post_theme(&dup_body).starts_with("HTTP/1.1 400 Bad Request"));
+
+        // 4. Reject > 10 tiers -> 400 Bad Request
+        let eleven: Vec<_> = (0..11)
+            .map(|i| {
+                serde_json::json!({
+                    "label": format!("T{i}"),
+                    "minDiv": i as f64,
+                    "color": "#ffffff",
+                    "size": 12.0
+                })
+            })
+            .collect();
+        let over_body = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": { "unitHintMinDiv": 0.25, "tiers": eleven }
+        })
+        .to_string();
+        assert!(post_theme(&over_body).starts_with("HTTP/1.1 400 Bad Request"));
+
+        // 5. Reject invalid hex color or blank label -> 400 Bad Request
+        let bad_hex = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": {
+                "unitHintMinDiv": 0.25,
+                "tiers": [{ "label": "Low", "minDiv": 0.0, "color": "#GGGGGG", "size": 10.0 }]
+            }
+        })
+        .to_string();
+        assert!(post_theme(&bad_hex).starts_with("HTTP/1.1 400 Bad Request"));
+
+        let bad_lbl = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": {
+                "unitHintMinDiv": 0.25,
+                "tiers": [{ "label": "   ", "minDiv": 0.0, "color": "#ffffff", "size": 10.0 }]
+            }
+        })
+        .to_string();
+        assert!(post_theme(&bad_lbl).starts_with("HTTP/1.1 400 Bad Request"));
+
+        // 6. Legacy 3-tier payload without `tiers` still succeeds and populates 3 tiers
+        let legacy_body = serde_json::json!({
+            "floorDiv": 0.0,
+            "theme": {
+                "midThresholdDiv": 1.0,
+                "highThresholdDiv": 5.0,
+                "lowColor": "#adb0ba",
+                "midColor": "#fff078",
+                "highColor": "#4df273",
+                "lowSize": 10.0,
+                "midSize": 12.0,
+                "highSize": 13.5,
+                "unitHintMinDiv": 0.25
+            }
+        })
+        .to_string();
+        assert!(post_theme(&legacy_body).starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(snap.lock().unwrap().theme.tiers.len(), 3);
+    }
+
+    #[test]
+    fn ui_html_embeds_all_theme_presets_and_threshold_controls() {
+        for preset in [
+            "default:",
+            "lootfilter:",
+            "mirror:",
+            "contrast:",
+            "emerald:",
+            "ice:",
+            "vaal:",
+            "breach:",
+            "solar:",
+            "colorblind:",
+        ] {
+            assert!(
+                DASHBOARD_HTML.contains(preset),
+                "missing theme preset {preset} in ui/index.html"
+            );
+        }
+        assert!(DASHBOARD_HTML.contains("id=\"btnAddTier\""));
+        assert!(DASHBOARD_HTML.contains("id=\"cardAddTier\""));
+        assert!(DASHBOARD_HTML.contains("function addThemeTier()"));
+        assert!(DASHBOARD_HTML.contains("function removeThemeTier("));
     }
 }

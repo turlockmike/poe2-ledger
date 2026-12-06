@@ -725,6 +725,7 @@
   }
   .preset-label { font-size: 12px; color: var(--muted); font-weight: 600; margin-right: 4px; }
   .preset-btn { padding: 5px 11px; font-size: 12px; border-radius: 4px; }
+  .preset-btn.active { border-color: var(--gold); background: rgba(200, 170, 110, 0.14); color: var(--gold-hi); }
   .preset-swatches { display: inline-flex; gap: 3px; margin-right: 2px; }
   .preset-swatches i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
@@ -917,9 +918,65 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     padding-bottom: 8px;
     border-bottom: 1px solid rgba(200, 170, 110, 0.14);
   }
+  .tier-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .tier-head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .tier-label-input {
+    width: 100%;
+    min-width: 72px;
+    max-width: 140px;
+    padding: 3px 7px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--gold-hi);
+    background: #0e0c0a;
+    border: 1px solid transparent;
+    border-radius: 4px;
+  }
+  .tier-label-input:hover, .tier-label-input:focus {
+    border-color: var(--border-hi);
+    outline: none;
+  }
+  .tier-del-btn {
+    padding: 2px 7px;
+    font-size: 13px;
+    line-height: 1.2;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+  }
+  .tier-del-btn:hover {
+    color: #f6a4a4;
+    border-color: rgba(232, 104, 104, 0.45);
+    background: rgba(232, 104, 104, 0.12);
+  }
+  .tier-add-card {
+    background: rgba(200, 170, 110, 0.03);
+    border: 1px dashed rgba(200, 170, 110, 0.32);
+    border-radius: 6px;
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 154px;
+    cursor: pointer;
+    color: var(--gold);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .tier-add-card:hover {
+    background: rgba(200, 170, 110, 0.08);
+    border-color: var(--gold);
+    color: var(--gold-hi);
+  }
+  .tier-add-card small { color: var(--muted); font-weight: 400; font-size: 11.5px; }
   .field {
     display: flex;
     align-items: center;
@@ -1675,35 +1732,21 @@
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h2>HUD Colors, Thresholds &amp; Icon Sizes</h2>
           <span class="pill ok" id="themeDirtyBadge">Auto-saves live</span>
+          <span class="pill muted" id="themeTierCount">3 / 10 tiers</span>
         </div>
-        <div class="hint">Tune the live #5 Dual-Corner Direct2D overlay. Changes apply &amp; save to settings.json automatically.</div>
+        <div class="hint">Tune the live #5 Dual-Corner Direct2D overlay. Pick a theme, add or remove price thresholds, and changes apply &amp; save automatically.</div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button class="primary" id="btnAddTier">+ Add Threshold</button>
         <button id="btnResetTheme">Reset Defaults</button>
       </div>
     </div>
 
     <div class="validation-banner hidden" id="themeValidationMsg" role="alert"></div>
 
-    <!-- One-Click Theme Presets -->
-    <div class="preset-bar">
-      <span class="preset-label">Presets:</span>
-      <button class="preset-btn" data-preset="default">
-        <span class="preset-swatches"><i style="background:#adb0ba"></i><i style="background:#fff078"></i><i style="background:#4df273"></i></span>
-        PoE2 Default
-      </button>
-      <button class="preset-btn" data-preset="contrast">
-        <span class="preset-swatches"><i style="background:#d8dce6"></i><i style="background:#ffcf33"></i><i style="background:#2bff88"></i></span>
-        High Contrast
-      </button>
-      <button class="preset-btn" data-preset="emerald">
-        <span class="preset-swatches"><i style="background:#9ba39d"></i><i style="background:#e8c468"></i><i style="background:#3ee68a"></i></span>
-        Emerald &amp; Gold
-      </button>
-      <button class="preset-btn" data-preset="ice">
-        <span class="preset-swatches"><i style="background:#9fb1c4"></i><i style="background:#7ad7ff"></i><i style="background:#78ffba"></i></span>
-        Clean Ice
-      </button>
+    <!-- One-Click Theme Presets (rendered dynamically from THEME_PRESETS) -->
+    <div class="preset-bar" id="presetBar">
+      <span class="preset-label">Themes:</span>
     </div>
 
     <!-- Live Interactive PoE2 Stash Slot Simulator -->
@@ -1715,82 +1758,15 @@
       <div class="sim-grid" id="simGrid"></div>
     </div>
 
-    <!-- Individual Tier Cards & Visibility Filters -->
-    <div class="theme-grid">
-      <div class="tier-card">
-        <h3>
-          <span>Low Tier (Small)</span>
-          <span class="preview-pill" id="prevLow"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> .45</span>
-        </h3>
-        <div class="field">
-          <span>Applies below</span>
-          <strong id="lowRangeTxt" style="color:var(--text);font-variant-numeric:tabular-nums;">&lt; 1.0d</strong>
-        </div>
-        <div class="field">
-          <span>Color</span>
-          <span class="color-control">
-            <span class="hex-tag" id="tLowHex">#ADB0BA</span>
-            <input type="color" id="tLowColor" aria-label="Low tier color" />
-          </span>
-        </div>
-        <div class="field">
-          <span>Font / Icon Size</span>
-          <div class="slider-control">
-            <input type="range" id="tLowSize" min="8" max="20" step="0.5" aria-label="Low tier font size" />
-            <span class="slider-val" id="tLowSizeVal">10.0 px</span>
-          </div>
-        </div>
-      </div>
+    <!-- Dynamic Tier Cards + Visibility Filters -->
+    <div class="theme-grid" id="themeGrid">
+      <div id="tierCardsHost" style="display:contents;"></div>
 
-      <div class="tier-card">
-        <h3>
-          <span>Mid Tier (Medium)</span>
-          <span class="preview-pill" id="prevMid"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> 2.55</span>
-        </h3>
-        <div class="field">
-          <span>Min Threshold (div)</span>
-          <input type="number" id="tMidThresh" step="0.1" min="0" aria-label="Mid tier minimum threshold" />
-        </div>
-        <div class="field">
-          <span>Color</span>
-          <span class="color-control">
-            <span class="hex-tag" id="tMidHex">#FFF078</span>
-            <input type="color" id="tMidColor" aria-label="Mid tier color" />
-          </span>
-        </div>
-        <div class="field">
-          <span>Font / Icon Size</span>
-          <div class="slider-control">
-            <input type="range" id="tMidSize" min="8" max="22" step="0.5" aria-label="Mid tier font size" />
-            <span class="slider-val" id="tMidSizeVal">12.0 px</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="tier-card">
-        <h3>
-          <span>High Tier (Large)</span>
-          <span class="preview-pill" id="prevHigh"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> 90.5</span>
-        </h3>
-        <div class="field">
-          <span>Above Threshold (div)</span>
-          <input type="number" id="tHighThresh" step="0.5" min="0" aria-label="High tier threshold" />
-        </div>
-        <div class="field">
-          <span>Color</span>
-          <span class="color-control">
-            <span class="hex-tag" id="tHighHex">#4DF273</span>
-            <input type="color" id="tHighColor" aria-label="High tier color" />
-          </span>
-        </div>
-        <div class="field">
-          <span>Font / Icon Size</span>
-          <div class="slider-control">
-            <input type="range" id="tHighSize" min="8" max="24" step="0.5" aria-label="High tier font size" />
-            <span class="slider-val" id="tHighSizeVal">13.5 px</span>
-          </div>
-        </div>
-      </div>
+      <button type="button" class="tier-add-card" id="cardAddTier">
+        <span style="font-size:20px;line-height:1;">+</span>
+        <span>Add Threshold Tier</span>
+        <small id="cardAddTierHint">Up to 10 custom price tiers</small>
+      </button>
 
       <div class="tier-card">
         <h3><span>Visibility Filters</span></h3>
@@ -2155,50 +2131,140 @@
   const LIST_TRUNC_LIMIT = 200;
   const GROUP_TRUNC_LIMIT = 120;
 
+  const MAX_HUD_TIERS = 10;
+  const EXTRA_TIER_COLORS = [
+    '#ff5c8a', '#64d2ff', '#c084fc', '#ff9f43', '#2dd4bf',
+    '#facc15', '#fb7185', '#a3e635', '#818cf8', '#f472b6'
+  ];
+
+  function buildThemeObj(tiers, unitHintMinDiv = 0.25) {
+    const first = tiers[0] || { label: 'Low', minDiv: 0, color: '#adb0ba', size: 10.0 };
+    const mid = tiers[1] || first;
+    const last = tiers[tiers.length - 1] || first;
+    return {
+      midThresholdDiv: mid.minDiv,
+      highThresholdDiv: last.minDiv,
+      lowColor: first.color,
+      midColor: mid.color,
+      highColor: last.color,
+      lowSize: first.size,
+      midSize: mid.size,
+      highSize: last.size,
+      unitHintMinDiv,
+      tiers: tiers.map(t => ({ ...t }))
+    };
+  }
+
   const THEME_PRESETS = {
     default: {
+      name: 'PoE2 Default',
       floorDiv: 0.0,
-      theme: {
-        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
-        lowColor: '#adb0ba', midColor: '#fff078', highColor: '#4df273',
-        lowSize: 10.0, midSize: 12.0, highSize: 13.5, unitHintMinDiv: 0.25
-      }
+      theme: buildThemeObj([
+        { label: 'Low',  minDiv: 0,   color: '#adb0ba', size: 10.0 },
+        { label: 'Mid',  minDiv: 1.0, color: '#fff078', size: 12.0 },
+        { label: 'High', minDiv: 5.0, color: '#4df273', size: 13.5 }
+      ], 0.25)
+    },
+    lootfilter: {
+      name: 'Loot Filter',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Common',  minDiv: 0,    color: '#9aa1ad', size: 9.5 },
+        { label: 'Notable', minDiv: 0.5,  color: '#ffd45c', size: 11.5 },
+        { label: 'Divine',  minDiv: 5.0,  color: '#ff8c3a', size: 13.5 },
+        { label: 'Jackpot', minDiv: 25.0, color: '#ff4d88', size: 15.5 }
+      ], 0.25)
+    },
+    mirror: {
+      name: 'Mirror Tier',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Low',     minDiv: 0,    color: '#8f96a3', size: 9.5 },
+        { label: 'Mid',     minDiv: 0.5,  color: '#e6d28a', size: 11.0 },
+        { label: 'High',    minDiv: 2.0,  color: '#63e6be', size: 12.5 },
+        { label: 'Mega',    minDiv: 10.0, color: '#5ec8ff', size: 14.0 },
+        { label: 'Mirror',  minDiv: 50.0, color: '#f472ff', size: 16.0 }
+      ], 0.25)
     },
     contrast: {
+      name: 'High Contrast',
       floorDiv: 0.05,
-      theme: {
-        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
-        lowColor: '#d8dce6', midColor: '#ffcf33', highColor: '#2bff88',
-        lowSize: 10.5, midSize: 12.5, highSize: 14.5, unitHintMinDiv: 0.25
-      }
+      theme: buildThemeObj([
+        { label: 'Low',  minDiv: 0,   color: '#d8dce6', size: 10.5 },
+        { label: 'Mid',  minDiv: 1.0, color: '#ffcf33', size: 12.5 },
+        { label: 'High', minDiv: 5.0, color: '#2bff88', size: 14.5 }
+      ], 0.25)
     },
     emerald: {
+      name: 'Emerald & Gold',
       floorDiv: 0.0,
-      theme: {
-        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
-        lowColor: '#9ba39d', midColor: '#e8c468', highColor: '#3ee68a',
-        lowSize: 10.0, midSize: 12.0, highSize: 14.0, unitHintMinDiv: 0.2
-      }
+      theme: buildThemeObj([
+        { label: 'Low',  minDiv: 0,   color: '#9ba39d', size: 10.0 },
+        { label: 'Mid',  minDiv: 1.0, color: '#e8c468', size: 12.0 },
+        { label: 'High', minDiv: 5.0, color: '#3ee68a', size: 14.0 }
+      ], 0.2)
     },
     ice: {
+      name: 'Clean Ice',
       floorDiv: 0.0,
-      theme: {
-        midThresholdDiv: 1.0, highThresholdDiv: 5.0,
-        lowColor: '#9fb1c4', midColor: '#7ad7ff', highColor: '#78ffba',
-        lowSize: 10.0, midSize: 12.0, highSize: 13.5, unitHintMinDiv: 0.25
-      }
+      theme: buildThemeObj([
+        { label: 'Frost',   minDiv: 0,    color: '#8ea1b5', size: 10.0 },
+        { label: 'Glacier', minDiv: 1.0,  color: '#7ad7ff', size: 12.0 },
+        { label: 'Aurora',  minDiv: 5.0,  color: '#5ef2d6', size: 13.5 },
+        { label: 'Crystal', minDiv: 25.0, color: '#d8f8ff', size: 15.0 }
+      ], 0.25)
+    },
+    vaal: {
+      name: 'Vaal Blood',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Ash',     minDiv: 0,    color: '#a39598', size: 10.0 },
+        { label: 'Ember',   minDiv: 1.0,  color: '#f5a962', size: 12.0 },
+        { label: 'Crimson', minDiv: 5.0,  color: '#ff5c5c', size: 13.5 },
+        { label: 'Vaal',    minDiv: 25.0, color: '#ff2a85', size: 15.5 }
+      ], 0.25)
+    },
+    breach: {
+      name: 'Breach Violet',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Dusk',     minDiv: 0,    color: '#9e95ad', size: 10.0 },
+        { label: 'Rift',     minDiv: 1.0,  color: '#c09eff', size: 12.0 },
+        { label: 'Breach',   minDiv: 5.0,  color: '#e879f9', size: 13.5 },
+        { label: 'Ethereal', minDiv: 25.0, color: '#7ef9ff', size: 15.5 }
+      ], 0.25)
+    },
+    solar: {
+      name: 'Solar Amber',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Stone',    minDiv: 0,    color: '#a69d91', size: 10.0 },
+        { label: 'Honey',    minDiv: 1.0,  color: '#f5c969', size: 12.0 },
+        { label: 'Solar',    minDiv: 5.0,  color: '#ff9138', size: 13.5 },
+        { label: 'Sunburst', minDiv: 25.0, color: '#fff3a1', size: 15.5 }
+      ], 0.25)
+    },
+    colorblind: {
+      name: 'Colorblind Safe',
+      floorDiv: 0.0,
+      theme: buildThemeObj([
+        { label: 'Base',   minDiv: 0,    color: '#b8c0cc', size: 10.0 },
+        { label: 'Mid',    minDiv: 1.0,  color: '#56b4e9', size: 12.0 },
+        { label: 'High',   minDiv: 5.0,  color: '#e69f00', size: 13.5 },
+        { label: 'Top',    minDiv: 25.0, color: '#f0e442', size: 15.5 }
+      ], 0.25)
     }
   };
 
   // Sample stash items for the Live Interactive PoE2 Stash Slot Simulator
-  // Includes 0.04d Regal Orb stack so floor-filter presets (e.g. 0.05d) immediately demonstrate HIDDEN state
+  // Spans 0.04d -> 244d so 3-, 4-, and 5-tier themes + floor filters light up every tier
   const SIM_ITEMS = [
     { name: 'Regal Orb', count: 2, unit: 0.02, roman: null },
     { name: 'Exalted Orb', count: 18, unit: 0.025, roman: null },
     { name: 'Omen of Sinistral Annulment', count: 3, unit: 0.85, roman: null },
-    { name: "Perfect Jeweller's Orb", count: 1, unit: 3.40, roman: 'III' },
     { name: 'Divine Orb', count: 14, unit: 1.00, roman: null },
-    { name: 'Omen of Dextral Erasure', count: 5, unit: 18.10, roman: null }
+    { name: 'Omen of Dextral Erasure', count: 5, unit: 18.10, roman: null },
+    { name: 'Fracturing Orb', count: 30, unit: 8.14, roman: null }
   ];
 
   // State
@@ -2218,6 +2284,7 @@
   let themeInitialized = false;
   let themeDirty = false;
   let serverThemeBaseline = null;
+  let editorTiers = [];
   let simNodes = [];
 
   let settingsInitialized = false;
@@ -2268,19 +2335,27 @@
       if (!Number.isFinite(n)) return fb;
       return Math.min(hi, Math.max(lo, n));
     };
-    const midT = num(t.midThresholdDiv, d.midThresholdDiv, 0, 1e9);
-    const highT = Math.max(midT, num(t.highThresholdDiv, d.highThresholdDiv, 0, 1e9));
-    return {
-      midThresholdDiv: midT,
-      highThresholdDiv: highT,
-      lowColor: safeHex(t.lowColor, d.lowColor),
-      midColor: safeHex(t.midColor, d.midColor),
-      highColor: safeHex(t.highColor, d.highColor),
-      lowSize: num(t.lowSize, d.lowSize, 8, 24),
-      midSize: num(t.midSize, d.midSize, 8, 24),
-      highSize: num(t.highSize, d.highSize, 8, 24),
-      unitHintMinDiv: num(t.unitHintMinDiv, d.unitHintMinDiv, 0, 1e9)
-    };
+    const unitMin = num(t.unitHintMinDiv, d.unitHintMinDiv, 0, 1e9);
+    let tiers;
+    if (Array.isArray(t.tiers) && t.tiers.length > 0) {
+      tiers = t.tiers.slice(0, MAX_HUD_TIERS).map((item, idx) => ({
+        label: String(item?.label || `Tier ${idx + 1}`).trim().slice(0, 28) || `Tier ${idx + 1}`,
+        minDiv: idx === 0 ? 0 : num(item?.minDiv, idx, 0, 1e9),
+        color: safeHex(item?.color, EXTRA_TIER_COLORS[idx % EXTRA_TIER_COLORS.length]),
+        size: num(item?.size, Math.min(24, 10 + idx * 1.5), 8, 24)
+      }));
+      tiers.sort((a, b) => a.minDiv - b.minDiv);
+      tiers[0].minDiv = 0;
+    } else {
+      const midT = num(t.midThresholdDiv, d.midThresholdDiv, 0, 1e9);
+      const highT = Math.max(midT, num(t.highThresholdDiv, d.highThresholdDiv, 0, 1e9));
+      tiers = [
+        { label: 'Low',  minDiv: 0,     color: safeHex(t.lowColor, d.lowColor),   size: num(t.lowSize, d.lowSize, 8, 24) },
+        { label: 'Mid',  minDiv: midT,  color: safeHex(t.midColor, d.midColor),   size: num(t.midSize, d.midSize, 8, 24) },
+        { label: 'High', minDiv: highT, color: safeHex(t.highColor, d.highColor), size: num(t.highSize, d.highSize, 8, 24) }
+      ];
+    }
+    return buildThemeObj(tiers, unitMin);
   }
 
   function loadHiddenItems() {
@@ -2367,19 +2442,23 @@
     return sanitizeTheme(latest?.theme);
   }
 
-  function classifyTier(val, th) {
+  function resolveTier(val, th) {
     const t = th ? sanitizeTheme(th) : activeTheme();
-    if (val > t.highThresholdDiv) return 'high';
-    if (val >= t.midThresholdDiv) return 'mid';
-    return 'low';
+    const tiers = t.tiers;
+    for (let i = tiers.length - 1; i >= 0; i--) {
+      if (i === 0 || val + 1e-9 >= tiers[i].minDiv) {
+        return { index: i, tier: tiers[i], totalTiers: tiers.length };
+      }
+    }
+    return { index: 0, tier: tiers[0], totalTiers: tiers.length };
+  }
+
+  function classifyTier(val, th) {
+    return String(resolveTier(val, th).index);
   }
 
   function colorFor(val, th) {
-    const t = th ? sanitizeTheme(th) : activeTheme();
-    const tier = classifyTier(val, t);
-    if (tier === 'high') return safeHex(t.highColor, '#4df273');
-    if (tier === 'mid') return safeHex(t.midColor, '#fff078');
-    return safeHex(t.lowColor, '#adb0ba');
+    return safeHex(resolveTier(val, th).tier.color, '#adb0ba');
   }
 
   function toast(msg, level = 'ok') {
@@ -2966,11 +3045,34 @@
     }
   }
 
+  let lastTierPillsSig = '';
+
   function updateFilterBadges() {
     const th = activeTheme();
-    $('pillLow').textContent = `Low (<${th.midThresholdDiv}d)`;
-    $('pillMid').textContent = `Mid (${th.midThresholdDiv}–${th.highThresholdDiv}d)`;
-    $('pillHigh').textContent = `High (>${th.highThresholdDiv}d)`;
+    const tiers = th.tiers;
+    if (tierFilter !== 'all') {
+      const idx = Number(tierFilter);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= tiers.length) {
+        tierFilter = 'all';
+      }
+    }
+
+    const pillsSig = JSON.stringify(tiers.map(t => [t.label, t.minDiv, t.color])) + '|' + tierFilter;
+    if (pillsSig !== lastTierPillsSig) {
+      lastTierPillsSig = pillsSig;
+      const host = $('tierPills');
+      let html = `<button class="tier-pill${tierFilter === 'all' ? ' active' : ''}" data-tier="all" aria-pressed="${tierFilter === 'all'}">All</button>`;
+      for (let i = 0; i < tiers.length; i++) {
+        const cur = tiers[i];
+        const next = tiers[i + 1];
+        const range = i === 0
+          ? (next ? `<${next.minDiv}d` : 'All')
+          : (next ? `${cur.minDiv}–${next.minDiv}d` : `≥${cur.minDiv}d`);
+        const active = tierFilter === String(i);
+        html += `<button class="tier-pill${active ? ' active' : ''}" data-tier="${i}" aria-pressed="${active}" style="border-color:${active ? cur.color : ''};color:${active ? cur.color : ''}">${esc(cur.label)} (${esc(range)})</button>`;
+      }
+      host.innerHTML = html;
+    }
 
     const minTotal = parseFloat($('fltMinTotal').value) || 0;
     const minUnit = parseFloat($('fltMinUnit').value) || 0;
@@ -3235,6 +3337,133 @@
     });
   }
 
+  function initPresetBar() {
+    const bar = $('presetBar');
+    if (!bar) return;
+    bar.innerHTML = '<span class="preset-label">Themes:</span>' +
+      Object.entries(THEME_PRESETS).map(([key, p]) => {
+        const swatches = p.theme.tiers
+          .map(t => `<i style="background:${safeHex(t.color, '#adb0ba')}"></i>`)
+          .join('');
+        return `<button class="preset-btn" data-preset="${esc(key)}"><span class="preset-swatches">${swatches}</span>${esc(p.name)}</button>`;
+      }).join('');
+  }
+
+  function highlightMatchingPreset(payload) {
+    document.querySelectorAll('#presetBar .preset-btn').forEach(btn => {
+      const p = THEME_PRESETS[btn.dataset.preset];
+      const match = p && themePayloadEqual(payload, { floorDiv: p.floorDiv, theme: p.theme });
+      btn.classList.toggle('active', Boolean(match));
+    });
+  }
+
+  function sampleValueForTier(tiers, idx) {
+    const cur = tiers[idx];
+    const next = tiers[idx + 1];
+    if (idx === 0) {
+      return next && next.minDiv > 0 ? Math.max(0.05, Number((next.minDiv * 0.45).toFixed(2))) : 0.45;
+    }
+    if (next && next.minDiv > cur.minDiv) {
+      return Number(((cur.minDiv + next.minDiv) * 0.5).toFixed(2));
+    }
+    return Number((Math.max(cur.minDiv * 1.5, cur.minDiv + 5)).toFixed(1));
+  }
+
+  function renderTierCards() {
+    const host = $('tierCardsHost');
+    host.innerHTML = editorTiers.map((tier, idx) => {
+      const isBase = idx === 0;
+      const sample = fmtCompactNum(sampleValueForTier(editorTiers, idx));
+      const next = editorTiers[idx + 1];
+      const baseRange = next ? `< ${next.minDiv}d` : 'All items';
+      return `
+        <div class="tier-card" data-tier-idx="${idx}">
+          <h3>
+            <span class="tier-head-left">
+              <input type="text" class="tier-label-input" data-field="label" value="${esc(tier.label)}" maxlength="28" aria-label="Tier ${idx + 1} label" />
+            </span>
+            <span class="tier-head-right">
+              <span class="preview-pill" data-role="prev"><img class="div-inline" style="margin:0" src="/api/div-icon.png" alt="d" /> <span data-role="prev-num">${esc(sample)}</span></span>
+              ${isBase ? '' : `<button type="button" class="tier-del-btn" data-action="delete" title="Delete threshold tier" aria-label="Delete ${esc(tier.label)} tier">&times;</button>`}
+            </span>
+          </h3>
+          ${isBase
+            ? `<div class="field"><span>Applies below</span><strong data-role="base-range" style="color:var(--text);font-variant-numeric:tabular-nums;">${esc(baseRange)}</strong></div>`
+            : `<div class="field"><span>Min Threshold (div)</span><input type="number" data-field="minDiv" value="${esc(tier.minDiv)}" step="0.5" min="0" aria-label="Tier ${idx + 1} minimum threshold" /></div>`}
+          <div class="field">
+            <span>Color</span>
+            <span class="color-control">
+              <span class="hex-tag" data-role="hex">${esc(tier.color.toUpperCase())}</span>
+              <input type="color" data-field="color" value="${esc(safeHex(tier.color, '#adb0ba'))}" aria-label="Tier ${idx + 1} color" />
+            </span>
+          </div>
+          <div class="field">
+            <span>Font / Icon Size</span>
+            <div class="slider-control">
+              <input type="range" data-field="size" min="8" max="24" step="0.5" value="${esc(tier.size)}" aria-label="Tier ${idx + 1} font size" />
+              <span class="slider-val" data-role="size-val">${tier.size.toFixed(1)} px</span>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+
+    const atCap = editorTiers.length >= MAX_HUD_TIERS;
+    $('btnAddTier').disabled = atCap;
+    $('cardAddTier').classList.toggle('hidden', atCap);
+    $('themeTierCount').textContent = `${editorTiers.length} / ${MAX_HUD_TIERS} tiers`;
+    $('cardAddTierHint').textContent = `${MAX_HUD_TIERS - editorTiers.length} slots remaining`;
+  }
+
+  function suggestNextThreshold(tiers) {
+    const last = tiers[tiers.length - 1];
+    const lastVal = Number(last?.minDiv) || 0;
+    if (tiers.length <= 1 || lastVal < 1) return 1.0;
+    if (lastVal < 5) return 5.0;
+    if (lastVal < 25) return 25.0;
+    if (lastVal < 100) return 100.0;
+    return Math.round(lastVal * 2);
+  }
+
+  function pickUnusedColor(tiers) {
+    const used = new Set(tiers.map(t => safeHex(t.color, '').toLowerCase()));
+    for (const c of EXTRA_TIER_COLORS) {
+      if (!used.has(c.toLowerCase())) return c;
+    }
+    return EXTRA_TIER_COLORS[tiers.length % EXTRA_TIER_COLORS.length];
+  }
+
+  function addThemeTier() {
+    if (editorTiers.length >= MAX_HUD_TIERS) {
+      toast(`Maximum ${MAX_HUD_TIERS} threshold tiers reached.`, 'warn');
+      return;
+    }
+    const last = editorTiers[editorTiers.length - 1] || { minDiv: 0, size: 10.0 };
+    const nextMin = suggestNextThreshold(editorTiers);
+    const nextSize = Math.min(20.0, Math.max(8.0, Number(((Number(last.size) || 12.0) + 1.5).toFixed(1))));
+    const defaultNames = ['Low', 'Mid', 'High', 'Jackpot', 'Mirror', 'Tier 6', 'Tier 7', 'Tier 8', 'Tier 9', 'Tier 10'];
+    const usedNames = new Set(editorTiers.map(t => String(t.label).toLowerCase()));
+    let label = defaultNames[editorTiers.length] || `Tier ${editorTiers.length + 1}`;
+    if (usedNames.has(label.toLowerCase())) label = `Tier ${editorTiers.length + 1}`;
+
+    editorTiers.push({
+      label,
+      minDiv: nextMin,
+      color: pickUnusedColor(editorTiers),
+      size: nextSize
+    });
+    renderTierCards();
+    updateThemePreviews(true);
+    scheduleAutoSaveTheme(0);
+  }
+
+  function removeThemeTier(idx) {
+    if (idx <= 0 || idx >= editorTiers.length) return;
+    editorTiers.splice(idx, 1);
+    renderTierCards();
+    updateThemePreviews(true);
+    scheduleAutoSaveTheme(0);
+  }
+
   function updateSimulator(cfg) {
     if (!simNodes.length) initSimulator();
     const th = cfg.theme;
@@ -3242,15 +3471,14 @@
 
     for (const n of simNodes) {
       const hiddenByFloor = n.total + 1e-9 < minDiv;
-      const tier = classifyTier(n.total, th);
-      const col = tier === 'high' ? safeHex(th.highColor, '#4df273')
-        : tier === 'mid' ? safeHex(th.midColor, '#fff078')
-        : safeHex(th.lowColor, '#adb0ba');
-      const fontSz = tier === 'high' ? th.highSize : tier === 'mid' ? th.midSize : th.lowSize;
-      const iconSz = tier === 'high' ? (th.highSize + 1.0) : (fontSz + 0.5);
-      const iconAlpha = tier === 'low' ? 0.84 : 1.0;
-      const textAlpha = tier === 'low' ? 0.88 : 1.0;
-      const weight = tier === 'low' ? '600' : '700';
+      const { index, tier, totalTiers } = resolveTier(n.total, th);
+      const isDim = index === 0 && totalTiers > 1;
+      const col = safeHex(tier.color, '#adb0ba');
+      const fontSz = tier.size;
+      const iconSz = (!isDim && fontSz >= 13.0) ? (fontSz + 1.0) : (fontSz + 0.5);
+      const iconAlpha = isDim ? 0.84 : 1.0;
+      const textAlpha = isDim ? 0.88 : 1.0;
+      const weight = isDim ? '600' : '700';
       const showUnitHint = !hiddenByFloor && n.item.count > 1 && n.item.unit >= th.unitHintMinDiv;
 
       n.vignette.classList.toggle('hidden', hiddenByFloor);
@@ -3271,7 +3499,7 @@
         n.chip.style.color = 'var(--muted)';
         n.chip.style.borderColor = '#2c251c';
       } else {
-        n.chip.textContent = tier.toUpperCase();
+        n.chip.textContent = String(tier.label || `T${index + 1}`).toUpperCase();
         n.chip.style.color = col;
         n.chip.style.borderColor = col + '55';
       }
@@ -3289,63 +3517,68 @@
       }
       return v;
     };
-    const parseSize = (id, label) => {
-      const v = Number($(id).value);
-      if (!Number.isFinite(v) || v < 8 || v > 24) {
-        errors.push(`${label} must be between 8 and 24 px`);
-        return NaN;
-      }
-      return v;
-    };
 
     const floorDiv = parseNonNeg('tFloor', 'Hide stacks below');
-    const midThresholdDiv = parseNonNeg('tMidThresh', 'Mid threshold');
-    const highThresholdDiv = parseNonNeg('tHighThresh', 'High threshold');
     const unitHintMinDiv = parseNonNeg('tUnitMin', 'Unit hint minimum');
-    const lowSize = parseSize('tLowSize', 'Low size');
-    const midSize = parseSize('tMidSize', 'Mid size');
-    const highSize = parseSize('tHighSize', 'High size');
 
-    if (Number.isFinite(midThresholdDiv) && Number.isFinite(highThresholdDiv) && highThresholdDiv < midThresholdDiv) {
-      errors.push('High threshold must be greater than or equal to Mid threshold.');
+    if (!editorTiers.length) {
+      errors.push('At least one base tier is required.');
     }
 
-    const lowColor = $('tLowColor').value;
-    const midColor = $('tMidColor').value;
-    const highColor = $('tHighColor').value;
-    if (!HEX_RE.test(lowColor) || !HEX_RE.test(midColor) || !HEX_RE.test(highColor)) {
-      errors.push('All tier colors must be valid #RRGGBB hex values.');
-    }
+    let prevMin = -1;
+    const cleanTiers = editorTiers.map((t, idx) => {
+      const label = String(t.label ?? '').trim();
+      if (!label || label.length > 28) {
+        errors.push(`Tier ${idx + 1} label must be 1–28 characters.`);
+      }
+      let minDiv = idx === 0 ? 0 : Number(t.minDiv);
+      if (idx > 0) {
+        if (String(t.minDiv).trim() === '' || !Number.isFinite(minDiv) || minDiv <= 0) {
+          errors.push(`"${label || `Tier ${idx + 1}`}" threshold must be a number > 0.`);
+          minDiv = prevMin + 1;
+        } else if (minDiv <= prevMin) {
+          errors.push(`"${label || `Tier ${idx + 1}`}" threshold (${minDiv}d) must be greater than previous tier (${prevMin}d).`);
+        }
+      }
+      prevMin = Number.isFinite(minDiv) ? minDiv : prevMin + 1;
+
+      const color = String(t.color || '');
+      if (!HEX_RE.test(color)) {
+        errors.push(`"${label || `Tier ${idx + 1}`}" color must be a valid #RRGGBB hex value.`);
+      }
+      const size = Number(t.size);
+      if (!Number.isFinite(size) || size < 8 || size > 24) {
+        errors.push(`"${label || `Tier ${idx + 1}`}" font size must be between 8 and 24 px.`);
+      }
+      return {
+        label: label || `Tier ${idx + 1}`,
+        minDiv: idx === 0 ? 0 : (Number.isFinite(minDiv) ? minDiv : idx),
+        color: safeHex(color, EXTRA_TIER_COLORS[idx % EXTRA_TIER_COLORS.length]),
+        size: Number.isFinite(size) ? Math.min(24, Math.max(8, size)) : 12.0
+      };
+    });
 
     const payload = {
       floorDiv: Number.isFinite(floorDiv) ? floorDiv : 0,
-      theme: {
-        midThresholdDiv: Number.isFinite(midThresholdDiv) ? midThresholdDiv : 1.0,
-        highThresholdDiv: Number.isFinite(highThresholdDiv) ? highThresholdDiv : 5.0,
-        lowColor: safeHex(lowColor, '#adb0ba'),
-        midColor: safeHex(midColor, '#fff078'),
-        highColor: safeHex(highColor, '#4df273'),
-        lowSize: Number.isFinite(lowSize) ? lowSize : 10.0,
-        midSize: Number.isFinite(midSize) ? midSize : 12.0,
-        highSize: Number.isFinite(highSize) ? highSize : 13.5,
-        unitHintMinDiv: Number.isFinite(unitHintMinDiv) ? unitHintMinDiv : 0.25
-      }
+      theme: buildThemeObj(cleanTiers, Number.isFinite(unitHintMinDiv) ? unitHintMinDiv : 0.25)
     };
     return { valid: errors.length === 0, errors, payload };
   }
 
   function themePayloadEqual(a, b) {
     if (!a || !b) return false;
-    return Math.abs(a.floorDiv - b.floorDiv) < 1e-6 &&
-      Math.abs(a.theme.midThresholdDiv - b.theme.midThresholdDiv) < 1e-6 &&
-      Math.abs(a.theme.highThresholdDiv - b.theme.highThresholdDiv) < 1e-6 &&
-      a.theme.lowColor.toLowerCase() === b.theme.lowColor.toLowerCase() &&
-      a.theme.midColor.toLowerCase() === b.theme.midColor.toLowerCase() &&
-      a.theme.highColor.toLowerCase() === b.theme.highColor.toLowerCase() &&
-      Math.abs(a.theme.lowSize - b.theme.lowSize) < 1e-4 &&
-      Math.abs(a.theme.midSize - b.theme.midSize) < 1e-4 &&
-      Math.abs(a.theme.highSize - b.theme.highSize) < 1e-4 &&
-      Math.abs(a.theme.unitHintMinDiv - b.theme.unitHintMinDiv) < 1e-6;
+    if (Math.abs(a.floorDiv - b.floorDiv) >= 1e-6) return false;
+    if (Math.abs(a.theme.unitHintMinDiv - b.theme.unitHintMinDiv) >= 1e-6) return false;
+    const ta = a.theme.tiers || [];
+    const tb = b.theme.tiers || [];
+    if (ta.length !== tb.length) return false;
+    for (let i = 0; i < ta.length; i++) {
+      if (ta[i].label !== tb[i].label) return false;
+      if (Math.abs(ta[i].minDiv - tb[i].minDiv) >= 1e-6) return false;
+      if (ta[i].color.toLowerCase() !== tb[i].color.toLowerCase()) return false;
+      if (Math.abs(ta[i].size - tb[i].size) >= 1e-4) return false;
+    }
+    return true;
   }
 
   let themeSaveTimer = null;
@@ -3371,16 +3604,10 @@
   function loadThemeInputs(rawTheme, floorDiv, markBaseline = false) {
     const th = sanitizeTheme(rawTheme);
     const fl = Number.isFinite(Number(floorDiv)) ? Math.max(0, Number(floorDiv)) : 0;
-    $('tLowColor').value = th.lowColor;
-    $('tMidColor').value = th.midColor;
-    $('tHighColor').value = th.highColor;
-    $('tLowSize').value = th.lowSize;
-    $('tMidSize').value = th.midSize;
-    $('tHighSize').value = th.highSize;
-    $('tMidThresh').value = th.midThresholdDiv;
-    $('tHighThresh').value = th.highThresholdDiv;
+    editorTiers = th.tiers.map(t => ({ ...t }));
     $('tFloor').value = fl;
     $('tUnitMin').value = th.unitHintMinDiv;
+    renderTierCards();
     if (markBaseline) {
       serverThemeBaseline = { floorDiv: fl, theme: th };
       setDirtyState(false);
@@ -3402,26 +3629,36 @@
       vBanner.classList.add('hidden');
     }
 
-    $('lowRangeTxt').textContent = `< ${th.midThresholdDiv}d`;
-    $('tLowHex').textContent = th.lowColor.toUpperCase();
-    $('tMidHex').textContent = th.midColor.toUpperCase();
-    $('tHighHex').textContent = th.highColor.toUpperCase();
-    $('tLowSizeVal').textContent = th.lowSize.toFixed(1) + ' px';
-    $('tMidSizeVal').textContent = th.midSize.toFixed(1) + ' px';
-    $('tHighSizeVal').textContent = th.highSize.toFixed(1) + ' px';
+    const cards = $('tierCardsHost').querySelectorAll('.tier-card[data-tier-idx]');
+    cards.forEach((card, idx) => {
+      const t = th.tiers[idx];
+      if (!t) return;
+      const isDim = idx === 0 && th.tiers.length > 1;
+      const hexEl = card.querySelector('[data-role="hex"]');
+      if (hexEl) hexEl.textContent = t.color.toUpperCase();
+      const szEl = card.querySelector('[data-role="size-val"]');
+      if (szEl) szEl.textContent = t.size.toFixed(1) + ' px';
+      const baseRange = card.querySelector('[data-role="base-range"]');
+      if (baseRange) {
+        const next = th.tiers[1];
+        baseRange.textContent = next ? `< ${next.minDiv}d` : 'All items';
+      }
+      const prevNum = card.querySelector('[data-role="prev-num"]');
+      if (prevNum) prevNum.textContent = fmtCompactNum(sampleValueForTier(th.tiers, idx));
+      const pill = card.querySelector('[data-role="prev"]');
+      if (pill) {
+        pill.style.color = t.color;
+        pill.style.fontSize = t.size + 'px';
+        pill.style.opacity = String(isDim ? 0.88 : 1.0);
+        const img = pill.querySelector('img');
+        if (img) {
+          img.style.width = (t.size + 1) + 'px';
+          img.style.height = (t.size + 1) + 'px';
+        }
+      }
+    });
 
-    const stylePill = (id, col, sz, alpha = 1) => {
-      const el = $(id);
-      el.style.color = col;
-      el.style.fontSize = sz + 'px';
-      el.style.opacity = String(alpha);
-      const img = el.querySelector('img');
-      if (img) { img.style.width = (sz + 1) + 'px'; img.style.height = (sz + 1) + 'px'; }
-    };
-    stylePill('prevLow', th.lowColor, th.lowSize, 0.88);
-    stylePill('prevMid', th.midColor, th.midSize, 1.0);
-    stylePill('prevHigh', th.highColor, th.highSize, 1.0);
-
+    highlightMatchingPreset(payload);
     updateSimulator(payload);
     if (checkDirty && serverThemeBaseline) {
       const changed = !themePayloadEqual(payload, serverThemeBaseline);
@@ -4251,7 +4488,7 @@
 
       // Sync theme inputs ONLY on initial load or when clean (never while editing!)
       if (d.theme) {
-        const incoming = { floorDiv: d.floor_div || 0, theme: d.theme };
+        const incoming = { floorDiv: d.floor_div || 0, theme: sanitizeTheme(d.theme) };
         if (!themeInitialized) {
           themeInitialized = true;
           loadThemeInputs(d.theme, d.floor_div || 0, true);
@@ -4443,23 +4680,42 @@
     }
   });
 
-  // Theme customizer controls
-  const themeInputIds = [
-    'tLowColor', 'tMidColor', 'tHighColor',
-    'tLowSize', 'tMidSize', 'tHighSize',
-    'tMidThresh', 'tHighThresh', 'tFloor', 'tUnitMin'
-  ];
-  for (const id of themeInputIds) {
-    $(id).addEventListener('input', () => updateThemePreviews(true));
-  }
-  document.querySelectorAll('.preset-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const p = THEME_PRESETS[btn.dataset.preset];
-      if (!p) return;
-      loadThemeInputs(p.theme, p.floorDiv, false);
-      updateThemePreviews(true);
-      scheduleAutoSaveTheme(0);
-    });
+  // Theme customizer controls (dynamic tier cards + presets + visibility filters)
+  initPresetBar();
+  $('tFloor').addEventListener('input', () => updateThemePreviews(true));
+  $('tUnitMin').addEventListener('input', () => updateThemePreviews(true));
+  $('tierCardsHost').addEventListener('input', e => {
+    const card = e.target.closest('.tier-card[data-tier-idx]');
+    if (!card) return;
+    const idx = Number(card.dataset.tierIdx);
+    const field = e.target.dataset.field;
+    if (!Number.isInteger(idx) || !editorTiers[idx] || !field) return;
+    if (field === 'label' || field === 'color') {
+      editorTiers[idx][field] = e.target.value;
+    } else if (field === 'minDiv') {
+      editorTiers[idx].minDiv = e.target.value;
+    } else if (field === 'size') {
+      editorTiers[idx].size = Number(e.target.value);
+    }
+    updateThemePreviews(true);
+  });
+  $('tierCardsHost').addEventListener('click', e => {
+    const del = e.target.closest('button[data-action="delete"]');
+    if (!del) return;
+    const card = del.closest('.tier-card[data-tier-idx]');
+    if (!card) return;
+    removeThemeTier(Number(card.dataset.tierIdx));
+  });
+  $('btnAddTier').addEventListener('click', addThemeTier);
+  $('cardAddTier').addEventListener('click', addThemeTier);
+  $('presetBar').addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn[data-preset]');
+    if (!btn) return;
+    const p = THEME_PRESETS[btn.dataset.preset];
+    if (!p) return;
+    loadThemeInputs(p.theme, p.floorDiv, false);
+    updateThemePreviews(true);
+    scheduleAutoSaveTheme(0);
   });
   $('btnResetTheme').addEventListener('click', () => {
     const p = THEME_PRESETS.default;

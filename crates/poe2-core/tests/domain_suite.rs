@@ -538,3 +538,69 @@ fn settings_forward_compat_and_league_isolation() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn hud_theme_dynamic_tiers_resolve_sync_and_preserve_legacy_json() {
+    use poe2_core::state::HudTier;
+
+    // 1. Legacy JSON without `tiers` synthesizes 3 tiers preserving custom legacy fields
+    let legacy: HudTheme = serde_json::from_str(
+        r##"{"lowColor":"#112233","midThresholdDiv":2.0,"highThresholdDiv":10.0}"##,
+    )
+    .expect("legacy theme json");
+    let eff = legacy.effective_tiers();
+    assert_eq!(eff.len(), 3);
+    assert_eq!(eff[0].color, "#112233");
+    assert_eq!(eff[1].min_div, 2.0);
+    assert_eq!(eff[2].min_div, 10.0);
+    assert_eq!(legacy.resolve_tier(0.5).0, 0);
+    assert_eq!(legacy.resolve_tier(2.0).0, 1);
+    assert_eq!(legacy.resolve_tier(10.0).0, 2);
+
+    // 2. Adding custom thresholds (5-tier Mirror preset) resolves every boundary accurately
+    let mut five = HudTheme {
+        tiers: vec![
+            HudTier { label: "Low".into(), min_div: 0.0, color: "#8f96a3".into(), size: 9.5 },
+            HudTier { label: "Mid".into(), min_div: 0.5, color: "#e6d28a".into(), size: 11.0 },
+            HudTier { label: "High".into(), min_div: 2.0, color: "#63e6be".into(), size: 12.5 },
+            HudTier { label: "Mega".into(), min_div: 10.0, color: "#5ec8ff".into(), size: 14.0 },
+            HudTier { label: "Mirror".into(), min_div: 50.0, color: "#f472ff".into(), size: 16.0 },
+        ],
+        ..Default::default()
+    };
+    five.sync_legacy_fields();
+    assert_eq!(five.low_color, "#8f96a3");
+    assert_eq!(five.mid_threshold_div, 0.5);
+    assert_eq!(five.high_threshold_div, 50.0);
+    assert_eq!(five.high_color, "#f472ff");
+
+    assert_eq!(five.resolve_tier(0.2).1.label, "Low");
+    assert_eq!(five.resolve_tier(0.5).1.label, "Mid");
+    assert_eq!(five.resolve_tier(1.99).1.label, "Mid");
+    assert_eq!(five.resolve_tier(2.0).1.label, "High");
+    assert_eq!(five.resolve_tier(10.0).1.label, "Mega");
+    assert_eq!(five.resolve_tier(49.9).1.label, "Mega");
+    assert_eq!(five.resolve_tier(50.0).1.label, "Mirror");
+    assert_eq!(five.resolve_tier(1265.0).1.label, "Mirror");
+
+    // JSON round-trip preserves all 5 dynamic tiers
+    let raw = serde_json::to_string(&five).expect("serialize 5-tier");
+    let reloaded: HudTheme = serde_json::from_str(&raw).expect("deserialize 5-tier");
+    assert_eq!(reloaded.tiers.len(), 5);
+    assert_eq!(reloaded.resolve_tier(60.0).1.color, "#f472ff");
+
+    // 3. Deleting thresholds down to 1 single base tier works for all values
+    let single = HudTheme {
+        tiers: vec![HudTier {
+            label: "Uniform".into(),
+            min_div: 0.0,
+            color: "#ffd45c".into(),
+            size: 12.0,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(single.effective_tiers().len(), 1);
+    assert_eq!(single.resolve_tier(0.05).0, 0);
+    assert_eq!(single.resolve_tier(500.0).0, 0);
+    assert_eq!(single.resolve_tier(500.0).1.color, "#ffd45c");
+}

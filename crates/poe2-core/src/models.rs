@@ -422,6 +422,15 @@ pub struct HudLabel {
     /// Show the scaled Divine Orb micro-icon beside `text`.
     #[serde(default)]
     pub show_div_icon: bool,
+    /// Resolved `#RRGGBB` text color from the active `HudTheme` tier (optional for legacy scenes).
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Resolved font size in px at 1440p reference scale from the active `HudTheme` tier.
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    /// Slightly muted weight & opacity for the base/lowest tier when multiple tiers exist.
+    #[serde(default)]
+    pub dim: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

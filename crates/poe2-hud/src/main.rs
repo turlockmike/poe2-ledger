@@ -662,6 +662,7 @@ fn run_hud_worker(
                     let _ = engine.settings.save_atomic(&settings_path);
                     engine.clear_active_stash(); // instant live HUD redraw + refresh clean cache!
                     tracing::info!(
+                        tiers = engine.settings.theme.effective_tiers().len(),
                         mid = engine.settings.theme.mid_threshold_div,
                         high = engine.settings.theme.high_threshold_div,
                         floor = engine.settings.floor_value,

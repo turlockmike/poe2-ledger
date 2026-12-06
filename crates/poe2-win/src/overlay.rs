@@ -109,6 +109,7 @@ pub mod win {
         low_brush: ID2D1SolidColorBrush,
         mid_brush: ID2D1SolidColorBrush,
         high_brush: ID2D1SolidColorBrush,
+        dynamic_brush: ID2D1SolidColorBrush,
         clear_brush: ID2D1SolidColorBrush,
         radial_brush: ID2D1RadialGradientBrush,
         cached_theme_sizes: (f32, f32, f32),
@@ -118,6 +119,7 @@ pub mod win {
         fmt_large: IDWriteTextFormat,
         fmt_unit: IDWriteTextFormat,
         fmt_summary: IDWriteTextFormat,
+        fmt_cache: std::collections::HashMap<(u32, bool), IDWriteTextFormat>,
     }
 
     impl CompositionHud {
@@ -286,6 +288,10 @@ pub mod win {
                     &parse_hex_color("#4df273", 1.0),
                     None,
                 )?;
+                let dynamic_brush = d2d_ctx.CreateSolidColorBrush(
+                    &parse_hex_color("#ffffff", 1.0),
+                    None,
+                )?;
                 let grad_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
@@ -413,6 +419,7 @@ pub mod win {
                     low_brush,
                     mid_brush,
                     high_brush,
+                    dynamic_brush,
                     clear_brush,
                     radial_brush,
                     cached_theme_sizes: (10.0, 12.0, 13.5),
@@ -422,6 +429,7 @@ pub mod win {
                     fmt_large,
                     fmt_unit,
                     fmt_summary,
+                    fmt_cache: std::collections::HashMap::new(),
                 })
             }
         }
@@ -582,26 +590,83 @@ pub mod win {
                     self.d2d_ctx.FillRectangle(&vig_rect, &self.radial_brush);
                     self.d2d_ctx.PopAxisAlignedClip();
 
-                    // 3-tier progressive scaling driven by user's custom HudTheme
-                    let (icon_sz, text_fmt, fg_brush, icon_alpha) = match lbl.tier {
-                        PriceTier::Low | PriceTier::Normal => (
-                            (self.cached_theme_sizes.0 + 0.5) * s,
-                            &self.fmt_small,
-                            &self.low_brush,
-                            0.84f32,
-                        ),
-                        PriceTier::High => (
-                            (self.cached_theme_sizes.1 + 0.5) * s,
-                            &self.fmt_med,
-                            &self.mid_brush,
-                            1.0f32,
-                        ),
-                        PriceTier::Divine => (
-                            (self.cached_theme_sizes.2 + 1.0) * s,
-                            &self.fmt_large,
-                            &self.high_brush,
-                            1.0f32,
-                        ),
+                    // Dynamic N-tier scaling & color driven by user's custom HudTheme
+                    // (falls back to 3-tier legacy mapping if label has no resolved style).
+                    let (icon_sz, text_fmt, fg_brush, icon_alpha) = if let (
+                        Some(hex),
+                        Some(base_sz_raw),
+                    ) =
+                        (&lbl.color, lbl.font_size)
+                    {
+                        let base_sz = base_sz_raw.clamp(8.0, 24.0);
+                        let scaled_sz = (base_sz * s).max(4.0);
+                        let cache_key = ((scaled_sz * 10.0).round() as u32, lbl.dim);
+                        if self.fmt_cache.len() >= 64 && !self.fmt_cache.contains_key(&cache_key) {
+                            self.fmt_cache.clear();
+                        }
+                        let fmt = if let Some(existing) = self.fmt_cache.get(&cache_key) {
+                            existing.clone()
+                        } else {
+                            let weight = if lbl.dim {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_BOLD
+                            };
+                            let created = self
+                                .dwrite
+                                .CreateTextFormat(
+                                    w!("Segoe UI"),
+                                    None,
+                                    weight,
+                                    DWRITE_FONT_STYLE_NORMAL,
+                                    DWRITE_FONT_STRETCH_NORMAL,
+                                    scaled_sz,
+                                    w!("en-US"),
+                                )
+                                .and_then(|f| {
+                                    f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                                    f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR)?;
+                                    Ok(f)
+                                });
+                            match created {
+                                Ok(f) => {
+                                    self.fmt_cache.insert(cache_key, f.clone());
+                                    f
+                                }
+                                Err(_) => self.fmt_med.clone(),
+                            }
+                        };
+                        let text_alpha = if lbl.dim { 0.88 } else { 1.0 };
+                        let col = parse_hex_color(hex, text_alpha);
+                        self.dynamic_brush.SetColor(&col);
+                        let icon_pad = if !lbl.dim && base_sz >= 13.0 { 1.0 } else { 0.5 };
+                        (
+                            (base_sz + icon_pad) * s,
+                            fmt,
+                            &self.dynamic_brush,
+                            if lbl.dim { 0.84 } else { 1.0 },
+                        )
+                    } else {
+                        match lbl.tier {
+                            PriceTier::Low | PriceTier::Normal => (
+                                (self.cached_theme_sizes.0 + 0.5) * s,
+                                self.fmt_small.clone(),
+                                &self.low_brush,
+                                0.84f32,
+                            ),
+                            PriceTier::High => (
+                                (self.cached_theme_sizes.1 + 0.5) * s,
+                                self.fmt_med.clone(),
+                                &self.mid_brush,
+                                1.0f32,
+                            ),
+                            PriceTier::Divine => (
+                                (self.cached_theme_sizes.2 + 1.0) * s,
+                                self.fmt_large.clone(),
+                                &self.high_brush,
+                                1.0f32,
+                            ),
+                        }
                     };
 
                     let pad = 4.0 * s;
@@ -637,7 +702,7 @@ pub mod win {
                     draw_outlined_text(
                         &self.d2d_ctx,
                         &lbl.text,
-                        text_fmt,
+                        &text_fmt,
                         &text_rect,
                         fg_brush,
                         &self.outline_brush,

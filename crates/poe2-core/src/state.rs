@@ -564,6 +564,28 @@ fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
 
 // ----------------------------------------------------------------------------- Settings & i18n
 
+pub const MAX_HUD_TIERS: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HudTier {
+    pub label: String,
+    pub min_div: f64,
+    pub color: String,
+    pub size: f32,
+}
+
+impl Default for HudTier {
+    fn default() -> Self {
+        Self {
+            label: "Tier".into(),
+            min_div: 0.0,
+            color: "#adb0ba".into(),
+            size: 10.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HudTheme {
@@ -576,6 +598,11 @@ pub struct HudTheme {
     pub mid_size: f32,
     pub high_size: f32,
     pub unit_hint_min_div: f64,
+    /// Dynamic ordered list of price tiers (ascending by `min_div`, tier 0 starts at `0.0`).
+    /// Left empty by legacy `settings.json`, in which case `effective_tiers()` synthesizes
+    /// the 3 standard Low/Mid/High tiers from the legacy fields above.
+    #[serde(default)]
+    pub tiers: Vec<HudTier>,
 }
 
 impl Default for HudTheme {
@@ -590,15 +617,81 @@ impl Default for HudTheme {
             mid_size: 12.0,
             high_size: 13.5,
             unit_hint_min_div: 0.25,
+            tiers: Vec::new(),
         }
     }
 }
 
 impl HudTheme {
+    /// Return the active ordered tiers (at least 1, ascending by `min_div`, tier 0 anchored at `0.0`).
+    pub fn effective_tiers(&self) -> Vec<HudTier> {
+        if self.tiers.is_empty() {
+            return vec![
+                HudTier {
+                    label: "Low".into(),
+                    min_div: 0.0,
+                    color: self.low_color.clone(),
+                    size: self.low_size,
+                },
+                HudTier {
+                    label: "Mid".into(),
+                    min_div: self.mid_threshold_div.max(0.0),
+                    color: self.mid_color.clone(),
+                    size: self.mid_size,
+                },
+                HudTier {
+                    label: "High".into(),
+                    min_div: self.high_threshold_div.max(self.mid_threshold_div.max(0.0)),
+                    color: self.high_color.clone(),
+                    size: self.high_size,
+                },
+            ];
+        }
+        let mut sorted = self.tiers.clone();
+        sorted.sort_by(|a, b| a.min_div.total_cmp(&b.min_div));
+        if let Some(first) = sorted.first_mut() {
+            first.min_div = 0.0;
+        }
+        sorted
+    }
+
+    /// Synchronize the 3 legacy fields (`low_*`, `mid_*`, `high_*`) from `self.tiers`
+    /// so older readers and logs stay meaningful after dynamic tier edits.
+    pub fn sync_legacy_fields(&mut self) {
+        let eff = self.effective_tiers();
+        if let Some(first) = eff.first() {
+            self.low_color = first.color.clone();
+            self.low_size = first.size;
+        }
+        if let Some(mid) = eff.get(1).or_else(|| eff.first()) {
+            self.mid_threshold_div = mid.min_div;
+            self.mid_color = mid.color.clone();
+            self.mid_size = mid.size;
+        }
+        if let Some(last) = eff.last() {
+            self.high_threshold_div = last.min_div;
+            self.high_color = last.color.clone();
+            self.high_size = last.size;
+        }
+    }
+
+    /// Resolve the matching `(tier_index, HudTier)` for a value in Divines.
+    pub fn resolve_tier(&self, div: f64) -> (usize, HudTier) {
+        let eff = self.effective_tiers();
+        for (idx, tier) in eff.iter().enumerate().rev() {
+            if idx == 0 || div + 1e-9 >= tier.min_div {
+                return (idx, tier.clone());
+            }
+        }
+        (0, eff.into_iter().next().unwrap_or_default())
+    }
+
     pub fn classify(&self, div: f64) -> PriceTier {
-        if div > self.high_threshold_div {
+        let eff = self.effective_tiers();
+        let (idx, _) = self.resolve_tier(div);
+        if eff.len() >= 3 && idx == eff.len() - 1 {
             PriceTier::Divine
-        } else if div >= self.mid_threshold_div {
+        } else if idx > 0 {
             PriceTier::High
         } else {
             PriceTier::Low
