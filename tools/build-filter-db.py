@@ -16,7 +16,7 @@ import sqlite3
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SQLITE = Path(r"C:\workspace\poe2brain\data\poe2_0.5.5.sqlite")
+DEFAULT_SQLITE = Path(r"C:\workspace\poe2brain\data\poe2.sqlite")
 DEFAULT_OUT = REPO_ROOT / "data" / "items" / "filter-db.json"
 
 # Match PoE2 stat range tokens like "(41-45)", "(13.1-18)", or standalone numbers like "35" / "15" / "-30"
