@@ -13,9 +13,10 @@ This file lists third-party data, fonts, and open-source components shipped with
 Used to render German Expedition rumour reference lines for template matching.
 Licensed under the SIL Open Font License 1.1 (https://github.com/googlefonts/caveat).
 
-## Recognition Model (`data/catalog/recognition-model.json`)
+## Recognition Model & Template Assets (`data/`)
 
-Appearance prototypes originally derived from MIT-licensed PoE2 Ritual item recognition data (`Copyright (c) 2026 Dev-Jahn`, MIT License).
+- **Recognition model (`data/catalog/recognition-model.json`):** Appearance prototypes originally derived from MIT-licensed PoE2 Ritual item recognition data (`Copyright (c) 2026 Dev-Jahn`, MIT License).
+- **UI templates & mod tables (`data/ui/`, `data/runes/`, `data/waystones/`, `data/tablets/`):** Initial interface templates, layout definitions, and recognition foundations originally derived from MIT-licensed work (`Copyright (c) 2026 saxe78`, MIT License).
 
 ## Rust Crate Dependencies
 
