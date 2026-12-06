@@ -1,4 +1,4 @@
-//! Native Windows desktop shell for `poe2-hud`:
+//! Native Windows desktop shell for `poe2-ledger`:
 //! - Single-instance Win32 mutex (re-launching focuses the existing window)
 //! - Native WebView2 window (`tao` + `wry`) with dark obsidian titlebar & embedded PoE2 icon
 //! - Native Windows System Tray (`tray-icon`) — closing the window minimizes to tray while the
@@ -32,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
-const WINDOW_TITLE: &str = "poe2-hud — Stash Tracker & Companion";
-const EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/poe2pricer.ico");
+const WINDOW_TITLE: &str = "poe2-ledger — Stash Ledger & Companion";
+const EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/poe2-ledger.ico");
 
 /// RAII guard for the Win32 single-instance mutex.
 pub struct SingleInstanceGuard(HANDLE);
@@ -52,10 +52,10 @@ impl Drop for SingleInstanceGuard {
 /// window and return `Ok(None)` so this process can exit cleanly.
 pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\poe2-hud-single-instance"))?;
+        let handle = CreateMutexW(None, false, w!("Local\\poe2-ledger-single-instance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
-            if let Ok(hwnd) = FindWindowW(None, w!("poe2-hud — Stash Tracker & Companion"))
+            if let Ok(hwnd) = FindWindowW(None, w!("poe2-ledger — Stash Ledger & Companion"))
                 && !hwnd.0.is_null()
             {
                 let _ = ShowWindow(hwnd, SW_SHOW);
@@ -212,7 +212,7 @@ pub fn run_desktop_app(
 
     apply_dark_titlebar(&built_window);
 
-    // Store WebView2 profile under %LOCALAPPDATA%\poe2-hud\webview2 so read-only install folders
+    // Store WebView2 profile under %LOCALAPPDATA%\poe2-ledger\webview2 so read-only install folders
     // (like Program Files) always work.
     let webview_dir = state_dir.join("webview2");
     let _ = std::fs::create_dir_all(&webview_dir);
@@ -251,7 +251,7 @@ pub fn run_desktop_app(
     let mi_shot = MenuItem::new("Take HUD Screenshot (Alt+Shift+F)", true, None);
     let mi_refresh = MenuItem::new("Refresh Prices", true, None);
     let mi_data = MenuItem::new("Open Data Folder", true, None);
-    let mi_quit = MenuItem::new("Quit poe2-hud", true, None);
+    let mi_quit = MenuItem::new("Quit poe2-ledger", true, None);
 
     let id_open = mi_open.id().clone();
     let id_toggle = mi_toggle.id().clone();
@@ -271,7 +271,7 @@ pub fn run_desktop_app(
 
     let mut tray_builder = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("poe2-hud — HUD ON · Waiting for PoE2");
+        .with_tooltip("poe2-ledger — HUD ON · Waiting for PoE2");
     if let Some(icon) = tray_icon_img {
         tray_builder = tray_builder.with_icon(icon);
     }
@@ -357,7 +357,7 @@ pub fn run_desktop_app(
                     } else {
                         "Waiting for PoE2"
                     };
-                    let tip = format!("poe2-hud — {hud_txt} · {poe_txt}");
+                    let tip = format!("poe2-ledger — {hud_txt} · {poe_txt}");
                     if let Some(ref tray) = tray_icon {
                         let _ = tray.set_tooltip(Some(tip));
                     }

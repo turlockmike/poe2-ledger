@@ -80,6 +80,57 @@ pub fn migrate_legacy_state_if_matching(base: &Path, league: &str) {
     }
 }
 
+fn copy_dir_recursive_missing(src: &Path, dst: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return 0;
+    };
+    if std::fs::create_dir_all(dst).is_err() {
+        return 0;
+    }
+    let mut copied = 0;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copied += copy_dir_recursive_missing(&src_path, &dst_path);
+        } else if !dst_path.exists() && std::fs::copy(&src_path, &dst_path).is_ok() {
+            copied += 1;
+        }
+    }
+    copied
+}
+
+/// One-time non-destructive migration from a legacy app state folder (e.g. `%LOCALAPPDATA%\poe2-hud`)
+/// into the renamed `%LOCALAPPDATA%\poe2-ledger` directory. Skips immediately if `target_dir`
+/// already contains `settings.json` or `leagues/`, or if `legacy_dir` does not exist.
+/// Returns `true` if any files were migrated.
+pub fn migrate_legacy_app_dir(legacy_dir: &Path, target_dir: &Path) -> bool {
+    if legacy_dir == target_dir || !legacy_dir.is_dir() {
+        return false;
+    }
+    if target_dir.join("settings.json").exists() || target_dir.join("leagues").is_dir() {
+        return false;
+    }
+    if std::fs::create_dir_all(target_dir).is_err() {
+        return false;
+    }
+    let mut copied = 0usize;
+    for fname in ["settings.json", "state.json", "history.jsonl", "runs.jsonl"] {
+        let src = legacy_dir.join(fname);
+        let dst = target_dir.join(fname);
+        if src.is_file() && !dst.exists() && std::fs::copy(&src, &dst).is_ok() {
+            copied += 1;
+        }
+    }
+    for sub in ["leagues", "ninja", "cache", "diag"] {
+        let src = legacy_dir.join(sub);
+        if src.is_dir() {
+            copied += copy_dir_recursive_missing(&src, &target_dir.join(sub));
+        }
+    }
+    copied > 0
+}
+
 // ----------------------------------------------------------------------------- Interim JSON State Contract
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

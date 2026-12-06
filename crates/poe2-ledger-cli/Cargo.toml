@@ -1,5 +1,5 @@
 [package]
-name = "poe2-cli"
+name = "poe2-ledger-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

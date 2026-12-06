@@ -18,5 +18,5 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test workspace
         run: cargo test --workspace --release
-      - name: Self-test poe2-hud
-        run: cargo run --release -p poe2-hud -- --selftest --data-dir data
+      - name: Self-test poe2-ledger
+        run: cargo run --release -p poe2-ledger -- --selftest --data-dir data

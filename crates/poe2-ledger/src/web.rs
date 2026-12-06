@@ -229,7 +229,10 @@ fn handle_client(
                 }
             } else if key.eq_ignore_ascii_case("host") {
                 host_header = Some(val.to_string());
-            } else if key.eq_ignore_ascii_case("x-poe2-hud") && val == "1" {
+            } else if (key.eq_ignore_ascii_case("x-poe2-ledger")
+                || key.eq_ignore_ascii_case("x-poe2-hud"))
+                && val == "1"
+            {
                 csrf_ok = true;
             }
         }
@@ -1016,7 +1019,7 @@ mod tests {
         let r_ref = send_http(
             port,
             &format!(
-                "POST /api/refresh-prices HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: 0\r\n\r\n"
+                "POST /api/refresh-prices HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Ledger: 1\r\nContent-Length: 0\r\n\r\n"
             ),
         );
         assert!(r_ref.starts_with("HTTP/1.1 200 OK"));
@@ -1028,7 +1031,7 @@ mod tests {
         let r400 = send_http(
             port,
             &format!(
-                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{bad_body}",
+                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Ledger: 1\r\nContent-Length: {}\r\n\r\n{bad_body}",
                 bad_body.len()
             ),
         );
@@ -1046,7 +1049,7 @@ mod tests {
         let r200 = send_http(
             port,
             &format!(
-                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{ok_body}",
+                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Ledger: 1\r\nContent-Length: {}\r\n\r\n{ok_body}",
                 ok_body.len()
             ),
         );
@@ -1082,7 +1085,7 @@ mod tests {
             send_http(
                 port,
                 &format!(
-                    "POST /api/theme HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{body}",
+                    "POST /api/theme HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Ledger: 1\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 ),
             )

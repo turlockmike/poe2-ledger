@@ -140,7 +140,7 @@ pub mod win {
         pub fn create(bounds: PixelBox, div_icon_path: Option<&Path>) -> anyhow::Result<Self> {
             unsafe {
                 let hinst = GetModuleHandleW(None)?;
-                let class_name = w!("Poe2PricerRustHudOverlay");
+                let class_name = w!("Poe2LedgerHudOverlay");
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(overlay_wndproc),
@@ -162,7 +162,7 @@ pub mod win {
                 let hwnd = CreateWindowExW(
                     ex_style,
                     class_name,
-                    w!("poe2pricer-overlay"),
+                    w!("poe2-ledger-overlay"),
                     WS_POPUP,
                     bounds.x,
                     bounds.y,
@@ -1022,7 +1022,7 @@ pub mod win {
         fn overlay_refuses_sc_minimize_and_restores_from_iconic_state() {
             unsafe {
                 let hinst = GetModuleHandleW(None).expect("module handle");
-                let class_name = w!("Poe2PricerOverlayGuardTest");
+                let class_name = w!("Poe2LedgerOverlayGuardTest");
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(overlay_wndproc),
@@ -1035,7 +1035,7 @@ pub mod win {
                 let hwnd = CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                     class_name,
-                    w!("poe2pricer-overlay-test"),
+                    w!("poe2-ledger-overlay-test"),
                     WS_POPUP,
                     -20000,
                     -20000,

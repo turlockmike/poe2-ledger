@@ -2159,20 +2159,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "poe2-cli"
-version = "2.0.0-alpha.1"
-dependencies = [
- "anyhow",
- "clap",
- "poe2-core",
- "poe2-cv",
- "serde",
- "serde_json",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "poe2-core"
 version = "2.0.0-alpha.1"
 dependencies = [
@@ -2198,7 +2184,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "poe2-hud"
+name = "poe2-ledger"
 version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
@@ -2217,6 +2203,20 @@ dependencies = [
  "windows 0.62.2",
  "winresource",
  "wry",
+]
+
+[[package]]
+name = "poe2-ledger-cli"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "poe2-core",
+ "poe2-cv",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 name: Release
 
-# Builds a clean, standalone Windows x64 release of the pure-Rust poe2-hud desktop app
-# and poe2-cli binary on GitHub's Windows runner (zero .NET, zero OpenCV C++ DLLs),
+# Builds a clean, standalone Windows x64 release of the pure-Rust poe2-ledger desktop app
+# and poe2-ledger-cli binary on GitHub's Windows runner (zero .NET, zero OpenCV C++ DLLs),
 # stages a portable zip + SHA256SUMS.txt, and publishes a draft GitHub Release.
 
 on:
@@ -55,9 +55,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $pre = if ($env:VERSION.Contains('-')) { '--prerelease' } else { $null }
-          $notes = "Pure-Rust standalone Windows x64 desktop app built from $env:TAG ($env:GITHUB_SHA), run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID. Extract and run poe2-hud.exe (uses built-in Windows WebView2 Runtime). SHA256 sums in SHA256SUMS.txt."
+          $notes = "Pure-Rust standalone Windows x64 desktop app built from $env:TAG ($env:GITHUB_SHA), run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID. Extract and run poe2-ledger.exe (uses built-in Windows WebView2 Runtime). SHA256 sums in SHA256SUMS.txt."
           gh release create $env:TAG `
-            "dist/poe2pricer-$env:VERSION-win-x64.zip" `
+            "dist/poe2-ledger-$env:VERSION-win-x64.zip" `
             "dist/SHA256SUMS.txt" `
-            --draft $pre --title "poe2pricer $env:VERSION" --notes $notes
+            --draft $pre --title "poe2-ledger $env:VERSION" --notes $notes
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -604,3 +604,50 @@ fn hud_theme_dynamic_tiers_resolve_sync_and_preserve_legacy_json() {
     assert_eq!(single.resolve_tier(500.0).0, 0);
     assert_eq!(single.resolve_tier(500.0).1.color, "#ffd45c");
 }
+
+#[test]
+fn migrate_legacy_app_dir_copies_settings_leagues_cache_once_and_never_clobbers() {
+    use poe2_core::state::migrate_legacy_app_dir;
+
+    let root = std::env::temp_dir().join(format!("poe2_ledger_mig_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let legacy = root.join("poe2-hud");
+    let target = root.join("poe2-ledger");
+
+    // Non-existent legacy dir -> false
+    assert!(!migrate_legacy_app_dir(&legacy, &target));
+
+    // Seed legacy poe2-hud data (settings + nested league + cache)
+    std::fs::create_dir_all(legacy.join("leagues").join("forbidden_rites")).unwrap();
+    std::fs::create_dir_all(legacy.join("cache")).unwrap();
+    std::fs::write(legacy.join("settings.json"), r#"{"league":"Forbidden Rites"}"#).unwrap();
+    std::fs::write(
+        legacy.join("leagues").join("forbidden_rites").join("state.json"),
+        r#"{"stash_total_div":2010.0}"#,
+    )
+    .unwrap();
+    std::fs::write(legacy.join("cache").join("ninja.json"), r#"{"ok":true}"#).unwrap();
+
+    // First migration copies everything cleanly
+    assert!(migrate_legacy_app_dir(&legacy, &target));
+    assert_eq!(
+        std::fs::read_to_string(target.join("settings.json")).unwrap(),
+        r#"{"league":"Forbidden Rites"}"#
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("leagues").join("forbidden_rites").join("state.json"))
+            .unwrap(),
+        r#"{"stash_total_div":2010.0}"#
+    );
+    assert!(target.join("cache").join("ninja.json").is_file());
+
+    // Subsequent run never overwrites newer target settings
+    std::fs::write(target.join("settings.json"), r#"{"league":"Standard"}"#).unwrap();
+    assert!(!migrate_legacy_app_dir(&legacy, &target));
+    assert_eq!(
+        std::fs::read_to_string(target.join("settings.json")).unwrap(),
+        r#"{"league":"Standard"}"#
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

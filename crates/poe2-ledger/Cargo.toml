@@ -1,5 +1,5 @@
 [package]
-name = "poe2-hud"
+name = "poe2-ledger"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

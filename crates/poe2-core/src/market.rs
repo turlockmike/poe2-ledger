@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const USER_AGENT: &str = "poe2pricer/2.0.0-rust (+https://github.com/turlockmike/poe2pricer)";
+pub const USER_AGENT: &str = "poe2-ledger/2.0.0 (+https://github.com/turlockmike/poe2-ledger)";
 
 pub const EXCHANGE_TYPES: &[&str] = &[
     "Currency",
@@ -360,7 +360,7 @@ impl NinjaClient {
     }
 
     /// Synchronously load any existing on-disk `poe.ninja` cache for `league` (~10ms, zero network)
-    /// so `poe2-hud` renders real prices on Frame 1 while a fresh background sync runs.
+    /// so `poe2-ledger` renders real prices on Frame 1 while a fresh background sync runs.
     pub fn load_cached_book(&self, league: &str) -> PriceBook {
         let mut book = PriceBook::new(league);
         let safe_league: String = league

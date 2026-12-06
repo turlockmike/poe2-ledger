@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>poe2-hud — Stash Tracker &amp; Companion</title>
+<title>poe2-ledger — Stash Ledger &amp; Companion</title>
 <style>
   :root {
     --bg: #0a0908;
@@ -1504,7 +1504,7 @@
           <polygon points="12 2 21 8.5 18 20 6 20 3 8.5" stroke="#c8aa6e" fill="rgba(200,170,110,0.14)"/>
           <circle cx="12" cy="12" r="3" fill="#f0d79e"/>
         </svg>
-        poe2-hud
+        poe2-ledger
       </span>
       <span class="pill" id="attachPill" title="PoE2 game window attachment status">
         <span class="status-dot off" id="attachDot"></span>
@@ -1794,7 +1794,7 @@
       <div class="card-head">
         <div>
           <h2>Live HUD Screenshot &amp; Compare</h2>
-          <div class="hint" id="shotStatus">Capture what poe2-hud is rendering over PoE2 right now (or press Alt+Shift+F in game).</div>
+          <div class="hint" id="shotStatus">Capture what poe2-ledger is rendering over PoE2 right now (or press Alt+Shift+F in game).</div>
         </div>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
           <div class="seg" id="shotModeSeg" role="group" aria-label="Screenshot view mode">
@@ -2360,7 +2360,8 @@
 
   function loadHiddenItems() {
     try {
-      const raw = localStorage.getItem('poe2hud.hiddenItems');
+      const raw = localStorage.getItem('poe2ledger.hiddenItems')
+        ?? localStorage.getItem('poe2hud.hiddenItems');
       const arr = JSON.parse(raw || '[]');
       return new Set(Array.isArray(arr) ? arr : []);
     } catch {
@@ -2370,7 +2371,7 @@
 
   function saveHiddenItems() {
     try {
-      localStorage.setItem('poe2hud.hiddenItems', JSON.stringify([...hiddenItems]));
+      localStorage.setItem('poe2ledger.hiddenItems', JSON.stringify([...hiddenItems]));
     } catch {}
   }
 
@@ -2532,7 +2533,7 @@
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'X-Poe2-Hud': '1' }
+        headers: { 'X-Poe2-Ledger': '1' }
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       if (okMsg) toast(okMsg);
@@ -3680,7 +3681,7 @@
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Poe2-Hud': '1'
+          'X-Poe2-Ledger': '1'
         },
         body: JSON.stringify(payload)
       });
@@ -4369,7 +4370,7 @@
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Poe2-Hud': '1'
+          'X-Poe2-Ledger': '1'
         },
         body: JSON.stringify(payload)
       });
@@ -4448,7 +4449,7 @@
   function setOfflineUi() {
     $('attachPill').className = 'pill offline';
     $('attachDot').className = 'status-dot off';
-    $('attachTxt').textContent = 'Offline · Waiting for poe2-hud...';
+    $('attachTxt').textContent = 'Offline · Waiting for poe2-ledger...';
     $('drawTxt').classList.add('hidden');
   }
 

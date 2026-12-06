@@ -1,4 +1,4 @@
-//! `poe2-cli`: Offline PoE2 stash-screenshot analyzer, poe.ninja price fetcher, Trade2
+//! `poe2-ledger-cli`: Offline PoE2 stash-screenshot analyzer, poe.ninja price fetcher, Trade2
 //! `status: securable` price checker, and `runs.jsonl` session profit reporter.
 //! Replaces the research/market CLI scripts formerly in `poe2-tools` and `poe2-stash-reader`.
 
@@ -9,13 +9,13 @@ use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
-use poe2_core::state::{MapRunRecord, PlayerState, Settings};
+use poe2_core::state::{MapRunRecord, PlayerState, Settings, migrate_legacy_app_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
 use std::path::PathBuf;
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
-#[command(name = "poe2-cli", version, about = "PoE2 market, stash screenshot, and run-ledger CLI")]
+#[command(name = "poe2-ledger-cli", version, about = "PoE2 market, stash screenshot, and run-ledger CLI")]
 struct Cli {
     #[arg(long, default_value = "data")]
     data_dir: PathBuf,
@@ -74,10 +74,12 @@ enum Cmd {
 }
 
 fn default_state_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+    let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("poe2-hud")
+        .unwrap_or_else(std::env::temp_dir);
+    let target = base.join("poe2-ledger");
+    let _ = migrate_legacy_app_dir(&base.join("poe2-hud"), &target);
+    target
 }
 
 fn main() -> Result<()> {

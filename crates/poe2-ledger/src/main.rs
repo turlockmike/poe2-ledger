@@ -1,4 +1,4 @@
-//! `poe2-hud`: 100% passive, zero-input click-through PoE2 HUD overlay + native desktop companion app.
+//! `poe2-ledger`: 100% passive, zero-input click-through PoE2 HUD overlay + native desktop companion app.
 //! - Native Windows desktop window (WebView2 via `tao` + `wry`) + System Tray (`tray-icon`)
 //! - DirectComposition + Direct2D/DirectWrite click-through overlay (WDA_EXCLUDEFROMCAPTURE)
 //! - Stash unit + stack prices & total net worth -> atomic `state.json` + `history.jsonl`
@@ -17,7 +17,7 @@ use clap::Parser;
 use poe2_core::engine::{FrameOutcome, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::rare::{build_rare_trade_query, evaluate_pob2_upgrade, parse_clipboard_item};
-use poe2_core::state::Settings;
+use poe2_core::state::{Settings, migrate_legacy_app_dir};
 use poe2_win::input::{HotkeyAction, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::{Path, PathBuf};
@@ -28,9 +28,9 @@ use web::{CompanionSnapshot, WebCmd, spawn_companion_server};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "poe2-hud",
+    name = "poe2-ledger",
     version,
-    about = "Passive Rust HUD overlay and Stash Tracker desktop app for Path of Exile 2"
+    about = "Passive Rust HUD overlay and Stash Ledger desktop app for Path of Exile 2"
 )]
 struct Args {
     /// Directory containing shipped `data/` assets.
@@ -66,6 +66,13 @@ fn default_state_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
+        .join("poe2-ledger")
+}
+
+fn legacy_poe2_hud_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
         .join("poe2-hud")
 }
 
@@ -94,7 +101,7 @@ fn validate_data_dir(data_dir: &Path) -> Result<()> {
     let catalog_json = data_dir.join("catalog").join("catalog.json");
     if !catalog_json.is_file() {
         anyhow::bail!(
-            "Missing shipped assets: expected '{}' to exist.\n\nEnsure the `data/` folder is placed beside poe2-hud.exe (or pass --data-dir).",
+            "Missing shipped assets: expected '{}' to exist.\n\nEnsure the `data/` folder is placed beside poe2-ledger.exe (or pass --data-dir).",
             catalog_json.display()
         );
     }
@@ -102,8 +109,8 @@ fn validate_data_dir(data_dir: &Path) -> Result<()> {
 }
 
 fn rotate_log_file(state_dir: &Path) {
-    let log_path = state_dir.join("poe2-hud.log");
-    let prev_path = state_dir.join("poe2-hud.prev.log");
+    let log_path = state_dir.join("poe2-ledger.log");
+    let prev_path = state_dir.join("poe2-ledger.prev.log");
     if log_path.exists() {
         let _ = std::fs::remove_file(&prev_path);
         let _ = std::fs::rename(&log_path, &prev_path);
@@ -116,7 +123,7 @@ fn init_logging(state_dir: &Path, has_console: bool) {
         return;
     }
     rotate_log_file(state_dir);
-    let log_path = state_dir.join("poe2-hud.log");
+    let log_path = state_dir.join("poe2-ledger.log");
     if let Ok(file) = std::fs::File::create(&log_path) {
         let _ = tracing_subscriber::fmt()
             .with_ansi(false)
@@ -189,8 +196,8 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         if !has_console {
             desktop::show_error_dialog(
-                "poe2-hud — Startup Error",
-                &format!("poe2-hud failed to start:\n\n{e:#}"),
+                "poe2-ledger — Startup Error",
+                &format!("poe2-ledger failed to start:\n\n{e:#}"),
             );
         }
         return Err(e);
@@ -201,10 +208,22 @@ fn main() -> Result<()> {
 fn run_app(has_console: bool) -> Result<()> {
     let args = Args::parse();
     let data_dir = resolve_data_dir(args.data_dir);
+    let using_default_state_dir = args.state_dir.is_none();
     let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
+    let migrated_from_legacy = if using_default_state_dir && !args.selftest {
+        migrate_legacy_app_dir(&legacy_poe2_hud_dir(), &state_dir)
+    } else {
+        false
+    };
     std::fs::create_dir_all(&state_dir)?;
 
     init_logging(&state_dir, has_console || args.selftest || args.headless);
+    if migrated_from_legacy {
+        tracing::info!(
+            target = %state_dir.display(),
+            "migrated settings, leagues, and price cache from legacy %LOCALAPPDATA%\\poe2-hud"
+        );
+    }
 
     validate_data_dir(&data_dir)?;
 
@@ -217,7 +236,7 @@ fn run_app(has_console: bool) -> Result<()> {
     if args.selftest {
         let engine = OverlayEngine::load(&data_dir, &state_dir, settings, None)?;
         println!(
-            "poe2-hud selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
+            "poe2-ledger selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
             engine.catalog.items.len(),
             engine.stash_reader.tab_kinds().len(),
             engine.rune_book.len(),
@@ -242,7 +261,7 @@ fn run_app(has_console: bool) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = user_had_explicit_league;
-        anyhow::bail!("poe2-hud live overlay requires Windows");
+        anyhow::bail!("poe2-ledger live overlay requires Windows");
     }
 
     Ok(())
@@ -270,7 +289,7 @@ fn run_windows_app(
             Some(guard) => Some(guard),
             None => {
                 tracing::info!(
-                    "another poe2-hud instance is already running; focused existing window"
+                    "another poe2-ledger instance is already running; focused existing window"
                 );
                 return Ok(());
             }
@@ -378,7 +397,7 @@ fn run_windows_app(
     let worker_shutdown = Arc::clone(&shutdown_flag);
     let worker_done_bg = Arc::clone(&worker_done);
     let worker_handle = std::thread::Builder::new()
-        .name("poe2-hud-worker".into())
+        .name("poe2-ledger-worker".into())
         .spawn(move || {
             if let Err(e) = run_hud_worker(
                 engine,
@@ -562,14 +581,14 @@ fn run_hud_worker(
 
     tracing::info!(
         %league,
-        "poe2-hud worker running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check)"
+        "poe2-ledger worker running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check)"
     );
 
     let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
 
     loop {
         if shutdown_flag.load(Ordering::Acquire) {
-            tracing::info!("shutting down poe2-hud worker via shutdown flag");
+            tracing::info!("shutting down poe2-ledger worker via shutdown flag");
             if let Some(h) = &mut hud {
                 h.clear();
             }
@@ -724,7 +743,7 @@ fn run_hud_worker(
                     );
                 }
                 WebCmd::Quit => {
-                    tracing::info!("shutting down poe2-hud worker");
+                    tracing::info!("shutting down poe2-ledger worker");
                     if let Some(h) = &mut hud {
                         h.clear();
                     }
@@ -1196,12 +1215,12 @@ mod tests {
 
     #[test]
     fn rotate_log_file_preserves_previous_run() {
-        let dir = std::env::temp_dir().join(format!("poe2-hud-test-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("poe2-ledger-test-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let log_path = dir.join("poe2-hud.log");
-        let prev_path = dir.join("poe2-hud.prev.log");
+        let log_path = dir.join("poe2-ledger.log");
+        let prev_path = dir.join("poe2-ledger.prev.log");
         std::fs::write(&log_path, "run-1").unwrap();
         rotate_log_file(&dir);
         assert!(!log_path.exists());
