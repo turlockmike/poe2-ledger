@@ -1,6 +1,6 @@
 # poe2-ledger
 
-A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, and passive click-through price HUD for Windows — written in pure Rust with zero `.NET` or OpenCV C++ runtime dependencies.
+A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, and passive click-through price HUD for Windows, built in Rust.
 
 > **100% Passive:** `poe2-ledger` only reads pixels from the game window and `Client.txt`. It never injects clicks, keystrokes, or game memory reads.
 

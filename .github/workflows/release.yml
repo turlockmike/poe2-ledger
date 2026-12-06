@@ -1,7 +1,7 @@
 name: Release
 
-# Builds a clean, standalone Windows x64 release of the pure-Rust poe2-ledger desktop app
-# and poe2-ledger-cli binary on GitHub's Windows runner (zero .NET, zero OpenCV C++ DLLs),
+# Builds a clean, standalone Windows x64 release of the poe2-ledger desktop app
+# and poe2-ledger-cli binary on GitHub's Windows runner,
 # stages a portable zip + SHA256SUMS.txt, and publishes a draft GitHub Release.
 
 on:
