@@ -33,7 +33,8 @@ fn load_all_shipped_data_assets() {
     assert_eq!(stash.tab_kinds().len(), 13);
 
     let _inv = InventoryPanel::load(&ui).expect("load inventory panel templates");
-    let _occ = OccluderDetector::load(&ui).expect("load occluder templates");
+    let occ = OccluderDetector::load(&ui).expect("load occluder templates");
+    assert_eq!(occ.header_count(), 7, "expected all 7 tooltip header templates loaded");
     let _glyphs = NumberGlyphs::load(&ui).expect("load number glyph templates");
     let _fav = FavoursLocator::load(&ui).expect("load favours locator");
     let _corners = RarityCorners::load(&ui).expect("load rarity corners");

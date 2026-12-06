@@ -1674,13 +1674,12 @@
       <div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h2>HUD Colors, Thresholds &amp; Icon Sizes</h2>
-          <span class="pill warn hidden" id="themeDirtyBadge">Unsaved changes</span>
+          <span class="pill ok" id="themeDirtyBadge">Auto-saves live</span>
         </div>
-        <div class="hint">Tune the live #5 Dual-Corner Direct2D overlay. Changes persist to settings.json and redraw immediately.</div>
+        <div class="hint">Tune the live #5 Dual-Corner Direct2D overlay. Changes apply &amp; save to settings.json automatically.</div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
         <button id="btnResetTheme">Reset Defaults</button>
-        <button class="primary" id="btnSaveTheme">Apply &amp; Save to Live HUD</button>
       </div>
     </div>
 
@@ -1943,13 +1942,11 @@
       <div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <h2>Settings</h2>
-          <span class="pill warn hidden" id="settingsDirtyBadge">Unsaved changes</span>
+          <span class="pill ok" id="settingsDirtyBadge">Auto-saves live</span>
         </div>
-        <div class="hint">Configure league, active overlays, scan cadence, language, and optional PoB2 integration. Persists to settings.json.</div>
+        <div class="hint">Configure league, active overlays, scan cadence, language, and optional PoB2 integration. Changes apply &amp; save automatically.</div>
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <button class="primary" id="btnSaveSettings">Apply &amp; Save Settings</button>
-      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;"></div>
     </div>
 
     <div class="validation-banner hidden" id="settingsValidationMsg" role="alert"></div>
@@ -3351,10 +3348,24 @@
       Math.abs(a.theme.unitHintMinDiv - b.theme.unitHintMinDiv) < 1e-6;
   }
 
-  function setDirtyState(dirty) {
+  let themeSaveTimer = null;
+  let settingsSaveTimer = null;
+
+  function setDirtyState(dirty, label) {
     themeDirty = dirty;
-    $('themeDirtyBadge').classList.toggle('hidden', !dirty);
+    const b = $('themeDirtyBadge');
+    b.classList.remove('hidden', 'warn', 'ok');
+    b.classList.add(dirty ? 'warn' : 'ok');
+    b.textContent = label || (dirty ? 'Saving...' : 'Saved live');
     $('navDirtyDot').classList.toggle('show', dirty);
+  }
+
+  function scheduleAutoSaveTheme(delayMs = 120) {
+    if (themeSaveTimer) clearTimeout(themeSaveTimer);
+    themeSaveTimer = setTimeout(() => {
+      themeSaveTimer = null;
+      saveTheme(true);
+    }, delayMs);
   }
 
   function loadThemeInputs(rawTheme, floorDiv, markBaseline = false) {
@@ -3385,10 +3396,10 @@
     if (!valid) {
       vBanner.textContent = errors[0];
       vBanner.classList.remove('hidden');
-      $('btnSaveTheme').disabled = true;
+      if (themeSaveTimer) { clearTimeout(themeSaveTimer); themeSaveTimer = null; }
+      setDirtyState(true, 'Fix invalid values');
     } else {
       vBanner.classList.add('hidden');
-      $('btnSaveTheme').disabled = false;
     }
 
     $('lowRangeTxt').textContent = `< ${th.midThresholdDiv}d`;
@@ -3413,14 +3424,18 @@
 
     updateSimulator(payload);
     if (checkDirty && serverThemeBaseline) {
-      setDirtyState(!themePayloadEqual(payload, serverThemeBaseline));
+      const changed = !themePayloadEqual(payload, serverThemeBaseline);
+      if (valid) {
+        setDirtyState(changed, changed ? 'Saving...' : 'Saved live');
+        if (changed) scheduleAutoSaveTheme(120);
+      }
     }
   }
 
-  async function saveTheme() {
+  async function saveTheme(silent = false) {
     const { valid, errors, payload } = validateThemeFormRaw();
     if (!valid) {
-      toast(errors[0], 'err');
+      if (!silent) toast(errors[0], 'err');
       return;
     }
     try {
@@ -3438,14 +3453,14 @@
         latest.theme = payload.theme;
         latest.floor_div = payload.floorDiv;
       }
-      setDirtyState(false);
+      setDirtyState(false, 'Saved live');
       sigDetails = '';
       sigRuns = '';
       renderDetails(true);
       if (latest) renderRuns(latest.recent_runs, latest.session_div_per_hr);
-      toast('Theme saved & applied live to PoE2 HUD!');
-      setTimeout(() => poll(false), 200);
+      if (!silent) toast('Theme applied live to PoE2 HUD!');
     } catch (e) {
+      setDirtyState(true, 'Save failed');
       toast('Failed to save theme: ' + e.message, 'err');
     }
   }
@@ -3965,10 +3980,21 @@
     }
   }
 
-  function setSettingsDirty(dirty) {
+  function setSettingsDirty(dirty, label) {
     settingsDirty = dirty;
-    $('settingsDirtyBadge').classList.toggle('hidden', !dirty);
+    const b = $('settingsDirtyBadge');
+    b.classList.remove('hidden', 'warn', 'ok');
+    b.classList.add(dirty ? 'warn' : 'ok');
+    b.textContent = label || (dirty ? 'Saving...' : 'Saved live');
     $('navSettingsDirtyDot').classList.toggle('show', dirty);
+  }
+
+  function scheduleAutoSaveSettings(delayMs = 150) {
+    if (settingsSaveTimer) clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = setTimeout(() => {
+      settingsSaveTimer = null;
+      saveSettings(true);
+    }, delayMs);
   }
 
   function loadSettingsInputs(cfg, markBaseline = false) {
@@ -4069,7 +4095,7 @@
       (a.pob2BuildXml || null) === (b.pob2BuildXml || null);
   }
 
-  function updateSettingsUi(checkDirty = true) {
+  function updateSettingsUi(checkDirty = true, delayMs = 150) {
     const { valid, errors, payload } = validateSettingsFormRaw();
     $('setPriceRefreshVal').textContent = `${payload.priceRefreshMinutes}m`;
     $('setGlanceMsVal').textContent = `${payload.glanceIntervalMs} ms`;
@@ -4079,21 +4105,25 @@
     if (!valid) {
       banner.textContent = errors[0];
       banner.classList.remove('hidden');
-      $('btnSaveSettings').disabled = true;
+      if (settingsSaveTimer) { clearTimeout(settingsSaveTimer); settingsSaveTimer = null; }
+      setSettingsDirty(true, 'Fix invalid values');
     } else {
       banner.classList.add('hidden');
-      $('btnSaveSettings').disabled = false;
     }
 
     if (checkDirty && serverSettingsBaseline) {
-      setSettingsDirty(!settingsPayloadEqual(payload, serverSettingsBaseline));
+      const changed = !settingsPayloadEqual(payload, serverSettingsBaseline);
+      if (valid) {
+        setSettingsDirty(changed, changed ? 'Saving...' : 'Saved live');
+        if (changed) scheduleAutoSaveSettings(delayMs);
+      }
     }
   }
 
-  async function saveSettings() {
+  async function saveSettings(silent = false) {
     const { valid, errors, payload } = validateSettingsFormRaw();
     if (!valid) {
-      toast(errors[0], 'err');
+      if (!silent) toast(errors[0], 'err');
       return;
     }
     const leagueChanged = serverSettingsBaseline && serverSettingsBaseline.league !== payload.league;
@@ -4115,15 +4145,16 @@
         throw new Error(msg);
       }
       serverSettingsBaseline = { ...payload };
-      setSettingsDirty(false);
+      setSettingsDirty(false, 'Saved live');
       if (leagueChanged) {
         setRefreshingButtons(true);
         toast(`Switched league to ${payload.league} — fetching poe.ninja prices...`);
-      } else {
+      } else if (!silent) {
         toast('Settings saved & applied live!');
       }
       setTimeout(() => poll(false), 200);
     } catch (e) {
+      setSettingsDirty(true, 'Save failed');
       toast('Failed to save settings: ' + e.message, 'err');
     }
   }
@@ -4269,7 +4300,8 @@
   $('btnRefreshPrices').addEventListener('click', triggerPriceRefresh);
   $('btnSettingsRefreshPrices').addEventListener('click', triggerPriceRefresh);
 
-  // Settings tab controls
+  // Settings tab controls (auto-save live; slightly longer debounce for text fields)
+  const settingsTextIds = new Set(['setLeagueCustom', 'setPob2Exe', 'setPob2BuildXml']);
   const settingsInputIds = [
     'setLeagueSelect', 'setLeagueCustom', 'setPriceRefresh',
     'setAutoStash', 'setAutoRitual', 'setAutoMapRuns',
@@ -4278,10 +4310,10 @@
     'setPob2Exe', 'setPob2BuildXml'
   ];
   for (const id of settingsInputIds) {
-    $(id).addEventListener('input', () => updateSettingsUi(true));
-    $(id).addEventListener('change', () => updateSettingsUi(true));
+    const delay = settingsTextIds.has(id) ? 550 : 120;
+    $(id).addEventListener('input', () => updateSettingsUi(true, delay));
+    $(id).addEventListener('change', () => updateSettingsUi(true, delay));
   }
-  $('btnSaveSettings').addEventListener('click', saveSettings);
 
   // Main navigation tabs
   document.querySelectorAll('.nav-tab').forEach(btn => {
@@ -4426,15 +4458,15 @@
       if (!p) return;
       loadThemeInputs(p.theme, p.floorDiv, false);
       updateThemePreviews(true);
-      toast('Preset loaded — click "Apply & Save to Live HUD" to persist');
+      scheduleAutoSaveTheme(0);
     });
   });
   $('btnResetTheme').addEventListener('click', () => {
     const p = THEME_PRESETS.default;
     loadThemeInputs(p.theme, p.floorDiv, false);
     updateThemePreviews(true);
+    scheduleAutoSaveTheme(0);
   });
-  $('btnSaveTheme').addEventListener('click', saveTheme);
 
   // Screenshot viewer mode
   $('shotModeSeg').addEventListener('click', e => {

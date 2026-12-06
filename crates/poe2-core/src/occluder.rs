@@ -314,13 +314,13 @@ impl OccluderDetector {
     pub fn load(ui_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let dir = ui_dir.as_ref();
         let specs: &[(&str, &str, Option<&str>, f64)] = &[
-            ("tooltip-currency", "tooltip-currency-left.png", Some("tooltip-currency-right.png"), 1.0),
-            ("tooltip-white", "tooltip-white-left.png", Some("tooltip-white-right.png"), 1.0),
-            ("tooltip-magic", "tooltip-magic-left.png", Some("tooltip-magic-right.png"), 1.0),
-            ("tooltip-rare", "tooltip-rare-left.png", Some("tooltip-rare-right.png"), 1.0),
-            ("tooltip-unique", "tooltip-unique-left.png", Some("tooltip-unique-right.png"), 1.0),
-            ("tooltip-unique", "tooltip-unique-vaal-left.png", Some("tooltip-unique-right.png"), 2.0),
-            ("tooltip-gem", "tooltip-gem-left.png", None, 1.0),
+            ("tooltip-currency", "tooltip-header-currency-left.png", Some("tooltip-header-currency-right.png"), 1.0),
+            ("tooltip-white", "tooltip-header-white-left.png", Some("tooltip-header-white-right.png"), 1.0),
+            ("tooltip-magic", "tooltip-header-magic-left.png", Some("tooltip-header-magic-right.png"), 1.0),
+            ("tooltip-rare", "tooltip-header-rare-left.png", Some("tooltip-header-rare-right.png"), 1.0),
+            ("tooltip-unique", "tooltip-header-unique-left.png", Some("tooltip-header-unique-right.png"), 1.0),
+            ("tooltip-unique", "tooltip-header-unique-vaal-left.png", Some("tooltip-header-unique-right.png"), 2.0),
+            ("tooltip-gem", "tooltip-header-gem-left.png", None, 1.0),
         ];
 
         let mut headers = Vec::new();
@@ -354,6 +354,10 @@ impl OccluderDetector {
             hint_alt: opt("hint-alt.png"),
             hint_shift: opt("hint-shift.png"),
         })
+    }
+
+    pub fn header_count(&self) -> usize {
+        self.headers.len()
     }
 
     pub fn find_tooltips(&self, bgr: &ImageBgr, area: PixelBox, popup: f64) -> Vec<Occluder> {

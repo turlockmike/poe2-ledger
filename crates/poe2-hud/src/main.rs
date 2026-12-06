@@ -1037,6 +1037,7 @@ fn run_hud_worker(
                                         tracing::info!(
                                             ms = elapsed,
                                             labels = scene.labels.len(),
+                                            cutouts = scene.cutouts.len(),
                                             summary = ?scene.summary_lines,
                                             "drew HUD scene"
                                         );
