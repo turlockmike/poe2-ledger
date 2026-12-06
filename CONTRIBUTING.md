@@ -9,7 +9,7 @@ This guide documents the workspace architecture, testing workflow, and key invar
 | `poe2-cv` | `crates/poe2-cv` | Pure-Rust image/CV primitives (`ImageBgr`, `ImageGray`, resize, connected components, direct + `rustfft` 2D normalized cross-correlation). |
 | `poe2-core` | `crates/poe2-core` | Recognition & domain logic: `StashTabReader` (`stash.rs`), `StackDigitReader` (`stack_digits.rs`), `OccluderDetector` (`occluder.rs`), `OverlayEngine` (`engine.rs`), `PriceBook` / `NinjaClient` (`market.rs`), `PlayerState` / `HudTheme` / `Settings` / `MapRunTracker` (`state.rs`), `ClientLogTailer` (`client_log.rs`). |
 | `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `InputActivityTracker` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
-| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary: WebView2 (`tao` + `wry`) companion window, System Tray (`tray-icon`), single-instance mutex, background scan worker (`main.rs`), embedded HTTP server (`web.rs`), and self-contained offline dashboard (`ui/index.html`). |
+| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary: native GPU-accelerated GPUI companion window (`gpui_app.rs`, `gpui_charts.rs`, `theme_presets.rs`), dedicated Win32 System Tray thread (`tray-icon`), single-instance mutex, background scan worker (`main.rs`), and loopback HTTP API (`web.rs`). |
 | `poe2-ledger-cli` | `crates/poe2-ledger-cli` | Offline developer & inspection CLI (`scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`). |
 
 ## Testing Rule: Every Fix Gets a Regression Test
@@ -19,7 +19,7 @@ Every bug fix or feature change should add a test proving the behavior sticks:
 - **Domain & state logic (`poe2-core`):** add unit/integration tests in `crates/poe2-core/tests/domain_suite.rs` (repricing, map run tracking, `Client.txt` tailing, rate buckets, `HudTheme` dynamic tiers, legacy JSON migration).
 - **Asset/template loading (`poe2-core`):** `crates/poe2-core/tests/stash_parity.rs` verifies all shipped `data/` assets (including all 7 tooltip headers and 13 stash tabs). Optional full-tab parity runs when `POE2_STASH_SAMPLES_DIR` is set.
 - **Win32 overlay & hotkeys (`poe2-win`):** `overlay.rs` and `input.rs` unit tests verify minimize guards (`SC_MINIMIZE` / `IsIconic`) and hotkey rising edges (`Alt+Shift+F` never fires `Alt+F`).
-- **Companion API & UI (`poe2-ledger`):** `web.rs` tests spin up the loopback server on port `0` and verify CSRF protection, `/api/theme` (1–10 tiers + legacy fallback), `/api/settings`, `/api/refresh-prices`, and embedded UI assertions. Also run `node --check` on the `<script>` block of `crates/poe2-ledger/ui/index.html` after UI edits.
+- **Companion API & GPUI UI (`poe2-ledger`):** `web.rs`, `gpui_app.rs`, `gpui_charts.rs`, and `theme_presets.rs` tests verify loopback CSRF protection, `/api/theme` (1–10 tiers + legacy fallback), `/api/settings`, `/api/refresh-prices`, Fritsch-Carlson spline/donut chart geometry, and manifest invariants (`gpui` with zero WebView2 deps).
 
 ## Fast Offline Testing Loop (`simulate-hud` & `scan-stash`)
 
@@ -53,7 +53,19 @@ Do not regress these verified constraints:
 4. **`HudTheme` Backwards Compatibility (`crates/poe2-core/src/state.rs`):**
    - `HudTheme::default()` keeps `tiers: Vec::new()` so deserializing legacy 3-tier `settings.json` files without `"tiers"` preserves the user's `lowColor`/`midColor`/`highColor` via `effective_tiers()`.
    - Whenever `tiers` is updated through `/api/theme`, `sync_legacy_fields()` keeps the 3 legacy fields aligned.
-5. **Release & Packaging (`tools/package-release.ps1`):**
+5. **Native GPUI Window & Tray (`crates/poe2-ledger/Cargo.toml`, `crates/poe2-ledger/src/gpui_app.rs`):**
+   - `gpui` must keep `features = ["windows-manifest"]` (dropping the ComCtl32 v6 manifest causes `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` on Windows startup).
+   - Keep `diag/` 1440p screenshots lazy-loaded only while `ActiveTab::Diag` is active and release them when switching away so full-screen textures don't stay resident.
+   - Closing the companion window hides it to the System Tray (`tray-icon` dedicated Win32 thread) rather than quitting; `poe2-ledger` has zero `msedgewebview2.exe` / WebView2 dependencies.
+6. **Combat-Map Zero-Capture & Zone Seeding (`crates/poe2-core/src/client_log.rs`, `crates/poe2-ledger/src/main.rs`):**
+   - While in a combat map (`engine.is_in_map() == true`) with no active HUD scene, the worker performs **zero screen captures** and only tails `Client.txt`.
+   - `ClientLogTailer::INITIAL_TAIL_BYTES` must stay large enough (`>= 2 MB`) to find the last `Generating level` line on mid-map launch, and `OverlayEngine::load` / `attach` must seed `state.current_zone` from `client_log.current_area`.
+7. **Catalog Art & Supported Panels (`data/`, `tools/optimize-assets.py`):**
+   - Catalog icons under `data/catalog/images/` are `<= 84px` WebP with alpha (converted via `tools/optimize-assets.py`); `stash_parity.rs` verifies every path in `catalog.json` exists on disk.
+   - The **Ritual specialty stash tab** (`data/ui/stash-ritual.png`) is supported; there is intentionally no in-map Ritual Favours altar overlay.
+8. **Release & Packaging (`Cargo.toml`, `tools/package-release.ps1`):**
    - Always run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --release` before packaging.
-   - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-ledger.exe` before copying the new binary and runs `poe2-ledger.exe --selftest`.
+   - Build `poe2-ledger` and `poe2-ledger-cli` in **separate** `cargo build --release -p ...` invocations so Cargo does not unify GUI image codecs into the CLI binary.
+   - Workspace release uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, with `[profile.release.package.poe2-cv]` and `[profile.release.package.poe2-core]` pinned to `opt-level = 3` for full SIMD/FFT speed.
+   - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-ledger.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-ledger.exe --selftest`, and writes `SHA256SUMS.txt`.
    - Never rewrite or force-push an already-pushed release tag; fix forward with a new patch version.

@@ -7,7 +7,7 @@ Native Rust 5-crate workspace powering the PoE2 stash ledger, map profit tracker
 | Crate | Purpose |
 |---|---|
 | `poe2-cv` | 2D image processing, connected components, and `rustfft` 2D FFT template matching |
-| `poe2-core` | Platform-independent vision, stash + stack-count OCR, Ritual Favours, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets, poe.ninja + Trade2 (`securable`) clients, `Client.txt` tailer, `state.json` / `runs.jsonl` ledger, rare clipboard parser + `pob2-core` upgrade delta bridge |
+| `poe2-core` | Platform-independent vision, stash + stack-count OCR, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets, poe.ninja + Trade2 (`securable`) clients, `Client.txt` tailer, `state.json` / `runs.jsonl` ledger, rare clipboard parser + `pob2-core` upgrade delta bridge |
 | `poe2-win` | Native Win32/WinRT layer (`windows 0.62`): game window discovery, GDI/WGC capture, DirectComposition + Direct2D/DirectWrite click-through HUD (`WDA_EXCLUDEFROMCAPTURE`), WinRT `Windows.Media.Ocr`, non-invasive key polling |
 | `poe2-ledger` | Main 100% passive, zero-input click-through overlay + native GPUI Companion desktop app |
 | `poe2-ledger-cli` | Offline market, stash-screenshot scanner, HUD simulator, Trade2 item pricer, and `runs.jsonl` profit reporter |

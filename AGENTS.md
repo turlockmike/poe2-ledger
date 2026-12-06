@@ -1,0 +1,52 @@
+# poe2-ledger Agent & Developer Guide
+
+Pure-Rust Windows x64 Path of Exile 2 stash wealth ledger, map profit tracker, and 100% passive DirectComposition/Direct2D HUD (`poe2-ledger.exe` + `poe2-ledger-cli.exe`).
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/RUST_ARCHITECTURE.md](docs/RUST_ARCHITECTURE.md) for full invariants and architecture.
+
+## Workspace Crates
+
+- `crates/poe2-cv` — Pure-Rust 2D image ops, connected components, `Complex<f32>` `rustfft` 2D NCC (`opt-level = 3`).
+- `crates/poe2-core` — Stash/inventory vision, stack-digit OCR, tooltip cutout detection, poe.ninja + Trade2 pricing, `Client.txt` tailer, per-league `state.json` / `history.jsonl` / `runs.jsonl` (`opt-level = 3`).
+- `crates/poe2-win` — Win32/WinRT integration (`windows 0.62`): DirectComposition/Direct2D HUD (`WDA_EXCLUDEFROMCAPTURE`), `CreateDIBSection` capture, WinRT OCR, non-invasive key polling.
+- `crates/poe2-ledger` — Standalone desktop app: native GPUI (`gpui 0.2.2`) Companion UI (`gpui_app.rs`, `gpui_charts.rs`, `theme_presets.rs`), dedicated Win32 System Tray thread, loopback HTTP API (`127.0.0.1:47821`), HUD scan loop (`main.rs`).
+- `crates/poe2-ledger-cli` — Offline `scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`.
+
+## Build, Lint, Test & Package (Windows MSVC)
+
+Run sequentially inside a Visual Studio 2022 Build Tools environment (`vcvars64.bat` for `link.exe`):
+
+```powershell
+# 1. Lint (must be zero warnings)
+cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo clippy --workspace --all-targets -- -D warnings'
+
+# 2. Full release test suite
+cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo test --workspace --release'
+
+# 3. Build GUI and CLI separately (avoids Cargo unifying GUI image features into the CLI)
+cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo build --release -p poe2-ledger'
+cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo build --release -p poe2-ledger-cli'
+
+# 4. Package portable folder + zip + SHA256SUMS.txt + run --selftest
+powershell -ExecutionPolicy Bypass -File tools/package-release.ps1 -SkipBuild
+```
+
+Note: `poe2-ledger.exe` uses `windows_subsystem = "windows"`, so wait for `--selftest` using `Start-Process -Wait -PassThru -NoNewWindow` when timing or checking exit codes from PowerShell.
+
+## Fast Offline Verification Loop
+
+Iterate offline on clean (no-overlay) 1440p screenshots before touching live desktop state:
+
+```powershell
+target\release\poe2-ledger-cli.exe --data-dir data scan-stash path\to\stash.png
+target\release\poe2-ledger-cli.exe --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
+```
+
+## Non-Negotiable Rules & Invariants
+
+1. **100% passive:** Never inject keystrokes, mouse clicks, or game memory reads.
+2. **Every fix gets a regression test:** Add tests in `crates/poe2-core/tests/` (`domain_suite.rs`, `stash_parity.rs`, `stack_digits_regression.rs`), `crates/poe2-win`, or `crates/poe2-ledger`.
+3. **Zero WebView2:** Keep the Companion UI 100% native GPUI (`gpui` must keep `features = ["windows-manifest"]` on Windows or launch fails with `0xC0000139`).
+4. **Zero in-map captures:** When `engine.is_in_map()` is true and no HUD scene is active, skip all screen captures and only tail `Client.txt` (`INITIAL_TAIL_BYTES >= 2 MB`, seeding `state.current_zone` on load/attach).
+5. **Preserve vision invariants:** `StackDigitReader` uses `Connectivity::Eight` + capline/baseline alignment + `s <= 1.0`; `find_tooltips_fast` crops BGR before grayscale and stays `<= 980×980`; `overlay.rs` ignores `SC_MINIMIZE` and uses HWND title `poe2-ledger-overlay`.
+6. **Public repo hygiene:** Keep `README.md` free of changelog history (put history in `CHANGELOG.md`), never commit personal paths/LAN details, and never rewrite or force-push published release tags.
