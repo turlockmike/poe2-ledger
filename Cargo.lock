@@ -2202,6 +2202,7 @@ name = "poe2-hud"
 version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "image",
  "poe2-core",

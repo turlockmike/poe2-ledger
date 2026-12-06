@@ -30,12 +30,14 @@ try {
     if (-not (Test-Path $hudExe)) { throw "Missing $hudExe" }
     if (-not (Test-Path $cliExe)) { throw "Missing $cliExe" }
 
-    $DistRoot = Join-Path $RepoRoot $OutDir
-    $StageDir = Join-Path $DistRoot "poe2pricer"
-    $ZipPath  = Join-Path $DistRoot "poe2pricer-$Version-win-x64.zip"
+    $DistRoot  = Join-Path $RepoRoot $OutDir
+    $StageRoot = Join-Path $DistRoot "_stage"
+    $StageDir  = Join-Path $StageRoot "poe2pricer"
+    $LiveDir   = Join-Path $DistRoot "poe2pricer"
+    $ZipPath   = Join-Path $DistRoot "poe2pricer-$Version-win-x64.zip"
 
-    if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
-    if (Test-Path $ZipPath)  { Remove-Item $ZipPath -Force }
+    if (Test-Path $StageRoot) { Remove-Item $StageRoot -Recurse -Force }
+    if (Test-Path $ZipPath)   { Remove-Item $ZipPath -Force }
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
     Copy-Item $hudExe (Join-Path $StageDir "poe2-hud.exe")
@@ -60,13 +62,37 @@ try {
     Write-Host "Creating $ZipPath..."
     Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
 
+    # Also refresh dist/poe2pricer/ in place (rotating any running poe2-hud.exe safely on Windows)
+    New-Item -ItemType Directory -Path $LiveDir -Force | Out-Null
+    Get-ChildItem (Join-Path $LiveDir "poe2-hud.old-*.exe") -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item $_.FullName -ErrorAction SilentlyContinue }
+    $liveHud = Join-Path $LiveDir "poe2-hud.exe"
+    if (Test-Path $liveHud) {
+        try {
+            Remove-Item $liveHud -Force -ErrorAction Stop
+        } catch {
+            $stamp = Get-Date -Format "yyyyMMddHHmmss"
+            Rename-Item -Path $liveHud -NewName "poe2-hud.old-$stamp.exe" -Force
+        }
+    }
+    Copy-Item $hudExe $liveHud -Force
+    Copy-Item $cliExe (Join-Path $LiveDir "poe2-cli.exe") -Force
+    if (-not (Test-Path (Join-Path $LiveDir "data"))) {
+        Copy-Item (Join-Path $RepoRoot "data") (Join-Path $LiveDir "data") -Recurse
+    }
+    foreach ($doc in @("LICENSE", "README.md")) {
+        $p = Join-Path $RepoRoot $doc
+        if (Test-Path $p) { Copy-Item $p (Join-Path $LiveDir $doc) -Force }
+    }
+    Remove-Item $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+
     $hash = (Get-FileHash $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $sumLine = "$hash  $(Split-Path $ZipPath -Leaf)`n"
     [IO.File]::WriteAllText((Join-Path $DistRoot "SHA256SUMS.txt"), $sumLine)
 
     $zipMb = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
     Write-Host "Packaged successfully:"
-    Write-Host "  Folder: $StageDir"
+    Write-Host "  Folder: $LiveDir"
     Write-Host "  Zip:    $ZipPath ($zipMb MB)"
     Write-Host "  SHA256: $hash"
 }

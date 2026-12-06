@@ -3,8 +3,8 @@
 //! normalized 14×22 digit templates (`data/ui/stack-digits/{0..9}.png`).
 
 use poe2_cv::{
-    Connectivity, ImageBgr, ImageGray, Interpolation, Rect, connected_components_with_stats,
-    imread_gray, resize_gray,
+    Connectivity, ImageBgr, ImageGray, Interpolation, Rect, bounding_rect,
+    connected_components_with_stats, imread_gray, resize_gray,
 };
 use std::path::Path;
 
@@ -73,21 +73,24 @@ impl StackDigitReader {
             }
         }
 
-        let (_, _, stats) = connected_components_with_stats(&white, Connectivity::Eight);
+        let (_, _, stats) = connected_components_with_stats(&white, Connectivity::Four);
 
         let min_h = (11.0 * scale).round().max(8.0) as usize;
         let max_h = (34.0 * scale).round().max(16.0) as usize;
         let min_area = (18.0 * scale * scale).round().max(10.0) as usize;
         let max_left = (26.0 * scale).round() as usize;
+        let max_top = (14.0 * scale).round().max(8.0) as usize;
         let max_gap = (7.0 * scale).round().max(4.0) as usize;
+        let max_comp_w = (52.0 * scale).round().max(26.0) as usize;
 
         let mut boxes: Vec<_> = stats
             .into_iter()
             .filter(|st| {
-                st.height >= min_h
+                st.y <= max_top
+                    && st.height >= min_h
                     && st.height <= max_h
                     && st.area >= min_area
-                    && st.width <= (28.0 * scale).round().max(14.0) as usize
+                    && st.width <= max_comp_w
             })
             .collect();
         boxes.sort_by_key(|st| st.x);
@@ -117,14 +120,34 @@ impl StackDigitReader {
             return None;
         }
 
-        let mut digits = String::with_capacity(run.len());
+        // Split wide touching multi-digit components via vertical-projection valleys
+        let mut glyphs = Vec::with_capacity(run.len());
         for b in run {
             let crop = white.crop(b.rect());
+            split_wide_glyph(crop, scale, 0, &mut glyphs);
+        }
+        if glyphs.is_empty() || glyphs.len() > 6 {
+            return None;
+        }
+
+        let mut digits = String::with_capacity(glyphs.len());
+        for crop in glyphs {
+            if crop.is_empty() || crop.height < min_h.saturating_sub(2) {
+                return None;
+            }
             let aspect = crop.width as f32 / crop.height.max(1) as f32;
-            let (ch, score) = if aspect <= 0.42 {
-                // In PoE2's UI font, '1' is the only narrow glyph (aspect ~0.28–0.36; all
-                // other digits are >= 0.50). Stretching '1' to 14x22 skews correlation toward '3'.
-                ('1', 0.99)
+            let (ch, score) = if aspect <= 0.44 {
+                // Narrow glyph: verify against the '1' template on both centered-padded and
+                // stretched 14x22 canvases so bright art slivers never become fake '1's.
+                let padded = pad_narrow_centered(&crop);
+                let stretched = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
+                let s_pad = self.score_specific(&padded, '1').unwrap_or(-1.0);
+                let s_str = self.score_specific(&stretched, '1').unwrap_or(-1.0);
+                let best = s_pad.max(s_str);
+                if best < 0.55 {
+                    return None;
+                }
+                ('1', best)
             } else {
                 let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
                 self.match_digit(&resized, aspect >= 0.48)?
@@ -135,6 +158,19 @@ impl StackDigitReader {
             digits.push(ch);
         }
         digits.parse::<u32>().ok().filter(|&v| v > 0)
+    }
+
+    fn score_specific(&self, glyph: &ImageGray, target: char) -> Option<f32> {
+        let (vec, l2) = normalize_vec(&glyph.data);
+        if l2 < 1e-5 {
+            return None;
+        }
+        let (_, tv, tl2) = self.templates.iter().find(|(ch, _, _)| *ch == target)?;
+        if *tl2 < 1e-5 {
+            return None;
+        }
+        let dot: f32 = vec.iter().zip(tv.iter()).map(|(&a, &b)| a * b).sum();
+        Some(dot / (l2 * *tl2))
     }
 
     fn match_digit(&self, glyph: &ImageGray, exclude_one: bool) -> Option<(char, f32)> {
@@ -160,6 +196,95 @@ impl StackDigitReader {
         }
         Some((best_ch, best_score))
     }
+}
+
+/// Split wide touching digit components (`aspect > 0.85` or `width > 16*scale`) along
+/// vertical-projection valleys so adjacent digits (`10`, `11`, `20`, `100`) separate cleanly.
+fn split_wide_glyph(crop: ImageGray, scale: f64, depth: usize, out: &mut Vec<ImageGray>) {
+    let max_single_w = (16.0 * scale).round().max(10.0) as usize;
+    let min_glyph_w = (3.0 * scale).round().max(2.0) as usize;
+    let aspect = crop.width as f32 / crop.height.max(1) as f32;
+
+    if depth >= 4
+        || (crop.width <= max_single_w && aspect <= 0.85)
+        || crop.width < min_glyph_w * 2 + 1
+    {
+        out.push(crop);
+        return;
+    }
+
+    let mut col_counts = vec![0usize; crop.width];
+    for y in 0..crop.height {
+        let row = y * crop.width;
+        for (x, count) in col_counts.iter_mut().enumerate() {
+            if crop.data[row + x] != 0 {
+                *count += 1;
+            }
+        }
+    }
+
+    let search_lo = min_glyph_w;
+    let search_hi = crop.width - min_glyph_w;
+    let center = crop.width / 2;
+    let mut best_x = None;
+    let mut best_val = usize::MAX;
+    let mut best_dist = usize::MAX;
+
+    for (x, &cnt) in col_counts.iter().enumerate().take(search_hi).skip(search_lo) {
+        let dist = x.abs_diff(center);
+        if cnt < best_val || (cnt == best_val && dist < best_dist) {
+            best_val = cnt;
+            best_dist = dist;
+            best_x = Some(x);
+        }
+    }
+
+    if let Some(sx) = best_x {
+        let left_peak = col_counts[..sx].iter().copied().max().unwrap_or(0);
+        let right_peak = col_counts[sx + 1..].iter().copied().max().unwrap_or(0);
+        let is_valley = best_val < left_peak.min(right_peak) && best_val * 2 <= crop.height;
+        if is_valley {
+            let right_start = if best_val == 0 || sx + 1 + min_glyph_w <= crop.width {
+                sx + 1
+            } else {
+                sx
+            };
+            let left_raw = crop.crop(Rect::new(0, 0, sx as i32, crop.height as i32));
+            let right_raw = crop.crop(Rect::new(
+                right_start as i32,
+                0,
+                (crop.width - right_start) as i32,
+                crop.height as i32,
+            ));
+            let left_bb = bounding_rect(&left_raw);
+            let right_bb = bounding_rect(&right_raw);
+            if !left_bb.is_empty() && !right_bb.is_empty() {
+                split_wide_glyph(left_raw.crop(left_bb), scale, depth + 1, out);
+                split_wide_glyph(right_raw.crop(right_bb), scale, depth + 1, out);
+                return;
+            }
+        }
+    }
+
+    out.push(crop);
+}
+
+/// Resize a narrow glyph preserving aspect ratio to height `DIGIT_H`, centered horizontally
+/// on a zero-padded `DIGIT_W x DIGIT_H` canvas.
+fn pad_narrow_centered(crop: &ImageGray) -> ImageGray {
+    let target_w = ((crop.width as f32 * DIGIT_H as f32) / crop.height.max(1) as f32)
+        .round()
+        .clamp(1.0, DIGIT_W as f32) as usize;
+    let resized = resize_gray(crop, target_w, DIGIT_H, Interpolation::Area);
+    let mut canvas = ImageGray::new(DIGIT_W, DIGIT_H, 0);
+    let x_off = (DIGIT_W - target_w) / 2;
+    for y in 0..DIGIT_H {
+        let src_row = y * target_w;
+        let dst_row = y * DIGIT_W + x_off;
+        canvas.data[dst_row..dst_row + target_w]
+            .copy_from_slice(&resized.data[src_row..src_row + target_w]);
+    }
+    canvas
 }
 
 fn normalize_vec(bytes: &[u8]) -> (Vec<f32>, f32) {

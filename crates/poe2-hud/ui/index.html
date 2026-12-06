@@ -1297,6 +1297,143 @@
 
   .empty { color: var(--muted); padding: 30px 16px; text-align: center; font-size: 12.5px; }
   .hidden { display: none !important; }
+
+  /* TAB 5: Settings & Hotkeys */
+  .settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+  .field-stack {
+    display: grid;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .field-stack input[type="text"],
+  .field-stack select {
+    width: 100%;
+  }
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .switch-label {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+  .switch-label strong {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-soft);
+  }
+  .switch-label span {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 38px;
+    height: 21px;
+    flex-shrink: 0;
+  }
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #0d0b09;
+    border: 1px solid var(--border);
+    transition: background 0.16s ease, border-color 0.16s ease;
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: transform 0.16s ease, background 0.16s ease;
+  }
+  .switch input:checked + .switch-track {
+    background: rgba(200, 170, 110, 0.24);
+    border-color: var(--gold);
+  }
+  .switch input:checked + .switch-track::after {
+    transform: translateX(17px);
+    background: var(--gold-hi);
+  }
+  .switch input:focus-visible + .switch-track {
+    box-shadow: 0 0 0 2px rgba(200, 170, 110, 0.35);
+  }
+  .freshness-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 5px;
+    background: #0f0d0b;
+    border: 1px solid #2b2319;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  .hotkey-card {
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 14px 16px;
+  }
+  .hotkey-card h3 {
+    margin: 0 0 10px;
+    font-size: 13.5px;
+    color: var(--gold-hi);
+  }
+  .hotkey-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px;
+  }
+  .hotkey-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border-radius: 5px;
+    background: #100e0b;
+    border: 1px solid #2b2319;
+    font-size: 12px;
+    color: var(--text-soft);
+  }
+  kbd {
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--gold-hi);
+    background: linear-gradient(180deg, #252019, #171410);
+    border: 1px solid var(--border-hi);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 2px 6px;
+    white-space: nowrap;
+  }
 </style>
 </head>
 <body>
@@ -1332,7 +1469,7 @@
       </button>
       <button class="sm" id="btnRefreshPrices">
         <svg id="refreshIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-        Refresh Prices
+        <span id="refreshBtnTxt">Refresh Prices</span>
       </button>
     </div>
   </div>
@@ -1392,6 +1529,10 @@
       <button class="nav-tab" data-tab="shots" id="navShots" aria-pressed="false">Screenshots &amp; Diag</button>
       <button class="nav-tab" data-tab="runs" id="navRuns" aria-pressed="false">
         Map Runs <span class="nav-badge" id="runCount">0</span>
+      </button>
+      <button class="nav-tab" data-tab="settings" id="navSettings" aria-pressed="false">
+        Settings
+        <span class="dirty-dot" id="navSettingsDirtyDot" title="Unsaved changes"></span>
       </button>
     </nav>
   </section>
@@ -1793,6 +1934,186 @@
       </table>
     </div>
   </section>
+
+  <!-- ====================================================================== -->
+  <!-- TAB 5: SETTINGS -->
+  <!-- ====================================================================== -->
+  <section id="tabSettings" class="card hidden">
+    <div class="card-head">
+      <div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>Settings</h2>
+          <span class="pill warn hidden" id="settingsDirtyBadge">Unsaved changes</span>
+        </div>
+        <div class="hint">Configure league, active overlays, scan cadence, language, and optional PoB2 integration. Persists to settings.json.</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button class="primary" id="btnSaveSettings">Apply &amp; Save Settings</button>
+      </div>
+    </div>
+
+    <div class="validation-banner hidden" id="settingsValidationMsg" role="alert"></div>
+
+    <div class="settings-grid">
+      <!-- League & Market -->
+      <div class="tier-card">
+        <h3><span>League &amp; Market</span></h3>
+        <label class="field-stack">
+          <span>Active League</span>
+          <select id="setLeagueSelect" aria-label="Active PoE2 League">
+            <option value="Standard">Standard</option>
+          </select>
+        </label>
+        <label class="field-stack hidden" id="setLeagueCustomWrap">
+          <span>Custom League Name</span>
+          <input type="text" id="setLeagueCustom" maxlength="64" placeholder="Enter exact poe.ninja league name" autocomplete="off" />
+        </label>
+        <div class="field">
+          <span>Price Auto-Refresh (min)</span>
+          <div class="slider-control">
+            <input type="range" id="setPriceRefresh" min="1" max="60" step="1" aria-label="Price auto-refresh minutes" />
+            <span class="slider-val" id="setPriceRefreshVal">5m</span>
+          </div>
+        </div>
+        <div class="freshness-row">
+          <span id="setPriceFreshness">Waiting for poe.ninja prices...</span>
+          <button class="sm" id="btnSettingsRefreshPrices" type="button">
+            <svg id="settingsRefreshIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            <span id="settingsRefreshTxt">Refresh Now</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Active Features -->
+      <div class="tier-card">
+        <h3><span>Active Features</span></h3>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Auto Stash Value Overlay</strong>
+            <span>Price &amp; sum specialty stash tabs live</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setAutoStash" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Auto Ritual Favours Overlay</strong>
+            <span>Overlay Divine values on Ritual Altar rewards</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setAutoRitual" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Per-Map Run Tracker</strong>
+            <span>Client.txt zone timer + inventory bag loot diff</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setAutoMapRuns" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Rare Item Check Hotkey (Alt+C)</strong>
+            <span>Query Trade2 estimate for copied rare item</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setEnableRareCheck" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Trade2 In-Person Listings Only</strong>
+            <span>Restrict Alt+C rare queries to in-person trades</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setTradeInPerson" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+        <label class="switch-row">
+          <span class="switch-label">
+            <strong>Start Minimized to System Tray</strong>
+            <span>Launch silently to tray on next startup</span>
+          </span>
+          <span class="switch">
+            <input type="checkbox" id="setStartMinimized" />
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
+
+      <!-- Performance & Language -->
+      <div class="tier-card">
+        <h3><span>Performance &amp; Language</span></h3>
+        <label class="field-stack">
+          <span>Game Language</span>
+          <select id="setLanguage" aria-label="PoE2 game language">
+            <option value="en">English (en)</option>
+            <option value="de">Deutsch (de)</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>Active Panel Glance Interval</span>
+          <div class="slider-control">
+            <input type="range" id="setGlanceMs" min="40" max="500" step="10" aria-label="Active panel glance interval ms" />
+            <span class="slider-val" id="setGlanceMsVal">50 ms</span>
+          </div>
+        </div>
+        <div class="field">
+          <span>Idle / In-Map Scan Interval</span>
+          <div class="slider-control">
+            <input type="range" id="setAutoMs" min="100" max="2000" step="50" aria-label="Idle scan interval ms" />
+            <span class="slider-val" id="setAutoMsVal">200 ms</span>
+          </div>
+        </div>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+          Active interval runs while a stash/ritual/panel overlay is visible; idle interval keeps CPU near 0% while mapping.
+        </div>
+      </div>
+
+      <!-- Optional PoB2 Integration -->
+      <div class="tier-card">
+        <h3><span>Optional PoB2 Upgrade Delta (Alt+C)</span></h3>
+        <label class="field-stack">
+          <span>pob2.exe Path (optional)</span>
+          <input type="text" id="setPob2Exe" placeholder="e.g. C:\PathOfBuilding2\pob2.exe" autocomplete="off" />
+        </label>
+        <label class="field-stack">
+          <span>Build XML Path (optional)</span>
+          <input type="text" id="setPob2BuildXml" placeholder="e.g. C:\Users\...\Builds\my-build.xml" autocomplete="off" />
+        </label>
+        <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
+          Leave blank if unused. CLI flags <code>--pob2-exe</code> and <code>--build-xml</code> override these paths when supplied.
+        </div>
+      </div>
+    </div>
+
+    <!-- Hotkeys Reference Card -->
+    <div class="hotkey-card">
+      <h3>In-Game Hotkeys Reference</h3>
+      <div class="hotkey-grid">
+        <div class="hotkey-item">
+          <span>Toggle HUD Overlay</span>
+          <span><kbd>Alt</kbd> + <kbd>F</kbd></span>
+        </div>
+        <div class="hotkey-item">
+          <span>HUD Screenshot &amp; Diagnostics</span>
+          <span><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></span>
+        </div>
+        <div class="hotkey-item">
+          <span>Rare Item Price &amp; PoB2 Check</span>
+          <span><kbd>Alt</kbd> + <kbd>C</kbd></span>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 
 <!-- LIGHTBOX MODAL -->
@@ -1891,6 +2212,12 @@
   let themeDirty = false;
   let serverThemeBaseline = null;
   let simNodes = [];
+
+  let settingsInitialized = false;
+  let settingsDirty = false;
+  let serverSettingsBaseline = null;
+  let lastAvailableLeaguesSig = '';
+  let availableLeaguesList = ['Standard'];
 
   let shotMode = 'hud';
   let splitPct = 50;
@@ -2018,6 +2345,17 @@
     return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   }
 
+  function fmtAgeShort(isoStr) {
+    if (!isoStr) return '';
+    const t = Date.parse(isoStr);
+    if (!Number.isFinite(t)) return '';
+    const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (sec < 60) return 'just now';
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 86400)}d ago`;
+  }
+
   function activeTheme() {
     return sanitizeTheme(latest?.theme);
   }
@@ -2078,15 +2416,16 @@
 
   // Tab Switching
   const TAB_TITLES = {
-    stash: ['Stash Tracker', 'See your full stash value, category breakdown, and live item ledger.'],
-    theme: ['HUD Colors & Thresholds', 'Customize the #5 Dual-Corner Direct2D overlay live with instant simulator preview.'],
-    shots: ['Screenshots & Diag Folder', 'Compare Clean Game vs Live HUD captures and inspect local diagnostic JSON files.'],
-    runs:  ['Map Runs Ledger', 'Current session profit pace, waystone & tablet modifiers, and itemized per-map loot deltas.']
+    stash:    ['Stash Tracker', 'See your full stash value, category breakdown, and live item ledger.'],
+    theme:    ['HUD Colors & Thresholds', 'Customize the #5 Dual-Corner Direct2D overlay live with instant simulator preview.'],
+    shots:    ['Screenshots & Diag Folder', 'Compare Clean Game vs Live HUD captures and inspect local diagnostic JSON files.'],
+    runs:     ['Map Runs Ledger', 'Current session profit pace, waystone & tablet modifiers, and itemized per-map loot deltas.'],
+    settings: ['Settings', 'Configure league, active overlays, scan cadence, language, and optional PoB2 integration.']
   };
 
   function showTab(name) {
     activeTab = name;
-    for (const t of ['stash', 'theme', 'shots', 'runs']) {
+    for (const t of ['stash', 'theme', 'shots', 'runs', 'settings']) {
       const cap = t[0].toUpperCase() + t.slice(1);
       $('tab' + cap).classList.toggle('hidden', t !== name);
       const navBtn = $('nav' + cap);
@@ -3561,6 +3900,267 @@
   }
 
   // =========================================================================
+  // TAB 5: SETTINGS (Dirty-Guarded Live Config & Real Price Refresh State)
+  // =========================================================================
+  function settingsFromSnapshot(d) {
+    const s = (d && d.settings) || {};
+    const clamp = (v, fb, lo, hi) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fb;
+      return Math.min(hi, Math.max(lo, Math.round(n)));
+    };
+    const rawGlanceMs = s.glanceIntervalSeconds != null ? s.glanceIntervalSeconds * 1000 : 50;
+    const rawAutoMs = s.autoIntervalSeconds != null ? s.autoIntervalSeconds * 1000 : 200;
+    const lang = (typeof s.language === 'string' && s.language.toLowerCase() === 'de') ? 'de' : 'en';
+    return {
+      league: (d?.league || s.league || 'Standard').trim() || 'Standard',
+      language: lang,
+      autoStash: s.autoStash !== false,
+      autoRitual: s.autoRitual !== false,
+      autoMapRuns: s.autoMapRuns !== false,
+      enableRareCheck: s.enableRareCheck !== false,
+      tradeInPerson: Boolean(s.tradeInPerson),
+      startMinimized: Boolean(s.startMinimized),
+      glanceIntervalMs: clamp(rawGlanceMs, 50, 40, 500),
+      autoIntervalMs: clamp(rawAutoMs, 200, 100, 2000),
+      priceRefreshMinutes: clamp(s.priceRefreshMinutes, 5, 1, 60),
+      pob2Exe: (typeof s.pob2Exe === 'string' && s.pob2Exe.trim()) ? s.pob2Exe.trim() : null,
+      pob2BuildXml: (typeof s.pob2BuildXml === 'string' && s.pob2BuildXml.trim()) ? s.pob2BuildXml.trim() : null
+    };
+  }
+
+  function populateLeagueDropdown(leagues, currentLeague) {
+    const list = Array.isArray(leagues) && leagues.length ? [...leagues] : ['Standard'];
+    if (currentLeague && !list.includes(currentLeague)) {
+      list.push(currentLeague);
+    }
+    const sig = list.join('|');
+    if (sig === lastAvailableLeaguesSig) return;
+    lastAvailableLeaguesSig = sig;
+    availableLeaguesList = list;
+
+    const sel = $('setLeagueSelect');
+    const prevVal = sel.value;
+    const prevWasCustom = prevVal === '__custom__';
+    sel.innerHTML =
+      list.map(lg => `<option value="${esc(lg)}">${esc(lg)}</option>`).join('') +
+      '<option value="__custom__">Custom league...</option>';
+    if (settingsDirty) {
+      if (prevWasCustom) sel.value = '__custom__';
+      else if (list.includes(prevVal)) sel.value = prevVal;
+      else sel.value = '__custom__';
+    } else if (currentLeague && list.includes(currentLeague)) {
+      sel.value = currentLeague;
+    }
+  }
+
+  function setSettingsDirty(dirty) {
+    settingsDirty = dirty;
+    $('settingsDirtyBadge').classList.toggle('hidden', !dirty);
+    $('navSettingsDirtyDot').classList.toggle('show', dirty);
+  }
+
+  function loadSettingsInputs(cfg, markBaseline = false) {
+    const sel = $('setLeagueSelect');
+    if (availableLeaguesList.includes(cfg.league)) {
+      sel.value = cfg.league;
+      $('setLeagueCustom').value = '';
+      $('setLeagueCustomWrap').classList.add('hidden');
+    } else {
+      sel.value = '__custom__';
+      $('setLeagueCustom').value = cfg.league;
+      $('setLeagueCustomWrap').classList.remove('hidden');
+    }
+    $('setPriceRefresh').value = String(cfg.priceRefreshMinutes);
+    $('setAutoStash').checked = Boolean(cfg.autoStash);
+    $('setAutoRitual').checked = Boolean(cfg.autoRitual);
+    $('setAutoMapRuns').checked = Boolean(cfg.autoMapRuns);
+    $('setEnableRareCheck').checked = Boolean(cfg.enableRareCheck);
+    $('setTradeInPerson').checked = Boolean(cfg.tradeInPerson);
+    $('setStartMinimized').checked = Boolean(cfg.startMinimized);
+    $('setLanguage').value = cfg.language === 'de' ? 'de' : 'en';
+    $('setGlanceMs').value = String(cfg.glanceIntervalMs);
+    $('setAutoMs').value = String(cfg.autoIntervalMs);
+    $('setPob2Exe').value = cfg.pob2Exe || '';
+    $('setPob2BuildXml').value = cfg.pob2BuildXml || '';
+
+    if (markBaseline) {
+      serverSettingsBaseline = { ...cfg };
+      setSettingsDirty(false);
+    }
+    updateSettingsUi(false);
+  }
+
+  function validateSettingsFormRaw() {
+    const errors = [];
+    const selVal = $('setLeagueSelect').value;
+    const isCustom = selVal === '__custom__';
+    $('setLeagueCustomWrap').classList.toggle('hidden', !isCustom);
+    const league = (isCustom ? $('setLeagueCustom').value : selVal).trim();
+    if (!league || league.length > 64) {
+      errors.push('League name must be between 1 and 64 characters.');
+    }
+
+    const language = $('setLanguage').value === 'de' ? 'de' : 'en';
+    const glanceIntervalMs = Math.round(Number($('setGlanceMs').value));
+    const autoIntervalMs = Math.round(Number($('setAutoMs').value));
+    const priceRefreshMinutes = Math.round(Number($('setPriceRefresh').value));
+    if (!Number.isFinite(glanceIntervalMs) || glanceIntervalMs < 40 || glanceIntervalMs > 500) {
+      errors.push('Active Panel Glance Interval must be between 40 and 500 ms.');
+    }
+    if (!Number.isFinite(autoIntervalMs) || autoIntervalMs < 100 || autoIntervalMs > 2000) {
+      errors.push('Idle / In-Map Scan Interval must be between 100 and 2000 ms.');
+    }
+    if (!Number.isFinite(priceRefreshMinutes) || priceRefreshMinutes < 1 || priceRefreshMinutes > 60) {
+      errors.push('Price Auto-Refresh must be between 1 and 60 minutes.');
+    }
+
+    const trimOpt = id => {
+      const v = $(id).value.trim();
+      return v.length ? v : null;
+    };
+
+    const payload = {
+      league,
+      language,
+      autoStash: $('setAutoStash').checked,
+      autoRitual: $('setAutoRitual').checked,
+      autoMapRuns: $('setAutoMapRuns').checked,
+      enableRareCheck: $('setEnableRareCheck').checked,
+      tradeInPerson: $('setTradeInPerson').checked,
+      startMinimized: $('setStartMinimized').checked,
+      glanceIntervalMs: Number.isFinite(glanceIntervalMs) ? glanceIntervalMs : 50,
+      autoIntervalMs: Number.isFinite(autoIntervalMs) ? autoIntervalMs : 200,
+      priceRefreshMinutes: Number.isFinite(priceRefreshMinutes) ? priceRefreshMinutes : 5,
+      pob2Exe: trimOpt('setPob2Exe'),
+      pob2BuildXml: trimOpt('setPob2BuildXml')
+    };
+    return { valid: errors.length === 0, errors, payload };
+  }
+
+  function settingsPayloadEqual(a, b) {
+    if (!a || !b) return false;
+    return a.league === b.league &&
+      a.language === b.language &&
+      a.autoStash === b.autoStash &&
+      a.autoRitual === b.autoRitual &&
+      a.autoMapRuns === b.autoMapRuns &&
+      a.enableRareCheck === b.enableRareCheck &&
+      a.tradeInPerson === b.tradeInPerson &&
+      a.startMinimized === b.startMinimized &&
+      a.glanceIntervalMs === b.glanceIntervalMs &&
+      a.autoIntervalMs === b.autoIntervalMs &&
+      a.priceRefreshMinutes === b.priceRefreshMinutes &&
+      (a.pob2Exe || null) === (b.pob2Exe || null) &&
+      (a.pob2BuildXml || null) === (b.pob2BuildXml || null);
+  }
+
+  function updateSettingsUi(checkDirty = true) {
+    const { valid, errors, payload } = validateSettingsFormRaw();
+    $('setPriceRefreshVal').textContent = `${payload.priceRefreshMinutes}m`;
+    $('setGlanceMsVal').textContent = `${payload.glanceIntervalMs} ms`;
+    $('setAutoMsVal').textContent = `${payload.autoIntervalMs} ms`;
+
+    const banner = $('settingsValidationMsg');
+    if (!valid) {
+      banner.textContent = errors[0];
+      banner.classList.remove('hidden');
+      $('btnSaveSettings').disabled = true;
+    } else {
+      banner.classList.add('hidden');
+      $('btnSaveSettings').disabled = false;
+    }
+
+    if (checkDirty && serverSettingsBaseline) {
+      setSettingsDirty(!settingsPayloadEqual(payload, serverSettingsBaseline));
+    }
+  }
+
+  async function saveSettings() {
+    const { valid, errors, payload } = validateSettingsFormRaw();
+    if (!valid) {
+      toast(errors[0], 'err');
+      return;
+    }
+    const leagueChanged = serverSettingsBaseline && serverSettingsBaseline.league !== payload.league;
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Poe2-Hud': '1'
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        try {
+          const j = await res.json();
+          if (j && j.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      serverSettingsBaseline = { ...payload };
+      setSettingsDirty(false);
+      if (leagueChanged) {
+        setRefreshingButtons(true);
+        toast(`Switched league to ${payload.league} — fetching poe.ninja prices...`);
+      } else {
+        toast('Settings saved & applied live!');
+      }
+      setTimeout(() => poll(false), 200);
+    } catch (e) {
+      toast('Failed to save settings: ' + e.message, 'err');
+    }
+  }
+
+  function setRefreshingButtons(isRefreshing) {
+    const topBtn = $('btnRefreshPrices');
+    const topIc = $('refreshIcon');
+    const topTxt = $('refreshBtnTxt');
+    topBtn.disabled = isRefreshing;
+    topIc.classList.toggle('spin', isRefreshing);
+    topTxt.textContent = isRefreshing ? 'Refreshing...' : 'Refresh Prices';
+
+    const setBtn = $('btnSettingsRefreshPrices');
+    const setIc = $('settingsRefreshIcon');
+    const setTxt = $('settingsRefreshTxt');
+    setBtn.disabled = isRefreshing;
+    setIc.classList.toggle('spin', isRefreshing);
+    setTxt.textContent = isRefreshing ? 'Refreshing...' : 'Refresh Now';
+  }
+
+  function updatePriceStatusUi(d) {
+    const refreshing = Boolean(d.prices_refreshing);
+    setRefreshingButtons(refreshing);
+
+    const age = fmtAgeShort(d.prices_updated_at);
+    if (d.ex_per_div) {
+      const rateCore = `1d = ${Math.round(d.ex_per_div)} ex / ${(d.chaos_per_div || 0).toFixed(1)} c`;
+      $('ratesTxt').textContent = age ? `${rateCore} · ${age}` : rateCore;
+    } else {
+      $('ratesTxt').textContent = refreshing ? 'Refreshing rates...' : 'Loading rates...';
+    }
+
+    const freshEl = $('setPriceFreshness');
+    if (refreshing) {
+      freshEl.textContent = 'Refreshing prices from poe.ninja...';
+    } else if (age) {
+      freshEl.textContent = `Prices updated ${age} (${d.price_items || 0} items)`;
+    } else {
+      freshEl.textContent = 'Prices not loaded yet.';
+    }
+  }
+
+  async function triggerPriceRefresh() {
+    setRefreshingButtons(true);
+    const ok = await postCmd('/api/refresh-prices', 'Refreshing poe.ninja prices in background...');
+    if (!ok) {
+      setRefreshingButtons(Boolean(latest?.prices_refreshing));
+    }
+  }
+
+  // =========================================================================
   // POLLING LOOP (Offline Detection + Non-Destructive Sync)
   // =========================================================================
   function setOfflineUi() {
@@ -3586,9 +4186,7 @@
       $('attachDot').className = 'status-dot ' + (d.poe_attached ? 'on' : 'off');
       $('attachTxt').textContent = d.poe_attached ? 'PoE2 Attached' : 'Waiting for PoE2';
       $('leagueTxt').textContent = d.league || 'Standard';
-      $('ratesTxt').textContent = d.ex_per_div
-        ? `1d = ${Math.round(d.ex_per_div)} ex / ${(d.chaos_per_div || 0).toFixed(1)} c`
-        : 'Loading rates...';
+      updatePriceStatusUi(d);
       $('zoneTxt').textContent = 'Zone: ' + (d.current_zone || '-');
 
       if (d.last_draw_ms != null) {
@@ -3615,6 +4213,16 @@
         } else if (!themeDirty && !themePayloadEqual(incoming, serverThemeBaseline)) {
           loadThemeInputs(d.theme, d.floor_div || 0, true);
         }
+      }
+
+      // Sync Settings inputs ONLY on initial load or when clean (never clobber active edits!)
+      const incomingSettings = settingsFromSnapshot(d);
+      populateLeagueDropdown(d.available_leagues, incomingSettings.league);
+      if (!settingsInitialized) {
+        settingsInitialized = true;
+        loadSettingsInputs(incomingSettings, true);
+      } else if (!settingsDirty && !settingsPayloadEqual(incomingSettings, serverSettingsBaseline)) {
+        loadSettingsInputs(incomingSettings, true);
       }
 
       renderHistory(d.history, d.state?.stash, d.state?.stash_total_div || 0);
@@ -3644,12 +4252,22 @@
   $('btnCaptureTab').addEventListener('click', takeScreenshot);
   $('btnToggleHud').addEventListener('click', () => postCmd('/api/toggle', 'Toggled live PoE2 HUD'));
   $('btnOpenDiagTab').addEventListener('click', () => postCmd('/api/open-diag', 'Opened diag folder in Explorer'));
-  $('btnRefreshPrices').addEventListener('click', async () => {
-    const ic = $('refreshIcon');
-    ic.classList.add('spin');
-    await postCmd('/api/refresh-prices', 'Refreshing poe.ninja prices in background...');
-    setTimeout(() => ic.classList.remove('spin'), 900);
-  });
+  $('btnRefreshPrices').addEventListener('click', triggerPriceRefresh);
+  $('btnSettingsRefreshPrices').addEventListener('click', triggerPriceRefresh);
+
+  // Settings tab controls
+  const settingsInputIds = [
+    'setLeagueSelect', 'setLeagueCustom', 'setPriceRefresh',
+    'setAutoStash', 'setAutoRitual', 'setAutoMapRuns',
+    'setEnableRareCheck', 'setTradeInPerson', 'setStartMinimized',
+    'setLanguage', 'setGlanceMs', 'setAutoMs',
+    'setPob2Exe', 'setPob2BuildXml'
+  ];
+  for (const id of settingsInputIds) {
+    $(id).addEventListener('input', () => updateSettingsUi(true));
+    $(id).addEventListener('change', () => updateSettingsUi(true));
+  }
+  $('btnSaveSettings').addEventListener('click', saveSettings);
 
   // Main navigation tabs
   document.querySelectorAll('.nav-tab').forEach(btn => {
@@ -3868,6 +4486,7 @@
   // Build simulator DOM once, initialize with defaults, then start polling
   initSimulator();
   loadThemeInputs(THEME_PRESETS.default.theme, THEME_PRESETS.default.floorDiv, false);
+  loadSettingsInputs(settingsFromSnapshot(null), false);
   poll(true);
   setInterval(() => poll(false), 1800);
 })();

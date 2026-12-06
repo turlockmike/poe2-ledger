@@ -7,15 +7,28 @@ use std::sync::Mutex;
 
 pub struct WinRtOcr {
     lock: Mutex<()>,
-    language: String,
+    language: Mutex<String>,
 }
 
 impl WinRtOcr {
     pub fn new(language: impl Into<String>) -> Self {
         Self {
             lock: Mutex::new(()),
-            language: language.into(),
+            language: Mutex::new(language.into()),
         }
+    }
+
+    /// Update the active OCR language (`"en"` / `"de"`) at runtime without restarting.
+    pub fn set_language(&self, lang: impl Into<String>) {
+        let mut guard = self.language.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = lang.into();
+    }
+
+    pub fn language(&self) -> String {
+        self.language
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -28,12 +41,13 @@ impl OcrProvider for WinRtOcr {
         use windows::Storage::Streams::DataWriter;
         use windows::core::HSTRING;
 
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if bgr.is_empty() {
             return Ok(Vec::new());
         }
 
-        let lang_tag = match self.language.as_str() {
+        let current_lang = self.language();
+        let lang_tag = match current_lang.as_str() {
             "de" => "de-DE",
             _ => "en-US",
         };

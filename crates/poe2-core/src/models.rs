@@ -134,20 +134,43 @@ impl GameView {
     }
 
     /// Normalize a full captured BGR frame to 1440p reference resolution.
-    pub fn normalize(&self, frame: &ImageBgr) -> ImageBgr {
-        let cropped = if self.crop_left > 0 || self.crop_w != frame.width as i32 {
-            frame.crop(Rect::new(self.crop_left, 0, self.crop_w, frame.height as i32))
+    /// Returns `Cow::Borrowed(frame)` with zero copy when already at 1440p with `crop_left == 0`.
+    pub fn normalize<'a>(&self, frame: &'a ImageBgr) -> std::borrow::Cow<'a, ImageBgr> {
+        let needs_crop = self.crop_left > 0 || self.crop_w != frame.width as i32;
+        if !needs_crop
+            && self.up == self.down
+            && frame.width as i32 == self.ref_w
+            && frame.height as i32 == self.ref_h
+        {
+            return std::borrow::Cow::Borrowed(frame);
+        }
+        let cropped = if needs_crop {
+            std::borrow::Cow::Owned(frame.crop(Rect::new(
+                self.crop_left,
+                0,
+                self.crop_w,
+                frame.height as i32,
+            )))
         } else {
-            frame.clone()
+            std::borrow::Cow::Borrowed(frame)
         };
-        if self.up == self.down && cropped.width as i32 == self.ref_w && cropped.height as i32 == self.ref_h {
+        if self.up == self.down
+            && cropped.width as i32 == self.ref_w
+            && cropped.height as i32 == self.ref_h
+        {
             return cropped;
         }
-        if self.up > self.down {
-            resize_bgr(&cropped, self.ref_w as usize, self.ref_h as usize, Interpolation::Area)
+        let resized = if self.up > self.down {
+            resize_bgr(
+                &cropped,
+                self.ref_w as usize,
+                self.ref_h as usize,
+                Interpolation::Area,
+            )
         } else {
             resize_bgr_cubic(&cropped, self.ref_w as usize, self.ref_h as usize)
-        }
+        };
+        std::borrow::Cow::Owned(resized)
     }
 }
 
@@ -405,6 +428,8 @@ pub struct HudLabel {
 pub struct HudScene {
     pub screen: PixelBox,
     pub scale: f64,
+    #[serde(default)]
+    pub crop_left: i32,
     pub labels: Vec<HudLabel>,
     pub summary_lines: Vec<String>,
     /// Optional explicit anchor box (1440p ref coords) for the summary pill (e.g. Stash header).

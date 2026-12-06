@@ -7,14 +7,15 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const USER_AGENT: &str = "poe2pricer/2.0.0-rust (+https://github.com/turlockmike/poe2pricer)";
 
 pub const EXCHANGE_TYPES: &[&str] = &[
-    "Ritual",
     "Currency",
+    "Ritual",
     "Fragments",
     "Essences",
     "SoulCores",
@@ -325,21 +326,37 @@ impl NinjaClient {
         }
     }
 
-    pub fn default_league(&self) -> anyhow::Result<String> {
+    pub fn list_leagues(&self) -> anyhow::Result<Vec<String>> {
         let url = format!("{}/poe2/api/economy/leagues", Self::BASE);
         let cache = self.cache_dir.join("leagues.json");
-        let body = self.get_cached(&url, &cache, false)?;
+        let (body, _) = self.get_cached(&url, &cache, false)?;
         let arr: Vec<serde_json::Value> = serde_json::from_str(&body)?;
+        let mut out = Vec::new();
         for item in &arr {
             if let Some(name) = item.get("name").and_then(|n| n.as_str())
-                && !name.starts_with("HC ")
-                && name != "Standard"
-                && name != "Hardcore"
+                && !name.is_empty()
+                && !out.iter().any(|existing: &String| existing == name)
             {
-                return Ok(name.to_string());
+                out.push(name.to_string());
             }
         }
-        Ok("Standard".to_string())
+        if out.is_empty() {
+            out.push("Standard".to_string());
+        }
+        Ok(out)
+    }
+
+    pub fn default_league(&self) -> anyhow::Result<String> {
+        let leagues = self.list_leagues()?;
+        for name in &leagues {
+            if !name.starts_with("HC ") && name != "Standard" && name != "Hardcore" {
+                return Ok(name.clone());
+            }
+        }
+        Ok(leagues
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Standard".to_string()))
     }
 
     pub fn fetch_book(&self, league: &str, force_refresh: bool) -> anyhow::Result<PriceBook> {
@@ -351,6 +368,7 @@ impl NinjaClient {
         let league_dir = self.cache_dir.join(&safe_league);
         std::fs::create_dir_all(&league_dir)?;
         let enc_league = url_encode(league);
+        let mut latest_fetched: Option<DateTime<Utc>> = None;
 
         for &cat in EXCHANGE_TYPES {
             let url = format!(
@@ -358,8 +376,10 @@ impl NinjaClient {
                 Self::BASE
             );
             let cache = league_dir.join(format!("{cat}.json"));
-            if let Ok(body) = self.get_cached(&url, &cache, force_refresh) {
-                let _ = book.parse_exchange_json(cat, &body);
+            if let Ok((body, ts)) = self.get_cached(&url, &cache, force_refresh)
+                && book.parse_exchange_json(cat, &body).is_ok()
+            {
+                latest_fetched = Some(latest_fetched.map_or(ts, |prev| prev.max(ts)));
             }
         }
         for &cat in UNIQUE_TYPES {
@@ -368,15 +388,26 @@ impl NinjaClient {
                 Self::BASE
             );
             let cache = league_dir.join(format!("{cat}.json"));
-            if let Ok(body) = self.get_cached(&url, &cache, force_refresh) {
-                let _ = book.parse_uniques_json(cat, &body);
+            if let Ok((body, ts)) = self.get_cached(&url, &cache, force_refresh)
+                && book.parse_uniques_json(cat, &body).is_ok()
+            {
+                latest_fetched = Some(latest_fetched.map_or(ts, |prev| prev.max(ts)));
             }
         }
-        book.fetched_at = Some(Utc::now());
+        book.fetched_at = if book.by_name.is_empty() {
+            None
+        } else {
+            latest_fetched
+        };
         Ok(book)
     }
 
-    fn get_cached(&self, url: &str, cache_path: &Path, force: bool) -> anyhow::Result<String> {
+    fn get_cached(
+        &self,
+        url: &str,
+        cache_path: &Path,
+        force: bool,
+    ) -> anyhow::Result<(String, DateTime<Utc>)> {
         let existing: Option<CachedBody> = std::fs::read_to_string(cache_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
@@ -384,7 +415,7 @@ impl NinjaClient {
             && let Some(ref c) = existing
             && (Utc::now() - c.fetched_at).to_std().unwrap_or(Self::TTL) < Self::TTL
         {
-            return Ok(c.body.clone());
+            return Ok((c.body.clone(), c.fetched_at));
         }
 
         // Enforce 1s spacing between live poe.ninja requests
@@ -410,9 +441,10 @@ impl NinjaClient {
                 if status == 304
                     && let Some(mut c) = existing
                 {
-                    c.fetched_at = Utc::now();
+                    let now = Utc::now();
+                    c.fetched_at = now;
                     let _ = atomic_write_json(cache_path, &c);
-                    return Ok(c.body);
+                    return Ok((c.body, now));
                 }
                 let etag = resp
                     .headers()
@@ -420,17 +452,18 @@ impl NinjaClient {
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
                 let body = resp.body_mut().read_to_string()?;
+                let now = Utc::now();
                 let entry = CachedBody {
-                    fetched_at: Utc::now(),
+                    fetched_at: now,
                     etag,
                     body: body.clone(),
                 };
                 let _ = atomic_write_json(cache_path, &entry);
-                Ok(body)
+                Ok((body, now))
             }
             Err(e) => {
                 if let Some(c) = existing {
-                    Ok(c.body)
+                    Ok((c.body, c.fetched_at))
                 } else {
                     Err(e.into())
                 }
@@ -442,7 +475,7 @@ impl NinjaClient {
 // ----------------------------------------------------------------------------- Trade2 Client (rate limited, securable)
 
 #[derive(Debug, Clone)]
-struct RateBucket {
+pub struct RateBucket {
     rules: Vec<(usize, Duration)>,
     hits: VecDeque<Instant>,
     blocked_until: Option<Instant>,
@@ -459,7 +492,15 @@ impl Default for RateBucket {
 }
 
 impl RateBucket {
-    fn update_from_header(&mut self, header: &str) {
+    pub fn with_rules(rules: Vec<(usize, Duration)>) -> Self {
+        Self {
+            rules,
+            hits: VecDeque::new(),
+            blocked_until: None,
+        }
+    }
+
+    pub fn update_from_header(&mut self, header: &str) {
         let mut parsed = Vec::new();
         for part in header.split(',') {
             let cols: Vec<&str> = part.trim().split(':').collect();
@@ -474,34 +515,67 @@ impl RateBucket {
         }
     }
 
-    fn wait_needed(&mut self) -> Duration {
-        let now = Instant::now();
+    pub fn block_for(&mut self, dur: Duration) {
+        self.block_until(Instant::now() + dur);
+    }
+
+    pub fn block_until(&mut self, until: Instant) {
+        self.blocked_until = Some(match self.blocked_until {
+            Some(prev) => prev.max(until),
+            None => until,
+        });
+    }
+
+    pub fn wait_needed(&mut self) -> Duration {
+        self.wait_needed_at(Instant::now())
+    }
+
+    pub fn wait_needed_at(&mut self, now: Instant) -> Duration {
         let mut wait = Duration::ZERO;
         if let Some(until) = self.blocked_until
             && until > now
         {
             wait = wait.max(until - now);
         }
+        let max_window = self
+            .rules
+            .iter()
+            .map(|&(_, w)| w)
+            .max()
+            .unwrap_or(Duration::ZERO);
+        while self
+            .hits
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) >= max_window)
+        {
+            self.hits.pop_front();
+        }
         for &(max, window) in &self.rules {
-            while self
-                .hits
-                .front()
-                .is_some_and(|&t| now.duration_since(t) >= window)
-            {
-                self.hits.pop_front();
+            if max == 0 {
+                continue;
             }
-            if self.hits.len() >= max
-                && let Some(&oldest) = self.hits.get(self.hits.len() - max)
+            let mut in_window = self
+                .hits
+                .iter()
+                .copied()
+                .filter(|&t| now.saturating_duration_since(t) < window);
+            let count = in_window.clone().count();
+            if count >= max
+                && let Some(oldest) = in_window.nth(count - max)
             {
-                let rem = window.saturating_sub(now.duration_since(oldest));
+                let rem = window.saturating_sub(now.saturating_duration_since(oldest));
                 wait = wait.max(rem);
             }
         }
         wait
     }
 
-    fn record_hit(&mut self) {
-        self.hits.push_back(Instant::now());
+    pub fn record_hit(&mut self) {
+        self.record_hit_at(Instant::now());
+    }
+
+    pub fn record_hit_at(&mut self, now: Instant) {
+        self.hits.push_back(now);
     }
 }
 
@@ -536,6 +610,7 @@ impl TradeClient {
         let cfg = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(USER_AGENT)
+            .http_status_as_error(false)
             .build();
         Self {
             agent: cfg.into(),
@@ -608,6 +683,23 @@ impl TradeClient {
                 .search_limit
                 .update_from_header(hdr);
         }
+        let s_status = sresp.status().as_u16();
+        if s_status == 429 {
+            let retry_s = parse_retry_after_secs(
+                sresp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
+            )
+            .unwrap_or(60);
+            self.state
+                .lock()
+                .unwrap()
+                .search_limit
+                .block_for(Duration::from_secs(retry_s));
+            anyhow::bail!("trade search rate limited (429), retry after {retry_s}s");
+        }
+        if !(200..300).contains(&s_status) {
+            self.trip_failure();
+            anyhow::bail!("trade search HTTP {s_status}");
+        }
         let sjson: serde_json::Value = sresp.body_mut().read_json()?;
         let Some(qid) = sjson.get("id").and_then(|x| x.as_str()) else {
             return Ok(None);
@@ -664,6 +756,23 @@ impl TradeClient {
                 .unwrap()
                 .fetch_limit
                 .update_from_header(hdr);
+        }
+        let f_status = fresp.status().as_u16();
+        if f_status == 429 {
+            let retry_s = parse_retry_after_secs(
+                fresp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
+            )
+            .unwrap_or(60);
+            self.state
+                .lock()
+                .unwrap()
+                .fetch_limit
+                .block_for(Duration::from_secs(retry_s));
+            anyhow::bail!("trade fetch rate limited (429), retry after {retry_s}s");
+        }
+        if !(200..300).contains(&f_status) {
+            self.trip_failure();
+            anyhow::bail!("trade fetch HTTP {f_status}");
         }
         let fjson: serde_json::Value = fresp.body_mut().read_json()?;
         let static_map = self.state.lock().unwrap().static_currencies.clone();
@@ -725,6 +834,7 @@ impl TradeClient {
         }
         let url = format!("{}/api/trade2/data/static", Self::BASE);
         if let Ok(mut resp) = self.agent.get(&url).header("Accept", "application/json").call()
+            && resp.status().as_u16() == 200
             && let Ok(v) = resp.body_mut().read_json::<serde_json::Value>()
             && let Some(groups) = v.get("result").and_then(|r| r.as_array())
         {
@@ -769,15 +879,43 @@ pub fn lower_with_tolerance(value: i32, pct: i32) -> i32 {
     }
 }
 
-pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn parse_retry_after_secs(header: Option<&str>) -> Option<u64> {
+    header
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+}
+
+pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.part");
-    let data = serde_json::to_string_pretty(value)?;
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let tmp = path.with_file_name(format!("{fname}.part.{pid}.{seq}"));
     std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(last_err.unwrap().into())
+}
+
+pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
+    let data = serde_json::to_string_pretty(value)?;
+    atomic_write_bytes(path, data.as_bytes())
 }
 
 pub fn url_encode(s: &str) -> String {

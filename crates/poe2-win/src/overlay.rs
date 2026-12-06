@@ -21,7 +21,8 @@ pub mod win {
         D2D1_COLOR_SPACE_SRGB, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
         D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap1,
-        ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+        ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1RadialGradientBrush,
+        ID2D1SolidColorBrush,
     };
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     use windows::Win32::Graphics::Direct3D11::{
@@ -99,7 +100,17 @@ pub mod win {
         d2d_ctx: ID2D1DeviceContext,
         dwrite: IDWriteFactory,
         div_bitmap: Option<ID2D1Bitmap1>,
-        cached_sizes: (f32, f32, f32),
+        outline_brush: ID2D1SolidColorBrush,
+        unit_brush: ID2D1SolidColorBrush,
+        plate_bg_brush: ID2D1SolidColorBrush,
+        gold_border_brush: ID2D1SolidColorBrush,
+        white_brush: ID2D1SolidColorBrush,
+        low_brush: ID2D1SolidColorBrush,
+        mid_brush: ID2D1SolidColorBrush,
+        high_brush: ID2D1SolidColorBrush,
+        radial_brush: ID2D1RadialGradientBrush,
+        cached_theme_sizes: (f32, f32, f32),
+        cached_format_key: (f32, f32, f32, f32),
         fmt_small: IDWriteTextFormat,
         fmt_med: IDWriteTextFormat,
         fmt_large: IDWriteTextFormat,
@@ -215,6 +226,109 @@ pub mod win {
 
                 let div_bitmap = div_icon_path.and_then(|p| load_trimmed_d2d_bitmap(&d2d_ctx, p).ok());
 
+                // Pre-create static, theme, and radial vignette brushes once (zero COM churn per draw)
+                let outline_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.96,
+                    },
+                    None,
+                )?;
+                let unit_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.76,
+                        g: 0.79,
+                        b: 0.85,
+                        a: 0.85,
+                    },
+                    None,
+                )?;
+                let plate_bg_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.04,
+                        g: 0.05,
+                        b: 0.07,
+                        a: 0.88,
+                    },
+                    None,
+                )?;
+                let gold_border_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.95,
+                        g: 0.79,
+                        b: 0.41,
+                        a: 0.55,
+                    },
+                    None,
+                )?;
+                let white_brush = d2d_ctx.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 0.96,
+                        g: 0.94,
+                        b: 0.89,
+                        a: 1.0,
+                    },
+                    None,
+                )?;
+                let low_brush = d2d_ctx.CreateSolidColorBrush(
+                    &parse_hex_color("#adb0ba", 0.88),
+                    None,
+                )?;
+                let mid_brush = d2d_ctx.CreateSolidColorBrush(
+                    &parse_hex_color("#fff078", 1.0),
+                    None,
+                )?;
+                let high_brush = d2d_ctx.CreateSolidColorBrush(
+                    &parse_hex_color("#4df273", 1.0),
+                    None,
+                )?;
+                let grad_stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.76,
+                        },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.65,
+                        color: D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.34,
+                        },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        },
+                    },
+                ];
+                let stop_col = d2d_ctx.CreateGradientStopCollection(
+                    &grad_stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                )?;
+                let init_rprops = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    radiusX: 42.0,
+                    radiusY: 32.0,
+                    ..Default::default()
+                };
+                let radial_brush =
+                    d2d_ctx.CreateRadialGradientBrush(&init_rprops, None, &stop_col)?;
+
                 let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
                 let mk_fmt = |size: f32,
                               weight,
@@ -280,7 +394,17 @@ pub mod win {
                     d2d_ctx,
                     dwrite,
                     div_bitmap,
-                    cached_sizes: (10.0, 12.0, 13.5),
+                    outline_brush,
+                    unit_brush,
+                    plate_bg_brush,
+                    gold_border_brush,
+                    white_brush,
+                    low_brush,
+                    mid_brush,
+                    high_brush,
+                    radial_brush,
+                    cached_theme_sizes: (10.0, 12.0, 13.5),
+                    cached_format_key: (10.0, 12.0, 13.5, 1.0),
                     fmt_small,
                     fmt_med,
                     fmt_large,
@@ -317,6 +441,90 @@ pub mod win {
                 );
                 let _ = ShowWindow(self.hwnd, SW_SHOWNA);
 
+                let s = (scene.scale as f32).clamp(0.25, 4.0);
+                let crop_left = scene.crop_left as f32;
+
+                // Rebuild all 5 DirectWrite text formats scaled by `scene.scale` whenever
+                // theme font sizes or resolution scale change.
+                let want_theme = (
+                    scene.theme.low_size.clamp(8.0, 20.0),
+                    scene.theme.mid_size.clamp(8.0, 22.0),
+                    scene.theme.high_size.clamp(8.0, 24.0),
+                );
+                let want_key = (want_theme.0 * s, want_theme.1 * s, want_theme.2 * s, s);
+                let key_changed = (want_key.0 - self.cached_format_key.0).abs() > 1e-3
+                    || (want_key.1 - self.cached_format_key.1).abs() > 1e-3
+                    || (want_key.2 - self.cached_format_key.2).abs() > 1e-3
+                    || (want_key.3 - self.cached_format_key.3).abs() > 1e-3;
+                if key_changed {
+                    let mk = |sz: f32,
+                              weight,
+                              halign,
+                              valign|
+                     -> anyhow::Result<IDWriteTextFormat> {
+                        let f = self.dwrite.CreateTextFormat(
+                            w!("Segoe UI"),
+                            None,
+                            weight,
+                            DWRITE_FONT_STYLE_NORMAL,
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            sz.max(4.0),
+                            w!("en-US"),
+                        )?;
+                        f.SetTextAlignment(halign)?;
+                        f.SetParagraphAlignment(valign)?;
+                        Ok(f)
+                    };
+                    if let (Ok(fs), Ok(fm), Ok(fl), Ok(fu), Ok(fsum)) = (
+                        mk(
+                            want_key.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+                        ),
+                        mk(
+                            want_key.1,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+                        ),
+                        mk(
+                            want_key.2,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_FAR,
+                        ),
+                        mk(
+                            9.5 * s,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                        ),
+                        mk(
+                            12.0 * s,
+                            DWRITE_FONT_WEIGHT_BOLD,
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                        ),
+                    ) {
+                        self.fmt_small = fs;
+                        self.fmt_med = fm;
+                        self.fmt_large = fl;
+                        self.fmt_unit = fu;
+                        self.fmt_summary = fsum;
+                        self.cached_theme_sizes = want_theme;
+                        self.cached_format_key = want_key;
+                    }
+                }
+
+                // Update reusable theme brush colors in place
+                let low_color = parse_hex_color(&scene.theme.low_color, 0.88);
+                let mid_color = parse_hex_color(&scene.theme.mid_color, 1.0);
+                let high_color = parse_hex_color(&scene.theme.high_color, 1.0);
+                self.low_brush.SetColor(&low_color);
+                self.mid_brush.SetColor(&mid_color);
+                self.high_brush.SetColor(&high_color);
+
                 let surface: IDXGISurface = self.swap_chain.GetBuffer(0)?;
                 let props = D2D1_BITMAP_PROPERTIES1 {
                     pixelFormat: D2D1_PIXEL_FORMAT {
@@ -338,93 +546,8 @@ pub mod win {
                     a: 0.0,
                 }));
 
-                let outline_brush = self.d2d_ctx.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.96,
-                    },
-                    None,
-                )?;
-                let unit_brush = self.d2d_ctx.CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
-                        r: 0.76,
-                        g: 0.79,
-                        b: 0.85,
-                        a: 0.85,
-                    },
-                    None,
-                )?;
-                // Rebuild text formats dynamically if user edited tier font sizes
-                let want_sizes = (
-                    scene.theme.low_size.clamp(8.0, 20.0),
-                    scene.theme.mid_size.clamp(8.0, 22.0),
-                    scene.theme.high_size.clamp(8.0, 24.0),
-                );
-                if want_sizes != self.cached_sizes {
-                    let mk = |sz: f32, weight| -> anyhow::Result<IDWriteTextFormat> {
-                        let f = self.dwrite.CreateTextFormat(
-                            w!("Segoe UI"),
-                            None,
-                            weight,
-                            DWRITE_FONT_STYLE_NORMAL,
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            sz,
-                            w!("en-US"),
-                        )?;
-                        f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
-                        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_FAR)?;
-                        Ok(f)
-                    };
-                    if let (Ok(fs), Ok(fm), Ok(fl)) = (
-                        mk(want_sizes.0, DWRITE_FONT_WEIGHT_SEMI_BOLD),
-                        mk(want_sizes.1, DWRITE_FONT_WEIGHT_BOLD),
-                        mk(want_sizes.2, DWRITE_FONT_WEIGHT_BOLD),
-                    ) {
-                        self.fmt_small = fs;
-                        self.fmt_med = fm;
-                        self.fmt_large = fl;
-                        self.cached_sizes = want_sizes;
-                    }
-                }
-
-                let grey_brush = self
-                    .d2d_ctx
-                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.low_color, 0.88), None)?;
-                let yellow_brush = self
-                    .d2d_ctx
-                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.mid_color, 1.0), None)?;
-                let green_brush = self
-                    .d2d_ctx
-                    .CreateSolidColorBrush(&parse_hex_color(&scene.theme.high_color, 1.0), None)?;
-
-                let grad_stops = [
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.76 },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.65,
-                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 },
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
-                    },
-                ];
-                let stop_col = self.d2d_ctx.CreateGradientStopCollection(
-                    &grad_stops,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
-                )?;
-
-                let s = scene.scale as f32;
                 for lbl in &scene.labels {
-                    let x0 = lbl.bounds.x as f32 * s;
+                    let x0 = lbl.bounds.x as f32 * s + crop_left;
                     let y0 = lbl.bounds.y as f32 * s;
                     let w = lbl.bounds.width as f32 * s;
                     let h = lbl.bounds.height as f32 * s;
@@ -436,40 +559,35 @@ pub mod win {
                         right: x0 + w - 2.0 * s,
                         bottom: y0 + h - 1.0 * s,
                     };
-                    let mut rprops = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        radiusX: 42.0 * s,
-                        radiusY: 32.0 * s,
-                        ..Default::default()
-                    };
-                    rprops.center.X = x0 + 18.0 * s;
-                    rprops.center.Y = y0 + h - 9.0 * s;
-                    if let Ok(rbrush) =
-                        self.d2d_ctx
-                            .CreateRadialGradientBrush(&rprops, None, &stop_col)
-                    {
-                        self.d2d_ctx.PushAxisAlignedClip(&vig_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                        self.d2d_ctx.FillRectangle(&vig_rect, &rbrush);
-                        self.d2d_ctx.PopAxisAlignedClip();
-                    }
+                    let mut center = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES::default().center;
+                    center.X = x0 + 18.0 * s;
+                    center.Y = y0 + h - 9.0 * s;
+                    self.radial_brush.SetCenter(center);
+                    self.radial_brush.SetRadiusX(42.0 * s);
+                    self.radial_brush.SetRadiusY(32.0 * s);
+                    self.d2d_ctx
+                        .PushAxisAlignedClip(&vig_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    self.d2d_ctx.FillRectangle(&vig_rect, &self.radial_brush);
+                    self.d2d_ctx.PopAxisAlignedClip();
 
                     // 3-tier progressive scaling driven by user's custom HudTheme
                     let (icon_sz, text_fmt, fg_brush, icon_alpha) = match lbl.tier {
                         PriceTier::Low | PriceTier::Normal => (
-                            (self.cached_sizes.0 + 0.5) * s,
+                            (self.cached_theme_sizes.0 + 0.5) * s,
                             &self.fmt_small,
-                            &grey_brush,
+                            &self.low_brush,
                             0.84f32,
                         ),
                         PriceTier::High => (
-                            (self.cached_sizes.1 + 0.5) * s,
+                            (self.cached_theme_sizes.1 + 0.5) * s,
                             &self.fmt_med,
-                            &yellow_brush,
+                            &self.mid_brush,
                             1.0f32,
                         ),
                         PriceTier::Divine => (
-                            (self.cached_sizes.2 + 1.0) * s,
+                            (self.cached_theme_sizes.2 + 1.0) * s,
                             &self.fmt_large,
-                            &green_brush,
+                            &self.high_brush,
                             1.0f32,
                         ),
                     };
@@ -510,7 +628,7 @@ pub mod win {
                         text_fmt,
                         &text_rect,
                         fg_brush,
-                        &outline_brush,
+                        &self.outline_brush,
                     );
 
                     // Top-right unit hint when count > 1 and unit >= 0.25d (free corner!)
@@ -526,33 +644,20 @@ pub mod win {
                             unit_txt,
                             &self.fmt_unit,
                             &unit_rect,
-                            &unit_brush,
-                            &outline_brush,
+                            &self.unit_brush,
+                            &self.outline_brush,
                         );
                     }
                 }
 
                 // Clean summary pill tucked into Stash top-right header (never covers top-center buffs!)
                 if !scene.summary_lines.is_empty() {
-                    let plate_bg = self.d2d_ctx.CreateSolidColorBrush(
-                        &D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.07, a: 0.88 },
-                        None,
-                    )?;
-                    let gold_border = self.d2d_ctx.CreateSolidColorBrush(
-                        &D2D1_COLOR_F { r: 0.95, g: 0.79, b: 0.41, a: 0.55 },
-                        None,
-                    )?;
-                    let white = self.d2d_ctx.CreateSolidColorBrush(
-                        &D2D1_COLOR_F { r: 0.96, g: 0.94, b: 0.89, a: 1.0 },
-                        None,
-                    )?;
-
                     let rect = if let Some(anc) = scene.summary_anchor {
                         let extra_h = ((scene.summary_lines.len().saturating_sub(1)) as f32) * 20.0;
                         D2D_RECT_F {
-                            left: anc.x as f32 * s,
+                            left: anc.x as f32 * s + crop_left,
                             top: anc.y as f32 * s,
-                            right: (anc.x + anc.width) as f32 * s,
+                            right: (anc.x + anc.width) as f32 * s + crop_left,
                             bottom: (anc.y + anc.height) as f32 * s + extra_h * s,
                         }
                     } else {
@@ -568,11 +673,12 @@ pub mod win {
 
                     let rr = D2D1_ROUNDED_RECT {
                         rect,
-                        radiusX: 5.0,
-                        radiusY: 5.0,
+                        radiusX: 5.0 * s,
+                        radiusY: 5.0 * s,
                     };
-                    self.d2d_ctx.FillRoundedRectangle(&rr, &plate_bg);
-                    self.d2d_ctx.DrawRoundedRectangle(&rr, &gold_border, 1.0, None);
+                    self.d2d_ctx.FillRoundedRectangle(&rr, &self.plate_bg_brush);
+                    self.d2d_ctx
+                        .DrawRoundedRectangle(&rr, &self.gold_border_brush, 1.0 * s, None);
 
                     let mut text_x = rect.left + 10.0 * s;
                     if let Some(ref div_bmp) = self.div_bitmap {
@@ -607,16 +713,17 @@ pub mod win {
                         &wide,
                         &self.fmt_summary,
                         &trect,
-                        &white,
+                        &self.white_brush,
                         Default::default(),
                         Default::default(),
                     );
                 }
 
-                let _ = self.d2d_ctx.EndDraw(None, None);
+                let end_res = self.d2d_ctx.EndDraw(None, None);
                 self.d2d_ctx.SetTarget(None);
-                let _ = self.swap_chain.Present(0, Default::default());
-                let _ = self.dcomp.Commit();
+                end_res?;
+                self.swap_chain.Present(0, Default::default()).ok()?;
+                self.dcomp.Commit()?;
                 Ok(())
             }
         }

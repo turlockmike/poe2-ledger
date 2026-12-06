@@ -16,6 +16,69 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
+pub const MAX_STASH_HISTORY_POINTS: usize = 500;
+const MAX_LOADED_RUNS: usize = 100;
+
+/// Map an arbitrary league name into a safe lowercase directory name (fallback `"standard"`).
+pub fn sanitize_league_dir(league: &str) -> String {
+    let mut out = String::with_capacity(league.len());
+    let mut last_sep = false;
+    for c in league.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_sep = false;
+        } else if c == '-' || c == '_' {
+            if !out.is_empty() && !last_sep {
+                out.push(c);
+                last_sep = true;
+            }
+        } else if !out.is_empty() && !last_sep {
+            out.push('_');
+            last_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-');
+    if trimmed.is_empty() {
+        "standard".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Per-league isolated state directory: `<base>/leagues/<sanitized_league>`.
+pub fn league_state_dir(base: &Path, league: &str) -> PathBuf {
+    base.join("leagues").join(sanitize_league_dir(league))
+}
+
+/// One-time migration from legacy root `state.json`/`history.jsonl`/`runs.jsonl` into the
+/// per-league directory if root `state.json` matches `league` and the target doesn't exist yet.
+pub fn migrate_legacy_state_if_matching(base: &Path, league: &str) {
+    let target_dir = league_state_dir(base, league);
+    let target_state = target_dir.join("state.json");
+    if target_state.exists() {
+        return;
+    }
+    let root_state = base.join("state.json");
+    let Ok(raw) = std::fs::read_to_string(&root_state) else {
+        return;
+    };
+    let Ok(ps) = serde_json::from_str::<PlayerState>(&raw) else {
+        return;
+    };
+    if ps.league != league {
+        return;
+    }
+    if std::fs::create_dir_all(&target_dir).is_err() {
+        return;
+    }
+    for fname in ["state.json", "history.jsonl", "runs.jsonl"] {
+        let src = base.join(fname);
+        let dst = target_dir.join(fname);
+        if src.exists() && !dst.exists() {
+            let _ = std::fs::copy(&src, &dst);
+        }
+    }
+}
 
 // ----------------------------------------------------------------------------- Interim JSON State Contract
 
@@ -136,6 +199,56 @@ impl PlayerState {
         self.updated_at = Utc::now();
     }
 
+    /// Reprice all saved stash tabs and inventory items against a fresh `PriceBook`.
+    /// Never clobbers existing prices when `book.by_name` is empty.
+    /// Returns `true` if any tab, stash, or inventory total changed by `> 1e-6`.
+    pub fn reprice(&mut self, book: &PriceBook) -> bool {
+        if book.by_name.is_empty() {
+            return false;
+        }
+        let old_stash_total = self.stash_total_div;
+        let old_inv_total = self.inventory_total_div;
+        let mut changed = false;
+
+        for tab in self.stash.values_mut() {
+            let old_tab_total = tab.total_div;
+            for item in &mut tab.items {
+                if let Some(p) = book.find(&item.name) {
+                    item.unit_div = p.divine;
+                    item.total_div = p.divine * item.count as f64;
+                }
+            }
+            tab.items
+                .sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
+            tab.total_div = tab.items.iter().map(|i| i.total_div).sum();
+            if (old_tab_total - tab.total_div).abs() > 1e-6 {
+                changed = true;
+            }
+        }
+        self.stash_total_div = self.stash.values().map(|t| t.total_div).sum();
+        if (old_stash_total - self.stash_total_div).abs() > 1e-6 {
+            changed = true;
+        }
+
+        for item in &mut self.inventory {
+            if let Some(p) = book.find(&item.name) {
+                item.unit_div = p.divine;
+                item.total_div = p.divine * item.count as f64;
+            }
+        }
+        self.inventory
+            .sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
+        self.inventory_total_div = self.inventory.iter().map(|i| i.total_div).sum();
+        if (old_inv_total - self.inventory_total_div).abs() > 1e-6 {
+            changed = true;
+        }
+
+        if changed {
+            self.updated_at = Utc::now();
+        }
+        changed
+    }
+
     pub fn save_atomic(&self, path: &Path) -> anyhow::Result<()> {
         atomic_write_json(path, self)
     }
@@ -184,6 +297,9 @@ pub struct MapRunTracker {
     active_area: Option<AreaEvent>,
     afk_since: Option<DateTime<Utc>>,
     afk_accum_s: f64,
+    paused_at: Option<DateTime<Utc>>,
+    hideout_accum_s: f64,
+    pending_post_bag_finalize: bool,
     pre_map_bag: Option<BagSnapshot>,
     staged_waystone: Option<(WaystoneReading, f64)>,
     staged_tablets: Vec<(TabletReading, f64)>,
@@ -192,17 +308,29 @@ pub struct MapRunTracker {
 
 impl MapRunTracker {
     pub fn new(runs_path: impl AsRef<Path>, league: impl Into<String>) -> Self {
+        let runs_path = runs_path.as_ref().to_path_buf();
+        let league = league.into();
+        let session_runs = load_recent_runs(&runs_path, &league, MAX_LOADED_RUNS);
         Self {
-            runs_path: runs_path.as_ref().to_path_buf(),
-            league: league.into(),
+            runs_path,
+            league,
             active_area: None,
             afk_since: None,
             afk_accum_s: 0.0,
+            paused_at: None,
+            hideout_accum_s: 0.0,
+            pending_post_bag_finalize: false,
             pre_map_bag: None,
             staged_waystone: None,
             staged_tablets: Vec::new(),
-            session_runs: Vec::new(),
+            session_runs,
         }
+    }
+
+    pub fn active_map_identity(&self) -> Option<(&str, u64)> {
+        self.active_area
+            .as_ref()
+            .map(|a| (a.area_name.as_str(), a.seed))
     }
 
     pub fn stage_waystone(&mut self, reading: WaystoneReading, estimated_cost_div: f64) {
@@ -222,6 +350,27 @@ impl MapRunTracker {
         }
     }
 
+    /// Handle a hideout inventory bag scan. If a map run is paused awaiting post-map loot diffing,
+    /// computes the real loot delta against `pre_map_bag` and finalizes the run; always updates
+    /// `pre_map_bag` for the next run when in hideout.
+    pub fn on_hideout_bag(
+        &mut self,
+        bag: &BagSnapshot,
+        book: &PriceBook,
+    ) -> Option<MapRunRecord> {
+        if self.pending_post_bag_finalize && self.active_area.is_some() {
+            let ended_at = self.paused_at.unwrap_or_else(Utc::now);
+            let finished = self.finalize_active_run(ended_at, Some(bag), book);
+            self.pre_map_bag = Some(bag.clone());
+            finished
+        } else if self.active_area.is_none() {
+            self.pre_map_bag = Some(bag.clone());
+            None
+        } else {
+            None
+        }
+    }
+
     /// Process a `Client.txt` event and optionally finalize the active map run when returning to hideout.
     pub fn on_log_event(
         &mut self,
@@ -238,33 +387,59 @@ impl MapRunTracker {
             }
             LogEvent::AfkChanged(false) => {
                 if let Some(since) = self.afk_since.take() {
-                    self.afk_accum_s += (Utc::now() - since).num_milliseconds().max(0) as f64 / 1000.0;
+                    self.afk_accum_s +=
+                        (Utc::now() - since).num_milliseconds().max(0) as f64 / 1000.0;
                 }
                 None
             }
             LogEvent::GameVersion(_) => None,
             LogEvent::Area(area) => {
                 if area.is_haven {
-                    // Returned to hideout/town: finalize active map if any
-                    let finished = self.finalize_active_run(area.timestamp, post_map_bag, book);
-                    if let Some(b) = post_map_bag {
-                        self.pre_map_bag = Some(b.clone());
+                    if self.active_area.is_some() {
+                        if let Some(bag) = post_map_bag {
+                            let finished =
+                                self.finalize_active_run(area.timestamp, Some(bag), book);
+                            self.pre_map_bag = Some(bag.clone());
+                            finished
+                        } else {
+                            // Pause while awaiting either post-map bag scan or portal-back into same map
+                            if self.paused_at.is_none() {
+                                self.paused_at = Some(area.timestamp);
+                            }
+                            self.pending_post_bag_finalize = true;
+                            None
+                        }
+                    } else {
+                        if let Some(b) = post_map_bag {
+                            self.pre_map_bag = Some(b.clone());
+                        }
+                        None
                     }
-                    finished
                 } else {
-                    // Entering a map (or new seed)
+                    // Entering a map (or returning via portal to the same map seed)
                     let same_map = self
                         .active_area
                         .as_ref()
                         .is_some_and(|a| a.area_name == area.area_name && a.seed == area.seed);
-                    if !same_map {
-                        let prev = self.finalize_active_run(area.timestamp, post_map_bag, book);
+                    if same_map {
+                        if let Some(paused) = self.paused_at.take() {
+                            self.hideout_accum_s += (area.timestamp - paused)
+                                .num_milliseconds()
+                                .max(0) as f64
+                                / 1000.0;
+                        }
+                        self.pending_post_bag_finalize = false;
+                        None
+                    } else {
+                        let end_ts = self.paused_at.unwrap_or(area.timestamp);
+                        let prev = self.finalize_active_run(end_ts, post_map_bag, book);
                         self.active_area = Some(area.clone());
                         self.afk_accum_s = 0.0;
                         self.afk_since = None;
+                        self.paused_at = None;
+                        self.hideout_accum_s = 0.0;
+                        self.pending_post_bag_finalize = false;
                         prev
-                    } else {
-                        None
                     }
                 }
             }
@@ -278,8 +453,18 @@ impl MapRunTracker {
         book: &PriceBook,
     ) -> Option<MapRunRecord> {
         let active = self.active_area.take()?;
-        let duration_s = ((ended_at - active.timestamp).num_milliseconds().max(1000)) as f64 / 1000.0;
-        let active_s = (duration_s - self.afk_accum_s).max(1.0);
+        if let Some(since) = self.afk_since.take() {
+            self.afk_accum_s += (ended_at - since).num_milliseconds().max(0) as f64 / 1000.0;
+        }
+        if let Some(paused) = self.paused_at.take() {
+            self.hideout_accum_s += (ended_at - paused).num_milliseconds().max(0) as f64 / 1000.0;
+        }
+        let duration_s =
+            ((ended_at - active.timestamp).num_milliseconds().max(1000)) as f64 / 1000.0;
+        let active_s = (duration_s - self.afk_accum_s - self.hideout_accum_s).max(1.0);
+        self.afk_accum_s = 0.0;
+        self.hideout_accum_s = 0.0;
+        self.pending_post_bag_finalize = false;
 
         let mut loot_delta = Vec::new();
         let mut gross_div = 0.0;
@@ -351,6 +536,23 @@ impl MapRunTracker {
     }
 }
 
+fn load_recent_runs(path: &Path, league: &str, limit: usize) -> Vec<MapRunRecord> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut runs: Vec<MapRunRecord> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<MapRunRecord>(l).ok())
+        .filter(|r| r.league == league)
+        .collect();
+    if runs.len() > limit {
+        let drain_to = runs.len() - limit;
+        runs.drain(..drain_to);
+    }
+    runs
+}
+
 fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -363,7 +565,7 @@ fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
 // ----------------------------------------------------------------------------- Settings & i18n
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct HudTheme {
     pub mid_threshold_div: f64,
     pub high_threshold_div: f64,
@@ -414,10 +616,16 @@ pub fn load_stash_history(path: &Path) -> Vec<StashHistoryPoint> {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    raw.lines()
+    let mut pts: Vec<StashHistoryPoint> = raw
+        .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+        .collect();
+    if pts.len() > MAX_STASH_HISTORY_POINTS {
+        let drain_to = pts.len() - MAX_STASH_HISTORY_POINTS;
+        pts.drain(..drain_to);
+    }
+    pts
 }
 
 pub fn append_stash_history(path: &Path, point: &StashHistoryPoint) -> anyhow::Result<()> {
@@ -425,7 +633,7 @@ pub fn append_stash_history(path: &Path, point: &StashHistoryPoint) -> anyhow::R
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub league: Option<String>,
     pub toggle_key: String,
@@ -439,6 +647,10 @@ pub struct Settings {
     pub auto_rumours: bool,
     pub auto_remnant: bool,
     pub auto_stash: bool,
+    pub auto_map_runs: bool,
+    pub enable_rare_check: bool,
+    pub start_minimized: bool,
+    pub price_refresh_minutes: u32,
     pub floor_value: f64,
     pub floor_unit: String,
     pub price_unit: String,
@@ -446,8 +658,8 @@ pub struct Settings {
     pub language: String,
     pub data_directory: String,
     pub state_directory: String,
+    pub pob2_exe: Option<String>,
     pub pob2_build_xml: Option<String>,
-    #[serde(default)]
     pub theme: HudTheme,
 }
 
@@ -466,6 +678,10 @@ impl Default for Settings {
             auto_rumours: true,
             auto_remnant: true,
             auto_stash: true,
+            auto_map_runs: true,
+            enable_rare_check: true,
+            start_minimized: false,
+            price_refresh_minutes: 5,
             floor_value: 0.0,
             floor_unit: "div".into(),
             price_unit: "div".into(),
@@ -473,6 +689,7 @@ impl Default for Settings {
             language: "en".into(),
             data_directory: String::new(),
             state_directory: String::new(),
+            pob2_exe: None,
             pob2_build_xml: None,
             theme: HudTheme::default(),
         }

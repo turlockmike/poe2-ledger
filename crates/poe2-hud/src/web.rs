@@ -6,19 +6,22 @@
 //! - Live HUD Screenshot / Clean Game / Split Compare viewer + read-only Diag Folder Browser
 //! - Per-Map Runs ledger (`runs.jsonl`) with expandable waystone/tablet/loot-delta drawers
 
-use poe2_core::state::{HudTheme, MapRunRecord, PlayerState, StashHistoryPoint};
+use chrono::{DateTime, Utc};
+use poe2_core::state::{HudTheme, MapRunRecord, PlayerState, Settings, StashHistoryPoint};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 const MAX_DIAG_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+const MAX_CONCURRENT_HTTP_CLIENTS: usize = 16;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 const CACHE_NO_STORE: &str = "no-store";
 const CACHE_ICON: &str = "public, max-age=86400, immutable";
@@ -31,6 +34,24 @@ pub struct ThemeUpdatePayload {
     pub floor_div: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsUpdatePayload {
+    pub league: String,
+    pub language: String,
+    pub auto_stash: bool,
+    pub auto_ritual: bool,
+    pub auto_map_runs: bool,
+    pub enable_rare_check: bool,
+    pub trade_in_person: bool,
+    pub start_minimized: bool,
+    pub glance_interval_ms: u64,
+    pub auto_interval_ms: u64,
+    pub price_refresh_minutes: u32,
+    pub pob2_exe: Option<String>,
+    pub pob2_build_xml: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum WebCmd {
     TakeScreenshot,
@@ -39,6 +60,7 @@ pub enum WebCmd {
     OpenDiagFolder,
     OpenDataFolder,
     UpdateTheme(ThemeUpdatePayload),
+    UpdateSettings(SettingsUpdatePayload),
     Quit,
 }
 
@@ -48,12 +70,16 @@ pub struct CompanionSnapshot {
     pub ex_per_div: f64,
     pub chaos_per_div: f64,
     pub price_items: usize,
+    pub prices_updated_at: Option<DateTime<Utc>>,
+    pub prices_refreshing: bool,
+    pub available_leagues: Vec<String>,
     pub hud_enabled: bool,
     pub poe_attached: bool,
     pub current_zone: Option<String>,
     pub last_draw_ms: Option<u64>,
     pub floor_div: f64,
     pub theme: HudTheme,
+    pub settings: Settings,
     pub diag_seq: u64,
     pub session_div_per_hr: f64,
     pub state: PlayerState,
@@ -69,6 +95,27 @@ struct DiagFileEntry {
     kind: &'static str,
 }
 
+struct ActiveClientGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_client_slot(active: &Arc<AtomicUsize>) -> Option<ActiveClientGuard> {
+    let mut cur = active.load(Ordering::Acquire);
+    loop {
+        if cur >= MAX_CONCURRENT_HTTP_CLIENTS {
+            return None;
+        }
+        match active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ActiveClientGuard(Arc::clone(active))),
+            Err(next) => cur = next,
+        }
+    }
+}
+
 pub fn spawn_companion_server(
     port: u16,
     state_dir: PathBuf,
@@ -78,16 +125,31 @@ pub fn spawn_companion_server(
 ) -> anyhow::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let actual_port = listener.local_addr()?.port();
+    let active_clients = Arc::new(AtomicUsize::new(0));
 
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
+            let Some(slot_guard) = try_acquire_client_slot(&active_clients) else {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let _ = send_bytes(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "application/json",
+                    CACHE_NO_STORE,
+                    br#"{"ok":false,"error":"too many concurrent requests"}"#,
+                );
+                continue;
+            };
             let snap = Arc::clone(&snapshot);
             let icons = Arc::clone(&item_icons);
             let tx = cmd_tx.clone();
             let sdir = state_dir.clone();
-            std::thread::spawn(move || {
-                let _ = handle_client(stream, actual_port, &sdir, &icons, &snap, &tx);
-            });
+            let _ = std::thread::Builder::new()
+                .name("poe2-http-client".into())
+                .spawn(move || {
+                    let _guard = slot_guard;
+                    let _ = handle_client(stream, actual_port, &sdir, &icons, &snap, &tx);
+                });
         }
     });
 
@@ -300,6 +362,10 @@ fn handle_client(
             )
         }
         ("POST", "/api/refresh-prices") => {
+            {
+                let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                guard.prices_refreshing = true;
+            }
             let _ = cmd_tx.send(WebCmd::RefreshPrices);
             send_bytes(
                 &mut stream,
@@ -344,6 +410,58 @@ fn handle_client(
                 guard.floor_div = payload.floor_div;
             }
             let _ = cmd_tx.send(WebCmd::UpdateTheme(payload));
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                br#"{"ok":true}"#,
+            )
+        }
+        ("POST", "/api/settings") => {
+            let Ok(mut payload) = serde_json::from_slice::<SettingsUpdatePayload>(&body) else {
+                return send_bytes(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    CACHE_NO_STORE,
+                    br#"{"ok":false,"error":"malformed json"}"#,
+                );
+            };
+            if let Err(msg) = validate_and_normalize_settings(&mut payload) {
+                let err_json = serde_json::json!({"ok": false, "error": msg}).to_string();
+                return send_bytes(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    CACHE_NO_STORE,
+                    err_json.as_bytes(),
+                );
+            }
+            {
+                let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                let league_changed = guard.league != payload.league;
+                guard.settings.league = Some(payload.league.clone());
+                guard.settings.language = payload.language.clone();
+                guard.settings.auto_stash = payload.auto_stash;
+                guard.settings.auto_ritual = payload.auto_ritual;
+                guard.settings.auto_map_runs = payload.auto_map_runs;
+                guard.settings.enable_rare_check = payload.enable_rare_check;
+                guard.settings.trade_in_person = payload.trade_in_person;
+                guard.settings.start_minimized = payload.start_minimized;
+                guard.settings.glance_interval_seconds =
+                    payload.glance_interval_ms as f64 / 1000.0;
+                guard.settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
+                guard.settings.price_refresh_minutes = payload.price_refresh_minutes;
+                guard.settings.pob2_exe = payload.pob2_exe.clone();
+                guard.settings.pob2_build_xml = payload.pob2_build_xml.clone();
+                if league_changed {
+                    guard.league = payload.league.clone();
+                    guard.prices_refreshing = true;
+                    guard.prices_updated_at = None;
+                }
+            }
+            let _ = cmd_tx.send(WebCmd::UpdateSettings(payload));
             send_bytes(
                 &mut stream,
                 "200 OK",
@@ -398,6 +516,46 @@ fn validate_theme_payload(p: &ThemeUpdatePayload) -> bool {
         && is_valid_hex_color(&t.mid_color)
         && is_valid_hex_color(&t.high_color);
     nums_ok && sizes_ok && colors_ok
+}
+
+fn normalize_optional_path(val: Option<String>) -> Result<Option<String>, &'static str> {
+    let Some(raw) = val else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
+        return Err("invalid path value");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_and_normalize_settings(p: &mut SettingsUpdatePayload) -> Result<(), &'static str> {
+    p.league = p.league.trim().to_string();
+    if p.league.is_empty()
+        || p.league.chars().count() > 64
+        || p.league.chars().any(char::is_control)
+    {
+        return Err("league must be 1..=64 printable characters");
+    }
+    p.language = p.language.trim().to_ascii_lowercase();
+    if !matches!(p.language.as_str(), "en" | "de") {
+        return Err("language must be 'en' or 'de'");
+    }
+    if !(40..=500).contains(&p.glance_interval_ms) {
+        return Err("glanceIntervalMs must be between 40 and 500");
+    }
+    if !(100..=2000).contains(&p.auto_interval_ms) {
+        return Err("autoIntervalMs must be between 100 and 2000");
+    }
+    if !(1..=60).contains(&p.price_refresh_minutes) {
+        return Err("priceRefreshMinutes must be between 1 and 60");
+    }
+    p.pob2_exe = normalize_optional_path(p.pob2_exe.take())?;
+    p.pob2_build_xml = normalize_optional_path(p.pob2_build_xml.take())?;
+    Ok(())
 }
 
 fn list_diag_files(state_dir: &Path) -> Vec<DiagFileEntry> {
@@ -665,4 +823,178 @@ fn url_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_settings_payload() -> SettingsUpdatePayload {
+        SettingsUpdatePayload {
+            league: "Standard".to_string(),
+            language: "en".to_string(),
+            auto_stash: true,
+            auto_ritual: true,
+            auto_map_runs: true,
+            enable_rare_check: true,
+            trade_in_person: false,
+            start_minimized: false,
+            glance_interval_ms: 50,
+            auto_interval_ms: 200,
+            price_refresh_minutes: 5,
+            pob2_exe: None,
+            pob2_build_xml: None,
+        }
+    }
+
+    #[test]
+    fn settings_validation_accepts_and_normalizes_valid_payload() {
+        let mut p = valid_settings_payload();
+        p.league = "  Dawn of the Hunt  ".to_string();
+        p.language = " DE ".to_string();
+        p.pob2_exe = Some("   ".to_string());
+        p.pob2_build_xml = Some("  build.xml  ".to_string());
+        assert!(validate_and_normalize_settings(&mut p).is_ok());
+        assert_eq!(p.league, "Dawn of the Hunt");
+        assert_eq!(p.language, "de");
+        assert_eq!(p.pob2_exe, None);
+        assert_eq!(p.pob2_build_xml.as_deref(), Some("build.xml"));
+    }
+
+    #[test]
+    fn settings_validation_rejects_invalid_fields() {
+        let mut empty_league = valid_settings_payload();
+        empty_league.league = "   ".to_string();
+        assert!(validate_and_normalize_settings(&mut empty_league).is_err());
+
+        let mut long_league = valid_settings_payload();
+        long_league.league = "A".repeat(65);
+        assert!(validate_and_normalize_settings(&mut long_league).is_err());
+
+        let mut bad_lang = valid_settings_payload();
+        bad_lang.language = "fr".to_string();
+        assert!(validate_and_normalize_settings(&mut bad_lang).is_err());
+
+        let mut bad_glance = valid_settings_payload();
+        bad_glance.glance_interval_ms = 20;
+        assert!(validate_and_normalize_settings(&mut bad_glance).is_err());
+
+        let mut bad_auto = valid_settings_payload();
+        bad_auto.auto_interval_ms = 5000;
+        assert!(validate_and_normalize_settings(&mut bad_auto).is_err());
+
+        let mut bad_refresh = valid_settings_payload();
+        bad_refresh.price_refresh_minutes = 0;
+        assert!(validate_and_normalize_settings(&mut bad_refresh).is_err());
+
+        let mut ctrl_path = valid_settings_payload();
+        ctrl_path.pob2_exe = Some("pob2.exe\n--bad".to_string());
+        assert!(validate_and_normalize_settings(&mut ctrl_path).is_err());
+    }
+
+    #[test]
+    fn client_slot_cap_enforced_and_released_on_drop() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut guards = Vec::new();
+        for _ in 0..MAX_CONCURRENT_HTTP_CLIENTS {
+            let g = try_acquire_client_slot(&active).expect("slot available");
+            guards.push(g);
+        }
+        assert_eq!(active.load(Ordering::Acquire), MAX_CONCURRENT_HTTP_CLIENTS);
+        assert!(try_acquire_client_slot(&active).is_none());
+
+        guards.pop();
+        assert_eq!(
+            active.load(Ordering::Acquire),
+            MAX_CONCURRENT_HTTP_CLIENTS - 1
+        );
+        let extra = try_acquire_client_slot(&active).expect("slot freed on drop");
+        drop(extra);
+        drop(guards);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    fn send_http(port: u16, req: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream.write_all(req.as_bytes()).expect("write");
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).expect("read");
+        resp
+    }
+
+    #[test]
+    fn settings_and_refresh_endpoints_update_snapshot_and_emit_cmds() {
+        let snap = Arc::new(Mutex::new(CompanionSnapshot {
+            league: "Standard".to_string(),
+            ..Default::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        let port = spawn_companion_server(
+            0,
+            std::env::temp_dir(),
+            Arc::new(HashMap::new()),
+            Arc::clone(&snap),
+            tx,
+        )
+        .expect("spawn server");
+
+        // Missing CSRF header -> 403
+        let r403 = send_http(
+            port,
+            &format!(
+                "POST /api/refresh-prices HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert!(r403.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Valid refresh -> 200 and sets prices_refreshing immediately
+        let r_ref = send_http(
+            port,
+            &format!(
+                "POST /api/refresh-prices HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert!(r_ref.starts_with("HTTP/1.1 200 OK"));
+        assert!(snap.lock().unwrap().prices_refreshing);
+        assert!(matches!(rx.try_recv(), Ok(WebCmd::RefreshPrices)));
+
+        // Invalid settings -> 400
+        let bad_body = serde_json::json!({"league": "", "language": "en", "autoStash": true, "autoRitual": true, "autoMapRuns": true, "enableRareCheck": true, "tradeInPerson": false, "startMinimized": false, "glanceIntervalMs": 50, "autoIntervalMs": 200, "priceRefreshMinutes": 5}).to_string();
+        let r400 = send_http(
+            port,
+            &format!(
+                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{bad_body}",
+                bad_body.len()
+            ),
+        );
+        assert!(r400.starts_with("HTTP/1.1 400 Bad Request"));
+
+        // Valid settings with new league -> 200, snapshot updated, WebCmd::UpdateSettings emitted
+        let mut p = valid_settings_payload();
+        p.league = "Dawn of the Hunt".to_string();
+        p.language = "de".to_string();
+        p.glance_interval_ms = 80;
+        p.auto_interval_ms = 400;
+        p.price_refresh_minutes = 10;
+        p.start_minimized = true;
+        let ok_body = serde_json::to_string(&p).expect("serialize");
+        let r200 = send_http(
+            port,
+            &format!(
+                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Poe2-Hud: 1\r\nContent-Length: {}\r\n\r\n{ok_body}",
+                ok_body.len()
+            ),
+        );
+        assert!(r200.starts_with("HTTP/1.1 200 OK"));
+        {
+            let guard = snap.lock().unwrap();
+            assert_eq!(guard.league, "Dawn of the Hunt");
+            assert_eq!(guard.settings.language, "de");
+            assert_eq!(guard.settings.price_refresh_minutes, 10);
+            assert!(guard.settings.start_minimized);
+            assert!(guard.prices_refreshing);
+        }
+        assert!(matches!(rx.try_recv(), Ok(WebCmd::UpdateSettings(_))));
+    }
 }

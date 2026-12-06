@@ -26,6 +26,7 @@ pub enum LogEvent {
 pub struct ClientLogTailer {
     path: PathBuf,
     offset: u64,
+    skip_leading_partial: bool,
     pub current_area: Option<AreaEvent>,
     pub game_version: Option<String>,
     pub is_afk: bool,
@@ -37,9 +38,11 @@ impl ClientLogTailer {
     pub fn new(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref().to_path_buf();
         let file_len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let initial_offset = file_len.saturating_sub(Self::INITIAL_TAIL_BYTES);
         let mut tailer = Self {
             path: p,
-            offset: file_len.saturating_sub(Self::INITIAL_TAIL_BYTES),
+            offset: initial_offset,
+            skip_leading_partial: initial_offset > 0,
             current_area: None,
             game_version: None,
             is_afk: false,
@@ -48,6 +51,10 @@ impl ClientLogTailer {
         // transitions into MapRunTracker (so old Client.txt entries never create fake runs).
         let _ = tailer.poll();
         tailer
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn poll(&mut self) -> Vec<LogEvent> {
@@ -60,6 +67,7 @@ impl ClientLogTailer {
         if meta.len() < self.offset {
             // Log rotated/truncated
             self.offset = 0;
+            self.skip_leading_partial = false;
         }
         if meta.len() == self.offset {
             return Vec::new();
@@ -67,14 +75,31 @@ impl ClientLogTailer {
         if file.seek(SeekFrom::Start(self.offset)).is_err() {
             return Vec::new();
         }
-        let mut buf = String::new();
-        if file.read_to_string(&mut buf).is_err() {
+        let mut raw = Vec::new();
+        if file.read_to_end(&mut raw).is_err() {
             return Vec::new();
         }
-        self.offset += buf.len() as u64;
+        let Some(last_nl) = raw.iter().rposition(|&b| b == b'\n') else {
+            // No complete newline-terminated line yet; keep offset unchanged until flushed.
+            return Vec::new();
+        };
+        let complete = &raw[..=last_nl];
+        self.offset += complete.len() as u64;
 
+        let slice = if self.skip_leading_partial {
+            self.skip_leading_partial = false;
+            if let Some(first_nl) = complete.iter().position(|&b| b == b'\n') {
+                &complete[first_nl + 1..]
+            } else {
+                &[]
+            }
+        } else {
+            complete
+        };
+
+        let text = String::from_utf8_lossy(slice);
         let mut events = Vec::new();
-        for line in buf.lines() {
+        for line in text.lines() {
             if let Some(ev) = parse_client_line(line) {
                 match &ev {
                     LogEvent::Area(a) => self.current_area = Some(a.clone()),

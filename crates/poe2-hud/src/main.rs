@@ -21,6 +21,7 @@ use poe2_core::state::Settings;
 use poe2_win::input::{HotkeyAction, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use web::{CompanionSnapshot, WebCmd, spawn_companion_server};
@@ -89,11 +90,32 @@ fn attach_parent_console_if_present() -> bool {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() }
 }
 
+fn validate_data_dir(data_dir: &Path) -> Result<()> {
+    let catalog_json = data_dir.join("catalog").join("catalog.json");
+    if !catalog_json.is_file() {
+        anyhow::bail!(
+            "Missing shipped assets: expected '{}' to exist.\n\nEnsure the `data/` folder is placed beside poe2-hud.exe (or pass --data-dir).",
+            catalog_json.display()
+        );
+    }
+    Ok(())
+}
+
+fn rotate_log_file(state_dir: &Path) {
+    let log_path = state_dir.join("poe2-hud.log");
+    let prev_path = state_dir.join("poe2-hud.prev.log");
+    if log_path.exists() {
+        let _ = std::fs::remove_file(&prev_path);
+        let _ = std::fs::rename(&log_path, &prev_path);
+    }
+}
+
 fn init_logging(state_dir: &Path, has_console: bool) {
     if has_console {
         let _ = tracing_subscriber::fmt().try_init();
         return;
     }
+    rotate_log_file(state_dir);
     let log_path = state_dir.join("poe2-hud.log");
     if let Ok(file) = std::fs::File::create(&log_path) {
         let _ = tracing_subscriber::fmt()
@@ -103,12 +125,80 @@ fn init_logging(state_dir: &Path, has_console: bool) {
     }
 }
 
+/// Fast local disk read of `state_dir/ninja/leagues.json` (zero network I/O on startup).
+#[cfg(any(windows, test))]
+fn read_cached_leagues(ninja_cache: &Path) -> Vec<String> {
+    let cache_path = ninja_cache.join("leagues.json");
+    let Ok(raw) = std::fs::read_to_string(&cache_path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let arr_val = if let Some(body_str) = val.get("body").and_then(|b| b.as_str()) {
+        serde_json::from_str::<serde_json::Value>(body_str).ok()
+    } else {
+        Some(val)
+    };
+    let Some(arr) = arr_val.and_then(|v| v.as_array().cloned()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in &arr {
+        if let Some(name) = item.get("name").and_then(|n| n.as_str())
+            && !name.is_empty()
+            && !out.iter().any(|existing: &String| existing == name)
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn pick_default_league(leagues: &[String]) -> Option<String> {
+    for name in leagues {
+        if !name.starts_with("HC ") && name != "Standard" && name != "Hardcore" {
+            return Some(name.clone());
+        }
+    }
+    leagues.first().cloned()
+}
+
+#[cfg(any(windows, test))]
+struct AtomicFlagGuard {
+    flag: Arc<AtomicBool>,
+    value_on_drop: bool,
+}
+
+#[cfg(any(windows, test))]
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.flag.store(self.value_on_drop, Ordering::Release);
+    }
+}
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     let has_console = cfg!(debug_assertions) || attach_parent_console_if_present();
     #[cfg(not(windows))]
     let has_console = true;
 
+    if let Err(e) = run_app(has_console) {
+        tracing::error!(error = %e, "fatal startup error");
+        #[cfg(windows)]
+        if !has_console {
+            desktop::show_error_dialog(
+                "poe2-hud — Startup Error",
+                &format!("poe2-hud failed to start:\n\n{e:#}"),
+            );
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn run_app(has_console: bool) -> Result<()> {
     let args = Args::parse();
     let data_dir = resolve_data_dir(args.data_dir);
     let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
@@ -116,7 +206,10 @@ fn main() -> Result<()> {
 
     init_logging(&state_dir, has_console || args.selftest || args.headless);
 
+    validate_data_dir(&data_dir)?;
+
     let mut settings = Settings::load_with_backup(&state_dir.join("settings.json"));
+    let user_had_explicit_league = settings.league.is_some() || args.league.is_some();
     if let Some(l) = args.league {
         settings.league = Some(l);
     }
@@ -138,6 +231,7 @@ fn main() -> Result<()> {
         data_dir,
         state_dir,
         settings,
+        !user_had_explicit_league,
         args.pob2_exe,
         args.build_xml,
         args.port,
@@ -146,7 +240,10 @@ fn main() -> Result<()> {
     )?;
 
     #[cfg(not(windows))]
-    anyhow::bail!("poe2-hud live overlay requires Windows");
+    {
+        let _ = user_had_explicit_league;
+        anyhow::bail!("poe2-hud live overlay requires Windows");
+    }
 
     Ok(())
 }
@@ -157,6 +254,7 @@ fn run_windows_app(
     data_dir: PathBuf,
     state_dir: PathBuf,
     mut settings: Settings,
+    auto_detect_league: bool,
     pob2_exe: Option<PathBuf>,
     build_xml: Option<PathBuf>,
     port: u16,
@@ -171,7 +269,9 @@ fn run_windows_app(
         match desktop::acquire_single_instance()? {
             Some(guard) => Some(guard),
             None => {
-                tracing::info!("another poe2-hud instance is already running; focused existing window");
+                tracing::info!(
+                    "another poe2-hud instance is already running; focused existing window"
+                );
                 return Ok(());
             }
         }
@@ -181,14 +281,21 @@ fn run_windows_app(
 
     enable_per_monitor_dpi();
 
+    // Instant startup with zero network blocking: read cached leagues from disk if available,
+    // then resolve live leagues asynchronously in the background worker.
     let ninja_cache = state_dir.join("ninja");
-    let ninja = NinjaClient::new(&ninja_cache);
+    let cached_leagues = read_cached_leagues(&ninja_cache);
     let league = settings
         .league
         .clone()
-        .or_else(|| ninja.default_league().ok())
+        .or_else(|| pick_default_league(&cached_leagues))
         .unwrap_or_else(|| "Standard".to_string());
     settings.league = Some(league.clone());
+
+    let mut available_leagues = cached_leagues;
+    if !available_leagues.iter().any(|l| l == &league) {
+        available_leagues.push(league.clone());
+    }
 
     let init_win = find_poe2_window();
     if let Some(ref w) = init_win {
@@ -206,6 +313,7 @@ fn run_windows_app(
 
     let client_txt = init_win.as_ref().and_then(|w| w.client_txt_path());
     let engine = OverlayEngine::load(&data_dir, &state_dir, settings, client_txt.as_deref())?;
+    let start_minimized = minimized || engine.settings.start_minimized;
 
     // Build item_name -> PNG path map for the Companion UI icons
     let item_icons: Arc<std::collections::HashMap<String, PathBuf>> = Arc::new(
@@ -219,9 +327,12 @@ fn run_windows_app(
 
     let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
         league: league.clone(),
+        prices_refreshing: true,
+        available_leagues: available_leagues.clone(),
         hud_enabled: true,
         floor_div: engine.settings.floor_value,
         theme: engine.settings.theme.clone(),
+        settings: engine.settings.clone(),
         state: engine.state.clone(),
         history: engine.stash_history.clone(),
         ..Default::default()
@@ -249,11 +360,23 @@ fn run_windows_app(
     let app_url = format!("http://127.0.0.1:{bound_port}/");
     tracing::info!(url = %app_url, "companion server ready");
 
+    let (desktop_loop, tray_handle) = if !headless {
+        let (dl, th) = desktop::DesktopLoop::new();
+        (Some(dl), Some(th))
+    } else {
+        (None, None)
+    };
+
+    let shutdown_flag = Arc::new(AtomicBool::new(false));
+    let worker_done = Arc::new(AtomicBool::new(false));
+
     // Spawn the passive DirectComposition HUD + capture/CV engine on a dedicated worker thread
     // so resizing/interacting with the desktop window never stalls the in-game overlay.
     let worker_state_dir = state_dir.clone();
     let worker_data_dir = data_dir.clone();
     let worker_snap = Arc::clone(&web_snap);
+    let worker_shutdown = Arc::clone(&shutdown_flag);
+    let worker_done_bg = Arc::clone(&worker_done);
     let worker_handle = std::thread::Builder::new()
         .name("poe2-hud-worker".into())
         .spawn(move || {
@@ -262,20 +385,34 @@ fn run_windows_app(
                 worker_data_dir,
                 worker_state_dir,
                 league,
+                auto_detect_league,
+                available_leagues,
                 pob2_exe,
                 build_xml,
                 worker_snap,
                 web_rx,
+                tray_handle,
+                worker_shutdown,
+                worker_done_bg,
             ) {
                 tracing::error!(error = %e, "hud worker exited with error");
             }
         })?;
 
-    if headless {
+    if let Some(dl) = desktop_loop {
+        desktop::run_desktop_app(
+            dl,
+            app_url,
+            &state_dir,
+            start_minimized,
+            web_tx,
+            shutdown_flag,
+            worker_done,
+            worker_handle,
+        )
+    } else {
         let _ = worker_handle.join();
         Ok(())
-    } else {
-        desktop::run_desktop_app(app_url, &state_dir, minimized, web_tx, worker_handle)
     }
 }
 
@@ -285,42 +422,104 @@ fn run_hud_worker(
     mut engine: OverlayEngine,
     data_dir: PathBuf,
     state_dir: PathBuf,
-    league: String,
+    mut league: String,
+    mut auto_detect_league: bool,
+    mut available_leagues: Vec<String>,
     pob2_exe: Option<PathBuf>,
     build_xml: Option<PathBuf>,
     web_snap: Arc<Mutex<CompanionSnapshot>>,
     web_rx: mpsc::Receiver<WebCmd>,
+    tray_handle: Option<desktop::TrayHandle>,
+    shutdown_flag: Arc<AtomicBool>,
+    worker_done: Arc<AtomicBool>,
 ) -> Result<()> {
-    use poe2_win::capture::win::{capture_region_gdi, find_poe2_window};
+    use poe2_win::capture::win::{GdiCapturer, WindowTracker};
     use poe2_win::input::win::KeyEdgeTracker;
     use poe2_win::overlay::win::{CompositionHud, pump_messages};
 
-    let ninja_cache = state_dir.join("ninja");
-    let trade = TradeClient::new();
-
-    // Fetch poe.ninja on a background thread so the HUD starts scanning immediately!
-    let (price_tx, price_rx) = mpsc::channel::<PriceBook>();
-    let spawn_price_fetch = |force: bool, tx: mpsc::Sender<PriceBook>| {
-        let lg = league.clone();
-        let cache = ninja_cache.clone();
-        std::thread::spawn(move || {
-            let client = NinjaClient::new(cache);
-            match client.fetch_book(&lg, force) {
-                Ok(book) => {
-                    tracing::info!(
-                        items = book.by_name.len(),
-                        ex_per_div = book.ex_per_div,
-                        chaos_per_div = book.chaos_per_div,
-                        force,
-                        "poe.ninja price book ready"
-                    );
-                    let _ = tx.send(book);
-                }
-                Err(e) => tracing::warn!(error = %e, force, "poe.ninja fetch failed"),
-            }
-        });
+    let _done_guard = AtomicFlagGuard {
+        flag: worker_done,
+        value_on_drop: true,
     };
-    spawn_price_fetch(false, price_tx.clone());
+
+    let ninja = Arc::new(NinjaClient::new(state_dir.join("ninja")));
+    let trade = Arc::new(TradeClient::new());
+    let price_fetch_in_flight = Arc::new(AtomicBool::new(false));
+    let rare_check_in_flight = Arc::new(AtomicBool::new(false));
+
+    // Resolve live poe.ninja league list asynchronously (never blocks startup!)
+    let (leagues_tx, leagues_rx) = mpsc::channel::<Vec<String>>();
+    {
+        let ninja_bg = Arc::clone(&ninja);
+        let _ = std::thread::Builder::new()
+            .name("poe2-ninja-leagues".into())
+            .spawn(move || match ninja_bg.list_leagues() {
+                Ok(leagues) => {
+                    let _ = leagues_tx.send(leagues);
+                }
+                Err(e) => tracing::warn!(error = %e, "poe.ninja league list fetch failed"),
+            });
+    }
+
+    // Deduplicated background price fetcher sharing a single NinjaClient
+    let (price_tx, price_rx) = mpsc::channel::<PriceBook>();
+    let mut pending_price_fetch: Option<(bool, String)> = None;
+    let try_spawn_price_fetch = |force: bool,
+                                 target_league: String,
+                                 pending: &mut Option<(bool, String)>| {
+        if price_fetch_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            *pending = Some((force, target_league));
+            return;
+        }
+        if let Ok(mut snap) = web_snap.lock() {
+            snap.prices_refreshing = true;
+        }
+        let ninja_bg = Arc::clone(&ninja);
+        let flag = Arc::clone(&price_fetch_in_flight);
+        let tx = price_tx.clone();
+        let snap_bg = Arc::clone(&web_snap);
+        let spawn_res = std::thread::Builder::new()
+            .name("poe2-ninja-prices".into())
+            .spawn(move || {
+                let _flag_guard = AtomicFlagGuard {
+                    flag,
+                    value_on_drop: false,
+                };
+                match ninja_bg.fetch_book(&target_league, force) {
+                    Ok(book) => {
+                        tracing::info!(
+                            league = %book.league,
+                            items = book.by_name.len(),
+                            ex_per_div = book.ex_per_div,
+                            chaos_per_div = book.chaos_per_div,
+                            force,
+                            "poe.ninja price book ready"
+                        );
+                        let _ = tx.send(book);
+                    }
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        league = %target_league,
+                        force,
+                        "poe.ninja fetch failed"
+                    ),
+                }
+                if let Ok(mut snap) = snap_bg.lock() {
+                    snap.prices_refreshing = false;
+                }
+            });
+        if let Err(e) = spawn_res {
+            tracing::warn!(error = %e, "failed to spawn poe.ninja price fetch thread");
+            price_fetch_in_flight.store(false, Ordering::Release);
+            if let Ok(mut snap) = web_snap.lock() {
+                snap.prices_refreshing = false;
+            }
+        }
+    };
+    try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
 
     let div_icon_path: Option<PathBuf> = engine
         .catalog
@@ -331,15 +530,17 @@ fn run_hud_worker(
 
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::default();
+    let mut win_tracker = WindowTracker::new();
+    let mut capturer = GdiCapturer::new();
     let mut hud: Option<CompositionHud> = None;
+    let mut hud_retry_after: Option<Instant> = None;
     let mut enabled = true;
     let mut last_price_refresh = Instant::now();
     let mut last_scan = Instant::now() - Duration::from_secs(10);
     let mut last_seen_win = false;
+    let mut last_tray_status: Option<(bool, bool)> = None;
     let mut last_draw_ms: Option<u64> = None;
     let mut diag_seq: u64 = 0;
-    let scan_interval =
-        Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -350,12 +551,60 @@ fn run_hud_worker(
     let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
 
     loop {
+        if shutdown_flag.load(Ordering::Acquire) {
+            tracing::info!("shutting down poe2-hud worker via shutdown flag");
+            if let Some(h) = &mut hud {
+                h.clear();
+            }
+            drop(hud);
+            return Ok(());
+        }
+
         pump_messages();
 
-        if let Ok(book) = price_rx.try_recv() {
-            engine.price_book = book;
-            engine.last_scene = None; // force redraw with fresh prices
+        // Receive asynchronously discovered poe.ninja league list
+        if let Ok(leagues) = leagues_rx.try_recv() {
+            available_leagues = leagues;
+            if auto_detect_league
+                && let Some(live_default) = pick_default_league(&available_leagues)
+                && live_default != league
+            {
+                tracing::info!(
+                    from = %league,
+                    to = %live_default,
+                    "auto-detected live default PoE2 league"
+                );
+                league = live_default;
+                engine.switch_league(league.clone());
+                let _ = engine.settings.save_atomic(&settings_path);
+                try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
+                last_price_refresh = Instant::now();
+            }
+            if !available_leagues.iter().any(|l| l == &league) {
+                available_leagues.push(league.clone());
+            }
             last_snap_sync = Instant::now() - Duration::from_secs(5);
+        }
+
+        // Apply fresh price book with automatic repricing of saved stash + inventory
+        while let Ok(book) = price_rx.try_recv() {
+            if engine.apply_price_book(book) {
+                tracing::info!(
+                    league = %engine.price_book.league,
+                    items = engine.price_book.by_name.len(),
+                    stash_total_div = engine.state.stash_total_div,
+                    "applied price book and repriced saved stash"
+                );
+                last_snap_sync = Instant::now() - Duration::from_secs(5);
+            }
+        }
+
+        // Launch queued price fetch (e.g. after league switch) once previous fetch completes
+        if !price_fetch_in_flight.load(Ordering::Acquire)
+            && let Some((force, target_lg)) = pending_price_fetch.take()
+            && target_lg == league
+        {
+            try_spawn_price_fetch(force, target_lg, &mut pending_price_fetch);
         }
 
         // Handle commands from Companion UI / System Tray
@@ -374,7 +623,8 @@ fn run_hud_worker(
                     engine.last_scene = None;
                 }
                 WebCmd::RefreshPrices => {
-                    spawn_price_fetch(true, price_tx.clone());
+                    try_spawn_price_fetch(true, league.clone(), &mut pending_price_fetch);
+                    last_price_refresh = Instant::now();
                 }
                 WebCmd::OpenDiagFolder => {
                     let diag_dir = state_dir.join("diag");
@@ -401,6 +651,55 @@ fn run_hud_worker(
                         "updated live HUD theme & thresholds"
                     );
                 }
+                WebCmd::UpdateSettings(payload) => {
+                    auto_detect_league = false;
+                    engine.settings.language = payload.language;
+                    engine.settings.auto_stash = payload.auto_stash;
+                    engine.settings.auto_ritual = payload.auto_ritual;
+                    engine.settings.auto_map_runs = payload.auto_map_runs;
+                    engine.settings.enable_rare_check = payload.enable_rare_check;
+                    engine.settings.trade_in_person = payload.trade_in_person;
+                    engine.settings.start_minimized = payload.start_minimized;
+                    engine.settings.glance_interval_seconds =
+                        (payload.glance_interval_ms as f64 / 1000.0).clamp(0.04, 0.5);
+                    engine.settings.auto_interval_seconds =
+                        (payload.auto_interval_ms as f64 / 1000.0).clamp(0.1, 2.0);
+                    engine.settings.price_refresh_minutes =
+                        payload.price_refresh_minutes.clamp(1, 60);
+                    engine.settings.pob2_exe = payload.pob2_exe;
+                    engine.settings.pob2_build_xml = payload.pob2_build_xml;
+                    ocr.set_language(&engine.settings.language);
+
+                    if payload.league != league {
+                        tracing::info!(
+                            from = %league,
+                            to = %payload.league,
+                            "switching active PoE2 league"
+                        );
+                        league = payload.league;
+                        engine.switch_league(league.clone());
+                        if !available_leagues.iter().any(|l| l == &league) {
+                            available_leagues.push(league.clone());
+                        }
+                        let _ = engine.settings.save_atomic(&settings_path);
+                        try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
+                        last_price_refresh = Instant::now();
+                    } else {
+                        engine.settings.league = Some(league.clone());
+                        let _ = engine.settings.save_atomic(&settings_path);
+                        engine.last_scene = None;
+                    }
+                    tracing::info!(
+                        %league,
+                        lang = %engine.settings.language,
+                        auto_stash = engine.settings.auto_stash,
+                        auto_ritual = engine.settings.auto_ritual,
+                        auto_map_runs = engine.settings.auto_map_runs,
+                        rare_check = engine.settings.enable_rare_check,
+                        refresh_min = engine.settings.price_refresh_minutes,
+                        "updated live settings"
+                    );
+                }
                 WebCmd::Quit => {
                     tracing::info!("shutting down poe2-hud worker");
                     if let Some(h) = &mut hud {
@@ -413,10 +712,44 @@ fn run_hud_worker(
             last_snap_sync = Instant::now() - Duration::from_secs(5);
         }
 
+        // Poll cached PoE2 window handle (cheap Win32 check; rescans processes at most every 1.5s)
+        let current_win = win_tracker.poll();
+        let poe_attached = current_win.is_some();
+        let poe_in_front = current_win.as_ref().is_some_and(|w| w.in_front);
+
+        if let Some(ref win) = current_win {
+            if !last_seen_win {
+                tracing::info!(
+                    pid = win.pid,
+                    x = win.client_box.x,
+                    y = win.client_box.y,
+                    w = win.client_box.width,
+                    h = win.client_box.height,
+                    in_front = win.in_front,
+                    "attached to PoE2 window"
+                );
+                last_seen_win = true;
+            }
+            // Re-attach Client.txt tailer if PoE2 started or switched install paths (e.g. Steam vs Standalone)
+            if let Some(p) = win.client_txt_path()
+                && engine.client_log.as_ref().map(|t| t.path()) != Some(p.as_path())
+            {
+                tracing::info!(path = ?p, "attached Client.txt tailer");
+                engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
+            }
+        } else if last_seen_win {
+            last_seen_win = false;
+            if let Some(h) = &mut hud {
+                h.clear();
+            }
+            engine.last_scene = None;
+        }
+
+        // Focus-gated hotkeys (never hijack Alt+C / Alt+Shift+F in other apps!)
         for act in keys.poll() {
             match act {
-                HotkeyAction::Diagnose => trigger_diag = true,
-                HotkeyAction::ToggleOverlay => {
+                HotkeyAction::Diagnose if poe_in_front => trigger_diag = true,
+                HotkeyAction::ToggleOverlay if poe_attached => {
                     enabled = !enabled;
                     tracing::info!(enabled, "overlay toggled via hotkey");
                     if !enabled
@@ -427,29 +760,76 @@ fn run_hud_worker(
                     engine.last_scene = None;
                     last_snap_sync = Instant::now() - Duration::from_secs(5);
                 }
-                HotkeyAction::CheckRareClipboard => {
+                HotkeyAction::CheckRareClipboard
+                    if poe_in_front && engine.settings.enable_rare_check =>
+                {
                     if let Some(txt) = read_clipboard_text()
                         && let Some(item) = parse_clipboard_item(&txt)
+                        && rare_check_in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
                     {
-                        tracing::info!(
-                            rarity = %item.rarity,
-                            base = %item.base_type,
-                            "checking rare item"
-                        );
-                        let q =
-                            build_rare_trade_query(&item, 10, engine.settings.trade_in_person);
-                        if let Ok(Some(quote)) = trade.query_price(&league, &q, &engine.price_book)
-                        {
-                            tracing::info!(
-                                divine = quote.divine,
-                                listings = quote.total_listings,
-                                "trade2 rare estimate"
-                            );
-                        }
-                        if let (Some(exe), Some(xml)) = (&pob2_exe, &build_xml)
-                            && let Ok(delta) = evaluate_pob2_upgrade(exe, xml, &txt)
-                        {
-                            tracing::info!(summary = %delta.summary, "pob2-core upgrade delta");
+                        let trade_bg = Arc::clone(&trade);
+                        let lg_bg = league.clone();
+                        let book_bg = engine.price_book.clone();
+                        let in_person = engine.settings.trade_in_person;
+                        let eff_pob2_exe = pob2_exe.clone().or_else(|| {
+                            engine
+                                .settings
+                                .pob2_exe
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(PathBuf::from)
+                        });
+                        let eff_build_xml = build_xml.clone().or_else(|| {
+                            engine
+                                .settings
+                                .pob2_build_xml
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(PathBuf::from)
+                        });
+                        let flag_bg = Arc::clone(&rare_check_in_flight);
+                        let spawn_res = std::thread::Builder::new()
+                            .name("poe2-rare-check".into())
+                            .spawn(move || {
+                                let _guard = AtomicFlagGuard {
+                                    flag: flag_bg,
+                                    value_on_drop: false,
+                                };
+                                tracing::info!(
+                                    rarity = %item.rarity,
+                                    base = %item.base_type,
+                                    "checking rare item in background"
+                                );
+                                let q = build_rare_trade_query(&item, 10, in_person);
+                                match trade_bg.query_price(&lg_bg, &q, &book_bg) {
+                                    Ok(Some(quote)) => tracing::info!(
+                                        divine = quote.divine,
+                                        listings = quote.total_listings,
+                                        "trade2 rare estimate"
+                                    ),
+                                    Ok(None) => tracing::info!("trade2 returned no rare listings"),
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "trade2 rare price query failed")
+                                    }
+                                }
+                                if let (Some(exe), Some(xml)) = (&eff_pob2_exe, &eff_build_xml) {
+                                    match evaluate_pob2_upgrade(exe, xml, &txt) {
+                                        Ok(delta) => tracing::info!(
+                                            summary = %delta.summary,
+                                            "pob2-core upgrade delta"
+                                        ),
+                                        Err(e) => tracing::warn!(
+                                            error = %e,
+                                            "pob2-core upgrade evaluation failed"
+                                        ),
+                                    }
+                                }
+                            });
+                        if let Err(e) = spawn_res {
+                            tracing::warn!(error = %e, "failed to spawn rare check thread");
+                            rare_check_in_flight.store(false, Ordering::Release);
                         }
                     }
                 }
@@ -457,103 +837,138 @@ fn run_hud_worker(
             }
         }
 
-        if trigger_diag {
-            let diag_dir = state_dir.join("diag");
-            let _ = std::fs::create_dir_all(&diag_dir);
-            if let Some(win) = find_poe2_window() {
-                match capture_region_gdi(win.client_box) {
-                    Ok(frame) => {
-                        let png_path = diag_dir.join("latest.png");
-                        let hud_png_path = diag_dir.join("latest_hud.png");
-                        let json_path = diag_dir.join("latest.json");
-                        let _ = poe2_cv::imwrite_bgr_png(&png_path, &frame);
-                        if let Some(ref h) = hud {
-                            h.set_capture_visible(true);
-                            std::thread::sleep(Duration::from_millis(40));
-                            if let Ok(hud_frame) = capture_region_gdi(win.client_box) {
-                                let _ = poe2_cv::imwrite_bgr_png(&hud_png_path, &hud_frame);
-                            }
-                            h.set_capture_visible(false);
-                        }
-                        let report = engine.diagnose_frame(&frame, &ocr);
-                        let payload = serde_json::json!({
-                            "window": {
-                                "pid": win.pid,
-                                "x": win.client_box.x,
-                                "y": win.client_box.y,
-                                "width": win.client_box.width,
-                                "height": win.client_box.height,
-                                "in_front": win.in_front,
-                                "client_txt": win.client_txt_path(),
-                            },
-                            "report": report,
-                        });
-                        if let Ok(s) = serde_json::to_string_pretty(&payload) {
-                            let _ = std::fs::write(&json_path, s);
-                        }
-                        diag_seq += 1;
-                        last_snap_sync = Instant::now() - Duration::from_secs(5);
-                        tracing::info!(
-                            png = ?hud_png_path,
-                            stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
-                            "saved diagnostic snapshot"
-                        );
-                    }
-                    Err(e) => tracing::warn!(error = %e, "diagnose capture failed"),
-                }
+        // Sync System Tray tooltip & toggle menu label whenever status changes
+        if last_tray_status != Some((enabled, last_seen_win)) {
+            last_tray_status = Some((enabled, last_seen_win));
+            if let Some(ref tray) = tray_handle {
+                tray.update_status(enabled, last_seen_win);
             }
         }
 
-        // Non-blocking periodic poe.ninja refresh every 5 minutes
-        if last_price_refresh.elapsed() >= Duration::from_secs(300) {
-            spawn_price_fetch(false, price_tx.clone());
+        if trigger_diag
+            && let Some(ref win) = current_win
+        {
+            let diag_dir = state_dir.join("diag");
+            let _ = std::fs::create_dir_all(&diag_dir);
+            let png_path = diag_dir.join("latest.png");
+            let hud_png_path = diag_dir.join("latest_hud.png");
+            let json_path = diag_dir.join("latest.json");
+
+            let diag_res = capturer.capture(win.client_box).map(|frame| {
+                let _ = poe2_cv::imwrite_bgr_png(&png_path, frame);
+                engine.diagnose_frame(frame, &ocr)
+            });
+
+            match diag_res {
+                Ok(report) => {
+                    if let Some(ref h) = hud {
+                        h.set_capture_visible(true);
+                        std::thread::sleep(Duration::from_millis(40));
+                        if let Ok(hud_frame) = capturer.capture(win.client_box) {
+                            let _ = poe2_cv::imwrite_bgr_png(&hud_png_path, hud_frame);
+                        }
+                        h.set_capture_visible(false);
+                    }
+                    let payload = serde_json::json!({
+                        "window": {
+                            "pid": win.pid,
+                            "x": win.client_box.x,
+                            "y": win.client_box.y,
+                            "width": win.client_box.width,
+                            "height": win.client_box.height,
+                            "in_front": win.in_front,
+                            "client_txt": win.client_txt_path(),
+                        },
+                        "report": report,
+                    });
+                    if let Ok(s) = serde_json::to_string_pretty(&payload) {
+                        let _ = std::fs::write(&json_path, s);
+                    }
+                    diag_seq += 1;
+                    last_snap_sync = Instant::now() - Duration::from_secs(5);
+                    tracing::info!(
+                        png = ?hud_png_path,
+                        stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
+                        "saved diagnostic snapshot"
+                    );
+                }
+                Err(e) => tracing::warn!(error = %e, "diagnose capture failed"),
+            }
+        }
+
+        // Non-blocking periodic poe.ninja refresh honoring user setting (1..=60 minutes)
+        let refresh_mins = u64::from(engine.settings.price_refresh_minutes.clamp(1, 60));
+        if last_price_refresh.elapsed() >= Duration::from_secs(refresh_mins * 60) {
+            try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
             last_price_refresh = Instant::now();
         }
 
+        // Adaptive low-CPU scan interval: fast glance when a panel is active, relaxed when in-map/idle
+        let scan_interval = if engine.has_active_scene() {
+            Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.04, 0.5))
+        } else {
+            Duration::from_secs_f64(engine.settings.auto_interval_seconds.clamp(0.1, 2.0))
+        };
+
         if enabled && last_scan.elapsed() >= scan_interval {
             last_scan = Instant::now();
-            if let Some(win) = find_poe2_window() {
-                if !last_seen_win {
-                    tracing::info!(
-                        pid = win.pid,
-                        x = win.client_box.x,
-                        y = win.client_box.y,
-                        w = win.client_box.width,
-                        h = win.client_box.height,
-                        in_front = win.in_front,
-                        "attached to PoE2 window"
-                    );
-                    last_seen_win = true;
-                }
-                if engine.client_log.is_none()
-                    && let Some(p) = win.client_txt_path()
-                {
-                    tracing::info!(path = ?p, "attached Client.txt tailer");
-                    engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(p));
-                }
+            if let Some(ref win) = current_win {
                 if win.visible_unobstructed {
                     let t0 = Instant::now();
-                    match capture_region_gdi(win.client_box) {
-                        Ok(frame) => match engine.process_frame(&frame, win.client_box, &ocr) {
+                    match capturer.capture(win.client_box) {
+                        Ok(frame) => match engine.process_frame(frame, win.client_box, &ocr) {
                             FrameOutcome::Draw(scene) => {
-                                let h = match &mut hud {
-                                    Some(h) => h,
-                                    None => hud.insert(CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    )?),
-                                };
-                                if let Err(e) = h.draw(&scene) {
-                                    tracing::warn!(error = %e, "HUD draw error");
+                                if hud.is_none() {
+                                    let ready_to_create = hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at);
+                                    if ready_to_create {
+                                        match CompositionHud::create(
+                                            win.client_box,
+                                            div_icon_path.as_deref(),
+                                        ) {
+                                            Ok(created) => {
+                                                hud = Some(created);
+                                                hud_retry_after = None;
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    "HUD create failed; retrying after 500ms backoff"
+                                                );
+                                                engine.last_scene = None;
+                                                hud_retry_after = Some(
+                                                    Instant::now() + Duration::from_millis(500),
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        engine.last_scene = None;
+                                    }
                                 }
-                                let elapsed = t0.elapsed().as_millis() as u64;
-                                last_draw_ms = Some(elapsed);
-                                tracing::info!(
-                                    ms = elapsed,
-                                    labels = scene.labels.len(),
-                                    summary = ?scene.summary_lines,
-                                    "drew HUD scene"
-                                );
+                                if let Some(h) = &mut hud {
+                                    match h.draw(&scene) {
+                                        Ok(()) => {
+                                            let elapsed = t0.elapsed().as_millis() as u64;
+                                            last_draw_ms = Some(elapsed);
+                                            tracing::info!(
+                                                ms = elapsed,
+                                                labels = scene.labels.len(),
+                                                summary = ?scene.summary_lines,
+                                                "drew HUD scene"
+                                            );
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "HUD draw error; resetting D3D11 overlay with 500ms backoff"
+                                            );
+                                            hud = None;
+                                            engine.last_scene = None;
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
+                                    }
+                                }
                             }
                             FrameOutcome::Clear => {
                                 if let Some(h) = &mut hud {
@@ -568,29 +983,32 @@ fn run_hud_worker(
                     h.clear();
                     engine.last_scene = None;
                 }
-            } else {
-                last_seen_win = false;
-                if let Some(h) = &mut hud {
-                    h.clear();
-                    engine.last_scene = None;
-                }
             }
+        } else if !enabled && last_scan.elapsed() >= Duration::from_millis(500) {
+            last_scan = Instant::now();
+            engine.poll_client_log(None);
         }
 
         // Sync companion snapshot ~every 500ms
         if last_snap_sync.elapsed() >= Duration::from_millis(500) {
             last_snap_sync = Instant::now();
+            let is_refreshing =
+                price_fetch_in_flight.load(Ordering::Acquire) || pending_price_fetch.is_some();
             if let Ok(mut snap) = web_snap.lock() {
                 snap.league = league.clone();
                 snap.ex_per_div = engine.price_book.ex_per_div;
                 snap.chaos_per_div = engine.price_book.chaos_per_div;
                 snap.price_items = engine.price_book.by_name.len();
+                snap.prices_updated_at = engine.price_book.fetched_at;
+                snap.prices_refreshing = is_refreshing;
+                snap.available_leagues = available_leagues.clone();
                 snap.hud_enabled = enabled;
                 snap.poe_attached = last_seen_win;
                 snap.current_zone = engine.state.current_zone.clone();
                 snap.last_draw_ms = last_draw_ms;
                 snap.floor_div = engine.settings.floor_value;
                 snap.theme = engine.settings.theme.clone();
+                snap.settings = engine.settings.clone();
                 snap.diag_seq = diag_seq;
                 snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
                 snap.state = engine.state.clone();
@@ -607,5 +1025,94 @@ fn run_hud_worker(
         }
 
         std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_data_dir_checks_catalog_json() {
+        let dir = std::env::temp_dir().join(format!("poe2-hud-test-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(validate_data_dir(&dir).is_err());
+
+        let cat = dir.join("catalog");
+        std::fs::create_dir_all(&cat).unwrap();
+        std::fs::write(cat.join("catalog.json"), "{}").unwrap();
+        assert!(validate_data_dir(&dir).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotate_log_file_preserves_previous_run() {
+        let dir = std::env::temp_dir().join(format!("poe2-hud-test-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("poe2-hud.log");
+        let prev_path = dir.join("poe2-hud.prev.log");
+        std::fs::write(&log_path, "run-1").unwrap();
+        rotate_log_file(&dir);
+        assert!(!log_path.exists());
+        assert_eq!(std::fs::read_to_string(&prev_path).unwrap(), "run-1");
+
+        std::fs::write(&log_path, "run-2").unwrap();
+        rotate_log_file(&dir);
+        assert_eq!(std::fs::read_to_string(&prev_path).unwrap(), "run-2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_cached_leagues_parses_cached_body_and_picks_default() {
+        let dir =
+            std::env::temp_dir().join(format!("poe2-hud-test-leagues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cached = serde_json::json!({
+            "fetched_at": "2026-01-01T00:00:00Z",
+            "etag": null,
+            "body": "[{\"name\":\"Standard\"},{\"name\":\"Hardcore\"},{\"name\":\"Dawn of the Hunt\"},{\"name\":\"HC Dawn of the Hunt\"}]"
+        });
+        std::fs::write(dir.join("leagues.json"), cached.to_string()).unwrap();
+
+        let leagues = read_cached_leagues(&dir);
+        assert_eq!(
+            leagues,
+            vec![
+                "Standard",
+                "Hardcore",
+                "Dawn of the Hunt",
+                "HC Dawn of the Hunt"
+            ]
+        );
+        assert_eq!(
+            pick_default_league(&leagues).as_deref(),
+            Some("Dawn of the Hunt")
+        );
+        assert_eq!(
+            pick_default_league(&["Standard".into(), "Hardcore".into()]).as_deref(),
+            Some("Standard")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_flag_guard_sets_target_value_on_drop() {
+        let flag = Arc::new(AtomicBool::new(true));
+        {
+            let _g = AtomicFlagGuard {
+                flag: Arc::clone(&flag),
+                value_on_drop: false,
+            };
+            assert!(flag.load(Ordering::Acquire));
+        }
+        assert!(!flag.load(Ordering::Acquire));
     }
 }

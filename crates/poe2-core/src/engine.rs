@@ -15,8 +15,9 @@ use crate::runes::{CounterDigits, RemnantReader, RuneBook, RuneChain};
 use crate::stack_digits::StackDigitReader;
 use crate::stash::{StashIdentifier, StashTabReader};
 use crate::state::{
-    MapRunTracker, NameDictionary, PlayerState, Settings, StashHistoryPoint, append_stash_history,
-    load_stash_history,
+    MAX_STASH_HISTORY_POINTS, MapRunTracker, NameDictionary, PlayerState, Settings,
+    StashHistoryPoint, append_stash_history, league_state_dir, load_stash_history,
+    migrate_legacy_state_if_matching,
 };
 use crate::waystones::{TabletCatalog, WaystoneCatalog};
 use poe2_cv::ImageBgr;
@@ -32,6 +33,14 @@ impl OcrProvider for NoopOcr {
     fn recognize_lines(&self, _bgr: &ImageBgr) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
     }
+}
+
+#[derive(Clone)]
+struct CachedStashRender {
+    floor_value: f64,
+    labels: Vec<HudLabel>,
+    summary_line: Option<String>,
+    summary_anchor: Option<PixelBox>,
 }
 
 pub struct OverlayEngine {
@@ -61,13 +70,16 @@ pub struct OverlayEngine {
     pub waystones: WaystoneCatalog,
     pub tablets: TabletCatalog,
     pub client_log: Option<ClientLogTailer>,
+    pub base_state_dir: PathBuf,
     pub state_path: PathBuf,
     pub history_path: PathBuf,
+    pub runs_path: PathBuf,
     pub stash_history: Vec<StashHistoryPoint>,
     pub state: PlayerState,
     pub run_tracker: MapRunTracker,
     pub last_scene: Option<HudScene>,
     last_stash_sig: Option<u64>,
+    last_stash_cache: Option<CachedStashRender>,
     last_bag_sig: Option<u64>,
     last_bag_scan: std::time::Instant,
     last_tooltip_scan: std::time::Instant,
@@ -129,14 +141,14 @@ impl OverlayEngine {
         let data = data_dir.as_ref();
         let ui = data.join("ui");
         let cat_dir = data.join("catalog");
-        let state_dir = state_dir.as_ref();
-        std::fs::create_dir_all(state_dir)?;
+        let base_state_dir = state_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&base_state_dir)?;
 
         let catalog = Catalog::load(cat_dir.join("catalog.json"))?;
         let model = AppearanceModel::load(cat_dir.join("recognition-model.json")).ok();
         let stash_reader = StashTabReader::load(&ui)?;
         let stash_id = StashIdentifier::new(&catalog, &cat_dir);
-        let stack_digits = StackDigitReader::load(ui.join("stack-digits")).ok();
+        let stack_digits = stash_reader.digits().cloned();
         let favours_locator = FavoursLocator::load(&ui)?;
         let recognizer = Recognizer::build(&catalog, &cat_dir, model.as_ref());
         let omen_groups = OmenGroups::build(&catalog);
@@ -158,15 +170,18 @@ impl OverlayEngine {
             .league
             .clone()
             .unwrap_or_else(|| "Standard".to_string());
-        let state_path = state_dir.join("state.json");
-        let history_path = state_dir.join("history.jsonl");
-        let runs_path = state_dir.join("runs.jsonl");
+        migrate_legacy_state_if_matching(&base_state_dir, &league);
+        let league_dir = league_state_dir(&base_state_dir, &league);
+        std::fs::create_dir_all(&league_dir)?;
+        let state_path = league_dir.join("state.json");
+        let history_path = league_dir.join("history.jsonl");
+        let runs_path = league_dir.join("runs.jsonl");
         let stash_history = load_stash_history(&history_path);
         let mut state = PlayerState::load_or_default(&state_path);
         if state.league.is_empty() {
             state.league = league.clone();
         }
-        let run_tracker = MapRunTracker::new(runs_path, league.clone());
+        let run_tracker = MapRunTracker::new(&runs_path, league.clone());
         let client_log = client_txt.map(ClientLogTailer::new);
 
         Ok(Self {
@@ -196,17 +211,89 @@ impl OverlayEngine {
             waystones,
             tablets,
             client_log,
+            base_state_dir,
             state_path,
             history_path,
+            runs_path,
             stash_history,
             state,
             run_tracker,
             last_scene: None,
             last_stash_sig: None,
+            last_stash_cache: None,
             last_bag_sig: None,
             last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
         })
+    }
+
+    /// Apply a freshly fetched `PriceBook`, repricing saved stash/inventory totals and clearing
+    /// stale identification/render caches. Returns `false` if the book is empty or belongs to a
+    /// different league than `self.state.league`.
+    pub fn apply_price_book(&mut self, book: PriceBook) -> bool {
+        if book.by_name.is_empty() || book.league != self.state.league {
+            return false;
+        }
+        self.price_book = book;
+        self.stash_id.clear_slot_cache();
+        if self.state.reprice(&self.price_book) {
+            let _ = self.state.save_atomic(&self.state_path);
+            let should_record = match self.stash_history.last() {
+                None => self.state.stash_total_div > 0.0,
+                Some(last) => (self.state.stash_total_div - last.total_div).abs() >= 0.5,
+            };
+            if should_record {
+                self.record_history_point();
+            }
+        }
+        self.last_scene = None;
+        self.last_stash_sig = None;
+        self.last_stash_cache = None;
+        self.last_bag_sig = None;
+        true
+    }
+
+    /// Switch active league live with full per-league state isolation (`leagues/<league>/`).
+    pub fn switch_league(&mut self, new_league: String) {
+        migrate_legacy_state_if_matching(&self.base_state_dir, &new_league);
+        let league_dir = league_state_dir(&self.base_state_dir, &new_league);
+        let _ = std::fs::create_dir_all(&league_dir);
+        self.state_path = league_dir.join("state.json");
+        self.history_path = league_dir.join("history.jsonl");
+        self.runs_path = league_dir.join("runs.jsonl");
+        self.stash_history = load_stash_history(&self.history_path);
+        let prev_zone = self.state.current_zone.clone();
+        let mut state = PlayerState::load_or_default(&self.state_path);
+        state.league = new_league.clone();
+        if state.current_zone.is_none() {
+            state.current_zone = prev_zone;
+        }
+        self.state = state;
+        self.run_tracker = MapRunTracker::new(&self.runs_path, new_league.clone());
+        self.price_book = PriceBook::new(new_league.clone());
+        self.stash_id.clear_slot_cache();
+        self.last_scene = None;
+        self.last_stash_sig = None;
+        self.last_stash_cache = None;
+        self.last_bag_sig = None;
+        self.settings.league = Some(new_league);
+    }
+
+    pub fn has_active_scene(&self) -> bool {
+        self.last_scene.is_some()
+    }
+
+    fn record_history_point(&mut self) {
+        let pt = StashHistoryPoint {
+            timestamp: chrono::Utc::now(),
+            total_div: self.state.stash_total_div,
+        };
+        let _ = append_stash_history(&self.history_path, &pt);
+        self.stash_history.push(pt);
+        if self.stash_history.len() > MAX_STASH_HISTORY_POINTS {
+            let drain_to = self.stash_history.len() - MAX_STASH_HISTORY_POINTS;
+            self.stash_history.drain(..drain_to);
+        }
     }
 
     /// Poll `Client.txt` for map/hideout/AFK transitions and update rune chain & run ledger.
@@ -216,11 +303,23 @@ impl OverlayEngine {
         };
         let events = tailer.poll();
         for ev in events {
+            let prev_identity = self
+                .run_tracker
+                .active_map_identity()
+                .map(|(n, s)| (n.to_string(), s));
             if let LogEvent::Area(ref area) = ev {
                 self.state.current_zone = Some(area.area_name.clone());
                 if !area.is_haven {
-                    self.rune_chain.clear_for_new_map();
+                    let is_same_map = prev_identity
+                        .as_ref()
+                        .is_some_and(|(n, s)| n == &area.area_name && *s == area.seed);
+                    if !is_same_map {
+                        self.rune_chain.clear_for_new_map();
+                    }
                 }
+            }
+            if !self.settings.auto_map_runs {
+                continue;
             }
             if let Some(run) = self
                 .run_tracker
@@ -245,7 +344,8 @@ impl OverlayEngine {
         ocr: &dyn OcrProvider,
     ) -> FrameOutcome {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
-        let frame = view.normalize(raw_frame);
+        let frame_cow = view.normalize(raw_frame);
+        let frame: &ImageBgr = frame_cow.as_ref();
         let mut labels = Vec::new();
         let mut summary_lines = Vec::new();
         let mut summary_anchor: Option<PixelBox> = None;
@@ -253,16 +353,34 @@ impl OverlayEngine {
 
         // 1. Fast path: Check Stash tab (~3-15ms)
         if self.settings.auto_stash {
-            let stash_sig = region_hash(&frame, PixelBox::new(40, 200, 860, 840));
-            if self.last_stash_sig == Some(stash_sig) && self.last_scene.is_some() {
-                // Stash area pixel-identical: still poll Client.txt & skip heavy work!
-                self.poll_client_log(None);
-                return FrameOutcome::Unchanged;
-            }
-            if let Some(win) = self.stash_reader.locate(&frame) {
+            let stash_sig = region_hash(frame, PixelBox::new(40, 200, 860, 840));
+            let scene_matches_geom = self.last_scene.as_ref().is_some_and(|s| {
+                s.screen == screen_box
+                    && (s.scale - view.scale).abs() < 1e-6
+                    && s.crop_left == view.crop_left
+                    && s.theme == self.settings.theme
+            });
+            let can_reuse_stash = self.last_stash_sig == Some(stash_sig)
+                && match &self.last_stash_cache {
+                    None => true,
+                    Some(c) => {
+                        scene_matches_geom
+                            && (c.floor_value - self.settings.floor_value).abs() < 1e-9
+                    }
+                };
+
+            if can_reuse_stash {
+                if let Some(ref cached) = self.last_stash_cache {
+                    labels = cached.labels.clone();
+                    if let Some(ref line) = cached.summary_line {
+                        summary_lines.push(line.clone());
+                    }
+                    summary_anchor = cached.summary_anchor;
+                }
+            } else if let Some(win) = self.stash_reader.locate(frame) {
                 self.last_stash_sig = Some(stash_sig);
                 stash_changed = true;
-                let mut slots = self.stash_reader.read(&frame, &win);
+                let mut slots = self.stash_reader.read(frame, &win);
                 let cats = self.stash_reader.categories_of(&win.kind).to_vec();
                 let tab_candidates: Vec<String> = self
                     .price_book
@@ -291,7 +409,7 @@ impl OverlayEngine {
                         };
                         slot.name = self
                             .stash_id
-                            .verify_or_identify(&frame, &win.kind, slot, pool);
+                            .verify_or_identify(frame, &win.kind, slot, pool);
                     }
                     if slot.covered {
                         continue;
@@ -305,7 +423,9 @@ impl OverlayEngine {
                         if stack_div + 1e-9 < min_div {
                             continue;
                         }
-                        let unit_hint = if count > 1 && price.divine >= self.settings.theme.unit_hint_min_div {
+                        let unit_hint = if count > 1
+                            && price.divine >= self.settings.theme.unit_hint_min_div
+                        {
                             Some(fmt_compact_num(price.divine))
                         } else {
                             None
@@ -323,57 +443,82 @@ impl OverlayEngine {
                     }
                 }
 
-                self.state
-                    .update_stash_tab(&win.kind, &slots, &self.price_book);
-                let _ = self.state.save_atomic(&self.state_path);
-                let should_record_hist = match self.stash_history.last() {
-                    None => self.state.stash_total_div > 0.0,
-                    Some(last) => {
-                        (self.state.stash_total_div - last.total_div).abs() >= 0.5
-                            || (chrono::Utc::now() - last.timestamp).num_seconds() >= 300
-                    }
+                // Only persist state.json / history.jsonl when prices are loaded AND the stash
+                // tab is not occluded by a hovered item tooltip (C1 & C4).
+                let has_prices = !self.price_book.by_name.is_empty();
+                let any_covered = slots.iter().any(|s| s.present && s.covered);
+                let tooltip_occluded = if has_prices && !any_covered {
+                    self.occluders
+                        .find_tooltips(
+                            frame,
+                            win.window_box.inflate(80),
+                            self.config.popup_scale,
+                        )
+                        .iter()
+                        .any(|tt| tt.bounds.overlaps(win.window_box, 10))
+                } else {
+                    false
                 };
-                if should_record_hist {
-                    let pt = StashHistoryPoint {
-                        timestamp: chrono::Utc::now(),
-                        total_div: self.state.stash_total_div,
+                if has_prices && !any_covered && !tooltip_occluded {
+                    self.state
+                        .update_stash_tab(&win.kind, &slots, &self.price_book);
+                    let _ = self.state.save_atomic(&self.state_path);
+                    let should_record_hist = match self.stash_history.last() {
+                        None => self.state.stash_total_div > 0.0,
+                        Some(last) => {
+                            (self.state.stash_total_div - last.total_div).abs() >= 0.5
+                                || (chrono::Utc::now() - last.timestamp).num_seconds() >= 300
+                        }
                     };
-                    let _ = append_stash_history(&self.history_path, &pt);
-                    self.stash_history.push(pt);
-                    if self.stash_history.len() > 200 {
-                        self.stash_history.remove(0);
+                    if should_record_hist {
+                        self.record_history_point();
                     }
                 }
+
+                let mut stash_summary_line = None;
                 if let Some(ts) = self.state.stash.get(&win.kind) {
-                    summary_lines.push(format!(
+                    let line = format!(
                         "{} {}d  ·  Stash {}d",
                         win.kind,
                         ts.total_div.round() as i64,
                         self.state.stash_total_div.round() as i64
-                    ));
-                    // Dock cleanly in the unused stash top-right header (never covers top-center buffs!)
-                    summary_anchor = Some(PixelBox::new(562 + win.offset_x, 63, 286, 26));
+                    );
+                    summary_lines.push(line.clone());
+                    stash_summary_line = Some(line);
+                    // Dock cleanly in the unused stash top-right header (including folder offset_y!)
+                    summary_anchor =
+                        Some(PixelBox::new(562 + win.offset_x, 63 + win.offset_y, 286, 26));
                 }
+                self.last_stash_cache = Some(CachedStashRender {
+                    floor_value: self.settings.floor_value,
+                    labels: labels.clone(),
+                    summary_line: stash_summary_line,
+                    summary_anchor,
+                });
             } else {
-                self.last_stash_sig = None;
+                self.last_stash_sig = Some(stash_sig);
+                self.last_stash_cache = None;
             }
+        } else {
+            self.last_stash_sig = None;
+            self.last_stash_cache = None;
         }
 
         // 2. Check Ritual Favours grid
         if labels.is_empty()
             && self.settings.auto_ritual
-            && let Some(grid) = self.favours_locator.locate(&frame)
+            && let Some(grid) = self.favours_locator.locate(frame)
         {
-            let mut items = self.recognizer.recognize(&frame, &grid);
-            self.omen_groups.mark_greyed(&frame, &mut items);
-            self.rarity_corners.unmask(&frame, &self.catalog, &mut items);
+            let mut items = self.recognizer.recognize(frame, &grid);
+            self.omen_groups.mark_greyed(frame, &mut items);
+            self.rarity_corners.unmask(frame, &self.catalog, &mut items);
             let occs = self
                 .occluders
-                .find_tooltips(&frame, grid.bounds.inflate(200), self.config.popup_scale);
+                .find_tooltips(frame, grid.bounds.inflate(200), self.config.popup_scale);
             let mut best_div = 0.0f64;
             let mut best_idx = None;
 
-            for (idx, it) in items.iter().enumerate() {
+            for it in &items {
                 if occs.iter().any(|o| o.bounds.overlaps(it.bounds, 10)) {
                     continue;
                 }
@@ -406,7 +551,6 @@ impl OverlayEngine {
                         show_div_icon: true,
                     });
                 }
-                let _ = idx;
             }
             if let Some(bi) = best_idx
                 && let Some(lbl) = labels.get_mut(bi)
@@ -421,11 +565,11 @@ impl OverlayEngine {
             && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
                 || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
 
-        if run_inv_checks && let Some(inv_win) = self.inventory.locate(&frame) {
+        if run_inv_checks && let Some(inv_win) = self.inventory.locate(frame) {
             if self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450) {
                 self.last_tooltip_scan = std::time::Instant::now();
                 let tooltips = self.occluders.find_tooltips(
-                    &frame,
+                    frame,
                     PixelBox::new(0, 0, frame.width as i32, (frame.height as f64 * 0.85) as i32),
                     self.config.popup_scale,
                 );
@@ -434,7 +578,9 @@ impl OverlayEngine {
                     if let Ok(lines) = ocr.recognize_lines(&crop) {
                         let ws = self.waystones.parse_tooltip(&lines);
                         if ws.tier.is_some() {
-                            self.run_tracker.stage_waystone(ws.clone(), 0.0);
+                            if self.settings.auto_map_runs {
+                                self.run_tracker.stage_waystone(ws.clone(), 0.0);
+                            }
                             summary_lines.push(format!(
                                 "Waystone T{} ({} mods)",
                                 ws.tier.unwrap_or(0),
@@ -444,7 +590,9 @@ impl OverlayEngine {
                         }
                         let tab = self.tablets.parse_tooltip(&lines);
                         if tab.kind.is_some() {
-                            self.run_tracker.stage_tablet(tab.clone(), 0.0);
+                            if self.settings.auto_map_runs {
+                                self.run_tracker.stage_tablet(tab.clone(), 0.0);
+                            }
                             summary_lines.push(format!(
                                 "{} ({} uses, {} mods)",
                                 tab.kind.as_deref().unwrap_or("Tablet"),
@@ -458,7 +606,7 @@ impl OverlayEngine {
 
             // Passive hideout inventory scan at most once every 2s and only when bag pixels change
             let bag_box = PixelBox::new(inv_win.panel.x, inv_win.panel.y + 650, inv_win.panel.width, 380);
-            let bag_sig = region_hash(&frame, bag_box);
+            let bag_sig = region_hash(frame, bag_box);
             if self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2)
                 && self.last_bag_sig != Some(bag_sig)
             {
@@ -473,15 +621,30 @@ impl OverlayEngine {
                     .collect();
                 if !candidates.is_empty() {
                     let bag = InventoryPanel::scan_bag(
-                        &frame,
+                        frame,
                         &inv_win,
                         &mut self.stash_id,
                         self.stack_digits.as_ref(),
                         &candidates,
                     );
                     self.state.update_inventory(&bag, &self.price_book);
-                    self.run_tracker.observe_hideout_bag(bag.clone());
-                    self.poll_client_log(Some(&bag));
+                    if self.settings.auto_map_runs {
+                        if let Some(run) =
+                            self.run_tracker.on_hideout_bag(&bag, &self.price_book)
+                        {
+                            tracing::info!(
+                                area = %run.area,
+                                net_div = run.net_div,
+                                div_hr = run.div_per_hr,
+                                "completed map run logged (hideout bag diff)"
+                            );
+                        }
+                        self.poll_client_log(Some(&bag));
+                    } else {
+                        self.poll_client_log(None);
+                    }
+                } else {
+                    self.poll_client_log(None);
                 }
             } else {
                 self.poll_client_log(None);
@@ -491,7 +654,7 @@ impl OverlayEngine {
         }
 
         // 4. Session profit HUD summary line
-        if !self.run_tracker.session_runs.is_empty() {
+        if self.settings.auto_map_runs && !self.run_tracker.session_runs.is_empty() {
             let last = self.run_tracker.session_runs.last().unwrap();
             summary_lines.push(format!(
                 "Last: {} {:+.2} div | Session: {:.2} div/hr ({} maps)",
@@ -513,6 +676,7 @@ impl OverlayEngine {
         let scene = HudScene {
             screen: screen_box,
             scale: view.scale,
+            crop_left: view.crop_left,
             labels,
             summary_lines,
             summary_anchor,
@@ -528,10 +692,11 @@ impl OverlayEngine {
     /// Run full non-mutating diagnostic pass on a captured frame (`Alt+Shift+F`).
     pub fn diagnose_frame(&self, raw_frame: &ImageBgr, ocr: &dyn OcrProvider) -> DiagnosticReport {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
-        let frame = view.normalize(raw_frame);
+        let frame_cow = view.normalize(raw_frame);
+        let frame: &ImageBgr = frame_cow.as_ref();
         let stash_top_scores = self
             .stash_reader
-            .diagnose_top_scores(&frame, 6)
+            .diagnose_top_scores(frame, 6)
             .into_iter()
             .map(|(kind, mode, dx, dy, score, blank_score)| StashScoreDiag {
                 kind,
@@ -542,9 +707,9 @@ impl OverlayEngine {
                 blank_score,
             })
             .collect();
-        let stash_detected = self.stash_reader.locate(&frame);
+        let stash_detected = self.stash_reader.locate(frame);
         let (stash_present_slots, stash_sample_slots) = if let Some(ref w) = stash_detected {
-            let slots = self.stash_reader.read(&frame, w);
+            let slots = self.stash_reader.read(frame, w);
             let present: Vec<_> = slots.into_iter().filter(|s| s.present).collect();
             let count = present.len();
             let sample = present
@@ -556,16 +721,16 @@ impl OverlayEngine {
         } else {
             (0, Vec::new())
         };
-        let inventory_detected = self.inventory.locate(&frame);
-        let favours_detected = self.favours_locator.locate(&frame);
-        let remnants_detected = self.remnant_reader.locate(&frame);
+        let inventory_detected = self.inventory.locate(frame);
+        let favours_detected = self.favours_locator.locate(frame);
+        let remnants_detected = self.remnant_reader.locate(frame);
         let rumours_detected = self
             .rumour_locator
-            .locate(&frame, self.config.popup_scale);
+            .locate(frame, self.config.popup_scale);
         let tooltips = self
             .occluders
             .find_tooltips(
-                &frame,
+                frame,
                 PixelBox::new(0, 0, frame.width as i32, frame.height as i32),
                 self.config.popup_scale,
             )

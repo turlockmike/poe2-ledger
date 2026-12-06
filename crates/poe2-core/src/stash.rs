@@ -116,6 +116,8 @@ pub struct StashTabWindow {
     pub offset_x: i32,
     pub offset_y: i32,
     pub anchor_score: f64,
+    #[serde(default)]
+    pub window_box: PixelBox,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -228,6 +230,10 @@ impl StashTabReader {
         self.tabs.iter().map(|t| t.spec.kind.as_str()).collect()
     }
 
+    pub fn digits(&self) -> Option<&StackDigitReader> {
+        self.digits.as_ref()
+    }
+
     /// Diagnostic helper: return top-N tab correlation scores across all placements even if below threshold.
     pub fn diagnose_top_scores(&self, bgr: &ImageBgr, top_n: usize) -> Vec<(String, UiMode, i32, i32, f64, f64)> {
         let a = &self.layout.template_area;
@@ -336,6 +342,20 @@ impl StashTabReader {
                     }
                 }
                 if best.as_ref().is_none_or(|(_, br)| rank > *br) {
+                    let mut min_x = a.x + dx;
+                    let mut min_y = a.y + dy;
+                    let mut max_x = a.x + dx + a.width;
+                    let mut max_y = a.y + dy + a.height;
+                    for s_spec in &tab.spec.slots {
+                        let sx0 = s_spec.x.round() as i32 + dx - s_spec.w / 2;
+                        let sy0 = s_spec.y.round() as i32 + dy - s_spec.h / 2;
+                        min_x = min_x.min(sx0);
+                        min_y = min_y.min(sy0);
+                        max_x = max_x.max(sx0 + s_spec.w);
+                        max_y = max_y.max(sy0 + s_spec.h);
+                    }
+                    let window_box =
+                        PixelBox::new(min_x, min_y, (max_x - min_x).max(0), (max_y - min_y).max(0));
                     best = Some((
                         StashTabWindow {
                             kind: tab.spec.kind.clone(),
@@ -343,6 +363,7 @@ impl StashTabReader {
                             offset_x: dx,
                             offset_y: dy,
                             anchor_score: s,
+                            window_box,
                         },
                         rank,
                     ));
@@ -442,12 +463,14 @@ impl StashTabReader {
                         || (ring_bright >= 0.0 && ring_bright < usual * RING_COVERED_BELOW);
                 }
 
-                // Read stack count (defaults to 1 if slot is present and no multi-stack count drawn)
-                stack_count = if let Some(dr) = &self.digits {
-                    Some(dr.read_slot(bgr, rs.bounds.to_rect()).unwrap_or(1))
-                } else {
-                    Some(1)
-                };
+                // Skip stack digit OCR when slot is covered by a tooltip/occluder
+                if !covered {
+                    stack_count = if let Some(dr) = &self.digits {
+                        Some(dr.read_slot(bgr, rs.bounds.to_rect()).unwrap_or(1))
+                    } else {
+                        Some(1)
+                    };
+                }
             }
 
             out.push(StashSlot {
@@ -695,6 +718,10 @@ impl StashIdentifier {
         &self.catalog_dir
     }
 
+    pub fn clear_slot_cache(&mut self) {
+        self.slot_cache.clear();
+    }
+
     fn prepare_art(&mut self, name: &str, size: usize) -> Option<&PreparedArt> {
         let key = (name.to_string(), size);
         if !self.art_cache.contains_key(&key) {
@@ -815,6 +842,10 @@ impl StashIdentifier {
         slot: &StashSlot,
         candidates: &[String],
     ) -> Option<String> {
+        let is_unnamed_free = slot.alternatives.is_none() && slot.name.is_none();
+        if is_unnamed_free && candidates.is_empty() {
+            return None;
+        }
         let sig = slot_signature(frame_bgr, kind, slot);
         if let Some(cached) = self.slot_cache.get(&sig) {
             return cached.clone();
@@ -867,7 +898,12 @@ impl StashIdentifier {
                 _ => None,
             }
         };
-        self.slot_cache.insert(sig, result.clone());
+        if !(candidates.is_empty() && result.is_none()) {
+            if self.slot_cache.len() >= 4096 {
+                self.slot_cache.clear();
+            }
+            self.slot_cache.insert(sig, result.clone());
+        }
         result
     }
 }

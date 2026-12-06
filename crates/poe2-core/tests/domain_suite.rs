@@ -1,13 +1,24 @@
-use poe2_core::client_log::{LogEvent, parse_client_line};
-use poe2_core::market::{Price, PriceBook};
+use chrono::{Duration as ChronoDuration, Utc};
+use poe2_core::client_log::{AreaEvent, ClientLogTailer, LogEvent, parse_client_line};
+use poe2_core::market::{Price, PriceBook, RateBucket};
+use poe2_core::models::{GameView, PixelBox};
 use poe2_core::occluder::BagSnapshot;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::rumours::{IslandChartPrint, RumourBook, RumourShapes, match_chart_prints};
 use poe2_core::runes::{RemnantReader, RuneBook, RuneChain};
-use poe2_core::state::{MapRunTracker, NameDictionary, PlayerState};
-use poe2_core::waystones::{TabletCatalog, WaystoneCatalog};
+use poe2_core::stash::StashSlot;
+use poe2_core::state::{
+    HudTheme, MapRunTracker, NameDictionary, PlayerState, Settings, StashHistoryPoint,
+    append_stash_history, league_state_dir, load_stash_history, migrate_legacy_state_if_matching,
+    sanitize_league_dir,
+};
+use poe2_core::waystones::{TabletCatalog, WaystoneCatalog, WaystoneReading};
+use poe2_cv::ImageBgr;
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 fn data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -201,4 +212,329 @@ fn rare_clipboard_parser_and_trade_query() {
     let q = build_rare_trade_query(&item, 10, false);
     assert_eq!(q["query"]["status"]["option"], "securable");
     assert_eq!(q["query"]["type"], "Gold Ring");
+}
+
+fn make_price(divine: f64, category: &str) -> Price {
+    Price {
+        divine,
+        exalted: divine * 200.0,
+        chaos: divine * 10.0,
+        listings: None,
+        category: category.into(),
+    }
+}
+
+#[test]
+fn player_state_reprice_updates_resorts_and_ignores_empty_book() {
+    let mut book1 = PriceBook::new("TestLeague");
+    book1.by_name.insert("Divine Orb".into(), make_price(1.0, "Currency"));
+    book1.by_name.insert("Exalted Orb".into(), make_price(0.01, "Currency"));
+
+    let slots = vec![
+        StashSlot {
+            index: 0,
+            name: Some("Divine Orb".into()),
+            bounds: PixelBox::default(),
+            present: true,
+            blue: 0.5,
+            free: false,
+            named_by: None,
+            alternatives: None,
+            covered: false,
+            stack_count: Some(2),
+        },
+        StashSlot {
+            index: 1,
+            name: Some("Exalted Orb".into()),
+            bounds: PixelBox::default(),
+            present: true,
+            blue: 0.5,
+            free: false,
+            named_by: None,
+            alternatives: None,
+            covered: false,
+            stack_count: Some(50),
+        },
+    ];
+
+    let mut ps = PlayerState {
+        league: "TestLeague".into(),
+        ..Default::default()
+    };
+    ps.update_stash_tab("Orbs", &slots, &book1);
+    ps.update_inventory(
+        &BagSnapshot {
+            items: HashMap::from([("Exalted Orb".into(), 100)]),
+            cells_occupied: 1,
+        },
+        &book1,
+    );
+    assert!((ps.stash_total_div - 2.5).abs() < 1e-6);
+    assert!((ps.inventory_total_div - 1.0).abs() < 1e-6);
+    assert_eq!(ps.stash["Orbs"].items[0].name, "Divine Orb");
+
+    // Empty PriceBook must NEVER clobber existing prices
+    let empty_book = PriceBook::new("TestLeague");
+    assert!(!ps.reprice(&empty_book));
+    assert!((ps.stash_total_div - 2.5).abs() < 1e-6);
+    assert!((ps.inventory_total_div - 1.0).abs() < 1e-6);
+
+    // Same prices -> no change
+    assert!(!ps.reprice(&book1));
+
+    // Updated prices: Exalted Orb jumps to 0.1d (50 * 0.1 = 5.0d > 2.0d Divine Orb)
+    let mut book2 = PriceBook::new("TestLeague");
+    book2.by_name.insert("Divine Orb".into(), make_price(1.0, "Currency"));
+    book2.by_name.insert("Exalted Orb".into(), make_price(0.1, "Currency"));
+    assert!(ps.reprice(&book2));
+    assert!((ps.stash_total_div - 7.0).abs() < 1e-6);
+    assert!((ps.inventory_total_div - 10.0).abs() < 1e-6);
+    // Re-sorted descending by total_div
+    assert_eq!(ps.stash["Orbs"].items[0].name, "Exalted Orb");
+    assert_eq!(ps.stash["Orbs"].items[1].name, "Divine Orb");
+}
+
+#[test]
+fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
+    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_tracker_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let runs_path = tmp.join("runs.jsonl");
+
+    let mut book = PriceBook::new("Dawn");
+    book.by_name.insert("Divine Orb".into(), make_price(1.0, "Currency"));
+    book.by_name.insert("Exalted Orb".into(), make_price(0.01, "Currency"));
+
+    let t0 = Utc::now() - ChronoDuration::seconds(300);
+    let map_enter = LogEvent::Area(AreaEvent {
+        timestamp: t0,
+        area_level: 82,
+        area_name: "MapMire".into(),
+        seed: 777,
+        is_haven: false,
+        is_logbook: false,
+    });
+    let portal_out_1 = LogEvent::Area(AreaEvent {
+        timestamp: t0 + ChronoDuration::seconds(60),
+        area_level: 60,
+        area_name: "HideoutCanal".into(),
+        seed: 1,
+        is_haven: true,
+        is_logbook: false,
+    });
+    let portal_back_same = LogEvent::Area(AreaEvent {
+        timestamp: t0 + ChronoDuration::seconds(90), // 30s in hideout
+        area_level: 82,
+        area_name: "MapMire".into(),
+        seed: 777,
+        is_haven: false,
+        is_logbook: false,
+    });
+    let portal_out_final = LogEvent::Area(AreaEvent {
+        timestamp: t0 + ChronoDuration::seconds(150), // total 150s, 30s hideout -> 120s active
+        area_level: 60,
+        area_name: "HideoutCanal".into(),
+        seed: 2,
+        is_haven: true,
+        is_logbook: false,
+    });
+
+    let mut tracker = MapRunTracker::new(&runs_path, "Dawn");
+    let before = BagSnapshot {
+        items: HashMap::from([("Exalted Orb".into(), 10)]),
+        cells_occupied: 1,
+    };
+    tracker.observe_hideout_bag(before);
+    tracker.stage_waystone(
+        WaystoneReading {
+            tier: Some(15),
+            ..Default::default()
+        },
+        0.2,
+    );
+
+    // Enter map
+    assert!(tracker.on_log_event(&map_enter, None, &book).is_none());
+    assert_eq!(tracker.active_map_identity(), Some(("MapMire", 777)));
+
+    // Portal to hideout without bag scan yet -> pauses WITHOUT finalizing or wiping active_area
+    assert!(tracker.on_log_event(&portal_out_1, None, &book).is_none());
+    assert_eq!(tracker.active_map_identity(), Some(("MapMire", 777)));
+    assert!(tracker.session_runs.is_empty());
+
+    // Portal back into SAME (area, seed) -> resumes cleanly, accumulating 30s hideout pause
+    assert!(tracker.on_log_event(&portal_back_same, None, &book).is_none());
+    assert_eq!(tracker.active_map_identity(), Some(("MapMire", 777)));
+    assert!(tracker.session_runs.is_empty());
+
+    // Final exit to hideout without bag -> paused pending bag diff
+    assert!(tracker.on_log_event(&portal_out_final, None, &book).is_none());
+    assert!(tracker.session_runs.is_empty());
+
+    // Player opens inventory in hideout -> real loot diff finalizes the run!
+    let after = BagSnapshot {
+        items: HashMap::from([("Exalted Orb".into(), 30), ("Divine Orb".into(), 1)]),
+        cells_occupied: 2,
+    };
+    let rec = tracker
+        .on_hideout_bag(&after, &book)
+        .expect("on_hideout_bag should finalize paused run");
+    assert_eq!(rec.area, "MapMire");
+    assert_eq!(rec.seed, 777);
+    assert!((rec.duration_s - 150.0).abs() < 1e-3);
+    assert!((rec.active_s - 120.0).abs() < 1e-3);
+    assert!((rec.gross_div - 1.2).abs() < 1e-6);
+    assert!((rec.cost_div - 0.2).abs() < 1e-6);
+    assert!((rec.net_div - 1.0).abs() < 1e-6);
+    assert_eq!(rec.waystone.as_ref().and_then(|w| w.tier), Some(15));
+    assert_eq!(tracker.active_map_identity(), None);
+
+    // Append a malformed line and a different-league run to runs.jsonl, then reload tracker
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&runs_path)
+            .unwrap();
+        writeln!(f, "{{not valid json").unwrap();
+        let mut other = rec.clone();
+        other.league = "Standard".into();
+        writeln!(f, "{}", serde_json::to_string(&other).unwrap()).unwrap();
+    }
+    let reloaded = MapRunTracker::new(&runs_path, "Dawn");
+    assert_eq!(reloaded.session_runs.len(), 1);
+    assert_eq!(reloaded.session_runs[0].area, "MapMire");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn client_log_tailer_handles_non_utf8_and_partial_lines() {
+    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_log_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let log_path = tmp.join("Client.txt");
+    std::fs::write(&log_path, b"2026/12/05 10:00:00 [INFO] startup\n").unwrap();
+
+    let mut tailer = ClientLogTailer::new(&log_path);
+    assert_eq!(tailer.path(), log_path.as_path());
+
+    // Append invalid UTF-8 bytes + partial line (no trailing newline)
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        f.write_all(b"2026/12/05 \xff\xfe bad utf8 line\n").unwrap();
+        f.write_all(b"2026/12/05 [INFO] Generating level 81 area \"Map")
+            .unwrap();
+    }
+    let evs1 = tailer.poll();
+    assert!(evs1.is_empty(), "partial line must not emit prematurely");
+
+    // Finish writing the partial line with newline
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        f.write_all(b"Vault\" with seed 555123\n").unwrap();
+    }
+    let evs2 = tailer.poll();
+    assert_eq!(evs2.len(), 1);
+    match &evs2[0] {
+        LogEvent::Area(a) => {
+            assert_eq!(a.area_name, "MapVault");
+            assert_eq!(a.area_level, 81);
+            assert_eq!(a.seed, 555123);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn rate_bucket_multi_window_enforces_long_window_without_pruning_early() {
+    let mut bucket = RateBucket::with_rules(vec![
+        (5, Duration::from_secs(10)),
+        (15, Duration::from_secs(60)),
+    ]);
+    let t0 = Instant::now();
+    // 3 bursts of 5 hits spaced 12s apart (t=0, t=12, t=24 -> 15 hits total)
+    for burst in 0..3u64 {
+        let ts = t0 + Duration::from_secs(burst * 12);
+        for _ in 0..5 {
+            bucket.record_hit_at(ts);
+        }
+    }
+    // At t=36s, the 10s window has 0 hits, but the 60s window still has all 15 hits!
+    // Must wait 24s until the t=0 hits age out of the 60s window.
+    let wait = bucket.wait_needed_at(t0 + Duration::from_secs(36));
+    assert_eq!(wait, Duration::from_secs(24));
+
+    // At t=61s, the first 5 hits aged out -> only 10 hits remain in the 60s window -> 0 wait!
+    let wait_after = bucket.wait_needed_at(t0 + Duration::from_secs(61));
+    assert_eq!(wait_after, Duration::ZERO);
+
+    // Retry-After block is respected
+    bucket.block_until(t0 + Duration::from_secs(80));
+    let blocked = bucket.wait_needed_at(t0 + Duration::from_secs(65));
+    assert_eq!(blocked, Duration::from_secs(15));
+}
+
+#[test]
+fn settings_forward_compat_and_league_isolation() {
+    let minimal: Settings = serde_json::from_str("{}").expect("empty JSON -> default Settings");
+    assert_eq!(minimal.price_refresh_minutes, 5);
+    assert!(!minimal.start_minimized);
+    assert!(minimal.auto_map_runs);
+    assert!(minimal.enable_rare_check);
+    assert_eq!(minimal.pob2_exe, None);
+    assert_eq!(minimal.theme, HudTheme::default());
+
+    let partial_theme: HudTheme =
+        serde_json::from_str(r##"{"lowColor":"#112233"}"##).expect("partial theme");
+    assert_eq!(partial_theme.low_color, "#112233");
+    assert_eq!(partial_theme.high_color, HudTheme::default().high_color);
+
+    assert_eq!(sanitize_league_dir("Fate of the Vaal"), "fate_of_the_vaal");
+    assert_eq!(sanitize_league_dir("  ..//  "), "standard");
+    assert_eq!(sanitize_league_dir("HC-Dawn_02"), "hc-dawn_02");
+
+    // Legacy state migration & history 500-point cap
+    let tmp = std::env::temp_dir().join(format!("poe2pricer_test_mig_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let legacy = PlayerState {
+        league: "Fate of the Vaal".into(),
+        stash_total_div: 42.0,
+        ..Default::default()
+    };
+    legacy.save_atomic(&tmp.join("state.json")).unwrap();
+    let hist_path = tmp.join("history.jsonl");
+    for i in 0..550 {
+        append_stash_history(
+            &hist_path,
+            &StashHistoryPoint {
+                timestamp: Utc::now(),
+                total_div: i as f64,
+            },
+        )
+        .unwrap();
+    }
+
+    migrate_legacy_state_if_matching(&tmp, "Standard");
+    assert!(!league_state_dir(&tmp, "Standard").join("state.json").exists());
+
+    migrate_legacy_state_if_matching(&tmp, "Fate of the Vaal");
+    let migrated_dir = league_state_dir(&tmp, "Fate of the Vaal");
+    let loaded = PlayerState::load_or_default(&migrated_dir.join("state.json"));
+    assert!((loaded.stash_total_div - 42.0).abs() < 1e-6);
+    let hist = load_stash_history(&migrated_dir.join("history.jsonl"));
+    assert_eq!(hist.len(), 500);
+    assert!((hist[0].total_div - 50.0).abs() < 1e-6);
+    assert!((hist[499].total_div - 549.0).abs() < 1e-6);
+
+    // Zero-copy GameView::normalize at native 1440p vs Owned at 1080p
+    let img_1440 = ImageBgr::new(2560, 1440, [0, 0, 0]);
+    let v1440 = GameView::new(2560, 1440);
+    assert!(matches!(v1440.normalize(&img_1440), Cow::Borrowed(_)));
+    let img_1080 = ImageBgr::new(1920, 1080, [0, 0, 0]);
+    let v1080 = GameView::new(1920, 1080);
+    assert!(matches!(v1080.normalize(&img_1080), Cow::Owned(_)));
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

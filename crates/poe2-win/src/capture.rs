@@ -27,12 +27,12 @@ impl GameWindowInfo {
 #[cfg(windows)]
 pub mod win {
     use super::*;
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-    use windows::core::BOOL;
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
-        ClientToScreen,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+        HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -44,9 +44,274 @@ pub mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     };
-    use windows::core::PWSTR;
+    use windows::core::{BOOL, PWSTR};
+
+    /// Stateful PoE2 window tracker that caches the attached `(HWND, PID, exe_dir)` and
+    /// validates it with cheap Win32 calls on every tick, only invoking
+    /// `CreateToolhelp32Snapshot` + `EnumWindows` every ~1.5s when detached.
+    pub struct WindowTracker {
+        attached: Option<(HWND, u32, Option<PathBuf>)>,
+        last_rescan: Instant,
+    }
+
+    impl Default for WindowTracker {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl WindowTracker {
+        const RESCAN_INTERVAL: Duration = Duration::from_millis(1500);
+
+        pub fn new() -> Self {
+            Self {
+                attached: None,
+                last_rescan: Instant::now() - Self::RESCAN_INTERVAL,
+            }
+        }
+
+        pub fn reset(&mut self) {
+            self.attached = None;
+            self.last_rescan = Instant::now() - Self::RESCAN_INTERVAL;
+        }
+
+        pub fn poll(&mut self) -> Option<GameWindowInfo> {
+            let mut stale = false;
+            if let Some((hwnd, pid, ref exe_dir)) = self.attached {
+                let mut cur_pid = 0u32;
+                let still_alive = unsafe {
+                    if IsWindow(Some(hwnd)).as_bool() {
+                        GetWindowThreadProcessId(hwnd, Some(&mut cur_pid));
+                        cur_pid == pid
+                    } else {
+                        false
+                    }
+                };
+                if still_alive {
+                    let visible = unsafe {
+                        IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+                    };
+                    if !visible {
+                        return None;
+                    }
+                    let client_box = client_screen_rect(hwnd)?;
+                    if client_box.width < 640 || client_box.height < 480 {
+                        return None;
+                    }
+                    return Some(build_window_info(hwnd, pid, client_box, exe_dir.clone()));
+                }
+                stale = true;
+            }
+            if stale {
+                self.attached = None;
+            }
+
+            if self.last_rescan.elapsed() < Self::RESCAN_INTERVAL {
+                return None;
+            }
+            self.last_rescan = Instant::now();
+            let info = find_poe2_window()?;
+            let hwnd = HWND(info.hwnd as *mut std::ffi::c_void);
+            self.attached = Some((hwnd, info.pid, info.exe_dir.clone()));
+            Some(info)
+        }
+    }
+
+    /// Reusable GDI BitBlt screen capturer that caches its memory `HDC`, `HBITMAP`, and
+    /// BGRA/BGR pixel buffers across frames, reallocating only on resolution change.
+    pub struct GdiCapturer {
+        mem_dc: HDC,
+        bmp: HBITMAP,
+        old_obj: HGDIOBJ,
+        width: i32,
+        height: i32,
+        bgra: Vec<u8>,
+        frame: ImageBgr,
+    }
+
+    impl Default for GdiCapturer {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl GdiCapturer {
+        pub fn new() -> Self {
+            Self {
+                mem_dc: HDC::default(),
+                bmp: HBITMAP::default(),
+                old_obj: HGDIOBJ::default(),
+                width: 0,
+                height: 0,
+                bgra: Vec::new(),
+                frame: ImageBgr::new(0, 0, [0, 0, 0]),
+            }
+        }
+
+        fn release_gdi(&mut self) {
+            unsafe {
+                if !self.mem_dc.is_invalid() {
+                    if !self.old_obj.is_invalid() {
+                        SelectObject(self.mem_dc, self.old_obj);
+                        self.old_obj = HGDIOBJ::default();
+                    }
+                    if !self.bmp.is_invalid() {
+                        let _ = DeleteObject(self.bmp.into());
+                        self.bmp = HBITMAP::default();
+                    }
+                    let _ = DeleteDC(self.mem_dc);
+                    self.mem_dc = HDC::default();
+                }
+            }
+            self.width = 0;
+            self.height = 0;
+        }
+
+        pub fn capture(&mut self, region: PixelBox) -> anyhow::Result<&ImageBgr> {
+            anyhow::ensure!(
+                region.width > 0 && region.height > 0,
+                "invalid capture region {:?}",
+                region
+            );
+            let w = region.width as usize;
+            let h = region.height as usize;
+
+            struct ScreenDc(HDC);
+            impl Drop for ScreenDc {
+                fn drop(&mut self) {
+                    if !self.0.is_invalid() {
+                        unsafe {
+                            ReleaseDC(None, self.0);
+                        }
+                    }
+                }
+            }
+
+            unsafe {
+                let screen = ScreenDc(GetDC(None));
+                anyhow::ensure!(!screen.0.is_invalid(), "GetDC failed");
+
+                if self.mem_dc.is_invalid()
+                    || self.bmp.is_invalid()
+                    || self.width != region.width
+                    || self.height != region.height
+                {
+                    self.release_gdi();
+                    let mem_dc = CreateCompatibleDC(Some(screen.0));
+                    anyhow::ensure!(!mem_dc.is_invalid(), "CreateCompatibleDC failed");
+                    let bmp = CreateCompatibleBitmap(screen.0, region.width, region.height);
+                    if bmp.is_invalid() {
+                        let _ = DeleteDC(mem_dc);
+                        anyhow::bail!("CreateCompatibleBitmap failed");
+                    }
+                    let old_obj = SelectObject(mem_dc, bmp.into());
+                    self.mem_dc = mem_dc;
+                    self.bmp = bmp;
+                    self.old_obj = old_obj;
+                    self.width = region.width;
+                    self.height = region.height;
+                    self.bgra.resize(w * h * 4, 0);
+                    self.frame.width = w;
+                    self.frame.height = h;
+                    self.frame.data.resize(w * h * 3, 0);
+                }
+
+                BitBlt(
+                    self.mem_dc,
+                    0,
+                    0,
+                    region.width,
+                    region.height,
+                    Some(screen.0),
+                    region.x,
+                    region.y,
+                    SRCCOPY,
+                )?;
+
+                let mut bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: region.width,
+                        biHeight: -region.height, // top-down
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                SelectObject(self.mem_dc, self.old_obj);
+                let rows = GetDIBits(
+                    self.mem_dc,
+                    self.bmp,
+                    0,
+                    region.height as u32,
+                    Some(self.bgra.as_mut_ptr() as *mut _),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+                self.old_obj = SelectObject(self.mem_dc, self.bmp.into());
+
+                anyhow::ensure!(rows > 0, "GetDIBits returned 0 rows");
+                for (dst, src) in self
+                    .frame
+                    .data
+                    .chunks_exact_mut(3)
+                    .zip(self.bgra.chunks_exact(4))
+                {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                }
+                Ok(&self.frame)
+            }
+        }
+    }
+
+    impl Drop for GdiCapturer {
+        fn drop(&mut self) {
+            self.release_gdi();
+        }
+    }
+
+    fn build_window_info(
+        hwnd: HWND,
+        pid: u32,
+        client_box: PixelBox,
+        exe_dir: Option<PathBuf>,
+    ) -> GameWindowInfo {
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let mut fg_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(fg_hwnd, Some(&mut fg_pid));
+        }
+        let in_front = fg_pid == pid;
+        let visible_unobstructed = if in_front {
+            true
+        } else {
+            let mut fg_rc = RECT::default();
+            let fg_covers = unsafe { GetWindowRect(fg_hwnd, &mut fg_rc).is_ok() } && {
+                let fg_box = PixelBox::new(
+                    fg_rc.left,
+                    fg_rc.top,
+                    fg_rc.right - fg_rc.left,
+                    fg_rc.bottom - fg_rc.top,
+                );
+                client_box.overlaps(fg_box, 50)
+            };
+            !fg_covers
+        };
+        GameWindowInfo {
+            hwnd: hwnd.0 as isize,
+            pid,
+            client_box,
+            exe_dir,
+            in_front,
+            visible_unobstructed,
+        }
+    }
 
     pub fn find_poe2_window() -> Option<GameWindowInfo> {
         let poe_pids = find_poe_pids();
@@ -88,36 +353,8 @@ pub mod win {
         }
         let (hwnd, pid) = search.found?;
         let client_box = client_screen_rect(hwnd)?;
-        let fg_hwnd = unsafe { GetForegroundWindow() };
-        let mut fg_pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(fg_hwnd, Some(&mut fg_pid));
-        }
-        let in_front = fg_pid == pid;
-        let visible_unobstructed = if in_front {
-            true
-        } else {
-            let mut fg_rc = RECT::default();
-            let fg_covers = unsafe { GetWindowRect(fg_hwnd, &mut fg_rc).is_ok() } && {
-                let fg_box = PixelBox::new(
-                    fg_rc.left,
-                    fg_rc.top,
-                    fg_rc.right - fg_rc.left,
-                    fg_rc.bottom - fg_rc.top,
-                );
-                client_box.overlaps(fg_box, 50)
-            };
-            !fg_covers
-        };
         let exe_dir = process_exe_dir(pid);
-        Some(GameWindowInfo {
-            hwnd: hwnd.0 as isize,
-            pid,
-            client_box,
-            exe_dir,
-            in_front,
-            visible_unobstructed,
-        })
+        Some(build_window_info(hwnd, pid, client_box, exe_dir))
     }
 
     pub fn cursor_position() -> Option<(i32, i32)> {
