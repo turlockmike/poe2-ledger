@@ -20,4 +20,4 @@ Licensed under the SIL Open Font License 1.1 (https://github.com/googlefonts/cav
 
 ## Rust Crate Dependencies
 
-`poe2-ledger` is compiled statically from open-source Rust crates pinned in `Cargo.lock` (all MIT / Apache-2.0 / BSD-compatible), including `windows`, `tao`, `wry`, `tray-icon`, `image`, `rustfft`, `rayon`, `serde`, `serde_json`, `ureq`, `clap`, `chrono`, `tracing`, `ttf-parser`, `arboard`, and `anyhow`.
+`poe2-ledger` is compiled statically from open-source Rust crates pinned in `Cargo.lock` (all MIT / Apache-2.0 / BSD-compatible), including `gpui`, `windows`, `tray-icon`, `image`, `rustfft`, `rayon`, `serde`, `serde_json`, `ureq`, `clap`, `chrono`, `tracing`, `ttf-parser`, `arboard`, and `anyhow`.

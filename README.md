@@ -10,10 +10,10 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 - **Dual-corner slot pricing:** Draws total Divine value in the bottom-left corner and optional per-unit hints in the top-right corner, staying clear of PoE2's top-left stack counts and bottom-right tier badges.
 - **Pixel-exact tooltip cutout mask:** Detects hovered tooltips (and adjacent `[ALT] Inspect` / `[CTRL] Quick Move` pills) and punches transparent cutouts in Direct2D so price labels tuck cleanly underneath tooltips.
 - **10 HUD color themes + custom thresholds (1–10 tiers):** Choose from 10 built-in themes (*PoE2 Default*, *Loot Filter*, *Mirror Tier*, *High Contrast*, *Emerald & Gold*, *Clean Ice*, *Vaal Blood*, *Breach Violet*, *Solar Amber*, *Colorblind Safe*) or add, rename, recolor, resize (`8–24 px`), and delete thresholds live with a 6-slot interactive simulator.
-- **Native Desktop Companion App (WebView2 + System Tray):**
-  - **Stash Wealth Dashboard:** Stash Value Over Time spline chart (`history.jsonl`), interactive Value Breakdown donut, searchable Snapshot Details (`LIST` / collapsible `STASHES`, dynamic tier filters, per-item mute), and per-league state isolation (`%LOCALAPPDATA%\poe2-ledger\leagues\<league>\`).
+- **Native GPU-Accelerated Companion App (GPUI + System Tray):**
+  - **Stash Wealth Dashboard:** Stash Value Over Time chart (`history.jsonl`), interactive Value Breakdown by tab, Snapshot Details (`LIST` / grouped `STASHES`, dynamic tier filters, sorting, per-item mute), and per-league state isolation (`%LOCALAPPDATA%\poe2-ledger\leagues\<league>\`).
   - **Map Runs Ledger:** Automatic `Client.txt` area timing, hideout pause/resume, inventory diffing, and staged Waystone/Tablet mod tracking (`runs.jsonl`).
-  - **Screenshots & Diagnostics:** With-HUD / Clean-Game / draggable Split-Compare viewer and built-in `diag/` browser.
+  - **Screenshots & Diagnostics:** With-HUD / Clean-Game native preview and live `diag/latest.json` frame metrics.
   - **Live Settings:** League switcher, EN/DE OCR language, scan cadence, feature toggles, and optional `Alt+C` rare Trade2 + PoB2 upgrade checks — all auto-saved live.
 - **Low latency & instant startup:** Synchronous on-disk `poe.ninja` cache loads prices on Frame 1 (~1.5 s launch), backed by `CreateDIBSection` capture, hover-only cutout updates (~45 ms), sub-rect stash-close watchdog, and map-aware scan skipping.
 
@@ -59,7 +59,7 @@ poe2-ledger-cli runs
 | `poe2-cv` | Pure-Rust 2D image ops, connected components, and `rustfft` 2D normalized cross-correlation |
 | `poe2-core` | Stash/panel vision, stack-digit OCR, tooltip occluder detection, pricing, state & map-run ledger |
 | `poe2-win` | Win32/WinRT integration: DirectComposition/Direct2D HUD, `CreateDIBSection` capture, WinRT OCR, hotkeys |
-| `poe2-ledger` | Standalone desktop app (WebView2 Companion UI, System Tray, loopback HTTP server, HUD worker) |
+| `poe2-ledger` | Standalone desktop app (GPUI Companion UI, System Tray, loopback HTTP API, HUD worker) |
 | `poe2-ledger-cli` | Offline analysis, HUD simulation, and ledger inspection CLI |
 
 ## Build, Test & Package (Windows x64)

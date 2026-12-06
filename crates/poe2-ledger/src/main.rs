@@ -1,5 +1,5 @@
-//! `poe2-ledger`: 100% passive, zero-input click-through PoE2 HUD overlay + native desktop companion app.
-//! - Native Windows desktop window (WebView2 via `tao` + `wry`) + System Tray (`tray-icon`)
+//! `poe2-ledger`: 100% passive, zero-input click-through PoE2 HUD overlay + native GPUI desktop app.
+//! - Native Rust GPUI (`gpui 0.2.2`) Companion window + Windows System Tray (`tray-icon`)
 //! - DirectComposition + Direct2D/DirectWrite click-through overlay (WDA_EXCLUDEFROMCAPTURE)
 //! - Stash unit + stack prices & total net worth -> atomic `state.json` + `history.jsonl`
 //! - Ritual Favours, Expedition Remnants + Rune Chain, Island Rumours, Waystones & Tablets
@@ -10,6 +10,9 @@
 
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod gpui_app;
+mod theme_presets;
 mod web;
 
 use anyhow::Result;
@@ -421,9 +424,10 @@ fn run_windows_app(
     if let Some(dl) = desktop_loop {
         desktop::run_desktop_app(
             dl,
-            app_url,
             &state_dir,
             start_minimized,
+            Arc::clone(&web_snap),
+            Arc::clone(&item_icons),
             web_tx,
             shutdown_flag,
             worker_done,

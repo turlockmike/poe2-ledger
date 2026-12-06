@@ -508,7 +508,9 @@ fn is_valid_hex_color(s: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-fn validate_and_normalize_theme_payload(p: &mut ThemeUpdatePayload) -> Result<(), &'static str> {
+pub(crate) fn validate_and_normalize_theme_payload(
+    p: &mut ThemeUpdatePayload,
+) -> Result<(), &'static str> {
     if !p.floor_div.is_finite() || p.floor_div < 0.0 {
         return Err("floorDiv must be a finite number >= 0");
     }

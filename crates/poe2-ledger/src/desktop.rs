@@ -1,39 +1,45 @@
 //! Native Windows desktop shell for `poe2-ledger`:
 //! - Single-instance Win32 mutex (re-launching focuses the existing window)
-//! - Native WebView2 window (`tao` + `wry`) with dark obsidian titlebar & embedded PoE2 icon
-//! - Native Windows System Tray (`tray-icon`) — closing the window minimizes to tray while the
-//!   passive PoE2 HUD stays live; right-click tray menu controls HUD or quits cleanly.
+//! - Native Rust GPUI (`gpui 0.2.2`) Companion window — zero Chromium/WebView2 processes
+//! - Native Windows System Tray (`tray-icon`) on a dedicated blocking Win32 message thread —
+//!   closing the window hides it to the tray (0% UI CPU/GPU) while the passive PoE2 HUD stays live.
 
 #![cfg(windows)]
 
-use crate::web::WebCmd;
+use crate::gpui_app::LedgerApp;
+use crate::web::{CompanionSnapshot, WebCmd};
 use anyhow::Result;
-use std::path::Path;
+use futures::{StreamExt, channel::mpsc as fmpsc};
+use gpui::{
+    App, Application, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
+    prelude::*, px, size,
+};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowExtWindows;
-use tao::window::{Icon as WindowIcon, Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon as TrayIconImg, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND};
+use tray_icon::{
+    Icon as TrayIconImg, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
-use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindow,
+    DispatchMessageW, FindWindowW, GetMessageW, IsWindowVisible, MB_ICONERROR, MB_OK, MSG,
+    MessageBoxW, PostThreadMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    TranslateMessage, WM_APP,
 };
 use windows::core::{PCWSTR, w};
-use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
 const WINDOW_TITLE: &str = "poe2-ledger — Stash Ledger & Companion";
 const EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/poe2-ledger.ico");
+const WM_TRAY_SYNC: u32 = WM_APP + 17;
 
 /// RAII guard for the Win32 single-instance mutex.
 pub struct SingleInstanceGuard(HANDLE);
@@ -55,9 +61,7 @@ pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
         let handle = CreateMutexW(None, false, w!("Local\\poe2-ledger-single-instance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
-            if let Ok(hwnd) = FindWindowW(None, w!("poe2-ledger — Stash Ledger & Companion"))
-                && !hwnd.0.is_null()
-            {
+            if let Some(hwnd) = find_companion_hwnd() {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
@@ -82,85 +86,87 @@ pub fn show_error_dialog(title: &str, message: &str) {
     }
 }
 
-/// Open an `http://` or `https://` URL directly via Win32 `ShellExecuteW` (zero `cmd.exe`
-/// shell injection, zero console flash).
-pub fn open_url_shell(url: &str) {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return;
-    }
-    let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let _ = ShellExecuteW(
-            None,
-            w!("open"),
-            PCWSTR::from_raw(url_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-}
-
 #[derive(Debug, Clone)]
 enum AppEvent {
     ShowWindow,
-    ToggleHud,
-    TakeScreenshot,
-    RefreshPrices,
-    OpenDataFolder,
-    UpdateStatus {
-        hud_enabled: bool,
-        poe_attached: bool,
-    },
     Quit,
+}
+
+#[derive(Default)]
+struct TraySyncState {
+    thread_id: u32,
+    latest_status: Option<(bool, bool)>,
+    quit: bool,
 }
 
 /// Thread-safe handle allowing the HUD worker to sync live status into the Windows System Tray.
 #[derive(Clone)]
 pub struct TrayHandle {
-    proxy: EventLoopProxy<AppEvent>,
+    state: Arc<Mutex<TraySyncState>>,
 }
 
 impl TrayHandle {
     pub fn update_status(&self, hud_enabled: bool, poe_attached: bool) {
-        let _ = self.proxy.send_event(AppEvent::UpdateStatus {
-            hud_enabled,
-            poe_attached,
-        });
+        let tid = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.latest_status = Some((hud_enabled, poe_attached));
+            g.thread_id
+        };
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_TRAY_SYNC, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        let tid = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.quit = true;
+            g.thread_id
+        };
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_TRAY_SYNC, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 }
 
-/// Main-thread desktop event loop prepared before spawning the HUD worker so `TrayHandle`
+/// Lightweight desktop coordination bundle created before spawning the HUD worker so `TrayHandle`
 /// is available immediately.
 pub struct DesktopLoop {
-    event_loop: EventLoop<AppEvent>,
+    tray_state: Arc<Mutex<TraySyncState>>,
 }
 
 impl DesktopLoop {
     pub fn new() -> (Self, TrayHandle) {
-        let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
-        let proxy = event_loop.create_proxy();
-        (Self { event_loop }, TrayHandle { proxy })
+        let tray_state = Arc::new(Mutex::new(TraySyncState::default()));
+        let handle = TrayHandle {
+            state: Arc::clone(&tray_state),
+        };
+        (Self { tray_state }, handle)
     }
 }
 
-fn load_icons() -> (Option<WindowIcon>, Option<TrayIconImg>) {
-    let Ok(img) = image::load_from_memory(EMBEDDED_ICO) else {
-        return (None, None);
-    };
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    let bytes = rgba.into_raw();
-    let win_icon = WindowIcon::from_rgba(bytes.clone(), w, h).ok();
-    let tray_icon = TrayIconImg::from_rgba(bytes, w, h).ok();
-    (win_icon, tray_icon)
+fn find_companion_hwnd() -> Option<HWND> {
+    unsafe {
+        let hwnd = FindWindowW(None, w!("poe2-ledger — Stash Ledger & Companion")).ok()?;
+        if hwnd.0.is_null() { None } else { Some(hwnd) }
+    }
 }
 
-fn apply_dark_titlebar(window: &Window) {
-    let hwnd = HWND(window.hwnd() as *mut std::ffi::c_void);
+/// Returns `true` if the native GPUI Companion window is currently visible on screen.
+pub fn is_companion_window_visible() -> bool {
+    find_companion_hwnd()
+        .map(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+        .unwrap_or(false)
+}
+
+fn apply_dark_titlebar(hwnd: HWND) {
     let dark: i32 = 1;
-    // COLORREF is 0x00BBGGRR — matches #14120f obsidian header
-    let caption_color: u32 = 0x000F_1214;
+    // COLORREF is 0x00BBGGRR — matches #12100d obsidian header
+    let caption_color: u32 = 0x000D_1012;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -177,180 +183,65 @@ fn apply_dark_titlebar(window: &Window) {
     }
 }
 
-fn show_and_focus(window: &Window) {
-    window.set_visible(true);
-    window.set_minimized(false);
-    window.set_focus();
+fn load_tray_icon() -> Option<TrayIconImg> {
+    let img = image::load_from_memory(EMBEDDED_ICO).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    TrayIconImg::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
-/// Launch the native desktop window + Windows System Tray on the main thread.
-/// Falls back cleanly to default browser + System Tray if WebView2 runtime is unavailable.
-/// Blocks until the user chooses "Quit poe2-hud" from the tray menu.
-#[allow(clippy::too_many_arguments)]
-pub fn run_desktop_app(
-    desktop_loop: DesktopLoop,
-    url: String,
-    state_dir: &Path,
-    start_minimized: bool,
+fn spawn_tray_thread(
+    tray_state: Arc<Mutex<TraySyncState>>,
+    app_tx: fmpsc::UnboundedSender<AppEvent>,
     cmd_tx: mpsc::Sender<WebCmd>,
-    shutdown_flag: Arc<AtomicBool>,
-    worker_done: Arc<AtomicBool>,
-    worker_handle: std::thread::JoinHandle<()>,
-) -> Result<()> {
-    let event_loop = desktop_loop.event_loop;
-    let proxy = event_loop.create_proxy();
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("poe2-ledger-tray".into())
+        .spawn(move || {
+            let tid = unsafe { GetCurrentThreadId() };
+            let initial_status = {
+                let mut g = tray_state.lock().unwrap_or_else(|e| e.into_inner());
+                g.thread_id = tid;
+                if g.quit {
+                    return;
+                }
+                g.latest_status
+            };
 
-    let (win_icon, tray_icon_img) = load_icons();
+            let menu = Menu::new();
+            let mi_open = MenuItem::new("Open Stash Ledger", true, None);
+            let mi_toggle = MenuItem::new("Pause HUD Overlay (Alt+F)", true, None);
+            let mi_shot = MenuItem::new("Take HUD Screenshot (Alt+Shift+F)", true, None);
+            let mi_refresh = MenuItem::new("Refresh Prices", true, None);
+            let mi_data = MenuItem::new("Open Data Folder", true, None);
+            let mi_quit = MenuItem::new("Quit poe2-ledger", true, None);
 
-    let built_window = WindowBuilder::new()
-        .with_title(WINDOW_TITLE)
-        .with_inner_size(LogicalSize::new(1280.0, 860.0))
-        .with_min_inner_size(LogicalSize::new(860.0, 600.0))
-        .with_window_icon(win_icon)
-        .with_visible(!start_minimized)
-        .build(&event_loop)?;
+            let id_open = mi_open.id().clone();
+            let id_toggle = mi_toggle.id().clone();
+            let id_shot = mi_shot.id().clone();
+            let id_refresh = mi_refresh.id().clone();
+            let id_data = mi_data.id().clone();
+            let id_quit = mi_quit.id().clone();
 
-    apply_dark_titlebar(&built_window);
+            let _ = menu.append(&mi_open);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&mi_toggle);
+            let _ = menu.append(&mi_shot);
+            let _ = menu.append(&mi_refresh);
+            let _ = menu.append(&mi_data);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&mi_quit);
 
-    // Store WebView2 profile under %LOCALAPPDATA%\poe2-ledger\webview2 so read-only install folders
-    // (like Program Files) always work.
-    let webview_dir = state_dir.join("webview2");
-    let _ = std::fs::create_dir_all(&webview_dir);
-    let mut web_context = WebContext::new(Some(webview_dir));
-
-    let (mut window, mut webview) = match WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_url(&url)
-        .with_background_color((12, 11, 9, 255))
-        .with_devtools(cfg!(debug_assertions))
-        .with_new_window_req_handler(|target_url, _features| {
-            open_url_shell(&target_url);
-            NewWindowResponse::Deny
-        })
-        .build(&built_window)
-    {
-        Ok(wv) => (Some(built_window), Some(wv)),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                url = %url,
-                "WebView2 runtime unavailable; opening companion UI in default browser and keeping System Tray active"
-            );
-            built_window.set_visible(false);
-            drop(built_window);
-            if !start_minimized {
-                open_url_shell(&url);
+            let mut tray_builder = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("poe2-ledger — HUD ON · Waiting for PoE2");
+            if let Some(icon) = load_tray_icon() {
+                tray_builder = tray_builder.with_icon(icon);
             }
-            (None, None)
-        }
-    };
+            let mut tray_icon = tray_builder.build().ok();
 
-    // Build native System Tray menu
-    let menu = Menu::new();
-    let mi_open = MenuItem::new("Open Stash Tracker", true, None);
-    let mi_toggle = MenuItem::new("Pause HUD Overlay (Alt+F)", true, None);
-    let mi_shot = MenuItem::new("Take HUD Screenshot (Alt+Shift+F)", true, None);
-    let mi_refresh = MenuItem::new("Refresh Prices", true, None);
-    let mi_data = MenuItem::new("Open Data Folder", true, None);
-    let mi_quit = MenuItem::new("Quit poe2-ledger", true, None);
-
-    let id_open = mi_open.id().clone();
-    let id_toggle = mi_toggle.id().clone();
-    let id_shot = mi_shot.id().clone();
-    let id_refresh = mi_refresh.id().clone();
-    let id_data = mi_data.id().clone();
-    let id_quit = mi_quit.id().clone();
-
-    let _ = menu.append(&mi_open);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&mi_toggle);
-    let _ = menu.append(&mi_shot);
-    let _ = menu.append(&mi_refresh);
-    let _ = menu.append(&mi_data);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&mi_quit);
-
-    let mut tray_builder = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("poe2-ledger — HUD ON · Waiting for PoE2");
-    if let Some(icon) = tray_icon_img {
-        tray_builder = tray_builder.with_icon(icon);
-    }
-    let mut tray_icon = tray_builder.build().ok();
-
-    let menu_proxy = proxy.clone();
-    MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-        if ev.id == id_open {
-            let _ = menu_proxy.send_event(AppEvent::ShowWindow);
-        } else if ev.id == id_toggle {
-            let _ = menu_proxy.send_event(AppEvent::ToggleHud);
-        } else if ev.id == id_shot {
-            let _ = menu_proxy.send_event(AppEvent::TakeScreenshot);
-        } else if ev.id == id_refresh {
-            let _ = menu_proxy.send_event(AppEvent::RefreshPrices);
-        } else if ev.id == id_data {
-            let _ = menu_proxy.send_event(AppEvent::OpenDataFolder);
-        } else if ev.id == id_quit {
-            let _ = menu_proxy.send_event(AppEvent::Quit);
-        }
-    }));
-
-    let tray_proxy = proxy;
-    TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| match ev {
-        TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        }
-        | TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        } => {
-            let _ = tray_proxy.send_event(AppEvent::ShowWindow);
-        }
-        _ => {}
-    }));
-
-    let mut worker_handle = Some(worker_handle);
-
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => {
-                // Minimize to System Tray so the passive PoE2 HUD stays active
-                if let Some(ref w) = window {
-                    w.set_visible(false);
-                }
-            }
-            Event::UserEvent(app_ev) => match app_ev {
-                AppEvent::ShowWindow => {
-                    if webview.is_some()
-                        && let Some(ref w) = window
-                    {
-                        show_and_focus(w);
-                    } else {
-                        open_url_shell(&url);
-                    }
-                }
-                AppEvent::ToggleHud => {
-                    let _ = cmd_tx.send(WebCmd::ToggleHud);
-                }
-                AppEvent::TakeScreenshot => {
-                    let _ = cmd_tx.send(WebCmd::TakeScreenshot);
-                }
-                AppEvent::RefreshPrices => {
-                    let _ = cmd_tx.send(WebCmd::RefreshPrices);
-                }
-                AppEvent::OpenDataFolder => {
-                    let _ = cmd_tx.send(WebCmd::OpenDataFolder);
-                }
-                AppEvent::UpdateStatus {
-                    hud_enabled,
-                    poe_attached,
-                } => {
+            let apply_status =
+                |tray: &Option<tray_icon::TrayIcon>, hud_enabled: bool, poe_attached: bool| {
                     let hud_txt = if hud_enabled { "HUD ON" } else { "HUD OFF" };
                     let poe_txt = if poe_attached {
                         "PoE2 Attached"
@@ -358,8 +249,8 @@ pub fn run_desktop_app(
                         "Waiting for PoE2"
                     };
                     let tip = format!("poe2-ledger — {hud_txt} · {poe_txt}");
-                    if let Some(ref tray) = tray_icon {
-                        let _ = tray.set_tooltip(Some(tip));
+                    if let Some(t) = tray {
+                        let _ = t.set_tooltip(Some(tip));
                     }
                     let toggle_label = if hud_enabled {
                         "Pause HUD Overlay (Alt+F)"
@@ -367,31 +258,219 @@ pub fn run_desktop_app(
                         "Resume HUD Overlay (Alt+F)"
                     };
                     mi_toggle.set_text(toggle_label);
+                };
+
+            if let Some((hud_on, poe_on)) = initial_status {
+                apply_status(&tray_icon, hud_on, poe_on);
+            }
+
+            let menu_app_tx = app_tx.clone();
+            let menu_cmd_tx = cmd_tx.clone();
+            MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+                if ev.id == id_open {
+                    let _ = menu_app_tx.unbounded_send(AppEvent::ShowWindow);
+                } else if ev.id == id_toggle {
+                    let _ = menu_cmd_tx.send(WebCmd::ToggleHud);
+                } else if ev.id == id_shot {
+                    let _ = menu_cmd_tx.send(WebCmd::TakeScreenshot);
+                } else if ev.id == id_refresh {
+                    let _ = menu_cmd_tx.send(WebCmd::RefreshPrices);
+                } else if ev.id == id_data {
+                    let _ = menu_cmd_tx.send(WebCmd::OpenDataFolder);
+                } else if ev.id == id_quit {
+                    let _ = menu_app_tx.unbounded_send(AppEvent::Quit);
                 }
-                AppEvent::Quit => {
-                    shutdown_flag.store(true, Ordering::SeqCst);
-                    let _ = cmd_tx.send(WebCmd::Quit);
-                    // Drop tray icon, webview, and window cleanly before exiting
-                    tray_icon.take();
-                    webview.take();
-                    window.take();
-                    if let Some(h) = worker_handle.take() {
-                        let deadline = Instant::now() + Duration::from_secs(2);
-                        while !worker_done.load(Ordering::Acquire) && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        if worker_done.load(Ordering::Acquire) {
-                            let _ = h.join();
-                        } else {
-                            tracing::warn!(
-                                "hud worker did not exit within 2s on quit; exiting cleanly"
-                            );
-                        }
+            }));
+
+            let click_app_tx = app_tx;
+            TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| match ev {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let _ = click_app_tx.unbounded_send(AppEvent::ShowWindow);
+                }
+                _ => {}
+            }));
+
+            // Blocking Win32 message loop for the System Tray window (0.00% CPU while idle)
+            let mut msg = MSG::default();
+            loop {
+                let res = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+                if res.0 <= 0 {
+                    break;
+                }
+                if msg.message == WM_TRAY_SYNC {
+                    let (quit, status) = {
+                        let g = tray_state.lock().unwrap_or_else(|e| e.into_inner());
+                        (g.quit, g.latest_status)
+                    };
+                    if quit {
+                        break;
                     }
-                    *control_flow = ControlFlow::Exit;
+                    if let Some((hud_on, poe_on)) = status {
+                        apply_status(&tray_icon, hud_on, poe_on);
+                    }
+                    continue;
                 }
-            },
-            _ => {}
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+
+            // Drop tray icon cleanly before thread exits so Windows removes the taskbar glyph
+            tray_icon.take();
+        })
+}
+
+/// Launch the native GPUI Companion window + Windows System Tray on the main thread.
+/// Blocks until the user chooses "Quit poe2-ledger" from the System Tray menu.
+#[allow(clippy::too_many_arguments)]
+pub fn run_desktop_app(
+    desktop_loop: DesktopLoop,
+    state_dir: &Path,
+    start_minimized: bool,
+    web_snap: Arc<Mutex<CompanionSnapshot>>,
+    item_icons: Arc<HashMap<String, PathBuf>>,
+    cmd_tx: mpsc::Sender<WebCmd>,
+    shutdown_flag: Arc<AtomicBool>,
+    worker_done: Arc<AtomicBool>,
+    worker_handle: std::thread::JoinHandle<()>,
+) -> Result<()> {
+    let tray_handle = TrayHandle {
+        state: Arc::clone(&desktop_loop.tray_state),
+    };
+    let (app_tx, mut app_rx) = fmpsc::unbounded::<AppEvent>();
+    let tray_thread = spawn_tray_thread(desktop_loop.tray_state, app_tx, cmd_tx.clone())?;
+
+    let state_dir_owned = state_dir.to_path_buf();
+    let window_visible = Arc::new(AtomicBool::new(!start_minimized));
+
+    let mut worker_handle = Some(worker_handle);
+    let mut tray_thread = Some(tray_thread);
+
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(1280.0), px(860.0)), cx);
+        let vis_for_view = Arc::clone(&window_visible);
+        let vis_for_close = Arc::clone(&window_visible);
+        let snap_for_view = Arc::clone(&web_snap);
+        let icons_for_view = Arc::clone(&item_icons);
+        let sdir_for_view = state_dir_owned.clone();
+        let cmd_for_view = cmd_tx.clone();
+
+        let win_handle = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(SharedString::from(WINDOW_TITLE)),
+                        ..Default::default()
+                    }),
+                    focus: !start_minimized,
+                    show: !start_minimized,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    // Intercept close (X) -> hide to System Tray instead of quitting the HUD
+                    window.on_window_should_close(cx, move |_w, _cx| {
+                        vis_for_close.store(false, Ordering::Release);
+                        if let Some(hwnd) = find_companion_hwnd() {
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
+                            }
+                        }
+                        false
+                    });
+
+                    cx.new(|cx| {
+                        LedgerApp::new(
+                            snap_for_view,
+                            icons_for_view,
+                            sdir_for_view,
+                            cmd_for_view,
+                            vis_for_view,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .expect("open GPUI companion window");
+
+        if let Some(hwnd) = find_companion_hwnd() {
+            apply_dark_titlebar(hwnd);
+            if start_minimized {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
         }
+        if !start_minimized {
+            cx.activate(true);
+        }
+
+        // Listen for System Tray commands (ShowWindow / Quit) without any polling
+        let vis_for_events = Arc::clone(&window_visible);
+        let cmd_for_quit = cmd_tx.clone();
+        let shutdown_for_quit = Arc::clone(&shutdown_flag);
+        let worker_done_for_quit = Arc::clone(&worker_done);
+        let tray_for_quit = tray_handle.clone();
+
+        cx.spawn(async move |cx| {
+            while let Some(ev) = app_rx.next().await {
+                match ev {
+                    AppEvent::ShowWindow => {
+                        vis_for_events.store(true, Ordering::Release);
+                        if let Some(hwnd) = find_companion_hwnd() {
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_SHOW);
+                                let _ = ShowWindow(hwnd, SW_RESTORE);
+                                let _ = SetForegroundWindow(hwnd);
+                            }
+                        }
+                        let _ = cx.update(|cx| {
+                            let _ = win_handle.update(cx, |app, window, cx| {
+                                window.activate_window();
+                                app.force_refresh(cx);
+                            });
+                            cx.activate(true);
+                        });
+                    }
+                    AppEvent::Quit => {
+                        shutdown_for_quit.store(true, Ordering::SeqCst);
+                        let _ = cmd_for_quit.send(WebCmd::Quit);
+                        tray_for_quit.shutdown();
+                        if let Some(th) = tray_thread.take() {
+                            let _ = th.join();
+                        }
+                        if let Some(h) = worker_handle.take() {
+                            let deadline = Instant::now() + Duration::from_secs(2);
+                            while !worker_done_for_quit.load(Ordering::Acquire)
+                                && Instant::now() < deadline
+                            {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            if worker_done_for_quit.load(Ordering::Acquire) {
+                                let _ = h.join();
+                            } else {
+                                tracing::warn!(
+                                    "hud worker did not exit within 2s on quit; exiting cleanly"
+                                );
+                            }
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     });
+
+    Ok(())
 }
