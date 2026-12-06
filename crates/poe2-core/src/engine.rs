@@ -473,9 +473,9 @@ impl OverlayEngine {
                     }
                 }
 
-                // Detect hovered tooltips over the stash for both:
-                // 1) Protecting state.json / history.jsonl from tooltip occlusion (C1 & C4)
-                // 2) Pixel-exact Direct2D tooltip cutout masking when `settings.tooltip_cutout` is ON
+                // Detect hovered tooltips over the stash ONLY when slots appear covered/missing
+                // (never on clean frames!). Search box is clamped <= 980x980 so sub_half fits
+                // inside a single 512x512 FFT (~8-12ms instead of ~330ms!).
                 let has_prices = !self.price_book.by_name.is_empty();
                 let any_covered = slots.iter().any(|s| s.present && s.covered);
                 let prev_clean_count = self
@@ -484,15 +484,21 @@ impl OverlayEngine {
                     .filter(|(k, _)| k == &win.kind)
                     .map(|(_, l)| l.len())
                     .unwrap_or(0);
-                let might_have_tooltip = any_covered
-                    || (self.settings.tooltip_cutout && labels.len() < prev_clean_count)
-                    || has_prices;
-                let detected_tooltips: Vec<PixelBox> = if might_have_tooltip {
+                let missing_slots = labels.len() < prev_clean_count;
+                let need_tooltip_scan =
+                    (self.settings.tooltip_cutout && (any_covered || missing_slots))
+                        || (!any_covered && missing_slots);
+                let detected_tooltips: Vec<PixelBox> = if need_tooltip_scan {
+                    let sx = (win.window_box.x - 40).max(0);
+                    let sy = (win.window_box.y - 200).max(0);
+                    let sw = (win.window_box.width + 140).min(980);
+                    let sh = (win.window_box.height + 220).min(980);
                     self.occluders
-                        .find_tooltips(
+                        .find_tooltips_fast(
                             frame,
-                            win.window_box.inflate(220),
+                            PixelBox::new(sx, sy, sw, sh),
                             self.config.popup_scale,
+                            true,
                         )
                         .into_iter()
                         .map(|tt| tt.bounds)
@@ -633,12 +639,17 @@ impl OverlayEngine {
                 || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
 
         if run_inv_checks && let Some(inv_win) = self.inventory.locate(frame) {
-            if self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450) {
+            if self.settings.auto_map_runs
+                && self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(650)
+            {
                 self.last_tooltip_scan = std::time::Instant::now();
-                let tooltips = self.occluders.find_tooltips(
+                let ix = (inv_win.panel.x - 160).max(0);
+                let iw = (frame.width as i32 - ix).min(980);
+                let tooltips = self.occluders.find_tooltips_fast(
                     frame,
-                    PixelBox::new(0, 0, frame.width as i32, (frame.height as f64 * 0.85) as i32),
+                    PixelBox::new(ix, 40, iw, 980),
                     self.config.popup_scale,
+                    false,
                 );
                 for tt in tooltips {
                     let crop = frame.crop(tt.bounds.to_rect());

@@ -8,6 +8,7 @@ use poe2_cv::{
     ImageBgr, ImageGray, Interpolation, MatchMethod, Point, Rect, cvt_bgr_to_gray, imread_gray,
     match_template_gray, min_max_loc, resize_gray, resize_gray_cubic,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -361,6 +362,21 @@ impl OccluderDetector {
     }
 
     pub fn find_tooltips(&self, bgr: &ImageBgr, area: PixelBox, popup: f64) -> Vec<Occluder> {
+        self.find_tooltips_fast(bgr, area, popup, false)
+    }
+
+    /// Parallelized tooltip detector; when `stop_on_first_rarity` is true, checks currency first
+    /// and skips remaining rarities on hit (only one hovered tooltip can exist over a stash tab).
+    pub fn find_tooltips_fast(
+        &self,
+        bgr: &ImageBgr,
+        area: PixelBox,
+        popup: f64,
+        stop_on_first_rarity: bool,
+    ) -> Vec<Occluder> {
+        if self.headers.is_empty() {
+            return Vec::new();
+        }
         let gray = cvt_bgr_to_gray(bgr);
         let search = area.to_rect().intersect(gray.bounds());
         if search.is_empty() {
@@ -385,8 +401,7 @@ impl OccluderDetector {
             header_idx: usize,
         }
 
-        let mut lefts: Vec<LeftHit> = Vec::new();
-        for (idx, hdr) in self.headers.iter().enumerate() {
+        let scan_header = |idx: usize, hdr: &HeaderTemplates| -> Vec<LeftHit> {
             let s = Self::HEADER_SCALE * (popup / hdr.scale);
             let scaled = scale_gray(&hdr.left, s);
             let coarse = resize_gray(
@@ -396,9 +411,10 @@ impl OccluderDetector {
                 Interpolation::Area,
             );
             if coarse.width > sub_half.width || coarse.height > sub_half.height {
-                continue;
+                return Vec::new();
             }
             let peaks = find_peaks(&sub_half, &coarse, Self::CAP_THRESHOLD - 0.15);
+            let mut hits = Vec::new();
             for (pt, _) in peaks {
                 let fx = pt.x * 2 - Self::COARSE_MARGIN;
                 let fy = pt.y * 2 - Self::COARSE_MARGIN;
@@ -416,7 +432,7 @@ impl OccluderDetector {
                 let map = match_template_gray(&fsub, &scaled, MatchMethod::CcoeffNormed);
                 let mm = min_max_loc(&map);
                 if mm.max_val >= Self::CAP_THRESHOLD {
-                    lefts.push(LeftHit {
+                    hits.push(LeftHit {
                         kind: hdr.kind.clone(),
                         x: search.x + fine_rect.x + mm.max_loc.x,
                         y: search.y + fine_rect.y + mm.max_loc.y,
@@ -427,7 +443,27 @@ impl OccluderDetector {
                     });
                 }
             }
-        }
+            hits
+        };
+
+        let mut lefts: Vec<LeftHit> = if stop_on_first_rarity {
+            let first = scan_header(0, &self.headers[0]);
+            if !first.is_empty() {
+                first
+            } else {
+                self.headers[1..]
+                    .par_iter()
+                    .enumerate()
+                    .flat_map(|(i, hdr)| scan_header(i + 1, hdr))
+                    .collect()
+            }
+        } else {
+            self.headers
+                .par_iter()
+                .enumerate()
+                .flat_map(|(idx, hdr)| scan_header(idx, hdr))
+                .collect()
+        };
 
         // Deduplicate overlapping left caps by score
         let mut kept: Vec<LeftHit> = Vec::new();
