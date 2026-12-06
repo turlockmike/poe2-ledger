@@ -4,6 +4,9 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
+use poe2_core::item_filter::{
+    FilterDb, ItemFilterConfig, diagnose_all_rules, parse_clipboard_for_filter,
+};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
@@ -69,6 +72,14 @@ enum Cmd {
         /// Optional directory to write rendered debug overlay PNGs (label boxes + cyan cutouts).
         #[arg(long)]
         out_dir: Option<PathBuf>,
+    },
+    /// Test item filter rules offline against a PoE2 clipboard text file (or built-in sample).
+    TestFilter {
+        /// Optional path to a `Ctrl+C` item text file (defaults to built-in ES Magic Helm sample).
+        text_file: Option<PathBuf>,
+        /// Optional path to an `item-filters.json` config (defaults to `%LOCALAPPDATA%\poe2-ledger\item-filters.json` or presets).
+        #[arg(long)]
+        filters: Option<PathBuf>,
     },
 }
 
@@ -318,6 +329,49 @@ fn main() -> Result<()> {
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp_state);
+        }
+        Cmd::TestFilter { text_file, filters } => {
+            let db = FilterDb::load(cli.data_dir.join("items").join("filter-db.json"))?;
+            let cfg_path = filters.unwrap_or_else(|| state_dir.join("item-filters.json"));
+            let cfg = ItemFilterConfig::load_or_default(&cfg_path);
+            let raw = match text_file {
+                Some(p) => std::fs::read_to_string(p)?,
+                None => poe2_core::item_filter::SAMPLE_ES_MAGIC_HELM.to_string(),
+            };
+            let Some(parsed) = parse_clipboard_for_filter(&raw, &db) else {
+                anyhow::bail!("Could not parse item text");
+            };
+            println!(
+                "Item: {:?} | Base: {} | Class: {} | Group: {} | ES={} AR={} EV={} Ward={}",
+                parsed.rarity,
+                parsed.base_name,
+                parsed.item_class,
+                parsed.mod_group,
+                parsed.has_energy_shield,
+                parsed.has_armour,
+                parsed.has_evasion,
+                parsed.has_ward
+            );
+            for m in &parsed.mods {
+                println!(
+                    "  [T{} {}] {:22} -> {}",
+                    m.tier.map(|t| t.to_string()).unwrap_or_else(|| "?".into()),
+                    m.side.as_deref().unwrap_or("-"),
+                    m.affix_name.as_deref().unwrap_or("(unmatched)"),
+                    m.raw_text
+                );
+            }
+            println!("\nFilter Rule Evaluation ({} rules):", cfg.rules.len());
+            for d in diagnose_all_rules(&parsed, &cfg) {
+                println!(
+                    "  [{}] {:38} | enabled={} | {} | chips={:?}",
+                    if d.matched { "MATCH" } else { "NO   " },
+                    d.rule_name,
+                    d.enabled,
+                    d.reasons.join("; "),
+                    d.matched_mod_chips
+                );
+            }
         }
     }
     Ok(())

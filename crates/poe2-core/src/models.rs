@@ -380,6 +380,22 @@ pub struct HudLabel {
     pub dim: bool,
 }
 
+/// Custom filter overlay badge or pinned slot marker rendered on top of the HUD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudFilterBadge {
+    pub bounds: PixelBox,
+    pub label: String,
+    #[serde(default)]
+    pub subline: Option<String>,
+    #[serde(default)]
+    pub icon: crate::item_filter::FilterIcon,
+    pub color: String,
+    pub bg_color: String,
+    pub font_size: f32,
+    #[serde(default)]
+    pub is_pin: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudScene {
     pub screen: PixelBox,
@@ -395,6 +411,9 @@ pub struct HudScene {
     /// so overlay labels appear tucked underneath hovered in-game tooltips.
     #[serde(default)]
     pub cutouts: Vec<PixelBox>,
+    /// Live customizable item-filter banners and persistent slot pins.
+    #[serde(default)]
+    pub filter_badges: Vec<HudFilterBadge>,
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,

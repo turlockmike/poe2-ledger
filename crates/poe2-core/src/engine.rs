@@ -3,9 +3,12 @@
 //! diffing, and atomic `state.json` / `runs.jsonl` persistence.
 
 use crate::client_log::{ClientLogTailer, LogEvent};
+use crate::item_filter::{
+    FilterDb, ItemFilterConfig, ItemRarity, evaluate_first_match, parse_item_lines,
+};
 use crate::market::PriceBook;
 use crate::models::{
-    Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, UiMode,
+    Catalog, GameConfig, GameView, HudFilterBadge, HudLabel, HudScene, PixelBox, UiMode,
 };
 use serde::Serialize;
 use crate::occluder::{InventoryPanel, NumberGlyphs, OccluderDetector};
@@ -66,6 +69,9 @@ pub struct OverlayEngine {
     pub rumour_book: RumourBook,
     pub waystones: WaystoneCatalog,
     pub tablets: TabletCatalog,
+    pub filter_db: std::sync::Arc<FilterDb>,
+    pub filter_config: ItemFilterConfig,
+    pub filter_config_path: PathBuf,
     pub client_log: Option<ClientLogTailer>,
     pub base_state_dir: PathBuf,
     pub state_path: PathBuf,
@@ -82,6 +88,10 @@ pub struct OverlayEngine {
     last_inv_sig: Option<u64>,
     last_inv_win: Option<crate::occluder::InventoryWindow>,
     last_inv_tt_sig: Option<u64>,
+    last_filter_tt_sig: Option<u64>,
+    last_filter_scan: std::time::Instant,
+    active_filter_banner: Option<HudFilterBadge>,
+    pinned_filter_badges: Vec<HudFilterBadge>,
     last_bag_scan: std::time::Instant,
     last_tooltip_scan: std::time::Instant,
     last_inv_locate: std::time::Instant,
@@ -146,7 +156,11 @@ impl OverlayEngine {
         std::fs::create_dir_all(&base_state_dir)?;
 
         // Parallelize independent disk/PNG/model asset loaders across available CPU cores
-        let catalog = Catalog::load(cat_dir.join("catalog.json"))?;
+        let (catalog_res, filter_db) = rayon::join(
+            || Catalog::load(cat_dir.join("catalog.json")),
+            || std::sync::Arc::new(FilterDb::load(data.join("items").join("filter-db.json")).unwrap_or_default()),
+        );
+        let catalog = catalog_res?;
 
         let ((stash_reader_res, (inv_res, occ_res, glyphs_res)), ((remnant_res, rune_res, counter_digits), ((rumour_loc_res, rumour_shapes_res), (ws_res, tab_res, names_de)))) =
             rayon::join(
@@ -225,6 +239,8 @@ impl OverlayEngine {
         if state.league.is_empty() {
             state.league = league.clone();
         }
+        let filter_config_path = base_state_dir.join("item-filters.json");
+        let filter_config = ItemFilterConfig::load_or_default(&filter_config_path);
         let run_tracker = MapRunTracker::new(&runs_path, league.clone());
         let client_log = client_txt.map(ClientLogTailer::new);
         if let Some(ref log) = client_log
@@ -254,6 +270,9 @@ impl OverlayEngine {
             rumour_book: RumourBook::default(),
             waystones,
             tablets,
+            filter_db,
+            filter_config,
+            filter_config_path,
             client_log,
             base_state_dir,
             state_path,
@@ -270,6 +289,10 @@ impl OverlayEngine {
             last_inv_sig: None,
             last_inv_win: None,
             last_inv_tt_sig: None,
+            last_filter_tt_sig: None,
+            last_filter_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
+            active_filter_banner: None,
+            pinned_filter_badges: Vec::new(),
             last_bag_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_tooltip_scan: std::time::Instant::now() - std::time::Duration::from_secs(10),
             last_inv_locate: std::time::Instant::now() - std::time::Duration::from_secs(10),
@@ -353,6 +376,7 @@ impl OverlayEngine {
         self.last_stash_sig = None;
         self.last_stash_cache = None;
         self.last_clean_stash = None;
+        self.clear_filter_pins();
     }
 
     fn record_history_point(&mut self) {
@@ -387,6 +411,7 @@ impl OverlayEngine {
                         .is_some_and(|(n, s)| n == &area.area_name && *s == area.seed);
                     if !is_same_map {
                         self.rune_chain.clear_for_new_map();
+                        self.clear_filter_pins();
                     }
                 }
             }
@@ -407,6 +432,26 @@ impl OverlayEngine {
         }
     }
 
+    pub fn set_filter_config(&mut self, mut cfg: ItemFilterConfig) {
+        cfg.normalize();
+        self.filter_config = cfg;
+        let _ = self.filter_config.save_atomic(&self.filter_config_path);
+        self.last_filter_tt_sig = None;
+        self.active_filter_banner = None;
+        self.pinned_filter_badges.clear();
+        self.last_scene = None;
+    }
+
+    pub fn clear_filter_pins(&mut self) {
+        self.active_filter_banner = None;
+        self.pinned_filter_badges.clear();
+        self.last_filter_tt_sig = None;
+    }
+
+    pub fn has_active_filter_rules(&self) -> bool {
+        self.filter_config.enabled && self.filter_config.rules.iter().any(|r| r.enabled)
+    }
+
     /// Process a single raw captured game frame (any resolution) and produce the HUD outcome +
     /// update `state.json` passively.
     pub fn process_frame(
@@ -415,7 +460,7 @@ impl OverlayEngine {
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
     ) -> FrameOutcome {
-        self.process_frame_with_mode(raw_frame, screen_box, ocr, false)
+        self.process_frame_with_cursor(raw_frame, screen_box, ocr, false, None)
     }
 
     /// Process a frame with an optional `hover_only` hint (true when the user is only moving the
@@ -427,6 +472,19 @@ impl OverlayEngine {
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
         hover_only: bool,
+    ) -> FrameOutcome {
+        self.process_frame_with_cursor(raw_frame, screen_box, ocr, hover_only, None)
+    }
+
+    /// Full frame processor accepting the current Windows cursor position (screen coords) so
+    /// passive Item Filter Overlay tooltip matching focuses tightly around the cursor.
+    pub fn process_frame_with_cursor(
+        &mut self,
+        raw_frame: &ImageBgr,
+        screen_box: PixelBox,
+        ocr: &dyn OcrProvider,
+        hover_only: bool,
+        cursor_screen: Option<(i32, i32)>,
     ) -> FrameOutcome {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
         let frame_cow = view.normalize(raw_frame);
@@ -849,6 +907,158 @@ impl OverlayEngine {
             self.poll_client_log(None);
         }
 
+        // 3. Passive Custom Item Filter Overlay (hovered tooltip OCR + tier matching + slot pins)
+        if !self.is_in_map() && self.has_active_filter_rules() && !self.filter_db.is_empty() {
+            if stash_changed {
+                self.pinned_filter_badges.clear();
+            }
+            let cursor_ref = cursor_screen.and_then(|(cx, cy)| {
+                let lx = cx - screen_box.x;
+                let ly = cy - screen_box.y;
+                if lx < 0 || ly < 0 || lx >= screen_box.width || ly >= screen_box.height {
+                    return None;
+                }
+                let rx = ((lx - view.crop_left) as f64 / view.scale).round() as i32;
+                let ry = (ly as f64 / view.scale).round() as i32;
+                if rx >= 0 && ry >= 0 && rx < frame.width as i32 && ry < frame.height as i32 {
+                    Some((rx, ry))
+                } else {
+                    None
+                }
+            });
+
+            // Keep search region <= 960x960 around cursor so header matching stays in the 512x512 FFT fast path
+            let search_area = if let Some((rx, ry)) = cursor_ref {
+                let w = 960i32.min(frame.width as i32);
+                let h = 960i32.min(frame.height as i32);
+                let x = (rx - w / 2).clamp(0, (frame.width as i32 - w).max(0));
+                let y = (ry - (h * 2) / 3).clamp(0, (frame.height as i32 - h).max(0));
+                PixelBox::new(x, y, w, h)
+            } else {
+                PixelBox::new(0, 0, frame.width as i32, frame.height as i32)
+            };
+
+            let tt_sig = region_hash(frame, search_area);
+            if self.last_filter_tt_sig != Some(tt_sig)
+                && self.last_filter_scan.elapsed() >= std::time::Duration::from_millis(100)
+            {
+                self.last_filter_scan = std::time::Instant::now();
+                self.last_filter_tt_sig = Some(tt_sig);
+
+                let tooltips = self.occluders.find_tooltips_fast(
+                    frame,
+                    search_area,
+                    self.config.popup_scale,
+                    false,
+                );
+
+                // Pick the non-currency/non-gem tooltip closest to cursor (or first when offline)
+                let chosen = tooltips
+                    .into_iter()
+                    .filter(|tt| {
+                        let k = tt.kind.to_ascii_lowercase();
+                        !k.contains("currency") && !k.contains("gem")
+                    })
+                    .min_by_key(|tt| {
+                        if let Some((rx, ry)) = cursor_ref {
+                            let cx = tt.bounds.x + tt.bounds.width / 2;
+                            let cy = tt.bounds.y + tt.bounds.height / 2;
+                            (cx - rx).unsigned_abs() + (cy - ry).unsigned_abs()
+                        } else {
+                            0
+                        }
+                    });
+
+                if let Some(tt) = chosen {
+                    let crop = frame.crop(tt.bounds.to_rect());
+                    if let Ok(lines) = ocr.recognize_lines(&crop)
+                        && let Some(parsed) = parse_item_lines(
+                            &lines,
+                            ItemRarity::from_header_kind(&tt.kind),
+                            &self.filter_db,
+                        )
+                    {
+                        if let Some(m) = evaluate_first_match(&parsed, &self.filter_config) {
+                            let subline = if m.style.show_matched_mods
+                                && !m.matched_mod_chips.is_empty()
+                            {
+                                Some(m.matched_mod_chips.join("  ·  "))
+                            } else {
+                                None
+                            };
+                            let banner_h = if subline.is_some() { 50 } else { 30 };
+                            let banner_w = tt.bounds.width.clamp(250, 560);
+                            let bx = tt
+                                .bounds
+                                .x
+                                .clamp(8, (frame.width as i32 - banner_w - 8).max(8));
+                            let by = if tt.bounds.y >= banner_h + 10 {
+                                tt.bounds.y - banner_h - 6
+                            } else {
+                                (tt.bounds.y + tt.bounds.height + 6)
+                                    .min(frame.height as i32 - banner_h - 8)
+                            };
+                            self.active_filter_banner = Some(HudFilterBadge {
+                                bounds: PixelBox::new(bx, by, banner_w, banner_h),
+                                label: m.style.label_text.clone(),
+                                subline,
+                                icon: m.style.icon,
+                                color: m.style.color.clone(),
+                                bg_color: m.style.bg_color.clone(),
+                                font_size: m.style.font_size as f32,
+                                is_pin: false,
+                            });
+
+                            // Optionally stamp a compact persistent slot pin right where the cursor sits
+                            if m.style.pin_on_slot
+                                && let Some((rx, ry)) = cursor_ref
+                            {
+                                let pin_w = 108;
+                                let pin_h = 22;
+                                let px = (rx - pin_w / 2)
+                                    .clamp(6, (frame.width as i32 - pin_w - 6).max(6));
+                                let py = (ry - pin_h / 2)
+                                    .clamp(6, (frame.height as i32 - pin_h - 6).max(6));
+                                let already = self.pinned_filter_badges.iter().any(|p| {
+                                    (p.bounds.x - px).abs() < 34 && (p.bounds.y - py).abs() < 34
+                                });
+                                if !already {
+                                    if self.pinned_filter_badges.len() >= 48 {
+                                        self.pinned_filter_badges.remove(0);
+                                    }
+                                    let short_lbl: String =
+                                        m.style.label_text.chars().take(12).collect();
+                                    self.pinned_filter_badges.push(HudFilterBadge {
+                                        bounds: PixelBox::new(px, py, pin_w, pin_h),
+                                        label: short_lbl,
+                                        subline: None,
+                                        icon: m.style.icon,
+                                        color: m.style.color,
+                                        bg_color: m.style.bg_color,
+                                        font_size: 11.5,
+                                        is_pin: true,
+                                    });
+                                }
+                            }
+                        } else {
+                            self.active_filter_banner = None;
+                        }
+                    } else {
+                        self.active_filter_banner = None;
+                    }
+                } else {
+                    self.active_filter_banner = None;
+                }
+            }
+        } else {
+            self.active_filter_banner = None;
+        }
+
+        let mut filter_badges = self.pinned_filter_badges.clone();
+        if let Some(ref banner) = self.active_filter_banner {
+            filter_badges.push(banner.clone());
+        }
+
         // 4. Session profit HUD summary line
         if self.settings.auto_map_runs && !self.run_tracker.session_runs.is_empty() {
             let last = self.run_tracker.session_runs.last().unwrap();
@@ -861,7 +1071,7 @@ impl OverlayEngine {
             ));
         }
 
-        if labels.is_empty() && summary_lines.is_empty() {
+        if labels.is_empty() && summary_lines.is_empty() && filter_badges.is_empty() {
             if self.last_scene.is_some() {
                 self.last_scene = None;
                 return FrameOutcome::Clear;
@@ -877,6 +1087,7 @@ impl OverlayEngine {
             summary_lines,
             summary_anchor,
             cutouts,
+            filter_badges,
             theme: self.settings.theme.clone(),
         };
         if self.last_scene.as_ref() == Some(&scene) {

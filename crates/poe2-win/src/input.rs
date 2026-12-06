@@ -67,6 +67,8 @@ pub struct InputActivity {
     pub action_burst: bool,
     /// True for ~1000ms after any keyboard/mouse input (including mouse movement).
     pub recent_input: bool,
+    /// Current Windows cursor position in screen coordinates.
+    pub cursor_pos: (i32, i32),
 }
 
 #[cfg(windows)]
@@ -169,6 +171,7 @@ pub mod win {
             InputActivity {
                 action_burst: now.duration_since(self.last_action) <= Duration::from_millis(350),
                 recent_input: now.duration_since(self.last_any_input) <= Duration::from_millis(1000),
+                cursor_pos: cur,
             }
         }
     }

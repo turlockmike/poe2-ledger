@@ -349,6 +349,7 @@ fn run_windows_app(
             .collect(),
     );
 
+    let filter_db_for_ui = Arc::clone(&engine.filter_db);
     let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
         league: league.clone(),
         prices_refreshing: true,
@@ -357,6 +358,7 @@ fn run_windows_app(
         floor_div: engine.settings.floor_value,
         theme: engine.settings.theme.clone(),
         settings: engine.settings.clone(),
+        item_filters: engine.filter_config.clone(),
         state: engine.state.clone(),
         history: engine.stash_history.clone(),
         ..Default::default()
@@ -430,6 +432,7 @@ fn run_windows_app(
             start_minimized,
             Arc::clone(&web_snap),
             Arc::clone(&item_icons),
+            filter_db_for_ui,
             web_tx,
             shutdown_flag,
             worker_done,
@@ -745,6 +748,16 @@ fn run_hud_worker(
                         refresh_min = engine.settings.price_refresh_minutes,
                         "updated live settings"
                     );
+                }
+                WebCmd::UpdateItemFilters(cfg) => {
+                    let rules = cfg.rules.len();
+                    let active = cfg.rules.iter().filter(|r| r.enabled).count();
+                    engine.set_filter_config(cfg);
+                    tracing::info!(rules, active, "updated live item filter rules");
+                }
+                WebCmd::ClearFilterPins => {
+                    engine.clear_filter_pins();
+                    engine.last_scene = None;
                 }
                 WebCmd::Quit => {
                     tracing::info!("shutting down poe2-ledger worker");
@@ -1072,11 +1085,12 @@ fn run_hud_worker(
             {
                 let t0 = Instant::now();
                 match capturer.capture(win.client_box) {
-                    Ok(frame) => match engine.process_frame_with_mode(
+                    Ok(frame) => match engine.process_frame_with_cursor(
                         frame,
                         win.client_box,
                         &ocr,
                         !input_act.action_burst,
+                        Some(input_act.cursor_pos),
                     ) {
                         FrameOutcome::Draw(scene) => {
                             if hud.is_none() {
@@ -1183,6 +1197,7 @@ fn run_hud_worker(
                 snap.floor_div = engine.settings.floor_value;
                 snap.theme = engine.settings.theme.clone();
                 snap.settings = engine.settings.clone();
+                snap.item_filters = engine.filter_config.clone();
                 snap.diag_seq = diag_seq;
                 snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
                 snap.state = engine.state.clone();

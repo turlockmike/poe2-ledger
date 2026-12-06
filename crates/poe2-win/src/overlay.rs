@@ -2,6 +2,7 @@
 //! DirectComposition + Direct2D + DirectWrite (`WDA_EXCLUDEFROMCAPTURE`, zero-flicker, zero WPF).
 //! Implements the #5 Dual-Corner HUD with 3-tier progressive icon + text scaling.
 
+use poe2_core::item_filter::FilterIcon;
 use poe2_core::models::{HudScene, PixelBox, PriceTier};
 use std::path::Path;
 
@@ -827,6 +828,150 @@ pub mod win {
                     }
                     self.d2d_ctx
                         .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                }
+
+                // Draw customizable Item Filter Overlay badges & slot pins cleanly above cutouts
+                for badge in &scene.filter_badges {
+                    let x0 = (badge.bounds.x as f32 * s + crop_left).max(4.0);
+                    let y0 = (badge.bounds.y as f32 * s).max(4.0);
+                    let w = (badge.bounds.width as f32 * s).max(36.0);
+                    let h = (badge.bounds.height as f32 * s).max(20.0);
+                    let rect = D2D_RECT_F {
+                        left: x0,
+                        top: y0,
+                        right: (x0 + w).min(self.width as f32 - 4.0),
+                        bottom: (y0 + h).min(self.height as f32 - 4.0),
+                    };
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: if badge.is_pin { 4.0 * s } else { 6.0 * s },
+                        radiusY: if badge.is_pin { 4.0 * s } else { 6.0 * s },
+                    };
+
+                    // Dark tinted backdrop + crisp accent border
+                    let bg_col = parse_hex_color(&badge.bg_color, if badge.is_pin { 0.88 } else { 0.94 });
+                    self.dynamic_brush.SetColor(&bg_col);
+                    self.d2d_ctx.FillRoundedRectangle(&rr, &self.dynamic_brush);
+
+                    let accent_col = parse_hex_color(&badge.color, 1.0);
+                    self.dynamic_brush.SetColor(&accent_col);
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &rr,
+                        &self.dynamic_brush,
+                        if badge.is_pin { 1.5 * s } else { 2.0 * s },
+                        None,
+                    );
+
+                    let mut text_x = rect.left + 8.0 * s;
+                    if badge.icon == FilterIcon::Divine
+                        && let Some(ref div_bmp) = self.div_bitmap
+                    {
+                        let isz = (badge.font_size.clamp(11.0, 26.0) + 2.0) * s;
+                        let cy = (rect.top + rect.bottom) * 0.5;
+                        let ir = D2D_RECT_F {
+                            left: rect.left + 7.0 * s,
+                            top: cy - isz * 0.5,
+                            right: rect.left + 7.0 * s + isz,
+                            bottom: cy + isz * 0.5,
+                        };
+                        self.d2d_ctx.DrawBitmap(
+                            div_bmp,
+                            Some(&ir),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                        text_x = ir.right + 6.0 * s;
+                    }
+
+                    let glyph = if badge.icon == FilterIcon::Divine {
+                        ""
+                    } else {
+                        badge.icon.glyph()
+                    };
+                    let headline = if glyph.is_empty() {
+                        badge.label.clone()
+                    } else {
+                        format!("{glyph} {}", badge.label)
+                    };
+
+                    let scaled_sz = (badge.font_size.clamp(10.0, 28.0) * s).max(8.0);
+                    let fmt_key = ((scaled_sz * 10.0).round() as u32 + 10_000, false);
+                    if self.fmt_cache.len() >= 64 && !self.fmt_cache.contains_key(&fmt_key) {
+                        self.fmt_cache.clear();
+                    }
+                    let title_fmt = if let Some(existing) = self.fmt_cache.get(&fmt_key) {
+                        existing.clone()
+                    } else {
+                        self.dwrite
+                            .CreateTextFormat(
+                                w!("Segoe UI"),
+                                None,
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                DWRITE_FONT_STYLE_NORMAL,
+                                DWRITE_FONT_STRETCH_NORMAL,
+                                scaled_sz,
+                                w!("en-US"),
+                            )
+                            .and_then(|f| {
+                                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                                Ok(f)
+                            })
+                            .inspect(|f| {
+                                self.fmt_cache.insert(fmt_key, f.clone());
+                            })
+                            .unwrap_or_else(|_| self.fmt_summary.clone())
+                    };
+
+                    if let Some(ref sub) = badge.subline
+                        && !badge.is_pin
+                    {
+                        let top_rect = D2D_RECT_F {
+                            left: text_x,
+                            top: rect.top + 3.0 * s,
+                            right: rect.right - 8.0 * s,
+                            bottom: rect.top + (rect.bottom - rect.top) * 0.56,
+                        };
+                        draw_outlined_text(
+                            &self.d2d_ctx,
+                            &headline,
+                            &title_fmt,
+                            &top_rect,
+                            &self.dynamic_brush,
+                            &self.outline_brush,
+                        );
+                        let sub_rect = D2D_RECT_F {
+                            left: text_x,
+                            top: top_rect.bottom - 1.0 * s,
+                            right: rect.right - 8.0 * s,
+                            bottom: rect.bottom - 3.0 * s,
+                        };
+                        draw_outlined_text(
+                            &self.d2d_ctx,
+                            sub,
+                            &self.fmt_summary,
+                            &sub_rect,
+                            &self.white_brush,
+                            &self.outline_brush,
+                        );
+                    } else {
+                        let trect = D2D_RECT_F {
+                            left: text_x,
+                            top: rect.top,
+                            right: rect.right - 6.0 * s,
+                            bottom: rect.bottom,
+                        };
+                        draw_outlined_text(
+                            &self.d2d_ctx,
+                            &headline,
+                            &title_fmt,
+                            &trect,
+                            &self.dynamic_brush,
+                            &self.outline_brush,
+                        );
+                    }
                 }
 
                 let end_res = self.d2d_ctx.EndDraw(None, None);

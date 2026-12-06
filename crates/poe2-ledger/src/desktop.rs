@@ -10,6 +10,7 @@ use crate::gpui_app::LedgerApp;
 use crate::web::{CompanionSnapshot, WebCmd};
 use anyhow::Result;
 use futures::{StreamExt, channel::mpsc as fmpsc};
+use poe2_core::item_filter::FilterDb;
 use gpui::{
     App, Application, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
     prelude::*, px, size,
@@ -338,6 +339,7 @@ pub fn run_desktop_app(
     start_minimized: bool,
     web_snap: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
+    filter_db: Arc<FilterDb>,
     cmd_tx: mpsc::Sender<WebCmd>,
     shutdown_flag: Arc<AtomicBool>,
     worker_done: Arc<AtomicBool>,
@@ -361,6 +363,7 @@ pub fn run_desktop_app(
         let vis_for_close = Arc::clone(&window_visible);
         let snap_for_view = Arc::clone(&web_snap);
         let icons_for_view = Arc::clone(&item_icons);
+        let db_for_view = Arc::clone(&filter_db);
         let sdir_for_view = state_dir_owned.clone();
         let cmd_for_view = cmd_tx.clone();
 
@@ -392,6 +395,7 @@ pub fn run_desktop_app(
                         LedgerApp::new(
                             snap_for_view,
                             icons_for_view,
+                            db_for_view,
                             sdir_for_view,
                             cmd_for_view,
                             vis_for_view,

@@ -6,6 +6,9 @@
 
 #![cfg(windows)]
 
+#[path = "gpui_filter_tab.rs"]
+mod gpui_filter_tab;
+
 use crate::gpui_charts::{
     CornerPos, DonutSlice, SplinePoint, build_donut_slices, build_uniform_x_ticks, donut_hit_slice,
     render_baroque_corner, render_donut_ring_chart, render_eye_icon, render_spline_area_chart,
@@ -24,6 +27,7 @@ use gpui::{
     Pixels, SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative, rgb, rgba,
 };
+use poe2_core::item_filter::{FilterDb, ItemFilterConfig, ParsedTooltipItem};
 use poe2_core::state::{HudTier, MAX_HUD_TIERS, PricedItemCount};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -76,10 +80,19 @@ const RUN_PACE_W: f32 = 96.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     Stash,
+    ItemFilter,
     Theme,
     Diag,
     Runs,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterTextTarget {
+    RuleName,
+    BadgeLabel,
+    BaseFilter,
+    CustomMod(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +157,8 @@ struct SnapshotFingerprint {
     runs_len: usize,
     tiers_len: usize,
     floor_bits: u64,
+    filter_enabled: bool,
+    filter_rules_len: usize,
 }
 
 impl SnapshotFingerprint {
@@ -164,6 +179,8 @@ impl SnapshotFingerprint {
             runs_len: s.recent_runs.len(),
             tiers_len: s.theme.tiers.len(),
             floor_bits: s.floor_div.to_bits(),
+            filter_enabled: s.item_filters.enabled,
+            filter_rules_len: s.item_filters.rules.len(),
         }
     }
 }
@@ -171,6 +188,7 @@ impl SnapshotFingerprint {
 pub struct LedgerApp {
     snap_shared: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
+    filter_db: Arc<FilterDb>,
     state_dir: PathBuf,
     cmd_tx: mpsc::Sender<WebCmd>,
 
@@ -201,6 +219,13 @@ pub struct LedgerApp {
 
     // Tab 2: HUD Colors & Thresholds
     expanded_color_tier: Option<usize>,
+
+    // Tab: Item Filter Overlay
+    selected_filter_idx: usize,
+    filter_input_focus: FocusHandle,
+    filter_input_target: Option<FilterTextTarget>,
+    filter_test_raw: String,
+    filter_test_parsed: Option<ParsedTooltipItem>,
 
     // Tab 3: Screenshots & Diag
     diag_mode: DiagViewMode,
@@ -233,6 +258,7 @@ impl LedgerApp {
     pub fn new(
         snap_shared: Arc<Mutex<CompanionSnapshot>>,
         item_icons: Arc<HashMap<String, PathBuf>>,
+        filter_db: Arc<FilterDb>,
         state_dir: PathBuf,
         cmd_tx: mpsc::Sender<WebCmd>,
         window_visible: Arc<AtomicBool>,
@@ -245,6 +271,7 @@ impl LedgerApp {
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
+        let filter_input_focus = cx.focus_handle();
 
         let poll_vis = window_visible;
         let poll_shared = Arc::clone(&snap_shared);
@@ -291,6 +318,7 @@ impl LedgerApp {
         Self {
             snap_shared,
             item_icons,
+            filter_db,
             state_dir,
             cmd_tx,
             snap: initial_snap,
@@ -316,6 +344,11 @@ impl LedgerApp {
             search_focus,
             search_query: String::new(),
             expanded_color_tier: None,
+            selected_filter_idx: 0,
+            filter_input_focus,
+            filter_input_target: None,
+            filter_test_raw: String::new(),
+            filter_test_parsed: None,
             diag_mode: DiagViewMode::Hud,
             diag_loaded_seq: u64::MAX,
             diag_hud_image: None,
@@ -710,6 +743,10 @@ impl LedgerApp {
                 "Stash Tracker",
                 "Track your stash wealth over time, category breakdown, and live priced stacks.",
             ),
+            ActiveTab::ItemFilter => (
+                "Custom Item Filter Overlay",
+                "Define custom rarity, base defense, and mod-tier rules with custom HUD icons and badges.",
+            ),
             ActiveTab::Theme => (
                 "HUD Colors & Thresholds",
                 "Customize price tiers, colors, and font sizes with a live PoE2 stash preview.",
@@ -728,8 +765,24 @@ impl LedgerApp {
             ),
         };
 
+        let active_rules_count = self
+            .snap
+            .item_filters
+            .rules
+            .iter()
+            .filter(|r| r.enabled)
+            .count();
         let tabs = [
             (ActiveTab::Stash, "Stash Tracker", None),
+            (
+                ActiveTab::ItemFilter,
+                "Item Filter",
+                if active_rules_count > 0 {
+                    Some(active_rules_count)
+                } else {
+                    None
+                },
+            ),
             (ActiveTab::Theme, "HUD Colors & Thresholds", None),
             (ActiveTab::Diag, "Screenshots & Diag", None),
             (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
@@ -4404,6 +4457,7 @@ impl Render for LedgerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_body = match self.active_tab {
             ActiveTab::Stash => self.render_stash_tab(window, cx),
+            ActiveTab::ItemFilter => self.render_item_filter_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
             ActiveTab::Runs => self.render_runs_tab(cx),

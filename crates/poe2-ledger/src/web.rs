@@ -7,6 +7,7 @@
 //! - Per-Map Runs ledger (`runs.jsonl`) with expandable waystone/tablet/loot-delta drawers
 
 use chrono::{DateTime, Utc};
+use poe2_core::item_filter::ItemFilterConfig;
 use poe2_core::state::{HudTheme, MapRunRecord, PlayerState, Settings, StashHistoryPoint};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -66,6 +67,8 @@ pub enum WebCmd {
     OpenDataFolder,
     UpdateTheme(ThemeUpdatePayload),
     UpdateSettings(SettingsUpdatePayload),
+    UpdateItemFilters(ItemFilterConfig),
+    ClearFilterPins,
     Quit,
 }
 
@@ -86,6 +89,7 @@ pub struct CompanionSnapshot {
     pub floor_div: f64,
     pub theme: HudTheme,
     pub settings: Settings,
+    pub item_filters: ItemFilterConfig,
     pub diag_seq: u64,
     pub session_div_per_hr: f64,
     pub state: PlayerState,
@@ -474,6 +478,57 @@ fn handle_client(
                 }
             }
             let _ = cmd_tx.send(WebCmd::UpdateSettings(payload));
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                br#"{"ok":true}"#,
+            )
+        }
+        ("GET", "/api/item-filters") => {
+            let body = {
+                let guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                serde_json::to_vec(&guard.item_filters).unwrap_or_else(|_| b"{}".to_vec())
+            };
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                CACHE_NO_STORE,
+                &body,
+            )
+        }
+        ("POST", "/api/item-filters") => {
+            let mut cfg: ItemFilterConfig = match serde_json::from_slice(&body) {
+                Ok(p) => p,
+                Err(e) => {
+                    let msg = serde_json::json!({"ok": false, "error": format!("Invalid item-filters JSON: {e}")}).to_string();
+                    return send_bytes(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        CACHE_NO_STORE,
+                        msg.as_bytes(),
+                    );
+                }
+            };
+            cfg.normalize();
+            {
+                let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                guard.item_filters = cfg.clone();
+            }
+            let _ = cmd_tx.send(WebCmd::UpdateItemFilters(cfg));
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                br#"{"ok":true}"#,
+            )
+        }
+        ("POST", "/api/item-filters/clear-pins") => {
+            let _ = cmd_tx.send(WebCmd::ClearFilterPins);
             send_bytes(
                 &mut stream,
                 "200 OK",

@@ -2,6 +2,7 @@
 
 pub mod client_log;
 pub mod engine;
+pub mod item_filter;
 pub mod market;
 pub mod models;
 pub mod occluder;
