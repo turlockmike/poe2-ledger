@@ -359,6 +359,45 @@ impl NinjaClient {
             .unwrap_or_else(|| "Standard".to_string()))
     }
 
+    /// Synchronously load any existing on-disk `poe.ninja` cache for `league` (~10ms, zero network)
+    /// so `poe2-hud` renders real prices on Frame 1 while a fresh background sync runs.
+    pub fn load_cached_book(&self, league: &str) -> PriceBook {
+        let mut book = PriceBook::new(league);
+        let safe_league: String = league
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let league_dir = self.cache_dir.join(&safe_league);
+        if !league_dir.is_dir() {
+            return book;
+        }
+        let mut latest_fetched: Option<DateTime<Utc>> = None;
+        for &cat in EXCHANGE_TYPES {
+            let cache = league_dir.join(format!("{cat}.json"));
+            if let Ok(raw) = std::fs::read_to_string(&cache)
+                && let Ok(c) = serde_json::from_str::<CachedBody>(&raw)
+                && book.parse_exchange_json(cat, &c.body).is_ok()
+            {
+                latest_fetched = Some(latest_fetched.map_or(c.fetched_at, |p| p.max(c.fetched_at)));
+            }
+        }
+        for &cat in UNIQUE_TYPES {
+            let cache = league_dir.join(format!("{cat}.json"));
+            if let Ok(raw) = std::fs::read_to_string(&cache)
+                && let Ok(c) = serde_json::from_str::<CachedBody>(&raw)
+                && book.parse_uniques_json(cat, &c.body).is_ok()
+            {
+                latest_fetched = Some(latest_fetched.map_or(c.fetched_at, |p| p.max(c.fetched_at)));
+            }
+        }
+        book.fetched_at = if book.by_name.is_empty() {
+            None
+        } else {
+            latest_fetched
+        };
+        book
+    }
+
     pub fn fetch_book(&self, league: &str, force_refresh: bool) -> anyhow::Result<PriceBook> {
         let mut book = PriceBook::new(league);
         let safe_league: String = league

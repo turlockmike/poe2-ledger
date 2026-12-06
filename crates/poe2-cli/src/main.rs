@@ -4,12 +4,15 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
+use poe2_core::models::PixelBox;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
-use poe2_core::state::{MapRunRecord, PlayerState};
-use poe2_cv::imread_bgr;
+use poe2_core::state::{MapRunRecord, PlayerState, Settings};
+use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
 use std::path::PathBuf;
+use std::time::Instant;
 
 #[derive(Parser, Debug)]
 #[command(name = "poe2-cli", version, about = "PoE2 market, stash screenshot, and run-ledger CLI")]
@@ -54,6 +57,19 @@ enum Cmd {
         text_file: PathBuf,
         #[arg(long)]
         league: Option<String>,
+    },
+    /// Simulate `OverlayEngine::process_frame` offline across a sequence of clean PNG screenshots,
+    /// reporting exact ms, label counts, and tooltip cutouts, and optionally saving debug PNGs.
+    SimulateHud {
+        /// Ordered sequence of clean game screenshots (e.g. clean.png hover1.png hover2.png).
+        #[arg(required = true)]
+        images: Vec<PathBuf>,
+        /// League name for cached poe.ninja prices (default: settings.json or Forbidden Rites).
+        #[arg(long)]
+        league: Option<String>,
+        /// Optional directory to write rendered debug overlay PNGs (label boxes + cyan cutouts).
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
     },
 }
 
@@ -203,6 +219,136 @@ fn main() -> Result<()> {
                 None => println!("No securable listings found for {}", item.base_type),
             }
         }
+        Cmd::SimulateHud {
+            images,
+            league,
+            out_dir,
+        } => {
+            let mut settings = Settings::load_with_backup(&state_dir.join("settings.json"));
+            if let Some(lg) = league {
+                settings.league = Some(lg);
+            }
+            let lg = settings
+                .league
+                .clone()
+                .unwrap_or_else(|| "Standard".to_string());
+            let tmp_state = std::env::temp_dir().join(format!("poe2-sim-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&tmp_state);
+            std::fs::create_dir_all(&tmp_state)?;
+
+            let mut engine = OverlayEngine::load(&cli.data_dir, &tmp_state, settings, None)?;
+            let ninja = NinjaClient::new(state_dir.join("ninja"));
+            let book = ninja.load_cached_book(&lg);
+            println!(
+                "Loaded cached PriceBook for '{}': {} items (1d = {:.1} ex)",
+                lg,
+                book.by_name.len(),
+                book.ex_per_div
+            );
+            engine.apply_price_book(book);
+
+            if let Some(ref od) = out_dir {
+                std::fs::create_dir_all(od)?;
+            }
+
+            let ocr = NoopOcr;
+            for (idx, img_path) in images.iter().enumerate() {
+                let frame = imread_bgr(img_path)?;
+                let screen = PixelBox::new(0, 0, frame.width as i32, frame.height as i32);
+                let t0 = Instant::now();
+                let outcome = engine.process_frame(&frame, screen, &ocr);
+                let ms = t0.elapsed().as_millis();
+                let name = img_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("frame");
+                match outcome {
+                    FrameOutcome::Draw(scene) => {
+                        println!(
+                            "[{idx}] {name}: DRAW {ms}ms | labels={} | cutouts={} | summary={:?}",
+                            scene.labels.len(),
+                            scene.cutouts.len(),
+                            scene.summary_lines
+                        );
+                        for (ci, c) in scene.cutouts.iter().enumerate() {
+                            println!(
+                                "      cutout[{ci}]: x={} y={} w={} h={} (bottom={})",
+                                c.x,
+                                c.y,
+                                c.width,
+                                c.height,
+                                c.y + c.height
+                            );
+                        }
+                        if let Some(ref od) = out_dir {
+                            let mut vis = frame.clone();
+                            let s = scene.scale;
+                            let cl = scene.crop_left;
+                            for lbl in &scene.labels {
+                                let bx = (lbl.bounds.x as f64 * s).round() as i32 + cl;
+                                let by = (lbl.bounds.y as f64 * s).round() as i32;
+                                let bw = (lbl.bounds.width as f64 * s).round() as i32;
+                                let bh = (lbl.bounds.height as f64 * s).round() as i32;
+                                // Green highlight along bottom-left label area
+                                draw_rect_outline(
+                                    &mut vis,
+                                    bx + 2,
+                                    by + bh - 20,
+                                    (bw - 4).max(4),
+                                    18,
+                                    [80, 240, 80],
+                                    2,
+                                );
+                            }
+                            for c in &scene.cutouts {
+                                let cx = (c.x as f64 * s).round() as i32 + cl;
+                                let cy = (c.y as f64 * s).round() as i32;
+                                let cw = (c.width as f64 * s).round() as i32;
+                                let ch = (c.height as f64 * s).round() as i32;
+                                // Bright cyan border showing exact Direct2D cutout boundary
+                                draw_rect_outline(&mut vis, cx, cy, cw, ch, [255, 255, 0], 2);
+                            }
+                            let out_path = od.join(format!("sim_{idx}_{name}"));
+                            imwrite_bgr_png(&out_path, &vis)?;
+                        }
+                    }
+                    FrameOutcome::Clear => println!("[{idx}] {name}: CLEAR {ms}ms"),
+                    FrameOutcome::Unchanged => println!("[{idx}] {name}: UNCHANGED {ms}ms"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_state);
+        }
     }
     Ok(())
+}
+
+fn draw_rect_outline(
+    img: &mut ImageBgr,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    bgr: [u8; 3],
+    thick: i32,
+) {
+    let iw = img.width as i32;
+    let ih = img.height as i32;
+    let x1 = x0 + w - 1;
+    let y1 = y0 + h - 1;
+    for t in 0..thick {
+        for x in (x0.max(0))..=(x1.min(iw - 1)) {
+            for y in [y0 + t, y1 - t] {
+                if y >= 0 && y < ih {
+                    img.set(x as usize, y as usize, bgr);
+                }
+            }
+        }
+        for y in (y0.max(0))..=(y1.min(ih - 1)) {
+            for x in [x0 + t, x1 - t] {
+                if x >= 0 && x < iw {
+                    img.set(x as usize, y as usize, bgr);
+                }
+            }
+        }
+    }
 }

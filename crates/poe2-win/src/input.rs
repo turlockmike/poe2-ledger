@@ -153,8 +153,10 @@ pub mod win {
             let mut action_edge = false;
             unsafe {
                 for (slot, &vk) in self.prev_down.iter_mut().zip(WATCHED_VKS.iter()) {
-                    let down = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-                    if down != *slot {
+                    let raw = GetAsyncKeyState(vk as i32) as u16;
+                    let down = (raw & 0x8000) != 0;
+                    let pressed_since_last = (raw & 0x0001) != 0;
+                    if down != *slot || pressed_since_last {
                         *slot = down;
                         action_edge = true;
                     }

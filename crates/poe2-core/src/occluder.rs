@@ -637,60 +637,92 @@ fn find_peaks(gray: &ImageGray, tpl: &ImageGray, thresh: f64) -> Vec<(Point, f64
 }
 
 fn find_tooltip_bottom(gray: &ImageGray, lx: i32, ty: i32, w: i32, popup: f64) -> i32 {
-    let inset = (20.0 * popup).round() as i32;
+    let inset = (12.0 * popup).round() as i32;
     let x0 = (lx + inset).max(0) as usize;
     let x1 = (lx + w - inset).min(gray.width as i32).max(x0 as i32) as usize;
     let span = x1.saturating_sub(x0);
     if span < 10 {
         return (ty + (720.0 * popup).round() as i32).min(gray.height as i32);
     }
-    let start_y = (ty + (80.0 * popup).round() as i32).min(gray.height as i32) as usize;
-    let max_y = (ty + (800.0 * popup).round() as i32).min(gray.height as i32) as usize;
+    let start_y = (ty + (60.0 * popup).round() as i32).min(gray.height.saturating_sub(2) as i32) as usize;
+    let max_y = (ty + (800.0 * popup).round() as i32).min(gray.height.saturating_sub(2) as i32) as usize;
 
-    let mut row_vals = Vec::with_capacity(span);
-    let mut exit_consec = 0u32;
+    let mut r0 = Vec::with_capacity(span);
+    let mut r1 = Vec::with_capacity(span);
+    let mut above = Vec::with_capacity(span * 6);
+
+    // Pass 1: PoE2's exact 2-pixel bottom tooltip frame signature:
+    // - Row y:   1px pure-black outer line (p25 <= 2, med <= 4)
+    // - Row y+1: 1px outer bevel / exit into game frame (p25 >= 12, med >= 14, mean jump >= 14)
+    // - Rows y-9..y-3: dark tooltip interior padding (p25 <= 8, med <= 12)
+    // Immune to bright blue/white text lines inside the tooltip body.
+    for y in start_y..max_y {
+        r0.clear();
+        r1.clear();
+        let mut sum0 = 0u64;
+        let mut sum1 = 0u64;
+        for x in x0..x1 {
+            let v0 = gray.get(x, y);
+            let v1 = gray.get(x, y + 1);
+            r0.push(v0);
+            r1.push(v1);
+            sum0 += v0 as u64;
+            sum1 += v1 as u64;
+        }
+        r0.sort_unstable();
+        let p25_0 = r0[span / 4];
+        let med_0 = r0[span / 2];
+        if p25_0 > 2 || med_0 > 4 {
+            continue;
+        }
+        r1.sort_unstable();
+        let p25_1 = r1[span / 4];
+        let med_1 = r1[span / 2];
+        let mean_diff = (sum1 as f64 - sum0 as f64) / span as f64;
+        if p25_1 >= 12 && med_1 >= 14 && mean_diff >= 14.0 {
+            let ay0 = y.saturating_sub(9);
+            let ay1 = y.saturating_sub(3);
+            if ay1 > ay0 {
+                above.clear();
+                for ay in ay0..ay1 {
+                    for x in x0..x1 {
+                        above.push(gray.get(x, ay));
+                    }
+                }
+                above.sort_unstable();
+                let ap25 = above[above.len() / 4];
+                let amed = above[above.len() / 2];
+                if ap25 <= 8 && amed <= 12 {
+                    return y as i32 + 1;
+                }
+            }
+        }
+    }
+
+    // Pass 2 (fallback for non-standard/dimmed frames): legacy bright-exit detector
+    let fallback_inset = (20.0 * popup).round() as i32;
+    let fx0 = (lx + fallback_inset).max(0) as usize;
+    let fx1 = (lx + w - fallback_inset).min(gray.width as i32).max(fx0 as i32) as usize;
+    let fspan = fx1.saturating_sub(fx0);
+    let mut row_vals = Vec::with_capacity(fspan);
     for y in start_y..max_y {
         row_vals.clear();
-        let mut dark_count = 0usize;
-        for x in x0..x1 {
+        for x in fx0..fx1 {
             let v = gray.get(x, y);
-            if v < 15 {
-                dark_count += 1;
-            }
             if v > 0 {
                 row_vals.push(v);
             }
         }
-        let frac_dark = dark_count as f64 / span.max(1) as f64;
-        if row_vals.len() * 2 < span {
-            exit_consec = 0;
+        if row_vals.len() * 2 < fspan {
             continue;
         }
         row_vals.sort_unstable();
         let med = row_vals[row_vals.len() / 2];
         let p10 = row_vals[row_vals.len() / 10];
-
-        // Pixel-exact exit of PoE2's near-black tooltip body (works even over dark Ritual/Abyss stone
-        // where background median is ~20-28, below the legacy med >= 30 threshold).
-        if med >= 14 && frac_dark < 0.55 {
-            let above_mean = band_mean(gray, x0, x1, y.saturating_sub(8), y.saturating_sub(2));
-            let below_mean = band_mean(gray, x0, x1, y, (y + 6).min(gray.height));
-            if above_mean <= 16.0 && below_mean >= 1.6 * above_mean.max(5.0) {
-                exit_consec += 1;
-                if exit_consec >= 2 {
-                    return y as i32 - 1;
-                }
-            } else {
-                exit_consec = 0;
-            }
-        } else {
-            exit_consec = 0;
-        }
-
         if med >= 30 && p10 >= 6 {
-            let above_mean = band_mean(gray, x0, x1, y.saturating_sub(10), y.saturating_sub(3));
+            let above_mean = band_mean(gray, fx0, fx1, y.saturating_sub(10), y.saturating_sub(3));
             let below_mean =
-                band_mean(gray, x0, x1, (y + 4).min(gray.height), (y + 11).min(gray.height));
+                band_mean(gray, fx0, fx1, (y + 4).min(gray.height), (y + 11).min(gray.height));
             let undimmed = below_mean >= 2.0 * above_mean.max(4.0);
             let dark_both = above_mean <= 8.0 && below_mean <= 8.0 && p10 >= 12;
             if undimmed || dark_both {

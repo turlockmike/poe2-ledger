@@ -447,6 +447,18 @@ fn run_hud_worker(
     let price_fetch_in_flight = Arc::new(AtomicBool::new(false));
     let rare_check_in_flight = Arc::new(AtomicBool::new(false));
 
+    // Pre-seed price_book immediately from on-disk cache (~10ms, zero network) so Frame 1
+    // renders real prices immediately even when cached prices are stale and refreshing in background.
+    let cached_book = ninja.load_cached_book(&league);
+    if !cached_book.by_name.is_empty() {
+        tracing::info!(
+            league = %league,
+            items = cached_book.by_name.len(),
+            "loaded on-disk cached price book for instant startup"
+        );
+        engine.apply_price_book(cached_book);
+    }
+
     // Resolve live poe.ninja league list asynchronously (never blocks startup!)
     let (leagues_tx, leagues_rx) = mpsc::channel::<Vec<String>>();
     {
@@ -684,6 +696,10 @@ fn run_hud_worker(
                         );
                         league = payload.league;
                         engine.switch_league(league.clone());
+                        let cached = ninja.load_cached_book(&league);
+                        if !cached.by_name.is_empty() {
+                            engine.apply_price_book(cached);
+                        }
                         if !available_leagues.iter().any(|l| l == &league) {
                             available_leagues.push(league.clone());
                         }
