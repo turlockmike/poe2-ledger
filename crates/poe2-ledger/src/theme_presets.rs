@@ -1,7 +1,9 @@
-//! Built-in HUD color themes, color swatches, and pure-Rust threshold editing helpers
-//! shared by the native GPUI Companion UI and unit tests.
+//! Built-in HUD color themes, color swatches, PoE2 jewel palette, simulator fixtures,
+//! thousands-comma formatters, and pure-Rust threshold editing helpers shared by the
+//! native GPUI Companion UI and unit tests.
 
 use crate::web::ThemeUpdatePayload;
+use chrono::{DateTime, Utc};
 use poe2_core::state::{HudTheme, HudTier, MAX_HUD_TIERS};
 
 #[derive(Debug, Clone)]
@@ -13,6 +15,54 @@ pub struct ThemePreset {
     pub unit_hint_min_div: f64,
     pub tiers: Vec<HudTier>,
 }
+
+/// Restrained dark-fantasy jewel palette for the Donut chart and Stash dots (matches ui/index.html).
+pub const DONUT_PALETTE: &[u32] = &[
+    0x9c8865, 0x9d5b49, 0x5d8567, 0x527a96, 0xb59867, 0x7b6796, 0x94734d, 0x4f8580, 0x8f606f,
+    0x6d7f57,
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct SimSlotFixture {
+    pub name: &'static str,
+    pub qty: u32,
+    pub unit_div: f64,
+}
+
+/// 6-slot interactive PoE2 stash simulator items (spans 0.04d -> 244d, demonstrating floor,
+/// unit hints, and multi-tier color/size scaling).
+pub const SIM_ITEMS: &[SimSlotFixture] = &[
+    SimSlotFixture {
+        name: "Regal Orb",
+        qty: 2,
+        unit_div: 0.02,
+    },
+    SimSlotFixture {
+        name: "Exalted Orb",
+        qty: 18,
+        unit_div: 0.025,
+    },
+    SimSlotFixture {
+        name: "Omen of Sinistral Annulment",
+        qty: 3,
+        unit_div: 0.85,
+    },
+    SimSlotFixture {
+        name: "Divine Orb",
+        qty: 14,
+        unit_div: 1.00,
+    },
+    SimSlotFixture {
+        name: "Omen of Dextral Erasure",
+        qty: 5,
+        unit_div: 18.10,
+    },
+    SimSlotFixture {
+        name: "Fracturing Orb",
+        qty: 30,
+        unit_div: 8.14,
+    },
+];
 
 pub const COLOR_SWATCHES: &[&str] = &[
     "#adb0ba", "#d8dce6", "#8ea1b5", "#fff078", "#ffd45c", "#ffcf33", "#e8c468", "#ff9138",
@@ -276,10 +326,32 @@ pub fn build_theme_payload(
     }
 }
 
+/// Format an integer with thousands commas (e.g. `832856` -> `"832,856"`).
+pub fn fmt_comma_int(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Format Divine amounts with thousands commas for values >= 1000 (`2173.99` -> `"2,174"`, `55.1` -> `"55.1"`, `2.55` -> `"2.55"`).
 pub fn fmt_div(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
     let abs = v.abs();
     if abs >= 100.0 {
-        format!("{:.0}", v)
+        fmt_comma_int(v.round() as i64)
     } else if abs >= 10.0 {
         format!("{:.1}", v)
     } else {
@@ -287,6 +359,19 @@ pub fn fmt_div(v: f64) -> String {
     }
 }
 
+/// Format a signed Divine delta (`+42.5` or `-41.1`).
+pub fn fmt_div_signed(v: f64) -> String {
+    if !v.is_finite() || v.abs() < 0.005 {
+        return "0.00".to_string();
+    }
+    if v > 0.0 {
+        format!("+{}", fmt_div(v))
+    } else {
+        fmt_div(v)
+    }
+}
+
+/// Format stack price compactly for the in-game slot simulator (`.04`, `.45`, `2.55`, `14.0`, `244`).
 pub fn fmt_compact_num(v: f64) -> String {
     let n = v.max(0.0);
     if n >= 100.0 {
@@ -301,11 +386,67 @@ pub fn fmt_compact_num(v: f64) -> String {
     }
 }
 
+/// Format item quantities with exact commas (`1475` -> `"1,475"`).
 pub fn fmt_qty(n: u32) -> String {
-    if n >= 1000 {
-        format!("{:.1}K", n as f64 / 1000.0)
+    fmt_comma_int(n as i64)
+}
+
+/// Format axis tick labels (`0`, `800`, `1.6K`, `2.4K`).
+pub fn fmt_axis_div(v: f64) -> String {
+    if v.abs() < 0.005 {
+        "0".to_string()
+    } else if v.abs() >= 1000.0 {
+        let k = v / 1000.0;
+        if (k - k.round()).abs() < 0.05 {
+            format!("{}K", k.round() as i64)
+        } else {
+            format!("{:.1}K", k)
+        }
+    } else if v.abs() >= 10.0 {
+        format!("{}", v.round() as i64)
     } else {
-        n.to_string()
+        format!("{:.1}", v)
+    }
+}
+
+pub fn fmt_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn fmt_relative_age(ts: Option<DateTime<Utc>>) -> String {
+    let Some(t) = ts else {
+        return "not yet".to_string();
+    };
+    let secs = (Utc::now() - t).num_seconds().max(0);
+    if secs < 15 {
+        "just now".to_string()
+    } else if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
+/// Two-letter monogram fallback when an item icon is missing (`"Divine Orb"` -> `"DO"`).
+pub fn item_monogram(name: &str) -> String {
+    let mut chars = String::new();
+    for word in name.split_whitespace().take(2) {
+        if let Some(c) = word.chars().next() {
+            chars.push(c.to_ascii_uppercase());
+        }
+    }
+    if chars.is_empty() {
+        "?".to_string()
+    } else {
+        chars
     }
 }
 
@@ -376,5 +517,27 @@ mod tests {
         assert!(toml_src.contains("gpui ="), "expected gpui dependency");
         assert!(!toml_src.contains("wry"), "wry/WebView2 must stay removed");
         assert!(!toml_src.contains("tao"), "tao must stay removed");
+    }
+
+    #[test]
+    fn thousands_comma_and_axis_formatters_work_cleanly() {
+        assert_eq!(fmt_comma_int(0), "0");
+        assert_eq!(fmt_comma_int(999), "999");
+        assert_eq!(fmt_comma_int(1475), "1,475");
+        assert_eq!(fmt_comma_int(832856), "832,856");
+        assert_eq!(fmt_comma_int(-12345), "-12,345");
+        assert_eq!(fmt_div(2173.99), "2,174");
+        assert_eq!(fmt_div(55.14), "55.1");
+        assert_eq!(fmt_div(2.55), "2.55");
+        assert_eq!(fmt_div_signed(-41.1), "-41.1");
+        assert_eq!(fmt_div_signed(12.3), "+12.3");
+        assert_eq!(fmt_qty(1475), "1,475");
+        assert_eq!(fmt_axis_div(0.0), "0");
+        assert_eq!(fmt_axis_div(800.0), "800");
+        assert_eq!(fmt_axis_div(1600.0), "1.6K");
+        assert_eq!(fmt_axis_div(2000.0), "2K");
+        assert_eq!(fmt_bytes(512), "512 B");
+        assert_eq!(fmt_bytes(1536), "1.5 KB");
+        assert_eq!(item_monogram("Divine Orb"), "DO");
     }
 }

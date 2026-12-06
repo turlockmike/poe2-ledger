@@ -12,6 +12,8 @@
 mod desktop;
 #[cfg(windows)]
 mod gpui_app;
+#[cfg(windows)]
+mod gpui_charts;
 mod theme_presets;
 mod web;
 
