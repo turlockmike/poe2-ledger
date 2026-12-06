@@ -37,9 +37,11 @@ impl StackDigitReader {
     /// Read stack count from a slot crop (1440p reference coordinates).
     /// Returns `None` if no stack count is drawn (single item, or unreadable).
     pub fn read_slot(&self, frame_bgr: &ImageBgr, slot_bounds: Rect) -> Option<u32> {
-        // Scale region proportionally if cell differs from 92px specialty frame (e.g. 70px inventory cell)
+        // Scale region proportionally for cells smaller than the 92px specialty frame
+        // (e.g. 70px Currency/Inventory cells), capped at 1.0 because 140px cells still draw
+        // stack counts in the standard 1440p UI font size.
         let cell_ref = slot_bounds.width.min(slot_bounds.height).max(1) as f64;
-        let s = cell_ref / 92.0;
+        let s = (cell_ref / 92.0).min(1.0);
 
         // Top-left count region: [x + 4*s .. x + 76*s, y + 4*s .. y + 44*s]
         let rx = slot_bounds.x + (4.0 * s).round() as i32;
@@ -73,15 +75,18 @@ impl StackDigitReader {
             }
         }
 
-        let (_, _, stats) = connected_components_with_stats(&white, Connectivity::Four);
+        // Use 8-connectivity: PoE2's UI font digits ('3', '5', '6') rely on 1px diagonal stroke
+        // joins that shatter into broken fragments under 4-connectivity.
+        let (_, _, stats) = connected_components_with_stats(&white, Connectivity::Eight);
 
-        let min_h = (11.0 * scale).round().max(8.0) as usize;
+        let min_h = (13.0 * scale).round().max(10.0) as usize;
         let max_h = (34.0 * scale).round().max(16.0) as usize;
         let min_area = (18.0 * scale * scale).round().max(10.0) as usize;
         let max_left = (26.0 * scale).round() as usize;
         let max_top = (14.0 * scale).round().max(8.0) as usize;
         let max_gap = (7.0 * scale).round().max(4.0) as usize;
         let max_comp_w = (52.0 * scale).round().max(26.0) as usize;
+        let max_v_diff = (5.0 * scale).round().max(4.0) as usize;
 
         let mut boxes: Vec<_> = stats
             .into_iter()
@@ -106,8 +111,12 @@ impl StackDigitReader {
             } else {
                 let prev = run.last().unwrap();
                 if b.x <= prev.x + prev.width + max_gap {
-                    // Reject vertical outliers (not on the same text baseline)
-                    if b.y.abs_diff(prev.y) <= (6.0 * scale).round().max(4.0) as usize {
+                    // Reject vertical outliers not sharing the same capline + baseline
+                    // (e.g., bright white item-art highlights above/below stack digits).
+                    let same_top = b.y.abs_diff(prev.y) <= max_v_diff;
+                    let same_bottom =
+                        (b.y + b.height).abs_diff(prev.y + prev.height) <= max_v_diff;
+                    if same_top && same_bottom {
                         run.push(b);
                     }
                 } else {
