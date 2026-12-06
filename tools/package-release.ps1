@@ -45,12 +45,9 @@ try {
     Copy-Item $hudExe (Join-Path $StageDir "poe2-ledger.exe")
     Copy-Item $cliExe (Join-Path $StageDir "poe2-ledger-cli.exe")
     Copy-Item (Join-Path $RepoRoot "data") (Join-Path $StageDir "data") -Recurse
-    # Strip unused doc screenshots and redundant JSON model when compact binary .bin is present
+    # Strip unused doc screenshots from packaged data
     $stageGuide = Join-Path $StageDir "data\guide"
     if (Test-Path $stageGuide) { Remove-Item $stageGuide -Recurse -Force }
-    if ((Test-Path (Join-Path $StageDir "data\catalog\recognition-model.bin")) -and (Test-Path (Join-Path $StageDir "data\catalog\recognition-model.json"))) {
-        Remove-Item (Join-Path $StageDir "data\catalog\recognition-model.json") -Force
-    }
     foreach ($doc in @("LICENSE", "README.md")) {
         $p = Join-Path $RepoRoot $doc
         if (Test-Path $p) { Copy-Item $p (Join-Path $StageDir $doc) }

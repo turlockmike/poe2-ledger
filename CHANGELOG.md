@@ -5,14 +5,15 @@ All notable changes to **poe2-ledger** are documented here.
 ## Unreleased
 
 - **Native GPUI Companion App (`gpui 0.2.2`):** Replaced WebView2 (`tao` + `wry`) with a native Rust GPUI desktop UI and dedicated Win32 System Tray thread, eliminating all `msedgewebview2.exe` child processes and browser RAM/GPU overhead even while open on a second monitor.
-- **Size & footprint overhaul (3.5× smaller release zip, 9.2× smaller catalog art):**
-  - Switched Cargo release profile to `-Os` + fat LTO + `codegen-units = 1` + `panic = "abort"` + symbol stripping while keeping `-O3` on `poe2-cv` and `poe2-core`, trimmed unused crate features (`arboard`, `gpui` non-Windows backends), and built `poe2-ledger` and `poe2-ledger-cli` separately in `tools/package-release.ps1` (`poe2-ledger.exe` `21.19 MB` → `11.43 MB`, `poe2-ledger-cli.exe` `12.34 MB` → `4.42 MB`, portable zip `60.12 MB` → `17.16 MB`).
-  - Converted all 1,087 catalog icons to lossless-alpha WebP (`<= 84px`, `35.94 MB` → `3.71 MB`) and added compact quantized binary `P2RM` format for `recognition-model.bin` (`4.38 MB` → `2.05 MB`, ~2 ms load).
+- **Size & footprint overhaul (3.8× smaller release zip, 9.7× smaller catalog art, 5.6× less RAM):**
+  - Removed the Ritual Favours altar recognizer (`recognizer.rs`), `recognition-model.*`, Ritual UI templates, and in-map screen captures (keeping the Ritual specialty stash tab and all Omen pricing intact), cutting headless RAM from `110.3 MB` → `30.7 MB` WS (`104.4 MB` → `22.7 MB` private) and live GPUI RAM from `181.1 MB` → `102.5 MB` WS (`-78.5 MB`).
+  - Switched Cargo release profile to `-Os` + fat LTO + `codegen-units = 1` + `panic = "abort"` + symbol stripping while keeping `-O3` on `poe2-cv` and `poe2-core`, trimmed unused crate features (`arboard`, `gpui` non-Windows backends), shrank `StashTabReader` tile indices from `usize` → `u32`, and built `poe2-ledger` and `poe2-ledger-cli` separately in `tools/package-release.ps1` (`poe2-ledger.exe` `21.19 MB` → `11.30 MB`, `poe2-ledger-cli.exe` `12.34 MB` → `4.29 MB`, portable zip `60.12 MB` → `15.97 MB`).
+  - Converted all 1,087 catalog icons to lossless-alpha WebP (`<= 84px`, `35.94 MB` → `3.71 MB`).
   - Lazy-loaded 1440p diagnostic PNGs only while the Diagnostics tab is active and released them on tab switch.
-- **Vision, startup & live CPU speedups (18× faster inventory/bag scan, 0 ms steady hideout frame):**
+- **Vision, startup & live CPU speedups (18× faster inventory/bag scan, 0 ms steady hideout frame, zero in-map captures):**
   - Switched `correlate_2d_fft` to `Complex<f32>` with `thread_local!` cached `FftPlanner`, zero-row skipping, and 16×16 cache-blocked transpose; vectorized `match_template_bgr_masked` with flat offsets and precomputed dilated masks.
-  - Parallelized `OverlayEngine::load`, `Recognizer::build`, `StashTabReader::load`, and `StashIdentifier` candidate scoring via `rayon`, split lightweight `12×12` thumbnails from a 256-entry art cache, added half-res `InventoryPanel::locate` + pixel-hash frame caching (`simulate-hud` Frame 1 `1,623 ms` → `90 ms`, Frame 2 `555 ms` → `0 ms`).
-  - Fixed mid-map launch zone detection by scanning up to 2 MB of trailing `Client.txt` and seeding `state.current_zone` on load/attach, and added a `0.4 ms` half-res `FavoursLocator::locate` probe fast-reject (`0.04–0.05%` steady CPU on 16 cores).
+  - Parallelized `OverlayEngine::load`, `StashTabReader::load`, and `StashIdentifier` candidate scoring via `rayon`, split lightweight `12×12` thumbnails from a 256-entry art cache, and added half-res `InventoryPanel::locate` + pixel-hash frame caching (`simulate-hud` Frame 1 `1,623 ms` → `90–142 ms`, Frame 2 `555 ms` → `0 ms`).
+  - Fixed mid-map launch zone detection by scanning up to 2 MB of trailing `Client.txt` and seeding `state.current_zone` on load/attach; combat maps perform zero screen captures and only tail `Client.txt`.
 - **Map-mode CPU optimization:** Treated all non-haven combat zones as maps, skipped inventory FFT scanning in combat, and added a half-res top-band Ritual Favours probe before full-frame capture (~90% CPU reduction in maps).
 
 ## 2.0.0-alpha.1 — 2026-12-05

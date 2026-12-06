@@ -6,7 +6,6 @@ pub mod market;
 pub mod models;
 pub mod occluder;
 pub mod rare;
-pub mod recognizer;
 pub mod rumours;
 pub mod runes;
 pub mod stack_digits;

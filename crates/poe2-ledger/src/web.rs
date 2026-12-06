@@ -44,7 +44,6 @@ pub struct SettingsUpdatePayload {
     pub league: String,
     pub language: String,
     pub auto_stash: bool,
-    pub auto_ritual: bool,
     pub auto_map_runs: bool,
     pub enable_rare_check: bool,
     #[serde(default = "default_true")]
@@ -457,7 +456,6 @@ fn handle_client(
                 guard.settings.league = Some(payload.league.clone());
                 guard.settings.language = payload.language.clone();
                 guard.settings.auto_stash = payload.auto_stash;
-                guard.settings.auto_ritual = payload.auto_ritual;
                 guard.settings.auto_map_runs = payload.auto_map_runs;
                 guard.settings.enable_rare_check = payload.enable_rare_check;
                 guard.settings.tooltip_cutout = payload.tooltip_cutout;
@@ -917,7 +915,6 @@ mod tests {
             league: "Standard".to_string(),
             language: "en".to_string(),
             auto_stash: true,
-            auto_ritual: true,
             auto_map_runs: true,
             enable_rare_check: true,
             tooltip_cutout: true,

@@ -448,7 +448,6 @@ impl LedgerApp {
         self.snap.settings.league = Some(payload.league.clone());
         self.snap.settings.language = payload.language.clone();
         self.snap.settings.auto_stash = payload.auto_stash;
-        self.snap.settings.auto_ritual = payload.auto_ritual;
         self.snap.settings.auto_map_runs = payload.auto_map_runs;
         self.snap.settings.enable_rare_check = payload.enable_rare_check;
         self.snap.settings.tooltip_cutout = payload.tooltip_cutout;
@@ -484,7 +483,6 @@ impl LedgerApp {
             league: self.snap.league.clone(),
             language: s.language.clone(),
             auto_stash: s.auto_stash,
-            auto_ritual: s.auto_ritual,
             auto_map_runs: s.auto_map_runs,
             enable_rare_check: s.enable_rare_check,
             tooltip_cutout: s.tooltip_cutout,
@@ -4059,7 +4057,6 @@ impl LedgerApp {
         // Card 2: Active Features (with genuine 38×21 sliding pill toggle switches)
         let features: &[(&str, &str, bool)] = &[
             ("Auto Stash Pricing", "Draw Divine overlays on specialty stash tabs", s.auto_stash),
-            ("Auto Ritual Favours", "Detect Ritual altar panels and highlight top tributes", s.auto_ritual),
             ("Auto Map Runs Ledger", "Track Client.txt areas and bag loot deltas", s.auto_map_runs),
             ("Tooltip Hover Cutout", "Carve hovered tooltips cleanly out of the HUD", s.tooltip_cutout),
             ("Rare Check (Alt+C)", "Price copied rares via Trade2 + optional PoB2", s.enable_rare_check),
@@ -4091,12 +4088,11 @@ impl LedgerApp {
                         let mut p = this.current_settings_payload();
                         match i {
                             0 => p.auto_stash = !p.auto_stash,
-                            1 => p.auto_ritual = !p.auto_ritual,
-                            2 => p.auto_map_runs = !p.auto_map_runs,
-                            3 => p.tooltip_cutout = !p.tooltip_cutout,
-                            4 => p.enable_rare_check = !p.enable_rare_check,
-                            5 => p.trade_in_person = !p.trade_in_person,
-                            6 => p.start_minimized = !p.start_minimized,
+                            1 => p.auto_map_runs = !p.auto_map_runs,
+                            2 => p.tooltip_cutout = !p.tooltip_cutout,
+                            3 => p.enable_rare_check = !p.enable_rare_check,
+                            4 => p.trade_in_person = !p.trade_in_person,
+                            5 => p.start_minimized = !p.start_minimized,
                             _ => {}
                         }
                         this.push_settings(p, None, cx);

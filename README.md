@@ -20,13 +20,13 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 ## Supported Game Panels
 
 - **Specialty Stash Tabs:** Orbs/Currency, Essence, Breach, Delirium, Expedition, Ritual, Abyss, Tablets, and all 5 Socketables sub-tabs
-- **Endgame Panels:** Ritual Favours, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets
+- **Endgame Panels:** Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets
 
 ## Quick Start
 
 1. Download the latest `poe2-ledger-<version>-win-x64.zip` from [Releases](https://github.com/turlockmike/poe2-ledger/releases) (or build from source below).
 2. Extract anywhere and run **`poe2-ledger.exe`**.
-3. Open your stash or Ritual window in Path of Exile 2 — prices appear automatically and update your Companion Dashboard (`http://127.0.0.1:47821`). Closing the Companion window minimizes it to the System Tray while the passive HUD stays active.
+3. Open your stash in Path of Exile 2 — prices appear automatically and update your Companion Dashboard (`http://127.0.0.1:47821`). Closing the Companion window minimizes it to the System Tray while the passive HUD stays active.
 
 ### Hotkeys
 

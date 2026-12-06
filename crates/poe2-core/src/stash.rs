@@ -100,7 +100,7 @@ struct Layout {
 
 #[derive(Debug, Clone)]
 struct Tile {
-    pixels: Vec<usize>,
+    pixels: Vec<u32>,
     values: Vec<f32>,
 }
 
@@ -585,7 +585,7 @@ where
                 for x in x0..x1 {
                     if allow(x, y) {
                         let idx = y * w + x;
-                        pixels.push(idx);
+                        pixels.push(idx as u32);
                         vals.push(hp[idx]);
                     }
                 }
@@ -621,13 +621,13 @@ fn score_tiles(img_hp: &[f32], tiles: &[Tile], share: f64) -> f64 {
         let n = tile.pixels.len() as f32;
         let mut mean = 0.0f32;
         for &idx in &tile.pixels {
-            mean += img_hp[idx];
+            mean += img_hp[idx as usize];
         }
         mean /= n;
         let mut dot = 0.0f32;
         let mut norm2 = 0.0f32;
         for (&idx, &tv) in tile.pixels.iter().zip(&tile.values) {
-            let v = img_hp[idx] - mean;
+            let v = img_hp[idx as usize] - mean;
             dot += v * tv;
             norm2 += v * v;
         }

@@ -1,6 +1,5 @@
-use poe2_core::models::{AppearanceModel, Catalog};
+use poe2_core::models::Catalog;
 use poe2_core::occluder::{InventoryPanel, NumberGlyphs, OccluderDetector};
-use poe2_core::recognizer::{FavoursLocator, OmenGroups, RarityCorners, SelectionDetector};
 use poe2_core::stash::StashTabReader;
 use poe2_cv::imread_bgr;
 use std::path::Path;
@@ -24,11 +23,6 @@ fn load_all_shipped_data_assets() {
     let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog.json");
     assert!(catalog.items.len() > 1000, "expected >1000 catalog items");
 
-    let model = AppearanceModel::load(cat_dir.join("recognition-model.json"))
-        .expect("load recognition-model.json");
-    assert_eq!(model.catalog_version, catalog.version);
-    assert!(!model.prototypes.is_empty());
-
     let stash = StashTabReader::load(&ui).expect("load stash-tabs.json + templates");
     assert_eq!(stash.tab_kinds().len(), 13);
 
@@ -36,50 +30,16 @@ fn load_all_shipped_data_assets() {
     let occ = OccluderDetector::load(&ui).expect("load occluder templates");
     assert_eq!(occ.header_count(), 7, "expected all 7 tooltip header templates loaded");
     let _glyphs = NumberGlyphs::load(&ui).expect("load number glyph templates");
-    let _fav = FavoursLocator::load(&ui).expect("load favours locator");
-    let _corners = RarityCorners::load(&ui).expect("load rarity corners");
-    let _sel = SelectionDetector::load(&ui).expect("load selection detector");
-    let _omens = OmenGroups::build(&catalog);
 }
 
 #[test]
-fn binary_recognition_model_matches_json_and_catalog_images_exist() {
+fn all_catalog_webp_images_exist() {
     let cat_dir = repo_data_dir().join("catalog");
     let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog.json");
     for item in &catalog.items {
         let p = cat_dir.join(&item.image);
         assert!(p.is_file(), "missing catalog image {}", p.display());
     }
-
-    let json_model =
-        AppearanceModel::load_json(cat_dir.join("recognition-model.json")).expect("load json");
-    let bin_path = cat_dir.join("recognition-model.bin");
-    let bin_model = AppearanceModel::load_bin(&bin_path).expect("load bin");
-    assert_eq!(bin_model.catalog_version, json_model.catalog_version);
-    assert_eq!(bin_model.prototypes.len(), json_model.prototypes.len());
-
-    let mut max_rel_err = 0.0f32;
-    for (b, j) in bin_model.prototypes.iter().zip(&json_model.prototypes) {
-        assert_eq!(b.catalog_id, j.catalog_id);
-        assert_eq!(b.columns, j.columns);
-        assert_eq!(b.rows, j.rows);
-        for (bvec, jvec) in [(&b.gray, &j.gray), (&b.edge, &j.edge), (&b.color, &j.color)] {
-            assert_eq!(bvec.len(), jvec.len());
-            let scale = jvec
-                .iter()
-                .copied()
-                .map(f32::abs)
-                .fold(0.0f32, f32::max)
-                .max(1.0);
-            for (bv, jv) in bvec.iter().zip(jvec) {
-                max_rel_err = max_rel_err.max((bv - jv).abs() / scale);
-            }
-        }
-    }
-    assert!(
-        max_rel_err < 5e-5,
-        "quantized binary model relative error {max_rel_err} exceeded 5e-5"
-    );
 }
 
 #[test]

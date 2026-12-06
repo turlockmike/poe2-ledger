@@ -2,15 +2,27 @@
 //! HSV crown detection), RuneChain state, and ExplosivesReader / CounterDigits.
 
 use crate::models::{PixelBox, UiMode, undimmed_gray};
-use crate::recognizer::anchor_in_row;
 use poe2_cv::{
-    Connectivity, ImageBgr, ImageF32, ImageGray, Interpolation, MatchMethod, Rect,
+    Connectivity, ImageBgr, ImageF32, ImageGray, Interpolation, MatchMethod, Point, Rect,
     connected_components_with_stats, cvt_bgr_to_gray, cvt_bgr_to_hsv, imread_bgra, imread_gray,
     integral_gray, match_template_gray, min_max_loc, resize_gray,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
+
+fn anchor_in_row(bgr: &ImageBgr, tmpl_gray: &ImageGray, y: i32, radius: i32) -> (f64, Point) {
+    let band_y = (y - radius).max(0);
+    let band_h = (tmpl_gray.height as i32 + 2 * radius).min(bgr.height as i32 - band_y);
+    if band_h < tmpl_gray.height as i32 || bgr.width < tmpl_gray.width {
+        return (0.0, Point::default());
+    }
+    let strip = bgr.crop(Rect::new(0, band_y, bgr.width as i32, band_h));
+    let gray = cvt_bgr_to_gray(&strip);
+    let map = match_template_gray(&gray, tmpl_gray, MatchMethod::CcoeffNormed);
+    let mm = min_max_loc(&map);
+    (mm.max_val, Point::new(mm.max_loc.x, band_y + mm.max_loc.y))
+}
 
 // ----------------------------------------------------------------------------- RuneBook
 

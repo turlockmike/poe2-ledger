@@ -1,15 +1,14 @@
-//! Unified `OverlayEngine` tying together all passive vision windows (Stash, Ritual Favours,
-//! Expedition Remnants + Rune Chain, Island Rumours, Waystones/Tablets), `Client.txt` map
-//! boundaries, inventory bag diffing, and atomic `state.json` / `runs.jsonl` persistence.
+//! Unified `OverlayEngine` tying together passive vision windows (Stash, Expedition Remnants +
+//! Rune Chain, Island Rumours, Waystones/Tablets), `Client.txt` map boundaries, inventory bag
+//! diffing, and atomic `state.json` / `runs.jsonl` persistence.
 
 use crate::client_log::{ClientLogTailer, LogEvent};
 use crate::market::PriceBook;
 use crate::models::{
-    AppearanceModel, Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, PriceTier, UiMode,
+    Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, UiMode,
 };
 use serde::Serialize;
 use crate::occluder::{InventoryPanel, NumberGlyphs, OccluderDetector};
-use crate::recognizer::{FavoursLocator, OmenGroups, RarityCorners, Recognizer, SelectionDetector};
 use crate::rumours::{RumourBook, RumourPanelLocator, RumourShapes};
 use crate::runes::{CounterDigits, RemnantReader, RuneBook, RuneChain};
 use crate::stack_digits::StackDigitReader;
@@ -55,11 +54,6 @@ pub struct OverlayEngine {
     pub stash_reader: StashTabReader,
     pub stash_id: StashIdentifier,
     pub stack_digits: Option<StackDigitReader>,
-    pub favours_locator: FavoursLocator,
-    pub recognizer: Recognizer,
-    pub omen_groups: OmenGroups,
-    pub rarity_corners: RarityCorners,
-    pub selection: SelectionDetector,
     pub inventory: InventoryPanel,
     pub occluders: OccluderDetector,
     pub number_glyphs: NumberGlyphs,
@@ -131,7 +125,6 @@ pub struct DiagnosticReport {
     pub stash_present_slots: usize,
     pub stash_sample_slots: Vec<(usize, Option<String>, Option<u32>, bool)>,
     pub inventory_detected: Option<crate::occluder::InventoryWindow>,
-    pub favours_detected: Option<crate::recognizer::FavoursGrid>,
     pub remnants_detected: Option<crate::runes::RemnantWindow>,
     pub rumours_detected: Option<PixelBox>,
     pub tooltips: Vec<TooltipDiag>,
@@ -153,28 +146,13 @@ impl OverlayEngine {
         std::fs::create_dir_all(&base_state_dir)?;
 
         // Parallelize independent disk/PNG/model asset loaders across available CPU cores
-        let (catalog_res, model_opt) = rayon::join(
-            || Catalog::load(cat_dir.join("catalog.json")),
-            || AppearanceModel::load(cat_dir.join("recognition-model.json")).ok(),
-        );
-        let catalog = catalog_res?;
+        let catalog = Catalog::load(cat_dir.join("catalog.json"))?;
 
-        let ((stash_reader_res, (favours_res, rarity_res, sel_res)), ((inv_res, occ_res, glyphs_res), (remnant_res, rune_res, counter_digits))) =
+        let ((stash_reader_res, (inv_res, occ_res, glyphs_res)), ((remnant_res, rune_res, counter_digits), ((rumour_loc_res, rumour_shapes_res), (ws_res, tab_res, names_de)))) =
             rayon::join(
                 || {
                     rayon::join(
                         || StashTabReader::load(&ui),
-                        || {
-                            let (f, (r, s)) = rayon::join(
-                                || FavoursLocator::load(&ui),
-                                || rayon::join(|| RarityCorners::load(&ui), || SelectionDetector::load(&ui)),
-                            );
-                            (f, r, s)
-                        },
-                    )
-                },
-                || {
-                    rayon::join(
                         || {
                             let (i, (o, g)) = rayon::join(
                                 || InventoryPanel::load(&ui),
@@ -182,6 +160,10 @@ impl OverlayEngine {
                             );
                             (i, o, g)
                         },
+                    )
+                },
+                || {
+                    rayon::join(
                         || {
                             let (rm, (rb, cd)) = rayon::join(
                                 || RemnantReader::load(&ui),
@@ -189,37 +171,27 @@ impl OverlayEngine {
                             );
                             (rm, rb, cd)
                         },
-                    )
-                },
-            );
-
-        let ((recognizer, omen_groups), ((rumour_loc_res, rumour_shapes_res), (ws_res, tab_res, names_de))) =
-            rayon::join(
-                || {
-                    rayon::join(
-                        || Recognizer::build(&catalog, &cat_dir, model_opt.as_ref()),
-                        || OmenGroups::build(&catalog),
-                    )
-                },
-                || {
-                    rayon::join(
                         || {
                             rayon::join(
-                                || RumourPanelLocator::load(&ui),
-                                || RumourShapes::load(data.join("rumours").join("en-lines.json")),
-                            )
-                        },
-                        || {
-                            let (w, (t, n)) = rayon::join(
-                                || WaystoneCatalog::load(data.join("waystones").join("mods.json")),
                                 || {
                                     rayon::join(
-                                        || TabletCatalog::load(data.join("tablets").join("mods.json")),
-                                        || NameDictionary::load_de(data.join("names").join("de.json")).unwrap_or_default(),
+                                        || RumourPanelLocator::load(&ui),
+                                        || RumourShapes::load(data.join("rumours").join("en-lines.json")),
                                     )
                                 },
-                            );
-                            (w, t, n)
+                                || {
+                                    let (w, (t, n)) = rayon::join(
+                                        || WaystoneCatalog::load(data.join("waystones").join("mods.json")),
+                                        || {
+                                            rayon::join(
+                                                || TabletCatalog::load(data.join("tablets").join("mods.json")),
+                                                || NameDictionary::load_de(data.join("names").join("de.json")).unwrap_or_default(),
+                                            )
+                                        },
+                                    );
+                                    (w, t, n)
+                                },
+                            )
                         },
                     )
                 },
@@ -228,9 +200,6 @@ impl OverlayEngine {
         let stash_reader = stash_reader_res?;
         let stash_id = StashIdentifier::new(&catalog, &cat_dir);
         let stack_digits = stash_reader.digits().cloned();
-        let favours_locator = favours_res?;
-        let rarity_corners = rarity_res?;
-        let selection = sel_res?;
         let inventory = inv_res?;
         let occluders = occ_res?;
         let number_glyphs = glyphs_res?;
@@ -273,11 +242,6 @@ impl OverlayEngine {
             stash_reader,
             stash_id,
             stack_digits,
-            favours_locator,
-            recognizer,
-            omen_groups,
-            rarity_corners,
-            selection,
             inventory,
             occluders,
             number_glyphs,
@@ -748,8 +712,8 @@ impl OverlayEngine {
                 self.last_stash_sig = Some(stash_sig);
                 self.last_stash_cache = None;
                 if was_open && self.last_scene.is_some() {
-                    // Stash just closed: clear immediately without burning 50-100ms on
-                    // Ritual/Inventory checks on the close frame.
+                    // Stash just closed: clear immediately without burning time on
+                    // Inventory checks on the close frame.
                     self.last_scene = None;
                     return FrameOutcome::Clear;
                 }
@@ -759,71 +723,7 @@ impl OverlayEngine {
             self.last_stash_cache = None;
         }
 
-        // 2. Check Ritual Favours grid
-        if labels.is_empty()
-            && self.settings.auto_ritual
-            && let Some(grid) = self.favours_locator.locate(frame)
-        {
-            let mut items = self.recognizer.recognize(frame, &grid);
-            self.omen_groups.mark_greyed(frame, &mut items);
-            self.rarity_corners.unmask(frame, &self.catalog, &mut items);
-            let occs = self
-                .occluders
-                .find_tooltips(frame, grid.bounds.inflate(200), self.config.popup_scale);
-            let mut best_div = 0.0f64;
-            let mut best_idx = None;
-
-            for it in &items {
-                if occs.iter().any(|o| o.bounds.overlaps(it.bounds, 10)) {
-                    continue;
-                }
-                if it.uncertain {
-                    labels.push(HudLabel {
-                        bounds: it.bounds,
-                        text: if it.group.is_some() { "!" } else { "?" }.into(),
-                        tier: PriceTier::Low,
-                        mark: Some("uncertain".into()),
-                        caption: None,
-                        highlight: false,
-                        unit_hint: None,
-                        show_div_icon: false,
-                        color: None,
-                        font_size: None,
-                        dim: true,
-                    });
-                    continue;
-                }
-                if let Some(p) = self.price_book.find(&it.name) {
-                    if p.divine > best_div {
-                        best_div = p.divine;
-                        best_idx = Some(labels.len());
-                    }
-                    let (tier_idx, style) = self.settings.theme.resolve_tier(p.divine);
-                    let is_dim =
-                        tier_idx == 0 && self.settings.theme.effective_tiers().len() > 1;
-                    labels.push(HudLabel {
-                        bounds: it.bounds,
-                        text: fmt_compact_num(p.divine),
-                        tier: self.settings.theme.classify(p.divine),
-                        mark: None,
-                        caption: Some(it.name.clone()),
-                        highlight: false,
-                        unit_hint: None,
-                        show_div_icon: true,
-                        color: Some(style.color),
-                        font_size: Some(style.size),
-                        dim: is_dim,
-                    });
-                }
-            }
-            if let Some(bi) = best_idx
-                && let Some(lbl) = labels.get_mut(bi)
-            {
-                lbl.highlight = true;
-            }
-        }
-
-        // 3. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
+        // 2. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
         // - Completely skipped while inside a combat map (no Waystone staging or hideout bag diff).
         // - Never run on the same tick a stash tab switched.
         // - Uses an ultra-fast ~0.02ms right-half pixel hash (`last_inv_sig`) to skip redundant FFTs
@@ -1019,7 +919,6 @@ impl OverlayEngine {
             (0, Vec::new())
         };
         let inventory_detected = self.inventory.locate(frame);
-        let favours_detected = self.favours_locator.locate(frame);
         let remnants_detected = self.remnant_reader.locate(frame);
         let rumours_detected = self
             .rumour_locator
@@ -1056,7 +955,6 @@ impl OverlayEngine {
             stash_present_slots,
             stash_sample_slots,
             inventory_detected,
-            favours_detected,
             remnants_detected,
             rumours_detected,
             tooltips,
