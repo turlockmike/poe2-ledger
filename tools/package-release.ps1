@@ -1,0 +1,75 @@
+<#
+.SYNOPSIS
+    Stages a standalone, distributable Windows portable folder and .zip archive
+    for poe2pricer (poe2-hud.exe + poe2-cli.exe + data/ + docs + SHA256SUMS.txt).
+#>
+param(
+    [string]$OutDir = "dist",
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+Push-Location $RepoRoot
+try {
+    $cargoToml = Get-Content (Join-Path $RepoRoot "Cargo.toml") -Raw
+    if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw "Could not determine workspace version from Cargo.toml"
+    }
+
+    if (-not $SkipBuild) {
+        Write-Host "Building release binaries (poe2-hud, poe2-cli)..."
+        cargo build --release -p poe2-hud -p poe2-cli
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
+    }
+
+    $hudExe = Join-Path $RepoRoot "target\release\poe2-hud.exe"
+    $cliExe = Join-Path $RepoRoot "target\release\poe2-cli.exe"
+    if (-not (Test-Path $hudExe)) { throw "Missing $hudExe" }
+    if (-not (Test-Path $cliExe)) { throw "Missing $cliExe" }
+
+    $DistRoot = Join-Path $RepoRoot $OutDir
+    $StageDir = Join-Path $DistRoot "poe2pricer"
+    $ZipPath  = Join-Path $DistRoot "poe2pricer-$Version-win-x64.zip"
+
+    if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
+    if (Test-Path $ZipPath)  { Remove-Item $ZipPath -Force }
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+
+    Copy-Item $hudExe (Join-Path $StageDir "poe2-hud.exe")
+    Copy-Item $cliExe (Join-Path $StageDir "poe2-cli.exe")
+    Copy-Item (Join-Path $RepoRoot "data") (Join-Path $StageDir "data") -Recurse
+    foreach ($doc in @("LICENSE", "README.md")) {
+        $p = Join-Path $RepoRoot $doc
+        if (Test-Path $p) { Copy-Item $p (Join-Path $StageDir $doc) }
+    }
+
+    Write-Host "Running packaged self-test..."
+    $tmpState = Join-Path $DistRoot "_selftest_state"
+    if (Test-Path $tmpState) { Remove-Item $tmpState -Recurse -Force }
+    $proc = Start-Process -FilePath (Join-Path $StageDir "poe2-hud.exe") `
+        -ArgumentList "--selftest", "--state-dir", $tmpState `
+        -Wait -PassThru -NoNewWindow
+    Remove-Item $tmpState -Recurse -Force -ErrorAction SilentlyContinue
+    if ($proc.ExitCode -ne 0) {
+        throw "Packaged poe2-hud.exe --selftest failed with exit code $($proc.ExitCode)"
+    }
+
+    Write-Host "Creating $ZipPath..."
+    Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
+
+    $hash = (Get-FileHash $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumLine = "$hash  $(Split-Path $ZipPath -Leaf)`n"
+    [IO.File]::WriteAllText((Join-Path $DistRoot "SHA256SUMS.txt"), $sumLine)
+
+    $zipMb = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
+    Write-Host "Packaged successfully:"
+    Write-Host "  Folder: $StageDir"
+    Write-Host "  Zip:    $ZipPath ($zipMb MB)"
+    Write-Host "  SHA256: $hash"
+}
+finally {
+    Pop-Location
+}

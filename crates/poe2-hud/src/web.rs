@@ -37,7 +37,9 @@ pub enum WebCmd {
     ToggleHud,
     RefreshPrices,
     OpenDiagFolder,
+    OpenDataFolder,
     UpdateTheme(ThemeUpdatePayload),
+    Quit,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

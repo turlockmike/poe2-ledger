@@ -1,10 +1,15 @@
-//! `poe2-hud`: 100% passive, zero-input click-through PoE2 HUD overlay.
+//! `poe2-hud`: 100% passive, zero-input click-through PoE2 HUD overlay + native desktop companion app.
+//! - Native Windows desktop window (WebView2 via `tao` + `wry`) + System Tray (`tray-icon`)
 //! - DirectComposition + Direct2D/DirectWrite click-through overlay (WDA_EXCLUDEFROMCAPTURE)
-//! - Stash unit + stack prices & total net worth -> atomic `state.json`
+//! - Stash unit + stack prices & total net worth -> atomic `state.json` + `history.jsonl`
 //! - Ritual Favours, Expedition Remnants + Rune Chain, Island Rumours, Waystones & Tablets
 //! - `Client.txt` map timer + inventory bag diffing + staged Waystone/Tablet mods -> `runs.jsonl`
 //! - Opt-in `Alt+C` rare clipboard pricing + `pob2-core` upgrade DPS/EHP delta
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod desktop;
 mod web;
 
 use anyhow::Result;
@@ -15,13 +20,17 @@ use poe2_core::rare::{build_rare_trade_query, evaluate_pob2_upgrade, parse_clipb
 use poe2_core::state::Settings;
 use poe2_win::input::{HotkeyAction, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use web::{CompanionSnapshot, WebCmd, spawn_companion_server};
 
 #[derive(Parser, Debug)]
-#[command(name = "poe2-hud", version, about = "Passive Rust HUD overlay for Path of Exile 2")]
+#[command(
+    name = "poe2-hud",
+    version,
+    about = "Passive Rust HUD overlay and Stash Tracker desktop app for Path of Exile 2"
+)]
 struct Args {
     /// Directory containing shipped `data/` assets.
     #[arg(long)]
@@ -38,9 +47,15 @@ struct Args {
     /// Path to PoB2 build XML for upgrade deltas.
     #[arg(long)]
     build_xml: Option<PathBuf>,
-    /// Port for the built-in local companion web app (127.0.0.1).
+    /// Port for the built-in local companion server (127.0.0.1).
     #[arg(long, default_value_t = 47821)]
     port: u16,
+    /// Start hidden in the Windows System Tray (no initial desktop window).
+    #[arg(long)]
+    minimized: bool,
+    /// Run without opening the native desktop window (HUD + local HTTP server only).
+    #[arg(long)]
+    headless: bool,
     /// Run offline self-test (verify assets + engine load) and exit.
     #[arg(long)]
     selftest: bool,
@@ -68,13 +83,38 @@ fn resolve_data_dir(arg: Option<PathBuf>) -> PathBuf {
     PathBuf::from("data")
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_present() -> bool {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS).is_ok() }
+}
+
+fn init_logging(state_dir: &Path, has_console: bool) {
+    if has_console {
+        let _ = tracing_subscriber::fmt().try_init();
+        return;
+    }
+    let log_path = state_dir.join("poe2-hud.log");
+    if let Ok(file) = std::fs::File::create(&log_path) {
+        let _ = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Mutex::new(file))
+            .try_init();
+    }
+}
+
 fn main() -> Result<()> {
-    tracing_subscriber::fmt().init();
+    #[cfg(windows)]
+    let has_console = cfg!(debug_assertions) || attach_parent_console_if_present();
+    #[cfg(not(windows))]
+    let has_console = true;
 
     let args = Args::parse();
     let data_dir = resolve_data_dir(args.data_dir);
     let state_dir = args.state_dir.unwrap_or_else(default_state_dir);
     std::fs::create_dir_all(&state_dir)?;
+
+    init_logging(&state_dir, has_console || args.selftest || args.headless);
 
     let mut settings = Settings::load_with_backup(&state_dir.join("settings.json"));
     if let Some(l) = args.league {
@@ -94,7 +134,16 @@ fn main() -> Result<()> {
     }
 
     #[cfg(windows)]
-    run_windows_loop(data_dir, state_dir, settings, args.pob2_exe, args.build_xml, args.port)?;
+    run_windows_app(
+        data_dir,
+        state_dir,
+        settings,
+        args.pob2_exe,
+        args.build_xml,
+        args.port,
+        args.minimized,
+        args.headless,
+    )?;
 
     #[cfg(not(windows))]
     anyhow::bail!("poe2-hud live overlay requires Windows");
@@ -103,23 +152,37 @@ fn main() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_windows_loop(
+#[allow(clippy::too_many_arguments)]
+fn run_windows_app(
     data_dir: PathBuf,
     state_dir: PathBuf,
     mut settings: Settings,
     pob2_exe: Option<PathBuf>,
     build_xml: Option<PathBuf>,
     port: u16,
+    minimized: bool,
+    headless: bool,
 ) -> Result<()> {
-    use poe2_win::capture::win::{capture_region_gdi, find_poe2_window};
-    use poe2_win::input::win::KeyEdgeTracker;
-    use poe2_win::overlay::win::{CompositionHud, enable_per_monitor_dpi, pump_messages};
+    use poe2_win::capture::win::find_poe2_window;
+    use poe2_win::overlay::win::enable_per_monitor_dpi;
+
+    // Single-instance guard in desktop mode: re-launching focuses the existing app window
+    let _instance_guard = if !headless {
+        match desktop::acquire_single_instance()? {
+            Some(guard) => Some(guard),
+            None => {
+                tracing::info!("another poe2-hud instance is already running; focused existing window");
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
 
     enable_per_monitor_dpi();
 
     let ninja_cache = state_dir.join("ninja");
     let ninja = NinjaClient::new(&ninja_cache);
-    let trade = TradeClient::new();
     let league = settings
         .league
         .clone()
@@ -142,29 +205,122 @@ fn run_windows_loop(
     }
 
     let client_txt = init_win.as_ref().and_then(|w| w.client_txt_path());
-    let mut engine = OverlayEngine::load(&data_dir, &state_dir, settings, client_txt.as_deref())?;
+    let engine = OverlayEngine::load(&data_dir, &state_dir, settings, client_txt.as_deref())?;
+
+    // Build item_name -> PNG path map for the Companion UI icons
+    let item_icons: Arc<std::collections::HashMap<String, PathBuf>> = Arc::new(
+        engine
+            .catalog
+            .items
+            .iter()
+            .map(|i| (i.name_en.clone(), data_dir.join("catalog").join(&i.image)))
+            .collect(),
+    );
+
+    let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
+        league: league.clone(),
+        hud_enabled: true,
+        floor_div: engine.settings.floor_value,
+        theme: engine.settings.theme.clone(),
+        state: engine.state.clone(),
+        history: engine.stash_history.clone(),
+        ..Default::default()
+    }));
+
+    let (web_tx, web_rx) = mpsc::channel::<WebCmd>();
+    let bound_port = spawn_companion_server(
+        port,
+        state_dir.clone(),
+        Arc::clone(&item_icons),
+        Arc::clone(&web_snap),
+        web_tx.clone(),
+    )
+    .or_else(|_| {
+        // Fallback to any free loopback port if the default port is busy
+        spawn_companion_server(
+            0,
+            state_dir.clone(),
+            Arc::clone(&item_icons),
+            Arc::clone(&web_snap),
+            web_tx.clone(),
+        )
+    })?;
+
+    let app_url = format!("http://127.0.0.1:{bound_port}/");
+    tracing::info!(url = %app_url, "companion server ready");
+
+    // Spawn the passive DirectComposition HUD + capture/CV engine on a dedicated worker thread
+    // so resizing/interacting with the desktop window never stalls the in-game overlay.
+    let worker_state_dir = state_dir.clone();
+    let worker_data_dir = data_dir.clone();
+    let worker_snap = Arc::clone(&web_snap);
+    let worker_handle = std::thread::Builder::new()
+        .name("poe2-hud-worker".into())
+        .spawn(move || {
+            if let Err(e) = run_hud_worker(
+                engine,
+                worker_data_dir,
+                worker_state_dir,
+                league,
+                pob2_exe,
+                build_xml,
+                worker_snap,
+                web_rx,
+            ) {
+                tracing::error!(error = %e, "hud worker exited with error");
+            }
+        })?;
+
+    if headless {
+        let _ = worker_handle.join();
+        Ok(())
+    } else {
+        desktop::run_desktop_app(app_url, &state_dir, minimized, web_tx, worker_handle)
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn run_hud_worker(
+    mut engine: OverlayEngine,
+    data_dir: PathBuf,
+    state_dir: PathBuf,
+    league: String,
+    pob2_exe: Option<PathBuf>,
+    build_xml: Option<PathBuf>,
+    web_snap: Arc<Mutex<CompanionSnapshot>>,
+    web_rx: mpsc::Receiver<WebCmd>,
+) -> Result<()> {
+    use poe2_win::capture::win::{capture_region_gdi, find_poe2_window};
+    use poe2_win::input::win::KeyEdgeTracker;
+    use poe2_win::overlay::win::{CompositionHud, pump_messages};
+
+    let ninja_cache = state_dir.join("ninja");
+    let trade = TradeClient::new();
 
     // Fetch poe.ninja on a background thread so the HUD starts scanning immediately!
     let (price_tx, price_rx) = mpsc::channel::<PriceBook>();
-    let init_price_tx = price_tx.clone();
-    let bg_league = league.clone();
-    let bg_cache = ninja_cache.clone();
-    std::thread::spawn(move || {
-        let client = NinjaClient::new(bg_cache);
-        tracing::info!(league = %bg_league, "fetching poe.ninja prices in background...");
-        match client.fetch_book(&bg_league, false) {
-            Ok(book) => {
-                tracing::info!(
-                    items = book.by_name.len(),
-                    ex_per_div = book.ex_per_div,
-                    chaos_per_div = book.chaos_per_div,
-                    "poe.ninja price book ready"
-                );
-                let _ = init_price_tx.send(book);
+    let spawn_price_fetch = |force: bool, tx: mpsc::Sender<PriceBook>| {
+        let lg = league.clone();
+        let cache = ninja_cache.clone();
+        std::thread::spawn(move || {
+            let client = NinjaClient::new(cache);
+            match client.fetch_book(&lg, force) {
+                Ok(book) => {
+                    tracing::info!(
+                        items = book.by_name.len(),
+                        ex_per_div = book.ex_per_div,
+                        chaos_per_div = book.chaos_per_div,
+                        force,
+                        "poe.ninja price book ready"
+                    );
+                    let _ = tx.send(book);
+                }
+                Err(e) => tracing::warn!(error = %e, force, "poe.ninja fetch failed"),
             }
-            Err(e) => tracing::warn!(error = %e, "poe.ninja fetch failed"),
-        }
-    });
+        });
+    };
+    spawn_price_fetch(false, price_tx.clone());
 
     let div_icon_path: Option<PathBuf> = engine
         .catalog
@@ -182,46 +338,13 @@ fn run_windows_loop(
     let mut last_seen_win = false;
     let mut last_draw_ms: Option<u64> = None;
     let mut diag_seq: u64 = 0;
-    let scan_interval = Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
-
-    // Build item_name -> PNG path map for the Companion Web App icons
-    let item_icons: Arc<std::collections::HashMap<String, PathBuf>> = Arc::new(
-        engine
-            .catalog
-            .items
-            .iter()
-            .map(|i| (i.name_en.clone(), data_dir.join("catalog").join(&i.image)))
-            .collect(),
-    );
-
-    // Start built-in local companion app on 127.0.0.1:<port>
+    let scan_interval =
+        Duration::from_secs_f64(engine.settings.glance_interval_seconds.clamp(0.05, 0.25));
     let settings_path = state_dir.join("settings.json");
-    let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
-        league: league.clone(),
-        hud_enabled: enabled,
-        floor_div: engine.settings.floor_value,
-        theme: engine.settings.theme.clone(),
-        state: engine.state.clone(),
-        history: engine.stash_history.clone(),
-        ..Default::default()
-    }));
-    let (web_tx, web_rx) = mpsc::channel::<WebCmd>();
-    if let Ok(bound_port) = spawn_companion_server(
-        port,
-        state_dir.clone(),
-        item_icons,
-        Arc::clone(&web_snap),
-        web_tx,
-    ) {
-        tracing::info!(
-            url = format!("http://127.0.0.1:{bound_port}"),
-            "companion web app ready"
-        );
-    }
 
     tracing::info!(
         %league,
-        "poe2-hud running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check, Ctrl+C to exit)"
+        "poe2-hud worker running (Alt+F toggle, Alt+Shift+F diagnose dump, Alt+C rare check)"
     );
 
     let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
@@ -235,14 +358,14 @@ fn run_windows_loop(
             last_snap_sync = Instant::now() - Duration::from_secs(5);
         }
 
-        // Handle commands from Companion Web App (buttons on 2nd monitor)
+        // Handle commands from Companion UI / System Tray
         let mut trigger_diag = false;
         while let Ok(cmd) = web_rx.try_recv() {
             match cmd {
                 WebCmd::TakeScreenshot => trigger_diag = true,
                 WebCmd::ToggleHud => {
                     enabled = !enabled;
-                    tracing::info!(enabled, "overlay toggled from companion UI");
+                    tracing::info!(enabled, "overlay toggled");
                     if !enabled
                         && let Some(h) = &mut hud
                     {
@@ -251,27 +374,19 @@ fn run_windows_loop(
                     engine.last_scene = None;
                 }
                 WebCmd::RefreshPrices => {
-                    let lg = league.clone();
-                    let cache = ninja_cache.clone();
-                    let tx = price_tx.clone();
-                    std::thread::spawn(move || {
-                        match NinjaClient::new(cache).fetch_book(&lg, true) {
-                            Ok(book) => {
-                                tracing::info!(
-                                    items = book.by_name.len(),
-                                    ex_per_div = book.ex_per_div,
-                                    "refreshed poe.ninja prices in background"
-                                );
-                                let _ = tx.send(book);
-                            }
-                            Err(e) => tracing::warn!(error = %e, "poe.ninja manual refresh failed"),
-                        }
-                    });
+                    spawn_price_fetch(true, price_tx.clone());
                 }
                 WebCmd::OpenDiagFolder => {
                     let diag_dir = state_dir.join("diag");
                     let _ = std::fs::create_dir_all(&diag_dir);
-                    let _ = std::process::Command::new("explorer.exe").arg(&diag_dir).spawn();
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&diag_dir)
+                        .spawn();
+                }
+                WebCmd::OpenDataFolder => {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&state_dir)
+                        .spawn();
                 }
                 WebCmd::UpdateTheme(payload) => {
                     engine.settings.theme = payload.theme;
@@ -286,6 +401,14 @@ fn run_windows_loop(
                         "updated live HUD theme & thresholds"
                     );
                 }
+                WebCmd::Quit => {
+                    tracing::info!("shutting down poe2-hud worker");
+                    if let Some(h) = &mut hud {
+                        h.clear();
+                    }
+                    drop(hud);
+                    return Ok(());
+                }
             }
             last_snap_sync = Instant::now() - Duration::from_secs(5);
         }
@@ -295,21 +418,28 @@ fn run_windows_loop(
                 HotkeyAction::Diagnose => trigger_diag = true,
                 HotkeyAction::ToggleOverlay => {
                     enabled = !enabled;
-                    tracing::info!(enabled, "overlay toggled");
+                    tracing::info!(enabled, "overlay toggled via hotkey");
                     if !enabled
                         && let Some(h) = &mut hud
                     {
                         h.clear();
                     }
                     engine.last_scene = None;
+                    last_snap_sync = Instant::now() - Duration::from_secs(5);
                 }
                 HotkeyAction::CheckRareClipboard => {
                     if let Some(txt) = read_clipboard_text()
                         && let Some(item) = parse_clipboard_item(&txt)
                     {
-                        tracing::info!(rarity = %item.rarity, base = %item.base_type, "checking rare item");
-                        let q = build_rare_trade_query(&item, 10, engine.settings.trade_in_person);
-                        if let Ok(Some(quote)) = trade.query_price(&league, &q, &engine.price_book) {
+                        tracing::info!(
+                            rarity = %item.rarity,
+                            base = %item.base_type,
+                            "checking rare item"
+                        );
+                        let q =
+                            build_rare_trade_query(&item, 10, engine.settings.trade_in_person);
+                        if let Ok(Some(quote)) = trade.query_price(&league, &q, &engine.price_book)
+                        {
                             tracing::info!(
                                 divine = quote.divine,
                                 listings = quote.total_listings,
@@ -374,11 +504,9 @@ fn run_windows_loop(
             }
         }
 
-        // Refresh poe.ninja every 5 minutes
+        // Non-blocking periodic poe.ninja refresh every 5 minutes
         if last_price_refresh.elapsed() >= Duration::from_secs(300) {
-            if let Ok(book) = ninja.fetch_book(&league, false) {
-                engine.price_book = book;
-            }
+            spawn_price_fetch(false, price_tx.clone());
             last_price_refresh = Instant::now();
         }
 
@@ -449,7 +577,7 @@ fn run_windows_loop(
             }
         }
 
-        // Sync companion web dashboard snapshot ~every 500ms
+        // Sync companion snapshot ~every 500ms
         if last_snap_sync.elapsed() >= Duration::from_millis(500) {
             last_snap_sync = Instant::now();
             if let Ok(mut snap) = web_snap.lock() {

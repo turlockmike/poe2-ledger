@@ -8,3 +8,4 @@ sicherung/
 release/
 __pycache__/
 target/
+dist/
