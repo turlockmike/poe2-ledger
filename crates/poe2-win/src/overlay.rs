@@ -52,9 +52,10 @@ pub mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTTRANSPARENT,
-        HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
-        SW_SHOWNA, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-        SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCHITTEST,
+        HWND_TOPMOST, IsIconic, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
+        SC_MINIMIZE, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+        TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCHITTEST, WM_SYSCOMMAND,
         WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
@@ -76,6 +77,16 @@ pub mod win {
         }
     }
 
+    /// Restore the overlay window without stealing focus if Windows or an external shortcut
+    /// (e.g. Win+D / Show Desktop) minimized it (`IsIconic`).
+    fn ensure_not_minimized(hwnd: HWND) {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
     unsafe extern "system" fn overlay_wndproc(
         hwnd: HWND,
         msg: u32,
@@ -84,6 +95,9 @@ pub mod win {
     ) -> LRESULT {
         if msg == WM_NCHITTEST {
             return LRESULT(HTTRANSPARENT as isize);
+        }
+        if msg == WM_SYSCOMMAND && (wparam.0 & 0xFFF0) == SC_MINIMIZE as usize {
+            return LRESULT(0);
         }
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
@@ -148,7 +162,7 @@ pub mod win {
                 let hwnd = CreateWindowExW(
                     ex_style,
                     class_name,
-                    w!("poe2pricer"),
+                    w!("poe2pricer-overlay"),
                     WS_POPUP,
                     bounds.x,
                     bounds.y,
@@ -450,6 +464,7 @@ pub mod win {
                     self.width = target_w;
                     self.height = target_h;
                 }
+                ensure_not_minimized(self.hwnd);
                 let _ = SetWindowPos(
                     self.hwnd,
                     Some(HWND_TOPMOST),
@@ -997,4 +1012,64 @@ pub mod win {
 
     #[allow(dead_code)]
     fn _keep_pcwstr(_: PCWSTR) {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SendMessageW};
+
+        #[test]
+        fn overlay_refuses_sc_minimize_and_restores_from_iconic_state() {
+            unsafe {
+                let hinst = GetModuleHandleW(None).expect("module handle");
+                let class_name = w!("Poe2PricerOverlayGuardTest");
+                let wc = WNDCLASSEXW {
+                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(overlay_wndproc),
+                    hInstance: hinst.into(),
+                    lpszClassName: class_name,
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+
+                let hwnd = CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                    class_name,
+                    w!("poe2pricer-overlay-test"),
+                    WS_POPUP,
+                    -20000,
+                    -20000,
+                    64,
+                    64,
+                    None,
+                    None,
+                    Some(hinst.into()),
+                    None,
+                )
+                .expect("create test overlay hwnd");
+
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+                assert!(!IsIconic(hwnd).as_bool(), "fresh overlay should not be iconic");
+
+                // 1. WM_SYSCOMMAND SC_MINIMIZE must be ignored by overlay_wndproc
+                let _ = SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM(SC_MINIMIZE as usize)), Some(LPARAM(0)));
+                assert!(
+                    !IsIconic(hwnd).as_bool(),
+                    "overlay_wndproc must ignore SC_MINIMIZE"
+                );
+
+                // 2. If forced iconic externally (e.g. Win+D / ShowWindow(SW_MINIMIZE)),
+                //    ensure_not_minimized must restore it without leaving it stuck minimized.
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                assert!(IsIconic(hwnd).as_bool(), "SW_MINIMIZE should make test hwnd iconic");
+                ensure_not_minimized(hwnd);
+                assert!(
+                    !IsIconic(hwnd).as_bool(),
+                    "ensure_not_minimized must restore iconic overlay hwnd"
+                );
+
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
 }
