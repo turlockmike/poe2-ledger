@@ -61,13 +61,120 @@ impl KeyEdgeTracker {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InputActivity {
+    /// True for ~350ms after a discrete mouse click or panel/movement keypress.
+    pub action_burst: bool,
+    /// True for ~1000ms after any keyboard/mouse input (including mouse movement).
+    pub recent_input: bool,
+}
+
 #[cfg(windows)]
 pub mod win {
-    pub use super::KeyEdgeTracker;
+    pub use super::{InputActivity, KeyEdgeTracker};
     use super::HotkeyAction;
+    use std::time::{Duration, Instant};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_C, VK_D, VK_ESCAPE, VK_F, VK_MENU, VK_SHIFT,
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_A, VK_B, VK_C, VK_D, VK_DOWN,
+        VK_ESCAPE, VK_F, VK_G, VK_I, VK_LBUTTON, VK_LEFT, VK_M, VK_MBUTTON, VK_MENU, VK_RBUTTON,
+        VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_U, VK_UP, VK_W, VK_XBUTTON1,
+        VK_XBUTTON2,
     };
+
+    const WATCHED_VKS: &[u16] = &[
+        VK_LBUTTON.0,
+        VK_RBUTTON.0,
+        VK_MBUTTON.0,
+        VK_XBUTTON1.0,
+        VK_XBUTTON2.0,
+        VK_ESCAPE.0,
+        VK_SPACE.0,
+        VK_TAB.0,
+        VK_RETURN.0,
+        VK_I.0,
+        VK_B.0,
+        VK_G.0,
+        VK_U.0,
+        VK_C.0,
+        VK_M.0,
+        VK_W.0,
+        VK_A.0,
+        VK_S.0,
+        VK_D.0,
+        VK_UP.0,
+        VK_DOWN.0,
+        VK_LEFT.0,
+        VK_RIGHT.0,
+    ];
+
+    /// Passive, read-only input activity tracker (`GetLastInputInfo` + watched key state edges).
+    /// Drives event-burst scanning so the HUD reacts in ~12ms to clicks/keys while doing
+    /// near-zero captures when idle.
+    pub struct InputActivityTracker {
+        last_dw_time: u32,
+        prev_down: [bool; 23],
+        last_any_input: Instant,
+        last_action: Instant,
+    }
+
+    impl Default for InputActivityTracker {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl InputActivityTracker {
+        pub fn new() -> Self {
+            let now = Instant::now();
+            Self {
+                last_dw_time: query_last_input_time(),
+                prev_down: [false; 23],
+                last_any_input: now,
+                last_action: now,
+            }
+        }
+
+        pub fn poll(&mut self) -> InputActivity {
+            let now = Instant::now();
+            let dw = query_last_input_time();
+            if dw != self.last_dw_time {
+                self.last_dw_time = dw;
+                self.last_any_input = now;
+            }
+            let mut action_edge = false;
+            unsafe {
+                for (slot, &vk) in self.prev_down.iter_mut().zip(WATCHED_VKS.iter()) {
+                    let down = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+                    if down != *slot {
+                        *slot = down;
+                        action_edge = true;
+                    }
+                }
+            }
+            if action_edge {
+                self.last_action = now;
+                self.last_any_input = now;
+            }
+            InputActivity {
+                action_burst: now.duration_since(self.last_action) <= Duration::from_millis(350),
+                recent_input: now.duration_since(self.last_any_input) <= Duration::from_millis(1000),
+            }
+        }
+    }
+
+    fn query_last_input_time() -> u32 {
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        unsafe {
+            if GetLastInputInfo(&mut lii).as_bool() {
+                lii.dwTime
+            } else {
+                0
+            }
+        }
+    }
 
     impl KeyEdgeTracker {
         /// Non-invasive rising-edge key poll (never intercepts or injects input).

@@ -13,7 +13,7 @@ use crate::recognizer::{FavoursLocator, OmenGroups, RarityCorners, Recognizer, S
 use crate::rumours::{RumourBook, RumourPanelLocator, RumourShapes};
 use crate::runes::{CounterDigits, RemnantReader, RuneBook, RuneChain};
 use crate::stack_digits::StackDigitReader;
-use crate::stash::{StashIdentifier, StashTabReader};
+use crate::stash::{StashIdentifier, StashTabReader, StashTabWindow};
 use crate::state::{
     MAX_STASH_HISTORY_POINTS, MapRunTracker, NameDictionary, PlayerState, Settings,
     StashHistoryPoint, append_stash_history, league_state_dir, load_stash_history,
@@ -37,6 +37,7 @@ impl OcrProvider for NoopOcr {
 
 #[derive(Clone)]
 struct CachedStashRender {
+    window: StashTabWindow,
     floor_value: f64,
     labels: Vec<HudLabel>,
     summary_line: Option<String>,
@@ -283,6 +284,25 @@ impl OverlayEngine {
         self.last_scene.is_some()
     }
 
+    /// Returns true when `Client.txt` confirms the player is inside a combat map or logbook
+    /// where stash tabs cannot be opened (safe fallback: `false` when unknown/hideout/town).
+    pub fn is_in_map(&self) -> bool {
+        self.client_log
+            .as_ref()
+            .and_then(|t| t.current_area.as_ref())
+            .is_some_and(|a| !a.is_haven && (a.area_name.starts_with("Map") || a.is_logbook))
+    }
+
+    pub fn active_stash_window(&self) -> Option<&StashTabWindow> {
+        self.last_stash_cache.as_ref().map(|c| &c.window)
+    }
+
+    pub fn clear_active_stash(&mut self) {
+        self.last_scene = None;
+        self.last_stash_sig = None;
+        self.last_stash_cache = None;
+    }
+
     fn record_history_point(&mut self) {
         let pt = StashHistoryPoint {
             timestamp: chrono::Utc::now(),
@@ -351,8 +371,8 @@ impl OverlayEngine {
         let mut summary_anchor: Option<PixelBox> = None;
         let mut stash_changed = false;
 
-        // 1. Fast path: Check Stash tab (~3-15ms)
-        if self.settings.auto_stash {
+        // 1. Fast path: Check Stash tab (~3-15ms), completely skipped while inside a combat map!
+        if self.settings.auto_stash && !self.is_in_map() {
             let stash_sig = region_hash(frame, PixelBox::new(40, 200, 860, 840));
             let scene_matches_geom = self.last_scene.as_ref().is_some_and(|s| {
                 s.screen == screen_box
@@ -490,14 +510,22 @@ impl OverlayEngine {
                         Some(PixelBox::new(562 + win.offset_x, 63 + win.offset_y, 286, 26));
                 }
                 self.last_stash_cache = Some(CachedStashRender {
+                    window: win,
                     floor_value: self.settings.floor_value,
                     labels: labels.clone(),
                     summary_line: stash_summary_line,
                     summary_anchor,
                 });
             } else {
+                let was_open = self.last_stash_cache.is_some();
                 self.last_stash_sig = Some(stash_sig);
                 self.last_stash_cache = None;
+                if was_open && self.last_scene.is_some() {
+                    // Stash just closed: clear immediately without burning 50-100ms on
+                    // Ritual/Inventory checks on the close frame.
+                    self.last_scene = None;
+                    return FrameOutcome::Clear;
+                }
             }
         } else {
             self.last_stash_sig = None;

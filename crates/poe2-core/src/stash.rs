@@ -381,6 +381,43 @@ impl StashTabReader {
         best.map(|(w, _)| w)
     }
 
+    /// Screen-space rectangle of the active stash tab's template area (for fast 60Hz close detection).
+    pub fn template_screen_rect(
+        &self,
+        win: &StashTabWindow,
+        screen_box: PixelBox,
+        scale: f64,
+        crop_left: i32,
+    ) -> PixelBox {
+        let a = &self.layout.template_area;
+        let x = screen_box.x + crop_left + ((a.x + win.offset_x) as f64 * scale).round() as i32;
+        let y = screen_box.y + ((a.y + win.offset_y) as f64 * scale).round() as i32;
+        let w = (a.width as f64 * scale).round().max(1.0) as i32;
+        let h = (a.height as f64 * scale).round().max(1.0) as i32;
+        PixelBox::new(x, y, w, h)
+    }
+
+    /// Ultra-fast (~0.5ms) check verifying whether a single already-active stash tab is still open
+    /// given a sub-rect capture of `template_screen_rect`.
+    pub fn is_tab_still_present(&self, template_crop_bgr: &ImageBgr, kind: &str) -> bool {
+        if template_crop_bgr.is_empty() {
+            return false;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.spec.kind == kind) else {
+            return false;
+        };
+        let gray = cvt_bgr_to_gray(template_crop_bgr);
+        let img_hp = high_pass(&gray, self.width, self.height);
+        if self
+            .blank
+            .iter()
+            .any(|bt| score_tiles(&img_hp, bt, 1.0) >= BLANK_SCORE)
+        {
+            return false;
+        }
+        score_tiles(&img_hp, &tab.tiles, BEST_TILES) >= MINIMUM_SCORE
+    }
+
     pub fn read(&self, bgr: &ImageBgr, window: &StashTabWindow) -> Vec<StashSlot> {
         let Some(tab) = self.tabs.iter().find(|t| t.spec.kind == window.kind) else {
             return Vec::new();
