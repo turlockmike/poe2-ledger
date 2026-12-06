@@ -969,6 +969,8 @@ fn run_hud_worker(
         // - Drops to a calm 400ms check while passively reading stash (near-zero CPU).
         let watchdog_interval = if input_act.action_burst {
             Duration::from_millis(12)
+        } else if input_act.recent_input {
+            Duration::from_millis(25)
         } else {
             Duration::from_millis(400)
         };
@@ -1039,7 +1041,12 @@ fn run_hud_worker(
             {
                 let t0 = Instant::now();
                 match capturer.capture(win.client_box) {
-                    Ok(frame) => match engine.process_frame(frame, win.client_box, &ocr) {
+                    Ok(frame) => match engine.process_frame_with_mode(
+                        frame,
+                        win.client_box,
+                        &ocr,
+                        !input_act.action_burst,
+                    ) {
                         FrameOutcome::Draw(scene) => {
                             if hud.is_none() {
                                 let ready_to_create = hud_retry_after

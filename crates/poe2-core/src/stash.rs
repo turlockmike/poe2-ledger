@@ -14,6 +14,7 @@ use poe2_cv::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HEIGHT_TOLERANCE: i32 = 30;
 const SHRINK: usize = 4;
@@ -142,6 +143,7 @@ pub struct StashTabReader {
     width: usize,
     height: usize,
     digits: Option<StackDigitReader>,
+    last_placement: AtomicUsize,
 }
 
 impl StashTabReader {
@@ -215,6 +217,7 @@ impl StashTabReader {
             width,
             height,
             digits,
+            last_placement: AtomicUsize::new(0),
         })
     }
 
@@ -238,7 +241,12 @@ impl StashTabReader {
     pub fn diagnose_top_scores(&self, bgr: &ImageBgr, top_n: usize) -> Vec<(String, UiMode, i32, i32, f64, f64)> {
         let a = &self.layout.template_area;
         let mut scores = Vec::new();
-        for (mode, dx, dy) in self.placements(bgr.width as i32) {
+        let placements = self.placements(bgr.width as i32);
+        let hint = self.last_placement.load(Ordering::Relaxed) % placements.len();
+        let order = [hint, (hint + 1) % 3, (hint + 2) % 3];
+
+        for idx in order {
+            let (mode, dx, dy) = placements[idx];
             let roi = Rect::new(a.x + dx, a.y + dy, a.width, a.height);
             if roi.x < 0
                 || roi.y < 0
@@ -290,7 +298,12 @@ impl StashTabReader {
         let a = &self.layout.template_area;
         let mut best: Option<(StashTabWindow, f64)> = None;
 
-        for (mode, dx, dy) in self.placements(bgr.width as i32) {
+        let placements = self.placements(bgr.width as i32);
+        let hint = self.last_placement.load(Ordering::Relaxed) % placements.len();
+        let order = [hint, (hint + 1) % 3, (hint + 2) % 3];
+
+        for idx in order {
+            let (mode, dx, dy) = placements[idx];
             let roi = Rect::new(a.x + dx, a.y + dy, a.width, a.height);
             if roi.x < 0
                 || roi.y < 0
@@ -373,11 +386,20 @@ impl StashTabReader {
                 && best_r >= 0.90
                 && best_w.mode == mode
             {
-                // High-confidence hit on this placement (e.g. KB+M at 0.98+): skip Controller/FolderDrop.
+                // High-confidence hit on this placement: remember it for next frame and skip others!
+                self.last_placement.store(idx, Ordering::Relaxed);
                 break;
             }
         }
 
+        if let Some((ref best_w, _)) = best {
+            for (idx, &(m, dx, dy)) in placements.iter().enumerate() {
+                if m == best_w.mode && dx == best_w.offset_x && dy == best_w.offset_y {
+                    self.last_placement.store(idx, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
         best.map(|(w, _)| w)
     }
 

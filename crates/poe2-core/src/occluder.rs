@@ -377,12 +377,13 @@ impl OccluderDetector {
         if self.headers.is_empty() {
             return Vec::new();
         }
-        let gray = cvt_bgr_to_gray(bgr);
-        let search = area.to_rect().intersect(gray.bounds());
+        let search = area.to_rect().intersect(bgr.bounds());
         if search.is_empty() {
             return Vec::new();
         }
-        let sub = gray.crop(search);
+        // Crop BEFORE grayscale conversion — skips ~75% of 1440p pixels!
+        let sub_bgr = bgr.crop(search);
+        let sub = cvt_bgr_to_gray(&sub_bgr);
         let sub_half = resize_gray(
             &sub,
             (sub.width / 2).max(1),
@@ -490,12 +491,13 @@ impl OccluderDetector {
                 let rrect = Rect::new(
                     rx0,
                     ry0,
-                    (gray.width as i32 - rx0).min((1100.0 * popup).round() as i32),
+                    (bgr.width as i32 - rx0).min((1100.0 * popup).round() as i32),
                     rscaled.height as i32 + (8.0 * popup).round() as i32,
                 )
-                .intersect(gray.bounds());
+                .intersect(bgr.bounds());
                 if rrect.width >= rscaled.width as i32 && rrect.height >= rscaled.height as i32 {
-                    let rsub = gray.crop(rrect);
+                    let rsub_bgr = bgr.crop(rrect);
+                    let rsub = cvt_bgr_to_gray(&rsub_bgr);
                     let rpeaks = find_peaks(&rsub, &rscaled, Self::CAP_THRESHOLD);
                     rpeaks
                         .into_iter()
@@ -514,7 +516,16 @@ impl OccluderDetector {
             let lx = hit.x + inset;
             let ty = hit.y + inset;
             let w = (rx - lx).max(1);
-            let bottom = find_tooltip_bottom(&gray, lx, ty, w, popup);
+            let body_rect = Rect::new(
+                lx,
+                ty,
+                w,
+                ((810.0 * popup).round() as i32).min(bgr.height as i32 - ty),
+            )
+            .intersect(bgr.bounds());
+            let body_bgr = bgr.crop(body_rect);
+            let body_gray = cvt_bgr_to_gray(&body_bgr);
+            let bottom = body_rect.y + find_tooltip_bottom(&body_gray, 0, 0, body_rect.width, popup);
             out.push(Occluder {
                 kind: hit.kind,
                 bounds: PixelBox::new(lx, ty, w, (bottom - ty).max(title_h)),

@@ -31,8 +31,8 @@ pub mod win {
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
-        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
-        HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
+        CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush,
+        GetDC, GetDIBits, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -125,9 +125,9 @@ pub mod win {
         mem_dc: HDC,
         bmp: HBITMAP,
         old_obj: HGDIOBJ,
+        bits_ptr: *const u8,
         width: i32,
         height: i32,
-        bgra: Vec<u8>,
         frame: ImageBgr,
     }
 
@@ -143,9 +143,9 @@ pub mod win {
                 mem_dc: HDC::default(),
                 bmp: HBITMAP::default(),
                 old_obj: HGDIOBJ::default(),
+                bits_ptr: std::ptr::null(),
                 width: 0,
                 height: 0,
-                bgra: Vec::new(),
                 frame: ImageBgr::new(0, 0, [0, 0, 0]),
             }
         }
@@ -165,6 +165,7 @@ pub mod win {
                     self.mem_dc = HDC::default();
                 }
             }
+            self.bits_ptr = std::ptr::null();
             self.width = 0;
             self.height = 0;
         }
@@ -195,24 +196,45 @@ pub mod win {
 
                 if self.mem_dc.is_invalid()
                     || self.bmp.is_invalid()
+                    || self.bits_ptr.is_null()
                     || self.width != region.width
                     || self.height != region.height
                 {
                     self.release_gdi();
                     let mem_dc = CreateCompatibleDC(Some(screen.0));
                     anyhow::ensure!(!mem_dc.is_invalid(), "CreateCompatibleDC failed");
-                    let bmp = CreateCompatibleBitmap(screen.0, region.width, region.height);
-                    if bmp.is_invalid() {
+                    let bmi = BITMAPINFO {
+                        bmiHeader: BITMAPINFOHEADER {
+                            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: region.width,
+                            biHeight: -region.height, // top-down
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biCompression: BI_RGB.0,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+                    let bmp = CreateDIBSection(
+                        Some(mem_dc),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        &mut bits,
+                        None,
+                        0,
+                    )?;
+                    if bmp.is_invalid() || bits.is_null() {
                         let _ = DeleteDC(mem_dc);
-                        anyhow::bail!("CreateCompatibleBitmap failed");
+                        anyhow::bail!("CreateDIBSection failed");
                     }
                     let old_obj = SelectObject(mem_dc, bmp.into());
                     self.mem_dc = mem_dc;
                     self.bmp = bmp;
                     self.old_obj = old_obj;
+                    self.bits_ptr = bits as *const u8;
                     self.width = region.width;
                     self.height = region.height;
-                    self.bgra.resize(w * h * 4, 0);
                     self.frame.width = w;
                     self.frame.height = h;
                     self.frame.data.resize(w * h * 3, 0);
@@ -229,37 +251,14 @@ pub mod win {
                     region.y,
                     SRCCOPY,
                 )?;
+                let _ = GdiFlush();
 
-                let mut bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: region.width,
-                        biHeight: -region.height, // top-down
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: BI_RGB.0,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                SelectObject(self.mem_dc, self.old_obj);
-                let rows = GetDIBits(
-                    self.mem_dc,
-                    self.bmp,
-                    0,
-                    region.height as u32,
-                    Some(self.bgra.as_mut_ptr() as *mut _),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                );
-                self.old_obj = SelectObject(self.mem_dc, self.bmp.into());
-
-                anyhow::ensure!(rows > 0, "GetDIBits returned 0 rows");
+                let bgra = std::slice::from_raw_parts(self.bits_ptr, w * h * 4);
                 for (dst, src) in self
                     .frame
                     .data
                     .chunks_exact_mut(3)
-                    .zip(self.bgra.chunks_exact(4))
+                    .zip(bgra.chunks_exact(4))
                 {
                     dst[0] = src[0];
                     dst[1] = src[1];

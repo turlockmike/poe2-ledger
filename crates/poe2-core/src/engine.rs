@@ -370,6 +370,19 @@ impl OverlayEngine {
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
     ) -> FrameOutcome {
+        self.process_frame_with_mode(raw_frame, screen_box, ocr, false)
+    }
+
+    /// Process a frame with an optional `hover_only` hint (true when the user is only moving the
+    /// mouse without clicking/typing over an already-open stash tab, allowing tooltip cutout updates
+    /// in ~10-15ms without re-running full stash slot/digit OCR).
+    pub fn process_frame_with_mode(
+        &mut self,
+        raw_frame: &ImageBgr,
+        screen_box: PixelBox,
+        ocr: &dyn OcrProvider,
+        hover_only: bool,
+    ) -> FrameOutcome {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
         let frame_cow = view.normalize(raw_frame);
         let frame: &ImageBgr = frame_cow.as_ref();
@@ -407,6 +420,71 @@ impl OverlayEngine {
                     }
                     summary_anchor = cached.summary_anchor;
                 }
+            } else if hover_only
+                && self.settings.tooltip_cutout
+                && scene_matches_geom
+                && let Some(cached) = self.last_stash_cache.clone()
+                && (cached.floor_value - self.settings.floor_value).abs() < 1e-9
+                && cached.tooltip_cutout
+                && let Some((ref clean_kind, ref clean_labels)) = self.last_clean_stash
+                && clean_kind == &cached.window.kind
+                && !clean_labels.is_empty()
+                && {
+                    let t_rect = self.stash_reader.template_screen_rect(
+                        &cached.window,
+                        PixelBox::new(0, 0, frame.width as i32, frame.height as i32),
+                        1.0,
+                        0,
+                    );
+                    let crop = frame.crop(t_rect.to_rect());
+                    self.stash_reader
+                        .is_tab_still_present(&crop, &cached.window.kind)
+                }
+            {
+                // Ultra-fast hover-only cutout update (~10ms): skip locate/read/stack-digit OCR!
+                self.last_stash_sig = Some(stash_sig);
+                stash_changed = true;
+                labels = clean_labels.clone();
+                let wb = cached.window.window_box;
+                let sx = (wb.x - 40).max(0);
+                let sy = (wb.y - 200).max(0);
+                let sw = (wb.width + 140).min(980);
+                let sh = (wb.height + 220).min(980);
+                let detected_tooltips: Vec<PixelBox> = self
+                    .occluders
+                    .find_tooltips_fast(
+                        frame,
+                        PixelBox::new(sx, sy, sw, sh),
+                        self.config.popup_scale,
+                        true,
+                    )
+                    .into_iter()
+                    .map(|tt| tt.bounds)
+                    .filter(|b| b.overlaps(wb, 10))
+                    .collect();
+                for tt in &detected_tooltips {
+                    cutouts.push(*tt);
+                    let hint_box = PixelBox::new(
+                        (tt.x + tt.width - 340).max(0),
+                        (tt.y + tt.height - 40).max(0),
+                        460,
+                        220,
+                    );
+                    cutouts.extend(self.occluders.find_hint_cutouts(
+                        frame,
+                        hint_box,
+                        self.config.popup_scale,
+                    ));
+                }
+                if let Some(ref line) = cached.summary_line {
+                    summary_lines.push(line.clone());
+                }
+                summary_anchor = cached.summary_anchor;
+                self.last_stash_cache = Some(CachedStashRender {
+                    cutouts: cutouts.clone(),
+                    labels: labels.clone(),
+                    ..cached
+                });
             } else if let Some(win) = self.stash_reader.locate(frame) {
                 self.last_stash_sig = Some(stash_sig);
                 stash_changed = true;
