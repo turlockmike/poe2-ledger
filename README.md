@@ -14,6 +14,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 - **10 HUD color themes + custom thresholds (1–10 tiers):** Choose from 10 built-in themes (*PoE2 Default*, *Loot Filter*, *Mirror Tier*, *High Contrast*, *Emerald & Gold*, *Clean Ice*, *Vaal Blood*, *Breach Violet*, *Solar Amber*, *Colorblind Safe*) or add, rename, recolor, resize (`8–24 px`), and delete thresholds live with a 6-slot interactive simulator.
 - **Native GPU-Accelerated Companion App (GPUI + System Tray):**
   - **Stash Wealth Dashboard:** Stash Value Over Time chart (`history.jsonl`), interactive Value Breakdown by tab, Snapshot Details (`LIST` / grouped `STASHES`, dynamic tier filters, sorting, per-item mute), and per-league state isolation (`%LOCALAPPDATA%\poe2-ledger\leagues\<league>\`).
+  - **Build & `Ctrl+C` Upgrade Sim (`pob2-core`):** Inspect your active PoE2 character's stats, equipped gear, and a lightweight GPU passive-tree preview; load local PoB2 `.xml` / `.build` files (auto-reloads on save), paste share codes, or connect your own registered GGG OAuth 2.1 `client_id` in Settings. Press **`Ctrl+C`** on any gear item in-game for 1 clipboard read → instant Direct2D **UPGRADE / SIDEGRADE / DOWNGRADE** card (DPS %, EHP %, Life/ES, Red Flags) + 1-click **"Equip to Build"**.
   - **Map Runs Ledger:** Automatic `Client.txt` area timing, hideout pause/resume, inventory diffing, and staged Waystone/Tablet mod tracking (`runs.jsonl`).
   - **Screenshots & Diagnostics:** With-HUD / Clean-Game native preview and live `diag/latest.json` frame metrics.
   - **Live Settings:** League switcher, configurable manual scan hotkey (`~` default), EN/DE OCR language, feature toggles, and optional `Alt+C` rare Trade2 + PoB2 upgrade checks — all auto-saved live.
@@ -35,6 +36,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 | Hotkey | Action |
 |---|---|
 | `~` *(configurable)* | Manual screen scan — **1 capture** to price open stash tab, scan inventory bag, and update ledger |
+| `Ctrl+C` | Instant `pob2-core` gear upgrade sim — **1 clipboard read** → Direct2D DPS/EHP/Red-Flag card near cursor |
 | `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
 | `Alt+F` | Enable / hide the in-game HUD overlay |
 | `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |

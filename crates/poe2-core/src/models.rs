@@ -380,6 +380,36 @@ pub struct HudLabel {
     pub dim: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeVerdict {
+    Upgrade,
+    Sidegrade,
+    Downgrade,
+    Equipped,
+}
+
+/// Compact Direct2D upgrade card rendered near the cursor after a manual `Ctrl+C` item sim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudUpgradeCard {
+    /// Screen-space cursor anchor `(x, y)` where `Ctrl+C` occurred.
+    pub anchor_x: i32,
+    pub anchor_y: i32,
+    pub verdict: UpgradeVerdict,
+    pub slot: String,
+    pub item_title: String,
+    pub build_name: String,
+    pub dps_pct: f64,
+    pub ehp_pct: f64,
+    #[serde(default)]
+    pub life_delta: f64,
+    #[serde(default)]
+    pub es_delta: f64,
+    #[serde(default)]
+    pub red_flags: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudScene {
     pub screen: PixelBox,
@@ -395,6 +425,9 @@ pub struct HudScene {
     /// so overlay labels appear tucked underneath hovered in-game tooltips.
     #[serde(default)]
     pub cutouts: Vec<PixelBox>,
+    /// Optional `Ctrl+C` `pob2-core` upgrade sim card anchored near the cursor.
+    #[serde(default)]
+    pub upgrade_card: Option<HudUpgradeCard>,
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,

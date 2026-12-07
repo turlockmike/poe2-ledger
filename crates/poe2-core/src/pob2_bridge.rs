@@ -1,0 +1,974 @@
+//! Warm `pob2 serve --stdio` JSON-RPC bridge for instant `Ctrl+C` item upgrade simulations,
+//! equipped-gear inspection, lightweight passive tree snapshots, and 1-click "Equip to Build".
+
+use crate::models::{HudUpgradeCard, UpgradeVerdict};
+use crate::rare::{ClipboardItem, parse_clipboard_item};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Instant;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildFileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub source_kind: String, // "pob2_xml" | "ggg_json" | "build_planner"
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildGearItem {
+    pub slot: String,
+    pub name: String,
+    pub base: String,
+    pub rarity: String,
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreePreviewNode {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    /// `0` = normal, `1` = notable, `2` = keystone, `3` = jewel_socket, `4` = class_start/ascendancy
+    pub kind: u8,
+    pub allocated: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BuildTreePreview {
+    pub tree_version: String,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub nodes: Vec<TreePreviewNode>,
+    /// `(node_a_idx, node_b_idx)` pairs into `nodes` for allocated path edges.
+    pub allocated_edges: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoadedBuildSnapshot {
+    pub build_id: String,
+    pub name: String,
+    pub source: String,
+    pub source_path: Option<String>,
+    pub class: String,
+    pub ascendancy: String,
+    pub level: u32,
+    pub main_skill: Option<String>,
+    pub allocated_nodes: u32,
+    pub dps: f64,
+    pub dps_label: String,
+    pub ehp: f64,
+    pub life: f64,
+    pub energy_shield: f64,
+    pub armour: f64,
+    pub evasion: f64,
+    pub spirit: f64,
+    pub fire_res: f64,
+    pub cold_res: f64,
+    pub lightning_res: f64,
+    pub chaos_res: f64,
+    pub str_stat: f64,
+    pub dex_stat: f64,
+    pub int_stat: f64,
+    pub items: Vec<BuildGearItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree: Option<BuildTreePreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemSimOutcome {
+    pub card: HudUpgradeCard,
+    pub raw_item_text: String,
+    pub item_class: String,
+    pub rarity: String,
+}
+
+/// Discover `pob2.exe` from explicit config, beside the running executable, or common local locations.
+pub fn discover_pob2_exe(configured: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = configured
+        && !raw.trim().is_empty()
+    {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(cur) = std::env::current_exe()
+        && let Some(dir) = cur.parent()
+    {
+        let beside = dir.join("pob2.exe");
+        if beside.is_file() {
+            return Some(beside);
+        }
+    }
+    let workspace_dev = PathBuf::from(r"C:\workspace\pob2-core\target\release\pob2.exe");
+    if workspace_dev.is_file() {
+        return Some(workspace_dev);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join("pob2").join("pob2.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Discover local PoB2 `.xml` builds, synced GGG character `.json` files, and PoE2 `.build` files.
+pub fn discover_local_builds(state_dir: &Path) -> Vec<BuildFileEntry> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    let mut scan_dir = |dir: PathBuf, max_depth: usize| {
+        collect_builds_recursive(&dir, 0, max_depth, &mut seen, &mut out);
+    };
+
+    // 1. Saved builds inside poe2-ledger state dir (including OAuth synced characters)
+    scan_dir(state_dir.join("builds"), 1);
+
+    // 2. Standard Path of Building (PoE2) Documents folder
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let docs = PathBuf::from(home).join("Documents");
+        scan_dir(docs.join("Path of Building (PoE2)").join("Builds"), 2);
+        scan_dir(
+            docs.join("My Games")
+                .join("Path of Exile 2")
+                .join("BuildPlanner"),
+            1,
+        );
+    }
+
+    out.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.truncate(64);
+    out
+}
+
+fn collect_builds_recursive(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<BuildFileEntry>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth < max_depth {
+                collect_builds_recursive(&path, depth + 1, max_depth, seen, out);
+            }
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let source_kind = match ext.as_str() {
+            "xml" => "pob2_xml",
+            "json" => "ggg_json",
+            "build" => "build_planner",
+            _ => continue,
+        };
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Build")
+            .trim_end_matches(".ggg")
+            .to_string();
+        let modified_ms = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(BuildFileEntry {
+            name,
+            path,
+            source_kind: source_kind.to_string(),
+            modified_ms,
+        });
+    }
+}
+
+/// Map a PoE2 `Ctrl+C` `Item Class:` string to candidate PoB2 equipment slot name(s).
+pub fn candidate_slots_for_item_class(item_class: &str) -> &'static [&'static str] {
+    let c = item_class.trim().to_ascii_lowercase();
+    match c.as_str() {
+        "helmets" => &["Helmet"],
+        "body armours" => &["Body Armour"],
+        "gloves" => &["Gloves"],
+        "boots" => &["Boots"],
+        "belts" => &["Belt"],
+        "amulets" => &["Amulet"],
+        "rings" => &["Ring 1", "Ring 2"],
+        "shields" | "bucklers" | "foci" | "focuses" | "quivers" => &["Weapon 2"],
+        "bows" | "crossbows" | "quarterstaves" | "staves" | "two hand swords"
+        | "two hand axes" | "two hand maces" | "spears" | "talismans" => &["Weapon 1"],
+        "wands" | "sceptres" | "one hand swords" | "one hand axes" | "one hand maces"
+        | "daggers" | "claws" | "flails" => &["Weapon 1", "Weapon 2"],
+        "charms" => &["Charm 1", "Charm 2", "Charm 3"],
+        "life flasks" | "mana flasks" => &["Flask 1", "Flask 2"],
+        _ => &[],
+    }
+}
+
+struct CachedTreeLayout {
+    tree_version: String,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+    nodes: Vec<(u32, f32, f32, u8, String)>,
+    id_to_idx: HashMap<u32, usize>,
+    edges: Vec<(u32, u32)>,
+}
+
+/// Persistent warm `pob2 serve --stdio` JSON-RPC client.
+pub struct Pob2Client {
+    exe_path: PathBuf,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+    active_build_id: Option<String>,
+    active_build_name: String,
+    active_source_path: Option<String>,
+    cached_layout: Option<CachedTreeLayout>,
+    last_snapshot: Option<LoadedBuildSnapshot>,
+}
+
+impl Pob2Client {
+    pub fn spawn(exe_path: &Path) -> Result<Self> {
+        let mut cmd = Command::new(exe_path);
+        cmd.args(["serve", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(parent) = exe_path.parent() {
+            // Help pob2.exe find `packs/poe2-0_5.pack` when launched from `target/release/`
+            if let Some(repo_root) = parent.parent().and_then(|p| p.parent())
+                && repo_root.join("packs").is_dir()
+            {
+                cmd.current_dir(repo_root);
+            } else {
+                cmd.current_dir(parent);
+            }
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn {}", exe_path.display()))?;
+        let stdin = child.stdin.take().context("pob2 stdin missing")?;
+        let stdout = BufReader::new(child.stdout.take().context("pob2 stdout missing")?);
+
+        let mut client = Self {
+            exe_path: exe_path.to_path_buf(),
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+            active_build_id: None,
+            active_build_name: String::new(),
+            active_source_path: None,
+            cached_layout: None,
+            last_snapshot: None,
+        };
+        // Consume initial ready record (`{"id":0,"result":{...}}`)
+        let mut ready_line = String::new();
+        let n = client
+            .stdout
+            .read_line(&mut ready_line)
+            .context("failed reading pob2 serve ready line")?;
+        if n == 0 {
+            bail!("pob2 serve exited immediately before ready handshake");
+        }
+        Ok(client)
+    }
+
+    pub fn exe_path(&self) -> &Path {
+        &self.exe_path
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let req = json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let mut line = serde_json::to_string(&req)?;
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .with_context(|| format!("pob2 RPC write failed for {method}"))?;
+        self.stdin.flush()?;
+
+        loop {
+            let mut resp_line = String::new();
+            let n = self
+                .stdout
+                .read_line(&mut resp_line)
+                .with_context(|| format!("pob2 RPC read failed for {method}"))?;
+            if n == 0 {
+                bail!("pob2 serve closed stdout while waiting for {method}");
+            }
+            let val: Value = serde_json::from_str(&resp_line)
+                .with_context(|| format!("invalid JSON from pob2 serve for {method}"))?;
+            // Skip asynchronous notifications (no matching id)
+            let resp_id = val.get("id").and_then(|v| v.as_i64());
+            if resp_id != Some(id) {
+                continue;
+            }
+            if let Some(err) = val.get("error") {
+                let code = err.get("code").and_then(|v| v.as_str()).unwrap_or("error");
+                let msg = err
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown pob2 error");
+                bail!("pob2 {method} error ({code}): {msg}");
+            }
+            return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    /// Load a local PoB2 `.xml`, GGG character `.json`, or `.build` planner file and return a full snapshot.
+    pub fn load_build_file(&mut self, path: &Path) -> Result<LoadedBuildSnapshot> {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("failed reading build file {}", path.display()))?;
+        let display_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Build")
+            .trim_end_matches(".ggg")
+            .to_string();
+        let trimmed = content.trim_start();
+        let params = if trimmed.starts_with('<') {
+            json!({ "xml": content, "name": display_name })
+        } else if trimmed.starts_with('{') {
+            // Distinguish GGG character JSON vs in-game `.build` planner JSON
+            let parsed: Value = serde_json::from_str(&content)
+                .with_context(|| format!("invalid JSON in {}", path.display()))?;
+            let is_planner = parsed
+                .get("passives")
+                .is_some_and(|v| v.is_array())
+                && parsed.get("character").is_none()
+                && parsed.get("equipment").is_none()
+                && parsed.get("class").is_none();
+            if is_planner {
+                json!({ "build": content, "name": display_name })
+            } else {
+                json!({ "json": content, "name": display_name })
+            }
+        } else {
+            json!({ "code": content.trim(), "name": display_name })
+        };
+        self.load_with_params(params, display_name, Some(path.display().to_string()))
+    }
+
+    /// Load a raw PoB2 share code string (e.g. copied from PoB2 or pobb.in).
+    pub fn load_share_code(
+        &mut self,
+        code: &str,
+        name: Option<&str>,
+    ) -> Result<LoadedBuildSnapshot> {
+        let label = name.unwrap_or("Imported Build").to_string();
+        let params = json!({ "code": code.trim(), "name": label });
+        self.load_with_params(params, label, None)
+    }
+
+    /// Load raw GGG Character API JSON directly into `pob2-core`.
+    pub fn load_ggg_character_json(
+        &mut self,
+        json_text: &str,
+        name: &str,
+        saved_path: Option<&Path>,
+    ) -> Result<LoadedBuildSnapshot> {
+        let params = json!({ "json": json_text, "name": name });
+        self.load_with_params(
+            params,
+            name.to_string(),
+            saved_path.map(|p| p.display().to_string()),
+        )
+    }
+
+    fn load_with_params(
+        &mut self,
+        params: Value,
+        display_name: String,
+        source_path: Option<String>,
+    ) -> Result<LoadedBuildSnapshot> {
+        // Drop previous build so memory stays tiny
+        if let Some(prev) = self.active_build_id.take() {
+            let _ = self.call("drop", json!({ "build": prev }));
+        }
+        let res = self.call("load", params)?;
+        let build_id = res
+            .get("build_id")
+            .and_then(|v| v.as_str())
+            .context("pob2 load missing build_id")?
+            .to_string();
+        self.active_build_id = Some(build_id);
+        self.active_build_name = res
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&display_name)
+            .to_string();
+        self.active_source_path = source_path;
+        self.refresh_snapshot()
+    }
+
+    pub fn refresh_snapshot(&mut self) -> Result<LoadedBuildSnapshot> {
+        let build_id = self
+            .active_build_id
+            .clone()
+            .context("no active build loaded in pob2")?;
+        let summary = self.call("summary", json!({ "build": build_id }))?;
+        let inspect = self.call("inspect", json!({ "build": build_id }))?;
+        let build_ref = summary.get("build").unwrap_or(&Value::Null);
+        let player = summary.get("player").unwrap_or(&Value::Null);
+
+        let f_stat = |k: &str| -> f64 {
+            player.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+        };
+        let (dps, dps_label) = if f_stat("FullDPS") > 0.0 {
+            (f_stat("FullDPS"), "Full DPS".to_string())
+        } else if f_stat("CombinedDPS") > 0.0 {
+            (f_stat("CombinedDPS"), "Combined DPS".to_string())
+        } else {
+            (f_stat("TotalDPS"), "Total DPS".to_string())
+        };
+
+        let mut items = Vec::new();
+        if let Some(arr) = inspect.get("items").and_then(|v| v.as_array()) {
+            for it in arr {
+                let slot = it
+                    .get("slot")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if slot.is_empty() || slot.starts_with("Jewel ") {
+                    continue;
+                }
+                let name = it
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let base = it
+                    .get("base")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let rarity = it
+                    .get("rarity")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("NORMAL")
+                    .to_string();
+                let lines = it
+                    .get("lines")
+                    .and_then(|v| v.as_array())
+                    .map(|larr| {
+                        larr.iter()
+                            .filter_map(|l| l.get("text").and_then(|t| t.as_str()))
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                items.push(BuildGearItem {
+                    slot,
+                    name,
+                    base,
+                    rarity,
+                    lines,
+                });
+            }
+        }
+
+        let tree_version = build_ref
+            .get("treeVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let tree = self.build_tree_preview(&build_id, &tree_version).ok();
+
+        let snap = LoadedBuildSnapshot {
+            build_id,
+            name: self.active_build_name.clone(),
+            source: build_ref
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("xml")
+                .to_string(),
+            source_path: self.active_source_path.clone(),
+            class: build_ref
+                .get("class")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown")
+                .to_string(),
+            ascendancy: build_ref
+                .get("ascendancy")
+                .and_then(|v| v.as_str())
+                .unwrap_or("None")
+                .to_string(),
+            level: build_ref
+                .get("level")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as u32,
+            main_skill: build_ref
+                .get("mainSkill")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned),
+            allocated_nodes: build_ref
+                .get("allocatedNodes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            dps,
+            dps_label,
+            ehp: f_stat("TotalEHP"),
+            life: f_stat("Life"),
+            energy_shield: f_stat("EnergyShield"),
+            armour: f_stat("Armour"),
+            evasion: f_stat("Evasion"),
+            spirit: f_stat("Spirit"),
+            fire_res: f_stat("FireResist"),
+            cold_res: f_stat("ColdResist"),
+            lightning_res: f_stat("LightningResist"),
+            chaos_res: f_stat("ChaosResist"),
+            str_stat: f_stat("Str"),
+            dex_stat: f_stat("Dex"),
+            int_stat: f_stat("Int"),
+            items,
+            tree,
+        };
+        self.last_snapshot = Some(snap.clone());
+        Ok(snap)
+    }
+
+    fn build_tree_preview(&mut self, build_id: &str, tree_version: &str) -> Result<BuildTreePreview> {
+        let need_layout = self
+            .cached_layout
+            .as_ref()
+            .is_none_or(|c| !tree_version.is_empty() && c.tree_version != tree_version);
+        if need_layout {
+            let params = if tree_version.is_empty() {
+                json!({})
+            } else {
+                json!({ "tree_version": tree_version })
+            };
+            let layout = self.call("tree_layout", params)?;
+            let b = layout.get("bounds").unwrap_or(&Value::Null);
+            let min_x = b.get("min_x").and_then(|v| v.as_f64()).unwrap_or(-10000.0) as f32;
+            let min_y = b.get("min_y").and_then(|v| v.as_f64()).unwrap_or(-10000.0) as f32;
+            let max_x = b.get("max_x").and_then(|v| v.as_f64()).unwrap_or(10000.0) as f32;
+            let max_y = b.get("max_y").and_then(|v| v.as_f64()).unwrap_or(10000.0) as f32;
+            let mut nodes = Vec::new();
+            let mut id_to_idx = HashMap::new();
+            if let Some(arr) = layout.get("nodes").and_then(|v| v.as_array()) {
+                for n in arr {
+                    let ntype = n.get("type").and_then(|v| v.as_str()).unwrap_or("normal");
+                    if ntype == "only_image" {
+                        continue;
+                    }
+                    let Some(id) = n.get("id").and_then(|v| v.as_u64()).map(|v| v as u32) else {
+                        continue;
+                    };
+                    let x = n.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = n.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let kind = match ntype {
+                        "notable" => 1,
+                        "keystone" => 2,
+                        "jewel_socket" => 3,
+                        "class_start" | "ascendancy_start" => 4,
+                        _ => 0,
+                    };
+                    let name = n
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    id_to_idx.insert(id, nodes.len());
+                    nodes.push((id, x, y, kind, name));
+                }
+            }
+            let mut edges = Vec::new();
+            if let Some(arr) = layout.get("edges").and_then(|v| v.as_array()) {
+                for e in arr {
+                    if let (Some(a), Some(b)) = (
+                        e.get("a").and_then(|v| v.as_u64()),
+                        e.get("b").and_then(|v| v.as_u64()),
+                    ) {
+                        edges.push((a as u32, b as u32));
+                    }
+                }
+            }
+            let ver = layout
+                .get("tree_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or(tree_version)
+                .to_string();
+            self.cached_layout = Some(CachedTreeLayout {
+                tree_version: ver,
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                nodes,
+                id_to_idx,
+                edges,
+            });
+        }
+
+        let state = self.call("tree_state", json!({ "build": build_id, "mode": 0 }))?;
+        let mut alloc_set: HashSet<u32> = HashSet::new();
+        if let Some(arr) = state.get("nodes").and_then(|v| v.as_array()) {
+            for n in arr {
+                if n.get("allocated").and_then(|v| v.as_bool()) == Some(true)
+                    && let Some(id) = n.get("id").and_then(|v| v.as_u64())
+                {
+                    alloc_set.insert(id as u32);
+                }
+            }
+        }
+
+        let layout = self.cached_layout.as_ref().context("tree layout missing")?;
+        let preview_nodes: Vec<TreePreviewNode> = layout
+            .nodes
+            .iter()
+            .map(|(id, x, y, kind, name)| TreePreviewNode {
+                id: *id,
+                x: *x,
+                y: *y,
+                kind: *kind,
+                allocated: alloc_set.contains(id),
+                name: name.clone(),
+            })
+            .collect();
+
+        let mut allocated_edges = Vec::new();
+        for &(a, b) in &layout.edges {
+            if alloc_set.contains(&a)
+                && alloc_set.contains(&b)
+                && let (Some(&ia), Some(&ib)) = (layout.id_to_idx.get(&a), layout.id_to_idx.get(&b))
+            {
+                allocated_edges.push((ia, ib));
+            }
+        }
+
+        Ok(BuildTreePreview {
+            tree_version: layout.tree_version.clone(),
+            min_x: layout.min_x,
+            min_y: layout.min_y,
+            max_x: layout.max_x,
+            max_y: layout.max_y,
+            nodes: preview_nodes,
+            allocated_edges,
+        })
+    }
+
+    /// Simulate equipping a `Ctrl+C` clipboard item against the active build via warm `whatif`.
+    pub fn compare_clipboard_item(
+        &mut self,
+        item_text: &str,
+        cursor_screen: (i32, i32),
+    ) -> Result<Option<ItemSimOutcome>> {
+        let Some(parsed) = parse_clipboard_item(item_text) else {
+            return Ok(None);
+        };
+        let slots = candidate_slots_for_item_class(&parsed.item_class);
+        if slots.is_empty() {
+            return Ok(None);
+        }
+        let build_id = self
+            .active_build_id
+            .clone()
+            .context("no active build loaded in pob2")?;
+        let t0 = Instant::now();
+        let item_title = format_item_title(&parsed);
+
+        // Fast check: is this exact item already equipped in one of the candidate slots?
+        if let Some(ref snap) = self.last_snapshot
+            && let Some(eq_slot) = find_matching_equipped_slot(&parsed, slots, &snap.items)
+        {
+            return Ok(Some(ItemSimOutcome {
+                card: HudUpgradeCard {
+                    anchor_x: cursor_screen.0,
+                    anchor_y: cursor_screen.1,
+                    verdict: UpgradeVerdict::Equipped,
+                    slot: eq_slot.to_string(),
+                    item_title,
+                    build_name: self.active_build_name.clone(),
+                    dps_pct: 0.0,
+                    ehp_pct: 0.0,
+                    life_delta: 0.0,
+                    es_delta: 0.0,
+                    red_flags: Vec::new(),
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                },
+                raw_item_text: item_text.to_string(),
+                item_class: parsed.item_class,
+                rarity: parsed.rarity,
+            }));
+        }
+
+        let dps_stat = self
+            .last_snapshot
+            .as_ref()
+            .map(|s| match s.dps_label.as_str() {
+                "Full DPS" => "FullDPS",
+                "Combined DPS" => "CombinedDPS",
+                _ => "TotalDPS",
+            })
+            .unwrap_or("CombinedDPS");
+
+        let mut best: Option<(f64, HudUpgradeCard)> = None;
+        for &slot in slots {
+            let params = json!({
+                "build": build_id,
+                "edits": [{
+                    "kind": "replace_item",
+                    "slot": slot,
+                    "item": item_text,
+                }],
+                "stats": [dps_stat, "CombinedDPS", "TotalDPS", "TotalEHP", "Life", "EnergyShield"],
+                "fast": true,
+            });
+            let Ok(res) = self.call("whatif", params) else {
+                continue;
+            };
+            let pct_map = res.get("pct").unwrap_or(&Value::Null);
+            let delta_map = res.get("delta").unwrap_or(&Value::Null);
+            let dps_pct = pct_map
+                .get(dps_stat)
+                .and_then(|v| v.as_f64())
+                .or_else(|| pct_map.get("CombinedDPS").and_then(|v| v.as_f64()))
+                .or_else(|| pct_map.get("TotalDPS").and_then(|v| v.as_f64()))
+                .unwrap_or(0.0);
+            let ehp_pct = pct_map
+                .get("TotalEHP")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let life_delta = delta_map
+                .get("Life")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let es_delta = delta_map
+                .get("EnergyShield")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let red_flags: Vec<String> = res
+                .get("red_flags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|rf| rf.get("message").and_then(|m| m.as_str()))
+                        .take(3)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let verdict = classify_upgrade(dps_pct, ehp_pct, !red_flags.is_empty());
+            let score = dps_pct + 0.5 * ehp_pct - (red_flags.len() as f64 * 10.0);
+            let card = HudUpgradeCard {
+                anchor_x: cursor_screen.0,
+                anchor_y: cursor_screen.1,
+                verdict,
+                slot: slot.to_string(),
+                item_title: item_title.clone(),
+                build_name: self.active_build_name.clone(),
+                dps_pct,
+                ehp_pct,
+                life_delta,
+                es_delta,
+                red_flags,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            };
+            if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
+                best = Some((score, card));
+            }
+        }
+
+        let Some((_, card)) = best else {
+            return Ok(None);
+        };
+        Ok(Some(ItemSimOutcome {
+            card,
+            raw_item_text: item_text.to_string(),
+            item_class: parsed.item_class,
+            rarity: parsed.rarity,
+        }))
+    }
+
+    /// Commit a replacement item into the active build via edit session and optionally export XML.
+    pub fn equip_item(
+        &mut self,
+        slot: &str,
+        item_text: &str,
+        save_xml_path: Option<&Path>,
+    ) -> Result<LoadedBuildSnapshot> {
+        let build_id = self
+            .active_build_id
+            .clone()
+            .context("no active build loaded in pob2")?;
+        let opened = self.call("session_open", json!({ "build": build_id }))?;
+        let session = opened
+            .get("session")
+            .and_then(|v| v.as_str())
+            .context("session_open missing session id")?
+            .to_string();
+        let rev = opened
+            .get("revision")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let _ = self.call(
+            "session_apply",
+            json!({
+                "session": session,
+                "base_revision": rev,
+                "edits": [{
+                    "kind": "replace_item",
+                    "slot": slot,
+                    "item": item_text,
+                }],
+            }),
+        )?;
+        let _ = self.call("session_commit", json!({ "session": session }))?;
+        if let Some(save_path) = save_xml_path
+            && let Ok(exported) = self.call("export", json!({ "build": build_id, "format": "xml" }))
+            && let Some(xml) = exported.get("xml").and_then(|v| v.as_str())
+        {
+            if let Some(parent) = save_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(save_path, xml);
+            self.active_source_path = Some(save_path.display().to_string());
+        }
+        self.refresh_snapshot()
+    }
+}
+
+impl Drop for Pob2Client {
+    fn drop(&mut self) {
+        let _ = self.call("shutdown", json!({}));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn format_item_title(item: &ClipboardItem) -> String {
+    if !item.name.is_empty() && !item.base_type.is_empty() && item.name != item.base_type {
+        format!("{} · {}", item.name, item.base_type)
+    } else if !item.base_type.is_empty() {
+        item.base_type.clone()
+    } else {
+        item.name.clone()
+    }
+}
+
+fn find_matching_equipped_slot<'a>(
+    parsed: &ClipboardItem,
+    candidate_slots: &'a [&'a str],
+    equipped: &[BuildGearItem],
+) -> Option<&'a str> {
+    let want_base = parsed.base_type.trim().to_ascii_lowercase();
+    let want_name = parsed.name.trim().to_ascii_lowercase();
+    for &slot in candidate_slots {
+        if let Some(eq) = equipped.iter().find(|it| it.slot == slot) {
+            let eq_base = eq.base.trim().to_ascii_lowercase();
+            let eq_name = eq.name.trim().to_ascii_lowercase();
+            if eq_base != want_base {
+                continue;
+            }
+            if !want_name.is_empty() && !eq_name.contains(&want_name) {
+                continue;
+            }
+            // Confirm at least 2 explicit lines match (or all explicits when <= 2)
+            let eq_lines: HashSet<String> = eq
+                .lines
+                .iter()
+                .map(|l| l.trim().to_ascii_lowercase())
+                .collect();
+            let matched = parsed
+                .explicits
+                .iter()
+                .filter(|l| eq_lines.contains(&l.trim().to_ascii_lowercase()))
+                .count();
+            let needed = parsed.explicits.len().min(2);
+            if matched >= needed && (!parsed.explicits.is_empty() || !want_name.is_empty()) {
+                return Some(slot);
+            }
+        }
+    }
+    None
+}
+
+pub fn classify_upgrade(dps_pct: f64, ehp_pct: f64, has_red_flags: bool) -> UpgradeVerdict {
+    if has_red_flags && dps_pct < 8.0 {
+        return UpgradeVerdict::Downgrade;
+    }
+    if (dps_pct >= 1.5 && ehp_pct >= -1.0) || (ehp_pct >= 3.0 && dps_pct >= -0.5) {
+        UpgradeVerdict::Upgrade
+    } else if (dps_pct <= -1.5 && ehp_pct <= 1.0) || (ehp_pct <= -3.0 && dps_pct <= 0.5) {
+        UpgradeVerdict::Downgrade
+    } else {
+        UpgradeVerdict::Sidegrade
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_class_maps_to_expected_pob2_slots() {
+        assert_eq!(candidate_slots_for_item_class("Rings"), &["Ring 1", "Ring 2"]);
+        assert_eq!(candidate_slots_for_item_class("Body Armours"), &["Body Armour"]);
+        assert_eq!(candidate_slots_for_item_class("Wands"), &["Weapon 1", "Weapon 2"]);
+        assert_eq!(candidate_slots_for_item_class("Foci"), &["Weapon 2"]);
+        assert_eq!(candidate_slots_for_item_class("Bows"), &["Weapon 1"]);
+        assert!(candidate_slots_for_item_class("Stackable Currency").is_empty());
+    }
+
+    #[test]
+    fn classify_upgrade_verdicts_handle_red_flags_and_tradeoffs() {
+        assert_eq!(classify_upgrade(5.2, 2.0, false), UpgradeVerdict::Upgrade);
+        assert_eq!(classify_upgrade(0.2, 4.5, false), UpgradeVerdict::Upgrade);
+        assert_eq!(classify_upgrade(-4.0, -1.0, false), UpgradeVerdict::Downgrade);
+        assert_eq!(classify_upgrade(2.0, -3.5, false), UpgradeVerdict::Sidegrade);
+        assert_eq!(classify_upgrade(3.0, 2.0, true), UpgradeVerdict::Downgrade);
+    }
+}

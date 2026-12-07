@@ -836,6 +836,101 @@ pub fn render_eye_icon(muted: bool, color: u32) -> AnyElement {
     .into_any_element()
 }
 
+/// Render a lightweight GPU-accelerated passive tree minimap (all unallocated nodes as faint
+/// constellation dots, allocated path edges in warm gold, allocated nodes/notables/keystones lit).
+pub fn render_passive_tree_canvas(tree: poe2_core::pob2_bridge::BuildTreePreview) -> AnyElement {
+    canvas(
+        |_bounds, _window, _cx| (),
+        move |bounds: Bounds<Pixels>, (), window: &mut Window, _cx| {
+            let w = pf(bounds.size.width);
+            let h = pf(bounds.size.height);
+            if w < 24.0 || h < 24.0 || tree.nodes.is_empty() {
+                return;
+            }
+            let pad = 14.0f32;
+            let span_x = (tree.max_x - tree.min_x).max(1.0);
+            let span_y = (tree.max_y - tree.min_y).max(1.0);
+            let scale = ((w - pad * 2.0) / span_x).min((h - pad * 2.0) / span_y);
+            let draw_w = span_x * scale;
+            let draw_h = span_y * scale;
+            let off_x = pf(bounds.origin.x) + (w - draw_w) * 0.5;
+            let off_y = pf(bounds.origin.y) + (h - draw_h) * 0.5;
+
+            let map_pt = |x: f32, y: f32| -> (f32, f32) {
+                (off_x + (x - tree.min_x) * scale, off_y + (y - tree.min_y) * scale)
+            };
+
+            // 1. Subtle unallocated tree constellation
+            for n in &tree.nodes {
+                if n.allocated {
+                    continue;
+                }
+                let (sx, sy) = map_pt(n.x, n.y);
+                let sz = match n.kind {
+                    2 => 3.4,
+                    1 => 2.6,
+                    _ => 1.6,
+                };
+                let col = match n.kind {
+                    2 => rgba(0x8a755055),
+                    1 => rgba(0x6e5e4644),
+                    _ => rgba(0x4a403338),
+                };
+                window.paint_quad(
+                    fill(
+                        Bounds {
+                            origin: point(px(sx - sz * 0.5), px(sy - sz * 0.5)),
+                            size: size(px(sz), px(sz)),
+                        },
+                        col,
+                    )
+                    .corner_radii(Corners::all(px(sz * 0.5))),
+                );
+            }
+
+            // 2. Allocated passive path edges (single batched stroke path)
+            if !tree.allocated_edges.is_empty() {
+                let mut stroke = PathBuilder::stroke(px(1.6));
+                for &(ia, ib) in &tree.allocated_edges {
+                    if let (Some(na), Some(nb)) = (tree.nodes.get(ia), tree.nodes.get(ib)) {
+                        let (ax, ay) = map_pt(na.x, na.y);
+                        let (bx, by) = map_pt(nb.x, nb.y);
+                        stroke.move_to(point(px(ax), px(ay)));
+                        stroke.line_to(point(px(bx), px(by)));
+                    }
+                }
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, rgb(GOLD));
+                }
+            }
+
+            // 3. Allocated nodes (normal -> notable -> jewel -> keystone/start)
+            for n in &tree.nodes {
+                if !n.allocated {
+                    continue;
+                }
+                let (sx, sy) = map_pt(n.x, n.y);
+                let (r, col, halo) = match n.kind {
+                    2 => (5.2, 0xffd66b, true),  // Keystone
+                    4 => (4.8, 0x4df273, true),  // Class / Ascendancy start
+                    3 => (4.0, 0x66d9ff, false), // Jewel socket
+                    1 => (3.5, GOLD_HI, false),  // Notable
+                    _ => (2.3, GOLD, false),     // Normal
+                };
+                if halo && let Some(hp) = build_circle_path(sx, sy, r + 3.5, 14) {
+                    window.paint_path(hp, rgba(0xf0d79e33));
+                }
+                if let Some(cp) = build_circle_path(sx, sy, r, 12) {
+                    window.paint_path(cp, rgb(col));
+                }
+            }
+        },
+    )
+    .w_full()
+    .h_full()
+    .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,8 +8,8 @@
 
 use crate::gpui_charts::{
     CornerPos, DonutSlice, SplinePoint, build_donut_slices, build_uniform_x_ticks, donut_hit_slice,
-    render_baroque_corner, render_donut_ring_chart, render_eye_icon, render_spline_area_chart,
-    render_split_compare_canvas, spline_hit_index,
+    render_baroque_corner, render_donut_ring_chart, render_eye_icon, render_passive_tree_canvas,
+    render_spline_area_chart, render_split_compare_canvas, spline_hit_index,
 };
 use crate::theme_presets::{
     COLOR_SWATCHES, DONUT_PALETTE, SIM_ITEMS, add_tier, adjust_tier_threshold, build_theme_payload,
@@ -77,6 +77,7 @@ const RUN_PACE_W: f32 = 96.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
     Stash,
+    Build,
     Theme,
     Diag,
     Runs,
@@ -145,6 +146,14 @@ struct SnapshotFingerprint {
     runs_len: usize,
     tiers_len: usize,
     floor_bits: u64,
+    active_build_id: Option<String>,
+    active_build_items: usize,
+    last_sim_key: Option<(String, u64)>,
+    build_status: Option<String>,
+    local_builds_len: usize,
+    oauth_connected: bool,
+    oauth_busy: bool,
+    oauth_chars_len: usize,
 }
 
 impl SnapshotFingerprint {
@@ -165,6 +174,17 @@ impl SnapshotFingerprint {
             runs_len: s.recent_runs.len(),
             tiers_len: s.theme.tiers.len(),
             floor_bits: s.floor_div.to_bits(),
+            active_build_id: s.active_build.as_ref().map(|b| b.build_id.clone()),
+            active_build_items: s.active_build.as_ref().map(|b| b.items.len()).unwrap_or(0),
+            last_sim_key: s
+                .last_item_sim
+                .as_ref()
+                .map(|sim| (sim.card.item_title.clone(), sim.card.elapsed_ms)),
+            build_status: s.build_status.clone(),
+            local_builds_len: s.local_builds.len(),
+            oauth_connected: s.oauth_connected,
+            oauth_busy: s.oauth_busy,
+            oauth_chars_len: s.oauth_characters.len(),
         }
     }
 }
@@ -223,6 +243,18 @@ pub struct LedgerApp {
     // Tab 4: Map Runs
     expanded_run_id: Option<String>,
 
+    // Tab 2 (Build & Sim) & Tab 6 (Settings OAuth/PoB2 inputs)
+    build_code_focus: FocusHandle,
+    build_code_buf: String,
+    oauth_client_id_focus: FocusHandle,
+    oauth_client_id_buf: String,
+    oauth_port_focus: FocusHandle,
+    oauth_port_buf: String,
+    oauth_path_focus: FocusHandle,
+    oauth_path_buf: String,
+    pob2_exe_focus: FocusHandle,
+    pob2_exe_buf: String,
+
     // Transient bottom-right gilded toast
     toast: Option<(String, u32, Instant)>,
 
@@ -246,6 +278,19 @@ impl LedgerApp {
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
+        let build_code_focus = cx.focus_handle();
+        let oauth_client_id_focus = cx.focus_handle();
+        let oauth_port_focus = cx.focus_handle();
+        let oauth_path_focus = cx.focus_handle();
+        let pob2_exe_focus = cx.focus_handle();
+        let oauth_client_id_buf = initial_snap
+            .settings
+            .oauth_client_id
+            .clone()
+            .unwrap_or_default();
+        let oauth_port_buf = initial_snap.settings.oauth_redirect_port.to_string();
+        let oauth_path_buf = initial_snap.settings.oauth_redirect_path.clone();
+        let pob2_exe_buf = initial_snap.settings.pob2_exe.clone().unwrap_or_default();
 
         let poll_vis = window_visible;
         let poll_shared = Arc::clone(&snap_shared);
@@ -333,6 +378,16 @@ impl LedgerApp {
             lightbox_actual_size: false,
             lightbox_focus,
             expanded_run_id: None,
+            build_code_focus,
+            build_code_buf: String::new(),
+            oauth_client_id_focus,
+            oauth_client_id_buf,
+            oauth_port_focus,
+            oauth_port_buf,
+            oauth_path_focus,
+            oauth_path_buf,
+            pob2_exe_focus,
+            pob2_exe_buf,
             toast: None,
             _poll_task: poll_task,
         }
@@ -452,12 +507,18 @@ impl LedgerApp {
         self.snap.settings.auto_stash = payload.auto_stash;
         self.snap.settings.auto_map_runs = payload.auto_map_runs;
         self.snap.settings.enable_rare_check = payload.enable_rare_check;
+        self.snap.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
         self.snap.settings.tooltip_cutout = payload.tooltip_cutout;
         self.snap.settings.trade_in_person = payload.trade_in_person;
         self.snap.settings.start_minimized = payload.start_minimized;
         self.snap.settings.glance_interval_seconds = payload.glance_interval_ms as f64 / 1000.0;
         self.snap.settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
         self.snap.settings.price_refresh_minutes = payload.price_refresh_minutes;
+        self.snap.settings.pob2_exe = payload.pob2_exe.clone();
+        self.snap.settings.pob2_build_xml = payload.pob2_build_xml.clone();
+        self.snap.settings.oauth_client_id = payload.oauth_client_id.clone();
+        self.snap.settings.oauth_redirect_port = payload.oauth_redirect_port;
+        self.snap.settings.oauth_redirect_path = payload.oauth_redirect_path.clone();
         if league_changed {
             self.snap.league = payload.league.clone();
             self.snap.prices_refreshing = true;
@@ -488,6 +549,7 @@ impl LedgerApp {
             auto_stash: s.auto_stash,
             auto_map_runs: s.auto_map_runs,
             enable_rare_check: s.enable_rare_check,
+            enable_ctrl_c_sim: s.enable_ctrl_c_sim,
             tooltip_cutout: s.tooltip_cutout,
             trade_in_person: s.trade_in_person,
             start_minimized: s.start_minimized,
@@ -500,6 +562,9 @@ impl LedgerApp {
             price_refresh_minutes: s.price_refresh_minutes.clamp(1, 60),
             pob2_exe: s.pob2_exe.clone(),
             pob2_build_xml: s.pob2_build_xml.clone(),
+            oauth_client_id: s.oauth_client_id.clone(),
+            oauth_redirect_port: s.oauth_redirect_port,
+            oauth_redirect_path: s.oauth_redirect_path.clone(),
         }
     }
 
@@ -713,6 +778,10 @@ impl LedgerApp {
                 "Stash Tracker",
                 "Track your stash wealth over time, category breakdown, and live priced stacks.",
             ),
+            ActiveTab::Build => (
+                "Build & Ctrl+C Upgrade Sim",
+                "Inspect your active PoE2 character, equipped gear, passive tree, and live Ctrl+C upgrade sims.",
+            ),
             ActiveTab::Theme => (
                 "HUD Colors & Thresholds",
                 "Customize price tiers, colors, and font sizes with a live PoE2 stash preview.",
@@ -727,12 +796,13 @@ impl LedgerApp {
             ),
             ActiveTab::Settings => (
                 "Settings & Hotkeys",
-                "Configure active league, OCR language, overlay modules, and scan cadence.",
+                "Configure active league, manual scan hotkey, GGG OAuth client ID, and PoB2 integration.",
             ),
         };
 
         let tabs = [
             (ActiveTab::Stash, "Stash Tracker", None),
+            (ActiveTab::Build, "Build & Sim", None),
             (ActiveTab::Theme, "HUD Colors & Thresholds", None),
             (ActiveTab::Diag, "Screenshots & Diag", None),
             (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
@@ -3958,9 +4028,727 @@ impl LedgerApp {
             )
     }
 
-    // ------------------------------------------------------------------------- Tab 5: Settings
+    // ------------------------------------------------------------------------- Tab 2: Build & Ctrl+C Sim
 
-    fn render_settings_tab(&self, cx: &mut Context<Self>) -> Div {
+    fn save_oauth_pob_inputs(&mut self, cx: &mut Context<Self>) {
+        let mut p = self.current_settings_payload();
+        let cid = self.oauth_client_id_buf.trim().to_string();
+        p.oauth_client_id = if cid.is_empty() { None } else { Some(cid) };
+        let parsed_port = self
+            .oauth_port_buf
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port >= 1024)
+            .unwrap_or(47822);
+        p.oauth_redirect_port = parsed_port;
+        self.oauth_port_buf = parsed_port.to_string();
+        let raw_path = self.oauth_path_buf.trim().to_string();
+        p.oauth_redirect_path = if raw_path.is_empty() {
+            "/oauth/callback".into()
+        } else if raw_path.starts_with('/') {
+            raw_path
+        } else {
+            format!("/{raw_path}")
+        };
+        self.oauth_path_buf = p.oauth_redirect_path.clone();
+        let exe = self.pob2_exe_buf.trim().to_string();
+        p.pob2_exe = if exe.is_empty() { None } else { Some(exe) };
+        self.push_settings(p, Some("Saved OAuth & PoB2 settings"), cx);
+    }
+
+    fn render_build_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let s = &self.snap.settings;
+        let has_client_id = s
+            .oauth_client_id
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty());
+        let code_focused = self.build_code_focus.is_focused(window);
+
+        // Left Top Card: Active Character, Live Stats & Import Sources
+        let mut char_card = poe_card()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(card_heading("Active Character & Build Sources"))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(0x100e0b))
+                            .border_1()
+                            .border_color(rgb(if self.snap.pob2_exe_detected.is_some() {
+                                0x3b6e44
+                            } else {
+                                BORDER
+                            }))
+                            .text_size(px(11.0))
+                            .text_color(rgb(if self.snap.pob2_exe_detected.is_some() {
+                                0x6ae682
+                            } else {
+                                MUTED
+                            }))
+                            .child(if self.snap.pob2_exe_detected.is_some() {
+                                "pob2-core Ready"
+                            } else {
+                                "pob2.exe Not Found"
+                            }),
+                    ),
+            );
+
+        if let Some(ref b) = self.snap.active_build {
+            let asc = if b.ascendancy.is_empty() || b.ascendancy == "None" {
+                b.class.clone()
+            } else {
+                format!("{} ({})", b.ascendancy, b.class)
+            };
+            let stat_chip = |label: &str, val: String, accent: u32| {
+                div()
+                    .px(px(9.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x100e0b))
+                    .border_1()
+                    .border_color(rgb(0x282118))
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(10.0)).text_color(rgb(DIM)).child(label.to_string()))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(accent))
+                            .child(val),
+                    )
+            };
+            char_card = char_card.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(0x110f0c))
+                    .border_1()
+                    .border_color(rgb(BORDER_HI))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(15.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(GOLD_HI))
+                                            .child(format!("{}  ·  Lv {}", b.name, b.level)),
+                                    )
+                                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child(
+                                        format!(
+                                            "{asc}  ·  {}  ·  {} passives",
+                                            b.main_skill.as_deref().unwrap_or("No main skill"),
+                                            b.allocated_nodes
+                                        ),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(0x1e1912))
+                                    .border_1()
+                                    .border_color(rgb(BORDER))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(GOLD))
+                                    .child(b.source.to_ascii_uppercase()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(4)
+                            .gap(px(6.0))
+                            .child(stat_chip(&b.dps_label, fmt_comma_int(b.dps.round() as i64), GOLD_HI))
+                            .child(stat_chip("Total EHP", fmt_comma_int(b.ehp.round() as i64), 0x6ae682))
+                            .child(stat_chip(
+                                "Life / ES",
+                                format!("{} / {}", b.life.round() as i64, b.energy_shield.round() as i64),
+                                TEXT,
+                            ))
+                            .child(stat_chip("Spirit", format!("{}", b.spirit.round() as i64), 0x7ac7ff))
+                            .child(stat_chip("Fire Res", format!("{}%", b.fire_res.round() as i64), if b.fire_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
+                            .child(stat_chip("Cold Res", format!("{}%", b.cold_res.round() as i64), if b.cold_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
+                            .child(stat_chip("Light Res", format!("{}%", b.lightning_res.round() as i64), if b.lightning_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
+                            .child(stat_chip("Chaos Res", format!("{}%", b.chaos_res.round() as i64), if b.chaos_res >= 50.0 { 0x6ae682 } else { 0xc8aa6e })),
+                    ),
+            );
+        } else {
+            char_card = char_card.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x100e0b))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+                    .child("No build loaded yet. Select a local PoB2 build below, paste a share code, or connect GGG OAuth to enable instant Ctrl+C upgrade sims."),
+            );
+        }
+
+        if let Some(ref st) = self.snap.build_status {
+            char_card = char_card.child(
+                div()
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x13100c))
+                    .border_1()
+                    .border_color(rgb(0x2d251b))
+                    .text_size(px(11.0))
+                    .text_color(rgb(TEXT_SOFT))
+                    .child(st.clone()),
+            );
+        }
+
+        // GGG OAuth Character Sync block
+        let mut oauth_box = div()
+            .p(px(10.0))
+            .rounded(px(4.0))
+            .bg(rgb(0x100e0b))
+            .border_1()
+            .border_color(rgb(0x282118))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("GGG Character API (OAuth 2.1 PKCE)"),
+                            )
+                            .child(div().text_size(px(11.0)).text_color(rgb(DIM)).child(
+                                if self.snap.oauth_connected {
+                                    format!(
+                                        "Connected{} · {} PoE2 character(s)",
+                                        self.snap
+                                            .oauth_username
+                                            .as_deref()
+                                            .map(|u| format!(" as {u}"))
+                                            .unwrap_or_default(),
+                                        self.snap.oauth_characters.len()
+                                    )
+                                } else if has_client_id {
+                                    format!(
+                                        "Ready (redirect: {})",
+                                        poe2_core::oauth::build_redirect_uri(
+                                            s.oauth_redirect_port,
+                                            &s.oauth_redirect_path
+                                        )
+                                    )
+                                } else {
+                                    "Set your OAuth Client ID in Settings to sync characters directly".into()
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(!has_client_id && !self.snap.oauth_connected, |d| {
+                                d.child(poe_btn("bld-cfg-oauth").child("Set Client ID →").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.active_tab = ActiveTab::Settings;
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(has_client_id && !self.snap.oauth_connected, |d| {
+                                d.child(
+                                    poe_primary_btn(
+                                        "bld-oauth-connect",
+                                        if self.snap.oauth_busy {
+                                            "Waiting for Browser…"
+                                        } else {
+                                            "Connect GGG OAuth"
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::OAuthConnect);
+                                        this.show_toast("Launching GGG OAuth in browser…", GOLD);
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(self.snap.oauth_connected, |d| {
+                                d.child(poe_btn("bld-oauth-refresh").child("Refresh").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::OAuthRefreshCharacters);
+                                        this.show_toast("Refreshing GGG characters…", GOLD);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(poe_btn("bld-oauth-disc").child("Disconnect").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::OAuthDisconnect);
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
+                    ),
+            );
+        if !self.snap.oauth_characters.is_empty() {
+            let active_name = self
+                .snap
+                .active_build
+                .as_ref()
+                .map(|b| b.name.as_str())
+                .unwrap_or("");
+            oauth_box = oauth_box.child(div().flex().flex_wrap().gap(px(6.0)).children(
+                self.snap.oauth_characters.iter().enumerate().map(|(i, ch)| {
+                    let cname = ch.name.clone();
+                    let label = format!("{} (Lv{} {})", ch.name, ch.level, ch.class);
+                    let is_active = ch.name == active_name;
+                    tier_filter_pill(("ochar", i), &label, GOLD_HI, is_active).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = this
+                                .cmd_tx
+                                .send(WebCmd::OAuthImportCharacter(cname.clone()));
+                            this.show_toast(format!("Syncing {cname}…"), GOLD);
+                            cx.notify();
+                        }),
+                    )
+                }),
+            ));
+        }
+        char_card = char_card.child(oauth_box);
+
+        // Local Builds + PoB2 Share Code import
+        let active_path = self
+            .snap
+            .active_build
+            .as_ref()
+            .and_then(|b| b.source_path.as_deref())
+            .unwrap_or("");
+        char_card = char_card
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "Local PoB2 Builds ({} found):",
+                                        self.snap.local_builds.len()
+                                    )),
+                            )
+                            .child(poe_btn("bld-rescan-local").child("Rescan").on_click(
+                                cx.listener(|this, _, _, _| {
+                                    let _ = this.cmd_tx.send(WebCmd::RefreshLocalBuilds);
+                                }),
+                            )),
+                    )
+                    .child(if self.snap.local_builds.is_empty() {
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(DIM))
+                            .child("No .xml / .json / .build files found in Documents\\Path of Building (PoE2)\\Builds\\ or %LOCALAPPDATA%\\poe2-ledger\\builds\\")
+                    } else {
+                        div().flex().flex_wrap().gap(px(6.0)).children(
+                            self.snap.local_builds.iter().take(12).enumerate().map(|(i, bf)| {
+                                let p = bf.path.clone();
+                                let nm = bf.name.clone();
+                                let is_active = bf.path.to_string_lossy() == active_path;
+                                tier_filter_pill(("lbld", i), &bf.name, GOLD, is_active).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::LoadBuildFile(p.clone()));
+                                        this.show_toast(format!("Loading {nm}…"), GOLD);
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("bld-code-input")
+                            .track_focus(&self.build_code_focus)
+                            .flex_1()
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(0x0d0b09))
+                            .border_1()
+                            .border_color(rgb(if code_focused { GOLD } else { BORDER }))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.focus(&this.build_code_focus);
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if handle_text_input_key(ev, &mut this.build_code_buf, window, cx)
+                                    && !this.build_code_buf.trim().is_empty()
+                                {
+                                    let code = std::mem::take(&mut this.build_code_buf);
+                                    let _ = this.cmd_tx.send(WebCmd::LoadBuildCode {
+                                        code,
+                                        name: Some("Pasted Build".into()),
+                                    });
+                                    this.show_toast("Importing share code…", GOLD);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if self.build_code_buf.is_empty() {
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(DIM))
+                                    .child("Paste PoB2 share code (Ctrl+V) and press Enter…")
+                            } else {
+                                let preview = if self.build_code_buf.len() > 48 {
+                                    format!("{}… ({} chars)", &self.build_code_buf[..48], self.build_code_buf.len())
+                                } else {
+                                    self.build_code_buf.clone()
+                                };
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(preview)
+                            }),
+                    )
+                    .child(poe_btn("bld-import-code").child("Import Code").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if !this.build_code_buf.trim().is_empty() {
+                                let code = std::mem::take(&mut this.build_code_buf);
+                                let _ = this.cmd_tx.send(WebCmd::LoadBuildCode {
+                                    code,
+                                    name: Some("Pasted Build".into()),
+                                });
+                                this.show_toast("Importing share code…", GOLD);
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            );
+
+        // Right Top Card: Lightweight Passive Tree Preview
+        let mut tree_card = poe_card()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(card_heading("Passive Skill Tree Preview"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .child("● Keystone")
+                            .child("● Notable")
+                            .child("● Jewel"),
+                    ),
+            );
+        if let Some(tree) = self
+            .snap
+            .active_build
+            .as_ref()
+            .and_then(|b| b.tree.clone())
+        {
+            let keystones: Vec<String> = tree
+                .nodes
+                .iter()
+                .filter(|n| n.allocated && n.kind == 2 && !n.name.is_empty())
+                .map(|n| n.name.clone())
+                .take(8)
+                .collect();
+            let notables_cnt = tree
+                .nodes
+                .iter()
+                .filter(|n| n.allocated && n.kind == 1)
+                .count();
+            tree_card = tree_card
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(340.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(0x090806))
+                        .border_1()
+                        .border_color(rgb(0x282118))
+                        .overflow_hidden()
+                        .child(render_passive_tree_canvas(tree)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(format!("{notables_cnt} Notables")),
+                        )
+                        .children(keystones.into_iter().map(|ks| {
+                            div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(0x1f1910))
+                                .border_1()
+                                .border_color(rgb(0x735b2c))
+                                .text_size(px(10.5))
+                                .text_color(rgb(GOLD_HI))
+                                .child(ks)
+                        })),
+                );
+        } else {
+            tree_card = tree_card.child(
+                div()
+                    .w_full()
+                    .h(px(340.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(0x090806))
+                    .border_1()
+                    .border_color(rgb(0x282118))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(rgb(DIM))
+                    .child("Load a build to view its allocated passive tree"),
+            );
+        }
+
+        // Bottom Left Card: Equipped Items
+        let mut gear_card = poe_card()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(card_heading("Equipped Gear"));
+        if let Some(ref b) = self.snap.active_build {
+            if b.items.is_empty() {
+                gear_card = gear_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(DIM))
+                        .child("No equipped gear in this build (e.g. .build planner skeleton). Press Ctrl+C on items in-game and click Equip to populate slots."),
+                );
+            } else {
+                gear_card = gear_card.children(b.items.iter().map(|it| {
+                    let r_col = match it.rarity.to_ascii_uppercase().as_str() {
+                        "UNIQUE" | "RELIC" => 0xd47635,
+                        "RARE" => 0xf2e16b,
+                        "MAGIC" => 0x7ea6ff,
+                        _ => TEXT_SOFT,
+                    };
+                    div()
+                        .px(px(9.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(0x100e0b))
+                        .border_1()
+                        .border_color(rgb(0x241e16))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(105.0))
+                                .text_size(px(11.0))
+                                .text_color(rgb(MUTED))
+                                .child(it.slot.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(r_col))
+                                .child(if it.name.is_empty() {
+                                    it.base.clone()
+                                } else {
+                                    it.name.clone()
+                                }),
+                        )
+                }));
+            }
+        } else {
+            gear_card = gear_card.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(DIM))
+                    .child("Equipped slots will appear here once a character is loaded."),
+            );
+        }
+
+        // Bottom Right Card: Last Ctrl+C Upgrade Sim + 1-Click Equip to Build
+        let mut sim_card = poe_card()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(card_heading("Last Ctrl+C Upgrade Sim"));
+        if let Some(ref sim) = self.snap.last_item_sim {
+            let c = &sim.card;
+            let (v_txt, v_col) = match c.verdict {
+                poe2_core::models::UpgradeVerdict::Upgrade => ("UPGRADE", 0x4df273),
+                poe2_core::models::UpgradeVerdict::Sidegrade => ("SIDEGRADE", 0xfff078),
+                poe2_core::models::UpgradeVerdict::Downgrade => ("DOWNGRADE", 0xf26464),
+                poe2_core::models::UpgradeVerdict::Equipped => ("EQUIPPED ✓", 0x66d9ff),
+            };
+            sim_card = sim_card
+                .child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(0x100e0b))
+                        .border_1()
+                        .border_color(rgb(v_col))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(v_col))
+                                        .child(format!("{v_txt}  ·  {}", c.slot)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(DIM))
+                                        .child(format!("{} ms", c.elapsed_ms)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(TEXT))
+                                .child(c.item_title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(GOLD_HI))
+                                .child(format!(
+                                    "DPS {:+.1}%   ·   EHP {:+.1}%   ·   Life {:+.0}   ·   ES {:+.0}",
+                                    c.dps_pct, c.ehp_pct, c.life_delta, c.es_delta
+                                )),
+                        )
+                        .children(c.red_flags.iter().map(|rf| {
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(0xff6b6b))
+                                .child(format!("! {rf}"))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.cmd_tx.send(WebCmd::EquipLastSimItem);
+                                    this.show_toast("Equipping item into active build…", GOLD);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        } else {
+            sim_card = sim_card.child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x100e0b))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED))
+                    .child("Hover any gear item in Path of Exile 2 and press Ctrl+C. poe2-ledger reads the clipboard once, runs pob2-core, and shows the DPS/EHP/Red-Flag upgrade card right next to your cursor."),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(16.0))
+                    .child(char_card)
+                    .child(tree_card),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap(px(16.0))
+                    .child(gear_card)
+                    .child(sim_card),
+            )
+    }
+
+    // ------------------------------------------------------------------------- Tab 6: Settings
+
+    fn render_settings_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let s = &self.snap.settings;
         let age = fmt_relative_age(self.snap.prices_updated_at);
 
@@ -4060,6 +4848,7 @@ impl LedgerApp {
         // Card 2: Active Features (with genuine 38×21 sliding pill toggle switches)
         let features: &[(&str, &str, bool)] = &[
             ("Stash Tab Pricing (on Scan)", "Draw Divine overlays on specialty stash tabs when triggered", s.auto_stash),
+            ("Ctrl+C Upgrade Sim (pob2)", "Run 1 clipboard read on Ctrl+C to show DPS/EHP upgrade card", s.enable_ctrl_c_sim),
             ("Map Runs Ledger (Client.txt)", "Track Client.txt areas and manual hideout bag loot deltas", s.auto_map_runs),
             ("Tooltip Cutout on Scan", "Carve tooltips visible in the scanned frame out of the HUD", s.tooltip_cutout),
             ("Rare Check (Alt+C)", "Price copied rares via Trade2 + optional PoB2 (1 read/press)", s.enable_rare_check),
@@ -4069,14 +4858,14 @@ impl LedgerApp {
         let features_card = poe_card()
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(card_heading("Active Features"))
             .children(features.iter().enumerate().map(|(i, (title, desc, on))| {
                 let enabled = *on;
                 div()
                     .id(("ft-row", i))
                     .px(px(10.0))
-                    .py(px(7.0))
+                    .py(px(6.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .bg(rgb(0x100e0b))
@@ -4091,11 +4880,12 @@ impl LedgerApp {
                         let mut p = this.current_settings_payload();
                         match i {
                             0 => p.auto_stash = !p.auto_stash,
-                            1 => p.auto_map_runs = !p.auto_map_runs,
-                            2 => p.tooltip_cutout = !p.tooltip_cutout,
-                            3 => p.enable_rare_check = !p.enable_rare_check,
-                            4 => p.trade_in_person = !p.trade_in_person,
-                            5 => p.start_minimized = !p.start_minimized,
+                            1 => p.enable_ctrl_c_sim = !p.enable_ctrl_c_sim,
+                            2 => p.auto_map_runs = !p.auto_map_runs,
+                            3 => p.tooltip_cutout = !p.tooltip_cutout,
+                            4 => p.enable_rare_check = !p.enable_rare_check,
+                            5 => p.trade_in_person = !p.trade_in_person,
+                            6 => p.start_minimized = !p.start_minimized,
                             _ => {}
                         }
                         this.push_settings(p, None, cx);
@@ -4207,39 +4997,225 @@ impl LedgerApp {
                     )),
             );
 
-        // Card 4: PoB2 Integration & Data Folder
+        // Card 4: GGG OAuth 2.1, PoB2 Engine & Storage
+        let cid_focused = self.oauth_client_id_focus.is_focused(window);
+        let port_focused = self.oauth_port_focus.is_focused(window);
+        let path_focused = self.oauth_path_focus.is_focused(window);
+        let exe_focused = self.pob2_exe_focus.is_focused(window);
+        let preview_port = self
+            .oauth_port_buf
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(s.oauth_redirect_port);
+        let preview_uri =
+            poe2_core::oauth::build_redirect_uri(preview_port, &self.oauth_path_buf);
+
         let pob_card = poe_card()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(card_heading("Optional PoB2 Integration & Storage"))
+            .gap(px(10.0))
+            .child(card_heading("GGG OAuth & PoB2 Engine"))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .child(path_readout_row(
-                        "pob2.exe",
-                        s.pob2_exe.as_deref().unwrap_or("Not configured (pass --pob2-exe or set in settings.json)"),
-                    ))
-                    .child(path_readout_row(
-                        "Build XML",
-                        s.pob2_build_xml.as_deref().unwrap_or("Not configured (pass --build-xml or set in settings.json)"),
-                    ))
-                    .child(path_readout_row(
-                        "Data Dir",
-                        &self.state_dir.display().to_string(),
-                    )),
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(MUTED))
+                            .child("GGG OAuth Client ID (optional — enter your own registered client ID):"),
+                    )
+                    .child(
+                        div()
+                            .id("set-oauth-cid")
+                            .track_focus(&self.oauth_client_id_focus)
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(0x0d0b09))
+                            .border_1()
+                            .border_color(rgb(if cid_focused { GOLD } else { BORDER }))
+                            .flex()
+                            .items_center()
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.focus(&this.oauth_client_id_focus);
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if handle_text_input_key(ev, &mut this.oauth_client_id_buf, window, cx) {
+                                    this.save_oauth_pob_inputs(cx);
+                                }
+                            }))
+                            .child(if self.oauth_client_id_buf.is_empty() {
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(DIM))
+                                    .child("Not configured (click to type or Ctrl+V paste)")
+                            } else {
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(TEXT))
+                                    .child(self.oauth_client_id_buf.clone())
+                            }),
+                    ),
             )
             .child(
                 div()
                     .flex()
-                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(120.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Redirect Port:"))
+                            .child(
+                                div()
+                                    .id("set-oauth-port")
+                                    .track_focus(&self.oauth_port_focus)
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(0x0d0b09))
+                                    .border_1()
+                                    .border_color(rgb(if port_focused { GOLD } else { BORDER }))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_text()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        window.focus(&this.oauth_port_focus);
+                                        cx.notify();
+                                    }))
+                                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                        if handle_text_input_key(ev, &mut this.oauth_port_buf, window, cx) {
+                                            this.save_oauth_pob_inputs(cx);
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(TEXT))
+                                            .child(self.oauth_port_buf.clone()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Callback Path:"))
+                            .child(
+                                div()
+                                    .id("set-oauth-path")
+                                    .track_focus(&self.oauth_path_focus)
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(0x0d0b09))
+                                    .border_1()
+                                    .border_color(rgb(if path_focused { GOLD } else { BORDER }))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_text()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        window.focus(&this.oauth_path_focus);
+                                        cx.notify();
+                                    }))
+                                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                        if handle_text_input_key(ev, &mut this.oauth_path_buf, window, cx) {
+                                            this.save_oauth_pob_inputs(cx);
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(TEXT))
+                                            .child(self.oauth_path_buf.clone()),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(DIM))
+                    .child(format!("Callback URI: {preview_uri}")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("pob2.exe Path (leave blank to auto-detect):"))
+                    .child(
+                        div()
+                            .id("set-pob2-exe")
+                            .track_focus(&self.pob2_exe_focus)
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(0x0d0b09))
+                            .border_1()
+                            .border_color(rgb(if exe_focused { GOLD } else { BORDER }))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .cursor_text()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                window.focus(&this.pob2_exe_focus);
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if handle_text_input_key(ev, &mut this.pob2_exe_buf, window, cx) {
+                                    this.save_oauth_pob_inputs(cx);
+                                }
+                            }))
+                            .child(if self.pob2_exe_buf.is_empty() {
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(DIM))
+                                    .child(
+                                        self.snap
+                                            .pob2_exe_detected
+                                            .as_deref()
+                                            .map(|p| format!("Auto: {p}"))
+                                            .unwrap_or_else(|| "Not found — paste path to pob2.exe".into()),
+                                    )
+                            } else {
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(TEXT))
+                                    .child(self.pob2_exe_buf.clone())
+                            }),
+                    ),
+            )
+            .child(path_readout_row(
+                "Data Dir",
+                &self.state_dir.display().to_string(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
                     .child(poe_btn("set-open-data").child("Open Data Folder").on_click(
                         cx.listener(|this, _, _, _| {
                             let _ = this.cmd_tx.send(WebCmd::OpenDataFolder);
                         }),
-                    )),
+                    ))
+                    .child(
+                        poe_primary_btn("set-save-oauth", "Save OAuth & PoB2").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.save_oauth_pob_inputs(cx);
+                            }),
+                        ),
+                    ),
             );
 
         // Full-width Hotkeys Reference card with beveled <kbd> keycaps
@@ -4254,9 +5230,9 @@ impl LedgerApp {
                     .grid_cols(4)
                     .gap(px(10.0))
                     .child(hotkey_tile(active_scan_key.keycap_parts(), "Scan Stash & Bag", "1 manual screen capture -> price overlay & ledger"))
+                    .child(hotkey_tile(&["Ctrl", "C"], "Instant Upgrade Sim", "1 clipboard read -> pob2 DPS/EHP/Red-Flag card"))
                     .child(hotkey_tile(&["WASD", "Esc"], "Dismiss Overlay", "Auto-clears on movement, click-to-move, Esc, or zone"))
-                    .child(hotkey_tile(&["Alt", "F"], "Enable / Hide HUD", "Pause or resume the Direct2D overlay"))
-                    .child(hotkey_tile(&["Alt", "C"], "Rare Upgrade Check", "1 clipboard read -> Trade2 + optional PoB2 delta")),
+                    .child(hotkey_tile(&["Alt", "F"], "Enable / Hide HUD", "Pause or resume the Direct2D overlay")),
             );
 
         div()
@@ -4414,10 +5390,11 @@ impl Render for LedgerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_body = match self.active_tab {
             ActiveTab::Stash => self.render_stash_tab(window, cx),
+            ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
             ActiveTab::Runs => self.render_runs_tab(cx),
-            ActiveTab::Settings => self.render_settings_tab(cx),
+            ActiveTab::Settings => self.render_settings_tab(window, cx),
         };
 
         let mut root = div()
@@ -4983,6 +5960,65 @@ fn read_diag_summary(path: &Path) -> Vec<(String, String)> {
     std::fs::read_to_string(path)
         .map(|raw| parse_diag_summary_json(&raw))
         .unwrap_or_default()
+}
+
+fn handle_text_input_key(
+    ev: &KeyDownEvent,
+    buf: &mut String,
+    window: &mut Window,
+    cx: &mut Context<LedgerApp>,
+) -> bool {
+    let ks = &ev.keystroke;
+    if ks.modifiers.control && ks.key.eq_ignore_ascii_case("v") {
+        if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            buf.push_str(txt.trim());
+            cx.notify();
+        }
+        cx.stop_propagation();
+        return false;
+    }
+    if ks.modifiers.control && ks.key.eq_ignore_ascii_case("a") {
+        buf.clear();
+        cx.notify();
+        cx.stop_propagation();
+        return false;
+    }
+    match ks.key.as_str() {
+        "enter" => {
+            cx.stop_propagation();
+            return true;
+        }
+        "backspace" => {
+            if ks.modifiers.control {
+                buf.clear();
+            } else {
+                buf.pop();
+            }
+            cx.notify();
+            cx.stop_propagation();
+        }
+        "escape" => {
+            window.blur();
+            cx.notify();
+            cx.stop_propagation();
+        }
+        "space" if !ks.modifiers.control && !ks.modifiers.alt => {
+            buf.push(' ');
+            cx.notify();
+            cx.stop_propagation();
+        }
+        _ if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+            if let Some(ch) = ks.key_char.as_deref()
+                && !ch.chars().any(char::is_control)
+            {
+                buf.push_str(ch);
+                cx.notify();
+                cx.stop_propagation();
+            }
+        }
+        _ => {}
+    }
+    false
 }
 
 #[cfg(test)]

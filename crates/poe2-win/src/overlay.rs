@@ -829,6 +829,161 @@ pub mod win {
                         .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 }
 
+                // Compact Direct2D Upgrade Card anchored near the Ctrl+C cursor position
+                if let Some(ref card) = scene.upgrade_card {
+                    let (verdict_label, accent_hex) = match card.verdict {
+                        poe2_core::models::UpgradeVerdict::Upgrade => ("UPGRADE", "#4df273"),
+                        poe2_core::models::UpgradeVerdict::Sidegrade => ("SIDEGRADE", "#fff078"),
+                        poe2_core::models::UpgradeVerdict::Downgrade => ("DOWNGRADE", "#f26464"),
+                        poe2_core::models::UpgradeVerdict::Equipped => ("EQUIPPED", "#66d9ff"),
+                    };
+                    let card_w = 340.0 * s;
+                    let has_deltas = card.life_delta.abs() >= 1.0 || card.es_delta.abs() >= 1.0;
+                    let flags_n = card.red_flags.len().min(2);
+                    let card_h = (74.0
+                        + if has_deltas { 18.0 } else { 0.0 }
+                        + (flags_n as f32) * 18.0)
+                        * s;
+
+                    let local_x = (card.anchor_x - scene.screen.x) as f32;
+                    let local_y = (card.anchor_y - scene.screen.y) as f32;
+                    let mut left = local_x + 26.0 * s;
+                    if left + card_w + 12.0 * s > self.width as f32 {
+                        left = (local_x - card_w - 26.0 * s).max(12.0 * s);
+                    }
+                    let top = (local_y - card_h * 0.5)
+                        .clamp(12.0 * s, (self.height as f32 - card_h - 12.0 * s).max(12.0 * s));
+
+                    let rect = D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + card_w,
+                        bottom: top + card_h,
+                    };
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: 6.0 * s,
+                        radiusY: 6.0 * s,
+                    };
+                    self.d2d_ctx.FillRoundedRectangle(&rr, &self.plate_bg_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color(accent_hex, 0.85));
+                    self.d2d_ctx
+                        .DrawRoundedRectangle(&rr, &self.dynamic_brush, 1.5 * s, None);
+
+                    // Row 1: Verdict + Slot + Timing
+                    let hdr = format!(
+                        "{verdict_label}  ·  {}  ({}ms)",
+                        card.slot, card.elapsed_ms
+                    );
+                    let hdr_w: Vec<u16> = hdr.encode_utf16().collect();
+                    let hdr_r = D2D_RECT_F {
+                        left: rect.left + 12.0 * s,
+                        top: rect.top + 8.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: rect.top + 28.0 * s,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(accent_hex, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &hdr_w,
+                        &self.fmt_summary,
+                        &hdr_r,
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    // Row 2: Item Title · Build Name
+                    let sub = format!("{}  —  {}", card.item_title, card.build_name);
+                    let sub_w: Vec<u16> = sub.encode_utf16().collect();
+                    let sub_r = D2D_RECT_F {
+                        left: rect.left + 12.0 * s,
+                        top: rect.top + 28.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: rect.top + 48.0 * s,
+                    };
+                    self.d2d_ctx.DrawText(
+                        &sub_w,
+                        &self.fmt_small,
+                        &sub_r,
+                        &self.low_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    // Row 3: DPS % · EHP %
+                    let metrics = if card.verdict == poe2_core::models::UpgradeVerdict::Equipped {
+                        "Matches item currently equipped in build".to_string()
+                    } else {
+                        format!("DPS {:+.1}%   ·   EHP {:+.1}%", card.dps_pct, card.ehp_pct)
+                    };
+                    let met_w: Vec<u16> = metrics.encode_utf16().collect();
+                    let met_r = D2D_RECT_F {
+                        left: rect.left + 12.0 * s,
+                        top: rect.top + 48.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: rect.top + 68.0 * s,
+                    };
+                    self.d2d_ctx.DrawText(
+                        &met_w,
+                        &self.fmt_med,
+                        &met_r,
+                        &self.white_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    let mut cur_y = rect.top + 68.0 * s;
+                    if has_deltas {
+                        let mut parts = Vec::new();
+                        if card.life_delta.abs() >= 1.0 {
+                            parts.push(format!("Life {:+.0}", card.life_delta));
+                        }
+                        if card.es_delta.abs() >= 1.0 {
+                            parts.push(format!("ES {:+.0}", card.es_delta));
+                        }
+                        let dtxt = parts.join("   ·   ");
+                        let dw: Vec<u16> = dtxt.encode_utf16().collect();
+                        let dr = D2D_RECT_F {
+                            left: rect.left + 12.0 * s,
+                            top: cur_y,
+                            right: rect.right - 12.0 * s,
+                            bottom: cur_y + 18.0 * s,
+                        };
+                        self.d2d_ctx.DrawText(
+                            &dw,
+                            &self.fmt_small,
+                            &dr,
+                            &self.low_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                        cur_y += 18.0 * s;
+                    }
+
+                    if flags_n > 0 {
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ff6b6b", 1.0));
+                        for rf in card.red_flags.iter().take(2) {
+                            let ft = format!("! {rf}");
+                            let fw: Vec<u16> = ft.encode_utf16().collect();
+                            let fr = D2D_RECT_F {
+                                left: rect.left + 12.0 * s,
+                                top: cur_y,
+                                right: rect.right - 12.0 * s,
+                                bottom: cur_y + 18.0 * s,
+                            };
+                            self.d2d_ctx.DrawText(
+                                &fw,
+                                &self.fmt_small,
+                                &fr,
+                                &self.dynamic_brush,
+                                Default::default(),
+                                Default::default(),
+                            );
+                            cur_y += 18.0 * s;
+                        }
+                    }
+                }
+
                 let end_res = self.d2d_ctx.EndDraw(None, None);
                 self.d2d_ctx.SetTarget(None);
                 end_res?;

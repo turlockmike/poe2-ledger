@@ -80,6 +80,8 @@ pub enum HotkeyAction {
     ExactPrice,
     /// Read clipboard once for rare valuation / PoB2 upgrade check (`Alt+C`).
     CheckRareClipboard,
+    /// Manual `Ctrl+C` in PoE2 — triggers 1 clipboard read after short settle for instant `pob2-core` upgrade sim.
+    CopyItemObserved { x: i32, y: i32 },
     /// `Esc` pressed — immediately clear overlay without reading the screen.
     EscapeObserved,
     /// Character movement key pressed (`WASD`, arrows, `Space`) — immediately clear overlay.
@@ -181,8 +183,14 @@ impl KeyEdgeTracker {
         if snap.d && !self.prev_d && snap.alt && !snap.shift {
             out.push(HotkeyAction::ExactPrice);
         }
-        if snap.c && !self.prev_c && snap.alt && !snap.shift {
+        if snap.c && !self.prev_c && snap.alt && !snap.shift && !snap.ctrl {
             out.push(HotkeyAction::CheckRareClipboard);
+        }
+        if snap.c && !self.prev_c && snap.ctrl && !snap.alt && !snap.shift {
+            out.push(HotkeyAction::CopyItemObserved {
+                x: snap.cursor_pos.0,
+                y: snap.cursor_pos.1,
+            });
         }
         if snap.esc && !self.prev_esc {
             out.push(HotkeyAction::EscapeObserved);
@@ -486,6 +494,45 @@ mod tests {
                 .step_snapshot(KeyPollSnapshot {
                     lbutton: true,
                     cursor_pos: (1290, 725),
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ctrl_c_emits_copy_item_once_with_cursor_and_never_fires_movement() {
+        let mut tracker = KeyEdgeTracker::default();
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                ctrl: true,
+                c: true,
+                cursor_pos: (1440, 620),
+                ..Default::default()
+            }),
+            vec![HotkeyAction::CopyItemObserved { x: 1440, y: 620 }]
+        );
+        // Holding Ctrl+C does not repeat
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    ctrl: true,
+                    c: true,
+                    cursor_pos: (1440, 620),
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        // Release
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+        // Ctrl+Alt+C should NOT fire CopyItemObserved or CheckRareClipboard
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    ctrl: true,
+                    alt: true,
+                    c: true,
+                    cursor_pos: (1440, 620),
                     ..Default::default()
                 })
                 .is_empty()

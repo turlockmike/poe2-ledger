@@ -795,6 +795,8 @@ pub struct Settings {
     pub auto_stash: bool,
     pub auto_map_runs: bool,
     pub enable_rare_check: bool,
+    /// Run a local `pob2-core` upgrade sim on manual `Ctrl+C` in PoE2 (1 clipboard read per press).
+    pub enable_ctrl_c_sim: bool,
     pub tooltip_cutout: bool,
     pub start_minimized: bool,
     pub price_refresh_minutes: u32,
@@ -807,6 +809,12 @@ pub struct Settings {
     pub state_directory: String,
     pub pob2_exe: Option<String>,
     pub pob2_build_xml: Option<String>,
+    /// User-supplied GGG OAuth 2.1 `client_id` (empty by default; never hardcoded).
+    pub oauth_client_id: Option<String>,
+    /// Localhost callback port for GGG OAuth 2.1 PKCE (default 47822).
+    pub oauth_redirect_port: u16,
+    /// Localhost callback path for GGG OAuth 2.1 PKCE (default `/oauth/callback`).
+    pub oauth_redirect_path: String,
     pub theme: HudTheme,
 }
 
@@ -827,6 +835,7 @@ impl Default for Settings {
             auto_stash: true,
             auto_map_runs: true,
             enable_rare_check: true,
+            enable_ctrl_c_sim: true,
             tooltip_cutout: true,
             start_minimized: false,
             price_refresh_minutes: 5,
@@ -839,6 +848,9 @@ impl Default for Settings {
             state_directory: String::new(),
             pob2_exe: None,
             pob2_build_xml: None,
+            oauth_client_id: None,
+            oauth_redirect_port: 47822,
+            oauth_redirect_path: "/oauth/callback".into(),
             theme: HudTheme::default(),
         }
     }

@@ -9,6 +9,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod build_worker;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
@@ -566,6 +567,25 @@ fn run_hud_worker(
         .find(|i| i.name_en == "Divine Orb")
         .map(|i| data_dir.join("catalog").join(&i.image));
 
+    let (build_evt_tx, build_evt_rx) = mpsc::channel::<build_worker::BuildEvt>();
+    let init_pob2_exe_str = pob2_exe
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| engine.settings.pob2_exe.clone());
+    let init_build_xml_str = build_xml
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| engine.settings.pob2_build_xml.clone());
+    let build_req_tx = build_worker::spawn_build_worker(
+        state_dir.clone(),
+        init_pob2_exe_str,
+        init_build_xml_str,
+        engine.settings.oauth_client_id.clone(),
+        engine.settings.oauth_redirect_port,
+        engine.settings.oauth_redirect_path.clone(),
+        build_evt_tx,
+    )?;
+
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::new(ScanKey::parse(&engine.settings.scan_key));
     let mut win_tracker = WindowTracker::new();
@@ -580,6 +600,8 @@ fn run_hud_worker(
     let mut last_tray_status: Option<(bool, bool)> = None;
     let mut last_draw_ms: Option<u64> = None;
     let mut diag_seq: u64 = 0;
+    let mut pending_ctrl_c: Option<(Instant, i32, i32)> = None;
+    let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -593,6 +615,7 @@ fn run_hud_worker(
     loop {
         if shutdown_flag.load(Ordering::Acquire) {
             tracing::info!("shutting down poe2-ledger worker via shutdown flag");
+            let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
             if let Some(h) = &mut hud {
                 h.clear();
             }
@@ -707,6 +730,7 @@ fn run_hud_worker(
                     engine.settings.auto_stash = payload.auto_stash;
                     engine.settings.auto_map_runs = payload.auto_map_runs;
                     engine.settings.enable_rare_check = payload.enable_rare_check;
+                    engine.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
                     engine.settings.tooltip_cutout = payload.tooltip_cutout;
                     engine.settings.trade_in_person = payload.trade_in_person;
                     engine.settings.start_minimized = payload.start_minimized;
@@ -718,7 +742,23 @@ fn run_hud_worker(
                         payload.price_refresh_minutes.clamp(1, 60);
                     engine.settings.pob2_exe = payload.pob2_exe;
                     engine.settings.pob2_build_xml = payload.pob2_build_xml;
+                    engine.settings.oauth_client_id = payload.oauth_client_id;
+                    engine.settings.oauth_redirect_port = payload.oauth_redirect_port;
+                    engine.settings.oauth_redirect_path = payload.oauth_redirect_path;
                     ocr.set_language(&engine.settings.language);
+                    let _ = build_req_tx.send(build_worker::BuildReq::Configure {
+                        pob2_exe: pob2_exe
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .or_else(|| engine.settings.pob2_exe.clone()),
+                        build_xml: build_xml
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .or_else(|| engine.settings.pob2_build_xml.clone()),
+                        oauth_client_id: engine.settings.oauth_client_id.clone(),
+                        oauth_redirect_port: engine.settings.oauth_redirect_port,
+                        oauth_redirect_path: engine.settings.oauth_redirect_path.clone(),
+                    });
 
                     if payload.league != league {
                         tracing::info!(
@@ -754,8 +794,40 @@ fn run_hud_worker(
                         "updated live settings"
                     );
                 }
+                WebCmd::LoadBuildFile(path) => {
+                    engine.settings.pob2_build_xml = Some(path.display().to_string());
+                    let _ = engine.settings.save_atomic(&settings_path);
+                    let _ = build_req_tx.send(build_worker::BuildReq::LoadFile(path));
+                }
+                WebCmd::LoadBuildCode { code, name } => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::LoadCode { code, name });
+                }
+                WebCmd::RefreshLocalBuilds => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::RefreshLocalBuilds);
+                }
+                WebCmd::EquipLastSimItem => {
+                    if let Some(ref sim) = last_item_sim {
+                        let _ = build_req_tx.send(build_worker::BuildReq::EquipItem {
+                            slot: sim.card.slot.clone(),
+                            item_text: sim.raw_item_text.clone(),
+                        });
+                    }
+                }
+                WebCmd::OAuthConnect => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::OAuthConnect);
+                }
+                WebCmd::OAuthDisconnect => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::OAuthDisconnect);
+                }
+                WebCmd::OAuthRefreshCharacters => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::OAuthRefreshCharacters);
+                }
+                WebCmd::OAuthImportCharacter(name) => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::OAuthImportCharacter(name));
+                }
                 WebCmd::Quit => {
                     tracing::info!("shutting down poe2-ledger worker");
+                    let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
                     if let Some(h) = &mut hud {
                         h.clear();
                     }
@@ -897,6 +969,13 @@ fn run_hud_worker(
                         }
                     }
                 }
+                HotkeyAction::CopyItemObserved { x, y }
+                    if poe_in_front && enabled && engine.settings.enable_ctrl_c_sim =>
+                {
+                    // Allow ~45ms for PoE2 to finish writing the copied item to the clipboard,
+                    // then read the clipboard strictly ONCE for this manual Ctrl+C press.
+                    pending_ctrl_c = Some((Instant::now() + Duration::from_millis(45), x, y));
+                }
                 HotkeyAction::EscapeObserved
                     if poe_in_front && (hud_visible || engine.has_active_scene()) =>
                 {
@@ -946,6 +1025,133 @@ fn run_hud_worker(
                 }
             }
             engine.clear_active_stash();
+        }
+
+        // Fire delayed single clipboard read after manual Ctrl+C in PoE2 (strictly 1 read/press)
+        if let Some((due, cx, cy)) = pending_ctrl_c
+            && Instant::now() >= due
+        {
+            pending_ctrl_c = None;
+            if poe_in_front
+                && let Some(txt) = read_clipboard_text()
+                && parse_clipboard_item(&txt).is_some()
+            {
+                let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
+                    item_text: txt,
+                    cursor_x: cx,
+                    cursor_y: cy,
+                });
+            }
+        }
+
+        // Drain build/sim/OAuth events from the warm pob2 worker
+        while let Ok(ev) = build_evt_rx.try_recv() {
+            match ev {
+                build_worker::BuildEvt::Pob2ExeDetected(exe) => {
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.pob2_exe_detected = exe;
+                    }
+                }
+                build_worker::BuildEvt::LocalBuilds(builds) => {
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.local_builds = builds;
+                    }
+                }
+                build_worker::BuildEvt::BuildLoaded(build_snap) => {
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.active_build = Some(*build_snap);
+                    }
+                }
+                build_worker::BuildEvt::Status(msg) => {
+                    tracing::info!(status = %msg, "build worker status");
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.build_status = Some(msg);
+                    }
+                }
+                build_worker::BuildEvt::OAuthState {
+                    connected,
+                    username,
+                    characters,
+                    busy,
+                } => {
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.oauth_connected = connected;
+                        snap.oauth_username = username;
+                        snap.oauth_characters = characters;
+                        snap.oauth_busy = busy;
+                    }
+                }
+                build_worker::BuildEvt::ItemSimReady(outcome) => {
+                    last_item_sim = Some((*outcome).clone());
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.last_item_sim = Some((*outcome).clone());
+                    }
+                    if enabled
+                        && let Some(ref win) = current_win
+                        && win.visible_unobstructed
+                    {
+                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                            let view = poe2_core::models::GameView::new(
+                                win.client_box.width,
+                                win.client_box.height,
+                            );
+                            poe2_core::models::HudScene {
+                                screen: win.client_box,
+                                scale: view.scale,
+                                crop_left: view.crop_left,
+                                labels: Vec::new(),
+                                summary_lines: Vec::new(),
+                                summary_anchor: None,
+                                cutouts: Vec::new(),
+                                upgrade_card: None,
+                                theme: engine.settings.theme.clone(),
+                            }
+                        });
+                        scene.upgrade_card = Some(outcome.card.clone());
+                        if hud.is_none() {
+                            let ready_to_create = hud_retry_after
+                                .is_none_or(|retry_at| Instant::now() >= retry_at);
+                            if ready_to_create {
+                                match CompositionHud::create(
+                                    win.client_box,
+                                    div_icon_path.as_deref(),
+                                ) {
+                                    Ok(created) => {
+                                        hud = Some(created);
+                                        hud_retry_after = None;
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "HUD create failed for upgrade card");
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(h) = &mut hud {
+                            if let Err(e) = h.draw(&scene) {
+                                tracing::warn!(error = %e, "HUD draw failed for upgrade card");
+                                hud = None;
+                                hud_visible = false;
+                                hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                            } else {
+                                hud_visible = true;
+                                if let Ok(mut snap) = web_snap.lock() {
+                                    snap.hud_visible = true;
+                                }
+                                tracing::info!(
+                                    slot = %outcome.card.slot,
+                                    verdict = ?outcome.card.verdict,
+                                    dps_pct = outcome.card.dps_pct,
+                                    ehp_pct = outcome.card.ehp_pct,
+                                    ms = outcome.card.elapsed_ms,
+                                    "drew Ctrl+C upgrade card"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Sync System Tray tooltip & toggle menu label whenever status changes

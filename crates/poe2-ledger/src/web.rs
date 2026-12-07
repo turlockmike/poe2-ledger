@@ -7,6 +7,8 @@
 //! - Per-Map Runs ledger (`runs.jsonl`) with expandable waystone/tablet/loot-delta drawers
 
 use chrono::{DateTime, Utc};
+use poe2_core::oauth::GggCharacterEntry;
+use poe2_core::pob2_bridge::{BuildFileEntry, ItemSimOutcome, LoadedBuildSnapshot};
 use poe2_core::state::{HudTheme, MapRunRecord, PlayerState, Settings, StashHistoryPoint};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -50,6 +52,14 @@ fn default_auto_ms() -> u64 {
     200
 }
 
+fn default_oauth_port() -> u16 {
+    47822
+}
+
+fn default_oauth_path() -> String {
+    "/oauth/callback".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdatePayload {
@@ -61,6 +71,8 @@ pub struct SettingsUpdatePayload {
     pub auto_map_runs: bool,
     pub enable_rare_check: bool,
     #[serde(default = "default_true")]
+    pub enable_ctrl_c_sim: bool,
+    #[serde(default = "default_true")]
     pub tooltip_cutout: bool,
     pub trade_in_person: bool,
     pub start_minimized: bool,
@@ -71,6 +83,12 @@ pub struct SettingsUpdatePayload {
     pub price_refresh_minutes: u32,
     pub pob2_exe: Option<String>,
     pub pob2_build_xml: Option<String>,
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    #[serde(default = "default_oauth_port")]
+    pub oauth_redirect_port: u16,
+    #[serde(default = "default_oauth_path")]
+    pub oauth_redirect_path: String,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +100,14 @@ pub enum WebCmd {
     OpenDataFolder,
     UpdateTheme(ThemeUpdatePayload),
     UpdateSettings(SettingsUpdatePayload),
+    LoadBuildFile(PathBuf),
+    LoadBuildCode { code: String, name: Option<String> },
+    RefreshLocalBuilds,
+    EquipLastSimItem,
+    OAuthConnect,
+    OAuthDisconnect,
+    OAuthRefreshCharacters,
+    OAuthImportCharacter(String),
     Quit,
 }
 
@@ -107,6 +133,15 @@ pub struct CompanionSnapshot {
     pub state: PlayerState,
     pub history: Vec<StashHistoryPoint>,
     pub recent_runs: Vec<MapRunRecord>,
+    pub pob2_exe_detected: Option<String>,
+    pub local_builds: Vec<BuildFileEntry>,
+    pub active_build: Option<LoadedBuildSnapshot>,
+    pub last_item_sim: Option<ItemSimOutcome>,
+    pub build_status: Option<String>,
+    pub oauth_connected: bool,
+    pub oauth_username: Option<String>,
+    pub oauth_characters: Vec<GggCharacterEntry>,
+    pub oauth_busy: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -471,9 +506,11 @@ fn handle_client(
                 let league_changed = guard.league != payload.league;
                 guard.settings.league = Some(payload.league.clone());
                 guard.settings.language = payload.language.clone();
+                guard.settings.scan_key = payload.scan_key.clone();
                 guard.settings.auto_stash = payload.auto_stash;
                 guard.settings.auto_map_runs = payload.auto_map_runs;
                 guard.settings.enable_rare_check = payload.enable_rare_check;
+                guard.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
                 guard.settings.tooltip_cutout = payload.tooltip_cutout;
                 guard.settings.trade_in_person = payload.trade_in_person;
                 guard.settings.start_minimized = payload.start_minimized;
@@ -483,6 +520,9 @@ fn handle_client(
                 guard.settings.price_refresh_minutes = payload.price_refresh_minutes;
                 guard.settings.pob2_exe = payload.pob2_exe.clone();
                 guard.settings.pob2_build_xml = payload.pob2_build_xml.clone();
+                guard.settings.oauth_client_id = payload.oauth_client_id.clone();
+                guard.settings.oauth_redirect_port = payload.oauth_redirect_port;
+                guard.settings.oauth_redirect_path = payload.oauth_redirect_path.clone();
                 if league_changed {
                     guard.league = payload.league.clone();
                     guard.prices_refreshing = true;
@@ -655,6 +695,27 @@ fn validate_and_normalize_settings(p: &mut SettingsUpdatePayload) -> Result<(), 
     }
     p.pob2_exe = normalize_optional_path(p.pob2_exe.take())?;
     p.pob2_build_xml = normalize_optional_path(p.pob2_build_xml.take())?;
+    p.oauth_client_id = p
+        .oauth_client_id
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref cid) = p.oauth_client_id
+        && (cid.chars().count() > 128 || cid.chars().any(char::is_control))
+    {
+        return Err("oauthClientId must be printable and <= 128 characters");
+    }
+    if p.oauth_redirect_port == 0 {
+        p.oauth_redirect_port = default_oauth_port();
+    }
+    let clean_path = p.oauth_redirect_path.trim().to_string();
+    p.oauth_redirect_path = if clean_path.is_empty() {
+        default_oauth_path()
+    } else if clean_path.starts_with('/') {
+        clean_path
+    } else {
+        format!("/{clean_path}")
+    };
     Ok(())
 }
 
@@ -937,6 +998,7 @@ mod tests {
             auto_stash: true,
             auto_map_runs: true,
             enable_rare_check: true,
+            enable_ctrl_c_sim: true,
             tooltip_cutout: true,
             trade_in_person: false,
             start_minimized: false,
@@ -945,6 +1007,9 @@ mod tests {
             price_refresh_minutes: 5,
             pob2_exe: None,
             pob2_build_xml: None,
+            oauth_client_id: None,
+            oauth_redirect_port: 47822,
+            oauth_redirect_path: "/oauth/callback".to_string(),
         }
     }
 
