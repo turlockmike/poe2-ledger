@@ -1043,7 +1043,7 @@ pub fn filter_new_or_worsened_flags(
                         )
                     }
                 } else {
-                    format!("{label} {:.0}% (-{:.0}% under cap · 0% spare overcap)", val, deficit)
+                    format!("{label} {:.0}% (-{:.0}% under cap)", val, deficit)
                 }
             }
             "attribute_unmet" => format!("{stat} {:.0} / {:.0} needed", val, lim),
