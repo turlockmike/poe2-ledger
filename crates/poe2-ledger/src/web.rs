@@ -38,11 +38,25 @@ fn default_true() -> bool {
     true
 }
 
+fn default_scan_key() -> String {
+    "~".to_string()
+}
+
+fn default_glance_ms() -> u64 {
+    50
+}
+
+fn default_auto_ms() -> u64 {
+    200
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsUpdatePayload {
     pub league: String,
     pub language: String,
+    #[serde(default = "default_scan_key")]
+    pub scan_key: String,
     pub auto_stash: bool,
     pub auto_map_runs: bool,
     pub enable_rare_check: bool,
@@ -50,7 +64,9 @@ pub struct SettingsUpdatePayload {
     pub tooltip_cutout: bool,
     pub trade_in_person: bool,
     pub start_minimized: bool,
+    #[serde(default = "default_glance_ms")]
     pub glance_interval_ms: u64,
+    #[serde(default = "default_auto_ms")]
     pub auto_interval_ms: u64,
     pub price_refresh_minutes: u32,
     pub pob2_exe: Option<String>,
@@ -625,6 +641,9 @@ fn validate_and_normalize_settings(p: &mut SettingsUpdatePayload) -> Result<(), 
     if !matches!(p.language.as_str(), "en" | "de") {
         return Err("language must be 'en' or 'de'");
     }
+    p.scan_key = poe2_win::input::ScanKey::parse(&p.scan_key)
+        .as_str()
+        .to_string();
     if !(40..=500).contains(&p.glance_interval_ms) {
         return Err("glanceIntervalMs must be between 40 and 500");
     }
@@ -914,6 +933,7 @@ mod tests {
         SettingsUpdatePayload {
             league: "Standard".to_string(),
             language: "en".to_string(),
+            scan_key: "~".to_string(),
             auto_stash: true,
             auto_map_runs: true,
             enable_rare_check: true,

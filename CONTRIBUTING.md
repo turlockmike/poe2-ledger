@@ -8,7 +8,7 @@ This guide documents the workspace architecture, testing workflow, and key invar
 |---|---|---|
 | `poe2-cv` | `crates/poe2-cv` | Pure-Rust image/CV primitives (`ImageBgr`, `ImageGray`, resize, connected components, direct + `rustfft` 2D normalized cross-correlation). |
 | `poe2-core` | `crates/poe2-core` | Recognition & domain logic: `StashTabReader` (`stash.rs`), `StackDigitReader` (`stack_digits.rs`), `OccluderDetector` (`occluder.rs`), `OverlayEngine` (`engine.rs`), `PriceBook` / `NinjaClient` (`market.rs`), `PlayerState` / `HudTheme` / `Settings` / `MapRunTracker` (`state.rs`), `ClientLogTailer` (`client_log.rs`). |
-| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `InputActivityTracker` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
+| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `ScanKey` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
 | `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary: native GPU-accelerated GPUI companion window (`gpui_app.rs`, `gpui_charts.rs`, `theme_presets.rs`), dedicated Win32 System Tray thread (`tray-icon`), single-instance mutex, background scan worker (`main.rs`), and loopback HTTP API (`web.rs`). |
 | `poe2-ledger-cli` | `crates/poe2-ledger-cli` | Offline developer & inspection CLI (`scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`). |
 
@@ -57,8 +57,9 @@ Do not regress these verified constraints:
    - `gpui` must keep `features = ["windows-manifest"]` (dropping the ComCtl32 v6 manifest causes `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` on Windows startup).
    - Keep `diag/` 1440p screenshots lazy-loaded only while `ActiveTab::Diag` is active and release them when switching away so full-screen textures don't stay resident.
    - Closing the companion window hides it to the System Tray (`tray-icon` dedicated Win32 thread) rather than quitting; `poe2-ledger` has zero `msedgewebview2.exe` / WebView2 dependencies.
-6. **Combat-Map Zero-Capture & Zone Seeding (`crates/poe2-core/src/client_log.rs`, `crates/poe2-ledger/src/main.rs`):**
-   - While in a combat map (`engine.is_in_map() == true`) with no active HUD scene, the worker performs **zero screen captures** and only tails `Client.txt`.
+6. **GGG Developer Policy — Manual Capture Only (`crates/poe2-ledger/src/main.rs`, `crates/poe2-win/src/input.rs`, `crates/poe2-core/src/client_log.rs`):**
+   - Screen and clipboard reads may **only** run once per physical manual key press (`ScanKey`, default `~`, for `process_manual_scan`; `Alt+Shift+F` for single-capture diagnostics; `Alt+C` for clipboard rare check). Never add timer loops, hover loops, or background watchdog screen captures — guarded by `ggg_policy_manual_capture_only_invariant` in `main.rs`.
+   - Clearing the HUD uses zero-capture observers: `WASD`/arrow keys/`Space`, left-clicks outside `point_in_active_panels`, `Esc`, `Alt+F`, Alt-Tab (`!visible_unobstructed`), and `Client.txt` area transitions.
    - `ClientLogTailer::INITIAL_TAIL_BYTES` must stay large enough (`>= 2 MB`) to find the last `Generating level` line on mid-map launch, and `OverlayEngine::load` / `attach` must seed `state.current_zone` from `client_log.current_area`.
 7. **Catalog Art & Supported Panels (`data/`, `tools/optimize-assets.py`):**
    - Catalog icons under `data/catalog/images/` are `<= 84px` WebP with alpha (converted via `tools/optimize-assets.py`); `stash_parity.rs` verifies every path in `catalog.json` exists on disk.

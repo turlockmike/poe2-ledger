@@ -353,6 +353,47 @@ impl OverlayEngine {
         self.last_stash_sig = None;
         self.last_stash_cache = None;
         self.last_clean_stash = None;
+        self.last_inv_win = None;
+        self.last_inv_sig = None;
+        self.last_inv_tt_sig = None;
+        self.last_bag_sig = None;
+    }
+
+    /// Returns `true` if screen coordinate `(x, y)` lies inside the currently visible Stash item
+    /// grid or Inventory panel from the last scanned frame (zero screen capture).
+    /// Clicks outside these panels (e.g. click-to-move on the ground, stash `X` close button, or
+    /// switching stash tabs on the header bar) return `false` so the HUD clears immediately.
+    pub fn point_in_active_panels(&self, x: i32, y: i32) -> bool {
+        let Some(ref scene) = self.last_scene else {
+            return false;
+        };
+        if scene.scale <= 0.0 {
+            return false;
+        }
+        let ref_x = ((x - scene.screen.x - scene.crop_left) as f64 / scene.scale).round() as i32;
+        let ref_y = ((y - scene.screen.y) as f64 / scene.scale).round() as i32;
+
+        if let Some(stash) = self.active_stash_window() {
+            let b = stash.window_box;
+            if ref_x >= b.x - 16
+                && ref_x <= b.x + b.width + 16
+                && ref_y >= b.y
+                && ref_y <= b.y + b.height + 16
+            {
+                return true;
+            }
+        }
+        if let Some(ref inv) = self.last_inv_win {
+            let b = inv.panel;
+            if ref_x >= b.x - 16
+                && ref_x <= b.x + b.width + 16
+                && ref_y >= b.y
+                && ref_y <= b.y + b.height + 16
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn record_history_point(&mut self) {
@@ -369,10 +410,13 @@ impl OverlayEngine {
     }
 
     /// Poll `Client.txt` for map/hideout/AFK transitions and update rune chain & run ledger.
-    pub fn poll_client_log(&mut self, latest_bag: Option<&crate::occluder::BagSnapshot>) {
+    /// Returns `true` if an area transition occurred (so the live HUD can auto-clear immediately
+    /// without reading the screen).
+    pub fn poll_client_log(&mut self, latest_bag: Option<&crate::occluder::BagSnapshot>) -> bool {
         let Some(tailer) = &mut self.client_log else {
-            return;
+            return false;
         };
+        let mut area_changed = false;
         let events = tailer.poll();
         for ev in events {
             let prev_identity = self
@@ -380,6 +424,7 @@ impl OverlayEngine {
                 .active_map_identity()
                 .map(|(n, s)| (n.to_string(), s));
             if let LogEvent::Area(ref area) = ev {
+                area_changed = true;
                 self.state.current_zone = Some(area.area_name.clone());
                 if !area.is_haven {
                     let is_same_map = prev_identity
@@ -405,6 +450,19 @@ impl OverlayEngine {
                 );
             }
         }
+        area_changed
+    }
+
+    /// Process a single raw captured game frame from an explicit manual key press (e.g. `~`).
+    /// Bypasses background scan throttles so stash, inventory bag, and any visible waystone/tablet
+    /// tooltip are all read from this single capture (GGG policy: once per manual key press).
+    pub fn process_manual_scan(
+        &mut self,
+        raw_frame: &ImageBgr,
+        screen_box: PixelBox,
+        ocr: &dyn OcrProvider,
+    ) -> FrameOutcome {
+        self.process_frame_internal(raw_frame, screen_box, ocr, false, true)
     }
 
     /// Process a single raw captured game frame (any resolution) and produce the HUD outcome +
@@ -415,18 +473,27 @@ impl OverlayEngine {
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
     ) -> FrameOutcome {
-        self.process_frame_with_mode(raw_frame, screen_box, ocr, false)
+        self.process_frame_internal(raw_frame, screen_box, ocr, false, false)
     }
 
-    /// Process a frame with an optional `hover_only` hint (true when the user is only moving the
-    /// mouse without clicking/typing over an already-open stash tab, allowing tooltip cutout updates
-    /// in ~10-15ms without re-running full stash slot/digit OCR).
+    /// Process a frame with an optional `hover_only` hint (used by offline `simulate-hud` benches).
     pub fn process_frame_with_mode(
         &mut self,
         raw_frame: &ImageBgr,
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
         hover_only: bool,
+    ) -> FrameOutcome {
+        self.process_frame_internal(raw_frame, screen_box, ocr, hover_only, false)
+    }
+
+    fn process_frame_internal(
+        &mut self,
+        raw_frame: &ImageBgr,
+        screen_box: PixelBox,
+        ocr: &dyn OcrProvider,
+        hover_only: bool,
+        manual_scan: bool,
     ) -> FrameOutcome {
         let view = GameView::new(raw_frame.width as i32, raw_frame.height as i32);
         let frame_cow = view.normalize(raw_frame);
@@ -723,23 +790,23 @@ impl OverlayEngine {
             self.last_stash_cache = None;
         }
 
-        // 2. Throttled Inventory panel -> Waystone/Tablet tooltips + bag snapshot
+        // 2. Inventory panel -> Waystone/Tablet tooltips + bag snapshot
         // - Completely skipped while inside a combat map (no Waystone staging or hideout bag diff).
-        // - Never run on the same tick a stash tab switched.
-        // - Uses an ultra-fast ~0.02ms right-half pixel hash (`last_inv_sig`) to skip redundant FFTs
-        //   completely whenever the right side of the screen hasn't changed!
+        // - On an explicit manual scan (`~`), ALWAYS check inventory in the same single frame even
+        //   when stash also changed, bypassing background time throttles.
         let run_inv_checks = !self.is_in_map()
-            && !stash_changed
-            && (self.last_inv_locate.elapsed() >= std::time::Duration::from_millis(900)
-                || self.last_inv_win.is_some())
-            && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
-                || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2));
+            && (manual_scan
+                || (!stash_changed
+                    && (self.last_inv_locate.elapsed() >= std::time::Duration::from_millis(900)
+                        || self.last_inv_win.is_some())
+                    && (self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(450)
+                        || self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2))));
 
         let inv_found = if run_inv_checks {
             let right_x = (frame.width as f64 * 0.45) as i32;
             let inv_area = PixelBox::new(right_x, 40, frame.width as i32 - right_x, frame.height as i32 - 80);
             let inv_sig = region_hash(frame, inv_area);
-            if self.last_inv_sig == Some(inv_sig) {
+            if !manual_scan && self.last_inv_sig == Some(inv_sig) {
                 self.last_inv_win.clone()
             } else {
                 self.last_inv_locate = std::time::Instant::now();
@@ -758,8 +825,9 @@ impl OverlayEngine {
             let tt_box = PixelBox::new(ix, 40, iw, 980);
             let tt_sig = region_hash(frame, tt_box);
             if self.settings.auto_map_runs
-                && self.last_inv_tt_sig != Some(tt_sig)
-                && self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(650)
+                && (manual_scan
+                    || (self.last_inv_tt_sig != Some(tt_sig)
+                        && self.last_tooltip_scan.elapsed() >= std::time::Duration::from_millis(650)))
             {
                 self.last_tooltip_scan = std::time::Instant::now();
                 self.last_inv_tt_sig = Some(tt_sig);
@@ -800,11 +868,12 @@ impl OverlayEngine {
                 }
             }
 
-            // Passive hideout inventory scan at most once every 2s and only when bag pixels change
+            // Hideout inventory scan: always runs on manual scan (`~`), or throttled in offline mode
             let bag_box = PixelBox::new(inv_win.panel.x, inv_win.panel.y + 650, inv_win.panel.width, 380);
             let bag_sig = region_hash(frame, bag_box);
-            if self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2)
-                && self.last_bag_sig != Some(bag_sig)
+            if manual_scan
+                || (self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2)
+                    && self.last_bag_sig != Some(bag_sig))
             {
                 self.last_bag_scan = std::time::Instant::now();
                 self.last_bag_sig = Some(bag_sig);
@@ -835,18 +904,18 @@ impl OverlayEngine {
                                 "completed map run logged (hideout bag diff)"
                             );
                         }
-                        self.poll_client_log(Some(&bag));
+                        let _ = self.poll_client_log(Some(&bag));
                     } else {
-                        self.poll_client_log(None);
+                        let _ = self.poll_client_log(None);
                     }
                 } else {
-                    self.poll_client_log(None);
+                    let _ = self.poll_client_log(None);
                 }
             } else {
-                self.poll_client_log(None);
+                let _ = self.poll_client_log(None);
             }
         } else {
-            self.poll_client_log(None);
+            let _ = self.poll_client_log(None);
         }
 
         // 4. Session profit HUD summary line
@@ -1005,4 +1074,75 @@ fn region_hash(img: &ImageBgr, area: PixelBox) -> u64 {
         }
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_data_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data")
+    }
+
+    #[test]
+    fn point_in_active_panels_keeps_panel_clicks_and_dismisses_outside_clicks() {
+        let tmp = std::env::temp_dir().join(format!("poe2_engine_panels_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut engine = OverlayEngine::load(test_data_dir(), &tmp, Settings::default(), None)
+            .expect("engine load");
+
+        // 2560x1440 screen -> scale = 1.0 (matches REFERENCE_WIDTH=2560, REFERENCE_HEIGHT=1440)
+        let scale = 1.0;
+        engine.last_scene = Some(HudScene {
+            screen: PixelBox::new(0, 0, 2560, 1440),
+            scale,
+            crop_left: 0,
+            labels: Vec::new(),
+            summary_lines: Vec::new(),
+            summary_anchor: None,
+            cutouts: Vec::new(),
+            theme: engine.settings.theme.clone(),
+        });
+        engine.last_stash_cache = Some(CachedStashRender {
+            window: StashTabWindow {
+                kind: "Orbs".into(),
+                mode: UiMode::KeyboardMouse,
+                offset_x: 0,
+                offset_y: 0,
+                anchor_score: 0.95,
+                window_box: PixelBox::new(50, 205, 810, 785),
+            },
+            floor_value: 0.0,
+            tooltip_cutout: true,
+            labels: Vec::new(),
+            cutouts: Vec::new(),
+            summary_line: None,
+            summary_anchor: None,
+        });
+        engine.last_inv_win = Some(crate::occluder::InventoryWindow {
+            mode: UiMode::KeyboardMouse,
+            panel: PixelBox::new(1700, 110, 820, 1200),
+            score: 0.92,
+        });
+
+        // Click inside stash grid (ref 400, 500) -> stays open
+        assert!(engine.point_in_active_panels(400, 500));
+        // Click inside inventory panel (ref 2000, 700) -> stays open
+        assert!(engine.point_in_active_panels(2000, 700));
+        // Click stash X close button (838, 90 — above window_box) -> clears!
+        assert!(!engine.point_in_active_panels(838, 90));
+        // Click stash tab header bar (200, 150 — above window_box) -> clears!
+        assert!(!engine.point_in_active_panels(200, 150));
+        // Click open ground in middle of screen to walk (1280, 720) -> clears!
+        assert!(!engine.point_in_active_panels(1280, 720));
+
+        // After clearing active stash, no point matches
+        engine.clear_active_stash();
+        assert!(!engine.point_in_active_panels(400, 500));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

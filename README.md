@@ -2,20 +2,22 @@
 
 A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, and passive click-through price HUD for Windows, built in Rust.
 
-> **100% Passive:** `poe2-ledger` only reads pixels from the game window and `Client.txt`. It never injects clicks, keystrokes, or game memory reads.
+> **GGG Developer Policy Compliant & 100% Passive:** `poe2-ledger` performs **strictly 1 screen capture per manual key press** (default `~`, configurable) and **zero background screen or clipboard polling**. It never injects clicks, keystrokes, or game memory reads. Local `Client.txt` log tailing tracks map timing and zone transitions.
 
 ## Highlights
 
 - **Zero-flicker DirectComposition / Direct2D HUD (`poe2-ledger.exe`):** Click-through overlay excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never interferes with its own vision pass.
 - **Dual-corner slot pricing:** Draws total Divine value in the bottom-left corner and optional per-unit hints in the top-right corner, staying clear of PoE2's top-left stack counts and bottom-right tier badges.
-- **Pixel-exact tooltip cutout mask:** Detects hovered tooltips (and adjacent `[ALT] Inspect` / `[CTRL] Quick Move` pills) and punches transparent cutouts in Direct2D so price labels tuck cleanly underneath tooltips.
+- **On-demand single-key scan (`~`):** Press `~` (configurable: `~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`) while your stash or inventory is open to capture **1 frame** (~90–140 ms), draw slot prices + totals, and update your wealth ledger. Zero background screen captures when you aren't pressing the key.
+- **Instant zero-capture auto-dismiss:** Moving your character (`WASD`, arrow keys, `Space`, or click-to-move outside the stash/inventory panels), pressing `Esc` or `Alt+F`, Alt-Tabbing away, or changing zones (`Client.txt`) clears the overlay immediately without touching the screen.
+- **Tooltip cutout on scan:** Detects tooltips visible in the scanned frame (and adjacent `[ALT] Inspect` / `[CTRL] Quick Move` pills) and punches transparent cutouts in Direct2D.
 - **10 HUD color themes + custom thresholds (1–10 tiers):** Choose from 10 built-in themes (*PoE2 Default*, *Loot Filter*, *Mirror Tier*, *High Contrast*, *Emerald & Gold*, *Clean Ice*, *Vaal Blood*, *Breach Violet*, *Solar Amber*, *Colorblind Safe*) or add, rename, recolor, resize (`8–24 px`), and delete thresholds live with a 6-slot interactive simulator.
 - **Native GPU-Accelerated Companion App (GPUI + System Tray):**
   - **Stash Wealth Dashboard:** Stash Value Over Time chart (`history.jsonl`), interactive Value Breakdown by tab, Snapshot Details (`LIST` / grouped `STASHES`, dynamic tier filters, sorting, per-item mute), and per-league state isolation (`%LOCALAPPDATA%\poe2-ledger\leagues\<league>\`).
   - **Map Runs Ledger:** Automatic `Client.txt` area timing, hideout pause/resume, inventory diffing, and staged Waystone/Tablet mod tracking (`runs.jsonl`).
   - **Screenshots & Diagnostics:** With-HUD / Clean-Game native preview and live `diag/latest.json` frame metrics.
-  - **Live Settings:** League switcher, EN/DE OCR language, scan cadence, feature toggles, and optional `Alt+C` rare Trade2 + PoB2 upgrade checks — all auto-saved live.
-- **Low latency & instant startup:** Synchronous on-disk `poe.ninja` cache loads prices on Frame 1 (~1.5 s launch), backed by `CreateDIBSection` capture, hover-only cutout updates (~45 ms), sub-rect stash-close watchdog, and map-aware scan skipping.
+  - **Live Settings:** League switcher, configurable manual scan hotkey (`~` default), EN/DE OCR language, feature toggles, and optional `Alt+C` rare Trade2 + PoB2 upgrade checks — all auto-saved live.
+- **Zero idle capture overhead & instant startup:** Synchronous on-disk `poe.ninja` cache loads prices on Frame 1 (~1.5 s launch), backed by `CreateDIBSection` capture and near-0% idle CPU.
 
 ## Supported Game Panels
 
@@ -26,16 +28,17 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 
 1. Download the latest `poe2-ledger-<version>-win-x64.zip` from [Releases](https://github.com/turlockmike/poe2-ledger/releases) (or build from source below).
 2. Extract anywhere and run **`poe2-ledger.exe`**.
-3. Open your stash in Path of Exile 2 — prices appear automatically and update your Companion Dashboard (`http://127.0.0.1:47821`). Closing the Companion window minimizes it to the System Tray while the passive HUD stays active.
+3. Open your stash (or inventory) in Path of Exile 2 and press **`~`** (tilde/backtick, configurable in Settings) — prices appear immediately and update your Companion Dashboard (`http://127.0.0.1:47821`). Move your character, press `Esc`, or switch tabs/close stash to dismiss the overlay instantly. Closing the Companion window minimizes it to the System Tray.
 
 ### Hotkeys
 
 | Hotkey | Action |
 |---|---|
-| `Alt+F` | Toggle in-game HUD overlay on / off |
-| `Alt+Shift+F` | Save diagnostic snapshot (`latest.png`, `latest_hud.png`, `latest.json`) |
-| `Alt+D` | Exact live Trade2 price check on a hovered Waystone or Tablet tooltip |
-| `Alt+C` | Opt-in rare item Trade2 + PoB2 upgrade check (reads clipboard) |
+| `~` *(configurable)* | Manual screen scan — **1 capture** to price open stash tab, scan inventory bag, and update ledger |
+| `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
+| `Alt+F` | Enable / hide the in-game HUD overlay |
+| `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |
+| `Alt+C` | Opt-in rare item Trade2 + PoB2 upgrade check (**1 clipboard read** per press) |
 
 ## Offline CLI (`poe2-ledger-cli.exe`)
 
@@ -82,8 +85,9 @@ powershell -ExecutionPolicy Bypass -File tools/package-release.ps1
 ```
 Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SHA256SUMS.txt`, and runs `poe2-ledger.exe --selftest`.
 
-## Trust & Privacy
+## Trust, Policy Compliance & Privacy
 
+- **GGG Developer Policy compliant:** Strictly 1 screen or clipboard read per manual key press (`~` for screen scan, `Alt+Shift+F` for diagnostic snapshot, `Alt+C` for clipboard rare check) — zero background screen scraping, zero continuous OCR, and zero clipboard polling.
 - **Zero input / zero injection:** Never sends keys or mouse clicks, never touches game memory.
 - **Loopback-only local API:** Companion server binds `127.0.0.1` only with `Host` and `X-Poe2-Ledger: 1` CSRF checks on all `POST` endpoints.
 - **Local storage:** All settings, per-league state, logs, and diagnostics stay under `%LOCALAPPDATA%\poe2-ledger\`.

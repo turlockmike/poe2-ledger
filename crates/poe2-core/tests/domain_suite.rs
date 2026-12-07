@@ -707,3 +707,16 @@ fn client_log_seeds_mid_map_zone_across_large_tail_on_startup() {
     assert!(!area.is_haven);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn settings_scan_key_defaults_to_tilde_and_migrates_legacy_json() {
+    let def = Settings::default();
+    assert_eq!(def.scan_key, "~");
+
+    // Legacy settings.json without scanKey must deserialize cleanly with default "~"
+    let legacy_json = r#"{"league":"Dawn","toggleKey":"Alt+F","autoStash":true}"#;
+    let parsed: Settings = serde_json::from_str(legacy_json).expect("legacy Settings parse");
+    assert_eq!(parsed.scan_key, "~");
+    assert_eq!(parsed.league.as_deref(), Some("Dawn"));
+    assert!(parsed.auto_stash);
+}

@@ -25,6 +25,7 @@ use gpui::{
     prelude::*, px, relative, rgb, rgba,
 };
 use poe2_core::state::{HudTier, MAX_HUD_TIERS, PricedItemCount};
+use poe2_win::input::ScanKey;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -316,7 +317,7 @@ impl LedgerApp {
             search_focus,
             search_query: String::new(),
             expanded_color_tier: None,
-            diag_mode: DiagViewMode::Hud,
+            diag_mode: DiagViewMode::Raw,
             diag_loaded_seq: u64::MAX,
             diag_hud_image: None,
             diag_raw_image: None,
@@ -447,6 +448,7 @@ impl LedgerApp {
         let league_changed = self.snap.league != payload.league;
         self.snap.settings.league = Some(payload.league.clone());
         self.snap.settings.language = payload.language.clone();
+        self.snap.settings.scan_key = payload.scan_key.clone();
         self.snap.settings.auto_stash = payload.auto_stash;
         self.snap.settings.auto_map_runs = payload.auto_map_runs;
         self.snap.settings.enable_rare_check = payload.enable_rare_check;
@@ -482,6 +484,7 @@ impl LedgerApp {
         SettingsUpdatePayload {
             league: self.snap.league.clone(),
             language: s.language.clone(),
+            scan_key: s.scan_key.clone(),
             auto_stash: s.auto_stash,
             auto_map_runs: s.auto_map_runs,
             enable_rare_check: s.enable_rare_check,
@@ -3127,7 +3130,7 @@ impl LedgerApp {
             }
             DiagViewMode::Hud | DiagViewMode::Raw => {
                 let target = if self.diag_mode == DiagViewMode::Hud {
-                    self.diag_hud_image.as_ref()
+                    self.diag_hud_image.as_ref().or(self.diag_raw_image.as_ref())
                 } else {
                     self.diag_raw_image.as_ref()
                 };
@@ -4056,10 +4059,10 @@ impl LedgerApp {
 
         // Card 2: Active Features (with genuine 38×21 sliding pill toggle switches)
         let features: &[(&str, &str, bool)] = &[
-            ("Auto Stash Pricing", "Draw Divine overlays on specialty stash tabs", s.auto_stash),
-            ("Auto Map Runs Ledger", "Track Client.txt areas and bag loot deltas", s.auto_map_runs),
-            ("Tooltip Hover Cutout", "Carve hovered tooltips cleanly out of the HUD", s.tooltip_cutout),
-            ("Rare Check (Alt+C)", "Price copied rares via Trade2 + optional PoB2", s.enable_rare_check),
+            ("Stash Tab Pricing (on Scan)", "Draw Divine overlays on specialty stash tabs when triggered", s.auto_stash),
+            ("Map Runs Ledger (Client.txt)", "Track Client.txt areas and manual hideout bag loot deltas", s.auto_map_runs),
+            ("Tooltip Cutout on Scan", "Carve tooltips visible in the scanned frame out of the HUD", s.tooltip_cutout),
+            ("Rare Check (Alt+C)", "Price copied rares via Trade2 + optional PoB2 (1 read/press)", s.enable_rare_check),
             ("Trade In-Person Mode", "Prefer live in-person listings for Trade2", s.trade_in_person),
             ("Start Minimized to Tray", "Launch silently into the Windows System Tray", s.start_minimized),
         ];
@@ -4113,17 +4116,13 @@ impl LedgerApp {
                     .child(poe_toggle_switch(enabled))
             }));
 
-        // Card 3: Performance & Language
-        let glance_ms = (s.glance_interval_seconds * 1000.0).round() as u64;
-        let idle_ms = (s.auto_interval_seconds * 1000.0).round() as u64;
-        let glance_steps: &[u64] = &[50, 80, 120, 200, 350];
-        let idle_steps: &[u64] = &[150, 250, 400, 750, 1200];
-
+        // Card 3: Manual Scan Hotkey & Language (GGG Developer Policy compliant)
+        let active_scan_key = ScanKey::parse(&s.scan_key);
         let perf_card = poe_card()
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(card_heading("Performance & Language"))
+            .child(card_heading("Scan Hotkey & Language"))
             .child(
                 div()
                     .flex()
@@ -4165,36 +4164,47 @@ impl LedgerApp {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(5.0))
+                    .gap(px(6.0))
                     .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child(format!(
-                        "Active Hideout Scan Cadence ({glance_ms} ms):"
+                        "Manual Screen Scan Hotkey (active: {}):",
+                        active_scan_key.as_str()
                     )))
-                    .child(poe_seg().children(glance_steps.iter().enumerate().map(|(i, &ms)| {
-                        seg_btn(("gl-ms", i), &format!("{ms}ms"), glance_ms.abs_diff(ms) <= 15)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(poe_seg().children(ScanKey::ALL.iter().enumerate().map(|(i, &key)| {
+                        let lbl = key.as_str();
+                        seg_btn(("skey", i), lbl, active_scan_key == key).on_click(cx.listener(
+                            move |this, _, _, cx| {
                                 let mut p = this.current_settings_payload();
-                                p.glance_interval_ms = ms;
-                                this.push_settings(p, None, cx);
-                            }))
+                                p.scan_key = lbl.to_string();
+                                this.push_settings(
+                                    p,
+                                    Some(&format!("Manual scan hotkey set to {lbl}")),
+                                    cx,
+                                );
+                            },
+                        ))
                     }))),
             )
             .child(
                 div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x100e0b))
+                    .border_1()
+                    .border_color(rgb(BORDER))
                     .flex()
                     .flex_col()
-                    .items_start()
-                    .gap(px(5.0))
-                    .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child(format!(
-                        "Idle Hideout Scan Cadence ({idle_ms} ms):"
-                    )))
-                    .child(poe_seg().children(idle_steps.iter().enumerate().map(|(i, &ms)| {
-                        seg_btn(("id-ms", i), &format!("{ms}ms"), idle_ms.abs_diff(ms) <= 35)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut p = this.current_settings_payload();
-                                p.auto_interval_ms = ms;
-                                this.push_settings(p, None, cx);
-                            }))
-                    }))),
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(GOLD_HI))
+                            .child("GGG Developer Policy Compliant (Manual Trigger Only)"),
+                    )
+                    .child(div().text_size(px(11.0)).text_color(rgb(DIM)).child(
+                        "Strictly 1 screen capture per manual key press — zero background polling. Overlay auto-clears when you move (WASD / click-to-move), press Esc, Alt-Tab, or change zones.",
+                    )),
             );
 
         // Card 4: PoB2 Integration & Data Folder
@@ -4243,10 +4253,10 @@ impl LedgerApp {
                     .grid()
                     .grid_cols(4)
                     .gap(px(10.0))
-                    .child(hotkey_tile(&["Alt", "F"], "Toggle HUD Overlay", "Show or pause the passive Direct2D overlay"))
-                    .child(hotkey_tile(&["Alt", "Shift", "F"], "Diagnostic Snapshot", "Save clean + HUD screenshots & latest.json"))
-                    .child(hotkey_tile(&["Alt", "D"], "Exact Trade2 Lookup", "Live price check on hovered Waystone or Tablet"))
-                    .child(hotkey_tile(&["Alt", "C"], "Rare Upgrade Check", "Price clipboard rare + optional PoB2 delta")),
+                    .child(hotkey_tile(active_scan_key.keycap_parts(), "Scan Stash & Bag", "1 manual screen capture -> price overlay & ledger"))
+                    .child(hotkey_tile(&["WASD", "Esc"], "Dismiss Overlay", "Auto-clears on movement, click-to-move, Esc, or zone"))
+                    .child(hotkey_tile(&["Alt", "F"], "Enable / Hide HUD", "Pause or resume the Direct2D overlay"))
+                    .child(hotkey_tile(&["Alt", "C"], "Rare Upgrade Check", "1 clipboard read -> Trade2 + optional PoB2 delta")),
             );
 
         div()

@@ -2032,9 +2032,9 @@
         </label>
       </div>
 
-      <!-- Performance & Language -->
+      <!-- Scan Hotkey & Language -->
       <div class="tier-card">
-        <h3><span>Performance &amp; Language</span></h3>
+        <h3><span>Scan Hotkey &amp; Language</span></h3>
         <label class="field-stack">
           <span>Game Language</span>
           <select id="setLanguage" aria-label="PoE2 game language">
@@ -2042,22 +2042,19 @@
             <option value="de">Deutsch (de)</option>
           </select>
         </label>
-        <div class="field">
-          <span>Active Panel Glance Interval</span>
-          <div class="slider-control">
-            <input type="range" id="setGlanceMs" min="40" max="500" step="10" aria-label="Active panel glance interval ms" />
-            <span class="slider-val" id="setGlanceMsVal">50 ms</span>
-          </div>
-        </div>
-        <div class="field">
-          <span>Idle / In-Map Scan Interval</span>
-          <div class="slider-control">
-            <input type="range" id="setAutoMs" min="100" max="2000" step="50" aria-label="Idle scan interval ms" />
-            <span class="slider-val" id="setAutoMsVal">200 ms</span>
-          </div>
-        </div>
+        <label class="field-stack">
+          <span>Manual Screen Scan Hotkey</span>
+          <select id="setScanKey" aria-label="Manual screen scan hotkey">
+            <option value="~">~ (Tilde / Backtick)</option>
+            <option value="F2">F2</option>
+            <option value="F3">F3</option>
+            <option value="F4">F4</option>
+            <option value="Alt+S">Alt+S</option>
+            <option value="Alt+E">Alt+E</option>
+          </select>
+        </label>
         <div style="font-size:11.5px;color:var(--muted);line-height:1.45;">
-          Active interval runs while a stash/ritual/panel overlay is visible; idle interval keeps CPU near 0% while mapping.
+          GGG Developer Policy compliant: strictly 1 screen capture per manual key press — zero background polling. Overlay auto-clears on movement (WASD / click-to-move), Esc, Alt-Tab, or zone change.
         </div>
       </div>
 
@@ -2083,11 +2080,19 @@
       <h3>In-Game Hotkeys Reference</h3>
       <div class="hotkey-grid">
         <div class="hotkey-item">
+          <span>Scan Stash &amp; Inventory (1 capture)</span>
+          <span><kbd id="hkScanKey">~</kbd></span>
+        </div>
+        <div class="hotkey-item">
+          <span>Dismiss Overlay (zero capture)</span>
+          <span><kbd>WASD</kbd> / <kbd>Esc</kbd></span>
+        </div>
+        <div class="hotkey-item">
           <span>Toggle HUD Overlay</span>
           <span><kbd>Alt</kbd> + <kbd>F</kbd></span>
         </div>
         <div class="hotkey-item">
-          <span>HUD Screenshot &amp; Diagnostics</span>
+          <span>Diagnostic Snapshot (1 capture)</span>
           <span><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></span>
         </div>
         <div class="hotkey-item">
@@ -4172,12 +4177,13 @@
       if (!Number.isFinite(n)) return fb;
       return Math.min(hi, Math.max(lo, Math.round(n)));
     };
-    const rawGlanceMs = s.glanceIntervalSeconds != null ? s.glanceIntervalSeconds * 1000 : 50;
-    const rawAutoMs = s.autoIntervalSeconds != null ? s.autoIntervalSeconds * 1000 : 200;
     const lang = (typeof s.language === 'string' && s.language.toLowerCase() === 'de') ? 'de' : 'en';
+    const allowedScanKeys = ['~', 'F2', 'F3', 'F4', 'Alt+S', 'Alt+E'];
+    const scanKey = (typeof s.scanKey === 'string' && allowedScanKeys.includes(s.scanKey)) ? s.scanKey : '~';
     return {
       league: (d?.league || s.league || 'Standard').trim() || 'Standard',
       language: lang,
+      scanKey,
       autoStash: s.autoStash !== false,
       autoRitual: s.autoRitual !== false,
       autoMapRuns: s.autoMapRuns !== false,
@@ -4185,8 +4191,8 @@
       tooltipCutout: s.tooltipCutout !== false,
       tradeInPerson: Boolean(s.tradeInPerson),
       startMinimized: Boolean(s.startMinimized),
-      glanceIntervalMs: clamp(rawGlanceMs, 50, 40, 500),
-      autoIntervalMs: clamp(rawAutoMs, 200, 100, 2000),
+      glanceIntervalMs: 50,
+      autoIntervalMs: 200,
       priceRefreshMinutes: clamp(s.priceRefreshMinutes, 5, 1, 60),
       pob2Exe: (typeof s.pob2Exe === 'string' && s.pob2Exe.trim()) ? s.pob2Exe.trim() : null,
       pob2BuildXml: (typeof s.pob2BuildXml === 'string' && s.pob2BuildXml.trim()) ? s.pob2BuildXml.trim() : null
@@ -4255,8 +4261,7 @@
     $('setTradeInPerson').checked = Boolean(cfg.tradeInPerson);
     $('setStartMinimized').checked = Boolean(cfg.startMinimized);
     $('setLanguage').value = cfg.language === 'de' ? 'de' : 'en';
-    $('setGlanceMs').value = String(cfg.glanceIntervalMs);
-    $('setAutoMs').value = String(cfg.autoIntervalMs);
+    $('setScanKey').value = cfg.scanKey || '~';
     $('setPob2Exe').value = cfg.pob2Exe || '';
     $('setPob2BuildXml').value = cfg.pob2BuildXml || '';
 
@@ -4278,15 +4283,8 @@
     }
 
     const language = $('setLanguage').value === 'de' ? 'de' : 'en';
-    const glanceIntervalMs = Math.round(Number($('setGlanceMs').value));
-    const autoIntervalMs = Math.round(Number($('setAutoMs').value));
+    const scanKey = $('setScanKey').value || '~';
     const priceRefreshMinutes = Math.round(Number($('setPriceRefresh').value));
-    if (!Number.isFinite(glanceIntervalMs) || glanceIntervalMs < 40 || glanceIntervalMs > 500) {
-      errors.push('Active Panel Glance Interval must be between 40 and 500 ms.');
-    }
-    if (!Number.isFinite(autoIntervalMs) || autoIntervalMs < 100 || autoIntervalMs > 2000) {
-      errors.push('Idle / In-Map Scan Interval must be between 100 and 2000 ms.');
-    }
     if (!Number.isFinite(priceRefreshMinutes) || priceRefreshMinutes < 1 || priceRefreshMinutes > 60) {
       errors.push('Price Auto-Refresh must be between 1 and 60 minutes.');
     }
@@ -4299,6 +4297,7 @@
     const payload = {
       league,
       language,
+      scanKey,
       autoStash: $('setAutoStash').checked,
       autoRitual: $('setAutoRitual').checked,
       autoMapRuns: $('setAutoMapRuns').checked,
@@ -4306,8 +4305,8 @@
       tooltipCutout: $('setTooltipCutout').checked,
       tradeInPerson: $('setTradeInPerson').checked,
       startMinimized: $('setStartMinimized').checked,
-      glanceIntervalMs: Number.isFinite(glanceIntervalMs) ? glanceIntervalMs : 50,
-      autoIntervalMs: Number.isFinite(autoIntervalMs) ? autoIntervalMs : 200,
+      glanceIntervalMs: 50,
+      autoIntervalMs: 200,
       priceRefreshMinutes: Number.isFinite(priceRefreshMinutes) ? priceRefreshMinutes : 5,
       pob2Exe: trimOpt('setPob2Exe'),
       pob2BuildXml: trimOpt('setPob2BuildXml')
@@ -4319,6 +4318,7 @@
     if (!a || !b) return false;
     return a.league === b.league &&
       a.language === b.language &&
+      a.scanKey === b.scanKey &&
       a.autoStash === b.autoStash &&
       a.autoRitual === b.autoRitual &&
       a.autoMapRuns === b.autoMapRuns &&
@@ -4326,8 +4326,6 @@
       a.tooltipCutout === b.tooltipCutout &&
       a.tradeInPerson === b.tradeInPerson &&
       a.startMinimized === b.startMinimized &&
-      a.glanceIntervalMs === b.glanceIntervalMs &&
-      a.autoIntervalMs === b.autoIntervalMs &&
       a.priceRefreshMinutes === b.priceRefreshMinutes &&
       (a.pob2Exe || null) === (b.pob2Exe || null) &&
       (a.pob2BuildXml || null) === (b.pob2BuildXml || null);
@@ -4336,8 +4334,7 @@
   function updateSettingsUi(checkDirty = true, delayMs = 150) {
     const { valid, errors, payload } = validateSettingsFormRaw();
     $('setPriceRefreshVal').textContent = `${payload.priceRefreshMinutes}m`;
-    $('setGlanceMsVal').textContent = `${payload.glanceIntervalMs} ms`;
-    $('setAutoMsVal').textContent = `${payload.autoIntervalMs} ms`;
+    if ($('hkScanKey')) $('hkScanKey').textContent = payload.scanKey || '~';
 
     const banner = $('settingsValidationMsg');
     if (!valid) {
@@ -4544,7 +4541,7 @@
     'setLeagueSelect', 'setLeagueCustom', 'setPriceRefresh',
     'setAutoStash', 'setAutoRitual', 'setAutoMapRuns',
     'setTooltipCutout', 'setEnableRareCheck', 'setTradeInPerson', 'setStartMinimized',
-    'setLanguage', 'setGlanceMs', 'setAutoMs',
+    'setLanguage', 'setScanKey',
     'setPob2Exe', 'setPob2BuildXml'
   ];
   for (const id of settingsInputIds) {

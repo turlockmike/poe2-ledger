@@ -780,6 +780,9 @@ pub fn append_stash_history(path: &Path, point: &StashHistoryPoint) -> anyhow::R
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub league: Option<String>,
+    /// Manual screen-scan hotkey (`~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`).
+    /// GGG Developer Policy: screen reading only runs once per manual key press.
+    pub scan_key: String,
     pub toggle_key: String,
     pub diagnose_key: String,
     pub exact_key: String,
@@ -811,6 +814,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             league: None,
+            scan_key: "~".into(),
             toggle_key: "Alt+F".into(),
             diagnose_key: "Alt+Shift+F".into(),
             exact_key: "Alt+D".into(),

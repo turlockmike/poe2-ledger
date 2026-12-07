@@ -210,8 +210,8 @@ fn spawn_tray_thread(
 
             let menu = Menu::new();
             let mi_open = MenuItem::new("Open Stash Ledger", true, None);
-            let mi_toggle = MenuItem::new("Pause HUD Overlay (Alt+F)", true, None);
-            let mi_shot = MenuItem::new("Take HUD Screenshot (Alt+Shift+F)", true, None);
+            let mi_toggle = MenuItem::new("Hide / Disable HUD Overlay (Alt+F)", true, None);
+            let mi_shot = MenuItem::new("Diagnostic Snapshot (Alt+Shift+F)", true, None);
             let mi_refresh = MenuItem::new("Refresh Prices", true, None);
             let mi_data = MenuItem::new("Open Data Folder", true, None);
             let mi_quit = MenuItem::new("Quit poe2-ledger", true, None);
