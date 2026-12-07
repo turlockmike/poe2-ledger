@@ -38,6 +38,7 @@ pub enum BuildReq {
     EquipItem {
         slot: String,
         item_text: String,
+        cursor: Option<(i32, i32)>,
     },
     OAuthConnect,
     OAuthDisconnect,
@@ -279,7 +280,12 @@ fn run_build_worker(
                     }
                 }
             }
-            Ok(BuildReq::EquipItem { slot, item_text }) => {
+            Ok(BuildReq::EquipItem {
+                slot,
+                item_text,
+                cursor,
+            }) => {
+                let t0 = std::time::Instant::now();
                 let save_path = watched_file
                     .as_ref()
                     .map(|(p, _)| p.clone())
@@ -298,6 +304,40 @@ fn run_build_worker(
                         let _ = evt_tx.send(BuildEvt::Status(format!(
                             "Equipped item into {slot} and updated build"
                         )));
+                        if let Some((cx, cy)) = cursor {
+                            let parsed = poe2_core::rare::parse_clipboard_item(&item_text);
+                            let item_title = parsed
+                                .as_ref()
+                                .map(|it| {
+                                    if !it.name.is_empty() && !it.base_type.is_empty() && it.name != it.base_type {
+                                        format!("{} · {}", it.name, it.base_type)
+                                    } else if !it.base_type.is_empty() {
+                                        it.base_type.clone()
+                                    } else {
+                                        it.name.clone()
+                                    }
+                                })
+                                .unwrap_or_else(|| slot.clone());
+                            let _ = evt_tx.send(BuildEvt::ItemSimReady(Box::new(ItemSimOutcome {
+                                card: poe2_core::models::HudUpgradeCard {
+                                    anchor_x: cx,
+                                    anchor_y: cy,
+                                    verdict: poe2_core::models::UpgradeVerdict::Equipped,
+                                    slot: slot.clone(),
+                                    item_title,
+                                    build_name: snap.name.clone(),
+                                    dps_pct: 0.0,
+                                    ehp_pct: 0.0,
+                                    life_delta: 0.0,
+                                    es_delta: 0.0,
+                                    red_flags: Vec::new(),
+                                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                                },
+                                raw_item_text: item_text,
+                                item_class: parsed.as_ref().map(|p| p.item_class.clone()).unwrap_or_default(),
+                                rarity: parsed.as_ref().map(|p| p.rarity.clone()).unwrap_or_default(),
+                            })));
+                        }
                         let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
                         let _ = evt_tx.send(BuildEvt::LocalBuilds(discover_local_builds(&state_dir)));
                     }
@@ -486,15 +526,47 @@ fn sanitize_filename(name: &str) -> String {
 fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
-        let mut cmd = std::process::Command::new("cmd.exe");
-        cmd.args(["/C", "start", "", url]);
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-        cmd.spawn()?;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{PCWSTR, w};
+
+        // Use Win32 ShellExecuteW directly so `&` query separators in OAuth URLs are preserved verbatim.
+        let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(url_w.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            anyhow::bail!("ShellExecuteW failed to open browser (code {})", res.0 as isize);
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = url;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn browser_launcher_uses_shell_execute_and_never_cmd_start() {
+        // Regression guard: `cmd.exe /C start` truncates OAuth URLs at `&`, dropping `redirect_uri`.
+        let src = include_str!("build_worker.rs");
+        let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            code_before_tests.contains("ShellExecuteW"),
+            "open_url_in_browser must use ShellExecuteW"
+        );
+        assert!(
+            !code_before_tests.contains("cmd.exe"),
+            "open_url_in_browser must never invoke cmd.exe (truncates '&' in query strings)"
+        );
+    }
 }

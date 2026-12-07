@@ -180,7 +180,11 @@ pub mod win {
                     255,
                     LWA_ALPHA,
                 );
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                // Keep the overlay visible to user screenshot & recording tools (Snipping Tool,
+                // ShareX, Discord, OBS) by default. We only toggle `WDA_EXCLUDEFROMCAPTURE`
+                // transiently for ~25ms during our own manual `~` / `Alt+Shift+F` capture when
+                // the HUD is already on screen.
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
 
                 let mut d3d_dev = None;
                 let hr = D3D11CreateDevice(
@@ -832,10 +836,10 @@ pub mod win {
                 // Compact Direct2D Upgrade Card anchored near the Ctrl+C cursor position
                 if let Some(ref card) = scene.upgrade_card {
                     let (verdict_label, accent_hex) = match card.verdict {
-                        poe2_core::models::UpgradeVerdict::Upgrade => ("UPGRADE", "#4df273"),
-                        poe2_core::models::UpgradeVerdict::Sidegrade => ("SIDEGRADE", "#fff078"),
-                        poe2_core::models::UpgradeVerdict::Downgrade => ("DOWNGRADE", "#f26464"),
-                        poe2_core::models::UpgradeVerdict::Equipped => ("EQUIPPED", "#66d9ff"),
+                        poe2_core::models::UpgradeVerdict::Upgrade => ("UPGRADE", "#8be0a4"),
+                        poe2_core::models::UpgradeVerdict::Sidegrade => ("SIDEGRADE", "#f0d79e"),
+                        poe2_core::models::UpgradeVerdict::Downgrade => ("DOWNGRADE", "#e09892"),
+                        poe2_core::models::UpgradeVerdict::Equipped => ("EQUIPPED", "#9ad8eb"),
                     };
                     let card_w = 340.0 * s;
                     let has_deltas = card.life_delta.abs() >= 1.0 || card.es_delta.abs() >= 1.0;
@@ -862,13 +866,21 @@ pub mod win {
                     };
                     let rr = D2D1_ROUNDED_RECT {
                         rect,
-                        radiusX: 6.0 * s,
-                        radiusY: 6.0 * s,
+                        radiusX: 5.0 * s,
+                        radiusY: 5.0 * s,
                     };
                     self.d2d_ctx.FillRoundedRectangle(&rr, &self.plate_bg_brush);
-                    self.dynamic_brush.SetColor(&parse_hex_color(accent_hex, 0.85));
                     self.d2d_ctx
-                        .DrawRoundedRectangle(&rr, &self.dynamic_brush, 1.5 * s, None);
+                        .DrawRoundedRectangle(&rr, &self.gold_border_brush, 1.0 * s, None);
+                    // Clean 3.5px left accent strip instead of loud neon full-card outline
+                    let bar = D2D_RECT_F {
+                        left: rect.left,
+                        top: rect.top + 3.0 * s,
+                        right: rect.left + 3.5 * s,
+                        bottom: rect.bottom - 3.0 * s,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(accent_hex, 0.90));
+                    self.d2d_ctx.FillRectangle(&bar, &self.dynamic_brush);
 
                     // Row 1: Verdict + Slot + Timing
                     let hdr = format!(
@@ -877,7 +889,7 @@ pub mod win {
                     );
                     let hdr_w: Vec<u16> = hdr.encode_utf16().collect();
                     let hdr_r = D2D_RECT_F {
-                        left: rect.left + 12.0 * s,
+                        left: rect.left + 14.0 * s,
                         top: rect.top + 8.0 * s,
                         right: rect.right - 12.0 * s,
                         bottom: rect.top + 28.0 * s,
@@ -896,7 +908,7 @@ pub mod win {
                     let sub = format!("{}  —  {}", card.item_title, card.build_name);
                     let sub_w: Vec<u16> = sub.encode_utf16().collect();
                     let sub_r = D2D_RECT_F {
-                        left: rect.left + 12.0 * s,
+                        left: rect.left + 14.0 * s,
                         top: rect.top + 28.0 * s,
                         right: rect.right - 12.0 * s,
                         bottom: rect.top + 48.0 * s,
@@ -912,13 +924,13 @@ pub mod win {
 
                     // Row 3: DPS % · EHP %
                     let metrics = if card.verdict == poe2_core::models::UpgradeVerdict::Equipped {
-                        "Matches item currently equipped in build".to_string()
+                        "Equipped in active build".to_string()
                     } else {
                         format!("DPS {:+.1}%   ·   EHP {:+.1}%", card.dps_pct, card.ehp_pct)
                     };
                     let met_w: Vec<u16> = metrics.encode_utf16().collect();
                     let met_r = D2D_RECT_F {
-                        left: rect.left + 12.0 * s,
+                        left: rect.left + 14.0 * s,
                         top: rect.top + 48.0 * s,
                         right: rect.right - 12.0 * s,
                         bottom: rect.top + 68.0 * s,
@@ -944,7 +956,7 @@ pub mod win {
                         let dtxt = parts.join("   ·   ");
                         let dw: Vec<u16> = dtxt.encode_utf16().collect();
                         let dr = D2D_RECT_F {
-                            left: rect.left + 12.0 * s,
+                            left: rect.left + 14.0 * s,
                             top: cur_y,
                             right: rect.right - 12.0 * s,
                             bottom: cur_y + 18.0 * s,
@@ -961,12 +973,12 @@ pub mod win {
                     }
 
                     if flags_n > 0 {
-                        self.dynamic_brush.SetColor(&parse_hex_color("#ff6b6b", 1.0));
+                        self.dynamic_brush.SetColor(&parse_hex_color("#d4a65a", 1.0));
                         for rf in card.red_flags.iter().take(2) {
-                            let ft = format!("! {rf}");
+                            let ft = format!("Tradeoff: {rf}");
                             let fw: Vec<u16> = ft.encode_utf16().collect();
                             let fr = D2D_RECT_F {
-                                left: rect.left + 12.0 * s,
+                                left: rect.left + 14.0 * s,
                                 top: cur_y,
                                 right: rect.right - 12.0 * s,
                                 bottom: cur_y + 18.0 * s,

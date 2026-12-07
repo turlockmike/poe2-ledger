@@ -801,10 +801,10 @@ impl LedgerApp {
         };
 
         let tabs = [
-            (ActiveTab::Stash, "Stash Tracker", None),
+            (ActiveTab::Stash, "Stash", None),
             (ActiveTab::Build, "Build & Sim", None),
-            (ActiveTab::Theme, "HUD Colors & Thresholds", None),
-            (ActiveTab::Diag, "Screenshots & Diag", None),
+            (ActiveTab::Theme, "HUD Theme", None),
+            (ActiveTab::Diag, "Diagnostics", None),
             (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
             (ActiveTab::Settings, "Settings", None),
         ];
@@ -857,40 +857,23 @@ impl LedgerApp {
                     .right(px(-3.0))
                     .child(render_baroque_corner(CornerPos::BottomRight)),
             )
-            // Content row
+            // Dedicated fixed-position nav bar + title stack (zero layout shift across tabs)
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(14.0))
+                    .flex_col()
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .font_family("Georgia")
-                                    .text_size(px(23.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(GOLD_HI))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(MUTED))
-                                    .child(subtitle),
-                            ),
-                    )
-                    .child(div().flex().flex_wrap().items_center().gap(px(6.0)).children(
+                            .items_center()
+                            .gap(px(6.0))
+                            .children(
                         tabs.into_iter().enumerate().map(|(i, (tab, label, badge))| {
                             let active = self.active_tab == tab;
                             let mut btn = div()
                                 .id(("hero-tab", i))
-                                .px(px(13.0))
+                                .px(px(14.0))
                                 .py(px(7.0))
                                 .rounded(px(4.0))
                                 .cursor_pointer()
@@ -942,7 +925,27 @@ impl LedgerApp {
                             }
                             btn
                         }),
-                    )),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .font_family("Georgia")
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(GOLD_HI))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(MUTED))
+                                    .child(subtitle),
+                            ),
+                    ),
             )
     }
 
@@ -4044,9 +4047,7 @@ impl LedgerApp {
         p.oauth_redirect_port = parsed_port;
         self.oauth_port_buf = parsed_port.to_string();
         let raw_path = self.oauth_path_buf.trim().to_string();
-        p.oauth_redirect_path = if raw_path.is_empty() {
-            "/oauth/callback".into()
-        } else if raw_path.starts_with('/') {
+        p.oauth_redirect_path = if raw_path.is_empty() || raw_path.starts_with('/') {
             raw_path
         } else {
             format!("/{raw_path}")
@@ -4638,69 +4639,168 @@ impl LedgerApp {
             .child(card_heading("Last Ctrl+C Upgrade Sim"));
         if let Some(ref sim) = self.snap.last_item_sim {
             let c = &sim.card;
-            let (v_txt, v_col) = match c.verdict {
-                poe2_core::models::UpgradeVerdict::Upgrade => ("UPGRADE", 0x4df273),
-                poe2_core::models::UpgradeVerdict::Sidegrade => ("SIDEGRADE", 0xfff078),
-                poe2_core::models::UpgradeVerdict::Downgrade => ("DOWNGRADE", 0xf26464),
-                poe2_core::models::UpgradeVerdict::Equipped => ("EQUIPPED ✓", 0x66d9ff),
+            // Refined PoE2 obsidian/antique palette: subtle bronze card border, 3px left accent,
+            // muted verdict pill, per-metric delta chips, soft warm amber caveat notes.
+            let (v_txt, pill_bg, pill_bdr, pill_fg, accent_bar) = match c.verdict {
+                poe2_core::models::UpgradeVerdict::Upgrade => {
+                    ("UPGRADE", 0x16261b, 0x356143, 0x8be0a4, 0x4da66a)
+                }
+                poe2_core::models::UpgradeVerdict::Sidegrade => {
+                    ("SIDEGRADE", 0x261f12, 0x6b5830, 0xf0d79e, 0xc8aa6e)
+                }
+                poe2_core::models::UpgradeVerdict::Downgrade => {
+                    ("DOWNGRADE", 0x291818, 0x633532, 0xe09892, 0xb85d56)
+                }
+                poe2_core::models::UpgradeVerdict::Equipped => {
+                    ("EQUIPPED", 0x14242b, 0x335e6e, 0x9ad8eb, 0x5da8bf)
+                }
             };
+            let delta_col = |v: f64, eps: f64| -> u32 {
+                if v >= eps {
+                    0x8be0a4
+                } else if v <= -eps {
+                    0xe09892
+                } else {
+                    MUTED
+                }
+            };
+            let sim_chip = |label: &str, val: String, col: u32| {
+                div()
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x14120e))
+                    .border_1()
+                    .border_color(rgb(0x2a2319))
+                    .flex()
+                    .flex_col()
+                    .child(div().text_size(px(10.0)).text_color(rgb(DIM)).child(label.to_string()))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(col))
+                            .child(val),
+                    )
+            };
+
+            let mut metrics_row = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.0))
+                .child(sim_chip("DPS", format!("{:+.1}%", c.dps_pct), delta_col(c.dps_pct, 0.2)))
+                .child(sim_chip("EHP", format!("{:+.1}%", c.ehp_pct), delta_col(c.ehp_pct, 0.2)));
+            if c.life_delta.abs() >= 1.0 {
+                metrics_row = metrics_row.child(sim_chip(
+                    "Life",
+                    format!("{:+.0}", c.life_delta),
+                    delta_col(c.life_delta, 1.0),
+                ));
+            }
+            if c.es_delta.abs() >= 1.0 {
+                metrics_row = metrics_row.child(sim_chip(
+                    "Energy Shield",
+                    format!("{:+.0}", c.es_delta),
+                    delta_col(c.es_delta, 1.0),
+                ));
+            }
+
             sim_card = sim_card
                 .child(
                     div()
-                        .p(px(12.0))
                         .rounded(px(5.0))
                         .bg(rgb(0x100e0b))
                         .border_1()
-                        .border_color(rgb(v_col))
+                        .border_color(rgb(0x30281d))
+                        .overflow_hidden()
                         .flex()
-                        .flex_col()
-                        .gap(px(6.0))
+                        .child(div().w(px(3.5)).bg(rgb(accent_bar)))
                         .child(
                             div()
+                                .flex_1()
+                                .p(px(12.0))
                                 .flex()
-                                .items_center()
-                                .justify_between()
+                                .flex_col()
+                                .gap(px(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(v_col))
-                                        .child(format!("{v_txt}  ·  {}", c.slot)),
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(rgb(pill_bg))
+                                                        .border_1()
+                                                        .border_color(rgb(pill_bdr))
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(rgb(pill_fg))
+                                                        .child(v_txt),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(TEXT))
+                                                        .child(c.slot.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(DIM))
+                                                .child(format!("{} ms", c.elapsed_ms)),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(DIM))
-                                        .child(format!("{} ms", c.elapsed_ms)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(TEXT))
-                                .child(c.item_title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(GOLD_HI))
-                                .child(format!(
-                                    "DPS {:+.1}%   ·   EHP {:+.1}%   ·   Life {:+.0}   ·   ES {:+.0}",
-                                    c.dps_pct, c.ehp_pct, c.life_delta, c.es_delta
-                                )),
-                        )
-                        .children(c.red_flags.iter().map(|rf| {
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(0xff6b6b))
-                                .child(format!("! {rf}"))
-                        })),
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(GOLD_HI))
+                                        .child(c.item_title.clone()),
+                                )
+                                .child(metrics_row)
+                                .when(!c.red_flags.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(9.0))
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(0x18130d))
+                                            .border_1()
+                                            .border_color(rgb(0x3b2f1d))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(3.0))
+                                            .children(c.red_flags.iter().map(|rf| {
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(0xd4a65a))
+                                                    .child(format!("Tradeoff: {rf}"))
+                                            })),
+                                    )
+                                }),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
-                        .justify_end()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(DIM))
+                                .child("Tip: press Ctrl+V in-game to equip copied gear directly"),
+                        )
                         .child(
                             poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -5231,8 +5331,8 @@ impl LedgerApp {
                     .gap(px(10.0))
                     .child(hotkey_tile(active_scan_key.keycap_parts(), "Scan Stash & Bag", "1 manual screen capture -> price overlay & ledger"))
                     .child(hotkey_tile(&["Ctrl", "C"], "Instant Upgrade Sim", "1 clipboard read -> pob2 DPS/EHP/Red-Flag card"))
-                    .child(hotkey_tile(&["WASD", "Esc"], "Dismiss Overlay", "Auto-clears on movement, click-to-move, Esc, or zone"))
-                    .child(hotkey_tile(&["Alt", "F"], "Enable / Hide HUD", "Pause or resume the Direct2D overlay")),
+                    .child(hotkey_tile(&["Ctrl", "V"], "Equip Item to Build", "If clipboard has PoE2 gear, commits it into active build"))
+                    .child(hotkey_tile(&["WASD", "Esc"], "Dismiss Overlay", "Auto-clears on movement, click-to-move, Esc, or zone")),
             );
 
         div()

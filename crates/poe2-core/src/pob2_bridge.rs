@@ -261,6 +261,9 @@ pub struct Pob2Client {
     active_source_path: Option<String>,
     cached_layout: Option<CachedTreeLayout>,
     last_snapshot: Option<LoadedBuildSnapshot>,
+    /// Baseline `(code, stat) -> deficit (limit - value)` before any item swap,
+    /// so pre-existing uncapped resists or off-weapon-set requirements are never blamed on a new item.
+    baseline_flags: HashMap<(String, String), f64>,
 }
 
 impl Pob2Client {
@@ -300,6 +303,7 @@ impl Pob2Client {
             active_source_path: None,
             cached_layout: None,
             last_snapshot: None,
+            baseline_flags: HashMap::new(),
         };
         // Consume initial ready record (`{"id":0,"result":{...}}`)
         let mut ready_line = String::new();
@@ -575,6 +579,20 @@ impl Pob2Client {
             tree,
         };
         self.last_snapshot = Some(snap.clone());
+        // Capture baseline red-flag deficits once on load so pre-existing uncapped resists
+        // or off-set gear requirements aren't mistakenly blamed on a newly copied item.
+        self.baseline_flags = self
+            .call(
+                "whatif",
+                json!({
+                    "build": snap.build_id,
+                    "edits": [],
+                    "fast": true,
+                }),
+            )
+            .ok()
+            .map(|v| extract_flag_deficits(&v))
+            .unwrap_or_default();
         Ok(snap)
     }
 
@@ -763,7 +781,17 @@ impl Pob2Client {
                     "slot": slot,
                     "item": item_text,
                 }],
-                "stats": [dps_stat, "CombinedDPS", "TotalDPS", "TotalEHP", "Life", "EnergyShield"],
+                "stats": [
+                    dps_stat,
+                    "CombinedDPS",
+                    "TotalDPS",
+                    "TotalEHP",
+                    "Life",
+                    "EnergyShield",
+                    "FireResistOverCap",
+                    "ColdResistOverCap",
+                    "LightningResistOverCap",
+                ],
                 "fast": true,
             });
             let Ok(res) = self.call("whatif", params) else {
@@ -789,20 +817,10 @@ impl Pob2Client {
                 .get("EnergyShield")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0);
-            let red_flags: Vec<String> = res
-                .get("red_flags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|rf| rf.get("message").and_then(|m| m.as_str()))
-                        .take(3)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let red_flags = filter_new_or_worsened_flags(&res, &self.baseline_flags);
 
-            let verdict = classify_upgrade(dps_pct, ehp_pct, !red_flags.is_empty());
-            let score = dps_pct + 0.5 * ehp_pct - (red_flags.len() as f64 * 10.0);
+            let verdict = classify_upgrade(dps_pct, ehp_pct);
+            let score = dps_pct + 0.5 * ehp_pct - (red_flags.len() as f64 * 2.0);
             let card = HudUpgradeCard {
                 anchor_x: cursor_screen.0,
                 anchor_y: cursor_screen.1,
@@ -936,13 +954,126 @@ fn find_matching_equipped_slot<'a>(
     None
 }
 
-pub fn classify_upgrade(dps_pct: f64, ehp_pct: f64, has_red_flags: bool) -> UpgradeVerdict {
-    if has_red_flags && dps_pct < 8.0 {
-        return UpgradeVerdict::Downgrade;
+fn extract_flag_deficits(whatif_res: &Value) -> HashMap<(String, String), f64> {
+    let mut map = HashMap::new();
+    let Some(arr) = whatif_res.get("red_flags").and_then(|v| v.as_array()) else {
+        return map;
+    };
+    for rf in arr {
+        let code = rf
+            .get("code")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let stat = rf
+            .get("stat")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let val = rf.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let lim = rf.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        map.insert((code, stat), (lim - val).max(0.0));
     }
-    if (dps_pct >= 1.5 && ehp_pct >= -1.0) || (ehp_pct >= 3.0 && dps_pct >= -0.5) {
+    map
+}
+
+/// Keep only red flags that were newly introduced or meaningfully worsened by the swapped item,
+/// filtering out pre-existing uncapped resists or off-weapon-set attribute requirements.
+/// For uncapped elemental resistances, annotates how much spare overcapped elemental resistance
+/// is available on the other elements to migrate (e.g. via runes / bench / swapping other slots).
+pub fn filter_new_or_worsened_flags(
+    whatif_res: &Value,
+    baseline: &HashMap<(String, String), f64>,
+) -> Vec<String> {
+    let Some(arr) = whatif_res.get("red_flags").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let after = whatif_res.get("after").unwrap_or(&Value::Null);
+    let overcap = |stat: &str| -> f64 {
+        after
+            .get(format!("{stat}OverCap"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .max(0.0)
+    };
+    let ele_overcaps = [
+        ("FireResist", "Fire", overcap("FireResist")),
+        ("ColdResist", "Cold", overcap("ColdResist")),
+        ("LightningResist", "Light", overcap("LightningResist")),
+    ];
+
+    let mut out = Vec::new();
+    for rf in arr {
+        let code = rf.get("code").and_then(|v| v.as_str()).unwrap_or("");
+        let stat = rf.get("stat").and_then(|v| v.as_str()).unwrap_or("");
+        let val = rf.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let lim = rf.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let deficit = (lim - val).max(0.0);
+        let key = (code.to_string(), stat.to_string());
+        if let Some(&base_def) = baseline.get(&key)
+            && deficit <= base_def + 0.5
+        {
+            continue;
+        }
+        let pretty = match code {
+            "resist_uncapped" => {
+                let label = stat.replace("Resist", " Res");
+                let spare_parts: Vec<String> = ele_overcaps
+                    .iter()
+                    .filter(|(k, _, oc)| *k != stat && *oc >= 1.0)
+                    .map(|(_, short, oc)| format!("{short} +{:.0}%", oc))
+                    .collect();
+                let spare_total: f64 = ele_overcaps
+                    .iter()
+                    .filter(|(k, _, _)| *k != stat)
+                    .map(|(_, _, oc)| *oc)
+                    .sum();
+                if spare_total >= 1.0 {
+                    let detail = spare_parts.join(", ");
+                    if spare_total + 0.5 >= deficit {
+                        format!(
+                            "{label} {:.0}% (-{:.0}% under cap) · +{:.0}% spare overcap ({detail})",
+                            val, deficit, spare_total
+                        )
+                    } else {
+                        let net = deficit - spare_total;
+                        format!(
+                            "{label} {:.0}% (-{:.0}% under cap) · +{:.0}% spare ({detail}), net -{:.0}%",
+                            val, deficit, spare_total, net
+                        )
+                    }
+                } else {
+                    format!("{label} {:.0}% (-{:.0}% under cap · 0% spare overcap)", val, deficit)
+                }
+            }
+            "attribute_unmet" => format!("{stat} {:.0} / {:.0} needed", val, lim),
+            "spirit_over_reserved" => format!("Spirit over-reserved by {:.0}", -val),
+            _ => rf
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_string(),
+        };
+        if !pretty.is_empty() {
+            out.push(pretty);
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
+pub fn classify_upgrade(dps_pct: f64, ehp_pct: f64) -> UpgradeVerdict {
+    if (dps_pct >= 1.0 && ehp_pct >= -1.5)
+        || (ehp_pct >= 2.0 && dps_pct >= -1.0)
+        || (dps_pct + ehp_pct >= 4.0 && dps_pct >= -2.0 && ehp_pct >= -2.0)
+    {
         UpgradeVerdict::Upgrade
-    } else if (dps_pct <= -1.5 && ehp_pct <= 1.0) || (ehp_pct <= -3.0 && dps_pct <= 0.5) {
+    } else if (dps_pct <= -1.0 && ehp_pct <= 1.0)
+        || (ehp_pct <= -2.0 && dps_pct <= 0.5)
+        || (dps_pct + ehp_pct <= -4.0 && dps_pct <= 1.5 && ehp_pct <= 1.5)
+    {
         UpgradeVerdict::Downgrade
     } else {
         UpgradeVerdict::Sidegrade
@@ -964,11 +1095,35 @@ mod tests {
     }
 
     #[test]
-    fn classify_upgrade_verdicts_handle_red_flags_and_tradeoffs() {
-        assert_eq!(classify_upgrade(5.2, 2.0, false), UpgradeVerdict::Upgrade);
-        assert_eq!(classify_upgrade(0.2, 4.5, false), UpgradeVerdict::Upgrade);
-        assert_eq!(classify_upgrade(-4.0, -1.0, false), UpgradeVerdict::Downgrade);
-        assert_eq!(classify_upgrade(2.0, -3.5, false), UpgradeVerdict::Sidegrade);
-        assert_eq!(classify_upgrade(3.0, 2.0, true), UpgradeVerdict::Downgrade);
+    fn classify_upgrade_verdicts_and_baseline_flag_filtering() {
+        // +35.7% EHP with 0% DPS change is clearly an Upgrade (regression!)
+        assert_eq!(classify_upgrade(0.0, 35.7), UpgradeVerdict::Upgrade);
+        assert_eq!(classify_upgrade(5.2, 2.0), UpgradeVerdict::Upgrade);
+        assert_eq!(classify_upgrade(-4.0, -1.0), UpgradeVerdict::Downgrade);
+        assert_eq!(classify_upgrade(3.0, -3.5), UpgradeVerdict::Sidegrade);
+
+        // Pre-existing baseline flags (same or smaller deficit) must be filtered out;
+        // newly introduced or worsened flags are kept.
+        let baseline = HashMap::from([
+            (("resist_uncapped".into(), "ColdResist".into()), 25.0),
+            (("attribute_unmet".into(), "Dex".into()), 16.0),
+        ]);
+        let res = json!({
+            "after": {
+                "FireResistOverCap": 0.0,
+                "ColdResistOverCap": 22.0,
+                "LightningResistOverCap": 14.0
+            },
+            "red_flags": [
+                {"code": "resist_uncapped", "stat": "ColdResist", "value": 50.0, "limit": 75.0, "message": "ColdResist 50%"},
+                {"code": "attribute_unmet", "stat": "Dex", "value": 64.0, "limit": 80.0, "message": "Dex 64"},
+                {"code": "resist_uncapped", "stat": "FireResist", "value": 62.0, "limit": 75.0, "message": "FireResist 62%"}
+            ]
+        });
+        let kept = filter_new_or_worsened_flags(&res, &baseline);
+        assert_eq!(
+            kept,
+            vec!["Fire Res 62% (-13% under cap) · +36% spare overcap (Cold +22%, Light +14%)"]
+        );
     }
 }

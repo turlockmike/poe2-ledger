@@ -90,10 +90,11 @@ impl PkcePair {
 }
 
 /// Build the exact redirect URI configured by the user (`http://localhost:<port><path>`).
+/// Empty path produces `http://localhost:<port>` (no trailing slash); `"/"` produces `http://localhost:<port>/`.
 pub fn build_redirect_uri(port: u16, path: &str) -> String {
     let clean = path.trim();
-    if clean.is_empty() || clean == "/" {
-        format!("http://localhost:{port}/")
+    if clean.is_empty() {
+        format!("http://localhost:{port}")
     } else if clean.starts_with('/') {
         format!("http://localhost:{port}{clean}")
     } else {
@@ -611,7 +612,7 @@ mod tests {
             "http://localhost:47822/oauth/callback"
         );
         assert_eq!(build_redirect_uri(8655, "/"), "http://localhost:8655/");
-        assert_eq!(build_redirect_uri(8655, ""), "http://localhost:8655/");
+        assert_eq!(build_redirect_uri(8655, ""), "http://localhost:8655");
 
         let pkce = PkcePair {
             verifier: "v".into(),

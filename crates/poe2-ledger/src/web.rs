@@ -709,9 +709,7 @@ fn validate_and_normalize_settings(p: &mut SettingsUpdatePayload) -> Result<(), 
         p.oauth_redirect_port = default_oauth_port();
     }
     let clean_path = p.oauth_redirect_path.trim().to_string();
-    p.oauth_redirect_path = if clean_path.is_empty() {
-        default_oauth_path()
-    } else if clean_path.starts_with('/') {
+    p.oauth_redirect_path = if clean_path.is_empty() || clean_path.starts_with('/') {
         clean_path
     } else {
         format!("/{clean_path}")

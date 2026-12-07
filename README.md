@@ -37,6 +37,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 |---|---|
 | `~` *(configurable)* | Manual screen scan — **1 capture** to price open stash tab, scan inventory bag, and update ledger |
 | `Ctrl+C` | Instant `pob2-core` gear upgrade sim — **1 clipboard read** → Direct2D DPS/EHP/Red-Flag card near cursor |
+| `Ctrl+V` | Equip copied PoE2 gear item straight into your active build (**1 clipboard read**; ignores chat/regex text) |
 | `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
 | `Alt+F` | Enable / hide the in-game HUD overlay |
 | `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |

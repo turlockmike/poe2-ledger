@@ -810,6 +810,7 @@ fn run_hud_worker(
                         let _ = build_req_tx.send(build_worker::BuildReq::EquipItem {
                             slot: sim.card.slot.clone(),
                             item_text: sim.raw_item_text.clone(),
+                            cursor: None,
                         });
                     }
                 }
@@ -975,6 +976,31 @@ fn run_hud_worker(
                     // Allow ~45ms for PoE2 to finish writing the copied item to the clipboard,
                     // then read the clipboard strictly ONCE for this manual Ctrl+C press.
                     pending_ctrl_c = Some((Instant::now() + Duration::from_millis(45), x, y));
+                }
+                HotkeyAction::EquipClipboardItem { x, y }
+                    if poe_in_front && enabled && engine.settings.enable_ctrl_c_sim =>
+                {
+                    // Strictly 1 clipboard read on manual Ctrl+V: only triggers when clipboard
+                    // holds a valid PoE2 gear item (never interferes with pasting whispers/regexes).
+                    if let Some(txt) = read_clipboard_text()
+                        && let Some(item) = parse_clipboard_item(&txt)
+                    {
+                        let slots = poe2_core::pob2_bridge::candidate_slots_for_item_class(
+                            &item.item_class,
+                        );
+                        if !slots.is_empty() {
+                            let target_slot = last_item_sim
+                                .as_ref()
+                                .filter(|sim| sim.raw_item_text == txt)
+                                .map(|sim| sim.card.slot.clone())
+                                .unwrap_or_else(|| slots[0].to_string());
+                            let _ = build_req_tx.send(build_worker::BuildReq::EquipItem {
+                                slot: target_slot,
+                                item_text: txt,
+                                cursor: Some((x, y)),
+                            });
+                        }
+                    }
                 }
                 HotkeyAction::EscapeObserved
                     if poe_in_front && (hud_visible || engine.has_active_scene()) =>
@@ -1171,10 +1197,21 @@ fn run_hud_worker(
             let png_path = diag_dir.join("latest.png");
             let json_path = diag_dir.join("latest.json");
 
+            if hud_visible
+                && let Some(ref h) = hud
+            {
+                h.set_capture_visible(false);
+                std::thread::sleep(Duration::from_millis(25));
+            }
             let diag_res = capturer.capture(win.client_box).map(|frame| {
                 let _ = poe2_cv::imwrite_bgr_png(&png_path, frame);
                 engine.diagnose_frame(frame, &ocr)
             });
+            if hud_visible
+                && let Some(ref h) = hud
+            {
+                h.set_capture_visible(true);
+            }
 
             match diag_res {
                 Ok(report) => {
@@ -1220,7 +1257,19 @@ fn run_hud_worker(
             && win.visible_unobstructed
         {
             let t0 = Instant::now();
-            match capturer.capture(win.client_box) {
+            if hud_visible
+                && let Some(ref h) = hud
+            {
+                h.set_capture_visible(false);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            let captured = capturer.capture(win.client_box);
+            if hud_visible
+                && let Some(ref h) = hud
+            {
+                h.set_capture_visible(true);
+            }
+            match captured {
                 Ok(frame) => match engine.process_manual_scan(frame, win.client_box, &ocr) {
                     FrameOutcome::Draw(scene) => {
                         if hud.is_none() {

@@ -82,6 +82,8 @@ pub enum HotkeyAction {
     CheckRareClipboard,
     /// Manual `Ctrl+C` in PoE2 — triggers 1 clipboard read after short settle for instant `pob2-core` upgrade sim.
     CopyItemObserved { x: i32, y: i32 },
+    /// Manual `Ctrl+V` in PoE2 — 1 clipboard read; if clipboard holds a valid PoE2 gear item, equips it into active build.
+    EquipClipboardItem { x: i32, y: i32 },
     /// `Esc` pressed — immediately clear overlay without reading the screen.
     EscapeObserved,
     /// Character movement key pressed (`WASD`, arrows, `Space`) — immediately clear overlay.
@@ -99,6 +101,7 @@ pub struct KeyPollSnapshot {
     pub f: bool,
     pub d: bool,
     pub c: bool,
+    pub v: bool,
     pub esc: bool,
     pub move_w: bool,
     pub move_a: bool,
@@ -120,6 +123,7 @@ pub struct KeyEdgeTracker {
     prev_f: bool,
     prev_d: bool,
     prev_c: bool,
+    prev_v: bool,
     prev_esc: bool,
     prev_move: [bool; 9],
     prev_lbutton: bool,
@@ -139,6 +143,7 @@ impl KeyEdgeTracker {
             prev_f: false,
             prev_d: false,
             prev_c: false,
+            prev_v: false,
             prev_esc: false,
             prev_move: [false; 9],
             prev_lbutton: false,
@@ -192,6 +197,12 @@ impl KeyEdgeTracker {
                 y: snap.cursor_pos.1,
             });
         }
+        if snap.v && !self.prev_v && snap.ctrl && !snap.alt && !snap.shift {
+            out.push(HotkeyAction::EquipClipboardItem {
+                x: snap.cursor_pos.0,
+                y: snap.cursor_pos.1,
+            });
+        }
         if snap.esc && !self.prev_esc {
             out.push(HotkeyAction::EscapeObserved);
         }
@@ -226,6 +237,7 @@ impl KeyEdgeTracker {
         self.prev_f = snap.f;
         self.prev_d = snap.d;
         self.prev_c = snap.c;
+        self.prev_v = snap.v;
         self.prev_esc = snap.esc;
         self.prev_move = cur_move;
         self.prev_lbutton = snap.lbutton;
@@ -262,7 +274,7 @@ pub mod win {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_A, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2,
         VK_F3, VK_F4, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE,
-        VK_UP, VK_W,
+        VK_UP, VK_V, VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -306,6 +318,7 @@ pub mod win {
                     f: is_down(VK_F.0),
                     d: is_down(VK_D.0),
                     c: is_down(VK_C.0),
+                    v: is_down(VK_V.0),
                     esc: is_down(VK_ESCAPE.0),
                     move_w: is_down(VK_W.0),
                     move_a: is_down(VK_A.0),
@@ -533,6 +546,41 @@ mod tests {
                     alt: true,
                     c: true,
                     cursor_pos: (1440, 620),
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ctrl_v_emits_equip_clipboard_item_once() {
+        let mut tracker = KeyEdgeTracker::default();
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                ctrl: true,
+                v: true,
+                cursor_pos: (1500, 640),
+                ..Default::default()
+            }),
+            vec![HotkeyAction::EquipClipboardItem { x: 1500, y: 640 }]
+        );
+        // Holding Ctrl+V does not repeat
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    ctrl: true,
+                    v: true,
+                    cursor_pos: (1500, 640),
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        // Release, then plain V must NOT fire
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    v: true,
                     ..Default::default()
                 })
                 .is_empty()
