@@ -4,6 +4,11 @@ All notable changes to **poe2-ledger** are documented here.
 
 ## Unreleased
 
+- **GGG Developer Policy Compliance (Manual-Trigger Screen Reads & Zero-Capture Dismiss):**
+  - Removed all continuous background screen-capture loops and the sub-rect stash watchdog; screen and clipboard reads now run strictly **once per manual key press** (guarded by `ggg_policy_manual_capture_only_invariant`).
+  - Added configurable manual scan hotkey (default **`~`** / backtick, selectable in Settings among `~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`): one press captures a single frame and updates the stash price overlay, `state.json`/`history.jsonl`, inventory bag diff, and visible Waystone/Tablet tooltips in one pass.
+  - Added zero-capture instant HUD dismissal on character movement (`W`/`A`/`S`/`D`, arrow keys, `Space`), left-clicks outside open stash/inventory panels (click-to-move, stash `X`, or tab switching), `Esc`, `Alt+F`, Alt-Tab, or `Client.txt` area transitions.
+  - Trimmed `Alt+Shift+F` diagnostic snapshots to a single screen capture per press.
 - **Native GPUI Companion App (`gpui 0.2.2`):** Replaced WebView2 (`tao` + `wry`) with a native Rust GPUI desktop UI and dedicated Win32 System Tray thread, eliminating all `msedgewebview2.exe` child processes and browser RAM/GPU overhead even while open on a second monitor.
 - **Size & footprint overhaul (3.8× smaller release zip, 9.7× smaller catalog art, 5.6× less RAM):**
   - Removed the Ritual Favours altar recognizer (`recognizer.rs`), `recognition-model.*`, Ritual UI templates, and in-map screen captures (keeping the Ritual specialty stash tab and all Omen pricing intact), cutting headless RAM from `110.3 MB` → `30.7 MB` WS (`104.4 MB` → `22.7 MB` private) and live GPUI RAM from `181.1 MB` → `102.5 MB` WS (`-78.5 MB`).
