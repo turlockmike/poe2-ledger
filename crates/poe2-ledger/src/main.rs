@@ -23,8 +23,11 @@ use anyhow::Result;
 use clap::Parser;
 use poe2_core::engine::{FrameOutcome, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
-use poe2_core::rare::{build_rare_trade_query, evaluate_pob2_upgrade, parse_clipboard_item};
-use poe2_core::state::{Settings, migrate_legacy_app_dir};
+use poe2_core::rare::{
+    CraftPriceBook, MarketCompBook, build_rare_trade_query, evaluate_craft_price,
+    evaluate_market_comp_price, evaluate_pob2_upgrade, parse_clipboard_item, parse_item_features,
+};
+use poe2_core::state::{Settings, league_state_dir, migrate_legacy_app_dir};
 use poe2_win::input::{HotkeyAction, ScanKey, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::{Path, PathBuf};
@@ -172,11 +175,46 @@ fn read_cached_leagues(ninja_cache: &Path) -> Vec<String> {
 #[cfg(any(windows, test))]
 fn pick_default_league(leagues: &[String]) -> Option<String> {
     for name in leagues {
-        if !name.starts_with("HC ") && name != "Standard" && name != "Hardcore" {
+        if !name.starts_with("HC ")
+            && name != "Standard"
+            && name != "Hardcore"
+            && name != "Early Access"
+        {
             return Some(name.clone());
         }
     }
     leagues.first().cloned()
+}
+
+/// Decide whether the active league should switch once the live `poe.ninja` league list arrives.
+/// - When `auto_detect` is true, switches to the current challenge league.
+/// - When `current` is an archived/retired league no longer present in `live_leagues` (e.g.
+///   `Forbidden Rites` after PoE2 1.0 `Conquerors of Wraeclast` launched), automatically migrates
+///   to the matching live SC or HC challenge league so prices and state don't stay stuck on a dead league.
+#[cfg(any(windows, test))]
+fn resolve_live_league(
+    current: &str,
+    live_leagues: &[String],
+    auto_detect: bool,
+) -> Option<String> {
+    if live_leagues.is_empty() {
+        return None;
+    }
+    if auto_detect {
+        let live_default = pick_default_league(live_leagues)?;
+        return (live_default != current).then_some(live_default);
+    }
+    if live_leagues.iter().any(|l| l == current) {
+        return None;
+    }
+    if current.starts_with("HC ")
+        && let Some(hc_challenge) = live_leagues
+            .iter()
+            .find(|name| name.starts_with("HC ") && name.as_str() != "HC Early Access")
+    {
+        return Some(hc_challenge.clone());
+    }
+    pick_default_league(live_leagues)
 }
 
 #[cfg(any(windows, test))]
@@ -602,6 +640,8 @@ fn run_hud_worker(
     let mut diag_seq: u64 = 0;
     let mut pending_ctrl_c: Option<(Instant, i32, i32)> = None;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
+    let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
+    let mut market_comps_cache: Option<(PathBuf, std::time::SystemTime, MarketCompBook)> = None;
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -628,17 +668,22 @@ fn run_hud_worker(
         // Receive asynchronously discovered poe.ninja league list
         if let Ok(leagues) = leagues_rx.try_recv() {
             available_leagues = leagues;
-            if auto_detect_league
-                && let Some(live_default) = pick_default_league(&available_leagues)
-                && live_default != league
+            if let Some(next_league) =
+                resolve_live_league(&league, &available_leagues, auto_detect_league)
             {
+                let archived = !available_leagues.iter().any(|l| l == &league);
                 tracing::info!(
                     from = %league,
-                    to = %live_default,
-                    "auto-detected live default PoE2 league"
+                    to = %next_league,
+                    archived,
+                    "switched active PoE2 league to live poe.ninja league"
                 );
-                league = live_default;
+                league = next_league;
                 engine.switch_league(league.clone());
+                let cached = ninja.load_cached_book(&league);
+                if !cached.by_name.is_empty() {
+                    engine.apply_price_book(cached);
+                }
                 let _ = engine.settings.save_atomic(&settings_path);
                 try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
                 last_price_refresh = Instant::now();
@@ -814,6 +859,13 @@ fn run_hud_worker(
                         });
                     }
                 }
+                WebCmd::OpenWeightedTrade { slot, max_price } => {
+                    let _ = build_req_tx.send(build_worker::BuildReq::WeightedTrade {
+                        slot,
+                        league: league.clone(),
+                        max_price,
+                    });
+                }
                 WebCmd::OAuthConnect => {
                     let _ = build_req_tx.send(build_worker::BuildReq::OAuthConnect);
                 }
@@ -971,7 +1023,10 @@ fn run_hud_worker(
                     }
                 }
                 HotkeyAction::CopyItemObserved { x, y }
-                    if poe_in_front && enabled && engine.settings.enable_ctrl_c_sim =>
+                    if poe_in_front
+                        && enabled
+                        && (engine.settings.enable_ctrl_c_sim
+                            || engine.settings.enable_rare_check) =>
                 {
                     // Allow ~45ms for PoE2 to finish writing the copied item to the clipboard,
                     // then read the clipboard strictly ONCE for this manual Ctrl+C press.
@@ -1060,13 +1115,84 @@ fn run_hud_worker(
             pending_ctrl_c = None;
             if poe_in_front
                 && let Some(txt) = read_clipboard_text()
-                && parse_clipboard_item(&txt).is_some()
+                && let Some(item) = parse_clipboard_item(&txt)
             {
-                let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
-                    item_text: txt,
-                    cursor_x: cx,
-                    cursor_y: cy,
-                });
+                // 1) Instant (<1ms) local craft/price guide OR local 1.0 market-comp kNN estimate
+                let craft_book = load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
+                let comp_book =
+                    load_market_comps_cached(&state_dir, &data_dir, &league, &mut market_comps_cache);
+                if let Some(price_card) = build_instant_price_card(&item, craft_book, comp_book, cx, cy)
+                    && let Some(ref win) = current_win
+                    && win.visible_unobstructed
+                {
+                    let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
+                        card: price_card.clone(),
+                        raw_item_text: txt.clone(),
+                        item_class: item.item_class.clone(),
+                        rarity: item.rarity.clone(),
+                    };
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.last_item_sim = Some(price_outcome);
+                    }
+                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                        let view = poe2_core::models::GameView::new(
+                            win.client_box.width,
+                            win.client_box.height,
+                        );
+                        poe2_core::models::HudScene {
+                            screen: win.client_box,
+                            scale: view.scale,
+                            crop_left: view.crop_left,
+                            labels: Vec::new(),
+                            summary_lines: Vec::new(),
+                            summary_anchor: None,
+                            cutouts: Vec::new(),
+                            upgrade_card: None,
+                            theme: engine.settings.theme.clone(),
+                        }
+                    });
+                    scene.upgrade_card = Some(price_card.clone());
+                    if hud.is_none()
+                        && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                    {
+                        match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
+                            Ok(created) => {
+                                hud = Some(created);
+                                hud_retry_after = None;
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "HUD create failed for price card");
+                                hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                            }
+                        }
+                    }
+                    if let Some(h) = &mut hud {
+                        if let Err(e) = h.draw(&scene) {
+                            tracing::warn!(error = %e, "HUD draw failed for price card");
+                            hud = None;
+                            hud_visible = false;
+                            hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                        } else {
+                            hud_visible = true;
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.hud_visible = true;
+                            }
+                            tracing::info!(
+                                slot = %price_card.slot,
+                                headline = ?price_card.price_headline,
+                                "drew instant Ctrl+C local price card"
+                            );
+                        }
+                    }
+                }
+                // 2) Also trigger optional PoB2 upgrade sim if enabled
+                if engine.settings.enable_ctrl_c_sim {
+                    let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
+                        item_text: txt,
+                        cursor_x: cx,
+                        cursor_y: cy,
+                    });
+                }
             }
         }
 
@@ -1107,12 +1233,26 @@ fn run_hud_worker(
                         snap.oauth_busy = busy;
                     }
                 }
-                build_worker::BuildEvt::ItemSimReady(outcome) => {
+                build_worker::BuildEvt::ItemSimReady(mut outcome) => {
+                    // Attach instant local craft price OR local market-comp kNN estimate onto PoB2 upgrade card
+                    if let Some(item) = parse_clipboard_item(&outcome.raw_item_text) {
+                        let matched = load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache)
+                            .and_then(|book| evaluate_craft_price(&item, book))
+                            .or_else(|| {
+                                load_market_comps_cached(&state_dir, &data_dir, &league, &mut market_comps_cache)
+                                    .and_then(|comps| evaluate_market_comp_price(&item, comps))
+                            });
+                        if let Some(m) = matched {
+                            outcome.card.price_headline = Some(m.headline);
+                            outcome.card.price_detail = Some(m.detail);
+                        }
+                    }
                     last_item_sim = Some((*outcome).clone());
                     if let Ok(mut snap) = web_snap.lock() {
                         snap.last_item_sim = Some((*outcome).clone());
                     }
                     if enabled
+                        && poe_in_front
                         && let Some(ref win) = current_win
                         && win.visible_unobstructed
                     {
@@ -1393,6 +1533,128 @@ fn run_hud_worker(
     }
 }
 
+fn load_craft_prices_cached<'a>(
+    state_dir: &Path,
+    league: &str,
+    cache: &'a mut Option<(PathBuf, std::time::SystemTime, CraftPriceBook)>,
+) -> Option<&'a CraftPriceBook> {
+    let path = league_state_dir(state_dir, league).join("craft_prices.json");
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let needs_reload = match cache {
+        Some((p, t, _)) => p != &path || *t != mtime,
+        None => true,
+    };
+    if needs_reload {
+        let book = CraftPriceBook::load_from_path(&path)?;
+        tracing::info!(
+            rules = book.rules.len(),
+            path = %path.display(),
+            "loaded local craft_prices.json"
+        );
+        *cache = Some((path, mtime, book));
+    }
+    cache.as_ref().map(|(_, _, b)| b)
+}
+
+fn load_market_comps_cached<'a>(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    cache: &'a mut Option<(PathBuf, std::time::SystemTime, MarketCompBook)>,
+) -> Option<&'a MarketCompBook> {
+    let candidates = [
+        league_state_dir(state_dir, league).join("market_comps.json"),
+        state_dir.join("market_comps.json"),
+        data_dir.join("market_comps.json"),
+        PathBuf::from(r"C:\workspace\poe2-market-db\market_comps.json"),
+    ];
+    let path = candidates.into_iter().find(|p| p.is_file())?;
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let needs_reload = match cache {
+        Some((p, t, _)) => p != &path || *t != mtime,
+        None => true,
+    };
+    if needs_reload {
+        let book = MarketCompBook::load_from_path(&path)?;
+        tracing::info!(
+            listings = book.listings.len(),
+            book_league = %book.league,
+            path = %path.display(),
+            "loaded local PoE2 1.0 market_comps.json"
+        );
+        *cache = Some((path, mtime, book));
+    }
+    cache
+        .as_ref()
+        .map(|(_, _, b)| b)
+        .filter(|b| b.league.is_empty() || b.league.eq_ignore_ascii_case(league))
+}
+
+fn build_instant_price_card(
+    item: &poe2_core::rare::ClipboardItem,
+    book: Option<&CraftPriceBook>,
+    comps: Option<&MarketCompBook>,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> Option<poe2_core::models::HudUpgradeCard> {
+    let t0 = Instant::now();
+    let title = if item.name.is_empty() {
+        item.base_type.clone()
+    } else {
+        item.name.clone()
+    };
+    let matched = book
+        .and_then(|b| evaluate_craft_price(item, b))
+        .or_else(|| comps.and_then(|c| evaluate_market_comp_price(item, c)));
+    if let Some(m) = matched {
+        return Some(poe2_core::models::HudUpgradeCard {
+            anchor_x,
+            anchor_y,
+            verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
+            slot: m.features.slot,
+            item_title: title,
+            build_name: item.base_type.clone(),
+            dps_pct: 0.0,
+            ehp_pct: 0.0,
+            life_delta: 0.0,
+            es_delta: 0.0,
+            spirit_delta: 0.0,
+            red_flags: Vec::new(),
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+            price_headline: Some(m.headline),
+            price_detail: Some(m.detail),
+        });
+    }
+    // For craftable gear slots with no rule or comp hit, still show parsed ES20 / Res / mod count if craft_prices.json exists
+    let book = book?;
+    let f = parse_item_features(item);
+    let tracked = matches!(
+        f.slot.as_str(),
+        "Ring" | "Amulet" | "Belt" | "Boots" | "Focus" | "Body Armour" | "Helmet" | "Gloves"
+    );
+    if !tracked || book.rules.is_empty() {
+        return None;
+    }
+    let summary = f.summary_line();
+    Some(poe2_core::models::HudUpgradeCard {
+        anchor_x,
+        anchor_y,
+        verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
+        slot: f.slot,
+        item_title: title,
+        build_name: item.base_type.clone(),
+        dps_pct: 0.0,
+        ehp_pct: 0.0,
+        life_delta: 0.0,
+        es_delta: 0.0,
+        spirit_delta: 0.0,
+        red_flags: Vec::new(),
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+        price_headline: Some("BELOW GUIDE FLOOR (No rule match)".to_string()),
+        price_detail: if summary.is_empty() { None } else { Some(summary) },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1464,8 +1726,56 @@ mod tests {
             pick_default_league(&["Standard".into(), "Hardcore".into()]).as_deref(),
             Some("Standard")
         );
+        assert_eq!(
+            pick_default_league(&[
+                "Early Access".into(),
+                "HC Early Access".into(),
+                "Conquerors of Wraeclast".into(),
+                "Standard".into(),
+            ])
+            .as_deref(),
+            Some("Conquerors of Wraeclast")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_live_league_migrates_archived_league_and_preserves_active() {
+        let live: Vec<String> = vec![
+            "Conquerors of Wraeclast",
+            "HC Conquerors of Wraeclast",
+            "Standard",
+            "Hardcore",
+            "Early Access",
+            "HC Early Access",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        // Archived 0.5.5 league auto-migrates to 1.0 challenge league
+        assert_eq!(
+            resolve_live_league("Forbidden Rites", &live, false).as_deref(),
+            Some("Conquerors of Wraeclast")
+        );
+        // Archived HC league auto-migrates to live HC challenge league
+        assert_eq!(
+            resolve_live_league("HC Forbidden Rites", &live, false).as_deref(),
+            Some("HC Conquerors of Wraeclast")
+        );
+        // Explicitly chosen active leagues are preserved
+        assert_eq!(resolve_live_league("Standard", &live, false), None);
+        assert_eq!(
+            resolve_live_league("Conquerors of Wraeclast", &live, false),
+            None
+        );
+        assert_eq!(resolve_live_league("Early Access", &live, false), None);
+        // Auto-detect switches from Standard to current challenge league
+        assert_eq!(
+            resolve_live_league("Standard", &live, true).as_deref(),
+            Some("Conquerors of Wraeclast")
+        );
     }
 
     #[test]

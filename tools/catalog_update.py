@@ -53,7 +53,7 @@ STATIC = "https://www.pathofexile.com/api/trade2/data/static"
 POECDN = "https://web.poecdn.com"
 AGENT = "poe2-ledger catalog_update (+https://github.com/turlockmike/poe2-ledger)"
 # Wie NinjaClient.ExchangeTypes und UniqueTypes.
-EXCHANGE = ["Ritual", "Currency", "Fragments", "Essences", "SoulCores", "Idols", "Runes", "Delirium",
+EXCHANGE = ["Ritual", "Currency", "Fragments", "Forgemarks", "Essences", "SoulCores", "Idols", "Runes", "Delirium",
             "Verisium", "Expedition", "Abyss", "Breach", "UncutGems", "LineageSupportGems"]
 UNIQUES = ["UniqueArmours", "UniqueWeapons", "UniqueAccessories", "UniqueJewels", "UniqueFlasks",
            "UniqueCharms", "UniqueSanctumRelics", "UniqueTablets", "PrecursorTablets"]
@@ -137,7 +137,10 @@ class Fetcher:
 
 def leagues_of(fetcher, wanted):
     names = [l["id"] for l in fetcher.json(f"{NINJA}/poe2/api/economy/leagues", "leagues")]
-    current = wanted or next((l for l in names if not l.startswith("HC ") and l not in ("Standard", "Hardcore")), "Standard")
+    current = wanted or next(
+        (l for l in names if not l.startswith("HC ") and l not in ("Standard", "Hardcore", "Early Access")),
+        "Standard",
+    )
     return [l for l in dict.fromkeys([current, "Standard"]) if l in names]
 
 

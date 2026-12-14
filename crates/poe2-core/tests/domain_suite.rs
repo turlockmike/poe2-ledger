@@ -666,16 +666,38 @@ fn combat_zone_detection_covers_maps_and_arenas_while_recognizing_havens() {
 
     // Havens (stash accessible)
     assert!(check_haven("HideoutSummit"));
+    assert!(check_haven("PlayerAtlasHideout"));
     assert!(check_haven("Kingsmarch"));
     assert!(check_haven("G1_town"));
+    assert!(check_haven("G5_town"));
+    assert!(check_haven("G6_town"));
+    assert!(check_haven("G_Endgame_Town"));
+    assert!(check_haven("Abyss_Hub"));
     assert!(check_haven("ZigguratRefuge"));
     assert!(check_haven("Clearfell_Encampment"));
 
     // Combat zones (no stash; low-CPU map mode active)
     assert!(!check_haven("MapSandspit"));
+    assert!(!check_haven("MapVaalCity"));
+    assert!(!check_haven("MapHideoutCanal_Claimable"));
+    assert!(!check_haven("Conquerors_Caravan"));
+    assert!(!check_haven("Conquerors_Caravan_Endgame"));
+    assert!(!check_haven("Conquerors_Ziggurat"));
+    assert!(!check_haven("Conquerors_Ziggurat_Endgame"));
+    assert!(!check_haven("Conquerors_TownMapEzomyte"));
+    assert!(!check_haven("Delirium_Act1Town"));
     assert!(!check_haven("ChayulaLeague"));
     assert!(!check_haven("ExpeditionLogBook_Lush"));
     assert!(!check_haven("G2_3"));
+    assert!(!check_haven("G5_12"));
+}
+
+#[test]
+fn market_exchange_types_include_poe2_1_0_forgemarks() {
+    assert!(
+        poe2_core::market::EXCHANGE_TYPES.contains(&"Forgemarks"),
+        "PoE2 1.0 Forgemarks & Bloodmarks must be fetched from poe.ninja exchange API"
+    );
 }
 
 #[test]

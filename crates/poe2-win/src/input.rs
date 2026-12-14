@@ -191,7 +191,7 @@ impl KeyEdgeTracker {
         if snap.c && !self.prev_c && snap.alt && !snap.shift && !snap.ctrl {
             out.push(HotkeyAction::CheckRareClipboard);
         }
-        if snap.c && !self.prev_c && snap.ctrl && !snap.alt && !snap.shift {
+        if snap.c && !self.prev_c && snap.ctrl && !snap.shift {
             out.push(HotkeyAction::CopyItemObserved {
                 x: snap.cursor_pos.0,
                 y: snap.cursor_pos.1,
@@ -538,17 +538,16 @@ mod tests {
         );
         // Release
         assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
-        // Ctrl+Alt+C should NOT fire CopyItemObserved or CheckRareClipboard
-        assert!(
-            tracker
-                .step_snapshot(KeyPollSnapshot {
-                    ctrl: true,
-                    alt: true,
-                    c: true,
-                    cursor_pos: (1440, 620),
-                    ..Default::default()
-                })
-                .is_empty()
+        // Alt+Ctrl+C must ALSO emit CopyItemObserved (and NEVER CheckRareClipboard) so Alt-copy works in-game!
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                ctrl: true,
+                alt: true,
+                c: true,
+                cursor_pos: (1440, 620),
+                ..Default::default()
+            }),
+            vec![HotkeyAction::CopyItemObserved { x: 1440, y: 620 }]
         );
     }
 

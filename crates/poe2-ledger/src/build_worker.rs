@@ -40,6 +40,11 @@ pub enum BuildReq {
         item_text: String,
         cursor: Option<(i32, i32)>,
     },
+    WeightedTrade {
+        slot: String,
+        league: String,
+        max_price: Option<f64>,
+    },
     OAuthConnect,
     OAuthDisconnect,
     OAuthRefreshCharacters,
@@ -330,8 +335,11 @@ fn run_build_worker(
                                     ehp_pct: 0.0,
                                     life_delta: 0.0,
                                     es_delta: 0.0,
+                                    spirit_delta: 0.0,
                                     red_flags: Vec::new(),
                                     elapsed_ms: t0.elapsed().as_millis() as u64,
+                                    price_headline: None,
+                                    price_detail: None,
                                 },
                                 raw_item_text: item_text,
                                 item_class: parsed.as_ref().map(|p| p.item_class.clone()).unwrap_or_default(),
@@ -343,6 +351,47 @@ fn run_build_worker(
                     }
                     Err(e) => {
                         let _ = evt_tx.send(BuildEvt::Status(format!("Equip failed: {e}")));
+                    }
+                }
+            }
+            Ok(BuildReq::WeightedTrade {
+                slot,
+                league,
+                max_price,
+            }) => {
+                let Some(c) = client.as_mut() else {
+                    let _ = evt_tx.send(BuildEvt::Status(
+                        "Load a build first to compute Weighted Trade2 links.".into(),
+                    ));
+                    continue;
+                };
+                match c.compute_slot_weights(&slot, &league, true, max_price, "divine") {
+                    Ok(res) => {
+                        let summary = res
+                            .top_weights
+                            .iter()
+                            .map(|(lbl, w)| format!("{lbl} ×{w:.1}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        match open_url_in_browser(&res.trade_url) {
+                            Ok(()) => {
+                                let _ = evt_tx.send(BuildEvt::Status(format!(
+                                    "Opened Flux-aware Weighted Trade2 for {} ({}): {}",
+                                    res.slot, res.league, summary
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = evt_tx.send(BuildEvt::Status(format!(
+                                    "Weighted Trade2 built for {} ({}), browser launch failed: {e}",
+                                    res.slot, summary
+                                )));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!(
+                            "Weighted Trade2 failed for {slot}: {e}"
+                        )));
                     }
                 }
             }

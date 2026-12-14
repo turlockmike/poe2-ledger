@@ -139,18 +139,7 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
     let seed_str = after_seed.split_whitespace().next()?;
     let seed: u64 = seed_str.parse().ok()?;
 
-    let is_haven = area_name.contains("Hideout")
-        || area_name.ends_with("_town")
-        || area_name.contains("_town_")
-        || area_name == "Kingsmarch"
-        || area_name.contains("Encampment")
-        || area_name.contains("Caravan")
-        || area_name.contains("Refuge")
-        || area_name.contains("Ziggurat")
-        || area_name.starts_with("G1_town")
-        || area_name.starts_with("G2_town")
-        || area_name.starts_with("G3_town")
-        || area_name.starts_with("G4_town");
+    let is_haven = is_haven_area(area_name);
     let is_logbook = area_name.starts_with("ExpeditionLogBook_")
         || area_name.starts_with("ExpeditionSubArea_");
 
@@ -162,4 +151,33 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
         is_haven,
         is_logbook,
     }))
+}
+
+/// Classify whether a PoE2 `WorldAreas.Id` is a safe town/hideout/stash hub rather than a combat
+/// map or encounter arena. Verified against PoE2 1.0 `WorldAreas.datc64`.
+pub fn is_haven_area(area_name: &str) -> bool {
+    // Combat maps & arenas whose internal IDs contain "Hideout", "Town", "Caravan", or "Ziggurat"
+    if area_name.starts_with("MapHideout")
+        || area_name.starts_with("Conquerors_")
+        || area_name.starts_with("Delirium_")
+    {
+        return false;
+    }
+    let low = area_name.to_ascii_lowercase();
+    area_name.contains("Hideout")
+        || low.ends_with("_town")
+        || low.contains("_town_")
+        || area_name == "Abyss_Hub"
+        || area_name == "Kingsmarch"
+        || area_name == "CurrentTown"
+        || area_name.contains("Encampment")
+        || area_name.contains("Caravan")
+        || area_name.contains("Refuge")
+        || area_name.contains("Ziggurat")
+        || area_name.starts_with("G1_town")
+        || area_name.starts_with("G2_town")
+        || area_name.starts_with("G3_town")
+        || area_name.starts_with("G4_town")
+        || area_name.starts_with("G5_town")
+        || area_name.starts_with("G6_town")
 }

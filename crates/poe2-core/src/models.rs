@@ -387,9 +387,10 @@ pub enum UpgradeVerdict {
     Sidegrade,
     Downgrade,
     Equipped,
+    PriceCheck,
 }
 
-/// Compact Direct2D upgrade card rendered near the cursor after a manual `Ctrl+C` item sim.
+/// Compact Direct2D upgrade / local price-check card rendered near the cursor after `Ctrl+C` or `Alt+C`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudUpgradeCard {
     /// Screen-space cursor anchor `(x, y)` where `Ctrl+C` occurred.
@@ -406,8 +407,16 @@ pub struct HudUpgradeCard {
     #[serde(default)]
     pub es_delta: f64,
     #[serde(default)]
+    pub spirit_delta: f64,
+    #[serde(default)]
     pub red_flags: Vec<String>,
     pub elapsed_ms: u64,
+    /// Optional instant local price/flip recommendation headline from `craft_prices.json`.
+    #[serde(default)]
+    pub price_headline: Option<String>,
+    /// Optional secondary detail line for the local price/flip recommendation.
+    #[serde(default)]
+    pub price_detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

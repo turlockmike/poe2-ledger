@@ -1,7 +1,9 @@
 //! Rare gear clipboard/tooltip parser, Trade2 `status: securable` comparable query builder,
-//! and `pob2-core` CLI/RPC bridge for build-specific DPS & EHP upgrade deltas.
+//! `pob2-core` `whatif` upgrade evaluator, `craft_prices.json` rule matcher, and native
+//! `<1ms` PoE2 1.0 local market-comp kNN rare price & Void Flux arbitrage estimator.
 
 use crate::market::lower_with_tolerance;
+use crate::pob2_bridge::{candidate_slots_for_item_class, discover_pob2_pack_1_0};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path;
@@ -15,6 +17,12 @@ pub struct ClipboardItem {
     pub base_type: String,
     pub item_level: Option<i32>,
     pub corrupted: bool,
+    #[serde(default)]
+    pub quality: i32,
+    #[serde(default)]
+    pub es_raw: i32,
+    #[serde(default)]
+    pub es_q20: i32,
     pub implicits: Vec<String>,
     pub explicits: Vec<String>,
     pub raw_text: String,
@@ -27,9 +35,63 @@ pub struct UpgradeDelta {
     pub summary: String,
 }
 
-/// Parse standard PoE2 `Ctrl+C` clipboard item text separated by `--------`.
+/// Strip Alt+Ctrl+C roll brackets like `+132(120-139) to maximum Life` or `12(10–14)` -> `+132`,
+/// preserving all non-ASCII UTF-8 characters (`—`, `–`, German umlauts, etc.) and single negative
+/// parenthetical values like `10(-5)`.
+fn clean_alt_roll_ranges(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let mut prev_was_digit = false;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '('
+            && prev_was_digit
+            && let Some(close_idx) = rest.find(')')
+        {
+            let inner = &rest[1..close_idx];
+            // Valid roll range inside `(...)`: `<num><dash><num>` where `<dash>` is `-` or `\u{2013}`/`\u{2014}`
+            // and `<num>` is an optional leading `-` followed by ASCII digits (and optional decimal).
+            let is_range = {
+                let mut chars = inner.char_indices().peekable();
+                // First number: optional '-', then >=1 digit (and optional '.')
+                if chars.peek().is_some_and(|&(_, c)| c == '-') {
+                    chars.next();
+                }
+                let mut d1 = 0usize;
+                while chars.peek().is_some_and(|&(_, c)| c.is_ascii_digit() || c == '.') {
+                    if chars.next().unwrap().1.is_ascii_digit() {
+                        d1 += 1;
+                    }
+                }
+                let sep_ok = chars
+                    .next()
+                    .is_some_and(|(_, c)| matches!(c, '-' | '\u{2013}' | '\u{2014}'));
+                if chars.peek().is_some_and(|&(_, c)| c == '-') {
+                    chars.next();
+                }
+                let mut d2 = 0usize;
+                while chars.peek().is_some_and(|&(_, c)| c.is_ascii_digit() || c == '.') {
+                    if chars.next().unwrap().1.is_ascii_digit() {
+                        d2 += 1;
+                    }
+                }
+                d1 > 0 && sep_ok && d2 > 0 && chars.peek().is_none()
+            };
+            if is_range {
+                rest = &rest[close_idx + 1..];
+                prev_was_digit = false;
+                continue;
+            }
+        }
+        out.push(ch);
+        prev_was_digit = ch.is_ascii_digit();
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// Parse standard PoE2 `Ctrl+C` or `Alt+Ctrl+C` clipboard item text separated by `--------`.
 pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
-    let normalized = raw.replace("\r\n", "\n");
+    let normalized = raw.trim_start_matches('\u{FEFF}').replace("\r\n", "\n");
     let sections: Vec<Vec<&str>> = normalized
         .split("--------")
         .map(|s| {
@@ -83,33 +145,96 @@ pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
                 .ok();
             continue;
         }
-        // Skip metadata-only sections (Requirements, Sockets, Quality/Armour/Damage)
+        // Extract Quality & Energy Shield from the properties section before skipping metadata
         let is_meta = sec.iter().any(|l| {
             l.starts_with("Requirements:")
+                || l.starts_with("Requires:")
                 || l.starts_with("Sockets:")
                 || l.starts_with("Quality:")
                 || l.starts_with("Physical Damage:")
                 || l.starts_with("Armour:")
                 || l.starts_with("Evasion Rating:")
                 || l.starts_with("Energy Shield:")
+                || l.starts_with("Spirit:")
+                || l.starts_with("Block chance:")
+                || l.starts_with("Critical Hit Chance:")
+                || l.starts_with("Attacks per Second:")
+                || l.starts_with("Grants Skill:")
                 || l.starts_with("Note:")
         });
         if is_meta {
-            continue;
-        }
-        let has_implicit = sec.iter().any(|l| l.ends_with("(implicit)"));
-        if has_implicit {
             for &l in sec {
-                item.implicits
-                    .push(l.trim_end_matches("(implicit)").trim().to_string());
-            }
-        } else {
-            for &l in sec {
-                if !l.starts_with("Place into ") && !l.starts_with("Right click ") {
-                    item.explicits.push(l.to_string());
+                if let Some(rest) = l.strip_prefix("Quality:")
+                    && let Some(v) = first_int(rest)
+                {
+                    item.quality = v;
+                } else if let Some(rest) = l.strip_prefix("Energy Shield:")
+                    && let Some(v) = first_int(rest)
+                {
+                    item.es_raw = v;
                 }
             }
+            continue;
         }
+
+        let sec_has_implicit = sec.iter().any(|l| {
+            l.ends_with("(implicit)")
+                || (l.starts_with('{') && l.to_ascii_lowercase().contains("implicit"))
+        });
+
+        let mut pending_tag: Option<&'static str> = None;
+        for &l in sec {
+            if l.starts_with('{') {
+                let low = l.to_ascii_lowercase();
+                pending_tag = if low.contains("implicit") {
+                    Some("(implicit)")
+                } else if low.contains("fractured") {
+                    Some("(fractured)")
+                } else if low.contains("crafted") {
+                    Some("(crafted)")
+                } else if low.contains("desecrated") {
+                    Some("(desecrated)")
+                } else if low.contains("rune") {
+                    Some("(rune)")
+                } else if low.contains("enchant") {
+                    Some("(enchant)")
+                } else {
+                    None
+                };
+                continue;
+            }
+            if l.starts_with("Place into ")
+                || l.starts_with("Right click ")
+                || l.starts_with("Unidentified")
+                || l.starts_with("Mirrored")
+            {
+                continue;
+            }
+            let cleaned = clean_alt_roll_ranges(l);
+            let is_imp = sec_has_implicit
+                || cleaned.ends_with("(implicit)")
+                || pending_tag == Some("(implicit)");
+            if is_imp {
+                item.implicits
+                    .push(cleaned.trim_end_matches("(implicit)").trim().to_string());
+            } else {
+                let mut line_out = cleaned;
+                if let Some(tag) = pending_tag
+                    && !line_out.to_ascii_lowercase().contains(tag)
+                {
+                    line_out.push(' ');
+                    line_out.push_str(tag);
+                }
+                item.explicits.push(line_out);
+            }
+        }
+    }
+    if item.es_raw > 0 {
+        item.es_q20 = if item.quality >= 20 {
+            item.es_raw
+        } else {
+            ((item.es_raw as f64) * 1.20 / (1.0 + (item.quality as f64) / 100.0)).round() as i32
+        };
     }
     Some(item)
 }
@@ -144,32 +269,1099 @@ pub fn build_rare_trade_query(item: &ClipboardItem, tolerance_pct: i32, in_perso
     json!({ "query": query, "sort": { "price": "asc" } })
 }
 
-/// Evaluate an item's DPS & EHP delta against a PoB2 build via the local `pob2` CLI (`pob2-core`).
+/// Evaluate an item's DPS & EHP delta against a PoB2 build via the local `pob2 whatif` CLI (`pob2-core`).
 pub fn evaluate_pob2_upgrade(
     pob2_exe: &Path,
     build_xml: &Path,
     item_text: &str,
 ) -> anyhow::Result<UpgradeDelta> {
-    let output = Command::new(pob2_exe)
-        .args(["compare-item", "--build"])
-        .arg(build_xml)
-        .arg("--json")
-        .arg("--item-text")
-        .arg(item_text)
-        .output()?;
+    let parsed = parse_clipboard_item(item_text)
+        .ok_or_else(|| anyhow::anyhow!("unrecognized PoE2 item text"))?;
+    let slot = candidate_slots_for_item_class(&parsed.item_class)
+        .first()
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("unsupported item class: {}", parsed.item_class))?;
+
+    let tmp_item = std::env::temp_dir().join(format!(
+        "poe2-ledger-whatif-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_item, item_text)?;
+
+    let mut cmd = Command::new(pob2_exe);
+    cmd.arg("whatif");
+    if let Some(pack) = discover_pob2_pack_1_0(pob2_exe) {
+        cmd.arg("--pack").arg(pack);
+    }
+    cmd.arg(build_xml)
+        .args(["--slot", slot, "--item"])
+        .arg(&tmp_item)
+        .arg("--json");
+    let output = cmd.output();
+    let _ = std::fs::remove_file(&tmp_item);
+    let output = output?;
+
     if !output.status.success() {
         anyhow::bail!(
-            "pob2 compare-item exited with {}: {}",
+            "pob2 whatif exited with {}: {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         );
     }
     let v: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    let dps_pct = v.get("dpsDeltaPct").and_then(|x| x.as_f64()).unwrap_or(0.0);
-    let ehp_pct = v.get("ehpDeltaPct").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let pct = v.get("pct").unwrap_or(&serde_json::Value::Null);
+    let dps_pct = crate::pob2_bridge::extract_dps_pct(pct, "FullDPS");
+    let ehp_pct = pct
+        .get("TotalEHP")
+        .and_then(|x| x.as_f64())
+        .unwrap_or(0.0);
     Ok(UpgradeDelta {
         dps_pct,
         ehp_pct,
         summary: format!("{dps_pct:+.1}% DPS | {ehp_pct:+.1}% EHP"),
     })
+}
+
+/// Parsed numeric features of a PoE2 clipboard item for instant local price/flip matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemFeatures {
+    pub slot: String,
+    pub es_raw: i32,
+    pub quality: i32,
+    pub es_q20: i32,
+    pub life: i32,
+    pub mana: i32,
+    pub ele_res: i32,
+    pub chaos_res: i32,
+    pub tot_res: i32,
+    /// Minimum explicit single-element resistance roll (0 if none exist).
+    pub min_single_ele_res: i32,
+    pub move_speed: i32,
+    pub spirit: i32,
+    pub spell_lvl: i32,
+    pub minion_lvl: i32,
+    pub global_def: i32,
+    pub cast_speed: i32,
+    pub more_spell: i32,
+    pub rarity_find: i32,
+    pub mod_count: i32,
+    pub has_crafted: bool,
+    /// Explicit single-element resistance rolls `(element, pct, is_fractured)` eligible for Void Flux (excludes implicits/runes/enchants/desecrated).
+    #[serde(default)]
+    pub single_ele_rolls: Vec<(String, i32, bool)>,
+}
+
+impl ItemFeatures {
+    /// Short one-line stat summary displayed on the HUD price card.
+    pub fn summary_line(&self) -> String {
+        let mut parts = Vec::new();
+        if self.es_q20 > 0 {
+            parts.push(format!("ES20 {}", self.es_q20));
+        }
+        if self.life > 0 {
+            parts.push(format!("Life {}", self.life));
+        }
+        if self.spirit > 0 {
+            parts.push(format!("Sp {}", self.spirit));
+        }
+        if self.minion_lvl > 0 {
+            parts.push(format!("+{} Minion", self.minion_lvl));
+        }
+        if self.spell_lvl > 0 {
+            parts.push(format!("+{} Spell", self.spell_lvl));
+        }
+        if self.global_def > 0 {
+            parts.push(format!("{}% GDef", self.global_def));
+        }
+        if self.move_speed > 0 {
+            parts.push(format!("{}% MS", self.move_speed));
+        }
+        if self.tot_res > 0 {
+            if self.chaos_res > 0 {
+                parts.push(format!("Res {} (Ch {})", self.tot_res, self.chaos_res));
+            } else {
+                parts.push(format!("Ele {} (Ch 0)", self.ele_res));
+            }
+        }
+        if self.mod_count > 0 {
+            parts.push(format!("{} mods", self.mod_count));
+        }
+        if self.has_crafted {
+            parts.push("Crafted".into());
+        }
+        parts.join(" · ")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CraftPriceRule {
+    pub id: String,
+    pub slot: String,
+    #[serde(default)]
+    pub rarity: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub base_contains: Option<String>,
+    #[serde(default)]
+    pub ilvl_min: Option<i32>,
+    #[serde(default)]
+    pub mod_count_min: Option<i32>,
+    #[serde(default)]
+    pub mod_count_max: Option<i32>,
+    #[serde(default)]
+    pub es_q20_min: Option<i32>,
+    #[serde(default)]
+    pub life_min: Option<i32>,
+    #[serde(default)]
+    pub ele_res_min: Option<i32>,
+    #[serde(default)]
+    pub chaos_res_min: Option<i32>,
+    #[serde(default)]
+    pub chaos_res_max: Option<i32>,
+    #[serde(default)]
+    pub tot_res_min: Option<i32>,
+    #[serde(default)]
+    pub min_single_ele_res: Option<i32>,
+    #[serde(default)]
+    pub ms_min: Option<i32>,
+    #[serde(default)]
+    pub ms_max: Option<i32>,
+    #[serde(default)]
+    pub spirit_min: Option<i32>,
+    #[serde(default)]
+    pub spell_lvl_min: Option<i32>,
+    #[serde(default)]
+    pub minion_lvl_min: Option<i32>,
+    #[serde(default)]
+    pub global_def_min: Option<i32>,
+    #[serde(default)]
+    pub global_def_max: Option<i32>,
+    #[serde(default)]
+    pub cast_speed_min: Option<i32>,
+    #[serde(default)]
+    pub more_spell_min: Option<i32>,
+    #[serde(default)]
+    pub allow_crafted: Option<bool>,
+    pub headline: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CraftPriceBook {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub league: String,
+    #[serde(default)]
+    pub ex_per_div: f64,
+    #[serde(default)]
+    pub chaos_per_div: f64,
+    #[serde(default)]
+    pub rules: Vec<CraftPriceRule>,
+}
+
+impl CraftPriceBook {
+    pub fn load_from_path(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftPriceMatch {
+    pub rule_id: String,
+    pub kind: String,
+    pub headline: String,
+    pub detail: String,
+    pub features: ItemFeatures,
+}
+
+/// Compact exported live listing from `poe2-market-db/price_model.py export-comps`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarketCompListing {
+    pub slot: String,
+    #[serde(default)]
+    pub rarity: String,
+    #[serde(default)]
+    pub base_type: String,
+    #[serde(default)]
+    pub ilvl: i32,
+    pub price_ex: f64,
+    #[serde(default)]
+    pub es_q20: i32,
+    #[serde(default)]
+    pub life: i32,
+    #[serde(default)]
+    pub mana: i32,
+    #[serde(default)]
+    pub ele_res: i32,
+    #[serde(default)]
+    pub chaos_res: i32,
+    #[serde(default)]
+    pub spirit: i32,
+    #[serde(default)]
+    pub move_speed: i32,
+    #[serde(default)]
+    pub minion_lvl: i32,
+    #[serde(default)]
+    pub spell_lvl: i32,
+    #[serde(default)]
+    pub global_def: i32,
+    #[serde(default)]
+    pub cast_speed: i32,
+    #[serde(default)]
+    pub more_spell: i32,
+    #[serde(default)]
+    pub rarity_find: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarketCompBook {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub league: String,
+    #[serde(default)]
+    pub ex_per_div: f64,
+    #[serde(default)]
+    pub chaos_per_div: f64,
+    #[serde(default)]
+    pub flux_prices_ex: std::collections::HashMap<String, f64>,
+    #[serde(default)]
+    pub listings: Vec<MarketCompListing>,
+}
+
+impl MarketCompBook {
+    pub fn load_from_path(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let book: Self = serde_json::from_str(&raw).ok()?;
+        if book.listings.is_empty() {
+            return None;
+        }
+        Some(book)
+    }
+
+    pub fn ex_per_chaos(&self) -> f64 {
+        if self.ex_per_div > 0.0 && self.chaos_per_div > 0.0 {
+            self.ex_per_div / self.chaos_per_div
+        } else {
+            5.75
+        }
+    }
+
+    pub fn ex_per_div(&self) -> f64 {
+        if self.ex_per_div > 0.0 {
+            self.ex_per_div
+        } else {
+            124.0
+        }
+    }
+}
+
+fn first_signed_int(s: &str) -> Option<i32> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let neg = i > 0 && bytes[i - 1] == b'-';
+    let start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let v: i32 = s[start..i].parse().ok()?;
+    Some(if neg { -v } else { v })
+}
+
+fn first_int(s: &str) -> Option<i32> {
+    first_signed_int(s).map(|v| v.abs())
+}
+
+fn strip_mod_tags(line: &str) -> &str {
+    let mut s = line.trim();
+    loop {
+        let before = s;
+        for tag in [
+            "(desecrated)",
+            "(crafted)",
+            "(fractured)",
+            "(implicit)",
+            "(enchant)",
+            "(rune)",
+        ] {
+            if let Some(trimmed) = s.strip_suffix(tag) {
+                s = trimmed.trim();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn has_word(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return false;
+    }
+    let mut idx = 0;
+    while let Some(pos) = haystack[idx..].find(needle) {
+        let start = idx + pos;
+        let end = start + nb.len();
+        let left_ok = start == 0 || !hb[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == hb.len() || !hb[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        idx = start + 1;
+    }
+    false
+}
+
+pub fn normalize_slot(item_class: &str, base_type: &str) -> String {
+    let ic = item_class.to_ascii_lowercase();
+    let bt = base_type.to_ascii_lowercase();
+    // Explicit item_class first
+    if !ic.is_empty() {
+        if has_word(&ic, "belt") || has_word(&ic, "belts") {
+            return "Belt".into();
+        }
+        if has_word(&ic, "ring") || has_word(&ic, "rings") {
+            return "Ring".into();
+        }
+        if has_word(&ic, "amulet") || has_word(&ic, "amulets") {
+            return "Amulet".into();
+        }
+        if has_word(&ic, "foci") || has_word(&ic, "focus") || has_word(&ic, "focuses") {
+            return "Focus".into();
+        }
+        if has_word(&ic, "sceptre") || has_word(&ic, "sceptres") {
+            return "Sceptre".into();
+        }
+        if has_word(&ic, "quiver") || has_word(&ic, "quivers") {
+            return "Quiver".into();
+        }
+        if has_word(&ic, "helmet") || has_word(&ic, "helmets") {
+            return "Helmet".into();
+        }
+        if has_word(&ic, "boots") || has_word(&ic, "boot") {
+            return "Boots".into();
+        }
+        if has_word(&ic, "gloves") || has_word(&ic, "glove") {
+            return "Gloves".into();
+        }
+        if ic.contains("body armour") {
+            return "Body Armour".into();
+        }
+    }
+    // Word-boundary base_type fallback (Belt/Sceptre/Ring/Amulet/Focus BEFORE Body "plate"!)
+    if has_word(&bt, "belt") || has_word(&bt, "sash") {
+        "Belt".into()
+    } else if has_word(&bt, "sceptre") {
+        "Sceptre".into()
+    } else if has_word(&bt, "quiver") {
+        "Quiver".into()
+    } else if has_word(&bt, "amulet") {
+        "Amulet".into()
+    } else if has_word(&bt, "ring") {
+        "Ring".into()
+    } else if has_word(&bt, "focus") {
+        "Focus".into()
+    } else if has_word(&bt, "sandals")
+        || has_word(&bt, "greaves")
+        || has_word(&bt, "boots")
+        || has_word(&bt, "slippers")
+        || has_word(&bt, "shoes")
+    {
+        "Boots".into()
+    } else if has_word(&bt, "gloves")
+        || has_word(&bt, "cuffs")
+        || has_word(&bt, "wraps")
+        || has_word(&bt, "gauntlets")
+        || has_word(&bt, "mitts")
+        || has_word(&bt, "bracers")
+    {
+        "Gloves".into()
+    } else if has_word(&bt, "tiara")
+        || has_word(&bt, "circlet")
+        || has_word(&bt, "crown")
+        || has_word(&bt, "hood")
+        || has_word(&bt, "helm")
+        || has_word(&bt, "mask")
+    {
+        "Helmet".into()
+    } else if has_word(&bt, "robe")
+        || has_word(&bt, "raiment")
+        || has_word(&bt, "regalia")
+        || has_word(&bt, "vestments")
+        || has_word(&bt, "coat")
+        || has_word(&bt, "plate")
+        || has_word(&bt, "garb")
+        || has_word(&bt, "mantle")
+    {
+        "Body Armour".into()
+    } else {
+        item_class.to_string()
+    }
+}
+
+fn slot_to_market_key(slot: &str) -> &'static str {
+    match slot {
+        "Ring" => "ring",
+        "Amulet" => "amulet",
+        "Belt" => "belt",
+        "Boots" => "boots",
+        "Focus" => "focus",
+        "Body Armour" => "body",
+        "Helmet" => "helmet",
+        "Gloves" => "gloves",
+        "Sceptre" => "sceptre",
+        "Quiver" => "quiver",
+        _ => "other",
+    }
+}
+
+/// Parse numeric crafting/pricing features from a copied PoE2 item.
+pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
+    let explicit_affix_count = item
+        .explicits
+        .iter()
+        .filter(|l| {
+            let low = l.to_ascii_lowercase();
+            !low.contains("(rune)") && !low.contains("(enchant)")
+        })
+        .count() as i32;
+    let mut f = ItemFeatures {
+        slot: normalize_slot(&item.item_class, &item.base_type),
+        es_raw: item.es_raw,
+        quality: item.quality,
+        es_q20: item.es_q20,
+        mod_count: explicit_affix_count,
+        ..Default::default()
+    };
+
+    let mut single_eles: Vec<i32> = Vec::new();
+    let mut parse_line = |raw_line: &str, is_explicit: bool| {
+        let low_raw = raw_line.to_ascii_lowercase();
+        let is_fractured = low_raw.contains("(fractured)");
+        let is_rune = low_raw.contains("(rune)");
+        let is_enchant = low_raw.contains("(enchant)");
+        let is_desecrated = low_raw.contains("(desecrated)");
+        let s = strip_mod_tags(raw_line);
+        let sl = s.to_ascii_lowercase();
+        let signed_prefix = s.starts_with('+') || s.starts_with('-');
+        let Some(v) = first_signed_int(s) else {
+            return;
+        };
+        if sl.ends_with("to maximum life") && signed_prefix {
+            f.life += v;
+        } else if sl.ends_with("to maximum mana") && signed_prefix {
+            f.mana += v;
+        } else if sl.contains("to all elemental resistances") && signed_prefix {
+            f.ele_res += 3 * v;
+        } else if signed_prefix
+            && (sl.contains("to fire and cold resistances")
+                || sl.contains("to fire and lightning resistances")
+                || sl.contains("to cold and lightning resistances"))
+        {
+            f.ele_res += 2 * v;
+        } else if signed_prefix
+            && (sl.contains("to fire and chaos resistances")
+                || sl.contains("to cold and chaos resistances")
+                || sl.contains("to lightning and chaos resistances"))
+        {
+            f.ele_res += v;
+            f.chaos_res += v;
+        } else if signed_prefix
+            && (sl.ends_with("to fire resistance")
+                || sl.ends_with("to cold resistance")
+                || sl.ends_with("to lightning resistance"))
+        {
+            f.ele_res += v;
+            if is_explicit && v > 0 && !(is_rune || is_enchant || is_desecrated) {
+                let elem = if sl.ends_with("to fire resistance") {
+                    "Fire"
+                } else if sl.ends_with("to cold resistance") {
+                    "Cold"
+                } else {
+                    "Lightning"
+                };
+                f.single_ele_rolls.push((elem.to_string(), v, is_fractured));
+                if !is_fractured {
+                    single_eles.push(v);
+                }
+            }
+        } else if signed_prefix && sl.ends_with("to chaos resistance") {
+            f.chaos_res += v;
+        } else if sl.contains("increased movement speed") {
+            f.move_speed += v;
+        } else if sl.ends_with("to spirit") && signed_prefix {
+            f.spirit += v;
+        } else if sl.contains("to level of all spell skills") {
+            f.spell_lvl += v;
+        } else if sl.contains("to level of all minion skills") {
+            f.minion_lvl += v;
+        } else if sl.contains("increased global armour, evasion and energy shield")
+            || sl.contains("increased global defences")
+        {
+            f.global_def += v;
+        } else if sl.contains("increased cast speed") {
+            f.cast_speed += v;
+        } else if sl.contains("more spell damage") {
+            f.more_spell += v;
+        } else if sl.contains("increased rarity of items found") {
+            f.rarity_find += v;
+        }
+    };
+
+    for l in &item.implicits {
+        parse_line(l, false);
+    }
+    for l in &item.explicits {
+        if l.to_ascii_lowercase().contains("(crafted)") {
+            f.has_crafted = true;
+        }
+        parse_line(l, true);
+    }
+
+    f.tot_res = f.ele_res + f.chaos_res;
+    f.min_single_ele_res = single_eles.into_iter().min().unwrap_or(0);
+    f
+}
+
+/// Evaluate a copied PoE2 item against local `craft_prices.json` rules in <1 ms.
+pub fn evaluate_craft_price(
+    item: &ClipboardItem,
+    book: &CraftPriceBook,
+) -> Option<CraftPriceMatch> {
+    if item.corrupted {
+        return None;
+    }
+    let f = parse_item_features(item);
+    let ilvl = item.item_level.unwrap_or(0);
+    let base_lc = item.base_type.to_ascii_lowercase();
+
+    for rule in &book.rules {
+        if !rule.slot.eq_ignore_ascii_case(&f.slot) {
+            continue;
+        }
+        if let Some(ref r) = rule.rarity
+            && !r.eq_ignore_ascii_case(&item.rarity)
+        {
+            continue;
+        }
+        if let Some(ref bc) = rule.base_contains
+            && !base_lc.contains(&bc.to_ascii_lowercase())
+        {
+            continue;
+        }
+        if rule.ilvl_min.is_some_and(|m| ilvl < m) { continue; }
+        if rule.mod_count_min.is_some_and(|m| f.mod_count < m) { continue; }
+        if rule.mod_count_max.is_some_and(|m| f.mod_count > m) { continue; }
+        if rule.es_q20_min.is_some_and(|m| f.es_q20 < m) { continue; }
+        if rule.life_min.is_some_and(|m| f.life < m) { continue; }
+        if rule.ele_res_min.is_some_and(|m| f.ele_res < m) { continue; }
+        if rule.chaos_res_min.is_some_and(|m| f.chaos_res < m) { continue; }
+        if rule.chaos_res_max.is_some_and(|m| f.chaos_res > m) { continue; }
+        if rule.tot_res_min.is_some_and(|m| f.tot_res < m) { continue; }
+        if rule.min_single_ele_res.is_some_and(|m| f.min_single_ele_res < m) { continue; }
+        if rule.ms_min.is_some_and(|m| f.move_speed < m) { continue; }
+        if rule.ms_max.is_some_and(|m| f.move_speed > m) { continue; }
+        if rule.spirit_min.is_some_and(|m| f.spirit < m) { continue; }
+        if rule.spell_lvl_min.is_some_and(|m| f.spell_lvl < m) { continue; }
+        if rule.minion_lvl_min.is_some_and(|m| f.minion_lvl < m) { continue; }
+        if rule.global_def_min.is_some_and(|m| f.global_def < m) { continue; }
+        if rule.global_def_max.is_some_and(|m| f.global_def > m) { continue; }
+        if rule.cast_speed_min.is_some_and(|m| f.cast_speed < m) { continue; }
+        if rule.more_spell_min.is_some_and(|m| f.more_spell < m) { continue; }
+        if rule.allow_crafted == Some(false) && f.has_crafted { continue; }
+
+        let stat_sum = f.summary_line();
+        let detail = if rule.detail.is_empty() {
+            stat_sum
+        } else if stat_sum.is_empty() {
+            rule.detail.clone()
+        } else {
+            format!("{}  |  {}", stat_sum, rule.detail)
+        };
+        return Some(CraftPriceMatch {
+            rule_id: rule.id.clone(),
+            kind: rule.kind.clone(),
+            headline: rule.headline.clone(),
+            detail,
+            features: f,
+        });
+    }
+    None
+}
+
+fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &MarketCompListing) -> f64 {
+    let mut sq = 0.0;
+    let mut wsum = 0.0;
+    let mut add = |a: i32, b: i32, scale: f64, wt: f64| {
+        let d = (a as f64 - b as f64) / scale;
+        sq += wt * d * d;
+        wsum += wt;
+    };
+    match slot {
+        "helmet" => {
+            add(f.minion_lvl, c.minion_lvl, 1.0, 5.0);
+            // Parity with price_model.py: scraped helmet comps in market_comps.json may have es_q20 == 0
+            if !(f.es_q20 > 0 && c.es_q20 == 0) {
+                add(f.es_q20, c.es_q20, 80.0, 2.5);
+            }
+            add(f.ele_res, c.ele_res, 35.0, 1.4);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.0);
+            add(f.life, c.life, 70.0, 1.0);
+            add(ilvl, c.ilvl, 5.0, 0.4);
+        }
+        "boots" => {
+            add(f.move_speed, c.move_speed, 5.0, 3.8);
+            add(f.es_q20, c.es_q20, 60.0, 2.6);
+            add(f.ele_res, c.ele_res, 35.0, 1.5);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.1);
+            add(f.life, c.life, 60.0, 1.0);
+            add(ilvl, c.ilvl, 5.0, 0.4);
+        }
+        "gloves" => {
+            add(f.es_q20, c.es_q20, 55.0, 2.8);
+            add(f.ele_res, c.ele_res, 35.0, 1.8);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.2);
+            add(f.life, c.life, 60.0, 1.5);
+            add(f.mana, c.mana, 60.0, 0.5);
+        }
+        "body" => {
+            add(f.es_q20, c.es_q20, 120.0, 3.2);
+            add(f.spirit, c.spirit, 25.0, 3.5);
+            add(f.ele_res, c.ele_res, 40.0, 1.5);
+            add(f.chaos_res, c.chaos_res, 20.0, 2.0);
+            add(f.life, c.life, 80.0, 1.0);
+        }
+        "focus" => {
+            add(f.es_q20, c.es_q20, 70.0, 3.0);
+            add(f.spell_lvl, c.spell_lvl, 1.0, 4.5);
+            add(f.cast_speed, c.cast_speed, 12.0, 2.0);
+            add(f.more_spell, c.more_spell, 15.0, 2.2);
+            add(f.ele_res, c.ele_res, 35.0, 1.4);
+            add(f.chaos_res, c.chaos_res, 18.0, 1.8);
+            add(f.mana, c.mana, 60.0, 0.5);
+        }
+        "belt" => {
+            add(f.life, c.life, 60.0, 2.2);
+            add(f.ele_res, c.ele_res, 35.0, 2.2);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.8);
+            add(f.mana, c.mana, 60.0, 0.6);
+        }
+        "amulet" => {
+            add(f.minion_lvl, c.minion_lvl, 1.0, 5.5);
+            add(f.spell_lvl, c.spell_lvl, 1.0, 5.5);
+            add(f.spirit, c.spirit, 20.0, 3.8);
+            add(f.global_def, c.global_def, 15.0, 2.8);
+            add(f.ele_res, c.ele_res, 35.0, 1.4);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.0);
+            add(f.life, c.life, 60.0, 1.4);
+            add(f.mana, c.mana, 60.0, 0.6);
+        }
+        "quiver" => {
+            add(f.life, c.life, 60.0, 1.5);
+            add(f.ele_res, c.ele_res, 35.0, 1.2);
+            add(f.chaos_res, c.chaos_res, 18.0, 1.6);
+            add(ilvl, c.ilvl, 5.0, 0.8);
+        }
+        _ => {
+            add(f.ele_res, c.ele_res, 35.0, 2.2);
+            add(f.chaos_res, c.chaos_res, 18.0, 2.8);
+            add(f.life, c.life, 65.0, 2.0);
+            add(f.cast_speed, c.cast_speed, 10.0, 1.8);
+            add(f.mana, c.mana, 60.0, 0.8);
+            add(f.rarity_find, c.rarity_find, 20.0, 1.2);
+        }
+    }
+    let cb = c.base_type.to_ascii_lowercase();
+    if !base_lc.is_empty() && !cb.is_empty() && !base_lc.contains(&cb) && !cb.contains(base_lc) {
+        sq += 0.35;
+    }
+    (sq / wsum.max(1.0)).sqrt()
+}
+
+fn predict_ex_from_pool(
+    slot: &str,
+    base_lc: &str,
+    ilvl: i32,
+    f: &ItemFeatures,
+    corrupted: bool,
+    pool: &[&MarketCompListing],
+) -> Option<(f64, f64, f64)> {
+    if pool.len() < 3 {
+        return None;
+    }
+    let mut scored: Vec<(f64, &MarketCompListing)> = pool
+        .iter()
+        .map(|c| (comp_distance(slot, base_lc, ilvl, f, c), *c))
+        .collect();
+    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let k = scored.len().min(9);
+    let top = &scored[..k];
+    let sigma = (top[0].0 * 1.4 + 0.25).max(0.35);
+    let weights: Vec<f64> = top
+        .iter()
+        .map(|(d, _)| (-0.5 * (d / sigma).powi(2)).exp() + 1e-4)
+        .collect();
+    let w_tot: f64 = weights.iter().sum();
+    let log_mean: f64 = top
+        .iter()
+        .zip(&weights)
+        .map(|((_, c), &w)| w * c.price_ex.max(1.0).ln())
+        .sum::<f64>()
+        / w_tot;
+
+    let mut pairs: Vec<(f64, f64)> = top
+        .iter()
+        .zip(&weights)
+        .map(|((_, c), &w)| (c.price_ex, w))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let wquant = |q: f64| -> f64 {
+        let mut acc = 0.0;
+        for &(px, wt) in &pairs {
+            acc += wt;
+            if acc >= q * w_tot {
+                return px;
+            }
+        }
+        pairs.last().map(|p| p.0).unwrap_or(0.0)
+    };
+    let mult = if corrupted { 0.85 } else { 1.0 };
+    let p25 = wquant(0.25) * mult;
+    let p50 = wquant(0.50) * mult;
+    let p75 = wquant(0.75) * mult;
+    let pred = (0.60 * p50 + 0.40 * log_mean.exp()) * mult;
+    Some((pred, p25, p75))
+}
+
+fn fmt_price_short(ex: f64, ex_per_div: f64, ex_per_chaos: f64) -> String {
+    let div = ex / ex_per_div;
+    if div >= 0.50 {
+        format!("{div:.2}d")
+    } else {
+        let c = ex / ex_per_chaos;
+        if c >= 1.0 {
+            format!("{c:.0}c")
+        } else {
+            format!("{ex:.0}ex")
+        }
+    }
+}
+
+/// Instant `<1ms` local kNN rare price & Void Flux arbitrage estimator backed by `market_comps.json`.
+pub fn evaluate_market_comp_price(
+    item: &ClipboardItem,
+    book: &MarketCompBook,
+) -> Option<CraftPriceMatch> {
+    if !item.rarity.eq_ignore_ascii_case("Rare") && !item.rarity.eq_ignore_ascii_case("Magic") {
+        return None;
+    }
+    let f = parse_item_features(item);
+    let slot_key = slot_to_market_key(&f.slot);
+    if slot_key == "other" {
+        return None;
+    }
+    let full_pool: Vec<&MarketCompListing> = book
+        .listings
+        .iter()
+        .filter(|c| c.slot == slot_key && c.price_ex > 0.0)
+        .collect();
+    if full_pool.len() < 4 {
+        return None;
+    }
+    let rarity_pool: Vec<&MarketCompListing> = full_pool
+        .iter()
+        .copied()
+        .filter(|c| c.rarity.eq_ignore_ascii_case(&item.rarity))
+        .collect();
+    let pool = if rarity_pool.len() >= 5 {
+        &rarity_pool[..]
+    } else {
+        &full_pool[..]
+    };
+
+    let ilvl = item.item_level.unwrap_or(80);
+    let base_lc = item.base_type.to_ascii_lowercase();
+    let (pred_ex, p25_ex, p75_ex) =
+        predict_ex_from_pool(slot_key, &base_lc, ilvl, &f, item.corrupted, pool)?;
+    let epd = book.ex_per_div();
+    let epc = book.ex_per_chaos();
+
+    // Check Void Flux arbitrage (uncorrupted, 0 Chaos Res, >=1 unfractured explicit Ele Res >=30%)
+    let mut flux_note: Option<String> = None;
+    if !item.corrupted && f.chaos_res == 0 {
+        let unfrac: Vec<&(String, i32, bool)> =
+            f.single_ele_rolls.iter().filter(|r| !r.2).collect();
+        if unfrac.iter().any(|r| r.1 >= 30) {
+            let mut sum_after = 0.0;
+            let mut cnt = 0usize;
+            for &(_, pct, _) in &unfrac {
+                let est_chaos = ((*pct as f64) * 0.48).round().clamp(7.0, 23.0) as i32;
+                let mut flipped = f.clone();
+                flipped.ele_res = (flipped.ele_res - *pct).max(0);
+                flipped.chaos_res = est_chaos;
+                flipped.tot_res = flipped.ele_res + flipped.chaos_res;
+                if let Some((after_ex, _, _)) =
+                    predict_ex_from_pool(slot_key, &base_lc, ilvl, &flipped, false, pool)
+                {
+                    sum_after += after_ex;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                let avg_after = sum_after / (cnt as f64);
+                let void_ex = book.flux_prices_ex.get("Void Flux").copied().unwrap_or(17.3);
+                let net_ex = avg_after - pred_ex - void_ex;
+                if net_ex >= (void_ex * 1.5).max(15.0) {
+                    flux_note = Some(format!(
+                        "Void Flux +{:.1}c (+{:.2}d)",
+                        net_ex / epc,
+                        net_ex / epd
+                    ));
+                }
+            }
+        }
+    }
+
+    let med_str = fmt_price_short(pred_ex, epd, epc);
+    let lo_str = fmt_price_short(p25_ex, epd, epc);
+    let hi_str = fmt_price_short(p75_ex, epd, epc);
+    let headline = match flux_note {
+        Some(ref fl) => format!("FLIP: {med_str} -> {fl}"),
+        None => format!("EST: ~{med_str} ({lo_str}–{hi_str}) · n={}", pool.len()),
+    };
+    let stat_sum = f.summary_line();
+    let detail = if stat_sum.is_empty() {
+        format!("Local 1.0 comps ({})", book.league)
+    } else {
+        format!("{stat_sum}  |  Local 1.0 comps")
+    };
+
+    Some(CraftPriceMatch {
+        rule_id: format!("market_knn_{slot_key}"),
+        kind: if flux_note.is_some() { "flip" } else { "est" }.to_string(),
+        headline,
+        detail,
+        features: f,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_book() -> CraftPriceBook {
+        serde_json::from_value(json!({
+            "schema_version": 1,
+            "league": "Conquerors of Wraeclast",
+            "ex_per_div": 115.7,
+            "chaos_per_div": 20.9,
+            "rules": [
+                {
+                    "id": "ring_sell_105", "slot": "Ring", "rarity": "Rare", "kind": "sell",
+                    "life_min": 100, "tot_res_min": 105, "chaos_res_min": 16,
+                    "headline": "LIST: 3.8-4.5d", "detail": "Comp 4.0d"
+                },
+                {
+                    "id": "ring_voidflux", "slot": "Ring", "rarity": "Rare", "kind": "flip",
+                    "life_min": 100, "ele_res_min": 100, "chaos_res_max": 0, "min_single_ele_res": 31,
+                    "headline": "FLIP: Void Flux -> 2.0-3.0d", "detail": "0 RNG"
+                },
+                {
+                    "id": "foc_400es", "slot": "Focus", "rarity": "Rare", "kind": "sell",
+                    "es_q20_min": 400, "tot_res_min": 30,
+                    "headline": "LIST: 13-15c @ 0%Q!", "detail": "No Scraps"
+                },
+                {
+                    "id": "boots_hyst_6m", "slot": "Boots", "rarity": "Rare", "kind": "flip",
+                    "ms_max": 0, "life_min": 125, "es_q20_min": 200, "tot_res_min": 70, "mod_count_min": 6, "allow_crafted": false,
+                    "headline": "FLIP: Hysteria -> 2.6-4.0d!", "detail": "6-mod safe"
+                },
+                {
+                    "id": "amu_p3_flip", "slot": "Amulet", "rarity": "Rare", "kind": "flip",
+                    "spell_lvl_min": 3, "spirit_min": 35, "global_def_max": 0, "mod_count_min": 6,
+                    "headline": "FLIP: Perf Enh -> 30-55d!", "detail": "67% safe"
+                }
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn focus_0q_projects_to_20q_and_matches() {
+        let raw = "Item Class: Foci\nRarity: Rare\nVortex Spire\nTasalian Focus\n--------\nEnergy Shield: 337 (augmented)\n--------\nItem Level: 80\n--------\n+74 to maximum Energy Shield\n70% increased Energy Shield (crafted)\n32% increased Energy Shield (desecrated)\n+37% to Lightning Resistance\n";
+        let item = parse_clipboard_item(raw).expect("parse focus");
+        assert_eq!(item.es_raw, 337);
+        assert_eq!(item.quality, 0);
+        assert_eq!(item.es_q20, 404);
+        let m = evaluate_craft_price(&item, &sample_book()).expect("match focus");
+        assert_eq!(m.rule_id, "foc_400es");
+    }
+
+    #[test]
+    fn ring_voidflux_rejects_low_single_ele_res_and_accepts_clean_t2() {
+        let bad = "Item Class: Rings\nRarity: Rare\nBad Band\nPrismatic Ring\n--------\nItem Level: 82\n--------\n+9% to all Elemental Resistances (implicit)\n--------\n+111 to maximum Life\n+45% to Fire Resistance\n+6% to Lightning Resistance\n+33% to Cold Resistance\n";
+        let item_bad = parse_clipboard_item(bad).unwrap();
+        assert!(evaluate_craft_price(&item_bad, &sample_book()).is_none());
+
+        let good = "Item Class: Rings\nRarity: Rare\nClean Band\nSapphire Ring\n--------\nItem Level: 80\n--------\n+27% to Cold Resistance (implicit)\n--------\n+136 to maximum Life\n+40% to Cold Resistance\n+37% to Lightning Resistance\n44% increased Mana Regeneration Rate\n";
+        let item_good = parse_clipboard_item(good).unwrap();
+        let m = evaluate_craft_price(&item_good, &sample_book()).expect("match void flux");
+        assert_eq!(m.rule_id, "ring_voidflux");
+        assert_eq!(m.features.min_single_ele_res, 37);
+    }
+
+    #[test]
+    fn boots_6mod_hysteria_and_amulet_p3_match() {
+        let boot = "Item Class: Boots\nRarity: Rare\nSoul Tread\nSekhema Sandals\n--------\nEnergy Shield: 202 (augmented)\n--------\nItem Level: 81\n--------\n96% increased Energy Shield\n+143 to maximum Life\n+20 to maximum Energy Shield\n+40% to Cold Resistance\n+33% to Fire Resistance\n+208 to Stun Threshold\n";
+        let b_item = parse_clipboard_item(boot).unwrap();
+        let bm = evaluate_craft_price(&b_item, &sample_book()).expect("match hysteria boot");
+        assert_eq!(bm.rule_id, "boots_hyst_6m");
+        assert_eq!(bm.features.es_q20, 242);
+
+        let crafted_boot = boot.replace("96% increased Energy Shield", "96% increased Energy Shield (crafted)");
+        let cb_item = parse_clipboard_item(&crafted_boot).unwrap();
+        assert!(parse_item_features(&cb_item).has_crafted);
+        assert!(evaluate_craft_price(&cb_item, &sample_book()).is_none());
+
+        let amu = "Item Class: Amulets\nRarity: Rare\nFate Collar\nSolar Amulet\n--------\nItem Level: 80\n--------\n+14 to Spirit (implicit)\n--------\n+40 to Spirit\n+20 to Accuracy Rating\n+80 to maximum Mana\n+3 to Level of all Spell Skills\n+17% to Fire Resistance\n22% of Damage taken Recouped as Life\n";
+        let a_item = parse_clipboard_item(amu).unwrap();
+        let am = evaluate_craft_price(&a_item, &sample_book()).expect("match p3 amulet");
+        assert_eq!(am.rule_id, "amu_p3_flip");
+        assert_eq!(am.features.spirit, 54);
+    }
+
+    #[test]
+    fn ring_dual_chaos_desecrated_stacks_into_105_sell_tier() {
+        let ring = "Item Class: Rings\nRarity: Rare\nMiracle Band\nPrismatic Ring\n--------\nItem Level: 80\n--------\n+9% to all Elemental Resistances (implicit)\n--------\n+120 to maximum Life\n+39% to Fire Resistance\n+18% to Chaos Resistance (crafted)\n+15% to Lightning and Chaos Resistances (desecrated)\n";
+        let r_item = parse_clipboard_item(ring).unwrap();
+        let m = evaluate_craft_price(&r_item, &sample_book()).expect("match 105+ ring");
+        assert_eq!(m.rule_id, "ring_sell_105");
+        assert_eq!(m.features.tot_res, 114);
+        assert_eq!(m.features.chaos_res, 33);
+    }
+
+    #[test]
+    fn alt_copy_bom_minion_lvl_slot_boundaries_and_market_knn() {
+        // 1. UTF-8 BOM + Alt-copy headers + roll ranges + Plate Belt word-boundary classification
+        let alt = "\u{FEFF}Item Class: Belts\nRarity: Rare\nPandemonium Clasp\nPlate Belt\n--------\nItem Level: 78\n--------\n{ Implicit Modifier — Armour }\n+120(100-140) to Armour\n--------\n{ Prefix Modifier \"Virile\" (Tier: 3) }\n+132(120-139) to maximum Life\n{ Fractured Suffix Modifier \"of the Lightning\" (Tier: 1) }\n+42(41-45)% to Lightning Resistance\n{ Crafted Suffix Modifier \"of Expulsion\" (Tier: 3) }\n+16(16-19)% to Chaos Resistance\n";
+        let it = parse_clipboard_item(alt).expect("parse alt belt with BOM");
+        let f = parse_item_features(&it);
+        assert_eq!(f.slot, "Belt");
+        assert_eq!(f.life, 132);
+        assert_eq!(f.ele_res, 42);
+        assert_eq!(f.chaos_res, 16);
+        assert!(f.has_crafted);
+        assert_eq!(f.single_ele_rolls, vec![("Lightning".to_string(), 42, true)]);
+        assert_eq!(normalize_slot("", "Plate Belt"), "Belt");
+        assert_eq!(normalize_slot("", "Offering Sceptre"), "Sceptre");
+
+        // 2. MarketCompBook kNN estimate + Void Flux detection
+        let mut book = MarketCompBook {
+            schema_version: 1,
+            league: "Conquerors of Wraeclast".into(),
+            ex_per_div: 120.0,
+            chaos_per_div: 20.0,
+            flux_prices_ex: [("Void Flux".into(), 18.0)].into_iter().collect(),
+            listings: Vec::new(),
+        };
+        for i in 0..5 {
+            book.listings.push(MarketCompListing {
+                slot: "ring".into(),
+                rarity: "Rare".into(),
+                base_type: "Prismatic Ring".into(),
+                ilvl: 80,
+                price_ex: 60.0 + (i as f64) * 5.0,
+                life: 120,
+                ele_res: 105,
+                chaos_res: 0,
+                ..Default::default()
+            });
+            book.listings.push(MarketCompListing {
+                slot: "ring".into(),
+                rarity: "Rare".into(),
+                base_type: "Prismatic Ring".into(),
+                ilvl: 80,
+                price_ex: 240.0 + (i as f64) * 10.0,
+                life: 120,
+                ele_res: 65,
+                chaos_res: 20,
+                ..Default::default()
+            });
+        }
+        let ring_raw = "Item Class: Rings\nRarity: Rare\nTest Band\nPrismatic Ring\n--------\nItem Level: 80\n--------\n+120 to maximum Life\n+42% to Fire Resistance\n+40% to Cold Resistance\n";
+        let ring = parse_clipboard_item(ring_raw).unwrap();
+        let est = evaluate_market_comp_price(&ring, &book).expect("knn ring estimate");
+        assert_eq!(est.kind, "flip");
+        assert!(est.headline.contains("Void Flux"), "expected Void Flux flip callout, got {}", est.headline);
+
+        // Fractured resist + corrupted item must NOT recommend Void Flux
+        let corr_ring = parse_clipboard_item(&format!("{ring_raw}--------\nCorrupted\n")).unwrap();
+        let est_c = evaluate_market_comp_price(&corr_ring, &book).expect("corrupted ring estimate");
+        assert_eq!(est_c.kind, "est");
+        assert!(!est_c.headline.contains("Void Flux"));
+
+        // 3. UTF-8 preservation + en-dash ranges + negative parens + Minion resist guard + Rune mod_count guard
+        assert_eq!(
+            clean_alt_roll_ranges("Adds 12(10–14) to 28(25-30) Feuerschaden — Größe 10(-5)"),
+            "Adds 12 to 28 Feuerschaden — Größe 10(-5)"
+        );
+        let minion_helm_raw = "Item Class: Helmets\nRarity: Rare\nRunic Crown\nAncestral Tiara\n--------\nEnergy Shield: 350 (augmented)\n--------\nItem Level: 81\n--------\n+24% to Cold Resistance (rune)\n+24% to Fire Resistance (rune)\n--------\n+2 to Level of all Minion Skills\nMinions have +30% to Fire Resistance\n+60 to maximum Energy Shield\n100% increased Energy Shield\n";
+        let mh = parse_clipboard_item(minion_helm_raw).unwrap();
+        let mhf = parse_item_features(&mh);
+        assert_eq!(mhf.minion_lvl, 2);
+        assert_eq!(mhf.mod_count, 4, "runes must not inflate explicit mod_count");
+        assert!(mhf.single_ele_rolls.is_empty(), "minion & rune resists must not be Flux-eligible");
+        // Helmet kNN with es_q20 == 0 comps must still rank +2 Minion comps above +0 Minion comps
+        let mut hbook = MarketCompBook {
+            schema_version: 1,
+            league: "Conquerors of Wraeclast".into(),
+            ex_per_div: 120.0,
+            chaos_per_div: 20.0,
+            flux_prices_ex: [("Void Flux".into(), 18.0)].into_iter().collect(),
+            listings: Vec::new(),
+        };
+        for _ in 0..4 {
+            hbook.listings.push(MarketCompListing {
+                slot: "helmet".into(),
+                rarity: "Rare".into(),
+                base_type: "Ancestral Tiara".into(),
+                ilvl: 81,
+                price_ex: 240.0,
+                es_q20: 0,
+                minion_lvl: 2,
+                ele_res: 40,
+                ..Default::default()
+            });
+            hbook.listings.push(MarketCompListing {
+                slot: "helmet".into(),
+                rarity: "Rare".into(),
+                base_type: "Ancestral Tiara".into(),
+                ilvl: 81,
+                price_ex: 24.0,
+                es_q20: 0,
+                minion_lvl: 0,
+                ele_res: 40,
+                ..Default::default()
+            });
+        }
+        let hest = evaluate_market_comp_price(&mh, &hbook).expect("helmet knn");
+        assert!(hest.headline.contains("1.") || hest.headline.contains("2."), "expected ~2d minion helm price, got {}", hest.headline);
+    }
 }

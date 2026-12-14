@@ -37,7 +37,8 @@ pub mod win {
         DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -435,6 +436,7 @@ pub mod win {
                     )?;
                     f.SetTextAlignment(halign)?;
                     f.SetParagraphAlignment(valign)?;
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                     Ok(f)
                 };
                 let fmt_card_title = mk_serif(
@@ -450,7 +452,7 @@ pub mod win {
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 )?;
                 let fmt_card_stat = mk_serif(
-                    13.5,
+                    13.0,
                     DWRITE_FONT_WEIGHT_BOLD,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -461,6 +463,7 @@ pub mod win {
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 )?;
+                let _ = fmt_card_note.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
                 Ok(Self {
                     hwnd,
@@ -601,6 +604,57 @@ pub mod win {
                         self.fmt_large = fl;
                         self.fmt_unit = fu;
                         self.fmt_summary = fsum;
+                        let mk_serif_s = |sz: f32,
+                                          weight,
+                                          halign,
+                                          valign|
+                         -> anyhow::Result<IDWriteTextFormat> {
+                            let f = self.dwrite.CreateTextFormat(
+                                w!("Georgia"),
+                                None,
+                                weight,
+                                DWRITE_FONT_STYLE_NORMAL,
+                                DWRITE_FONT_STRETCH_NORMAL,
+                                (sz * s).max(7.0),
+                                w!("en-US"),
+                            )?;
+                            f.SetTextAlignment(halign)?;
+                            f.SetParagraphAlignment(valign)?;
+                            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                            Ok(f)
+                        };
+                        if let (Ok(fct), Ok(fcm), Ok(fcs), Ok(fcn)) = (
+                            mk_serif_s(
+                                13.5,
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            ),
+                            mk_serif_s(
+                                11.0,
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            ),
+                            mk_serif_s(
+                                13.0,
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_CENTER,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            ),
+                            mk(
+                                (11.5 * s).max(7.0),
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_LEADING,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            ),
+                        ) {
+                            let _ = fcn.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                            self.fmt_card_title = fct;
+                            self.fmt_card_meta = fcm;
+                            self.fmt_card_stat = fcs;
+                            self.fmt_card_note = fcn;
+                        }
                         self.cached_theme_sizes = want_theme;
                         self.cached_format_key = want_key;
                     }
@@ -898,12 +952,43 @@ pub mod win {
                         poe2_core::models::UpgradeVerdict::Equipped => {
                             ("EQUIPPED", "#8fd0e6", "#0e171c")
                         }
+                        poe2_core::models::UpgradeVerdict::PriceCheck => {
+                            ("PRICE GUIDE", "#f2d488", "#221b0d")
+                        }
                     };
 
-                    // Build individually colored stat cells (skipping 0 Life / 0 ES)
+                    let price_headline_color = |headline: &str| -> &'static str {
+                        if headline.starts_with("LIST:") {
+                            "#84d99a"
+                        } else if headline.starts_with("FLIP:") || headline.starts_with("5-MOD") {
+                            "#f2d488"
+                        } else if headline.starts_with("BUY") || headline.starts_with("EST:") {
+                            "#8fd0e6"
+                        } else {
+                            "#d9c39a"
+                        }
+                    };
+
+                    // Build individually colored stat cells (skipping 0 Life / 0 ES / 0 Spirit)
                     let mut stat_cells: Vec<(String, &'static str)> = Vec::new();
-                    if card.verdict == poe2_core::models::UpgradeVerdict::Equipped {
+                    let mut note_lines: Vec<(String, &'static str)> = Vec::new();
+                    if card.verdict == poe2_core::models::UpgradeVerdict::PriceCheck {
+                        let headline = card
+                            .price_headline
+                            .clone()
+                            .unwrap_or_else(|| "NO PRICE RULE MATCH".to_string());
+                        let hcol = price_headline_color(&headline);
+                        stat_cells.push((headline, hcol));
+                        if let Some(ref pd) = card.price_detail
+                            && !pd.is_empty()
+                        {
+                            note_lines.push((pd.clone(), "#d6ccb8"));
+                        }
+                    } else if card.verdict == poe2_core::models::UpgradeVerdict::Equipped {
                         stat_cells.push(("EQUIPPED IN BUILD".to_string(), "#8fd0e6"));
+                        if let Some(ref ph) = card.price_headline {
+                            note_lines.push((ph.clone(), price_headline_color(ph)));
+                        }
                     } else {
                         let sign_col = |v: f64, eps: f64| -> &'static str {
                             if v >= eps {
@@ -934,10 +1019,34 @@ pub mod win {
                                 sign_col(card.es_delta, 1.0),
                             ));
                         }
+                        if card.spirit_delta.abs() >= 1.0 {
+                            stat_cells.push((
+                                format!("Sp {:+.0}", card.spirit_delta),
+                                if card.spirit_delta > 0.0 { "#7ac7ff" } else { "#d97c73" },
+                            ));
+                        }
+                        if let Some(ref ph) = card.price_headline {
+                            note_lines.push((ph.clone(), price_headline_color(ph)));
+                        }
+                        if let Some(ref pd) = card.price_detail
+                            && !pd.is_empty()
+                        {
+                            note_lines.push((pd.clone(), "#c9bea9"));
+                        }
+                    }
+                    for rf in card.red_flags.iter().take(2) {
+                        note_lines.push((rf.clone(), "#cfa760"));
                     }
 
-                    let flags_n = card.red_flags.len().min(2);
-                    let card_w = if stat_cells.len() >= 3 { 404.0 } else { 368.0 } * s;
+                    let flags_n = note_lines.len().min(4);
+                    let min_cells_w: f32 = match stat_cells.len() {
+                        0..=2 => 368.0,
+                        3 => 420.0,
+                        4 => 476.0,
+                        _ => 536.0,
+                    };
+                    let min_price_w: f32 = if card.price_headline.is_some() { 476.0 } else { 368.0 };
+                    let card_w = min_cells_w.max(min_price_w) * s;
                     let header_h = 30.0 * s;
                     let sub_h = 24.0 * s;
                     let stat_h = 30.0 * s;
@@ -1126,16 +1235,16 @@ pub mod win {
                         self.dynamic_brush.SetColor(&parse_hex_color("#3d3221", 0.90));
                         self.d2d_ctx.FillRectangle(&div2, &self.dynamic_brush);
 
-                        self.dynamic_brush.SetColor(&parse_hex_color("#cfa760", 1.0));
                         let mut cur_y = div2_y + 5.0 * s;
-                        for rf in card.red_flags.iter().take(2) {
-                            let fw: Vec<u16> = rf.encode_utf16().collect();
+                        for (ntxt, ncol) in note_lines.iter().take(4) {
+                            let fw: Vec<u16> = ntxt.encode_utf16().collect();
                             let fr = D2D_RECT_F {
                                 left: rect.left + 14.0 * s,
                                 top: cur_y,
                                 right: rect.right - 14.0 * s,
                                 bottom: cur_y + 18.0 * s,
                             };
+                            self.dynamic_brush.SetColor(&parse_hex_color(ncol, 1.0));
                             self.d2d_ctx.DrawText(
                                 &fw,
                                 &self.fmt_card_note,

@@ -104,6 +104,7 @@ pub enum WebCmd {
     LoadBuildCode { code: String, name: Option<String> },
     RefreshLocalBuilds,
     EquipLastSimItem,
+    OpenWeightedTrade { slot: String, max_price: Option<f64> },
     OAuthConnect,
     OAuthDisconnect,
     OAuthRefreshCharacters,

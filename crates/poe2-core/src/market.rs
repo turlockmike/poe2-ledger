@@ -1,4 +1,4 @@
-//! Market pricing clients: poe.ninja (14 exchange + 9 unique categories, disk cache + ETag + 1s spacing)
+//! Market pricing clients: poe.ninja (15 exchange + 9 unique categories, disk cache + ETag + 1s spacing)
 //! and PoE2 Trade API (`status: securable` / `available`, `X-Rate-Limit-Ip` tracking, circuit breaker,
 //! price-fixer second-cheapest filter, 10m query cache).
 
@@ -17,6 +17,7 @@ pub const EXCHANGE_TYPES: &[&str] = &[
     "Currency",
     "Ritual",
     "Fragments",
+    "Forgemarks",
     "Essences",
     "SoulCores",
     "Idols",
@@ -349,7 +350,11 @@ impl NinjaClient {
     pub fn default_league(&self) -> anyhow::Result<String> {
         let leagues = self.list_leagues()?;
         for name in &leagues {
-            if !name.starts_with("HC ") && name != "Standard" && name != "Hardcore" {
+            if !name.starts_with("HC ")
+                && name != "Standard"
+                && name != "Hardcore"
+                && name != "Early Access"
+            {
                 return Ok(name.clone());
             }
         }

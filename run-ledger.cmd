@@ -1,3 +1,18 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-start "" "%~dp0target\release\poe2-ledger.exe" --data-dir "%~dp0data" %*
+set "EXE=%~dp0target\release\poe2-ledger.exe"
+set "DATA=%~dp0data"
+if not exist "%EXE%" (
+    set "EXE=%~dp0dist\poe2-ledger\poe2-ledger.exe"
+    set "DATA=%~dp0dist\poe2-ledger\data"
+)
+if not exist "%EXE%" (
+    echo [poe2-ledger] Executable not found at target\release or dist\poe2-ledger.
+    echo Build with: cargo build --release -p poe2-ledger
+    pause
+    exit /b 1
+)
+set "POB_ARGS="
+if exist "C:\workspace\pob2-core\target\release\pob2.exe" set "POB_ARGS=--pob2-exe "C:\workspace\pob2-core\target\release\pob2.exe""
+start "" "%EXE%" --data-dir "%DATA%" %POB_ARGS% %*

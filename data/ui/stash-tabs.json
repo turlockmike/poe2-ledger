@@ -17,7 +17,8 @@
     "Currency",
     "Fragments",
     "Runes",
-    "Verisium"
+    "Verisium",
+    "Forgemarks"
    ],
    "source": "orbs_tast_19.png",
    "slots": [
@@ -2147,7 +2148,7 @@
     "Ritual",
     "Abyss"
    ],
-   "source": "tablets_ctrl_36.png (Controller-Bild, um 298/55 zur\u00fcckgesetzt)",
+   "source": "tablets_ctrl_36.png (Controller-Bild, um 298/55 zurückgesetzt)",
    "slots": [
     {
      "x": 363.5,
@@ -2217,7 +2218,7 @@
      "y": 591,
      "w": 140,
      "h": 140,
-     "name": "Triskelion Reforged"
+     "name": "The Triskelion Reforged"
     },
     {
      "x": 112,
@@ -2567,63 +2568,42 @@
      "name": "Greater Resolve Rune"
     },
     {
-     "x": 84.5,
-     "y": 663.5,
-     "w": 70,
-     "h": 70,
-     "name": "Lesser Vision Rune"
-    },
-    {
-     "x": 165.5,
-     "y": 663.5,
-     "w": 70,
-     "h": 70,
-     "name": "Vision Rune"
-    },
-    {
-     "x": 246.5,
-     "y": 663.5,
-     "w": 70,
-     "h": 70,
-     "name": "Greater Vision Rune"
-    },
-    {
-     "x": 363.5,
+     "x": 224.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
      "name": "Lesser Ward Rune"
     },
     {
-     "x": 444.5,
+     "x": 305.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
      "name": "Ward Rune"
     },
     {
-     "x": 525.5,
+     "x": 386.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
      "name": "Greater Ward Rune"
     },
     {
-     "x": 642.5,
+     "x": 503.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
      "name": "Lesser Charging Rune"
     },
     {
-     "x": 723.5,
+     "x": 584.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
      "name": "Charging Rune"
     },
     {
-     "x": 804.5,
+     "x": 665.0,
      "y": 663.5,
      "w": 70,
      "h": 70,
@@ -2850,301 +2830,322 @@
    "source": "socket2_tast_39.png",
    "slots": [
     {
-     "x": 219.5,
+     "x": 84.5,
      "y": 303.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Reinforcement"
     },
     {
-     "x": 309.5,
+     "x": 174.5,
      "y": 303.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Protection"
     },
     {
-     "x": 399.5,
+     "x": 264.5,
      "y": 303.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Disintegration"
     },
     {
-     "x": 489.5,
+     "x": 354.5,
      "y": 303.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Desperation"
-    },
-    {
-     "x": 579.5,
-     "y": 303.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Courage"
-    },
-    {
-     "x": 669.5,
-     "y": 303.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Nourishment"
-    },
-    {
-     "x": 219.5,
-     "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Symbiosis"
     },
     {
-     "x": 309.5,
-     "y": 393.5,
+     "x": 444.5,
+     "y": 303.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Stability"
     },
     {
-     "x": 399.5,
-     "y": 393.5,
+     "x": 534.5,
+     "y": 303.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Glancing"
     },
     {
-     "x": 489.5,
+     "x": 624.5,
+     "y": 303.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Armature"
+    },
+    {
+     "x": 714.5,
+     "y": 303.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Obsession"
+    },
+    {
+     "x": 804.5,
+     "y": 303.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Equinox"
+    },
+    {
+     "x": 84.5,
+     "y": 393.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Desperation"
+    },
+    {
+     "x": 174.5,
+     "y": 393.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Courage"
+    },
+    {
+     "x": 264.5,
+     "y": 393.5,
+     "w": 70,
+     "h": 70,
+     "name": "Warding Rune of Nourishment"
+    },
+    {
+     "x": 354.5,
      "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Heart"
     },
     {
-     "x": 579.5,
+     "x": 444.5,
      "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Annihilation"
     },
     {
-     "x": 669.5,
+     "x": 534.5,
      "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Salvaging"
     },
     {
-     "x": 264.5,
-     "y": 483.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Armature"
-    },
-    {
-     "x": 354.5,
-     "y": 483.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Obsession"
-    },
-    {
-     "x": 444.5,
-     "y": 483.5,
-     "w": 70,
-     "h": 70,
-     "name": "Warding Rune of Equinox"
-    },
-    {
-     "x": 534.5,
-     "y": 483.5,
+     "x": 669.5,
+     "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Bodyguards"
     },
     {
-     "x": 624.5,
-     "y": 483.5,
+     "x": 759.5,
+     "y": 393.5,
      "w": 70,
      "h": 70,
      "name": "Warding Rune of Hollowing"
     },
     {
      "x": 84.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Splinters"
     },
     {
      "x": 174.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Dueling"
     },
     {
      "x": 264.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of the Titan"
     },
     {
      "x": 354.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Shattering"
     },
     {
      "x": 444.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Prowess"
     },
     {
      "x": 534.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Control"
     },
     {
      "x": 624.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Discovery"
     },
     {
      "x": 714.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Decay"
     },
     {
      "x": 804.5,
-     "y": 582.5,
+     "y": 492.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Witchcraft"
     },
     {
      "x": 84.5,
-     "y": 672.5,
+     "y": 582.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of the Horde"
     },
     {
      "x": 174.5,
-     "y": 672.5,
+     "y": 582.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Animosity"
     },
     {
      "x": 264.5,
-     "y": 672.5,
+     "y": 582.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Detonation"
     },
     {
      "x": 354.5,
-     "y": 672.5,
+     "y": 582.5,
      "w": 70,
      "h": 70,
      "name": "Ancient Rune of Retaliation"
     },
     {
+     "x": 444.5,
+     "y": 582.5,
+     "w": 70,
+     "h": 70,
+     "name": "Ancient Rune of Extraction"
+    },
+    {
      "x": 534.5,
+     "y": 582.5,
+     "w": 70,
+     "h": 70,
+     "name": "Ancient Rune of Blades"
+    },
+    {
+     "x": 624.5,
+     "y": 582.5,
+     "w": 70,
+     "h": 70,
+     "name": "Ancient Rune of Mechanism"
+    },
+    {
+     "x": 84.5,
      "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Vitality"
     },
     {
-     "x": 624.5,
+     "x": 174.5,
      "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of the Hunt"
     },
     {
-     "x": 714.5,
+     "x": 264.5,
      "y": 672.5,
      "w": 70,
      "h": 70,
-     "name": "Rune of Acrobatics"
+     "name": "Rune of Liberation"
     },
     {
-     "x": 804.5,
+     "x": 354.5,
      "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Culmination"
     },
     {
-     "x": 84.5,
-     "y": 762.5,
+     "x": 444.5,
+     "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Renown"
     },
     {
-     "x": 174.5,
-     "y": 762.5,
+     "x": 534.5,
+     "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Accumulation"
     },
     {
-     "x": 264.5,
-     "y": 762.5,
+     "x": 624.5,
+     "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Foundations"
     },
     {
-     "x": 354.5,
-     "y": 762.5,
+     "x": 714.5,
+     "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of the Prism"
     },
     {
-     "x": 444.5,
-     "y": 762.5,
+     "x": 804.5,
+     "y": 672.5,
      "w": 70,
      "h": 70,
      "name": "Rune of the Blossom"
     },
     {
-     "x": 534.5,
+     "x": 84.5,
      "y": 762.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Consistency"
     },
     {
-     "x": 624.5,
+     "x": 174.5,
      "y": 762.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Reach"
     },
     {
-     "x": 714.5,
+     "x": 264.5,
      "y": 762.5,
      "w": 70,
      "h": 70,
      "name": "Rune of Vital Flame"
     },
     {
-     "x": 804.5,
+     "x": 354.5,
      "y": 762.5,
      "w": 70,
      "h": 70,
@@ -3357,53 +3358,60 @@
      "name": "Soul Core of Tzamoto"
     },
     {
-     "x": 174.5,
+     "x": 129.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Xopec"
     },
     {
-     "x": 264.5,
+     "x": 219.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Quipolatl"
     },
     {
-     "x": 354.5,
+     "x": 309.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Ticaba"
     },
     {
-     "x": 444.5,
+     "x": 399.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Atmohua"
     },
     {
-     "x": 534.5,
+     "x": 489.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Cholotl"
     },
     {
-     "x": 624.5,
+     "x": 579.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Zantipi"
     },
     {
-     "x": 714.5,
+     "x": 669.5,
      "y": 407.5,
      "w": 70,
      "h": 70,
      "name": "Soul Core of Azcapa"
+    },
+    {
+     "x": 759.5,
+     "y": 407.5,
+     "w": 70,
+     "h": 70,
+     "name": "Soul Core of Vizoma"
     },
     {
      "x": 129.5,
@@ -4097,5 +4105,5 @@
    }
   }
  ],
- "source": "Feldnamen: Spieldaten (\u2026StashTabLayout, exportiert mit pathofexile-dat 28.09.2026), Pixel = 23 + 0,9\u00b7Einheit (x), 168,6 + 0,9\u00b7Einheit (y); Expedition +35/+36, Tablets +35/+44 px"
+ "source": "Feldnamen: Spieldaten (…StashTabLayout, exportiert mit pathofexile-dat 28.09.2026), Pixel = 23 + 0,9·Einheit (x), 168,6 + 0,9·Einheit (y); Expedition +35/+36, Tablets +35/+44 px"
 }

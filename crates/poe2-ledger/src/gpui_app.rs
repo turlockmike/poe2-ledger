@@ -148,7 +148,7 @@ struct SnapshotFingerprint {
     floor_bits: u64,
     active_build_id: Option<String>,
     active_build_items: usize,
-    last_sim_key: Option<(String, u64)>,
+    last_sim_key: Option<(String, u64, u64, u64, u64, Option<String>)>,
     build_status: Option<String>,
     local_builds_len: usize,
     oauth_connected: bool,
@@ -176,10 +176,16 @@ impl SnapshotFingerprint {
             floor_bits: s.floor_div.to_bits(),
             active_build_id: s.active_build.as_ref().map(|b| b.build_id.clone()),
             active_build_items: s.active_build.as_ref().map(|b| b.items.len()).unwrap_or(0),
-            last_sim_key: s
-                .last_item_sim
-                .as_ref()
-                .map(|sim| (sim.card.item_title.clone(), sim.card.elapsed_ms)),
+            last_sim_key: s.last_item_sim.as_ref().map(|sim| {
+                (
+                    sim.card.item_title.clone(),
+                    sim.card.elapsed_ms,
+                    sim.card.dps_pct.to_bits(),
+                    sim.card.ehp_pct.to_bits(),
+                    sim.card.spirit_delta.to_bits(),
+                    sim.card.price_headline.clone(),
+                )
+            }),
             build_status: s.build_status.clone(),
             local_builds_len: s.local_builds.len(),
             oauth_connected: s.oauth_connected,
@@ -4583,13 +4589,27 @@ impl LedgerApp {
                         .child("No equipped gear in this build (e.g. .build planner skeleton). Press Ctrl+C on items in-game and click Equip to populate slots."),
                 );
             } else {
-                gear_card = gear_card.children(b.items.iter().map(|it| {
+                gear_card = gear_card.children(b.items.iter().enumerate().map(|(idx, it)| {
                     let r_col = match it.rarity.to_ascii_uppercase().as_str() {
                         "UNIQUE" | "RELIC" => 0xd47635,
                         "RARE" => 0xf2e16b,
                         "MAGIC" => 0x7ea6ff,
                         _ => TEXT_SOFT,
                     };
+                    let can_weight = matches!(
+                        it.slot.as_str(),
+                        "Amulet"
+                            | "Helmet"
+                            | "Gloves"
+                            | "Boots"
+                            | "Body Armour"
+                            | "Belt"
+                            | "Ring 1"
+                            | "Ring 2"
+                            | "Weapon 1"
+                            | "Weapon 2"
+                    );
+                    let slot_for_btn = it.slot.clone();
                     div()
                         .px(px(9.0))
                         .py(px(5.0))
@@ -4603,7 +4623,7 @@ impl LedgerApp {
                         .gap(px(10.0))
                         .child(
                             div()
-                                .w(px(105.0))
+                                .w(px(96.0))
                                 .text_size(px(11.0))
                                 .text_color(rgb(MUTED))
                                 .child(it.slot.clone()),
@@ -4620,6 +4640,26 @@ impl LedgerApp {
                                     it.name.clone()
                                 }),
                         )
+                        .when(can_weight, |d| {
+                            d.child(
+                                poe_btn(("bld-wtrade", idx))
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .text_size(px(10.5))
+                                    .child("Trade2 ⚡")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::OpenWeightedTrade {
+                                            slot: slot_for_btn.clone(),
+                                            max_price: None,
+                                        });
+                                        this.show_toast(
+                                            format!("Computing Flux-aware Trade2 for {slot_for_btn} (all prices)…"),
+                                            GOLD,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                 }));
             }
         } else {
@@ -4653,6 +4693,9 @@ impl LedgerApp {
                 }
                 poe2_core::models::UpgradeVerdict::Equipped => {
                     ("EQUIPPED", 0x14242b, 0x335e6e, 0x9ad8eb, 0x5da8bf)
+                }
+                poe2_core::models::UpgradeVerdict::PriceCheck => {
+                    ("PRICE GUIDE", 0x261f12, 0x7a643e, 0xf2d488, 0xd4ad5a)
                 }
             };
             let delta_col = |v: f64, eps: f64| -> u32 {
@@ -4702,6 +4745,13 @@ impl LedgerApp {
                     "Energy Shield",
                     format!("{:+.0}", c.es_delta),
                     delta_col(c.es_delta, 1.0),
+                ));
+            }
+            if c.spirit_delta.abs() >= 1.0 {
+                metrics_row = metrics_row.child(sim_chip(
+                    "Spirit",
+                    format!("{:+.0}", c.spirit_delta),
+                    if c.spirit_delta > 0.0 { 0x7ac7ff } else { 0xe09892 },
                 ));
             }
 
@@ -4768,6 +4818,37 @@ impl LedgerApp {
                                         .child(c.item_title.clone()),
                                 )
                                 .child(metrics_row)
+                                .when(c.price_headline.is_some(), |d| {
+                                    let ph = c.price_headline.clone().unwrap_or_default();
+                                    let pd = c.price_detail.clone().unwrap_or_default();
+                                    d.child(
+                                        div()
+                                            .px(px(9.0))
+                                            .py(px(6.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(0x19150d))
+                                            .border_1()
+                                            .border_color(rgb(0x524226))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(GOLD_HI))
+                                                    .child(ph),
+                                            )
+                                            .when(!pd.is_empty(), |inner| {
+                                                inner.child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(rgb(TEXT_SOFT))
+                                                        .child(pd),
+                                                )
+                                            }),
+                                    )
+                                })
                                 .when(!c.red_flags.is_empty(), |d| {
                                     d.child(
                                         div()
@@ -4790,7 +4871,14 @@ impl LedgerApp {
                                 }),
                         ),
                 )
-                .child(
+                .child({
+                    let can_equip = self.snap.active_build.is_some()
+                        && !matches!(c.verdict, poe2_core::models::UpgradeVerdict::PriceCheck);
+                    let tip = if can_equip {
+                        "Tip: press Ctrl+V in-game to equip copied gear directly"
+                    } else {
+                        "Local kNN price check (load a build XML above to simulate DPS/EHP upgrades)"
+                    };
                     div()
                         .flex()
                         .items_center()
@@ -4799,17 +4887,19 @@ impl LedgerApp {
                             div()
                                 .text_size(px(11.0))
                                 .text_color(rgb(DIM))
-                                .child("Tip: press Ctrl+V in-game to equip copied gear directly"),
+                                .child(tip),
                         )
-                        .child(
-                            poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let _ = this.cmd_tx.send(WebCmd::EquipLastSimItem);
-                                    this.show_toast("Equipping item into active build…", GOLD);
-                                    cx.notify();
-                                })),
-                        ),
-                );
+                        .when(can_equip, |el| {
+                            el.child(
+                                poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.cmd_tx.send(WebCmd::EquipLastSimItem);
+                                        this.show_toast("Equipping item into active build…", GOLD);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                });
         } else {
             sim_card = sim_card.child(
                 div()

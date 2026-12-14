@@ -266,15 +266,60 @@ pub struct Pob2Client {
     baseline_flags: HashMap<(String, String), f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotWeightsResult {
+    pub slot: String,
+    pub league: String,
+    pub trade_url: String,
+    pub min_weight: f64,
+    pub top_weights: Vec<(String, f64)>,
+}
+
+/// Discover `packs/poe2-1_0.pack` beside `pob2.exe`, in its parent repo root, or in `C:\workspace\pob2-core\packs`.
+pub fn discover_pob2_pack_1_0(exe_path: &Path) -> Option<PathBuf> {
+    if let Ok(env_pack) = std::env::var("POB2_PACK")
+        && !env_pack.trim().is_empty()
+    {
+        let p = PathBuf::from(env_pack.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(parent) = exe_path.parent() {
+        for cand in [
+            parent.join("packs").join("poe2-1_0.pack"),
+            parent.join("poe2-1_0.pack"),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        if let Some(repo_root) = parent.parent().and_then(|p| p.parent()) {
+            let p = repo_root.join("packs").join("poe2-1_0.pack");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let workspace_pack = PathBuf::from(r"C:\workspace\pob2-core\packs\poe2-1_0.pack");
+    if workspace_pack.is_file() {
+        return Some(workspace_pack);
+    }
+    None
+}
+
 impl Pob2Client {
     pub fn spawn(exe_path: &Path) -> Result<Self> {
         let mut cmd = Command::new(exe_path);
-        cmd.args(["serve", "--stdio"])
-            .stdin(Stdio::piped())
+        cmd.args(["serve", "--stdio"]);
+        if let Some(pack) = discover_pob2_pack_1_0(exe_path) {
+            cmd.arg("--pack").arg(pack);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(parent) = exe_path.parent() {
-            // Help pob2.exe find `packs/poe2-0_5.pack` when launched from `target/release/`
+            // Help pob2.exe find `packs/poe2-1_0.pack` when launched from `target/release/`
             if let Some(repo_root) = parent.parent().and_then(|p| p.parent())
                 && repo_root.join("packs").is_dir()
             {
@@ -468,12 +513,22 @@ impl Pob2Client {
         let f_stat = |k: &str| -> f64 {
             player.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
         };
+        let minion = summary.get("minion").unwrap_or(&Value::Null);
+        let m_stat = |k: &str| -> f64 {
+            minion.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0)
+        };
         let (dps, dps_label) = if f_stat("FullDPS") > 0.0 {
             (f_stat("FullDPS"), "Full DPS".to_string())
         } else if f_stat("CombinedDPS") > 0.0 {
             (f_stat("CombinedDPS"), "Combined DPS".to_string())
-        } else {
+        } else if f_stat("TotalDPS") > 0.0 {
             (f_stat("TotalDPS"), "Total DPS".to_string())
+        } else if m_stat("CombinedDPS") > 0.0 {
+            (m_stat("CombinedDPS"), "Minion DPS".to_string())
+        } else if m_stat("TotalDPS") > 0.0 {
+            (m_stat("TotalDPS"), "Minion DPS".to_string())
+        } else {
+            (0.0, "Total DPS".to_string())
         };
 
         let mut items = Vec::new();
@@ -753,8 +808,11 @@ impl Pob2Client {
                     ehp_pct: 0.0,
                     life_delta: 0.0,
                     es_delta: 0.0,
+                    spirit_delta: 0.0,
                     red_flags: Vec::new(),
                     elapsed_ms: t0.elapsed().as_millis() as u64,
+                    price_headline: None,
+                    price_detail: None,
                 },
                 raw_item_text: item_text.to_string(),
                 item_class: parsed.item_class,
@@ -767,10 +825,11 @@ impl Pob2Client {
             .as_ref()
             .map(|s| match s.dps_label.as_str() {
                 "Full DPS" => "FullDPS",
+                "Minion DPS" => "AllDPS",
                 "Combined DPS" => "CombinedDPS",
                 _ => "TotalDPS",
             })
-            .unwrap_or("CombinedDPS");
+            .unwrap_or("AllDPS");
 
         let mut best: Option<(f64, HudUpgradeCard)> = None;
         for &slot in slots {
@@ -783,11 +842,15 @@ impl Pob2Client {
                 }],
                 "stats": [
                     dps_stat,
+                    "AllDPS",
+                    "Minion.CombinedDPS",
                     "CombinedDPS",
                     "TotalDPS",
                     "TotalEHP",
                     "Life",
                     "EnergyShield",
+                    "Spirit",
+                    "SpiritUnreserved",
                     "FireResistOverCap",
                     "ColdResistOverCap",
                     "LightningResistOverCap",
@@ -799,12 +862,7 @@ impl Pob2Client {
             };
             let pct_map = res.get("pct").unwrap_or(&Value::Null);
             let delta_map = res.get("delta").unwrap_or(&Value::Null);
-            let dps_pct = pct_map
-                .get(dps_stat)
-                .and_then(|v| v.as_f64())
-                .or_else(|| pct_map.get("CombinedDPS").and_then(|v| v.as_f64()))
-                .or_else(|| pct_map.get("TotalDPS").and_then(|v| v.as_f64()))
-                .unwrap_or(0.0);
+            let dps_pct = extract_dps_pct(pct_map, dps_stat);
             let ehp_pct = pct_map
                 .get("TotalEHP")
                 .and_then(|v| v.as_f64())
@@ -816,6 +874,12 @@ impl Pob2Client {
             let es_delta = delta_map
                 .get("EnergyShield")
                 .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            // Prefer usable `SpiritUnreserved` delta (reflects reservation changes like Bones of Ullr / auras).
+            let spirit_delta = delta_map
+                .get("SpiritUnreserved")
+                .and_then(|v| v.as_f64())
+                .or_else(|| delta_map.get("Spirit").and_then(|v| v.as_f64()))
                 .unwrap_or(0.0);
             let red_flags = filter_new_or_worsened_flags(&res, &self.baseline_flags);
 
@@ -832,8 +896,11 @@ impl Pob2Client {
                 ehp_pct,
                 life_delta,
                 es_delta,
+                spirit_delta,
                 red_flags,
                 elapsed_ms: t0.elapsed().as_millis() as u64,
+                price_headline: None,
+                price_detail: None,
             };
             if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
                 best = Some((score, card));
@@ -896,6 +963,71 @@ impl Pob2Client {
             self.active_source_path = Some(save_path.display().to_string());
         }
         self.refresh_snapshot()
+    }
+
+    /// Compute PoE2 1.0 Flux-aware marginal stat weights + weighted Trade2 URL for `slot`.
+    pub fn compute_slot_weights(
+        &mut self,
+        slot: &str,
+        league: &str,
+        flux: bool,
+        max_price: Option<f64>,
+        currency: &str,
+    ) -> Result<SlotWeightsResult> {
+        let build_id = self
+            .active_build_id
+            .clone()
+            .context("no active build loaded in pob2")?;
+        let mut params = json!({
+            "build": build_id,
+            "slot": slot,
+            "mode": "balanced",
+            "league": league,
+            "flux": flux,
+            "currency": currency,
+        });
+        if let Some(mp) = max_price
+            && mp > 0.0
+        {
+            params["max_price"] = json!(mp);
+        }
+        let res = self.call("weights", params)?;
+        let trade_url = res
+            .get("trade_url")
+            .and_then(|v| v.as_str())
+            .context("pob2 weights missing trade_url")?
+            .to_string();
+        let min_weight = res.get("min_weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let top_weights = res
+            .get("weights")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .take(4)
+                    .filter_map(|w| {
+                        Some((
+                            w.get("label")?.as_str()?.to_string(),
+                            w.get("weight")?.as_f64()?,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(SlotWeightsResult {
+            slot: res
+                .get("slot")
+                .and_then(|v| v.as_str())
+                .unwrap_or(slot)
+                .to_string(),
+            league: res
+                .get("league")
+                .and_then(|v| v.as_str())
+                .unwrap_or(league)
+                .to_string(),
+            trade_url,
+            min_weight,
+            top_weights,
+        })
     }
 }
 
@@ -1064,6 +1196,19 @@ pub fn filter_new_or_worsened_flags(
     out
 }
 
+/// Resolve DPS % delta from a `pob2 whatif` `pct` map, supporting player AND minion builds
+/// (`FullDPS` -> `AllDPS` -> `Minion.CombinedDPS` -> `CombinedDPS` -> `TotalDPS`).
+pub fn extract_dps_pct(pct_map: &Value, preferred: &str) -> f64 {
+    let pick = |k: &str| pct_map.get(k).and_then(|v| v.as_f64());
+    pick(preferred)
+        .or_else(|| pick("AllDPS"))
+        .or_else(|| pick("Minion.CombinedDPS"))
+        .or_else(|| pick("FullDPS"))
+        .or_else(|| pick("CombinedDPS"))
+        .or_else(|| pick("TotalDPS"))
+        .unwrap_or(0.0)
+}
+
 pub fn classify_upgrade(dps_pct: f64, ehp_pct: f64) -> UpgradeVerdict {
     if (dps_pct >= 1.0 && ehp_pct >= -1.5)
         || (ehp_pct >= 2.0 && dps_pct >= -1.0)
@@ -1092,6 +1237,21 @@ mod tests {
         assert_eq!(candidate_slots_for_item_class("Foci"), &["Weapon 2"]);
         assert_eq!(candidate_slots_for_item_class("Bows"), &["Weapon 1"]);
         assert!(candidate_slots_for_item_class("Stackable Currency").is_empty());
+    }
+
+    #[test]
+    fn minion_only_whatif_pct_resolves_all_dps_and_downgrade_verdict() {
+        let pct = json!({
+            "FullDPS": null,
+            "CombinedDPS": null,
+            "TotalDPS": null,
+            "AllDPS": -25.56,
+            "Minion.CombinedDPS": -25.56,
+            "TotalEHP": 0.0
+        });
+        let dps_pct = extract_dps_pct(&pct, "CombinedDPS");
+        assert!((dps_pct - (-25.56)).abs() < 1e-6);
+        assert_eq!(classify_upgrade(dps_pct, 0.0), UpgradeVerdict::Downgrade);
     }
 
     #[test]

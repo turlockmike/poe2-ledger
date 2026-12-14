@@ -63,7 +63,7 @@ enum Cmd {
         /// Ordered sequence of clean game screenshots (e.g. clean.png hover1.png hover2.png).
         #[arg(required = true)]
         images: Vec<PathBuf>,
-        /// League name for cached poe.ninja prices (default: settings.json or Forbidden Rites).
+        /// League name for cached poe.ninja prices (default: settings.json or Conquerors of Wraeclast).
         #[arg(long)]
         league: Option<String>,
         /// Optional directory to write rendered debug overlay PNGs (label boxes + cyan cutouts).

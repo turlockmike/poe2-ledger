@@ -43,6 +43,43 @@ fn all_catalog_webp_images_exist() {
 }
 
 #[test]
+fn poe2_1_0_catalog_and_stash_layout_parity() {
+    let data = repo_data_dir();
+    let catalog = Catalog::load(data.join("catalog/catalog.json")).expect("load catalog.json");
+    let names: std::collections::HashSet<&str> =
+        catalog.items.iter().map(|i| i.name_en.as_str()).collect();
+    for required in [
+        "Auric Gold",
+        "Crimson Iron",
+        "Bloodvial of Sevira",
+        "Rune of Liberation",
+        "Ancient Rune of Blades",
+        "Ancient Rune of Extraction",
+        "Ancient Rune of Mechanism",
+        "Sevira's First Signet",
+    ] {
+        assert!(
+            names.contains(required),
+            "PoE2 1.0 catalog missing {required}"
+        );
+    }
+
+    let stash = StashTabReader::load(data.join("ui")).expect("load StashTabReader");
+    assert!(
+        stash.categories_of("Orbs").contains(&"Forgemarks".to_string()),
+        "Orbs wildcard slots must include Forgemarks category"
+    );
+
+    let raw = std::fs::read_to_string(data.join("ui/stash-tabs.json")).expect("read stash-tabs");
+    assert!(raw.contains("\"The Triskelion Reforged\""));
+    assert!(!raw.contains("\"Triskelion Reforged\""));
+    assert!(raw.contains("\"Rune of Liberation\""));
+    assert!(!raw.contains("\"Rune of Acrobatics\""));
+    assert!(raw.contains("\"Ancient Rune of Blades\""));
+    assert!(raw.contains("\"Soul Core of Vizoma\""));
+}
+
+#[test]
 fn real_1440p_stash_screenshots_detect_tabs_and_stack_counts() {
     let Ok(samples_env) = std::env::var("POE2_STASH_SAMPLES_DIR") else {
         return;
