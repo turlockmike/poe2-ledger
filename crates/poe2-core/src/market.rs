@@ -559,6 +559,31 @@ impl RateBucket {
         }
     }
 
+    /// Incorporate GGG's `x-rate-limit-ip-state` (`cur:secs:penalty,...`) header so shared IP
+    /// usage (browser / Studio) paces cleanly before hitting 429.
+    pub fn update_from_state_header(&mut self, state_header: &str) {
+        let now = Instant::now();
+        for (idx, part) in state_header.split(',').enumerate() {
+            let cols: Vec<&str> = part.trim().split(':').collect();
+            if cols.len() >= 3
+                && let (Ok(cur), Ok(secs), Ok(penalty)) = (
+                    cols[0].parse::<usize>(),
+                    cols[1].parse::<u64>(),
+                    cols[2].parse::<u64>(),
+                )
+            {
+                if penalty > 0 {
+                    self.block_until(now + Duration::from_secs(penalty + 2));
+                } else if let Some(&(safe_max, _)) = self.rules.get(idx)
+                    && cur >= safe_max
+                {
+                    // Another client on this IP consumed the bucket; pause briefly before next hit.
+                    self.block_until(now + Duration::from_secs(secs.min(5).max(1)));
+                }
+            }
+        }
+    }
+
     pub fn block_for(&mut self, dur: Duration) {
         self.block_until(Instant::now() + dur);
     }
@@ -716,16 +741,22 @@ impl TradeClient {
                 return Err(e.into());
             }
         };
-        if let Some(hdr) = sresp
-            .headers()
-            .get("x-rate-limit-ip")
-            .and_then(|v| v.to_str().ok())
         {
-            self.state
-                .lock()
-                .unwrap()
-                .search_limit
-                .update_from_header(hdr);
+            let mut st = self.state.lock().unwrap();
+            if let Some(hdr) = sresp
+                .headers()
+                .get("x-rate-limit-ip")
+                .and_then(|v| v.to_str().ok())
+            {
+                st.search_limit.update_from_header(hdr);
+            }
+            if let Some(shdr) = sresp
+                .headers()
+                .get("x-rate-limit-ip-state")
+                .and_then(|v| v.to_str().ok())
+            {
+                st.search_limit.update_from_state_header(shdr);
+            }
         }
         let s_status = sresp.status().as_u16();
         if s_status == 429 {
@@ -790,16 +821,22 @@ impl TradeClient {
                 return Err(e.into());
             }
         };
-        if let Some(hdr) = fresp
-            .headers()
-            .get("x-rate-limit-ip")
-            .and_then(|v| v.to_str().ok())
         {
-            self.state
-                .lock()
-                .unwrap()
-                .fetch_limit
-                .update_from_header(hdr);
+            let mut st = self.state.lock().unwrap();
+            if let Some(hdr) = fresp
+                .headers()
+                .get("x-rate-limit-ip")
+                .and_then(|v| v.to_str().ok())
+            {
+                st.fetch_limit.update_from_header(hdr);
+            }
+            if let Some(shdr) = fresp
+                .headers()
+                .get("x-rate-limit-ip-state")
+                .and_then(|v| v.to_str().ok())
+            {
+                st.fetch_limit.update_from_state_header(shdr);
+            }
         }
         let f_status = fresp.status().as_u16();
         if f_status == 429 {
@@ -972,4 +1009,24 @@ pub fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod rate_state_tests {
+    use super::*;
+
+    #[test]
+    fn rate_bucket_respects_state_header_penalty_and_shared_ip_ceiling() {
+        let mut b = RateBucket::default();
+        b.update_from_header("5:10:60,15:60:300");
+        // Shared IP already hit 4/5 (safe_max = 4) -> must pause >= 1s
+        b.update_from_state_header("4:10:0,5:60:0");
+        assert!(b.wait_needed() >= Duration::from_secs(1));
+
+        // Active penalty of 30s -> must block at least 30s
+        let mut b2 = RateBucket::default();
+        b2.update_from_header("5:10:60");
+        b2.update_from_state_header("5:10:30");
+        assert!(b2.wait_needed() >= Duration::from_secs(30));
+    }
 }

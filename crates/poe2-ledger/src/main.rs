@@ -1562,12 +1562,16 @@ fn load_market_comps_cached<'a>(
     league: &str,
     cache: &'a mut Option<(PathBuf, std::time::SystemTime, MarketCompBook)>,
 ) -> Option<&'a MarketCompBook> {
-    let candidates = [
+    let mut candidates = vec![
         league_state_dir(state_dir, league).join("market_comps.json"),
         state_dir.join("market_comps.json"),
         data_dir.join("market_comps.json"),
-        PathBuf::from(r"C:\workspace\poe2-market-db\market_comps.json"),
     ];
+    if let Ok(env_p) = std::env::var("POE2_MARKET_COMPS")
+        && !env_p.trim().is_empty()
+    {
+        candidates.insert(0, PathBuf::from(env_p.trim()));
+    }
     let path = candidates.into_iter().find(|p| p.is_file())?;
     let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
     let needs_reload = match cache {

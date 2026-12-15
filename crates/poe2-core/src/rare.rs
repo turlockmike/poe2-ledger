@@ -350,7 +350,14 @@ pub struct ItemFeatures {
     pub rarity_find: i32,
     pub mod_count: i32,
     pub has_crafted: bool,
-    /// Explicit single-element resistance rolls `(element, pct, is_fractured)` eligible for Void Flux (excludes implicits/runes/enchants/desecrated).
+    /// Explicit (non-implicit) Chaos Resistance; Void Flux requires 0 explicit Chaos Res
+    /// (Amethyst Rings with implicit Chaos Res remain eligible).
+    #[serde(default)]
+    pub explicit_chaos_res: i32,
+    /// True if the item carries a PoE2 1.0 Forgemarked / Forgemark modifier.
+    #[serde(default)]
+    pub is_forgemarked: bool,
+    /// Explicit single-element resistance rolls `(element, pct, is_fractured)` eligible for Void Flux (excludes implicits/runes/enchants/desecrated/crafted).
     #[serde(default)]
     pub single_ele_rolls: Vec<(String, i32, bool)>,
 }
@@ -392,6 +399,9 @@ impl ItemFeatures {
         }
         if self.has_crafted {
             parts.push("Crafted".into());
+        }
+        if self.is_forgemarked {
+            parts.push("Forgemarked".into());
         }
         parts.join(" · ")
     }
@@ -739,7 +749,10 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
         .iter()
         .filter(|l| {
             let low = l.to_ascii_lowercase();
-            !low.contains("(rune)") && !low.contains("(enchant)")
+            let trimmed = low.trim_start();
+            !low.contains("(rune)")
+                && !low.contains("(enchant)")
+                && !trimmed.starts_with("bonded:")
         })
         .count() as i32;
     let mut f = ItemFeatures {
@@ -755,9 +768,17 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
     let mut parse_line = |raw_line: &str, is_explicit: bool| {
         let low_raw = raw_line.to_ascii_lowercase();
         let is_fractured = low_raw.contains("(fractured)");
-        let is_rune = low_raw.contains("(rune)");
+        let is_rune = low_raw.contains("(rune)") || low_raw.trim_start().starts_with("bonded:");
         let is_enchant = low_raw.contains("(enchant)");
         let is_desecrated = low_raw.contains("(desecrated)");
+        let is_crafted = low_raw.contains("(crafted)");
+        if low_raw.contains("forgemark") {
+            f.is_forgemarked = true;
+        }
+        // Socketed runes / Bonded rune lines / enchants should not distort rare kNN pricing features.
+        if is_rune || is_enchant {
+            return;
+        }
         let s = strip_mod_tags(raw_line);
         let sl = s.to_ascii_lowercase();
         let signed_prefix = s.starts_with('+') || s.starts_with('-');
@@ -783,13 +804,16 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
         {
             f.ele_res += v;
             f.chaos_res += v;
+            if is_explicit {
+                f.explicit_chaos_res += v;
+            }
         } else if signed_prefix
             && (sl.ends_with("to fire resistance")
                 || sl.ends_with("to cold resistance")
                 || sl.ends_with("to lightning resistance"))
         {
             f.ele_res += v;
-            if is_explicit && v > 0 && !(is_rune || is_enchant || is_desecrated) {
+            if is_explicit && v > 0 && !(is_desecrated || is_crafted) {
                 let elem = if sl.ends_with("to fire resistance") {
                     "Fire"
                 } else if sl.ends_with("to cold resistance") {
@@ -804,6 +828,9 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
             }
         } else if signed_prefix && sl.ends_with("to chaos resistance") {
             f.chaos_res += v;
+            if is_explicit {
+                f.explicit_chaos_res += v;
+            }
         } else if sl.contains("increased movement speed") {
             f.move_speed += v;
         } else if sl.ends_with("to spirit") && signed_prefix {
@@ -1103,19 +1130,30 @@ pub fn evaluate_market_comp_price(
     let epd = book.ex_per_div();
     let epc = book.ex_per_chaos();
 
-    // Check Void Flux arbitrage (uncorrupted, 0 Chaos Res, >=1 unfractured explicit Ele Res >=30%)
+    // Check Void Flux arbitrage (uncorrupted, 0 explicit Chaos Res — Amethyst Rings remain
+    // eligible — and >=1 unfractured explicit Ele Res >=30%). Uses exact PoE2 1.0 same-tier
+    // Ele->Chaos midpoints: T1(41-45)->25, T2(36-40)->21, T3(31-35)->17, T4(26-30)->13,
+    // T5(21-25)->9, T6+->6.
     let mut flux_note: Option<String> = None;
-    if !item.corrupted && f.chaos_res == 0 {
+    if !item.corrupted && f.explicit_chaos_res == 0 {
         let unfrac: Vec<&(String, i32, bool)> =
             f.single_ele_rolls.iter().filter(|r| !r.2).collect();
         if unfrac.iter().any(|r| r.1 >= 30) {
             let mut sum_after = 0.0;
             let mut cnt = 0usize;
             for &(_, pct, _) in &unfrac {
-                let est_chaos = ((*pct as f64) * 0.48).round().clamp(7.0, 23.0) as i32;
+                let est_chaos = match *pct {
+                    p if p >= 41 => 25,
+                    p if p >= 36 => 21,
+                    p if p >= 31 => 17,
+                    p if p >= 26 => 13,
+                    p if p >= 21 => 9,
+                    _ => 6,
+                };
                 let mut flipped = f.clone();
                 flipped.ele_res = (flipped.ele_res - *pct).max(0);
-                flipped.chaos_res = est_chaos;
+                flipped.chaos_res += est_chaos;
+                flipped.explicit_chaos_res = est_chaos;
                 flipped.tot_res = flipped.ele_res + flipped.chaos_res;
                 if let Some((after_ex, _, _)) =
                     predict_ex_from_pool(slot_key, &base_lc, ilvl, &flipped, false, pool)
@@ -1363,5 +1401,63 @@ mod tests {
         }
         let hest = evaluate_market_comp_price(&mh, &hbook).expect("helmet knn");
         assert!(hest.headline.contains("1.") || hest.headline.contains("2."), "expected ~2d minion helm price, got {}", hest.headline);
+    }
+
+    #[test]
+    fn test_bonded_forgemark_and_amethyst_void_flux() {
+        // 1. Bonded rune lines must not inflate mod_count or pollute Life/Mana features;
+        //    Forgemark line must set is_forgemarked.
+        let helm_raw = "Item Class: Helmets\nRarity: Rare\nSpirit Visage\nSorcerous Tiara\n--------\nEnergy Shield: 350\n--------\nItem Level: 78\n--------\n+18% to Fire Resistance (rune)\nBonded: +20 to maximum Life\nBonded: +20 to maximum Mana\n--------\n+68 to maximum Energy Shield\n112% increased Energy Shield\n+31% to Fire Resistance\nForgemarked\n";
+        let it = parse_clipboard_item(helm_raw).unwrap();
+        let f = parse_item_features(&it);
+        assert_eq!(f.mod_count, 4, "Bonded rune lines must not inflate mod_count");
+        assert_eq!(f.life, 0, "Bonded rune life must not pollute rare life feature");
+        assert_eq!(f.mana, 0, "Bonded rune mana must not pollute rare mana feature");
+        assert!(f.is_forgemarked, "Forgemarked flag must be detected");
+        assert!(f.summary_line().contains("Forgemarked"));
+
+        // 2. Amethyst Ring (implicit Chaos Res, 0 explicit Chaos Res) MUST remain Void Flux eligible!
+        let amy_raw = "Item Class: Rings\nRarity: Rare\nChaos Band\nAmethyst Ring\n--------\nItem Level: 80\n--------\n+11% to Chaos Resistance (implicit)\n--------\n+120 to maximum Life\n+42% to Fire Resistance\n+40% to Cold Resistance\n";
+        let amy = parse_clipboard_item(amy_raw).unwrap();
+        let af = parse_item_features(&amy);
+        assert_eq!(af.chaos_res, 11);
+        assert_eq!(af.explicit_chaos_res, 0);
+        assert_eq!(af.single_ele_rolls.len(), 2);
+
+        let mut book = MarketCompBook {
+            schema_version: 1,
+            league: "Conquerors of Wraeclast".into(),
+            ex_per_div: 150.0,
+            chaos_per_div: 25.0,
+            flux_prices_ex: [("Void Flux".into(), 20.0)].into_iter().collect(),
+            listings: Vec::new(),
+        };
+        for i in 0..5 {
+            book.listings.push(MarketCompListing {
+                slot: "ring".into(),
+                rarity: "Rare".into(),
+                base_type: "Amethyst Ring".into(),
+                ilvl: 80,
+                price_ex: 50.0 + (i as f64) * 5.0,
+                life: 120,
+                ele_res: 82,
+                chaos_res: 11,
+                ..Default::default()
+            });
+            book.listings.push(MarketCompListing {
+                slot: "ring".into(),
+                rarity: "Rare".into(),
+                base_type: "Amethyst Ring".into(),
+                ilvl: 80,
+                price_ex: 260.0 + (i as f64) * 10.0,
+                life: 120,
+                ele_res: 40,
+                chaos_res: 36,
+                ..Default::default()
+            });
+        }
+        let est = evaluate_market_comp_price(&amy, &book).expect("amethyst ring knn");
+        assert_eq!(est.kind, "flip");
+        assert!(est.headline.contains("Void Flux"), "Amethyst ring with implicit Chaos Res should recommend Void Flux, got {}", est.headline);
     }
 }

@@ -115,10 +115,17 @@ pub fn discover_pob2_exe(configured: Option<&str>) -> Option<PathBuf> {
         if beside.is_file() {
             return Some(beside);
         }
-    }
-    let workspace_dev = PathBuf::from(r"C:\workspace\pob2-core\target\release\pob2.exe");
-    if workspace_dev.is_file() {
-        return Some(workspace_dev);
+        // Check sibling `../pob2-core/target/release/pob2.exe` relative to repo checkout.
+        for anc in dir.ancestors().take(4) {
+            let sibling = anc
+                .join("pob2-core")
+                .join("target")
+                .join("release")
+                .join("pob2.exe");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let p = PathBuf::from(local).join("pob2").join("pob2.exe");
@@ -232,7 +239,7 @@ pub fn candidate_slots_for_item_class(item_class: &str) -> &'static [&'static st
         | "two hand axes" | "two hand maces" | "spears" | "talismans" => &["Weapon 1"],
         "wands" | "sceptres" | "one hand swords" | "one hand axes" | "one hand maces"
         | "daggers" | "claws" | "flails" => &["Weapon 1", "Weapon 2"],
-        "charms" => &["Charm 1", "Charm 2", "Charm 3"],
+        "charms" => &["Charm 1", "Charm 2", "Charm 3", "Charm 4", "Charm 5", "Charm 6"],
         "life flasks" | "mana flasks" => &["Flask 1", "Flask 2"],
         _ => &[],
     }
@@ -275,7 +282,7 @@ pub struct SlotWeightsResult {
     pub top_weights: Vec<(String, f64)>,
 }
 
-/// Discover `packs/poe2-1_0.pack` beside `pob2.exe`, in its parent repo root, or in `C:\workspace\pob2-core\packs`.
+/// Discover `packs/poe2-1_0.pack` via `POB2_PACK`, beside `pob2.exe`, or in its repo root.
 pub fn discover_pob2_pack_1_0(exe_path: &Path) -> Option<PathBuf> {
     if let Ok(env_pack) = std::env::var("POB2_PACK")
         && !env_pack.trim().is_empty()
@@ -301,9 +308,11 @@ pub fn discover_pob2_pack_1_0(exe_path: &Path) -> Option<PathBuf> {
             }
         }
     }
-    let workspace_pack = PathBuf::from(r"C:\workspace\pob2-core\packs\poe2-1_0.pack");
-    if workspace_pack.is_file() {
-        return Some(workspace_pack);
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join("pob2").join("packs").join("poe2-1_0.pack");
+        if p.is_file() {
+            return Some(p);
+        }
     }
     None
 }

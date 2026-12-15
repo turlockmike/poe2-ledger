@@ -14,5 +14,9 @@ if not exist "%EXE%" (
     exit /b 1
 )
 set "POB_ARGS="
-if exist "C:\workspace\pob2-core\target\release\pob2.exe" set "POB_ARGS=--pob2-exe "C:\workspace\pob2-core\target\release\pob2.exe""
+if defined POB2_EXE (
+    if exist "%POB2_EXE%" set "POB_ARGS=--pob2-exe "%POB2_EXE%""
+) else if exist "%~dp0..\pob2-core\target\release\pob2.exe" (
+    set "POB_ARGS=--pob2-exe "%~dp0..\pob2-core\target\release\pob2.exe""
+)
 start "" "%EXE%" --data-dir "%DATA%" %POB_ARGS% %*

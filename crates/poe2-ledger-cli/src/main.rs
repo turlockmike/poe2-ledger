@@ -8,7 +8,7 @@ use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
-use poe2_core::state::{MapRunRecord, PlayerState, Settings, migrate_legacy_app_dir};
+use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir, migrate_legacy_app_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -45,11 +45,15 @@ enum Cmd {
     Runs {
         #[arg(long)]
         file: Option<PathBuf>,
+        #[arg(long)]
+        league: Option<String>,
     },
     /// Inspect `state.json` stash net worth summary.
     State {
         #[arg(long)]
         file: Option<PathBuf>,
+        #[arg(long)]
+        league: Option<String>,
     },
     /// Price an item from a clipboard text file via Trade2 (`status: securable`).
     PriceItem {
@@ -144,8 +148,17 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Runs { file } => {
-            let p = file.unwrap_or_else(|| state_dir.join("runs.jsonl"));
+        Cmd::Runs { file, league } => {
+            let p = file.unwrap_or_else(|| {
+                let lg = league.unwrap_or_else(|| {
+                    Settings::load_with_backup(&state_dir.join("settings.json"))
+                        .league
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Conquerors of Wraeclast".into())
+                });
+                let lp = league_state_dir(&state_dir, &lg).join("runs.jsonl");
+                if lp.is_file() { lp } else { state_dir.join("runs.jsonl") }
+            });
             let raw = std::fs::read_to_string(&p)?;
             let runs: Vec<MapRunRecord> = raw
                 .lines()
@@ -178,8 +191,17 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::State { file } => {
-            let p = file.unwrap_or_else(|| state_dir.join("state.json"));
+        Cmd::State { file, league } => {
+            let p = file.unwrap_or_else(|| {
+                let lg = league.unwrap_or_else(|| {
+                    Settings::load_with_backup(&state_dir.join("settings.json"))
+                        .league
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "Conquerors of Wraeclast".into())
+                });
+                let lp = league_state_dir(&state_dir, &lg).join("state.json");
+                if lp.is_file() { lp } else { state_dir.join("state.json") }
+            });
             let st = PlayerState::load_or_default(&p);
             println!(
                 "League: {} | Source: {} | Zone: {} | Stash Total: {:.2} div | Inventory: {:.2} div",
