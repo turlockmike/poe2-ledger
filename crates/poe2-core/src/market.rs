@@ -578,7 +578,7 @@ impl RateBucket {
                     && cur >= safe_max
                 {
                     // Another client on this IP consumed the bucket; pause briefly before next hit.
-                    self.block_until(now + Duration::from_secs(secs.min(5).max(1)));
+                    self.block_until(now + Duration::from_secs(secs.clamp(1, 5)));
                 }
             }
         }

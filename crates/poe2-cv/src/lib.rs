@@ -1,3 +1,5 @@
+#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
+
 pub mod color;
 pub mod components;
 pub mod extra;
