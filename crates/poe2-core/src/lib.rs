@@ -1,4 +1,5 @@
 //! Core vision, market, stash, inventory, and run-ledger logic for poe2-ledger (pure Rust).
+#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod client_log;
 pub mod engine;

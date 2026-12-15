@@ -1,5 +1,6 @@
 //! Native Windows capture (GDI/WGC), DirectComposition + Direct2D/DirectWrite click-through HUD,
 //! WinRT OCR, and passive hotkey/clipboard helpers.
+#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod capture;
 pub mod input;
