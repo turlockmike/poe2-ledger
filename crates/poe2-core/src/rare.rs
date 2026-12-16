@@ -348,6 +348,10 @@ pub struct ItemFeatures {
     pub cast_speed: i32,
     pub more_spell: i32,
     pub rarity_find: i32,
+    #[serde(default)]
+    pub minion_ring_score: i32,
+    #[serde(default)]
+    pub charm_slots: i32,
     pub mod_count: i32,
     pub has_crafted: bool,
     /// Explicit (non-implicit) Chaos Resistance; Void Flux requires 0 explicit Chaos Res
@@ -529,6 +533,10 @@ pub struct MarketCompListing {
     pub more_spell: i32,
     #[serde(default)]
     pub rarity_find: i32,
+    #[serde(default)]
+    pub minion_ring_score: i32,
+    #[serde(default)]
+    pub charm_slots: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -785,7 +793,25 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
         let Some(v) = first_signed_int(s) else {
             return;
         };
-        if sl.ends_with("to maximum life") && signed_prefix {
+        let is_minion_line = sl.contains("minion");
+        if sl.contains("charm slot") {
+            f.charm_slots = f.charm_slots.max(v);
+        } else if is_minion_line {
+            if sl.contains("to level of all minion skills") {
+                f.minion_lvl += v;
+            } else if sl.contains("minions have") && sl.contains("increased attack and cast speed") {
+                f.minion_ring_score += v * 3;
+            } else if sl.contains("minions have") && sl.contains("increased critical hit chance") {
+                f.minion_ring_score += v / 2;
+            } else if (sl.contains("minions deal") && sl.contains("increased damage"))
+                || (sl.contains("minions have")
+                    && (sl.contains("increased maximum life")
+                        || sl.contains("increased critical damage bonus")
+                        || sl.contains("to all elemental resistances")))
+            {
+                f.minion_ring_score += v;
+            }
+        } else if sl.ends_with("to maximum life") && signed_prefix {
             f.life += v;
         } else if sl.ends_with("to maximum mana") && signed_prefix {
             f.mana += v;
@@ -837,8 +863,6 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
             f.spirit += v;
         } else if sl.contains("to level of all spell skills") {
             f.spell_lvl += v;
-        } else if sl.contains("to level of all minion skills") {
-            f.minion_lvl += v;
         } else if sl.contains("increased global armour, evasion and energy shield")
             || sl.contains("increased global defences")
         {
@@ -969,8 +993,8 @@ fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &Mar
             add(f.mana, c.mana, 60.0, 0.5);
         }
         "body" => {
-            add(f.es_q20, c.es_q20, 120.0, 3.2);
-            add(f.spirit, c.spirit, 25.0, 3.5);
+            add(f.es_q20, c.es_q20, 85.0, 4.5);
+            add(f.spirit, c.spirit, 20.0, 3.2);
             add(f.ele_res, c.ele_res, 40.0, 1.5);
             add(f.chaos_res, c.chaos_res, 20.0, 2.0);
             add(f.life, c.life, 80.0, 1.0);
@@ -985,6 +1009,7 @@ fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &Mar
             add(f.mana, c.mana, 60.0, 0.5);
         }
         "belt" => {
+            add(f.charm_slots, c.charm_slots, 1.0, 4.2);
             add(f.life, c.life, 60.0, 2.2);
             add(f.ele_res, c.ele_res, 35.0, 2.2);
             add(f.chaos_res, c.chaos_res, 18.0, 2.8);
@@ -1013,13 +1038,44 @@ fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &Mar
             add(f.cast_speed, c.cast_speed, 10.0, 1.8);
             add(f.mana, c.mana, 60.0, 0.8);
             add(f.rarity_find, c.rarity_find, 20.0, 1.2);
+            add(f.minion_ring_score, c.minion_ring_score, 25.0, 2.8);
         }
     }
     let cb = c.base_type.to_ascii_lowercase();
     if !base_lc.is_empty() && !cb.is_empty() && !base_lc.contains(&cb) && !cb.contains(base_lc) {
-        sq += 0.35;
+        let special_ring = slot == "ring"
+            && ((base_lc.contains("unset ring") != cb.contains("unset ring"))
+                || (base_lc.contains("breach ring") != cb.contains("breach ring")));
+        sq += if special_ring { 0.85 } else { 0.35 };
     }
     (sq / wsum.max(1.0)).sqrt()
+}
+
+fn passes_void_flux_quality_gate(slot: &str, f: &ItemFeatures) -> bool {
+    match slot {
+        "body" => f.es_q20 >= 420 || f.life >= 130 || f.spirit >= 40,
+        "helmet" => f.es_q20 >= 280 || f.minion_lvl >= 2 || f.life >= 120,
+        "boots" => f.move_speed >= 30,
+        "belt" => f.charm_slots >= 2 || f.life >= 110,
+        "focus" => f.es_q20 >= 300 || f.spell_lvl >= 2,
+        "gloves" => f.es_q20 >= 180 || f.life >= 90,
+        "amulet" => {
+            f.minion_lvl >= 2
+                || f.spell_lvl >= 2
+                || f.spirit >= 35
+                || f.life >= 100
+                || f.global_def >= 15
+        }
+        "ring" => {
+            f.life >= 80
+                || f.mana >= 100
+                || f.minion_ring_score >= 30
+                || f.rarity_find >= 20
+                || f.cast_speed >= 12
+                || f.ele_res >= 70
+        }
+        _ => f.life >= 90 || f.es_q20 >= 250,
+    }
 }
 
 fn predict_ex_from_pool(
@@ -1029,7 +1085,7 @@ fn predict_ex_from_pool(
     f: &ItemFeatures,
     corrupted: bool,
     pool: &[&MarketCompListing],
-) -> Option<(f64, f64, f64)> {
+) -> Option<(f64, f64, f64, f64)> {
     if pool.len() < 3 {
         return None;
     }
@@ -1040,6 +1096,8 @@ fn predict_ex_from_pool(
     scored.sort_by(|a, b| a.0.total_cmp(&b.0));
     let k = scored.len().min(9);
     let top = &scored[..k];
+    let top_n = top.len().min(5);
+    let mean_dist = top[..top_n].iter().map(|(d, _)| *d).sum::<f64>() / (top_n as f64);
     let sigma = (top[0].0 * 1.4 + 0.25).max(0.35);
     let weights: Vec<f64> = top
         .iter()
@@ -1074,7 +1132,7 @@ fn predict_ex_from_pool(
     let p50 = wquant(0.50) * mult;
     let p75 = wquant(0.75) * mult;
     let pred = (0.60 * p50 + 0.40 * log_mean.exp()) * mult;
-    Some((pred, p25, p75))
+    Some((pred, p25, p75, mean_dist))
 }
 
 fn fmt_price_short(ex: f64, ex_per_div: f64, ex_per_chaos: f64) -> String {
@@ -1117,7 +1175,15 @@ pub fn evaluate_market_comp_price(
         .copied()
         .filter(|c| c.rarity.eq_ignore_ascii_case(&item.rarity))
         .collect();
-    let pool = if rarity_pool.len() >= 5 {
+    let is_magic = item.rarity.eq_ignore_ascii_case("Magic");
+    let pool: &[&MarketCompListing] = if is_magic {
+        // Strict Magic vs Rare separation: never fall back to Rare comps for Magic bases.
+        if rarity_pool.len() >= 3 {
+            &rarity_pool[..]
+        } else {
+            return None;
+        }
+    } else if rarity_pool.len() >= 3 {
         &rarity_pool[..]
     } else {
         &full_pool[..]
@@ -1125,20 +1191,24 @@ pub fn evaluate_market_comp_price(
 
     let ilvl = item.item_level.unwrap_or(80);
     let base_lc = item.base_type.to_ascii_lowercase();
-    let (pred_ex, p25_ex, p75_ex) =
+    let (pred_ex, p25_ex, p75_ex, mean_dist) =
         predict_ex_from_pool(slot_key, &base_lc, ilvl, &f, item.corrupted, pool)?;
     let epd = book.ex_per_div();
     let epc = book.ex_per_chaos();
 
-    // Check Void Flux arbitrage (uncorrupted, 0 explicit Chaos Res — Amethyst Rings remain
-    // eligible — and >=1 unfractured explicit Ele Res >=30%). Uses exact PoE2 1.0 same-tier
-    // Ele->Chaos midpoints: T1(41-45)->25, T2(36-40)->21, T3(31-35)->17, T4(26-30)->13,
-    // T5(21-25)->9, T6+->6.
+    // Check Void Flux arbitrage (uncorrupted, Rare, 0 explicit Chaos Res — Amethyst Rings remain
+    // eligible — minimum slot base quality, in-distribution comps, and >=1 unfractured explicit
+    // Ele Res >=31% [T3+]). Uses exact PoE2 1.0 same-tier Ele->Chaos midpoints.
     let mut flux_note: Option<String> = None;
-    if !item.corrupted && f.explicit_chaos_res == 0 {
+    if !item.corrupted
+        && !is_magic
+        && f.explicit_chaos_res == 0
+        && mean_dist < 1.15
+        && passes_void_flux_quality_gate(slot_key, &f)
+    {
         let unfrac: Vec<&(String, i32, bool)> =
             f.single_ele_rolls.iter().filter(|r| !r.2).collect();
-        if unfrac.iter().any(|r| r.1 >= 30) {
+        if unfrac.iter().any(|r| r.1 >= 31) {
             let mut sum_after = 0.0;
             let mut cnt = 0usize;
             for &(_, pct, _) in &unfrac {
@@ -1155,7 +1225,7 @@ pub fn evaluate_market_comp_price(
                 flipped.chaos_res += est_chaos;
                 flipped.explicit_chaos_res = est_chaos;
                 flipped.tot_res = flipped.ele_res + flipped.chaos_res;
-                if let Some((after_ex, _, _)) =
+                if let Some((after_ex, _, _, _)) =
                     predict_ex_from_pool(slot_key, &base_lc, ilvl, &flipped, false, pool)
                 {
                     sum_after += after_ex;
@@ -1166,7 +1236,7 @@ pub fn evaluate_market_comp_price(
                 let avg_after = sum_after / (cnt as f64);
                 let void_ex = book.flux_prices_ex.get("Void Flux").copied().unwrap_or(17.3);
                 let net_ex = avg_after - pred_ex - void_ex;
-                if net_ex >= (void_ex * 1.5).max(15.0) {
+                if avg_after >= void_ex * 2.5 && net_ex >= (void_ex * 1.5).max(20.0) {
                     flux_note = Some(format!(
                         "Void Flux +{:.1}c (+{:.2}d)",
                         net_ex / epc,
@@ -1459,5 +1529,56 @@ mod tests {
         let est = evaluate_market_comp_price(&amy, &book).expect("amethyst ring knn");
         assert_eq!(est.kind, "flip");
         assert!(est.headline.contains("Void Flux"), "Amethyst ring with implicit Chaos Res should recommend Void Flux, got {}", est.headline);
+    }
+
+    #[test]
+    fn test_minion_ring_magic_separation_and_void_flux_quality_gate() {
+        // 1. Minion Ring affixes populate minion_ring_score without polluting player resists/life
+        let ring_raw = "Item Class: Rings\nRarity: Rare\nBrood Grip\nUnset Ring\n--------\nItem Level: 80\n--------\nGrants 1 additional Skill Slot (implicit)\n--------\n17% increased Rarity of Items found\nMinions have 22% increased maximum Life\nMinions deal 27% increased Damage\nMinions have +15% to all Elemental Resistances\n";
+        let it = parse_clipboard_item(ring_raw).unwrap();
+        let f = parse_item_features(&it);
+        assert_eq!(f.ele_res, 0);
+        assert_eq!(f.life, 0);
+        assert_eq!(f.minion_ring_score, 22 + 27 + 15);
+
+        // 2. Magic items must NOT silently fall back to Rare comps when <3 Magic comps exist
+        let mut qbook = MarketCompBook {
+            schema_version: 1,
+            league: "Conquerors of Wraeclast".into(),
+            ex_per_div: 180.0,
+            chaos_per_div: 30.0,
+            flux_prices_ex: [("Void Flux".into(), 25.0)].into_iter().collect(),
+            listings: Vec::new(),
+        };
+        for _ in 0..5 {
+            qbook.listings.push(MarketCompListing {
+                slot: "quiver".into(),
+                rarity: "Rare".into(),
+                base_type: "Primed Quiver".into(),
+                ilvl: 84,
+                price_ex: 1200.0,
+                ..Default::default()
+            });
+        }
+        let magic_quiv = parse_clipboard_item(
+            "Item Class: Quivers\nRarity: Magic\nPrimed Quiver\n--------\nItem Level: 84\n--------\n7% increased Attack Speed (implicit)\n--------\nAdds 9 to 15 Physical Damage to Attacks\n",
+        )
+        .unwrap();
+        assert!(evaluate_market_comp_price(&magic_quiv, &qbook).is_none());
+
+        // 3. Void Flux quality gate blocks vendor-tier 246 ES body & 1-charm trash belt
+        let vendor_body = parse_clipboard_item(
+            "Item Class: Body Armours\nRarity: Rare\nSpirit Hide\nFlowing Raiment\n--------\nEnergy Shield: 205\n--------\nItem Level: 83\n--------\n+52 to maximum Energy Shield\n+80 to maximum Life\n+32% to Fire Resistance\n+39% to Cold Resistance\n",
+        )
+        .unwrap();
+        assert!(!passes_void_flux_quality_gate("body", &parse_item_features(&vendor_body)));
+
+        let belt2 = parse_clipboard_item(
+            "Item Class: Belts\nRarity: Rare\nFate Lock\nDouble Belt\n--------\nItem Level: 70\n--------\nHas 2 Charm Slots (implicit)\n--------\n+158 to maximum Life\n+35% to Fire Resistance\n",
+        )
+        .unwrap();
+        let bf2 = parse_item_features(&belt2);
+        assert_eq!(bf2.charm_slots, 2);
+        assert!(passes_void_flux_quality_gate("belt", &bf2));
     }
 }
