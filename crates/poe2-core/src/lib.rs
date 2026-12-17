@@ -9,6 +9,7 @@ pub mod oauth;
 pub mod occluder;
 pub mod pob2_bridge;
 pub mod rare;
+pub mod reprice;
 pub mod rumours;
 pub mod runes;
 pub mod stack_digits;

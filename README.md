@@ -40,6 +40,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 | `Ctrl+V` | Equip copied PoE2 gear item straight into your active build (**1 clipboard read**; ignores chat/regex text) |
 | `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
 | `Alt+F` | Enable / hide the in-game HUD overlay |
+| `Alt+R` | Cycle Merchant Tab Reprice Overlay across tabs from per-league `reprice_sheet.json` (zero captures) |
 | `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |
 | `Alt+C` | Opt-in rare item Trade2 + PoB2 upgrade check (**1 clipboard read** per press) |
 

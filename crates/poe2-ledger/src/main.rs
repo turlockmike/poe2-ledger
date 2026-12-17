@@ -642,6 +642,8 @@ fn run_hud_worker(
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
     let mut market_comps_cache: Option<(PathBuf, std::time::SystemTime, MarketCompBook)> = None;
+    let mut reprice_tab_idx: Option<usize> = None;
+    let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -1022,6 +1024,81 @@ fn run_hud_worker(
                         }
                     }
                 }
+                HotkeyAction::CycleRepriceOverlay
+                    if poe_in_front && enabled =>
+                {
+                    if let Some(ref win) = current_win
+                        && win.visible_unobstructed
+                        && let Some(sheet) =
+                            poe2_core::reprice::load_reprice_sheet(&state_dir, &league)
+                    {
+                        let tabs = poe2_core::reprice::ordered_tabs(&sheet);
+                        if tabs.is_empty() {
+                            clear_reason = Some("reprice_empty");
+                        } else {
+                            let next_idx = match reprice_tab_idx {
+                                None => Some(0),
+                                Some(i) if i + 1 < tabs.len() => Some(i + 1),
+                                Some(_) => None,
+                            };
+                            if let Some(idx) = next_idx {
+                                let tab_name = &tabs[idx];
+                                let (scene, panel_rect) = poe2_core::reprice::build_reprice_scene(
+                                    &sheet,
+                                    tab_name,
+                                    idx,
+                                    tabs.len(),
+                                    win.client_box,
+                                    &engine.settings.theme,
+                                );
+                                if hud.is_none()
+                                    && hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                {
+                                    match CompositionHud::create(
+                                        win.client_box,
+                                        div_icon_path.as_deref(),
+                                    ) {
+                                        Ok(created) => {
+                                            hud = Some(created);
+                                            hud_retry_after = None;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "HUD create failed for reprice overlay");
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
+                                    }
+                                }
+                                if let Some(h) = &mut hud {
+                                    if let Err(e) = h.draw(&scene) {
+                                        tracing::warn!(error = %e, "HUD draw failed for reprice overlay");
+                                        hud = None;
+                                        hud_visible = false;
+                                        reprice_tab_idx = None;
+                                        reprice_panel_rect = None;
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                    } else {
+                                        hud_visible = true;
+                                        reprice_tab_idx = Some(idx);
+                                        reprice_panel_rect = Some(panel_rect);
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        tracing::info!(
+                                            tab = %tab_name,
+                                            labels = scene.labels.len(),
+                                            "drew Merchant Reprice HUD overlay (Alt+R)"
+                                        );
+                                    }
+                                }
+                            } else {
+                                clear_reason = Some("reprice_cycle_off");
+                            }
+                        }
+                    }
+                }
                 HotkeyAction::CopyItemObserved { x, y }
                     if poe_in_front
                         && enabled
@@ -1070,7 +1147,8 @@ fn run_hud_worker(
                 HotkeyAction::LeftClickObserved { x, y }
                     if poe_in_front
                         && (hud_visible || engine.has_active_scene())
-                        && !engine.point_in_active_panels(x, y) =>
+                        && !engine.point_in_active_panels(x, y)
+                        && !reprice_panel_rect.is_some_and(|r| r.holds(x, y)) =>
                 {
                     clear_reason = Some("click_outside");
                 }
@@ -1106,6 +1184,8 @@ fn run_hud_worker(
                 }
             }
             engine.clear_active_stash();
+            reprice_tab_idx = None;
+            reprice_panel_rect = None;
         }
 
         // Fire delayed single clipboard read after manual Ctrl+C in PoE2 (strictly 1 read/press)

@@ -695,6 +695,24 @@ pub mod win {
                     let w = lbl.bounds.width as f32 * s;
                     let h = lbl.bounds.height as f32 * s;
 
+                    // Highlighted cell frame (e.g. Merchant Reprice CUT/RAISE tiles)
+                    if lbl.highlight {
+                        let cell_rect = D2D_RECT_F {
+                            left: x0 + 1.5 * s,
+                            top: y0 + 1.5 * s,
+                            right: x0 + w - 1.5 * s,
+                            bottom: y0 + h - 1.5 * s,
+                        };
+                        let hex = lbl.color.as_deref().unwrap_or("#FF6B63");
+                        let wash = parse_hex_color(hex, 0.16);
+                        self.dynamic_brush.SetColor(&wash);
+                        self.d2d_ctx.FillRectangle(&cell_rect, &self.dynamic_brush);
+                        let stroke = parse_hex_color(hex, 0.95);
+                        self.dynamic_brush.SetColor(&stroke);
+                        self.d2d_ctx
+                            .DrawRectangle(&cell_rect, &self.dynamic_brush, 2.5 * s, None);
+                    }
+
                     // Soft feathered bottom-left dark vignette (clipped to cell)
                     let vig_rect = D2D_RECT_F {
                         left: x0 + 2.0 * s,

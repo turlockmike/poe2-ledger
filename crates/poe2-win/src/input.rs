@@ -80,6 +80,8 @@ pub enum HotkeyAction {
     ExactPrice,
     /// Read clipboard once for rare valuation / PoB2 upgrade check (`Alt+C`).
     CheckRareClipboard,
+    /// Cycle Merchant Tab Reprice Overlay across tabs with cuts (`Alt+R`).
+    CycleRepriceOverlay,
     /// Manual `Ctrl+C` in PoE2 — triggers 1 clipboard read after short settle for instant `pob2-core` upgrade sim.
     CopyItemObserved { x: i32, y: i32 },
     /// Manual `Ctrl+V` in PoE2 — 1 clipboard read; if clipboard holds a valid PoE2 gear item, equips it into active build.
@@ -102,6 +104,7 @@ pub struct KeyPollSnapshot {
     pub d: bool,
     pub c: bool,
     pub v: bool,
+    pub r: bool,
     pub esc: bool,
     pub move_w: bool,
     pub move_a: bool,
@@ -124,6 +127,7 @@ pub struct KeyEdgeTracker {
     prev_d: bool,
     prev_c: bool,
     prev_v: bool,
+    prev_r: bool,
     prev_esc: bool,
     prev_move: [bool; 9],
     prev_lbutton: bool,
@@ -144,6 +148,7 @@ impl KeyEdgeTracker {
             prev_d: false,
             prev_c: false,
             prev_v: false,
+            prev_r: false,
             prev_esc: false,
             prev_move: [false; 9],
             prev_lbutton: false,
@@ -190,6 +195,9 @@ impl KeyEdgeTracker {
         }
         if snap.c && !self.prev_c && snap.alt && !snap.shift && !snap.ctrl {
             out.push(HotkeyAction::CheckRareClipboard);
+        }
+        if snap.r && !self.prev_r && snap.alt && !snap.shift && !snap.ctrl {
+            out.push(HotkeyAction::CycleRepriceOverlay);
         }
         if snap.c && !self.prev_c && snap.ctrl && !snap.shift {
             out.push(HotkeyAction::CopyItemObserved {
@@ -238,6 +246,7 @@ impl KeyEdgeTracker {
         self.prev_d = snap.d;
         self.prev_c = snap.c;
         self.prev_v = snap.v;
+        self.prev_r = snap.r;
         self.prev_esc = snap.esc;
         self.prev_move = cur_move;
         self.prev_lbutton = snap.lbutton;
@@ -273,8 +282,8 @@ pub mod win {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_A, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2,
-        VK_F3, VK_F4, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE,
-        VK_UP, VK_V, VK_W,
+        VK_F3, VK_F4, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_R, VK_RIGHT, VK_S, VK_SHIFT,
+        VK_SPACE, VK_UP, VK_V, VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -319,6 +328,7 @@ pub mod win {
                     d: is_down(VK_D.0),
                     c: is_down(VK_C.0),
                     v: is_down(VK_V.0),
+                    r: is_down(VK_R.0),
                     esc: is_down(VK_ESCAPE.0),
                     move_w: is_down(VK_W.0),
                     move_a: is_down(VK_A.0),
@@ -593,5 +603,36 @@ mod tests {
         }
         assert_eq!(ScanKey::parse("`"), ScanKey::Tilde);
         assert_eq!(ScanKey::parse("unknown"), ScanKey::Tilde);
+    }
+
+    #[test]
+    fn alt_r_cycles_reprice_overlay_once_per_press() {
+        let mut tracker = KeyEdgeTracker::new(ScanKey::Tilde);
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                alt: true,
+                r: true,
+                ..Default::default()
+            }),
+            vec![HotkeyAction::CycleRepriceOverlay]
+        );
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    alt: true,
+                    r: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    r: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
     }
 }
