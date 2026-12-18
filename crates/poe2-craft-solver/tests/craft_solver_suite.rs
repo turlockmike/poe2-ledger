@@ -570,3 +570,86 @@ fn test_6_synthetic_explain_reload_and_optional_live_integration() {
         assert_eq!(junk_rep.ranked_lines[0].target_mode, "vendor");
     }
 }
+
+#[test]
+fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
+    let pdb = build_synthetic_poe2db();
+
+    // 1. Minion jewel mods MUST route strictly to minion_lvl (idx 14), never player crit/AS/bow_proj_dmg.
+    let minion_sapphire_txt = concat!(
+        "Item Class: Jewels\nRarity: Rare\nDread Heart\nSapphire Jewel\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Shimmering\" (Tier: 1) }\n18% increased maximum Energy Shield\n",
+        "{ Prefix Modifier \"Calling\" (Tier: 1) }\nMinions deal 11% increased Damage\n",
+        "{ Suffix Modifier \"of Savagery\" (Tier: 1) }\nMinions have 24% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Momentum\" (Tier: 1) }\nMinions have 4% increased Attack and Cast Speed\n",
+    );
+    let parsed_min = parse_poe2_item(minion_sapphire_txt, &pdb).expect("parse minion sapphire");
+    let (st_min, meta_min) = state_from_parsed(&parsed_min);
+    let x_min = build_feature_vec(&st_min, &meta_min);
+    assert_eq!(meta_min.slot_id, SLOT_JEWEL);
+    assert!((x_min[0] - 18.0).abs() < 1e-6, "es_q20={}", x_min[0]);
+    assert!((x_min[14] - 47.0).abs() < 1e-6, "minion_lvl={}", x_min[14]); // 11 + 24 + 4*3
+    assert!((x_min[8]).abs() < 1e-6, "attack_speed must stay 0, got {}", x_min[8]);
+    assert!((x_min[21]).abs() < 1e-6, "bow_proj_dmg must stay 0, got {}", x_min[21]);
+    assert!((x_min[22]).abs() < 1e-6, "crit_chance must stay 0, got {}", x_min[22]);
+    assert!((x_min[23]).abs() < 1e-6, "crit_multi must stay 0, got {}", x_min[23]);
+    assert!((x_min[15] - 1.0).abs() < 1e-6, "caster_pillars={}", x_min[15]);
+    assert!((x_min[20]).abs() < 1e-6, "attack_pillars={}", x_min[20]);
+
+    // 2. Mixed 3-mod caster + minion crit sapphire MUST have caster_pillars=3, crit_multi=0, minion_lvl=21.
+    let mixed_txt = concat!(
+        "Item Class: Jewels\nRarity: Rare\nGloom Eye\nSapphire Jewel\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Shimmering\" (Tier: 1) }\n18% increased maximum Energy Shield\n",
+        "{ Prefix Modifier \"Runic\" (Tier: 1) }\n11% increased Spell Damage\n",
+        "{ Suffix Modifier \"of Enchanting\" (Tier: 1) }\n3% increased Cast Speed\n",
+        "{ Suffix Modifier \"of Savagery\" (Tier: 1) }\nMinions have 21% increased Critical Damage Bonus\n",
+    );
+    let (st_mix, meta_mix) = state_from_parsed(&parse_poe2_item(mixed_txt, &pdb).expect("parse mixed"));
+    let x_mix = build_feature_vec(&st_mix, &meta_mix);
+    assert!((x_mix[14] - 21.0).abs() < 1e-6);
+    assert!((x_mix[23]).abs() < 1e-6);
+    assert!((x_mix[15] - 3.0).abs() < 1e-6);
+
+    // 3. 3-mod vs 4-mod BiS Sapphire pillar separation + strict feature monotonicity
+    let sap_3_txt = concat!(
+        "Item Class: Jewels\nRarity: Rare\nRune Shard\nSapphire Jewel\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Shimmering\" (Tier: 1) }\n16% increased maximum Energy Shield\n",
+        "{ Prefix Modifier \"Runic\" (Tier: 1) }\n11% increased Spell Damage\n",
+        "{ Suffix Modifier \"of Potency\" (Tier: 1) }\n17% increased Critical Damage Bonus\n",
+    );
+    let sap_4_txt = concat!(
+        "Item Class: Jewels\nRarity: Rare\nRune Shard\nSapphire Jewel\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Shimmering\" (Tier: 1) }\n16% increased maximum Energy Shield\n",
+        "{ Prefix Modifier \"Runic\" (Tier: 1) }\n11% increased Spell Damage\n",
+        "{ Suffix Modifier \"of Potency\" (Tier: 1) }\n17% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Enchanting\" (Tier: 1) }\n4% increased Cast Speed\n",
+    );
+    let (st_3, meta_3) = state_from_parsed(&parse_poe2_item(sap_3_txt, &pdb).expect("parse 3-mod"));
+    let (st_4, meta_4) = state_from_parsed(&parse_poe2_item(sap_4_txt, &pdb).expect("parse 4-mod"));
+    let x_3 = build_feature_vec(&st_3, &meta_3);
+    let x_4 = build_feature_vec(&st_4, &meta_4);
+    assert!((x_3[15] - 3.0).abs() < 1e-6, "3-mod caster_pillars={}", x_3[15]);
+    assert!((x_4[15] - 4.0).abs() < 1e-6, "4-mod caster_pillars={}", x_4[15]);
+    for i in 0..N_FEATURES {
+        assert!(x_4[i] >= x_3[i], "monotonicity violated at feature {i}: {} < {}", x_4[i], x_3[i]);
+    }
+
+    // 4. 4-mod Attack Emerald Jewel (Bow Dmg + AS + Crit Multi + MS) -> attack_pillars=4
+    let em_4_txt = concat!(
+        "Item Class: Jewels\nRarity: Rare\nEagle Eye\nEmerald Jewel\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Fletching\" (Tier: 1) }\n12% increased Damage with Bows\n",
+        "{ Suffix Modifier \"of Zeal\" (Tier: 1) }\n4% increased Attack Speed\n",
+        "{ Suffix Modifier \"of Potency\" (Tier: 1) }\n18% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Speed\" (Tier: 1) }\n2% increased Movement Speed\n",
+    );
+    let (st_em, meta_em) = state_from_parsed(&parse_poe2_item(em_4_txt, &pdb).expect("parse emerald"));
+    let x_em = build_feature_vec(&st_em, &meta_em);
+    assert!((x_em[6] - 2.0).abs() < 1e-6, "emerald move_speed={}", x_em[6]);
+    assert!((x_em[20] - 4.0).abs() < 1e-6, "emerald attack_pillars={}", x_em[20]);
+    assert!((x_em[15] - 1.0).abs() < 1e-6, "emerald caster_pillars={}", x_em[15]);
+}

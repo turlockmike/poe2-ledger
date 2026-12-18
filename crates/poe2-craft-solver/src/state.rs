@@ -1000,6 +1000,38 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
             _ => {}
         }
     }
+    // Strictly monotonic PoE2 1.0 jewel pillar counts (0..4) encoded in unused spell_lvl (idx 15) & flat_atk_dmg (idx 20)
+    if meta.slot_id == SLOT_JEWEL {
+        let mut caster_pillars = 0.0;
+        if x[0] > 0.0 {
+            caster_pillars += 1.0;
+        }
+        if x[18] > 0.0 {
+            caster_pillars += 1.0;
+        }
+        if x[7] > 0.0 {
+            caster_pillars += 1.0;
+        }
+        if x[23] > 0.0 || x[22] > 0.0 {
+            caster_pillars += 1.0;
+        }
+        x[15] = caster_pillars;
+
+        let mut attack_pillars = 0.0;
+        if x[21] > 0.0 {
+            attack_pillars += 1.0;
+        }
+        if x[8] > 0.0 {
+            attack_pillars += 1.0;
+        }
+        if x[23] > 0.0 || x[22] > 0.0 {
+            attack_pillars += 1.0;
+        }
+        if x[6] > 0.0 || x[19] > 0.0 || x[18] > 0.0 {
+            attack_pillars += 1.0;
+        }
+        x[20] = attack_pillars;
+    }
     x
 }
 

@@ -739,6 +739,29 @@ pub fn classify_universal_mod(
         }
     }
     if slot_id == SLOT_JEWEL {
+        // Route jewel Minions Crit/AS/Dmg/Util mods strictly into MinionSkills (idx 14),
+        // never leaking into player crit_multi / crit_chance / attack_speed / bow_proj_dmg.
+        if low.contains("minions have ") && low.contains("increased attack and cast speed") {
+            return ("MinionSkills", val.saturating_mul(3));
+        }
+        if low.contains("minions have ")
+            && (low.contains("increased critical hit chance")
+                || low.contains("increased critical strike chance"))
+        {
+            return ("MinionSkills", val);
+        }
+        if low.contains("minions have ") && low.contains("increased critical damage bonus") {
+            return ("MinionSkills", val);
+        }
+        if low.contains("minions deal") || low.contains("increased minion damage") {
+            return ("MinionSkills", val);
+        }
+        if is_minion_util_line(low) {
+            return ("MinionSkills", (val / 2).max(1));
+        }
+        if low.contains("increased movement speed") && !low.contains("minion") {
+            return ("MovementVelocity", val.max(1));
+        }
         if low.contains("increased area of effect")
             && !low.contains("curse")
             && !low.contains("presence")
