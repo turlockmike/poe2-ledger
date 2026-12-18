@@ -391,9 +391,35 @@ pub fn run_craft_stash_scan(
         }
     };
 
+    let item_cache_path =
+        league_state_dir(&opts.state_dir, &opts.league).join("craft_stash_item_cache.json");
+    let mut item_cache: HashMap<String, TradeStashEntry> = std::fs::read_to_string(&item_cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
     let entries = client
-        .fetch_account_buyout_stash(&opts.league, &cfg.account, &cfg.currency, &cfg.prices)
+        .fetch_account_buyout_stash_cached(
+            &opts.league,
+            &cfg.account,
+            &cfg.currency,
+            &cfg.prices,
+            &mut item_cache,
+        )
         .context("Trade2 Wisdom-tab buyout scan failed")?;
+
+    // Keep only current live IDs + persist cache atomically so unchanged items skip /fetch on rescan.
+    let active_ids: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    item_cache.retain(|k, _| active_ids.contains(k.as_str()));
+    if let Ok(bytes) = serde_json::to_vec(&item_cache) {
+        if let Some(parent) = item_cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = item_cache_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &item_cache_path);
+        }
+    }
 
     let gbdt_path = resolve_solver_artifact(
         &opts.state_dir,

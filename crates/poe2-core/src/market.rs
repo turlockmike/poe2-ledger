@@ -581,8 +581,10 @@ impl RateBucket {
                 } else if let Some(&(safe_max, _)) = self.rules.get(idx)
                     && cur >= safe_max
                 {
-                    // Another client on this IP consumed the bucket; pause briefly before next hit.
-                    self.block_until(now + Duration::from_secs(secs.clamp(1, 5)));
+                    // Another client on this IP (or our own burst) reached the safe ceiling
+                    // for this window — honor the full window (capped at 65s + 1s buffer)
+                    // instead of clamping a 60s rule down to 5s and tripping a 600s 429 penalty.
+                    self.block_until(now + Duration::from_secs(secs.clamp(1, 65) + 1));
                 }
             }
         }
@@ -943,8 +945,25 @@ impl TradeClient {
         currency: &str,
         prices: &[u32],
     ) -> anyhow::Result<Vec<TradeStashEntry>> {
+        let mut cache = HashMap::new();
+        self.fetch_account_buyout_stash_cached(league, account, currency, prices, &mut cache)
+    }
+
+    /// Cache-aware Trade2 public buyout stash fetcher.
+    ///
+    /// Reuses any listing ID already present in `cache` (Trade2 listing IDs change whenever
+    /// an item's mods, position, or price change), so re-scanning a tab after crafting a few
+    /// items only sends `/api/trade2/fetch` for new/changed IDs.
+    pub fn fetch_account_buyout_stash_cached(
+        &self,
+        league: &str,
+        account: &str,
+        currency: &str,
+        prices: &[u32],
+        cache: &mut HashMap<String, TradeStashEntry>,
+    ) -> anyhow::Result<Vec<TradeStashEntry>> {
         const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
-        const MIN_FETCH_PACE: Duration = Duration::from_millis(650);
+        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
 
         let acct = account.trim();
         if acct.is_empty() {
@@ -991,19 +1010,21 @@ impl TradeClient {
             let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let fresh_ids: Vec<String> = sjson
-                .get("result")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str())
-                        .filter(|id| seen_ids.insert((*id).to_string()))
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut missing_ids: Vec<String> = Vec::new();
+            if let Some(arr) = sjson.get("result").and_then(|v| v.as_array()) {
+                for id in arr.iter().filter_map(|v| v.as_str()) {
+                    if !seen_ids.insert(id.to_string()) {
+                        continue;
+                    }
+                    if let Some(hit) = cache.get(id) {
+                        out.push(hit.clone());
+                    } else {
+                        missing_ids.push(id.to_string());
+                    }
+                }
+            }
 
-            for chunk in fresh_ids.chunks(10) {
+            for chunk in missing_ids.chunks(10) {
                 let fetch_url = format!(
                     "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
                     Self::BASE,
@@ -1013,6 +1034,7 @@ impl TradeClient {
                 if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
                     for entry in res {
                         if let Some(parsed) = parse_trade2_stash_entry(entry) {
+                            cache.insert(parsed.id.clone(), parsed.clone());
                             out.push(parsed);
                         }
                     }
@@ -1659,6 +1681,12 @@ mod rate_state_tests {
         b2.update_from_header("5:10:60");
         b2.update_from_state_header("5:10:30");
         assert!(b2.wait_needed() >= Duration::from_secs(30));
+
+        // 60s fetch bucket reaching safe_max (15/16) -> must wait full 60s window, not clamp to 5s
+        let mut b3 = RateBucket::default();
+        b3.update_from_header("6:4:10,12:12:60,16:60:600");
+        b3.update_from_state_header("1:4:0,5:12:0,15:60:0");
+        assert!(b3.wait_needed() >= Duration::from_secs(60));
     }
 
     #[test]
