@@ -78,6 +78,8 @@ const RUN_PACE_W: f32 = 96.0;
 enum ActiveTab {
     Stash,
     Build,
+    CraftLab,
+    Merchant,
     Theme,
     Diag,
     Runs,
@@ -154,6 +156,7 @@ struct SnapshotFingerprint {
     oauth_connected: bool,
     oauth_busy: bool,
     oauth_chars_len: usize,
+    craft_lab_seq: u64,
 }
 
 impl SnapshotFingerprint {
@@ -191,6 +194,7 @@ impl SnapshotFingerprint {
             oauth_connected: s.oauth_connected,
             oauth_busy: s.oauth_busy,
             oauth_chars_len: s.oauth_characters.len(),
+            craft_lab_seq: s.craft_lab.as_ref().map(|c| c.seq).unwrap_or(0),
         }
     }
 }
@@ -198,12 +202,14 @@ impl SnapshotFingerprint {
 pub struct LedgerApp {
     snap_shared: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
-    state_dir: PathBuf,
-    cmd_tx: mpsc::Sender<WebCmd>,
+    pub(crate) state_dir: PathBuf,
+    pub(crate) cmd_tx: mpsc::Sender<WebCmd>,
 
-    snap: CompanionSnapshot,
+    pub(crate) snap: CompanionSnapshot,
     last_fp: SnapshotFingerprint,
     active_tab: ActiveTab,
+    pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
+    pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
 
     // Tab 1: Stash Tracker
     stash_mode: StashViewMode,
@@ -348,6 +354,8 @@ impl LedgerApp {
             snap: initial_snap,
             last_fp: initial_fp,
             active_tab: ActiveTab::Stash,
+            craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
+            merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
             stash_mode: StashViewMode::List,
             sort_col: StashSortCol::Total,
             sort_asc: false,
@@ -413,7 +421,7 @@ impl LedgerApp {
         cx.notify();
     }
 
-    fn show_toast(&mut self, msg: impl Into<String>, color: u32) {
+    pub(crate) fn show_toast(&mut self, msg: impl Into<String>, color: u32) {
         self.toast = Some((msg.into(), color, Instant::now() + Duration::from_secs(3)));
     }
 
@@ -788,6 +796,14 @@ impl LedgerApp {
                 "Build & Ctrl+C Upgrade Sim",
                 "Inspect your active PoE2 character, equipped gear, passive tree, and live Ctrl+C upgrade sims.",
             ),
+            ActiveTab::CraftLab => (
+                "Craft Lab",
+                "PoE2 1.0 Expectimax + Infinite-Horizon MDP crafting advisor with interactive mod targets and risk rollouts.",
+            ),
+            ActiveTab::Merchant => (
+                "Merchant & Playbook",
+                "Visual 12×12 Merchant Tab reprice map with one-click copy & completion tracking, plus Craft Playbook cards.",
+            ),
             ActiveTab::Theme => (
                 "HUD Colors & Thresholds",
                 "Customize price tiers, colors, and font sizes with a live PoE2 stash preview.",
@@ -809,6 +825,8 @@ impl LedgerApp {
         let tabs = [
             (ActiveTab::Stash, "Stash", None),
             (ActiveTab::Build, "Build & Sim", None),
+            (ActiveTab::CraftLab, "Craft Lab", None),
+            (ActiveTab::Merchant, "Merchant", None),
             (ActiveTab::Theme, "HUD Theme", None),
             (ActiveTab::Diag, "Diagnostics", None),
             (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
@@ -5581,6 +5599,8 @@ impl Render for LedgerApp {
         let active_body = match self.active_tab {
             ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
+            ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
+            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
             ActiveTab::Runs => self.render_runs_tab(cx),

@@ -1,0 +1,1034 @@
+//! Universal 20-slot / 28-feature u64-packed `ModToken`, Copy `CraftState`, safe `FastMap`, and GBDT evaluator.
+
+use serde::{Deserialize, Serialize};
+
+use crate::gbdt::{GbdtBank, N_FEATURES};
+
+// Canonical family IDs (0..44 semantic + 45..63 distinct original dead-prefix IDs)
+pub const FAM_MS: u8 = 0; // MovementVelocity
+pub const FAM_FLAT_ES: u8 = 1; // BaseLocalDefences (ES)
+pub const FAM_PCT_ES: u8 = 2; // DefencesPercent (ES)
+pub const FAM_HYB_STUN: u8 = 3; // DefencesPercentAndStunThreshold
+pub const FAM_HYB_LIFE: u8 = 4; // BaseLocalDefencesAndLife
+pub const FAM_HYB_MANA: u8 = 5; // BaseLocalDefencesAndMana
+pub const FAM_MINION: u8 = 6; // MinionSkills
+pub const FAM_DEAD_P: u8 = 7; // Dead_P
+pub const FAM_HORROR: u8 = 8; // Horror (60% Augment Effect)
+pub const FAM_ELDRA_S: u8 = 9; // Eldra_S / Rithva / Komaki premium Bloodmark
+pub const FAM_ELDRA_DECOMP: u8 = 10; // Eldra_Decomp
+pub const FAM_DESEC_CB: u8 = 11; // Desec_CB / Spirit ResEff / T1 Lord Desecrated
+pub const FAM_DESEC_RES_T1: u8 = 12; // Desec_Res_T1
+pub const FAM_DESEC_S: u8 = 13; // Desec_S (Dual Chaos / Slowing / Mid Desec)
+pub const FAM_GOOD_RES_T1: u8 = 14; // Good_Res_T1
+pub const FAM_GOOD_RES: u8 = 15; // Good_Res
+pub const FAM_GOOD_INT: u8 = 16; // Good_Int / AllAttr
+pub const FAM_DEAD_S: u8 = 17; // Dead_S
+pub const FAM_DESEC_VEIL: u8 = 18; // Desec_Veil (Suffix)
+pub const FAM_DESEC_VEIL_P: u8 = 19; // Desec_Veil_P (Prefix)
+pub const FAM_ELDRA_VEIL: u8 = 20; // Eldra/Rithva/Komaki Bloodmark Veil
+pub const FAM_HIDE35_VEIL: u8 = 21; // i35+ Forgemark Veil (Hide/Auric/Sanguine)
+pub const FAM_HIDE50_VEIL: u8 = 22; // i50+ Forgemark Veil (Undying/Eternal/Sovereign)
+pub const FAM_CHAOS_CONT: u8 = 23; // ChaosLoopCont
+// Universal multi-slot semantic families (24..44)
+pub const FAM_FLAT_EV: u8 = 24;
+pub const FAM_PCT_EV: u8 = 25;
+pub const FAM_FLAT_AR: u8 = 26;
+pub const FAM_PCT_AR: u8 = 27;
+pub const FAM_GOOD_LIFE: u8 = 28;
+pub const FAM_GOOD_MANA: u8 = 29;
+pub const FAM_GOOD_SPIRIT: u8 = 30;
+pub const FAM_CHARM_SLOTS: u8 = 31;
+pub const FAM_SPELL_LVL: u8 = 32;
+pub const FAM_PROJ_LVL: u8 = 33;
+pub const FAM_MELEE_LVL: u8 = 34;
+pub const FAM_SPELL_DMG: u8 = 35;
+pub const FAM_PHYS_PCT: u8 = 36;
+pub const FAM_FLAT_ATK: u8 = 37;
+pub const FAM_BOW_PROJ_DMG: u8 = 38;
+pub const FAM_ATK_SPEED: u8 = 39;
+pub const FAM_CAST_SPEED: u8 = 40;
+pub const FAM_CRIT_CHANCE: u8 = 41;
+pub const FAM_CRIT_MULTI: u8 = 42;
+pub const FAM_GOOD_CHAOS_RES: u8 = 43;
+pub const FAM_GOOD_RARITY: u8 = 44;
+
+pub const FLG_FRAC: u8 = 1 << 0;
+pub const FLG_CRAFTED: u8 = 1 << 1;
+pub const FLG_DESEC: u8 = 1 << 2;
+pub const FLG_VEILED: u8 = 1 << 3;
+pub const FLG_FM_VEILED: u8 = 1 << 4;
+
+// Canonical 20 GBDT slot IDs matching eval_model.SLOT_SHORT_TO_ID
+pub const SLOT_BOOTS: u8 = 0;
+pub const SLOT_GLOVES: u8 = 1;
+pub const SLOT_HELMET: u8 = 2;
+pub const SLOT_FOCUS: u8 = 3;
+pub const SLOT_BODY: u8 = 4;
+pub const SLOT_RING: u8 = 5;
+pub const SLOT_BELT: u8 = 6;
+pub const SLOT_AMULET: u8 = 7;
+pub const SLOT_QUIVER: u8 = 8;
+pub const SLOT_WAND: u8 = 9;
+pub const SLOT_SCEPTRE: u8 = 10;
+pub const SLOT_STAFF: u8 = 11;
+pub const SLOT_BOW: u8 = 12;
+pub const SLOT_CROSSBOW: u8 = 13;
+pub const SLOT_SWORD: u8 = 14;
+pub const SLOT_SPEAR: u8 = 15;
+pub const SLOT_QUARTERSTAFF: u8 = 16;
+pub const SLOT_MACE: u8 = 17;
+pub const SLOT_SHIELD: u8 = 18;
+pub const SLOT_JEWEL: u8 = 19;
+
+// Slot categories controlling legal PoE2 1.0 Forgemarks / Bloodvials / Desecration / Mod Caps
+pub const CAT_ARMOUR: u8 = 0;
+pub const CAT_JEWELLERY: u8 = 1;
+pub const CAT_WEAPON: u8 = 2;
+pub const CAT_QUIVER: u8 = 3;
+pub const CAT_JEWEL: u8 = 4;
+
+#[inline]
+pub const fn slot_category(slot_id: u8) -> u8 {
+    match slot_id {
+        SLOT_BOOTS | SLOT_GLOVES | SLOT_HELMET | SLOT_FOCUS | SLOT_BODY | SLOT_SHIELD => CAT_ARMOUR,
+        SLOT_RING | SLOT_BELT | SLOT_AMULET => CAT_JEWELLERY,
+        SLOT_QUIVER => CAT_QUIVER,
+        SLOT_JEWEL => CAT_JEWEL,
+        _ => CAT_WEAPON,
+    }
+}
+
+#[inline]
+pub const fn slot_max_ps(slot_id: u8) -> (u8, u8) {
+    if slot_id == SLOT_JEWEL {
+        (2, 2)
+    } else {
+        (3, 3)
+    }
+}
+
+#[inline]
+pub const fn is_attack_weapon_slot(slot_id: u8) -> bool {
+    matches!(
+        slot_id,
+        SLOT_BOW | SLOT_CROSSBOW | SLOT_SWORD | SLOT_SPEAR | SLOT_QUARTERSTAFF | SLOT_MACE
+    )
+}
+
+/// Map any of the 54 `poe2db_1_0.json` slot keys to one of the 20 canonical short slot names.
+pub fn slot_key_to_short(slot_key: &str) -> &'static str {
+    match slot_key {
+        "Boots (INT)" | "Boots (DEX)" | "Boots (STR)" | "Boots (DEX/INT)" | "Boots (STR/INT)"
+        | "Boots (STR/DEX)" => "boots",
+        "Gloves (INT)" | "Gloves (DEX)" | "Gloves (STR)" | "Gloves (DEX/INT)"
+        | "Gloves (STR/INT)" | "Gloves (STR/DEX)" => "gloves",
+        "Helmet (INT)" | "Helmet (DEX)" | "Helmet (STR)" | "Helmet (DEX/INT)"
+        | "Helmet (STR/INT)" | "Helmet (STR/DEX)" => "helmet",
+        "Body Armour (INT)"
+        | "Body Armour (DEX)"
+        | "Body Armour (STR)"
+        | "Body Armour (DEX/INT)"
+        | "Body Armour (STR/INT)"
+        | "Body Armour (STR/DEX)"
+        | "Body Armour (STR/DEX/INT)" => "body",
+        "Focus" => "focus",
+        "Tower Shield" | "Targe" | "Crest Shield" | "Buckler" => "shield",
+        "Belt" => "belt",
+        "Ring" => "ring",
+        "Amulet" => "amulet",
+        "Quiver" => "quiver",
+        "Wand" | "Talisman" => "wand",
+        "Sceptre" => "sceptre",
+        "Staff" => "staff",
+        "Bow" => "bow",
+        "Crossbow" => "crossbow",
+        "One-Hand Sword" | "Two-Hand Sword" | "One-Hand Axe" | "Two-Hand Axe" | "Dagger"
+        | "Claw" => "sword",
+        "Spear" => "spear",
+        "Quarterstaff" => "quarterstaff",
+        "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
+        "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" => "jewel",
+        other => {
+            let low = other.to_ascii_lowercase();
+            if low.contains("boot") {
+                "boots"
+            } else if low.contains("glove") {
+                "gloves"
+            } else if low.contains("helm") || low.contains("tiara") {
+                "helmet"
+            } else if low.contains("body") {
+                "body"
+            } else if low.contains("focus") || low.contains("foci") {
+                "focus"
+            } else if low.contains("shield") || low.contains("buckler") || low.contains("targe") {
+                "shield"
+            } else if low.contains("belt") {
+                "belt"
+            } else if low.contains("ring") {
+                "ring"
+            } else if low.contains("amulet") {
+                "amulet"
+            } else if low.contains("quiver") {
+                "quiver"
+            } else if low.contains("crossbow") {
+                "crossbow"
+            } else if low.contains("bow") {
+                "bow"
+            } else if low.contains("quarterstaff") {
+                "quarterstaff"
+            } else if low.contains("staff") || low.contains("staves") {
+                "staff"
+            } else if low.contains("sceptre") {
+                "sceptre"
+            } else if low.contains("wand") || low.contains("talisman") {
+                "wand"
+            } else if low.contains("spear") {
+                "spear"
+            } else if low.contains("mace") || low.contains("flail") {
+                "mace"
+            } else if low.contains("sword")
+                || low.contains("axe")
+                || low.contains("dagger")
+                || low.contains("claw")
+            {
+                "sword"
+            } else if low.contains("jewel") {
+                "jewel"
+            } else {
+                "boots"
+            }
+        }
+    }
+}
+
+pub fn slot_short_to_id(short: &str) -> u8 {
+    match short {
+        "boots" => SLOT_BOOTS,
+        "gloves" => SLOT_GLOVES,
+        "helmet" => SLOT_HELMET,
+        "focus" => SLOT_FOCUS,
+        "body" => SLOT_BODY,
+        "ring" => SLOT_RING,
+        "belt" => SLOT_BELT,
+        "amulet" => SLOT_AMULET,
+        "quiver" => SLOT_QUIVER,
+        "wand" => SLOT_WAND,
+        "sceptre" => SLOT_SCEPTRE,
+        "staff" => SLOT_STAFF,
+        "bow" => SLOT_BOW,
+        "crossbow" => SLOT_CROSSBOW,
+        "sword" => SLOT_SWORD,
+        "spear" => SLOT_SPEAR,
+        "quarterstaff" => SLOT_QUARTERSTAFF,
+        "mace" => SLOT_MACE,
+        "shield" => SLOT_SHIELD,
+        "jewel" => SLOT_JEWEL,
+        _ => SLOT_BOOTS,
+    }
+}
+
+pub fn slot_key_to_id(slot_key: &str) -> u8 {
+    slot_short_to_id(slot_key_to_short(slot_key))
+}
+
+/// Canonical string family name -> u8 ID (matching `rust_bridge.py::FAM_TO_ID`).
+pub fn family_name_to_id(family: &str) -> Option<u8> {
+    Some(match family {
+        "MovementVelocity" => FAM_MS,
+        "BaseLocalDefences" => FAM_FLAT_ES,
+        "DefencesPercent" => FAM_PCT_ES,
+        "DefencesPercentAndStunThreshold" => FAM_HYB_STUN,
+        "BaseLocalDefencesAndLife" => FAM_HYB_LIFE,
+        "BaseLocalDefencesAndMana" => FAM_HYB_MANA,
+        "MinionSkills" => FAM_MINION,
+        "Dead_P" => FAM_DEAD_P,
+        "Horror" | "EssenceOfHorror" => FAM_HORROR,
+        "Eldra_S" => FAM_ELDRA_S,
+        "Eldra_Decomp" => FAM_ELDRA_DECOMP,
+        "Desec_CB" => FAM_DESEC_CB,
+        "Desec_Res_T1" => FAM_DESEC_RES_T1,
+        "Desec_S" => FAM_DESEC_S,
+        "Good_Res_T1" => FAM_GOOD_RES_T1,
+        "Good_Res" => FAM_GOOD_RES,
+        "Good_Int" => FAM_GOOD_INT,
+        "Dead_S" => FAM_DEAD_S,
+        "Desec_Veil" => FAM_DESEC_VEIL,
+        "Desec_Veil_P" => FAM_DESEC_VEIL_P,
+        "Eldra_Veil" => FAM_ELDRA_VEIL,
+        "Hide35_Veil" => FAM_HIDE35_VEIL,
+        "Hide50_Veil" => FAM_HIDE50_VEIL,
+        "ChaosLoopCont" => FAM_CHAOS_CONT,
+        "FlatEV" => FAM_FLAT_EV,
+        "PctEV" => FAM_PCT_EV,
+        "FlatAR" => FAM_FLAT_AR,
+        "PctAR" => FAM_PCT_AR,
+        "Good_Life" => FAM_GOOD_LIFE,
+        "Good_Mana" => FAM_GOOD_MANA,
+        "Good_Spirit" => FAM_GOOD_SPIRIT,
+        "CharmSlots" => FAM_CHARM_SLOTS,
+        "SpellSkills" => FAM_SPELL_LVL,
+        "ProjSkills" => FAM_PROJ_LVL,
+        "MeleeSkills" => FAM_MELEE_LVL,
+        "SpellDmg" => FAM_SPELL_DMG,
+        "PhysPct" => FAM_PHYS_PCT,
+        "FlatAtkDmg" => FAM_FLAT_ATK,
+        "BowProjDmg" => FAM_BOW_PROJ_DMG,
+        "AttackSpeed" => FAM_ATK_SPEED,
+        "CastSpeed" => FAM_CAST_SPEED,
+        "CritChance" => FAM_CRIT_CHANCE,
+        "CritMulti" => FAM_CRIT_MULTI,
+        "Good_ChaosRes" => FAM_GOOD_CHAOS_RES,
+        "Good_Rarity" => FAM_GOOD_RARITY,
+        _ => return None,
+    })
+}
+
+#[inline]
+pub const fn pack_mod(side: u8, fam: u8, tier: u8, ilvl: u8, val: u16, flags: u8) -> u64 {
+    ((side as u64 & 1) << 32)
+        | ((fam as u64 & 0x3F) << 26)
+        | ((tier as u64 & 0x0F) << 22)
+        | ((ilvl as u64 & 0x7F) << 15)
+        | ((val as u64 & 0x3FF) << 5)
+        | (flags as u64 & 0x1F)
+}
+
+#[inline]
+pub const fn mod_side(m: u64) -> u8 {
+    ((m >> 32) & 1) as u8
+}
+#[inline]
+pub const fn mod_fam(m: u64) -> u8 {
+    ((m >> 26) & 0x3F) as u8
+}
+#[inline]
+pub const fn mod_tier(m: u64) -> u8 {
+    ((m >> 22) & 0x0F) as u8
+}
+#[inline]
+pub const fn mod_ilvl(m: u64) -> u8 {
+    ((m >> 15) & 0x7F) as u8
+}
+#[inline]
+pub const fn mod_val(m: u64) -> u16 {
+    ((m >> 5) & 0x3FF) as u16
+}
+#[inline]
+pub const fn mod_flags(m: u64) -> u8 {
+    (m & 0x1F) as u8
+}
+
+#[inline]
+pub const fn mod_is_es_prefix(m: u64) -> bool {
+    if mod_side(m) != 0 {
+        return false;
+    }
+    let f = mod_fam(m);
+    f >= FAM_FLAT_ES && f <= FAM_HYB_MANA
+}
+
+#[inline]
+pub const fn mod_is_good(m: u64) -> bool {
+    let f = mod_fam(m);
+    let t = mod_tier(m);
+    if mod_side(m) == 0 {
+        if f == FAM_HORROR || f == FAM_ELDRA_S || f == FAM_DESEC_CB {
+            return true;
+        }
+        if f == FAM_MS && t <= 2 {
+            return true;
+        }
+        if f >= FAM_FLAT_ES && f <= FAM_HYB_MANA && t <= 4 {
+            return true;
+        }
+        if f == FAM_MINION || f == FAM_SPELL_LVL || f == FAM_PROJ_LVL || f == FAM_MELEE_LVL {
+            return t <= 3;
+        }
+        if f >= FAM_FLAT_EV && f <= FAM_GOOD_RARITY {
+            return t <= 4;
+        }
+        return false;
+    }
+    if f == FAM_MINION {
+        return t <= 3;
+    }
+    if f >= FAM_HORROR && f <= FAM_GOOD_INT {
+        return true;
+    }
+    if f >= FAM_GOOD_LIFE && f <= FAM_GOOD_RARITY {
+        return t <= 4;
+    }
+    false
+}
+
+/// Unpacked representation of a solver modifier token.
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ModToken {
+    pub side: u8,
+    pub fam: u8,
+    pub tier: u8,
+    pub ilvl: u8,
+    pub val: u16,
+    pub flags: u8,
+}
+
+impl ModToken {
+    #[inline]
+    pub const fn new(side: u8, fam: u8, tier: u8, ilvl: u8, val: u16, flags: u8) -> Self {
+        Self {
+            side,
+            fam,
+            tier,
+            ilvl,
+            val,
+            flags,
+        }
+    }
+
+    #[inline]
+    pub const fn pack(self) -> u64 {
+        pack_mod(
+            self.side, self.fam, self.tier, self.ilvl, self.val, self.flags,
+        )
+    }
+
+    #[inline]
+    pub const fn unpack(raw: u64) -> Self {
+        Self {
+            side: mod_side(raw),
+            fam: mod_fam(raw),
+            tier: mod_tier(raw),
+            ilvl: mod_ilvl(raw),
+            val: mod_val(raw),
+            flags: mod_flags(raw),
+        }
+    }
+
+    #[inline]
+    pub const fn is_good(self) -> bool {
+        mod_is_good(self.pack())
+    }
+
+    #[inline]
+    pub const fn is_es_prefix(self) -> bool {
+        mod_is_es_prefix(self.pack())
+    }
+
+    #[inline]
+    pub const fn is_fractured(self) -> bool {
+        (self.flags & FLG_FRAC) != 0
+    }
+
+    #[inline]
+    pub const fn is_crafted(self) -> bool {
+        (self.flags & FLG_CRAFTED) != 0
+    }
+
+    #[inline]
+    pub const fn is_desecrated(self) -> bool {
+        (self.flags & FLG_DESEC) != 0
+    }
+
+    #[inline]
+    pub const fn is_veiled(self) -> bool {
+        (self.flags & FLG_VEILED) != 0
+    }
+
+    #[inline]
+    pub const fn is_fm_veiled(self) -> bool {
+        (self.flags & FLG_FM_VEILED) != 0
+    }
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
+pub struct CraftState {
+    pub mods: [u64; 6],
+    pub len: u8,
+    pub is_magic: bool,
+}
+
+impl CraftState {
+    #[inline]
+    pub const fn empty() -> Self {
+        Self {
+            mods: [0; 6],
+            len: 0,
+            is_magic: false,
+        }
+    }
+
+    #[inline]
+    pub fn from_slice(src: &[u64]) -> Self {
+        let mut s = Self::empty();
+        let n = src.len().min(6);
+        s.len = n as u8;
+        s.mods[..n].copy_from_slice(&src[..n]);
+        s.sort_in_place();
+        s
+    }
+
+    #[inline]
+    pub fn as_rare(&self) -> Self {
+        let mut ns = *self;
+        ns.is_magic = false;
+        ns
+    }
+
+    #[inline]
+    pub fn sort_in_place(&mut self) {
+        let n = self.len as usize;
+        let mut i = 1;
+        while i < n {
+            let key = self.mods[i];
+            let mut j = i;
+            while j > 0 && self.mods[j - 1] > key {
+                self.mods[j] = self.mods[j - 1];
+                j -= 1;
+            }
+            self.mods[j] = key;
+            i += 1;
+        }
+    }
+
+    #[inline]
+    pub fn with_added(&self, tok: u64) -> Self {
+        let mut ns = *self;
+        let n = ns.len as usize;
+        if n >= 6 {
+            return ns;
+        }
+        let mut j = n;
+        while j > 0 && ns.mods[j - 1] > tok {
+            ns.mods[j] = ns.mods[j - 1];
+            j -= 1;
+        }
+        ns.mods[j] = tok;
+        ns.len = (n + 1) as u8;
+        ns
+    }
+
+    #[inline]
+    pub fn with_added2(&self, t1: u64, t2: u64) -> Self {
+        self.with_added(t1).with_added(t2)
+    }
+
+    #[inline]
+    pub fn with_removed(&self, idx: usize) -> Self {
+        let mut ns = Self::empty();
+        ns.is_magic = self.is_magic;
+        let n = self.len as usize;
+        let mut w = 0;
+        let mut i = 0;
+        while i < n {
+            if i != idx {
+                ns.mods[w] = self.mods[i];
+                w += 1;
+            }
+            i += 1;
+        }
+        ns.len = w as u8;
+        ns
+    }
+
+    #[inline]
+    pub fn with_replaced(&self, idx: usize, tok: u64) -> Self {
+        self.with_removed(idx).with_added(tok)
+    }
+
+    #[inline]
+    pub fn fx_hash(&self) -> u64 {
+        let mut h: u64 = ((self.len as u64) | (if self.is_magic { 0x80 } else { 0 }))
+            .wrapping_mul(0x517cc1b727220a95);
+        let n = self.len as usize;
+        for i in 0..n {
+            h = (h.rotate_left(5) ^ self.mods[i]).wrapping_mul(0x517cc1b727220a95);
+        }
+        h ^ (h >> 32)
+    }
+
+    #[inline]
+    pub fn count_ps(&self) -> (u8, u8) {
+        let mut p = 0u8;
+        let mut s = 0u8;
+        for i in 0..(self.len as usize) {
+            if mod_side(self.mods[i]) == 0 {
+                p += 1;
+            } else {
+                s += 1;
+            }
+        }
+        (p, s)
+    }
+
+    #[inline]
+    pub fn open_ps(&self, slot_id: u8) -> (u8, u8) {
+        let (p, s) = self.count_ps();
+        let (mp, ms) = slot_max_ps(slot_id);
+        (mp.saturating_sub(p), ms.saturating_sub(s))
+    }
+
+    #[inline]
+    pub fn flags_union(&self) -> u8 {
+        let mut f = 0u8;
+        for i in 0..(self.len as usize) {
+            f |= mod_flags(self.mods[i]);
+        }
+        f
+    }
+
+    #[inline]
+    pub fn has_horror(&self) -> bool {
+        for i in 0..(self.len as usize) {
+            if mod_fam(self.mods[i]) == FAM_HORROR {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub fn is_chaos_cont(&self) -> bool {
+        self.len == 1 && mod_fam(self.mods[0]) == FAM_CHAOS_CONT
+    }
+
+    #[inline]
+    pub fn prefix_blocked_mask(&self) -> u64 {
+        let mut mask = 0u64;
+        for i in 0..(self.len as usize) {
+            let m = self.mods[i];
+            if mod_side(m) == 0 {
+                let fam = mod_fam(m);
+                // Do NOT block Dead_P or multi-element additive buckets
+                if fam != FAM_DEAD_P
+                    && fam != FAM_FLAT_ATK
+                    && fam != FAM_SPELL_DMG
+                    && fam != FAM_BOW_PROJ_DMG
+                {
+                    mask |= 1u64 << fam;
+                }
+            }
+        }
+        mask
+    }
+
+    #[inline]
+    pub fn suffix_blocked_mask(&self) -> u64 {
+        let mut mask = 0u64;
+        for i in 0..(self.len as usize) {
+            let m = self.mods[i];
+            if mod_side(m) == 1 {
+                let fam = mod_fam(m);
+                if matches!(
+                    fam,
+                    FAM_HORROR
+                        | FAM_MINION
+                        | FAM_CHARM_SLOTS
+                        | FAM_SPELL_LVL
+                        | FAM_PROJ_LVL
+                        | FAM_MELEE_LVL
+                        | FAM_ATK_SPEED
+                        | FAM_CAST_SPEED
+                        | FAM_CRIT_CHANCE
+                        | FAM_CRIT_MULTI
+                        | FAM_GOOD_CHAOS_RES
+                        | FAM_GOOD_RARITY
+                ) {
+                    mask |= 1u64 << fam;
+                }
+            }
+        }
+        mask
+    }
+}
+
+/// Fast zero-dependency, 100%-safe open-addressing FxHashMap for Copy keys and values.
+pub struct FastMap<K: Copy + Eq, V: Copy> {
+    keys: Vec<K>,
+    vals: Vec<V>,
+    occ: Vec<u8>,
+    mask: usize,
+    len: usize,
+    empty_key: K,
+    empty_val: V,
+}
+
+impl<K: Copy + Eq, V: Copy> FastMap<K, V> {
+    pub fn with_capacity(cap: usize, empty_key: K, empty_val: V) -> Self {
+        let mut size = 64usize;
+        while size < cap.saturating_mul(2) {
+            size <<= 1;
+        }
+        Self {
+            keys: vec![empty_key; size],
+            vals: vec![empty_val; size],
+            occ: vec![0u8; size],
+            mask: size - 1,
+            len: 0,
+            empty_key,
+            empty_val,
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, key: K, hash: u64) -> Option<&V> {
+        let mut idx = (hash as usize) & self.mask;
+        loop {
+            if self.occ[idx] == 0 {
+                return None;
+            }
+            if self.keys[idx] == key {
+                return Some(&self.vals[idx]);
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    pub fn insert(&mut self, key: K, hash: u64, val: V, hash_fn: impl Fn(&K) -> u64) {
+        if (self.len + 1) * 10 >= (self.mask + 1) * 7 {
+            self.grow(hash_fn);
+        }
+        let mut idx = (hash as usize) & self.mask;
+        loop {
+            if self.occ[idx] == 0 {
+                self.keys[idx] = key;
+                self.vals[idx] = val;
+                self.occ[idx] = 1;
+                self.len += 1;
+                return;
+            }
+            if self.keys[idx] == key {
+                self.vals[idx] = val;
+                return;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    fn grow(&mut self, hash_fn: impl Fn(&K) -> u64) {
+        let new_size = (self.mask + 1) * 2;
+        let new_mask = new_size - 1;
+        let mut new_keys = vec![self.empty_key; new_size];
+        let mut new_vals = vec![self.empty_val; new_size];
+        let mut new_occ = vec![0u8; new_size];
+        for i in 0..=self.mask {
+            if self.occ[i] != 0 {
+                let k = self.keys[i];
+                let v = self.vals[i];
+                let mut idx = (hash_fn(&k) as usize) & new_mask;
+                while new_occ[idx] != 0 {
+                    idx = (idx + 1) & new_mask;
+                }
+                new_keys[idx] = k;
+                new_vals[idx] = v;
+                new_occ[idx] = 1;
+            }
+        }
+        self.keys = new_keys;
+        self.vals = new_vals;
+        self.occ = new_occ;
+        self.mask = new_mask;
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ItemMeta {
+    pub slot_id: u8,
+    pub base_es: i32,
+    pub base_ev: i32,
+    pub base_ar: i32,
+    pub ilvl: u8,
+    pub sockets: u8,
+    pub quality: u8,
+    pub charm_slots: u8,
+    pub corrupted: bool,
+    pub is_breach_ring: bool,
+    pub is_mnemonic_ring: bool,
+}
+
+#[inline]
+pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> (i32, i32, i32) {
+    let mut flat_es = 0i32;
+    let mut inc_es = 0i32;
+    let mut flat_ev = 0i32;
+    let mut inc_ev = 0i32;
+    let mut flat_ar = 0i32;
+    let mut inc_ar = 0i32;
+    let mut has_horror = false;
+    let n = st.len as usize;
+    for i in 0..n {
+        let m = st.mods[i];
+        let f = mod_fam(m);
+        let v = mod_val(m) as i32;
+        if mod_side(m) == 0 {
+            match f {
+                FAM_FLAT_ES => flat_es += v,
+                FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => inc_es += v,
+                FAM_FLAT_EV => flat_ev += v,
+                FAM_PCT_EV => inc_ev += v,
+                FAM_FLAT_AR => flat_ar += v,
+                FAM_PCT_AR => inc_ar += v,
+                _ => {}
+            }
+        } else if f == FAM_HORROR {
+            has_horror = true;
+        }
+    }
+    let per_rune = if has_horror {
+        if perfect_runes {
+            32
+        } else {
+            28
+        }
+    } else if perfect_runes {
+        20
+    } else {
+        18
+    };
+    let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
+    let rune_inc = (meta.sockets as i32) * per_rune;
+
+    if is_attack_weapon_slot(meta.slot_id) && meta.base_es > 0 {
+        return (meta.base_es, meta.base_ev, meta.base_ar);
+    }
+    let es = if meta.base_es > 0 {
+        (((meta.base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
+            .round() as i32
+    } else {
+        flat_es + inc_es
+    };
+    let ev = if meta.base_ev > 0 {
+        (((meta.base_ev + flat_ev) as f64) * (1.0 + ((inc_ev + rune_inc) as f64) * 0.01) * q_mult)
+            .round() as i32
+    } else {
+        flat_ev + inc_ev
+    };
+    let ar = if meta.base_ar > 0 {
+        (((meta.base_ar + flat_ar) as f64) * (1.0 + ((inc_ar + rune_inc) as f64) * 0.01) * q_mult)
+            .round() as i32
+    } else {
+        flat_ar + inc_ar
+    };
+    (es, ev, ar)
+}
+
+#[inline]
+pub fn projected_es(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> i32 {
+    projected_defences(st, meta, perfect_runes).0
+}
+
+#[inline]
+pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] {
+    let has_horror = st.has_horror()
+        || meta.is_breach_ring
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
+    let (es, ev, ar) = projected_defences(st, meta, meta.sockets >= 2 && has_horror);
+    let mut x = [0.0f64; N_FEATURES];
+    x[0] = es as f64;
+    x[1] = ev as f64;
+    x[2] = ar as f64;
+    x[13] = meta.charm_slots as f64;
+    x[24] = meta.sockets as f64;
+    x[25] = if has_horror { 1.0 } else { 0.0 };
+    if meta.is_mnemonic_ring {
+        x[27] = 1.0;
+    }
+
+    let n = st.len as usize;
+    for i in 0..n {
+        let m = st.mods[i];
+        let f = mod_fam(m);
+        let v = mod_val(m) as f64;
+        match f {
+            FAM_GOOD_LIFE => x[3] += v,
+            FAM_GOOD_MANA => x[4] += v,
+            FAM_GOOD_SPIRIT => x[5] += v,
+            FAM_MS => {
+                if v > x[6] {
+                    x[6] = v;
+                }
+            }
+            FAM_CAST_SPEED => x[7] += v,
+            FAM_ATK_SPEED => x[8] += v,
+            FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => x[9] += v,
+            FAM_GOOD_CHAOS_RES => x[10] += v,
+            FAM_DESEC_S => x[10] += if v > 0.0 { v } else { 16.0 },
+            FAM_GOOD_INT => x[11] += if v > 0.0 { v } else { 28.0 },
+            FAM_GOOD_RARITY => x[12] += v,
+            FAM_CHARM_SLOTS => {
+                if v > x[13] {
+                    x[13] = v;
+                }
+            }
+            FAM_MINION => {
+                if v > x[14] {
+                    x[14] = v;
+                }
+            }
+            FAM_SPELL_LVL => {
+                if v > x[15] {
+                    x[15] = v;
+                }
+            }
+            FAM_PROJ_LVL => {
+                if v > x[16] {
+                    x[16] = v;
+                }
+            }
+            FAM_MELEE_LVL => {
+                if v > x[17] {
+                    x[17] = v;
+                }
+            }
+            FAM_SPELL_DMG => x[18] += v,
+            FAM_PHYS_PCT => x[19] += v,
+            FAM_FLAT_ATK => x[20] += v,
+            FAM_BOW_PROJ_DMG => x[21] += v,
+            FAM_CRIT_CHANCE => x[22] += v,
+            FAM_CRIT_MULTI => x[23] += v,
+            FAM_ELDRA_S => x[26] = 1.0,
+            FAM_DESEC_CB => x[27] = 1.0,
+            _ => {}
+        }
+    }
+    x
+}
+
+#[inline]
+pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
+    if st.is_chaos_cont() {
+        let n_m = (mod_val(st.mods[0]) as i32).max(1);
+        if meta.slot_id == SLOT_BOOTS && meta.sockets >= 2 && meta.ilvl >= 82 && meta.base_es >= 70
+        {
+            let base_bonus = ((meta.base_es - 73) as f64 * 0.30).max(0.0);
+            if n_m == 1 {
+                return ((21.00 + base_bonus) * 100.0).round() * 0.01;
+            }
+            return (((17.50 + base_bonus - 1.50 * ((n_m - 2) as f64)).max(12.0)) * 100.0).round()
+                * 0.01;
+        }
+        if meta.slot_id == SLOT_GLOVES && meta.sockets >= 2 && meta.ilvl >= 80 {
+            if n_m == 1 {
+                return 21.50;
+            }
+            return (((18.50 - 1.50 * ((n_m - 2) as f64)).max(12.5)) * 100.0).round() * 0.01;
+        }
+        return 2.0;
+    }
+    let has_horror = st.has_horror()
+        || meta.is_breach_ring
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
+    let frac = (st.flags_union() & FLG_FRAC) != 0;
+    let x = build_feature_vec(st, meta);
+    let es = x[0];
+    let ms = x[6];
+
+    if meta.slot_id == SLOT_BOOTS {
+        let bf: f64 = if meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
+            if meta.base_es >= 70 {
+                3.0
+            } else {
+                0.5
+            }
+        } else {
+            0.3
+        };
+        if meta.sockets >= 2 && ms >= 35.0 && !has_horror {
+            let v = if es >= 320.0 {
+                28.0 + (es - 320.0) * 0.25
+            } else if es >= 250.0 {
+                14.0 + (es - 250.0) * 0.20
+            } else if es >= 190.0 {
+                8.0 + (es - 190.0) * 0.10
+            } else {
+                bf.max(5.0)
+            };
+            return (v.max(bf) * 100.0).round() * 0.01;
+        }
+        if meta.sockets >= 2 && ms >= 30.0 && !has_horror {
+            let v = if es >= 200.0 { 4.0f64.max(bf) } else { bf };
+            return (v * 100.0).round() * 0.01;
+        }
+        return (bf * 100.0).round() * 0.01;
+    }
+    if meta.slot_id == SLOT_GLOVES && meta.sockets >= 2 && !has_horror {
+        return if !frac { 1.0 } else { 0.2 };
+    }
+    0.5
+}
+
+#[inline]
+pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (f64, f64) {
+    if st.is_chaos_cont() {
+        let v = eval_piecewise(st, meta);
+        return (v, v);
+    }
+    let has_horror = st.has_horror()
+        || meta.is_breach_ring
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
+    let frac = (st.flags_union() & FLG_FRAC) != 0;
+    let is_pure_es = meta.base_es > 0 && meta.base_ev == 0 && meta.base_ar == 0;
+    let x = build_feature_vec(st, meta);
+
+    let (mut p30, mut p50) = if let Some(b) = bank {
+        if let Some((q30, q50)) = b.predict(meta.slot_id as usize, &x) {
+            let mut bf =
+                if meta.slot_id == SLOT_BOOTS && is_pure_es && meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
+                    if meta.base_es >= 70 {
+                        3.0
+                    } else {
+                        0.5
+                    }
+                } else {
+                    0.0
+                };
+            if meta.slot_id == SLOT_GLOVES && is_pure_es && meta.sockets >= 2 && !frac {
+                bf = 1.0;
+            }
+            (
+                (q30.max(bf) * 100.0).round() * 0.01,
+                (q50.max(bf) * 100.0).round() * 0.01,
+            )
+        } else {
+            let v = eval_piecewise(st, meta);
+            (v, v)
+        }
+    } else {
+        let v = eval_piecewise(st, meta);
+        (v, v)
+    };
+
+    if (meta.slot_id == SLOT_BOOTS || meta.slot_id == SLOT_GLOVES)
+        && meta.sockets >= 2
+        && !has_horror
+        && is_pure_es
+    {
+        let pw = eval_piecewise(st, meta);
+        if pw < p50 {
+            p50 = (pw * 100.0).round() * 0.01;
+        }
+        if pw < p30 {
+            p30 = (pw * 100.0).round() * 0.01;
+        }
+    }
+    (p30, p50)
+}
+
+#[inline]
+pub fn eval_state_quantiles(
+    st: &CraftState,
+    meta: &ItemMeta,
+    bank: Option<&GbdtBank>,
+) -> (f64, f64) {
+    eval_gbdt(st, meta, bank)
+}

@@ -1,0 +1,2206 @@
+//! Pure-Rust PoE2 `Ctrl+C` / `Ctrl+Alt+C` item parser, 54-slot resolver, `state_from_parsed`, and visual plan builder.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::poe2db::Poe2Db;
+use crate::solver::{ActionOutcome, RawRankedLine, SolverPrices};
+use crate::state::*;
+
+/// Built-in verified PoE2 1.0 base Energy Shield values for common endgame bases.
+pub fn base_es_for(base_type: &str) -> Option<i32> {
+    Some(match base_type {
+        "Sekhema Sandals" => 83,
+        "Sandsworn Sandals" => 78,
+        "Luxurious Slippers" => 73,
+        "Bound Sandals" => 64,
+        "Sirenscale Gloves" => 54,
+        "Vaal Gloves" => 57,
+        "Grim Gloves" => 45,
+        "Ancestral Tiara" => 109,
+        "Kamasan Tiara" => 104,
+        "Sorcerous Tiara" => 99,
+        "Tasalian Focus" => 135,
+        "Sacred Focus" => 127,
+        "Druidic Focus" => 119,
+        "Vile Robe" => 185,
+        "Sacramental Robe" => 176,
+        "Flowing Raiment" => 165,
+        _ => return None,
+    })
+}
+
+pub fn flat_es_by_tier(slot_key: &str, tier: u8) -> u16 {
+    match slot_key {
+        "Boots (INT)" | "Gloves (INT)" => match tier {
+            1 => 54,
+            2 => 44,
+            3 => 38,
+            4 => 32,
+            5 => 25,
+            _ => 44,
+        },
+        "Helmet (INT)" => match tier {
+            1 => 67,
+            2 => 54,
+            3 => 44,
+            4 => 38,
+            5 => 32,
+            _ => 44,
+        },
+        "Focus" => match tier {
+            1 => 85,
+            2 => 77,
+            3 => 67,
+            4 => 54,
+            5 => 44,
+            _ => 44,
+        },
+        _ => 44,
+    }
+}
+
+pub fn pct_es_by_tier(tier: u8) -> u16 {
+    match tier {
+        1 => 96,
+        2 => 85,
+        3 => 74,
+        4 => 61,
+        5 => 49,
+        6 => 38,
+        _ => 55,
+    }
+}
+
+pub fn hyb_es_by_tier(tier: u8) -> u16 {
+    match tier {
+        1 => 40,
+        2 => 35,
+        3 => 30,
+        4 => 24,
+        5 => 18,
+        _ => 28,
+    }
+}
+
+const KNOWN_MAGIC_BASES: &[&str] = &[
+    "Sekhema Sandals",
+    "Sandsworn Sandals",
+    "Luxurious Slippers",
+    "Bound Sandals",
+    "Sirenscale Gloves",
+    "Vaal Gloves",
+    "Grim Gloves",
+    "Ancestral Tiara",
+    "Kamasan Tiara",
+    "Sorcerous Tiara",
+    "Tasalian Focus",
+    "Sacred Focus",
+    "Druidic Focus",
+    "Vile Robe",
+    "Sacramental Robe",
+    "Breach Ring",
+    "Mnemonic Ring",
+    "Prismatic Ring",
+    "Sapphire Ring",
+    "Ruby Ring",
+    "Topaz Ring",
+    "Amethyst Ring",
+    "Solar Amulet",
+    "Stellar Amulet",
+    "Gemini Bow",
+    "Warmonger Bow",
+    "Attuned Wand",
+    "Siphoning Wand",
+];
+
+fn slot_map_default(item_class: &str) -> String {
+    match item_class {
+        "Boots" => "Boots (INT)",
+        "Gloves" => "Gloves (INT)",
+        "Helmets" => "Helmet (INT)",
+        "Body Armours" => "Body Armour (INT)",
+        "Foci" => "Focus",
+        "Shields" => "Tower Shield",
+        "Bucklers" => "Buckler",
+        "Belts" => "Belt",
+        "Rings" => "Ring",
+        "Amulets" => "Amulet",
+        "Bows" => "Bow",
+        "Crossbows" => "Crossbow",
+        "Quivers" => "Quiver",
+        "Wands" => "Wand",
+        "Sceptres" => "Sceptre",
+        "Staves" => "Staff",
+        "Quarterstaves" => "Quarterstaff",
+        "Spears" => "Spear",
+        "Two Hand Swords" => "Two-Hand Sword",
+        "One Hand Swords" => "One-Hand Sword",
+        "Two Hand Maces" => "Two-Hand Mace",
+        "One Hand Maces" => "One-Hand Mace",
+        "Two Hand Axes" => "Two-Hand Axe",
+        "One Hand Axes" => "One-Hand Axe",
+        "Daggers" => "Dagger",
+        "Claws" => "Claw",
+        "Flails" => "Flail",
+        "Talismans" => "Talisman",
+        "Jewels" => "Sapphire Jewel",
+        other => other,
+    }
+    .to_string()
+}
+
+/// Resolve exact 1-of-54 `poe2db_1_0.json` slot key from Item Class + defence lines + base name.
+pub fn resolve_slot_key(
+    item_class: &str,
+    base_type: &str,
+    armour: i32,
+    evasion: i32,
+    es: i32,
+) -> String {
+    let ic = item_class.trim();
+    let bt_low = base_type.to_ascii_lowercase();
+    if matches!(ic, "Boots" | "Gloves" | "Helmets" | "Body Armours") {
+        let prefix = match ic {
+            "Boots" => "Boots",
+            "Gloves" => "Gloves",
+            "Helmets" => "Helmet",
+            _ => "Body Armour",
+        };
+        let (has_ar, has_ev, has_es) = (armour > 0, evasion > 0, es > 0);
+        if has_ar && has_ev && has_es && ic == "Body Armours" {
+            return "Body Armour (STR/DEX/INT)".to_string();
+        }
+        if has_ev && has_es {
+            return format!("{prefix} (DEX/INT)");
+        }
+        if has_ar && has_es {
+            return format!("{prefix} (STR/INT)");
+        }
+        if has_ar && has_ev {
+            return format!("{prefix} (STR/DEX)");
+        }
+        if has_ev && !has_es {
+            return format!("{prefix} (DEX)");
+        }
+        if has_ar && !has_es {
+            return format!("{prefix} (STR)");
+        }
+        return format!("{prefix} (INT)");
+    }
+    let ic_low = ic.to_ascii_lowercase();
+    if ic == "Shields" || ic_low.contains("shield") || ic_low.contains("buckler") {
+        if bt_low.contains("buckler") || (evasion > 0 && armour == 0 && es == 0) {
+            return "Buckler".to_string();
+        }
+        if es > 0 || bt_low.contains("crest") {
+            return "Crest Shield".to_string();
+        }
+        if evasion > 0 || bt_low.contains("targe") {
+            return "Targe".to_string();
+        }
+        return "Tower Shield".to_string();
+    }
+    if ic == "Jewels" || ic_low.contains("jewel") {
+        if bt_low.contains("ruby") {
+            return "Ruby Jewel".to_string();
+        }
+        if bt_low.contains("emerald") {
+            return "Emerald Jewel".to_string();
+        }
+        return "Sapphire Jewel".to_string();
+    }
+    slot_map_default(ic)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ParsedMod {
+    pub side: String, // "prefix" | "suffix"
+    pub name: String,
+    pub tier: u8,
+    pub text: String,
+    pub fractured: bool,
+    pub desecrated: bool,
+    pub crafted: bool,
+    pub family: String,
+    pub ilvl: u8,
+    pub is_good: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ParsedItem {
+    pub item_class: String,
+    pub slot_key: String,
+    pub rarity: String,
+    pub name: String,
+    pub base_type: String,
+    pub ilvl: u8,
+    pub quality: u8,
+    pub energy_shield: i32,
+    pub evasion: i32,
+    pub armour: i32,
+    pub phys_dps: f64,
+    pub ele_dps: f64,
+    pub total_dps: f64,
+    pub charm_slots: u8,
+    pub sockets: u8,
+    pub corrupted: bool,
+    pub fractured_item: bool,
+    pub mods: Vec<ParsedMod>,
+}
+
+impl Default for ParsedItem {
+    fn default() -> Self {
+        Self {
+            item_class: String::new(),
+            slot_key: String::new(),
+            rarity: "Rare".to_string(),
+            name: String::new(),
+            base_type: String::new(),
+            ilvl: 82,
+            quality: 0,
+            energy_shield: 0,
+            evasion: 0,
+            armour: 0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            total_dps: 0.0,
+            charm_slots: 0,
+            sockets: 0,
+            corrupted: false,
+            fractured_item: false,
+            mods: Vec::new(),
+        }
+    }
+}
+
+impl ParsedItem {
+    pub fn prefixes(&self) -> Vec<&ParsedMod> {
+        self.mods.iter().filter(|m| m.side == "prefix").collect()
+    }
+
+    pub fn suffixes(&self) -> Vec<&ParsedMod> {
+        self.mods.iter().filter(|m| m.side == "suffix").collect()
+    }
+}
+
+/// Visual display slot for one Prefix (`P0..P2`) or Suffix (`S0..S2`) in exact item order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualModSlot {
+    pub id: String,
+    pub side: String,
+    pub slot_num: u8,
+    pub empty: bool,
+    pub text: String,
+    pub full_text: String,
+    pub tier: String,
+    pub ilvl: u8,
+    pub val: u16,
+    pub status: String,
+    pub keep: bool,
+    pub fractured: bool,
+    pub crafted: bool,
+    pub desecrated: bool,
+    pub veiled: bool,
+}
+
+/// Exact P1-P3 / S1-S3 visual mod slots matching the pasted item's display order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualSlots {
+    pub prefixes: Vec<VisualModSlot>,
+    pub suffixes: Vec<VisualModSlot>,
+    pub max_p: u8,
+    pub max_s: u8,
+}
+
+/// Visually annotated solver-ranked crafting move ready for GPUI / CLI rendering.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RankedMove {
+    pub action: String,
+    pub kind: String,
+    pub short_name: String,
+    pub badge: String,
+    pub cost_d: f64,
+    pub ev_d: f64,
+    pub floor_ev_d: Option<f64>,
+    pub gain_d: f64,
+    pub exp_total_spend_d: Option<f64>,
+    pub std_d: Option<f64>,
+    pub target_slot_id: String,
+    pub target_mod_text: String,
+    pub target_mode: String,
+    pub next_step_short: String,
+    pub outcomes: Vec<ActionOutcome>,
+}
+
+// ---------------------------------------------------------------------------
+// Zero-regex numeric & range extraction helpers
+// ---------------------------------------------------------------------------
+
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '–' | '—')
+}
+
+/// Strip parenthesized numeric ranges like `(80-95)` or `(48—60)` from a string.
+pub fn strip_paren_ranges(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if chars[i] == '(' {
+            // Check if this is `(\s*\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?\s*)`
+            let mut j = i + 1;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let d1_start = j;
+            while j < n && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                j += 1;
+            }
+            let has_d1 = j > d1_start && chars[d1_start..j].iter().any(|c| c.is_ascii_digit());
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let has_dash = j < n && is_dash(chars[j]);
+            if has_dash {
+                j += 1;
+            }
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let d2_start = j;
+            while j < n && (chars[j].is_ascii_digit() || chars[j] == '.') {
+                j += 1;
+            }
+            let has_d2 = j > d2_start && chars[d2_start..j].iter().any(|c| c.is_ascii_digit());
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if has_d1 && has_dash && has_d2 && j < n && chars[j] == ')' {
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+pub fn extract_first_int(text: &str) -> i32 {
+    let clean = strip_paren_ranges(text);
+    let mut val: Option<i32> = None;
+    for ch in clean.chars() {
+        if ch.is_ascii_digit() {
+            let d = (ch as u8 - b'0') as i32;
+            val = Some(val.unwrap_or(0).saturating_mul(10).saturating_add(d));
+        } else if val.is_some() {
+            break;
+        }
+    }
+    val.unwrap_or(0)
+}
+
+fn extract_first_f64(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut seen_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!seen_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    seen_dot = true;
+                }
+                i += 1;
+            }
+            if let Ok(v) = text[start..i].parse::<f64>() {
+                return Some(v);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn extract_all_dash_pairs(text: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if chars[i].is_ascii_digit() {
+            let a_start = i;
+            while i < n && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let a_str: String = chars[a_start..i].iter().collect();
+            if i < n && is_dash(chars[i]) {
+                let dash_i = i;
+                i += 1;
+                if i < n && chars[i].is_ascii_digit() {
+                    let b_start = i;
+                    while i < n && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    let b_str: String = chars[b_start..i].iter().collect();
+                    if let (Ok(a), Ok(b)) = (a_str.parse::<f64>(), b_str.parse::<f64>()) {
+                        out.push((a, b));
+                        continue;
+                    }
+                }
+                i = dash_i + 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn parse_num_or_range(chars: &[char], start: usize) -> Option<(f64, f64, usize)> {
+    let n = chars.len();
+    let mut i = start;
+    let wrapped = i < n && chars[i] == '(';
+    if wrapped {
+        i += 1;
+    }
+    let a_start = i;
+    while i < n && (chars[i].is_ascii_digit() || chars[i] == '.') {
+        i += 1;
+    }
+    if i == a_start {
+        return None;
+    }
+    let a: f64 = chars[a_start..i].iter().collect::<String>().parse().ok()?;
+    let mut b = a;
+    if i < n && is_dash(chars[i]) {
+        i += 1;
+        let b_start = i;
+        while i < n && (chars[i].is_ascii_digit() || chars[i] == '.') {
+            i += 1;
+        }
+        if i == b_start {
+            return None;
+        }
+        b = chars[b_start..i].iter().collect::<String>().parse().ok()?;
+    }
+    if wrapped {
+        if i < n && chars[i] == ')' {
+            i += 1;
+        } else {
+            return None;
+        }
+    }
+    Some((a, b, i))
+}
+
+/// Extract midpoint numeric roll from either a pasted tooltip line or a `poe2db` range template.
+pub fn extract_midpoint_int(text: &str) -> u16 {
+    let low = text.to_ascii_lowercase();
+    // 1. Flat added damage: "Adds 20 to 40 ..." or "Adds (20-30) to (40-55) ..."
+    if let Some(pos) = low.find("adds ") {
+        let rest: Vec<char> = low[pos + 5..].chars().collect();
+        let mut i = 0;
+        while i < rest.len() && rest[i].is_whitespace() {
+            i += 1;
+        }
+        if let Some((a1, a2, mut j)) = parse_num_or_range(&rest, i) {
+            while j < rest.len() && rest[j].is_whitespace() {
+                j += 1;
+            }
+            if j + 3 <= rest.len()
+                && rest[j] == 't'
+                && rest[j + 1] == 'o'
+                && rest[j + 2].is_whitespace()
+            {
+                j += 3;
+                while j < rest.len() && rest[j].is_whitespace() {
+                    j += 1;
+                }
+                if let Some((b1, b2, _)) = parse_num_or_range(&rest, j) {
+                    return (0.25 * (a1 + a2 + b1 + b2)).round().max(0.0) as u16;
+                }
+            }
+        }
+    }
+
+    // 2. Pasted item with explicit roll + range: "+55(48-60)" or "58(54-59)%"
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        if chars[i].is_ascii_digit() && (i == 0 || chars[i - 1] != '(') {
+            let d_start = i;
+            while i < n && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let mut j = i;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n
+                && chars[j] == '('
+                && let Some((_r1, _r2, end_j)) = parse_num_or_range(&chars, j)
+                && end_j > j + 2
+            {
+                let inner: String = chars[j + 1..end_j - 1].iter().collect();
+                if inner.chars().any(is_dash)
+                    && let Ok(rolled) = chars[d_start..i].iter().collect::<String>().parse::<u16>()
+                {
+                    return rolled;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // 3. poe2db range template: "+(48—60)" -> midpoint 54
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '('
+            && let Some((r1, r2, end_j)) = parse_num_or_range(&chars, idx)
+        {
+            let inner: String = chars[idx + 1..end_j - 1].iter().collect();
+            if inner.chars().any(is_dash) {
+                return (0.5 * (r1 + r2)).round().max(0.0) as u16;
+            }
+        }
+    }
+
+    extract_first_int(text).max(0) as u16
+}
+
+// ---------------------------------------------------------------------------
+// Universal 54-slot mod classifier (exact parity with craft_search.py)
+// ---------------------------------------------------------------------------
+
+fn contains_any(hay: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| hay.contains(n))
+}
+
+fn is_spell_skills_line(low: &str) -> bool {
+    contains_any(
+        low,
+        &[
+            "to level of all spell skills",
+            "to level of all fire spell skills",
+            "to level of all cold spell skills",
+            "to level of all lightning spell skills",
+            "to level of all chaos spell skills",
+            "to level of all physical spell skills",
+        ],
+    )
+}
+
+fn is_non_chaos_spell_skills_line(low: &str) -> bool {
+    contains_any(
+        low,
+        &[
+            "to level of all spell skills",
+            "to level of all fire spell skills",
+            "to level of all cold spell skills",
+            "to level of all lightning spell skills",
+            "to level of all physical spell skills",
+        ],
+    )
+}
+
+fn is_spell_ele_dmg_line(low: &str) -> bool {
+    if low.contains("attack") {
+        return false;
+    }
+    contains_any(
+        low,
+        &[
+            "increased spell damage",
+            "more spell damage",
+            "increased fire damage",
+            "more fire damage",
+            "increased cold damage",
+            "more cold damage",
+            "increased lightning damage",
+            "more lightning damage",
+            "increased chaos damage",
+            "more chaos damage",
+            "increased elemental damage",
+            "more elemental damage",
+        ],
+    )
+}
+
+fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
+    contains_any(
+        low,
+        &[
+            "increased damage with bow",
+            "increased projectile damage",
+            "increased attack damage",
+            "increased minion damage",
+            "minions deal",
+            "allies in your presence deal",
+        ],
+    )
+}
+
+fn is_minion_util_line(low: &str) -> bool {
+    low.contains("minions have ")
+        && low.contains("increased ")
+        && contains_any(
+            low,
+            &[
+                "maximum life",
+                "area of effect",
+                "immobilisation buildup",
+                "movement speed",
+            ],
+        )
+}
+
+/// Map ANY PoE2 1.0 mod text across all 54 slots to `(canonical_family_name, effective_val)`.
+pub fn classify_universal_mod(
+    side: u8,
+    low: &str,
+    raw_fam: &str,
+    tier: u8,
+    val: u16,
+    slot_key: &str,
+) -> (&'static str, u16) {
+    let cat = slot_category(slot_key_to_id(slot_key));
+
+    if side == 0 {
+        if low.contains("movement speed") || raw_fam == "MovementVelocity" {
+            let v = if val > 0 {
+                val
+            } else if tier == 1 {
+                35
+            } else if tier == 2 {
+                30
+            } else {
+                25
+            };
+            return ("MovementVelocity", v);
+        }
+        if low.contains("to level of all minion skills")
+            || (low.contains("minion skills") && low.contains('+'))
+        {
+            return ("MinionSkills", val.max(1));
+        }
+        if is_spell_skills_line(low) {
+            return ("SpellSkills", val.max(1));
+        }
+        if low.contains("to level of all projectile skills") {
+            return ("ProjSkills", val.max(1));
+        }
+        if low.contains("to level of all melee skills")
+            || low.contains("to level of all attack skills")
+        {
+            return ("MeleeSkills", val.max(1));
+        }
+        if low.contains("energy shield") && !low.contains("recharge") {
+            if low.contains("stun threshold") {
+                return (
+                    "DefencesPercentAndStunThreshold",
+                    if val > 0 { val } else { hyb_es_by_tier(tier) },
+                );
+            }
+            if low.contains("maximum life") && low.contains("increased") {
+                return (
+                    "BaseLocalDefencesAndLife",
+                    if val > 0 { val } else { hyb_es_by_tier(tier) },
+                );
+            }
+            if low.contains("maximum mana") && low.contains("increased") {
+                return (
+                    "BaseLocalDefencesAndMana",
+                    if val > 0 { val } else { hyb_es_by_tier(tier) },
+                );
+            }
+            if low.contains("increased") {
+                return (
+                    "DefencesPercent",
+                    if val > 0 { val } else { pct_es_by_tier(tier) },
+                );
+            }
+            if low.contains("to maximum energy shield") {
+                let v = if val > 0 {
+                    val
+                } else {
+                    flat_es_by_tier(slot_key, tier)
+                };
+                return ("BaseLocalDefences", v);
+            }
+        }
+        if low.contains("evasion rating") {
+            if low.contains("increased") {
+                return ("PctEV", val);
+            }
+            return ("FlatEV", val);
+        }
+        if low.contains("to armour") || low.contains("increased armour") {
+            if low.contains("increased") {
+                return ("PctAR", val);
+            }
+            return ("FlatAR", val);
+        }
+        if low.contains("to spirit") && !low.contains("reservation") {
+            return ("Good_Spirit", val);
+        }
+        if low.contains("to maximum life")
+            && !low.contains("regen")
+            && !low.contains("leech")
+            && (tier <= 4 || val >= 60)
+        {
+            return ("Good_Life", val);
+        }
+        if low.contains("to maximum mana")
+            && !low.contains("regen")
+            && !low.contains("leech")
+            && (matches!(cat, CAT_JEWELLERY | CAT_WEAPON) || slot_key == "Focus")
+            && (tier <= 3 || val >= 85)
+        {
+            return ("Good_Mana", val);
+        }
+        if low.contains("increased physical damage") {
+            return ("PhysPct", val);
+        }
+        if low.contains("adds ") && low.contains("damage") {
+            return ("FlatAtkDmg", val);
+        }
+        if low.contains("increased maximum mana") {
+            return ("Desec_CB", (val.saturating_mul(25)).max(1));
+        }
+        if low.contains("increased mana cost efficiency of spells") {
+            return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
+        }
+        if low.contains("spell skills have ") && low.contains("increased area of effect") {
+            return ("SpellDmg", val);
+        }
+        if is_spell_ele_dmg_line(low) {
+            return ("SpellDmg", val);
+        }
+        if low.contains("gain ") && low.contains("damage as extra") {
+            return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
+        }
+        if is_bow_proj_minion_dmg_line(low) {
+            return ("BowProjDmg", val);
+        }
+        if is_minion_util_line(low) {
+            return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
+        }
+        if low.contains("increased rarity of items") && (tier <= 3 || val >= 15) {
+            return ("Good_Rarity", val);
+        }
+        return ("Dead_P", 0);
+    }
+
+    // Suffixes
+    if low.contains("to level of all minion skills")
+        || (low.contains("minion skills") && low.contains('+'))
+    {
+        return ("MinionSkills", val.max(1));
+    }
+    if is_spell_skills_line(low) {
+        return ("SpellSkills", val.max(1));
+    }
+    if low.contains("to level of all projectile skills") {
+        return ("ProjSkills", val.max(1));
+    }
+    if low.contains("to level of all melee skills") || low.contains("to level of all attack skills")
+    {
+        return ("MeleeSkills", val.max(1));
+    }
+    if low.contains("minions have ") && low.contains("increased attack and cast speed") {
+        return ("AttackSpeed", val);
+    }
+    if low.contains("minions have ")
+        && (low.contains("increased critical hit chance")
+            || low.contains("increased critical strike chance"))
+    {
+        return ("CritChance", (((val as f64) * 0.7).round() as u16).max(1));
+    }
+    if low.contains("minions have ") && low.contains("increased critical damage bonus") {
+        return ("CritMulti", (((val as f64) * 0.8).round() as u16).max(1));
+    }
+    if low.contains("increased mana cost efficiency of spells") {
+        return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
+    }
+    if low.contains("increased mana regeneration rate") && cat == CAT_JEWELLERY {
+        return ("Good_Mana", val);
+    }
+    if is_minion_util_line(low) {
+        return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
+    }
+    if low.contains("charm slot") {
+        return ("CharmSlots", val.max(1));
+    }
+    if low.contains("increased cast speed") {
+        return ("CastSpeed", val);
+    }
+    if low.contains("increased attack speed") && !low.contains("companion") {
+        return ("AttackSpeed", val);
+    }
+    if low.contains("critical hit chance") || low.contains("critical strike chance") {
+        return ("CritChance", val);
+    }
+    if low.contains("critical damage bonus")
+        || low.contains("critical spell damage bonus")
+        || low.contains("critical strike multiplier")
+    {
+        return ("CritMulti", val);
+    }
+    if low.contains("all elemental resistances") {
+        let v3 = val.saturating_mul(3);
+        if tier <= 2 || val >= 12 {
+            return ("Good_Res_T1", v3);
+        }
+        if tier <= 4 {
+            return ("Good_Res", v3);
+        }
+        return ("Dead_S", 0);
+    }
+    if contains_any(
+        low,
+        &["fire resistance", "cold resistance", "lightning resistance"],
+    ) {
+        if low.contains("and chaos resistance") {
+            return ("Desec_S", if val > 0 { val } else { 16 });
+        }
+        if tier <= 2 || val >= 36 {
+            return ("Good_Res_T1", if val > 0 { val } else { 40 });
+        }
+        if tier <= 4 || val >= 24 {
+            return ("Good_Res", if val > 0 { val } else { 32 });
+        }
+        return ("Dead_S", 0);
+    }
+    if low.contains("chaos resistance") {
+        if tier <= 4 || val >= 15 {
+            return ("Good_ChaosRes", val);
+        }
+        return ("Dead_S", 0);
+    }
+    if low.contains("to all attributes") {
+        if tier <= 3 || val >= 12 {
+            return ("Good_Int", ((val as f64) * 2.5).round() as u16);
+        }
+        return ("Dead_S", 0);
+    }
+    if contains_any(
+        low,
+        &[
+            "to intelligence",
+            "to strength",
+            "to dexterity",
+            "energy shield recharge",
+        ],
+    ) {
+        if tier <= 3 || val >= 22 {
+            return ("Good_Int", if val > 0 { val } else { 28 });
+        }
+        return ("Dead_S", 0);
+    }
+    if low.contains("increased rarity of items") && (tier <= 3 || val >= 15) {
+        return ("Good_Rarity", val);
+    }
+    if is_spell_ele_dmg_line(low) {
+        return ("SpellDmg", val);
+    }
+    if is_bow_proj_minion_dmg_line(low) {
+        return ("BowProjDmg", val);
+    }
+    ("Dead_S", 0)
+}
+
+// ---------------------------------------------------------------------------
+// Ctrl+Alt+C and Ctrl+C Item Parser
+// ---------------------------------------------------------------------------
+
+const GOOD_SUFFIX_PATTERNS: &[&str] = &[
+    "to fire resistance",
+    "to cold resistance",
+    "to lightning resistance",
+    "to chaos resistance",
+    "to all elemental resistances",
+    "to intelligence",
+    "to all attributes",
+    "increased energy shield recharge rate",
+    "increased critical hit chance",
+    "increased cast speed",
+    "increased attack speed",
+    "to level of all",
+    "spirit reservation efficiency",
+    "cannot be frozen",
+    "immune to chill",
+    "grants skill: decompose",
+    "effect of socketed augment",
+];
+
+fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
+    let low = text.to_ascii_lowercase();
+    if side == "prefix" {
+        if low.contains("35% increased movement speed")
+            || low.contains("30% increased movement speed")
+        {
+            return true;
+        }
+        if (low.contains("to maximum energy shield") || low.contains("increased energy shield"))
+            && !low.contains("recharge")
+        {
+            return tier <= 3 || tier == 0;
+        }
+        return false;
+    }
+    for &pat in GOOD_SUFFIX_PATTERNS {
+        if low.contains(pat) {
+            if pat.contains("resistance") && tier >= 5 {
+                return false;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse `{ [Fractured|Desecrated|Crafted] Prefix|Suffix Modifier "Name" (Tier: N) ... }`.
+fn parse_mod_header(line: &str) -> Option<(String, String, String, u8)> {
+    let s = line.trim();
+    if !s.starts_with('{') {
+        return None;
+    }
+    let mut rest = s[1..].trim_start();
+    let rest_low = rest.to_ascii_lowercase();
+    let kind = if rest_low.starts_with("fractured ") {
+        rest = rest["fractured".len()..].trim_start();
+        "fractured"
+    } else if rest_low.starts_with("desecrated ") {
+        rest = rest["desecrated".len()..].trim_start();
+        "desecrated"
+    } else if rest_low.starts_with("crafted ") {
+        rest = rest["crafted".len()..].trim_start();
+        "crafted"
+    } else {
+        ""
+    };
+
+    let rest_low2 = rest.to_ascii_lowercase();
+    let side = if rest_low2.starts_with("prefix ") {
+        rest = rest["prefix".len()..].trim_start();
+        "prefix"
+    } else if rest_low2.starts_with("suffix ") {
+        rest = rest["suffix".len()..].trim_start();
+        "suffix"
+    } else {
+        return None;
+    };
+
+    if !rest.to_ascii_lowercase().starts_with("modifier ") {
+        return None;
+    }
+    rest = rest["modifier".len()..].trim_start();
+    if !rest.starts_with('"') {
+        return None;
+    }
+    rest = &rest[1..];
+    let q_end = rest.find('"')?;
+    let name = rest[..q_end].trim().to_string();
+    let after_name = &rest[q_end + 1..];
+    let mut tier: u8 = 0;
+    let after_low = after_name.to_ascii_lowercase();
+    if let Some(tp) = after_low.find("(tier:") {
+        let num_part = after_name[tp + 6..].trim_start();
+        let digits: String = num_part
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(t) = digits.parse::<u8>() {
+            tier = t;
+        }
+    }
+    Some((kind.to_string(), side.to_string(), name, tier))
+}
+
+fn infer_plain_mod_side(low: &str) -> &'static str {
+    if contains_any(
+        low,
+        &[
+            "resistance",
+            "to intelligence",
+            "to strength",
+            "to dexterity",
+            "to all attributes",
+            "attack speed",
+            "cast speed",
+            "critical hit chance",
+            "critical strike chance",
+            "critical damage bonus",
+            "critical spell damage bonus",
+            "critical strike multiplier",
+            "life regeneration",
+            "mana regeneration",
+            "stun threshold",
+            "reduced attribute requirements",
+            "effect of socketed augment",
+            "charm slot",
+            "cannot be frozen",
+            "immune to chill",
+            "corrupted blood",
+            "reservation efficiency",
+            "light radius",
+        ],
+    ) {
+        "suffix"
+    } else {
+        "prefix"
+    }
+}
+
+fn is_plain_header_or_meta_line(ln: &str) -> bool {
+    let low = ln.to_ascii_lowercase();
+    ln.starts_with("Item Class:")
+        || ln.starts_with("Rarity:")
+        || ln.starts_with("Item Level:")
+        || ln.starts_with("Quality:")
+        || ln.starts_with("Energy Shield:")
+        || ln.starts_with("Evasion Rating:")
+        || ln.starts_with("Armour:")
+        || ln.starts_with("Physical Damage:")
+        || ln.starts_with("Elemental Damage:")
+        || ln.starts_with("Chaos Damage:")
+        || ln.starts_with("Critical Hit Chance:")
+        || ln.starts_with("Attacks per Second:")
+        || ln.starts_with("Charm Slots:")
+        || ln.starts_with("Sockets:")
+        || ln.starts_with("Requirements:")
+        || ln.starts_with("Level:")
+        || ln.starts_with("Str:")
+        || ln.starts_with("Dex:")
+        || ln.starts_with("Int:")
+        || ln.starts_with("Spirit:")
+        || ln.starts_with("Block chance:")
+        || ln.starts_with("Note:")
+        || ln.starts_with("Place into")
+        || ln.starts_with("Right click")
+        || ln == "Corrupted"
+        || ln == "Fractured Item"
+        || ln == "Unidentified"
+        || ln == "Mirrored"
+        || low.contains("(implicit)")
+        || low.contains("(enchant)")
+        || low.contains("(rune)")
+        || low.starts_with("grants skill:")
+}
+
+/// Parse a PoE2 `Ctrl+C` or `Ctrl+Alt+C` clipboard dump into a `ParsedItem`.
+pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let non_empty: Vec<&str> = lines.iter().copied().filter(|l| !l.is_empty()).collect();
+    if non_empty.is_empty() {
+        return Err("empty item text".to_string());
+    }
+
+    let mut it = ParsedItem::default();
+    let mut phys_avg = 0.0f64;
+    let mut ele_avg = 0.0f64;
+    let mut chaos_avg = 0.0f64;
+    let mut aps_val = 0.0f64;
+    let mut saw_header = false;
+
+    for (i, &ln) in non_empty.iter().enumerate() {
+        if let Some(rest) = ln.strip_prefix("Item Class:") {
+            saw_header = true;
+            it.item_class = rest.trim().to_string();
+            it.slot_key = slot_map_default(&it.item_class);
+        } else if let Some(rest) = ln.strip_prefix("Rarity:") {
+            saw_header = true;
+            it.rarity = rest.trim().to_string();
+            if i + 1 < non_empty.len() && non_empty[i + 1] != "--------" {
+                if it.rarity == "Rare" && i + 2 < non_empty.len() && non_empty[i + 2] != "--------"
+                {
+                    it.name = non_empty[i + 1].to_string();
+                    it.base_type = non_empty[i + 2].to_string();
+                } else {
+                    let raw_bt = non_empty[i + 1];
+                    if it.rarity == "Magic" && base_es_for(raw_bt).is_none() {
+                        let mut best_match = "";
+                        for &known_bt in KNOWN_MAGIC_BASES {
+                            if raw_bt.contains(known_bt) && known_bt.len() > best_match.len() {
+                                best_match = known_bt;
+                            }
+                        }
+                        it.base_type = if best_match.is_empty() {
+                            raw_bt.to_string()
+                        } else {
+                            best_match.to_string()
+                        };
+                    } else {
+                        it.base_type = raw_bt.to_string();
+                    }
+                }
+            }
+        } else if let Some(rest) = ln.strip_prefix("Item Level:") {
+            saw_header = true;
+            if let Ok(v) = rest.trim().parse::<u8>() {
+                it.ilvl = v;
+            }
+        } else if ln.starts_with("Quality:") {
+            it.quality = extract_first_int(ln).clamp(0, 100) as u8;
+        } else if ln.starts_with("Energy Shield:") {
+            it.energy_shield = extract_first_int(ln).max(0);
+        } else if ln.starts_with("Evasion Rating:") {
+            it.evasion = extract_first_int(ln).max(0);
+        } else if ln.starts_with("Armour:") {
+            it.armour = extract_first_int(ln).max(0);
+        } else if ln.starts_with("Physical Damage:") {
+            if let Some(&(a, b)) = extract_all_dash_pairs(ln).first() {
+                phys_avg = 0.5 * (a + b);
+            }
+        } else if ln.starts_with("Elemental Damage:") {
+            ele_avg = extract_all_dash_pairs(ln)
+                .into_iter()
+                .map(|(a, b)| 0.5 * (a + b))
+                .sum();
+        } else if ln.starts_with("Chaos Damage:") {
+            if let Some(&(a, b)) = extract_all_dash_pairs(ln).first() {
+                chaos_avg = 0.5 * (a + b);
+            }
+        } else if ln.starts_with("Attacks per Second:") {
+            if let Some(v) = extract_first_f64(ln) {
+                aps_val = v;
+            }
+        } else if ln.starts_with("Charm Slots:") {
+            it.charm_slots = extract_first_int(ln).clamp(0, 10) as u8;
+        } else if let Some(rest) = ln.strip_prefix("Sockets:") {
+            it.sockets = rest
+                .chars()
+                .filter(|c| matches!(c, 'S' | 'R' | 'G' | 'B' | 'W'))
+                .count()
+                .min(6) as u8;
+        } else if ln == "Corrupted" {
+            it.corrupted = true;
+        } else if ln == "Fractured Item" {
+            it.fractured_item = true;
+        }
+    }
+
+    if !saw_header {
+        return Err("input does not look like a PoE2 item (missing Item Class/Rarity)".to_string());
+    }
+
+    if aps_val > 0.0 && (phys_avg > 0.0 || ele_avg > 0.0 || chaos_avg > 0.0) {
+        it.phys_dps = (phys_avg * aps_val * 10.0).round() * 0.1;
+        it.ele_dps = (ele_avg * aps_val * 10.0).round() * 0.1;
+        it.total_dps = ((phys_avg + ele_avg + chaos_avg) * aps_val * 10.0).round() * 0.1;
+    }
+
+    it.slot_key = resolve_slot_key(
+        &it.item_class,
+        &it.base_type,
+        it.armour,
+        it.evasion,
+        it.energy_shield,
+    );
+
+    // Parse Ctrl+Alt+C advanced modifier blocks
+    let mut idx = 0usize;
+    let mut saw_advanced_headers = false;
+    while idx < lines.len() {
+        if let Some((kind, side, name, tier)) = parse_mod_header(lines[idx]) {
+            saw_advanced_headers = true;
+            let mut stat_lines: Vec<&str> = Vec::new();
+            let mut j = idx + 1;
+            while j < lines.len() {
+                let nxt = lines[j];
+                if nxt.is_empty()
+                    || nxt.starts_with("--------")
+                    || nxt.starts_with('{')
+                    || nxt == "Fractured Item"
+                    || nxt == "Corrupted"
+                {
+                    break;
+                }
+                stat_lines.push(nxt);
+                j += 1;
+            }
+            let stat_txt = stat_lines.join(" + ");
+            let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, &name, &stat_txt);
+            let is_good = is_good_parsed_mod(&side, &stat_txt, tier);
+            it.mods.push(ParsedMod {
+                side,
+                name,
+                tier,
+                text: stat_txt,
+                fractured: kind == "fractured",
+                desecrated: kind == "desecrated",
+                crafted: kind == "crafted",
+                family: fam,
+                ilvl,
+                is_good,
+            });
+            idx = j;
+        } else {
+            idx += 1;
+        }
+    }
+
+    // Fallback for plain Ctrl+C pastes (no `{ Prefix/Suffix Modifier ... }` headers)
+    if !saw_advanced_headers {
+        let mut after_ilvl = false;
+        let mut past_ilvl_sep = false;
+        for &ln in &lines {
+            if ln.starts_with("Item Level:") {
+                after_ilvl = true;
+                continue;
+            }
+            if !after_ilvl {
+                continue;
+            }
+            if ln.starts_with("--------") {
+                past_ilvl_sep = true;
+                continue;
+            }
+            if !past_ilvl_sep || ln.is_empty() || ln.starts_with('{') {
+                continue;
+            }
+            if is_plain_header_or_meta_line(ln) {
+                continue;
+            }
+            let low = ln.to_ascii_lowercase();
+            let fractured = low.contains("(fractured)");
+            let desecrated = low.contains("(desecrated)");
+            let crafted = low.contains("(crafted)");
+            let clean_txt = ln
+                .replace(" (fractured)", "")
+                .replace(" (desecrated)", "")
+                .replace(" (crafted)", "")
+                .trim()
+                .to_string();
+            if clean_txt.is_empty() {
+                continue;
+            }
+            let clean_low = clean_txt.to_ascii_lowercase();
+            let side = infer_plain_mod_side(&clean_low).to_string();
+            let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, "", &clean_txt);
+            let is_good = is_good_parsed_mod(&side, &clean_txt, 0);
+            it.mods.push(ParsedMod {
+                side,
+                name: String::new(),
+                tier: 0,
+                text: clean_txt,
+                fractured,
+                desecrated,
+                crafted,
+                family: fam,
+                ilvl,
+                is_good,
+            });
+        }
+    }
+
+    Ok(it)
+}
+
+// ---------------------------------------------------------------------------
+// ParsedItem -> (CraftState, ItemMeta)
+// ---------------------------------------------------------------------------
+
+/// Convert one `ParsedMod` into its exact `ModToken` (matching `craft_search.py::_parsed_mod_to_token`).
+pub fn parsed_mod_to_token(
+    m: &ParsedMod,
+    slot_key: &str,
+    extra_fams: &mut HashMap<String, u8>,
+) -> ModToken {
+    let low = m.text.to_ascii_lowercase();
+    let side: u8 = if m.side == "prefix" { 0 } else { 1 };
+    let mut val = extract_midpoint_int(&m.text);
+    let veiled = (low.contains("desecrated") && (low.contains("suffix") || low.contains("prefix")))
+        || m.name.eq_ignore_ascii_case("of the veil");
+    let mut fm_veiled = false;
+
+    let (fam_name, ilvl): (String, u8) = if veiled {
+        (
+            if side == 0 {
+                "Desec_Veil_P"
+            } else {
+                "Desec_Veil"
+            }
+            .to_string(),
+            65,
+        )
+    } else if contains_any(
+        &low,
+        &[
+            "bloodmarked by eldra",
+            "bloodmarked by rithva",
+            "bloodmarked by komaki",
+        ],
+    ) {
+        fm_veiled = true;
+        ("Eldra_Veil".to_string(), 65)
+    } else if contains_any(
+        &low,
+        &["perfect forgemark", "eternal gold", "sovereign iron"],
+    ) {
+        fm_veiled = true;
+        ("Hide50_Veil".to_string(), 50)
+    } else if low.contains("forgemark") {
+        fm_veiled = true;
+        ("Hide35_Veil".to_string(), 35)
+    } else if low.contains("effect of socketed augment") || low.contains("melee splash") {
+        val = 60;
+        ("Horror".to_string(), 1)
+    } else if low.contains("cannot be frozen")
+        || low.contains("immune to chill")
+        || low.contains("skill reservation efficiency")
+    {
+        ("Eldra_S".to_string(), 65)
+    } else if low.contains("mana cost efficiency of spells") {
+        if val >= 18 {
+            ("Eldra_S".to_string(), 65)
+        } else {
+            val = ((val as f64) * 1.2).round() as u16;
+            ("SpellDmg".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
+        }
+    } else if low.contains("grants skill: decompose") {
+        ("Eldra_Decomp".to_string(), 65)
+    } else if contains_any(
+        &low,
+        &[
+            "corrupted blood",
+            "spirit reservation efficiency",
+            "onslaught",
+            "unholy might",
+            "increased maximum mana",
+        ],
+    ) {
+        ("Desec_CB".to_string(), 65)
+    } else {
+        let (cfam, cval) = classify_universal_mod(side, &low, &m.family, m.tier, val, slot_key);
+        val = cval;
+        let final_fam = if cfam == "Dead_P"
+            && !m.family.is_empty()
+            && m.family != "Dead_P"
+            && m.family != "Dead_S"
+            && matches!(
+                slot_key,
+                "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Focus"
+            ) {
+            m.family.clone()
+        } else {
+            cfam.to_string()
+        };
+        let eff_ilvl = if m.ilvl > 0 {
+            m.ilvl
+        } else if m.tier >= 8 {
+            1
+        } else {
+            50
+        };
+        (final_fam, eff_ilvl)
+    };
+
+    let fam_id = if let Some(id) = family_name_to_id(&fam_name) {
+        id
+    } else if side == 0 {
+        if let Some(&existing) = extra_fams.get(&fam_name) {
+            existing
+        } else {
+            let next_id = 45usize + extra_fams.len();
+            if next_id <= 63 {
+                let id = next_id as u8;
+                extra_fams.insert(fam_name, id);
+                id
+            } else {
+                FAM_DEAD_P
+            }
+        }
+    } else {
+        FAM_DEAD_S
+    };
+
+    let mut flags = 0u8;
+    if m.fractured {
+        flags |= FLG_FRAC;
+    }
+    if m.crafted {
+        flags |= FLG_CRAFTED;
+    }
+    if m.desecrated || veiled {
+        flags |= FLG_DESEC;
+    }
+    if veiled {
+        flags |= FLG_VEILED;
+    }
+    if fm_veiled {
+        flags |= FLG_FM_VEILED;
+    }
+
+    ModToken::new(
+        side,
+        fam_id,
+        m.tier.min(15),
+        ilvl.min(127),
+        val.min(1023),
+        flags,
+    )
+}
+
+/// Build the solver's `CraftState` and `ItemMeta` from a `ParsedItem`.
+pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
+    let slot_id = slot_key_to_id(&it.slot_key);
+    let cat = slot_category(slot_id);
+    let mut extra_fams: HashMap<String, u8> = HashMap::new();
+    let mut toks: Vec<ModToken> = Vec::with_capacity(it.mods.len().min(6));
+
+    let mut parsed_es_flat = 0i32;
+    let mut parsed_es_inc = 0i32;
+    let mut parsed_ev_flat = 0i32;
+    let mut parsed_ev_inc = 0i32;
+    let mut parsed_ar_flat = 0i32;
+    let mut parsed_ar_inc = 0i32;
+
+    for m in &it.mods {
+        let tok = parsed_mod_to_token(m, &it.slot_key, &mut extra_fams);
+        if tok.side == 0 {
+            match tok.fam {
+                FAM_FLAT_ES => parsed_es_flat += tok.val as i32,
+                FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
+                    parsed_es_inc += tok.val as i32
+                }
+                FAM_FLAT_EV => parsed_ev_flat += tok.val as i32,
+                FAM_PCT_EV => parsed_ev_inc += tok.val as i32,
+                FAM_FLAT_AR => parsed_ar_flat += tok.val as i32,
+                FAM_PCT_AR => parsed_ar_inc += tok.val as i32,
+                _ => {}
+            }
+        }
+        toks.push(tok);
+    }
+
+    // Anti-synergy parity: Chaos-only spell wands/staves don't scale well with Extra Ele / Spell Crit
+    if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+        let has_chaos_sp = it
+            .mods
+            .iter()
+            .any(|m| m.text.to_ascii_lowercase().contains("chaos spell"));
+        let has_other_sp = it
+            .mods
+            .iter()
+            .any(|m| is_non_chaos_spell_skills_line(&m.text.to_ascii_lowercase()));
+        if has_chaos_sp && !has_other_sp {
+            for (tk, raw_m) in toks.iter_mut().zip(it.mods.iter()) {
+                let ml = raw_m.text.to_ascii_lowercase();
+                if tk.fam == FAM_SPELL_LVL {
+                    tk.val = (((tk.val as f64) * 0.75).round() as u16).max(1);
+                } else if tk.fam == FAM_SPELL_DMG
+                    && contains_any(&ml, &["as extra fire", "as extra cold", "as extra lightning"])
+                {
+                    tk.val = (((tk.val as f64) * 0.20).round() as u16).max(1);
+                } else if tk.fam == FAM_CRIT_CHANCE {
+                    tk.val = (((tk.val as f64) * 0.50).round() as u16).max(1);
+                }
+            }
+        }
+    }
+
+    // Attack weapon DPS passthrough vs Armour base ES/EV/AR
+    let (base_es, base_ev, base_ar) = if is_attack_weapon_slot(slot_id) && it.total_dps > 0.0 {
+        (
+            it.total_dps.round() as i32,
+            it.phys_dps.round() as i32,
+            it.ele_dps.round() as i32,
+        )
+    } else {
+        let q_mult = 1.0 + (it.quality as f64) * 0.01;
+        let es = if let Some(b) = base_es_for(&it.base_type) {
+            b
+        } else if it.energy_shield > 0 {
+            let est = ((it.energy_shield as f64) / (q_mult * (1.0 + (parsed_es_inc as f64) * 0.01))
+                - (parsed_es_flat as f64))
+                .round() as i32;
+            est.max(20)
+        } else if it.slot_key == "Boots (INT)" {
+            73
+        } else if matches!(
+            it.slot_key.as_str(),
+            "Gloves (INT)" | "Helmet (INT)" | "Focus"
+        ) {
+            54
+        } else {
+            0
+        };
+
+        let ev = if it.evasion > 0 {
+            let est = ((it.evasion as f64) / (q_mult * (1.0 + (parsed_ev_inc as f64) * 0.01))
+                - (parsed_ev_flat as f64))
+                .round() as i32;
+            est.max(20)
+        } else {
+            0
+        };
+
+        let ar = if it.armour > 0 {
+            let est = ((it.armour as f64) / (q_mult * (1.0 + (parsed_ar_inc as f64) * 0.01))
+                - (parsed_ar_flat as f64))
+                .round() as i32;
+            est.max(20)
+        } else {
+            0
+        };
+        (es, ev, ar)
+    };
+
+    let bt_trimmed = it.base_type.trim();
+    let is_breach_ring =
+        bt_trimmed.eq_ignore_ascii_case("breach ring") || (slot_id == SLOT_RING && it.quality >= 40);
+    let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
+
+    let quality = it.quality.max(if is_breach_ring { 40 } else { 20 });
+    let sockets = if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
+        || slot_id == SLOT_SCEPTRE
+    {
+        it.sockets
+    } else {
+        it.sockets.max(1)
+    };
+
+    let packed: Vec<u64> = toks.iter().take(6).map(|t| t.pack()).collect();
+    let mut state = CraftState::from_slice(&packed);
+    state.is_magic = it.rarity.trim().eq_ignore_ascii_case("magic");
+
+    let meta = ItemMeta {
+        slot_id,
+        base_es,
+        base_ev,
+        base_ar,
+        ilvl: it.ilvl,
+        sockets,
+        quality,
+        charm_slots: it.charm_slots,
+        corrupted: it.corrupted,
+        is_breach_ring,
+        is_mnemonic_ring,
+    };
+    (state, meta)
+}
+
+// ---------------------------------------------------------------------------
+// Visual Plan & Warnings Builder (exact parity with craft_search.py)
+// ---------------------------------------------------------------------------
+
+pub fn short_mod_text(text: &str) -> String {
+    let mut s = strip_paren_ranges(text);
+    // Strip "— Unscalable Value" case-insensitively
+    if let Some(pos) = s.to_ascii_lowercase().find("unscalable value") {
+        let mut start = pos;
+        let bytes = s.as_bytes();
+        while start > 0 && (bytes[start - 1].is_ascii_whitespace() || bytes[start - 1] == b'-') {
+            start -= 1;
+        }
+        // Also strip preceding em-dash if present
+        let prefix = s[..start].trim_end_matches(['—', '–', '-', ' ']);
+        s = prefix.to_string();
+    }
+    let replacements = [
+        ("to maximum Energy Shield", "Max ES"),
+        ("increased Energy Shield", "ES"),
+        ("increased Armour", "Armour"),
+        ("increased Evasion Rating", "Evasion"),
+        ("increased Movement Speed", "Move Speed"),
+        ("to maximum Life", "Max Life"),
+        ("to maximum Mana", "Max Mana"),
+        ("Life Regeneration per second", "Life Regen/s"),
+        ("to Fire Resistance", "Fire Res"),
+        ("to Cold Resistance", "Cold Res"),
+        ("to Lightning Resistance", "Light Res"),
+        ("to Chaos Resistance", "Chaos Res"),
+        ("to all Elemental Resistances", "All Ele Res"),
+        ("to Intelligence", "Int"),
+        ("to Strength", "Str"),
+        ("to Dexterity", "Dex"),
+        (
+            "increased effect of Socketed Augment Items",
+            "Socket Effect (Horror)",
+        ),
+        ("increased Rarity of Items found", "Rarity"),
+        ("to Stun Threshold", "Stun Thresh"),
+    ];
+    for (from, to) in replacements {
+        s = s.replace(from, to);
+    }
+    let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.len() > 46 {
+        let trunc: String = chars[..46].iter().collect();
+        format!("{trunc}…")
+    } else {
+        collapsed
+    }
+}
+
+pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
+    let k = kind.to_ascii_uppercase();
+    let low = raw_label.to_ascii_lowercase();
+    match k.as_str() {
+        "STOP" => ("Sell As-Is".into(), "DONE".into()),
+        "ELDRA" => {
+            if low.contains("rithva") {
+                ("Bloodvial of Rithva".into(), "0% BRICK".into())
+            } else if low.contains("sevira") {
+                ("Bloodvial of Sevira".into(), "0% BRICK".into())
+            } else if low.contains("komaki") {
+                ("Bloodvial of Komaki".into(), "0% BRICK".into())
+            } else {
+                ("Bloodvial of Eldra".into(), "66.7% CBF".into())
+            }
+        }
+        "HIDE_35" | "HIDE_S_35" => {
+            let nm = if low.contains("auric") {
+                "Auric Gold"
+            } else if low.contains("sanguine") {
+                "Sanguine Iron"
+            } else if low.contains("bloodstone") {
+                "Raw Bloodstone"
+            } else {
+                "Incurable Hide"
+            };
+            (nm.into(), "VEIL".into())
+        }
+        "HIDE_50" | "HIDE_S_50" => {
+            let nm = if low.contains("eternal") {
+                "Eternal Gold"
+            } else if low.contains("sovereign") {
+                "Sovereign Iron"
+            } else {
+                "Undying Hide"
+            };
+            (nm.into(), "VEIL i50".into())
+        }
+        "HORROR" => (
+            "Essence of Horror".into(),
+            if low.contains("no omen") {
+                "NO OMEN".into()
+            } else {
+                "+DEXTRAL".into()
+            },
+        ),
+        "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+4/+6 MELEE".into()),
+        "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+3/+4 SPELL".into()),
+        "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
+        "RIB_P" | "RIB_S" => {
+            let bone = if low.contains("collarbone") {
+                "Preserved Collarbone"
+            } else if low.contains("jawbone") {
+                "Preserved Jawbone"
+            } else {
+                "Preserved Rib"
+            };
+            let badge = if low.contains("no omen") {
+                "NO OMEN"
+            } else if k == "RIB_P" {
+                "SINISTRAL"
+            } else {
+                "DEXTRAL"
+            };
+            (bone.into(), badge.into())
+        }
+        "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" => {
+            let nm = if k.contains('2') {
+                "2× Greater Exalt"
+            } else if low.contains("perfect") {
+                "Perfect Exalt"
+            } else {
+                "Greater Exalt"
+            };
+            let badge = if low.contains("no omen") {
+                "NO OMEN"
+            } else if k.contains('P') {
+                "+PREFIX"
+            } else {
+                "+SUFFIX"
+            };
+            (nm.into(), badge.into())
+        }
+        "CATALYSE_P" | "CATALYSE_S" => (
+            "Catalysing Exalt".into(),
+            if k.contains('P') {
+                "+PREFIX".into()
+            } else {
+                "+SUFFIX".into()
+            },
+        ),
+        "UNVEIL_FM" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" => (
+            if k == "UNVEIL_ECHO" {
+                "Unveil (+Echoes)".into()
+            } else {
+                "Unveil Now".into()
+            },
+            if k == "UNVEIL_FM" {
+                "LOCKS FRAC".into()
+            } else {
+                "CHOOSE 1/3".into()
+            },
+        ),
+        "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => (
+            if k == "WHITTLE_P" {
+                "Whittling + Perfect Chaos".into()
+            } else {
+                "Whittling + Greater Chaos".into()
+            },
+            "LOWEST iLVL".into(),
+        ),
+        "UPGRADE_FM" => {
+            let nm = if low.contains("silver") {
+                "Crimson Silver"
+            } else if low.contains("copper") {
+                "Crimson Copper"
+            } else {
+                "Crimson Leather"
+            };
+            (nm.into(), "+1 TIER".into())
+        }
+        "OMEN_LIGHT" => ("Omen of Light + Annul".into(), "SAFE STRIP".into()),
+        "ERASURE_P" | "ERASURE_S" => (
+            if k == "ERASURE_P" {
+                "Sinistral Erasure".into()
+            } else {
+                "Dextral Erasure".into()
+            },
+            "STRIP".into(),
+        ),
+        "ANNUL" => ("Orb of Annulment".into(), "RANDOM".into()),
+        "FRACTURE" => ("Fracturing Orb".into(), "1/4 LOCK".into()),
+        "CHAOS_LOOP" => ("Chaos Spam (35% MS)".into(), "LOOP".into()),
+        "G_ESSENCE" => ("Greater Essence".into(), "UPGRADE".into()),
+        "AUGMENT" => ("Orb of Augmentation".into(), "MAGIC".into()),
+        "REGAL" => ("Regal Orb".into(), "TO RARE".into()),
+        _ => {
+            let head = raw_label.split('(').next().unwrap_or(raw_label).trim();
+            let trunc: String = head.chars().take(32).collect();
+            (trunc, k)
+        }
+    }
+}
+
+fn parse_tier_num(tier_str: &str, default_val: u8) -> u8 {
+    tier_str
+        .strip_prefix('T')
+        .and_then(|rest| rest.parse::<u8>().ok())
+        .unwrap_or(default_val)
+}
+
+fn strip_bracket_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        if ch == '[' {
+            depth += 1;
+        } else if ch == ']' {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Attach exact visual P1-P3 / S1-S3 mod slots + per-move target annotations and `< 2c` Vendor verdict.
+pub fn build_visual_plan(
+    parsed: &ParsedItem,
+    meta: &ItemMeta,
+    raw_lines: &[RawRankedLine],
+    cpd: f64,
+    vendor_min_c: f64,
+) -> (VisualSlots, Vec<RankedMove>) {
+    let (max_p, max_s) = slot_max_ps(meta.slot_id);
+    let mut extra_fams: HashMap<String, u8> = HashMap::new();
+
+    let mut build_side = |prefix_ch: &str, mods: Vec<&ParsedMod>, cap: u8| -> Vec<VisualModSlot> {
+        let mut out = Vec::with_capacity(cap as usize);
+        for (i, pm) in mods.into_iter().take(cap as usize).enumerate() {
+            let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut extra_fams);
+            let is_veiled = tok.is_veiled() || tok.is_fm_veiled();
+            let is_good = tok.is_good();
+            let status = if pm.fractured {
+                "fractured"
+            } else if is_veiled {
+                "veiled"
+            } else if pm.crafted {
+                "crafted"
+            } else if pm.desecrated {
+                "desecrated"
+            } else if is_good {
+                "keep"
+            } else {
+                "dead"
+            };
+            out.push(VisualModSlot {
+                id: format!("{prefix_ch}{i}"),
+                side: prefix_ch.to_string(),
+                slot_num: (i + 1) as u8,
+                empty: false,
+                text: short_mod_text(&pm.text),
+                full_text: pm.text.clone(),
+                tier: if pm.tier > 0 {
+                    format!("T{}", pm.tier)
+                } else {
+                    String::new()
+                },
+                ilvl: if tok.ilvl > 0 { tok.ilvl } else { pm.ilvl },
+                val: tok.val,
+                status: status.to_string(),
+                keep: is_good || pm.fractured || pm.crafted,
+                fractured: pm.fractured,
+                crafted: pm.crafted,
+                desecrated: pm.desecrated,
+                veiled: is_veiled,
+            });
+        }
+        while out.len() < cap as usize {
+            let idx = out.len();
+            out.push(VisualModSlot {
+                id: format!("{prefix_ch}{idx}"),
+                side: prefix_ch.to_string(),
+                slot_num: (idx + 1) as u8,
+                empty: true,
+                text: "Open Slot".to_string(),
+                full_text: String::new(),
+                tier: String::new(),
+                ilvl: 0,
+                val: 0,
+                status: "open".to_string(),
+                keep: false,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            });
+        }
+        out
+    };
+
+    let p_slots = build_side("P", parsed.prefixes(), max_p);
+    let s_slots = build_side("S", parsed.suffixes(), max_s);
+    let all_filled: Vec<&VisualModSlot> = p_slots
+        .iter()
+        .chain(s_slots.iter())
+        .filter(|x| !x.empty)
+        .collect();
+
+    fn pick_worst(side_slots: &[VisualModSlot]) -> Option<&VisualModSlot> {
+        let mut cands: Vec<&VisualModSlot> = side_slots
+            .iter()
+            .filter(|x| !x.empty && !x.fractured && !x.veiled)
+            .collect();
+        cands.sort_by_key(|x| {
+            (
+                u8::from(x.keep),
+                u8::from(!x.desecrated),
+                u8::from(x.crafted),
+                x.val,
+                -(parse_tier_num(&x.tier, 9) as i16),
+            )
+        });
+        cands.first().copied()
+    }
+
+    let pick_whittle = || -> Option<&VisualModSlot> {
+        let mut cands: Vec<&VisualModSlot> = all_filled
+            .iter()
+            .copied()
+            .filter(|x| !x.fractured && !x.veiled && x.ilvl > 0)
+            .collect();
+        cands.sort_by_key(|x| (x.ilvl, u8::from(x.keep)));
+        cands.first().copied()
+    };
+
+    let pick_upgrade = || -> Option<&VisualModSlot> {
+        let mut cands: Vec<&VisualModSlot> = all_filled
+            .iter()
+            .copied()
+            .filter(|x| !x.fractured && !x.veiled && x.keep)
+            .collect();
+        cands.sort_by_key(|x| -(parse_tier_num(&x.tier, 1) as i16));
+        cands.first().copied()
+    };
+
+    let eff_cpd = if cpd > 0.0 { cpd } else { 22.0 };
+    let mut enriched = Vec::with_capacity(raw_lines.len());
+
+    for ln in raw_lines {
+        let k = ln.kind.as_str();
+        let (mut short_nm, mut badge) = short_action_name(k, &ln.action);
+        let mut t_id = String::new();
+        let mut t_txt = String::new();
+        let mut t_mode = "remove".to_string();
+
+        match k {
+            "HIDE_35" | "HIDE_50" => {
+                if let Some(tgt) = pick_worst(&p_slots) {
+                    t_id = tgt.id.clone();
+                    t_txt = if tgt.tier.is_empty() {
+                        tgt.text.clone()
+                    } else {
+                        format!("{} ({})", tgt.text, tgt.tier)
+                    };
+                }
+            }
+            "ELDRA" | "HIDE_S_35" | "HIDE_S_50" => {
+                if let Some(tgt) = pick_worst(&s_slots) {
+                    t_id = tgt.id.clone();
+                    t_txt = if tgt.tier.is_empty() {
+                        tgt.text.clone()
+                    } else {
+                        format!("{} ({})", tgt.text, tgt.tier)
+                    };
+                }
+            }
+            "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => {
+                if let Some(tgt) = pick_whittle() {
+                    t_id = tgt.id.clone();
+                    t_txt = format!("{} (i{})", tgt.text, tgt.ilvl);
+                }
+            }
+            "UPGRADE_FM" => {
+                if let Some(tgt) = pick_upgrade() {
+                    t_id = tgt.id.clone();
+                    t_txt = format!("{} ({}→+1)", tgt.text, tgt.tier);
+                    t_mode = "add".to_string();
+                }
+            }
+            "OMEN_LIGHT" => {
+                if let Some(tgt) = all_filled
+                    .iter()
+                    .copied()
+                    .find(|x| x.desecrated && !x.fractured)
+                {
+                    t_id = tgt.id.clone();
+                    t_txt = format!("{} (Desecrated)", tgt.text);
+                }
+            }
+            "ERASURE_P" | "ERASURE_S" => {
+                t_mode = "random".to_string();
+                t_id = if k == "ERASURE_P" { "RAND_P" } else { "RAND_S" }.to_string();
+                t_txt = if k == "ERASURE_P" {
+                    "1 random Prefix"
+                } else {
+                    "1 random Suffix"
+                }
+                .to_string();
+            }
+            "EXALT_P" | "EXALT_P2" | "CATALYSE_P" | "RIB_P" => {
+                if let Some(open_p) = p_slots.iter().find(|x| x.empty) {
+                    t_id = open_p.id.clone();
+                    t_txt = "Open Prefix Slot".to_string();
+                    t_mode = "add".to_string();
+                } else {
+                    t_id = "RAND_P".to_string();
+                    t_txt = "1 random Prefix (3/3 full)".to_string();
+                    t_mode = "random".to_string();
+                }
+            }
+            "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" => {
+                if let Some(open_s) = s_slots.iter().find(|x| x.empty) {
+                    t_id = open_s.id.clone();
+                    t_txt = "Open Suffix Slot".to_string();
+                    t_mode = "add".to_string();
+                } else {
+                    t_id = "RAND_S".to_string();
+                    t_txt = "1 random Suffix (3/3 full)".to_string();
+                    t_mode = "random".to_string();
+                }
+            }
+            "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
+                t_mode = "random".to_string();
+                t_txt = if matches!(k, "HORROR" | "SOV_ALLOY" | "PE_BATTLE") {
+                    "Replaces 1 random Suffix"
+                } else {
+                    "Replaces 1 random Prefix"
+                }
+                .to_string();
+            }
+            "UNVEIL_FM" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" => {
+                if let Some(v_slot) = all_filled.iter().copied().find(|x| x.veiled) {
+                    t_id = v_slot.id.clone();
+                }
+                t_txt = if k == "UNVEIL_FM" {
+                    "All pending veiled mods"
+                } else {
+                    "Desecrated mod (pick 1 of 3)"
+                }
+                .to_string();
+                t_mode = "unveil".to_string();
+            }
+            "ANNUL" | "FRACTURE" => {
+                t_mode = "random".to_string();
+                t_txt = format!("1 random mod of {}", all_filled.len());
+            }
+            "G_ESSENCE" | "AUGMENT" | "REGAL" => {
+                if let Some(open_any) = s_slots.iter().chain(p_slots.iter()).find(|x| x.empty) {
+                    t_id = open_any.id.clone();
+                }
+                t_mode = "add".to_string();
+                t_txt = match k {
+                    "G_ESSENCE" => "Upgrade Magic → Rare (+Guaranteed Mod)",
+                    "AUGMENT" => "Add 2nd Magic Mod",
+                    _ => "Upgrade Magic → Rare (+1 Mod)",
+                }
+                .to_string();
+            }
+            "STOP" => {
+                let val_c = ln.ev_d * eff_cpd;
+                if val_c < vendor_min_c {
+                    short_nm = "Vendor for Gold".to_string();
+                    badge = "< 2c".to_string();
+                    t_mode = "vendor".to_string();
+                    t_txt = format!("Worth ~{val_c:.1}c — sell to NPC for Gold");
+                } else {
+                    t_mode = "none".to_string();
+                    t_txt = if ln.ev_d < 0.85 {
+                        format!("List ~{val_c:.0}c")
+                    } else {
+                        "Ready to list".to_string()
+                    };
+                }
+            }
+            _ => {}
+        }
+
+        let next_step_short = if k != "STOP" && !ln.outcomes.is_empty() {
+            let top_o = ln
+                .outcomes
+                .iter()
+                .max_by(|a, b| a.prob.partial_cmp(&b.prob).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap();
+            let nxt_raw = top_o.next_best.as_str();
+            let nxt_low = nxt_raw.to_ascii_lowercase();
+            if nxt_low.contains("incurable") {
+                "Incurable Hide".to_string()
+            } else if nxt_low.contains("eldra") {
+                "Bloodvial of Eldra".to_string()
+            } else if nxt_low.contains("unveil") {
+                "Unveil".to_string()
+            } else if nxt_low.contains("horror") {
+                "Essence of Horror".to_string()
+            } else if nxt_low.contains("rib") || nxt_low.contains("collarbone") {
+                "Desecrate".to_string()
+            } else {
+                let nxt_clean = strip_bracket_tags(nxt_raw);
+                if nxt_clean.eq_ignore_ascii_case("STOP") {
+                    "Sell".to_string()
+                } else {
+                    short_action_name("", &nxt_clean).0
+                }
+            }
+        } else {
+            String::new()
+        };
+
+        enriched.push(RankedMove {
+            action: ln.action.clone(),
+            kind: ln.kind.clone(),
+            short_name: short_nm,
+            badge,
+            cost_d: ln.cost_d,
+            ev_d: ln.ev_d,
+            floor_ev_d: ln.floor_ev_d,
+            gain_d: ln.gain_d,
+            exp_total_spend_d: ln.exp_total_spend_d,
+            std_d: ln.std_d,
+            target_slot_id: t_id,
+            target_mod_text: t_txt,
+            target_mode: t_mode,
+            next_step_short,
+            outcomes: ln.outcomes.clone(),
+        });
+    }
+
+    (
+        VisualSlots {
+            prefixes: p_slots,
+            suffixes: s_slots,
+            max_p,
+            max_s,
+        },
+        enriched,
+    )
+}
+
+/// Build PoE2 1.0 crafting rule warnings for an item state.
+pub fn build_item_warnings(
+    slot_key: &str,
+    root: &CraftState,
+    meta: &ItemMeta,
+    es_g: i32,
+    es_p: i32,
+    prices: &SolverPrices,
+    unk_weights: usize,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let (max_p, max_s) = slot_max_ps(meta.slot_id);
+    let (open_p, open_s) = root.open_ps(meta.slot_id);
+    let cat = slot_category(meta.slot_id);
+    let flg = root.flags_union();
+    let has_crafted = (flg & FLG_CRAFTED) != 0;
+    let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
+
+    if cat == CAT_JEWEL {
+        warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark IS legal; Bloodvials, Desecration & Fracturing Orbs are NOT legal.".into());
+    }
+    if root.has_horror() {
+        warnings.push(
+            "Essence of Horror is ilvl 1 — DO NOT Omen of Whittling (it will delete Horror!)."
+                .into(),
+        );
+    } else if has_crafted {
+        warnings.push("1 Crafted/Essence mod cap active — remove existing Crafted mod before applying another Essence.".into());
+    }
+    if open_s == 0 && open_p > 0 {
+        warnings.push(format!(
+            "{max_s}/{max_s} Suffixes full — NO Sinistral Omen needed for Prefix Exalt/Desecrate!"
+        ));
+    }
+    if open_p == 0 && open_s > 0 {
+        warnings.push(format!(
+            "{max_p}/{max_p} Prefixes full — NO Dextral Omen needed for Suffix Exalt/Desecrate!"
+        ));
+    }
+    if open_s == 0
+        && !has_crafted
+        && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
+        && matches!(slot_key, "Boots (INT)" | "Gloves (INT)")
+    {
+        warnings.push(
+            "3/3 Suffixes full — Essence of Horror needs NO Dextral Crystallisation!".into(),
+        );
+    }
+    if es_g < 300 && es_p >= 300 && slot_key == "Boots (INT)" {
+        warnings.push(format!(
+            "USE 2x PERFECT IRON RUNES! Crosses the 300+ ES filter jump ({es_g} -> {es_p} ES, +15-20d!)."
+        ));
+    }
+    if matches!(cat, CAT_ARMOUR | CAT_WEAPON) && meta.sockets >= 2 {
+        let mw_c = prices.greater_iron_rune + prices.masterwork_rune;
+        let perf_c = prices.perfect_iron_rune;
+        if perf_c - mw_c >= 3.0 {
+            let save_d = (perf_c - mw_c) * (meta.sockets as f64) / prices.cpd.max(1.0);
+            warnings.push(format!(
+                "MASTERWORK RUNE ARBITRAGE: Socket Greater Iron Rune + Masterwork Rune ({mw_c:.1}c/ea vs {perf_c:.1}c Perfect Iron) — saves ~{save_d:.2}d on {}S!",
+                meta.sockets
+            ));
+        }
+    }
+    if has_fm_veiled {
+        warnings.push("Pending Forgemark/Bloodmark veil — item is STILL unfractured (can stack more veils or Desecrate before unveiling!).".into());
+    }
+    if unk_weights > 0 {
+        warnings.push(format!(
+            "poe2db.tw marks {unk_weights} mod tiers as weight=unknown on {slot_key} — solver uses uniform prior weights."
+        ));
+    }
+    warnings
+}

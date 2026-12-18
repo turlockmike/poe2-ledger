@@ -109,6 +109,9 @@ pub enum WebCmd {
     OAuthDisconnect,
     OAuthRefreshCharacters,
     OAuthImportCharacter(String),
+    SolveCraftClipboard { depth: u8 },
+    SolveCraftText { text: String, depth: u8 },
+    MarkRepriceDone { id: String },
     Quit,
 }
 
@@ -143,6 +146,7 @@ pub struct CompanionSnapshot {
     pub oauth_username: Option<String>,
     pub oauth_characters: Vec<GggCharacterEntry>,
     pub oauth_busy: bool,
+    pub craft_lab: Option<crate::craft_lab_worker::CraftLabSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]

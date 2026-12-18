@@ -10,12 +10,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod build_worker;
+mod craft_lab_worker;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod gpui_app;
 #[cfg(windows)]
 mod gpui_charts;
+#[cfg(windows)]
+mod gpui_craft_lab;
+#[cfg(windows)]
+mod gpui_merchant;
 mod theme_presets;
 mod web;
 
@@ -624,6 +629,15 @@ fn run_hud_worker(
         build_evt_tx,
     )?;
 
+    let (craft_evt_tx, craft_evt_rx) = mpsc::channel::<craft_lab_worker::CraftLabEvt>();
+    let craft_req_tx = craft_lab_worker::spawn_craft_lab_worker(
+        state_dir.clone(),
+        league.clone(),
+        engine.price_book.chaos_per_div,
+        engine.price_book.ex_per_div,
+        craft_evt_tx,
+    )?;
+
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::new(ScanKey::parse(&engine.settings.scan_key));
     let mut win_tracker = WindowTracker::new();
@@ -658,6 +672,7 @@ fn run_hud_worker(
         if shutdown_flag.load(Ordering::Acquire) {
             tracing::info!("shutting down poe2-ledger worker via shutdown flag");
             let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
+            let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::Shutdown);
             if let Some(h) = &mut hud {
                 h.clear();
             }
@@ -686,6 +701,11 @@ fn run_hud_worker(
                 if !cached.by_name.is_empty() {
                     engine.apply_price_book(cached);
                 }
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetLeague(league.clone()));
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
+                    chaos_per_div: engine.price_book.chaos_per_div,
+                    ex_per_div: engine.price_book.ex_per_div,
+                });
                 let _ = engine.settings.save_atomic(&settings_path);
                 try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
                 last_price_refresh = Instant::now();
@@ -699,6 +719,10 @@ fn run_hud_worker(
         // Apply fresh price book with automatic repricing of saved stash + inventory
         while let Ok(book) = price_rx.try_recv() {
             if engine.apply_price_book(book) {
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
+                    chaos_per_div: engine.price_book.chaos_per_div,
+                    ex_per_div: engine.price_book.ex_per_div,
+                });
                 tracing::info!(
                     league = %engine.price_book.league,
                     items = engine.price_book.by_name.len(),
@@ -819,6 +843,12 @@ fn run_hud_worker(
                         if !cached.by_name.is_empty() {
                             engine.apply_price_book(cached);
                         }
+                        let _ = craft_req_tx
+                            .send(craft_lab_worker::CraftLabReq::SetLeague(league.clone()));
+                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
+                            chaos_per_div: engine.price_book.chaos_per_div,
+                            ex_per_div: engine.price_book.ex_per_div,
+                        });
                         if !available_leagues.iter().any(|l| l == &league) {
                             available_leagues.push(league.clone());
                         }
@@ -880,9 +910,32 @@ fn run_hud_worker(
                 WebCmd::OAuthImportCharacter(name) => {
                     let _ = build_req_tx.send(build_worker::BuildReq::OAuthImportCharacter(name));
                 }
+                WebCmd::SolveCraftClipboard { depth } => {
+                    let text = read_clipboard_text().unwrap_or_default();
+                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                        item_text: text,
+                        depth,
+                        include_mdp: true,
+                        auto_triggered: false,
+                    });
+                }
+                WebCmd::SolveCraftText { text, depth } => {
+                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                        item_text: text,
+                        depth,
+                        include_mdp: true,
+                        auto_triggered: false,
+                    });
+                }
+                WebCmd::MarkRepriceDone { id } => {
+                    if let Err(e) = toggle_reprice_done_atomic(&state_dir, &league, &id) {
+                        tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");
+                    }
+                }
                 WebCmd::Quit => {
                     tracing::info!("shutting down poe2-ledger worker");
                     let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
+                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::Shutdown);
                     if let Some(h) = &mut hud {
                         h.clear();
                     }
@@ -951,76 +1004,83 @@ fn run_hud_worker(
                     }
                     last_snap_sync = Instant::now() - Duration::from_secs(5);
                 }
-                HotkeyAction::CheckRareClipboard
-                    if poe_in_front && engine.settings.enable_rare_check =>
-                {
+                HotkeyAction::CheckRareClipboard if poe_in_front => {
                     if let Some(txt) = read_clipboard_text()
                         && let Some(item) = parse_clipboard_item(&txt)
-                        && rare_check_in_flight
-                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                            .is_ok()
                     {
-                        let trade_bg = Arc::clone(&trade);
-                        let lg_bg = league.clone();
-                        let book_bg = engine.price_book.clone();
-                        let in_person = engine.settings.trade_in_person;
-                        let eff_pob2_exe = pob2_exe.clone().or_else(|| {
-                            engine
-                                .settings
-                                .pob2_exe
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .map(PathBuf::from)
+                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                            item_text: txt.clone(),
+                            depth: 3,
+                            include_mdp: true,
+                            auto_triggered: true,
                         });
-                        let eff_build_xml = build_xml.clone().or_else(|| {
-                            engine
-                                .settings
-                                .pob2_build_xml
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .map(PathBuf::from)
-                        });
-                        let flag_bg = Arc::clone(&rare_check_in_flight);
-                        let spawn_res = std::thread::Builder::new()
-                            .name("poe2-rare-check".into())
-                            .spawn(move || {
-                                let _guard = AtomicFlagGuard {
-                                    flag: flag_bg,
-                                    value_on_drop: false,
-                                };
-                                tracing::info!(
-                                    rarity = %item.rarity,
-                                    base = %item.base_type,
-                                    "checking rare item in background"
-                                );
-                                let q = build_rare_trade_query(&item, 10, in_person);
-                                match trade_bg.query_price(&lg_bg, &q, &book_bg) {
-                                    Ok(Some(quote)) => tracing::info!(
-                                        divine = quote.divine,
-                                        listings = quote.total_listings,
-                                        "trade2 rare estimate"
-                                    ),
-                                    Ok(None) => tracing::info!("trade2 returned no rare listings"),
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "trade2 rare price query failed")
-                                    }
-                                }
-                                if let (Some(exe), Some(xml)) = (&eff_pob2_exe, &eff_build_xml) {
-                                    match evaluate_pob2_upgrade(exe, xml, &txt) {
-                                        Ok(delta) => tracing::info!(
-                                            summary = %delta.summary,
-                                            "pob2-core upgrade delta"
-                                        ),
-                                        Err(e) => tracing::warn!(
-                                            error = %e,
-                                            "pob2-core upgrade evaluation failed"
-                                        ),
-                                    }
-                                }
+                        if engine.settings.enable_rare_check
+                            && rare_check_in_flight
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                                .is_ok()
+                        {
+                            let trade_bg = Arc::clone(&trade);
+                            let lg_bg = league.clone();
+                            let book_bg = engine.price_book.clone();
+                            let in_person = engine.settings.trade_in_person;
+                            let eff_pob2_exe = pob2_exe.clone().or_else(|| {
+                                engine
+                                    .settings
+                                    .pob2_exe
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .map(PathBuf::from)
                             });
-                        if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn rare check thread");
-                            rare_check_in_flight.store(false, Ordering::Release);
+                            let eff_build_xml = build_xml.clone().or_else(|| {
+                                engine
+                                    .settings
+                                    .pob2_build_xml
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .map(PathBuf::from)
+                            });
+                            let flag_bg = Arc::clone(&rare_check_in_flight);
+                            let spawn_res = std::thread::Builder::new()
+                                .name("poe2-rare-check".into())
+                                .spawn(move || {
+                                    let _guard = AtomicFlagGuard {
+                                        flag: flag_bg,
+                                        value_on_drop: false,
+                                    };
+                                    tracing::info!(
+                                        rarity = %item.rarity,
+                                        base = %item.base_type,
+                                        "checking rare item in background"
+                                    );
+                                    let q = build_rare_trade_query(&item, 10, in_person);
+                                    match trade_bg.query_price(&lg_bg, &q, &book_bg) {
+                                        Ok(Some(quote)) => tracing::info!(
+                                            divine = quote.divine,
+                                            listings = quote.total_listings,
+                                            "trade2 rare estimate"
+                                        ),
+                                        Ok(None) => tracing::info!("trade2 returned no rare listings"),
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "trade2 rare price query failed")
+                                        }
+                                    }
+                                    if let (Some(exe), Some(xml)) = (&eff_pob2_exe, &eff_build_xml) {
+                                        match evaluate_pob2_upgrade(exe, xml, &txt) {
+                                            Ok(delta) => tracing::info!(
+                                                summary = %delta.summary,
+                                                "pob2-core upgrade delta"
+                                            ),
+                                            Err(e) => tracing::warn!(
+                                                error = %e,
+                                                "pob2-core upgrade evaluation failed"
+                                            ),
+                                        }
+                                    }
+                                });
+                            if let Err(e) = spawn_res {
+                                tracing::warn!(error = %e, "failed to spawn rare check thread");
+                                rare_check_in_flight.store(false, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -1099,12 +1159,7 @@ fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::CopyItemObserved { x, y }
-                    if poe_in_front
-                        && enabled
-                        && (engine.settings.enable_ctrl_c_sim
-                            || engine.settings.enable_rare_check) =>
-                {
+                HotkeyAction::CopyItemObserved { x, y } if poe_in_front => {
                     // Allow ~45ms for PoE2 to finish writing the copied item to the clipboard,
                     // then read the clipboard strictly ONCE for this manual Ctrl+C press.
                     pending_ctrl_c = Some((Instant::now() + Duration::from_millis(45), x, y));
@@ -1197,76 +1252,96 @@ fn run_hud_worker(
                 && let Some(txt) = read_clipboard_text()
                 && let Some(item) = parse_clipboard_item(&txt)
             {
+                // 0) Always forward every manual Ctrl+C PoE2 item to the native Craft Lab solver
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                    item_text: txt.clone(),
+                    depth: 3,
+                    include_mdp: true,
+                    auto_triggered: true,
+                });
+
                 // 1) Instant (<1ms) local craft/price guide OR local 1.0 market-comp kNN estimate
-                let craft_book = load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
-                let comp_book =
-                    load_market_comps_cached(&state_dir, &data_dir, &league, &mut market_comps_cache);
-                if let Some(price_card) = build_instant_price_card(&item, craft_book, comp_book, cx, cy)
-                    && let Some(ref win) = current_win
-                    && win.visible_unobstructed
+                if enabled
+                    && (engine.settings.enable_ctrl_c_sim || engine.settings.enable_rare_check)
                 {
-                    let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
-                        card: price_card.clone(),
-                        raw_item_text: txt.clone(),
-                        item_class: item.item_class.clone(),
-                        rarity: item.rarity.clone(),
-                    };
-                    if let Ok(mut snap) = web_snap.lock() {
-                        snap.last_item_sim = Some(price_outcome);
-                    }
-                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                        let view = poe2_core::models::GameView::new(
-                            win.client_box.width,
-                            win.client_box.height,
-                        );
-                        poe2_core::models::HudScene {
-                            screen: win.client_box,
-                            scale: view.scale,
-                            crop_left: view.crop_left,
-                            labels: Vec::new(),
-                            summary_lines: Vec::new(),
-                            summary_anchor: None,
-                            cutouts: Vec::new(),
-                            upgrade_card: None,
-                            theme: engine.settings.theme.clone(),
-                        }
-                    });
-                    scene.upgrade_card = Some(price_card.clone());
-                    if hud.is_none()
-                        && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                    let craft_book =
+                        load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
+                    let comp_book = load_market_comps_cached(
+                        &state_dir,
+                        &data_dir,
+                        &league,
+                        &mut market_comps_cache,
+                    );
+                    if let Some(price_card) =
+                        build_instant_price_card(&item, craft_book, comp_book, cx, cy)
+                        && let Some(ref win) = current_win
+                        && win.visible_unobstructed
                     {
-                        match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
-                            Ok(created) => {
-                                hud = Some(created);
-                                hud_retry_after = None;
+                        let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
+                            card: price_card.clone(),
+                            raw_item_text: txt.clone(),
+                            item_class: item.item_class.clone(),
+                            rarity: item.rarity.clone(),
+                        };
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.last_item_sim = Some(price_outcome);
+                        }
+                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                            let view = poe2_core::models::GameView::new(
+                                win.client_box.width,
+                                win.client_box.height,
+                            );
+                            poe2_core::models::HudScene {
+                                screen: win.client_box,
+                                scale: view.scale,
+                                crop_left: view.crop_left,
+                                labels: Vec::new(),
+                                summary_lines: Vec::new(),
+                                summary_anchor: None,
+                                cutouts: Vec::new(),
+                                upgrade_card: None,
+                                theme: engine.settings.theme.clone(),
                             }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "HUD create failed for price card");
-                                hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                        });
+                        scene.upgrade_card = Some(price_card.clone());
+                        if hud.is_none()
+                            && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                        {
+                            match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
+                                Ok(created) => {
+                                    hud = Some(created);
+                                    hud_retry_after = None;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "HUD create failed for price card");
+                                    hud_retry_after =
+                                        Some(Instant::now() + Duration::from_millis(500));
+                                }
                             }
                         }
-                    }
-                    if let Some(h) = &mut hud {
-                        if let Err(e) = h.draw(&scene) {
-                            tracing::warn!(error = %e, "HUD draw failed for price card");
-                            hud = None;
-                            hud_visible = false;
-                            hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                        } else {
-                            hud_visible = true;
-                            if let Ok(mut snap) = web_snap.lock() {
-                                snap.hud_visible = true;
+                        if let Some(h) = &mut hud {
+                            if let Err(e) = h.draw(&scene) {
+                                tracing::warn!(error = %e, "HUD draw failed for price card");
+                                hud = None;
+                                hud_visible = false;
+                                hud_retry_after =
+                                    Some(Instant::now() + Duration::from_millis(500));
+                            } else {
+                                hud_visible = true;
+                                if let Ok(mut snap) = web_snap.lock() {
+                                    snap.hud_visible = true;
+                                }
+                                tracing::info!(
+                                    slot = %price_card.slot,
+                                    headline = ?price_card.price_headline,
+                                    "drew instant Ctrl+C local price card"
+                                );
                             }
-                            tracing::info!(
-                                slot = %price_card.slot,
-                                headline = ?price_card.price_headline,
-                                "drew instant Ctrl+C local price card"
-                            );
                         }
                     }
                 }
                 // 2) Also trigger optional PoB2 upgrade sim if enabled
-                if engine.settings.enable_ctrl_c_sim {
+                if enabled && engine.settings.enable_ctrl_c_sim {
                     let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
                         item_text: txt,
                         cursor_x: cx,
@@ -1397,6 +1472,15 @@ fn run_hud_worker(
                         }
                     }
                 }
+            }
+        }
+
+        // Drain Craft Lab solver snapshots into companion state
+        while let Ok(craft_lab_worker::CraftLabEvt::Snapshot(craft_snap)) =
+            craft_evt_rx.try_recv()
+        {
+            if let Ok(mut snap) = web_snap.lock() {
+                snap.craft_lab = Some(*craft_snap);
             }
         }
 
@@ -1739,9 +1823,68 @@ fn build_instant_price_card(
     })
 }
 
+/// Toggle `id` inside the per-league `reprice_sheet.json` `done_ids` array and save atomically.
+fn toggle_reprice_done_atomic(state_dir: &Path, league: &str, id: &str) -> Result<bool> {
+    let path = poe2_core::reprice::reprice_sheet_path(state_dir, league);
+    let raw = std::fs::read_to_string(&path)?;
+    let mut sheet: poe2_core::reprice::RepriceSheet = serde_json::from_str(&raw)?;
+    let added = if let Some(pos) = sheet.done_ids.iter().position(|d| d == id) {
+        sheet.done_ids.remove(pos);
+        false
+    } else {
+        sheet.done_ids.push(id.to_string());
+        true
+    };
+    // Preserve any extra keys in reprice_sheet.json if present, updating only `done_ids`.
+    let serialized = if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(obj) = doc.as_object_mut()
+    {
+        obj.insert("done_ids".to_string(), serde_json::json!(sheet.done_ids));
+        serde_json::to_string_pretty(&doc)?
+    } else {
+        serde_json::to_string_pretty(&sheet)?
+    };
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serialized.as_bytes())?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, serialized.as_bytes())?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_reprice_done_persists_and_preserves_extra_fields() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-ledger-test-reprice-done-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lg_dir = league_state_dir(&dir, "Test League");
+        std::fs::create_dir_all(&lg_dir).unwrap();
+        let path = poe2_core::reprice::reprice_sheet_path(&dir, "Test League");
+        std::fs::write(
+            &path,
+            r#"{"at_utc":"2026-12-18T00:00:00Z","extra_meta":42,"items":[],"done_ids":[]}"#,
+        )
+        .unwrap();
+
+        assert!(toggle_reprice_done_atomic(&dir, "Test League", "item-abc").unwrap());
+        let loaded = poe2_core::reprice::load_reprice_sheet(&dir, "Test League").unwrap();
+        assert_eq!(loaded.done_ids, vec!["item-abc".to_string()]);
+        let raw_after = std::fs::read_to_string(&path).unwrap();
+        assert!(raw_after.contains("\"extra_meta\": 42"));
+
+        assert!(!toggle_reprice_done_atomic(&dir, "Test League", "item-abc").unwrap());
+        let loaded2 = poe2_core::reprice::load_reprice_sheet(&dir, "Test League").unwrap();
+        assert!(loaded2.done_ids.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn validate_data_dir_checks_catalog_json() {

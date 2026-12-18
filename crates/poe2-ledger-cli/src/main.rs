@@ -1,8 +1,14 @@
 //! `poe2-ledger-cli`: Offline PoE2 stash-screenshot analyzer, HUD simulator, poe.ninja price
-//! fetcher, Trade2 `status: securable` price checker, and `runs.jsonl` session profit reporter.
+//! fetcher, Trade2 `status: securable` price checker, `runs.jsonl` session profit reporter,
+//! `craft-solve` Expectimax/MDP crafting solver, and `merchant` 12x12 reprice + playbook desk.
+
+mod craft_solve;
+mod merchant;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
+use merchant::{MerchantArgs, run_merchant};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
@@ -10,7 +16,7 @@ use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
 use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir, migrate_legacy_app_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
@@ -74,6 +80,56 @@ enum Cmd {
         #[arg(long)]
         out_dir: Option<PathBuf>,
     },
+    /// Solve optimal PoE2 1.0 crafting moves for an item via `poe2-craft-solver` (GBDT + Expectimax + optional MDP).
+    CraftSolve {
+        /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
+        #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
+        file: Option<PathBuf>,
+        /// Read raw PoE2 item text from stdin.
+        #[arg(long, conflicts_with = "clipboard")]
+        stdin: bool,
+        /// Read raw PoE2 item text from the OS clipboard.
+        #[arg(long)]
+        clipboard: bool,
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Expectimax search depth (default: 3).
+        #[arg(long, default_value_t = 3)]
+        depth: u8,
+        /// Include exact infinite-horizon MDP policy iteration + 3k Monte Carlo risk rollouts.
+        #[arg(long)]
+        mdp: bool,
+        /// Emit full `poe2_craft_solver::SolveReport` JSON to stdout for AI agents.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect Merchant Tab reprice map (12x12 ASCII grid + actionable cuts) and optional Craft Playbook.
+    Merchant {
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Filter output to a single merchant tab name.
+        #[arg(long)]
+        tab: Option<String>,
+        /// Include `morning_craft_playbook.json` GO/TRAP strategy summary.
+        #[arg(long)]
+        playbook: bool,
+        /// Emit structured JSON to stdout for AI agents.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
+    league
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            Settings::load_with_backup(&state_dir.join("settings.json"))
+                .league
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Conquerors of Wraeclast".into())
+        })
 }
 
 fn default_state_dir() -> PathBuf {
@@ -341,6 +397,59 @@ fn main() -> Result<()> {
             }
             let _ = std::fs::remove_dir_all(&tmp_state);
         }
+        Cmd::CraftSolve {
+            file,
+            stdin,
+            clipboard,
+            league,
+            depth,
+            mdp,
+            json,
+        } => {
+            let input = if let Some(path) = file {
+                ItemInputSource::File(path)
+            } else if stdin {
+                ItemInputSource::Stdin
+            } else if clipboard {
+                ItemInputSource::Clipboard
+            } else {
+                ItemInputSource::Auto
+            };
+            let lg = resolve_league(league, &state_dir);
+            let out = run_craft_solve(&CraftSolveArgs {
+                input,
+                league: lg,
+                state_dir,
+                data_dir: cli.data_dir,
+                depth,
+                mdp,
+                json,
+            })?;
+            print!("{out}");
+            if !out.ends_with('\n') {
+                println!();
+            }
+        }
+        Cmd::Merchant {
+            league,
+            tab,
+            playbook,
+            json,
+        } => {
+            let lg = resolve_league(league, &state_dir);
+            let out = run_merchant(&MerchantArgs {
+                league: lg,
+                state_dir,
+                data_dir: cli.data_dir,
+                tab,
+                playbook,
+                json,
+            })?;
+            print!("{out}");
+            if !out.ends_with('\n') {
+                println!();
+            }
+        }
     }
     Ok(())
 }
@@ -372,6 +481,118 @@ fn draw_rect_outline(
                     img.set(x as usize, y as usize, bgr);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_craft_solve_defaults_and_flags() {
+        let cli = Cli::try_parse_from([
+            "poe2-ledger-cli",
+            "--state-dir",
+            "/tmp/state",
+            "craft-solve",
+            "--file",
+            "item.txt",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--depth",
+            "2",
+            "--mdp",
+            "--json",
+        ])
+        .expect("parse craft-solve");
+
+        assert_eq!(cli.state_dir, Some(PathBuf::from("/tmp/state")));
+        match cli.cmd {
+            Cmd::CraftSolve {
+                file,
+                stdin,
+                clipboard,
+                league,
+                depth,
+                mdp,
+                json,
+            } => {
+                assert_eq!(file, Some(PathBuf::from("item.txt")));
+                assert!(!stdin);
+                assert!(!clipboard);
+                assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert_eq!(depth, 2);
+                assert!(mdp);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_craft_solve_default_depth_and_clipboard() {
+        let cli = Cli::try_parse_from(["poe2-ledger-cli", "craft-solve", "--clipboard"])
+            .expect("parse craft-solve --clipboard");
+        match cli.cmd {
+            Cmd::CraftSolve {
+                file,
+                stdin,
+                clipboard,
+                depth,
+                mdp,
+                json,
+                ..
+            } => {
+                assert!(file.is_none());
+                assert!(!stdin);
+                assert!(clipboard);
+                assert_eq!(depth, 3);
+                assert!(!mdp);
+                assert!(!json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_craft_solve_rejects_conflicting_inputs() {
+        let res = Cli::try_parse_from([
+            "poe2-ledger-cli",
+            "craft-solve",
+            "--file",
+            "a.txt",
+            "--stdin",
+        ]);
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn parse_merchant_args() {
+        let cli = Cli::try_parse_from([
+            "poe2-ledger-cli",
+            "merchant",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--tab",
+            "Boots",
+            "--playbook",
+            "--json",
+        ])
+        .expect("parse merchant");
+        match cli.cmd {
+            Cmd::Merchant {
+                league,
+                tab,
+                playbook,
+                json,
+            } => {
+                assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert_eq!(tab.as_deref(), Some("Boots"));
+                assert!(playbook);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
         }
     }
 }

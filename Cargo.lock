@@ -3999,6 +3999,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "poe2-craft-solver"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "poe2-cv"
 version = "2.0.0-alpha.1"
 dependencies = [
@@ -4018,6 +4026,7 @@ dependencies = [
  "gpui",
  "image",
  "poe2-core",
+ "poe2-craft-solver",
  "poe2-cv",
  "poe2-win",
  "serde",
@@ -4034,8 +4043,10 @@ name = "poe2-ledger-cli"
 version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
+ "arboard",
  "clap",
  "poe2-core",
+ "poe2-craft-solver",
  "poe2-cv",
  "serde",
  "serde_json",

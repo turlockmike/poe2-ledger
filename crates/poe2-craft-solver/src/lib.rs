@@ -1,0 +1,335 @@
+//! Standalone, zero-UI, zero-OS PoE2 1.0 Crafting Expectimax + Infinite-Horizon MDP Solver
+//! and Monotonic Quantile GBDT Item Value Evaluator (`poe2-craft-solver`).
+
+#![forbid(unsafe_code)]
+
+pub mod gbdt;
+pub mod parser;
+pub mod poe2db;
+pub mod solver;
+pub mod state;
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+pub use gbdt::{FEATURE_LABELS, FEATURE_NAMES, GbdtBank, MAX_SLOTS, N_FEATURES, PriceAttr};
+pub use parser::{
+    ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
+    build_visual_plan, parse_poe2_item, resolve_slot_key, state_from_parsed,
+};
+pub use poe2db::{ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb};
+pub use solver::{
+    Action, ActionOutcome, ExpectimaxOutput, MdpSummary, ModPools, ParetoMove, PoolEntry,
+    RawRankedLine, RiskRollout, SolverPrices, run_expectimax, run_mdp,
+};
+pub use state::{
+    CraftState, ItemMeta, ModToken, build_feature_vec, eval_gbdt, eval_piecewise,
+    eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, projected_defences,
+    projected_es, slot_category, slot_key_to_id, slot_key_to_short, slot_max_ps, slot_short_to_id,
+};
+
+/// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
+pub const DEFAULT_VENDOR_MIN_CHAOS: f64 = 2.0;
+
+/// Full crafting evaluation report returned by `CraftSolverEngine::solve_item`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SolveReport {
+    pub engine: String,
+    pub item: String,
+    pub item_name: String,
+    pub base_type: String,
+    pub item_class: String,
+    pub slot_key: String,
+    pub slot_id: u8,
+    pub ilvl: u8,
+    pub quality: u8,
+    pub sockets: u8,
+    pub corrupted: bool,
+    pub slots: String,
+    pub visual_slots: VisualSlots,
+    pub chaos_per_div: f64,
+    pub vendor_for_gold: bool,
+    pub projected_es_greater: i32,
+    pub projected_es_perfect: i32,
+    pub total_dps: f64,
+    pub phys_dps: f64,
+    pub ele_dps: f64,
+    pub current_value_d: f64,
+    pub current_floor_q30_d: f64,
+    pub current_median_q50_d: f64,
+    pub unk_poe2db_weights: usize,
+    pub depth: u8,
+    pub states_evaluated: usize,
+    pub elapsed_ms: f64,
+    pub warnings: Vec<String>,
+    pub eval_attribution: Vec<PriceAttr>,
+    pub ranked_lines: Vec<RankedMove>,
+    pub mdp: Option<MdpSummary>,
+}
+
+/// High-level crafting solver engine holding GBDT weights, `poe2db` mod pools, and currency rates.
+pub struct CraftSolverEngine {
+    gbdt_path: Option<PathBuf>,
+    gbdt_mtime: Option<SystemTime>,
+    bank: Option<GbdtBank>,
+    poe2db_path: Option<PathBuf>,
+    poe2db_mtime: Option<SystemTime>,
+    poe2db: Poe2Db,
+    prices: SolverPrices,
+    vendor_min_c: f64,
+    pool_cache: HashMap<(String, u8), (ModPools, usize)>,
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+impl CraftSolverEngine {
+    /// Load both `eval_trees_1_0.bin` (`POE2TR02`) and `poe2db_1_0.json` from disk.
+    pub fn load(gbdt_path: &Path, poe2db_path: &Path) -> Result<Self, String> {
+        let bank = GbdtBank::load_from_file(gbdt_path)?;
+        let poe2db = Poe2Db::load_from_file(poe2db_path)?;
+        Ok(Self {
+            gbdt_mtime: file_mtime(gbdt_path),
+            gbdt_path: Some(gbdt_path.to_path_buf()),
+            bank: Some(bank),
+            poe2db_mtime: file_mtime(poe2db_path),
+            poe2db_path: Some(poe2db_path.to_path_buf()),
+            poe2db,
+            prices: SolverPrices::default(),
+            vendor_min_c: DEFAULT_VENDOR_MIN_CHAOS,
+            pool_cache: HashMap::new(),
+        })
+    }
+
+    /// Load optional paths (gracefully falling back to piecewise eval / empty pools if missing).
+    /// Call `reload_if_changed()` later to hot-load once files appear or update on disk.
+    pub fn load_optional(gbdt_path: Option<&Path>, poe2db_path: Option<&Path>) -> Self {
+        let (gbdt_pb, gbdt_mtime, bank) = match gbdt_path {
+            Some(p) => match GbdtBank::load_from_file(p) {
+                Ok(b) => (Some(p.to_path_buf()), file_mtime(p), Some(b)),
+                Err(_) => (Some(p.to_path_buf()), None, None),
+            },
+            None => (None, None, None),
+        };
+        let (db_pb, db_mtime, poe2db) = match poe2db_path {
+            Some(p) => match Poe2Db::load_from_file(p) {
+                Ok(db) => (Some(p.to_path_buf()), file_mtime(p), db),
+                Err(_) => (Some(p.to_path_buf()), None, Poe2Db::empty()),
+            },
+            None => (None, None, Poe2Db::empty()),
+        };
+        Self {
+            gbdt_path: gbdt_pb,
+            gbdt_mtime,
+            bank,
+            poe2db_path: db_pb,
+            poe2db_mtime: db_mtime,
+            poe2db,
+            prices: SolverPrices::default(),
+            vendor_min_c: DEFAULT_VENDOR_MIN_CHAOS,
+            pool_cache: HashMap::new(),
+        }
+    }
+
+    /// Construct directly from in-memory components (ideal for unit tests & synthetic fixtures).
+    pub fn from_parts(bank: Option<GbdtBank>, poe2db: Poe2Db, prices: SolverPrices) -> Self {
+        Self {
+            gbdt_path: None,
+            gbdt_mtime: None,
+            bank,
+            poe2db_path: None,
+            poe2db_mtime: None,
+            poe2db,
+            prices,
+            vendor_min_c: DEFAULT_VENDOR_MIN_CHAOS,
+            pool_cache: HashMap::new(),
+        }
+    }
+
+    pub fn prices(&self) -> SolverPrices {
+        self.prices
+    }
+
+    pub fn set_prices(&mut self, prices: SolverPrices) {
+        self.prices = prices;
+    }
+
+    pub fn set_currency_rates(&mut self, chaos_per_div: f64, ex_per_div: f64) {
+        self.prices = SolverPrices::from_currency_rates(chaos_per_div, ex_per_div);
+    }
+
+    pub fn set_vendor_min_chaos(&mut self, min_c: f64) {
+        self.vendor_min_c = min_c.max(0.0);
+    }
+
+    pub fn has_gbdt(&self) -> bool {
+        self.bank.is_some()
+    }
+
+    pub fn has_poe2db(&self) -> bool {
+        !self.poe2db.is_empty()
+    }
+
+    pub fn gbdt_bank(&self) -> Option<&GbdtBank> {
+        self.bank.as_ref()
+    }
+
+    pub fn poe2db(&self) -> &Poe2Db {
+        &self.poe2db
+    }
+
+    /// Hot-reload `eval_trees_1_0.bin` and/or `poe2db_1_0.json` if their mtime changed on disk.
+    /// Returns `true` if either artifact was reloaded.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let mut reloaded = false;
+        if let Some(ref p) = self.gbdt_path {
+            let cur_mt = file_mtime(p);
+            if cur_mt.is_some()
+                && cur_mt != self.gbdt_mtime
+                && let Ok(new_bank) = GbdtBank::load_from_file(p)
+            {
+                self.bank = Some(new_bank);
+                self.gbdt_mtime = cur_mt;
+                reloaded = true;
+            }
+        }
+        if let Some(ref p) = self.poe2db_path {
+            let cur_mt = file_mtime(p);
+            if cur_mt.is_some()
+                && cur_mt != self.poe2db_mtime
+                && let Ok(new_db) = Poe2Db::load_from_file(p)
+            {
+                self.poe2db = new_db;
+                self.poe2db_mtime = cur_mt;
+                self.pool_cache.clear();
+                reloaded = true;
+            }
+        }
+        reloaded
+    }
+
+    /// Parse a pasted PoE2 item using this engine's loaded `Poe2Db`.
+    pub fn parse_item(&self, item_text: &str) -> Result<ParsedItem, String> {
+        parse_poe2_item(item_text, &self.poe2db)
+    }
+
+    /// Solve a pasted PoE2 item (`Ctrl+C` or `Ctrl+Alt+C`), returning ranked crafting lines,
+    /// visual mod slots, leave-one-out price attribution, and optional infinite-horizon MDP risk rollouts.
+    pub fn solve_item(
+        &mut self,
+        item_text: &str,
+        depth: u8,
+        include_mdp: bool,
+    ) -> Result<SolveReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        let (root, meta) = state_from_parsed(&parsed);
+
+        let cache_key = (parsed.slot_key.clone(), meta.ilvl);
+        if !self.pool_cache.contains_key(&cache_key) {
+            let built = self.poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl);
+            self.pool_cache.insert(cache_key.clone(), built);
+        }
+        let (pools, unk_weights) = self.pool_cache.get(&cache_key).unwrap();
+
+        let exp = run_expectimax(root, meta, self.prices, pools, self.bank.as_ref(), depth);
+
+        let mdp = if include_mdp {
+            Some(run_mdp(
+                root,
+                meta,
+                self.prices,
+                pools,
+                self.bank.as_ref(),
+                2500,
+                25,
+                3000,
+            ))
+        } else {
+            None
+        };
+
+        let (visual_slots, ranked_lines) = build_visual_plan(
+            &parsed,
+            &meta,
+            &exp.ranked_lines,
+            self.prices.cpd,
+            self.vendor_min_c,
+        );
+        let vendor_for_gold = ranked_lines
+            .first()
+            .is_some_and(|m| m.target_mode == "vendor");
+
+        let es_g = projected_es(&root, &meta, false);
+        let es_p = projected_es(&root, &meta, true);
+        let warnings = build_item_warnings(
+            &parsed.slot_key,
+            &root,
+            &meta,
+            es_g,
+            es_p,
+            &self.prices,
+            *unk_weights,
+        );
+
+        let x = build_feature_vec(&root, &meta);
+        let eval_attribution = self
+            .bank
+            .as_ref()
+            .map(|b| b.explain_one(meta.slot_id as usize, &x, 6))
+            .unwrap_or_default();
+
+        let (p_cnt, s_cnt) = root.count_ps();
+        let (open_p, open_s) = root.open_ps(meta.slot_id);
+        let (max_p, max_s) = slot_max_ps(meta.slot_id);
+        let item_title = if parsed.name.is_empty() {
+            format!(
+                "{} (i{} | Q{}% | S={})",
+                parsed.base_type, parsed.ilvl, meta.quality, meta.sockets
+            )
+        } else {
+            format!(
+                "{} ({} i{} | Q{}% | S={})",
+                parsed.name, parsed.base_type, parsed.ilvl, meta.quality, meta.sockets
+            )
+        };
+
+        Ok(SolveReport {
+            engine: exp.engine,
+            item: item_title,
+            item_name: parsed.name,
+            base_type: parsed.base_type,
+            item_class: parsed.item_class,
+            slot_key: parsed.slot_key,
+            slot_id: meta.slot_id,
+            ilvl: meta.ilvl,
+            quality: meta.quality,
+            sockets: meta.sockets,
+            corrupted: meta.corrupted,
+            slots: format!("P={p_cnt}/{max_p} (open={open_p}) | S={s_cnt}/{max_s} (open={open_s})"),
+            visual_slots,
+            chaos_per_div: (self.prices.cpd * 100.0).round() * 0.01,
+            vendor_for_gold,
+            projected_es_greater: es_g,
+            projected_es_perfect: es_p,
+            total_dps: parsed.total_dps,
+            phys_dps: parsed.phys_dps,
+            ele_dps: parsed.ele_dps,
+            current_value_d: exp.current_value_d,
+            current_floor_q30_d: exp.current_floor_q30_d,
+            current_median_q50_d: exp.current_median_q50_d,
+            unk_poe2db_weights: *unk_weights,
+            depth,
+            states_evaluated: exp.states_evaluated,
+            elapsed_ms: exp.elapsed_ms,
+            warnings,
+            eval_attribution,
+            ranked_lines,
+            mdp,
+        })
+    }
+}

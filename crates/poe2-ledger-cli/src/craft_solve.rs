@@ -1,0 +1,694 @@
+//! `craft-solve` subcommand: offline / clipboard / stdin PoE2 1.0 crafting solver powered by
+//! `poe2-craft-solver` and cached `poe.ninja` league exchange rates.
+
+use anyhow::{Context, Result, bail};
+use poe2_core::market::NinjaClient;
+use poe2_core::state::league_state_dir;
+use poe2_craft_solver::{CraftSolverEngine, RankedMove, SolveReport, VisualModSlot};
+use std::fmt::Write as _;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
+
+/// Resolved input source for `craft-solve`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemInputSource {
+    File(PathBuf),
+    Stdin,
+    Clipboard,
+    Auto,
+}
+
+/// Parameters for running `craft-solve`.
+#[derive(Debug, Clone)]
+pub struct CraftSolveArgs {
+    pub input: ItemInputSource,
+    pub league: String,
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub depth: u8,
+    pub mdp: bool,
+    pub json: bool,
+}
+
+/// Read raw PoE2 item text from file, stdin, clipboard, or auto-detected source.
+pub fn read_item_text(source: &ItemInputSource) -> Result<String> {
+    let raw = match source {
+        ItemInputSource::File(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read item file {}", path.display()))?,
+        ItemInputSource::Stdin => read_stdin_text()?,
+        ItemInputSource::Clipboard => read_clipboard_text()?,
+        ItemInputSource::Auto => {
+            if !std::io::stdin().is_terminal() {
+                read_stdin_text()?
+            } else {
+                read_clipboard_text().context(
+                    "No --file / --stdin given and stdin is a terminal; failed to read clipboard",
+                )?
+            }
+        }
+    };
+    if raw.trim().is_empty() {
+        bail!("Item text is empty (copy an item in PoE2 with Ctrl+C or pass --file / --stdin)");
+    }
+    Ok(raw)
+}
+
+fn read_stdin_text() -> Result<String> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .context("Failed to read item text from stdin")?;
+    Ok(buf)
+}
+
+fn read_clipboard_text() -> Result<String> {
+    let mut cb = arboard::Clipboard::new().context("Could not open OS clipboard")?;
+    cb.get_text()
+        .context("OS clipboard did not contain text (copy a PoE2 item with Ctrl+C first)")
+}
+
+/// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
+/// `league_state_dir(&state_dir, &league)` first, falling back to `data_dir`.
+pub fn resolve_solver_artifact(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    filename: &str,
+) -> Option<PathBuf> {
+    let league_path = league_state_dir(state_dir, league).join(filename);
+    if league_path.is_file() {
+        return Some(league_path);
+    }
+    let data_path = data_dir.join(filename);
+    if data_path.is_file() {
+        return Some(data_path);
+    }
+    None
+}
+
+/// Execute `craft-solve` and return the formatted stdout string (JSON or terminal readout).
+pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
+    let item_text = read_item_text(&args.input)?;
+
+    let gbdt_path = resolve_solver_artifact(
+        &args.state_dir,
+        &args.data_dir,
+        &args.league,
+        "eval_trees_1_0.bin",
+    );
+    let poe2db_path = resolve_solver_artifact(
+        &args.state_dir,
+        &args.data_dir,
+        &args.league,
+        "poe2db_1_0.json",
+    );
+
+    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+
+    // Apply live cached poe.ninja Divine exchange rates if available (fallback: SolverPrices defaults).
+    let ninja = NinjaClient::new(args.state_dir.join("ninja"));
+    let book = ninja.load_cached_book(&args.league);
+    if book.chaos_per_div > 0.0 || book.ex_per_div > 0.0 {
+        engine.set_currency_rates(book.chaos_per_div, book.ex_per_div);
+    }
+
+    let report = engine
+        .solve_item(&item_text, args.depth, args.mdp)
+        .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?;
+
+    if args.json {
+        format_solve_report_json(&report)
+    } else {
+        Ok(format_solve_report_terminal(&report, &args.league))
+    }
+}
+
+/// Serialize `SolveReport` to pretty JSON for AI agents and scripts.
+pub fn format_solve_report_json(report: &SolveReport) -> Result<String> {
+    serde_json::to_string_pretty(report).context("Failed to serialize SolveReport to JSON")
+}
+
+/// Format a Divine amount cleanly: Chaos below `0.85d`, Divines at or above `0.85d`.
+fn fmt_val(div: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd > 0.0 { cpd } else { 22.5 };
+    if div.abs() < 0.85 {
+        let c = div * eff_cpd;
+        if c.abs() < 10.0 {
+            format!("{c:.1}c")
+        } else {
+            format!("{c:.0}c")
+        }
+    } else {
+        format!("{div:.2}d")
+    }
+}
+
+/// Format a signed Divine delta cleanly (`+1.45d`, `+12c`, `-3.5c`, `0c`).
+fn fmt_signed(div: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd > 0.0 { cpd } else { 22.5 };
+    if div.abs() < 1e-4 {
+        return "0.00d".to_string();
+    }
+    let sign = if div >= 0.0 { "+" } else { "-" };
+    let abs_d = div.abs();
+    if abs_d < 0.85 {
+        let c = abs_d * eff_cpd;
+        if c < 10.0 {
+            format!("{sign}{c:.1}c")
+        } else {
+            format!("{sign}{c:.0}c")
+        }
+    } else {
+        format!("{sign}{abs_d:.2}d")
+    }
+}
+
+fn slot_status_tag(slot: &VisualModSlot) -> &'static str {
+    if slot.empty {
+        "OPEN"
+    } else if slot.fractured {
+        "LOCK"
+    } else if slot.veiled {
+        "VEIL"
+    } else if slot.crafted {
+        "CRFT"
+    } else if slot.desecrated {
+        "DSCR"
+    } else if slot.keep {
+        "KEEP"
+    } else {
+        "DEAD"
+    }
+}
+
+fn format_mod_cell(slot: &VisualModSlot, top: Option<&RankedMove>) -> String {
+    let tag = slot_status_tag(slot);
+    let tier = if slot.tier.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", slot.tier)
+    };
+    let marker = match top {
+        Some(mv) if !mv.target_slot_id.is_empty() && mv.target_slot_id == slot.id => {
+            if mv.target_mode == "add" {
+                " <- CLICK (+FILL)"
+            } else {
+                " <- CLICK"
+            }
+        }
+        _ => "",
+    };
+    format!(
+        "{}{} [{}] {}{}{}",
+        slot.side, slot.slot_num, tag, slot.text, tier, marker
+    )
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() && max_chars >= 3 {
+        let trimmed: String = head.chars().take(max_chars - 3).collect();
+        format!("{trimmed}...")
+    } else {
+        head
+    }
+}
+
+/// Render a crisp terminal readout of a `SolveReport`:
+/// - Header + Sell As-Is value
+/// - Verdict (`#1 Vendor for Gold (<2c)` OR `#1 <short_name> | Click: <target_mod_text> | EV / Net / Cost`)
+/// - 2-column Prefixes | Suffixes mod summary (marking `<- CLICK` on target)
+/// - Top ranked alternatives `#1..#6`
+/// - Price attribution drivers, warnings, and optional exact MDP `p10/p50/p90` risk summary.
+pub fn format_solve_report_terminal(report: &SolveReport, league: &str) -> String {
+    let mut out = String::new();
+    let cpd = report.chaos_per_div;
+    let top = report.ranked_lines.first();
+
+    let _ = writeln!(out, "=== Craft Solve ({league}) ===");
+    let _ = writeln!(
+        out,
+        "Item:   {} | Slot: {} | {}",
+        report.item, report.slot_key, report.slots
+    );
+    let mut stat_parts = vec![
+        format!("Sell As-Is: {}", fmt_val(report.current_value_d, cpd)),
+        format!("q30 Floor: {}", fmt_val(report.current_floor_q30_d, cpd)),
+        format!("1d = {:.1}c", cpd),
+    ];
+    if report.projected_es_greater > 0 {
+        stat_parts.push(format!(
+            "Proj ES: {} (Perf {})",
+            report.projected_es_greater, report.projected_es_perfect
+        ));
+    }
+    if report.total_dps > 0.0 {
+        stat_parts.push(format!("DPS: {:.0}", report.total_dps));
+    }
+    let _ = writeln!(out, "Value:  {}", stat_parts.join(" | "));
+    let _ = writeln!(
+        out,
+        "Engine: {} | depth={} | {} states | {:.1}ms",
+        report.engine, report.depth, report.states_evaluated, report.elapsed_ms
+    );
+
+    // Verdict banner
+    let _ = writeln!(out);
+    if report.vendor_for_gold {
+        let val_c = report.current_value_d * if cpd > 0.0 { cpd } else { 22.5 };
+        let _ = writeln!(
+            out,
+            "VERDICT: #1 Vendor for Gold (<2c) | Est. ~{val_c:.1}c (sell to NPC)"
+        );
+    } else if let Some(mv) = top {
+        let click_part = if mv.target_mod_text.is_empty() {
+            String::new()
+        } else {
+            format!(" | Click: {}", mv.target_mod_text)
+        };
+        let badge_part = if mv.badge.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", mv.badge)
+        };
+        let _ = writeln!(
+            out,
+            "VERDICT: #1 {}{}{} | EV {} | Net {} | Cost {}",
+            mv.short_name,
+            badge_part,
+            click_part,
+            fmt_val(mv.ev_d, cpd),
+            fmt_signed(mv.gain_d, cpd),
+            fmt_val(mv.cost_d, cpd),
+        );
+        if !mv.next_step_short.is_empty() {
+            let _ = writeln!(out, "         Next step: -> {}", mv.next_step_short);
+        }
+    } else {
+        let _ = writeln!(out, "VERDICT: No legal crafting moves found.");
+    }
+
+    // 2-column Prefixes | Suffixes mod summary
+    let _ = writeln!(out);
+    let col_w = 50usize;
+    let p_hdr = if top.is_some_and(|m| m.target_slot_id == "RAND_P") {
+        "PREFIXES (<- RANDOM PREFIX)"
+    } else {
+        "PREFIXES"
+    };
+    let s_hdr = if top.is_some_and(|m| m.target_slot_id == "RAND_S") {
+        "SUFFIXES (<- RANDOM SUFFIX)"
+    } else {
+        "SUFFIXES"
+    };
+    let _ = writeln!(out, "{:<col_w$} | {}", p_hdr, s_hdr);
+    let _ = writeln!(out, "{:-<col_w$}-+-{:-<col_w$}", "", "");
+
+    let rows = report
+        .visual_slots
+        .prefixes
+        .len()
+        .max(report.visual_slots.suffixes.len());
+    for i in 0..rows {
+        let left = report
+            .visual_slots
+            .prefixes
+            .get(i)
+            .map(|s| truncate_chars(&format_mod_cell(s, top), col_w))
+            .unwrap_or_default();
+        let right = report
+            .visual_slots
+            .suffixes
+            .get(i)
+            .map(|s| truncate_chars(&format_mod_cell(s, top), col_w))
+            .unwrap_or_default();
+        let _ = writeln!(out, "{left:<col_w$} | {right}");
+    }
+
+    // Top ranked alternatives #1..#6
+    if !report.ranked_lines.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Top Ranked Options (#1..#6):");
+        let _ = writeln!(
+            out,
+            "  {:<3} {:<26} {:<10} {:>8} {:>9} {:>8}  Target",
+            "#", "Action", "Badge", "EV", "Net", "Cost"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(92));
+        for (idx, mv) in report.ranked_lines.iter().take(6).enumerate() {
+            let rank = format!("#{}", idx + 1);
+            let act = truncate_chars(&mv.short_name, 26);
+            let badge = truncate_chars(&mv.badge, 10);
+            let ev = fmt_val(mv.ev_d, cpd);
+            let net = fmt_signed(mv.gain_d, cpd);
+            let cost = fmt_val(mv.cost_d, cpd);
+            let target = truncate_chars(&mv.target_mod_text, 34);
+            let _ = writeln!(
+                out,
+                "  {rank:<3} {act:<26} {badge:<10} {ev:>8} {net:>9} {cost:>8}  {target}"
+            );
+        }
+    }
+
+    // Leave-one-out price attribution
+    if !report.eval_attribution.is_empty() {
+        let chips: Vec<String> = report
+            .eval_attribution
+            .iter()
+            .take(5)
+            .map(|a| format!("{} ({})", a.label, fmt_signed(a.delta_d, cpd)))
+            .collect();
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Price Drivers: {}", chips.join(", "));
+    }
+
+    // Warnings
+    if !report.warnings.is_empty() {
+        let _ = writeln!(out);
+        for w in &report.warnings {
+            let _ = writeln!(out, "WARN: {w}");
+        }
+    }
+
+    // Optional infinite-horizon MDP + 3k risk rollouts
+    if let Some(ref mdp) = report.mdp {
+        let r = &mdp.rollout;
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "MDP (Infinite-Horizon, {} states, {} iters, {:.1}ms):",
+            mdp.states_in_mdp, mdp.policy_iterations, mdp.elapsed_ms
+        );
+        let _ = writeln!(
+            out,
+            "  Optimal EV: {} | Floor q30: {} | Exp Spend: {} | Std: {}",
+            fmt_val(mdp.optimal_ev_d, cpd),
+            fmt_val(mdp.optimal_floor_ev_d, cpd),
+            fmt_val(mdp.optimal_exp_spend_d, cpd),
+            fmt_val(mdp.optimal_std_d, cpd),
+        );
+        let _ = writeln!(
+            out,
+            "  Risk (3k rollouts): p10 {} | p50 {} | p90 {} | Spend p50/p90 {}/{} | Exit p90 {} | >=30d {:.1}%",
+            fmt_signed(r.p10_net_d, cpd),
+            fmt_signed(r.p50_net_d, cpd),
+            fmt_signed(r.p90_net_d, cpd),
+            fmt_val(r.p50_spend_d, cpd),
+            fmt_val(r.p90_spend_d, cpd),
+            fmt_val(r.p90_exit_d, cpd),
+            r.pct_hit_30d,
+        );
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_craft_solver::{MdpSummary, Poe2Db, RiskRollout, SolverPrices, VisualSlots};
+
+    fn sample_report(vendor: bool, with_mdp: bool) -> SolveReport {
+        let p_slots = vec![
+            VisualModSlot {
+                id: "P0".into(),
+                side: "P".into(),
+                slot_num: 1,
+                empty: false,
+                text: "35% Move Speed".into(),
+                full_text: "35% increased Movement Speed".into(),
+                tier: "T1".into(),
+                ilvl: 82,
+                val: 35,
+                status: "fractured".into(),
+                keep: true,
+                fractured: true,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+            VisualModSlot {
+                id: "P1".into(),
+                side: "P".into(),
+                slot_num: 2,
+                empty: false,
+                text: "+48 Max ES".into(),
+                full_text: "+48 to maximum Energy Shield".into(),
+                tier: "T1".into(),
+                ilvl: 60,
+                val: 48,
+                status: "keep".into(),
+                keep: true,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+            VisualModSlot {
+                id: "P2".into(),
+                side: "P".into(),
+                slot_num: 3,
+                empty: false,
+                text: "+18 Max Life".into(),
+                full_text: "+18 to maximum Life".into(),
+                tier: "T7".into(),
+                ilvl: 12,
+                val: 18,
+                status: "dead".into(),
+                keep: false,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+        ];
+        let s_slots = vec![
+            VisualModSlot {
+                id: "S0".into(),
+                side: "S".into(),
+                slot_num: 1,
+                empty: false,
+                text: "+38% Fire Res".into(),
+                full_text: "+38% to Fire Resistance".into(),
+                tier: "T2".into(),
+                ilvl: 50,
+                val: 38,
+                status: "keep".into(),
+                keep: true,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+            VisualModSlot {
+                id: "S1".into(),
+                side: "S".into(),
+                slot_num: 2,
+                empty: true,
+                text: "Open Slot".into(),
+                full_text: String::new(),
+                tier: String::new(),
+                ilvl: 0,
+                val: 0,
+                status: "open".into(),
+                keep: false,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+            VisualModSlot {
+                id: "S2".into(),
+                side: "S".into(),
+                slot_num: 3,
+                empty: true,
+                text: "Open Slot".into(),
+                full_text: String::new(),
+                tier: String::new(),
+                ilvl: 0,
+                val: 0,
+                status: "open".into(),
+                keep: false,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            },
+        ];
+
+        let ranked_lines = if vendor {
+            vec![RankedMove {
+                action: "STOP".into(),
+                kind: "STOP".into(),
+                short_name: "Vendor for Gold".into(),
+                badge: "< 2c".into(),
+                cost_d: 0.0,
+                ev_d: 0.05,
+                floor_ev_d: Some(0.03),
+                gain_d: 0.0,
+                exp_total_spend_d: Some(0.0),
+                std_d: Some(0.0),
+                target_slot_id: String::new(),
+                target_mod_text: "Worth ~1.1c — sell to NPC for Gold".into(),
+                target_mode: "vendor".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            }]
+        } else {
+            vec![
+                RankedMove {
+                    action: "Incurable Hide (P3)".into(),
+                    kind: "HIDE_35".into(),
+                    short_name: "Incurable Hide".into(),
+                    badge: "VEIL".into(),
+                    cost_d: 0.35,
+                    ev_d: 18.40,
+                    floor_ev_d: Some(14.10),
+                    gain_d: 5.20,
+                    exp_total_spend_d: Some(1.80),
+                    std_d: Some(4.10),
+                    target_slot_id: "P2".into(),
+                    target_mod_text: "+18 Max Life (T7)".into(),
+                    target_mode: "remove".into(),
+                    next_step_short: "Unveil".into(),
+                    outcomes: Vec::new(),
+                },
+                RankedMove {
+                    action: "STOP".into(),
+                    kind: "STOP".into(),
+                    short_name: "Sell As-Is".into(),
+                    badge: "DONE".into(),
+                    cost_d: 0.0,
+                    ev_d: 13.20,
+                    floor_ev_d: Some(10.50),
+                    gain_d: 0.0,
+                    exp_total_spend_d: Some(0.0),
+                    std_d: Some(0.0),
+                    target_slot_id: String::new(),
+                    target_mod_text: "Ready to list".into(),
+                    target_mode: "none".into(),
+                    next_step_short: String::new(),
+                    outcomes: Vec::new(),
+                },
+            ]
+        };
+
+        SolveReport {
+            engine: "Rust Expectimax + GBDT".into(),
+            item: "Ghoul Road (Sekhema Sandals i82 | Q20% | S=2)".into(),
+            item_name: "Ghoul Road".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            slots: "P=3/3 (open=0) | S=1/3 (open=2)".into(),
+            visual_slots: VisualSlots {
+                prefixes: p_slots,
+                suffixes: s_slots,
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 22.5,
+            vendor_for_gold: vendor,
+            projected_es_greater: 265,
+            projected_es_perfect: 290,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: if vendor { 0.05 } else { 13.20 },
+            current_floor_q30_d: if vendor { 0.03 } else { 10.50 },
+            current_median_q50_d: if vendor { 0.05 } else { 13.20 },
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 412,
+            elapsed_ms: 8.4,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines,
+            mdp: if with_mdp {
+                Some(MdpSummary {
+                    engine: "Rust MDP".into(),
+                    current_value_d: 13.20,
+                    current_floor_q30_d: 10.50,
+                    optimal_ev_d: 19.10,
+                    optimal_floor_ev_d: 15.00,
+                    optimal_exp_spend_d: 2.15,
+                    optimal_std_d: 5.40,
+                    states_in_mdp: 380,
+                    policy_iterations: 4,
+                    elapsed_ms: 14.2,
+                    rollout: RiskRollout {
+                        p10_net_d: 11.20,
+                        p50_net_d: 18.60,
+                        p90_net_d: 31.40,
+                        p50_spend_d: 1.90,
+                        p90_spend_d: 4.50,
+                        p90_exit_d: 34.00,
+                        pct_hit_30d: 18.5,
+                    },
+                    pareto_frontier: Vec::new(),
+                    ranked_lines: Vec::new(),
+                })
+            } else {
+                None
+            },
+        }
+    }
+
+    #[test]
+    fn terminal_format_marks_click_target_and_mdp_risk() {
+        let rep = sample_report(false, true);
+        let text = format_solve_report_terminal(&rep, "Conquerors of Wraeclast");
+        assert!(text.contains("VERDICT: #1 Incurable Hide [VEIL] | Click: +18 Max Life (T7)"));
+        assert!(text.contains("P3 [DEAD] +18 Max Life T7 <- CLICK"));
+        assert!(text.contains("PREFIXES"));
+        assert!(text.contains("SUFFIXES"));
+        assert!(text.contains("Risk (3k rollouts): p10 +11.20d | p50 +18.60d | p90 +31.40d"));
+    }
+
+    #[test]
+    fn terminal_format_shows_vendor_for_gold_verdict() {
+        let rep = sample_report(true, false);
+        let text = format_solve_report_terminal(&rep, "Conquerors of Wraeclast");
+        assert!(text.contains("#1 Vendor for Gold (<2c)"));
+    }
+
+    #[test]
+    fn json_format_roundtrips_solve_report() {
+        let rep = sample_report(false, true);
+        let raw = format_solve_report_json(&rep).expect("serialize SolveReport");
+        let parsed: SolveReport = serde_json::from_str(&raw).expect("deserialize SolveReport");
+        assert_eq!(parsed.slot_key, "Boots (INT)");
+        assert_eq!(parsed.ranked_lines.len(), 2);
+        assert!(parsed.mdp.is_some());
+    }
+
+    #[test]
+    fn engine_solves_sample_clipboard_item_without_disk_artifacts() {
+        let item_txt = "\
+Item Class: Boots
+Rarity: Rare
+Storm Stride
+Sekhema Sandals
+--------
+Energy Shield: 195 (augmented)
+--------
+Item Level: 82
+--------
+35% increased Movement Speed
++48 to maximum Energy Shield
++35% to Fire Resistance";
+        let mut engine = CraftSolverEngine::from_parts(None, Poe2Db::empty(), SolverPrices::default());
+        let rep = engine.solve_item(item_txt, 2, false).expect("solve item");
+        let json = format_solve_report_json(&rep).expect("json");
+        assert!(json.contains("\"slot_key\": \"Boots (INT)\""));
+        let term = format_solve_report_terminal(&rep, "Conquerors of Wraeclast");
+        assert!(term.contains("Sekhema Sandals"));
+        assert!(term.contains("PREFIXES"));
+    }
+}

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/poe2-cv",
     "crates/poe2-core",
+    "crates/poe2-craft-solver",
     "crates/poe2-win",
     "crates/poe2-ledger",
     "crates/poe2-ledger-cli",
@@ -18,6 +19,7 @@ authors = ["turlockmike"]
 [workspace.dependencies]
 poe2-cv = { path = "crates/poe2-cv" }
 poe2-core = { path = "crates/poe2-core" }
+poe2-craft-solver = { path = "crates/poe2-craft-solver" }
 poe2-win = { path = "crates/poe2-win" }
 
 anyhow = "1.0"
@@ -47,4 +49,7 @@ strip = "symbols"
 opt-level = 3
 
 [profile.release.package.poe2-core]
+opt-level = 3
+
+[profile.release.package.poe2-craft-solver]
 opt-level = 3

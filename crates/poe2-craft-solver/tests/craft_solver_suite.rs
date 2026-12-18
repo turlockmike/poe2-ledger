@@ -1,0 +1,572 @@
+//! Comprehensive integration & parity test suite for `poe2-craft-solver`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use poe2_craft_solver::gbdt::N_FEATURES;
+use poe2_craft_solver::state::*;
+use poe2_craft_solver::*;
+
+/// Build a valid `POE2TR02` binary buffer in memory for deterministic hermetic testing.
+/// Each slot entry is `(slot_id, q25_baseline, q50_baseline, split_feature, split_thr, left_delta, right_delta)`.
+fn build_synthetic_poe2tr02(entries: &[(u32, f64, f64, u8, f64, f64, f64)]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"POE2TR02");
+    buf.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&(N_FEATURES as u32).to_le_bytes());
+
+    for &(slot_id, b25, b50, feat, thr, left_v, right_v) in entries {
+        buf.extend_from_slice(&slot_id.to_le_bytes());
+        for baseline in [b25, b50] {
+            buf.extend_from_slice(&baseline.to_le_bytes());
+            buf.extend_from_slice(&1u32.to_le_bytes()); // 1 tree
+            buf.extend_from_slice(&3u32.to_le_bytes()); // 3 nodes: root + 2 leaves
+            buf.extend_from_slice(&0u32.to_le_bytes()); // root offset = 0
+
+            // Node 0: split node (is_leaf=0, feat, pad, pad, left=1, right=2, thr)
+            buf.push(0);
+            buf.push(feat);
+            buf.push(0);
+            buf.push(0);
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&2u32.to_le_bytes());
+            buf.extend_from_slice(&thr.to_le_bytes());
+
+            // Node 1: left leaf
+            buf.push(1);
+            buf.push(0);
+            buf.push(0);
+            buf.push(0);
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&left_v.to_le_bytes());
+
+            // Node 2: right leaf
+            buf.push(1);
+            buf.push(0);
+            buf.push(0);
+            buf.push(0);
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&right_v.to_le_bytes());
+        }
+    }
+    buf
+}
+
+fn build_synthetic_poe2db() -> Poe2Db {
+    let json = r#"{
+      "_meta": {"version": "synthetic"},
+      "Boots (INT)": {
+        "prefix": [
+          {
+            "family": "MovementVelocity",
+            "tiers": [
+              {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"},
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "30% increased Movement Speed", "name": "Cheetah's"}
+            ]
+          },
+          {
+            "family": "BaseLocalDefences",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Resplendent"},
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(38—47) to maximum Energy Shield", "name": "Incandescent"}
+            ]
+          },
+          {
+            "family": "DefencesPercent",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(80—100)% increased Energy Shield", "name": "Unassailable"}
+            ]
+          },
+          {
+            "family": "IncreasedLife",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(140—159) to maximum Life", "name": "Athlete's"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tiers": [
+              {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(80—95) to maximum Mana", "name": "Aqua"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+            ]
+          },
+          {
+            "family": "ColdResistance",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(31—35)% to Cold Resistance", "name": "of the Polar Bear"}
+            ]
+          },
+          {
+            "family": "LifeRegeneration",
+            "tiers": [
+              {"ilvl": 28, "weight": 1000, "weight_known": true, "str": "(4.0—6.0) Life Regeneration per second", "name": "of the Newt"}
+            ]
+          }
+        ]
+      },
+      "Ring": {
+        "prefix": [
+          {
+            "family": "IncreasedLife",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"},
+              {"ilvl": 8, "weight": 1000, "weight_known": true, "str": "+(10—19) to maximum Life", "name": "Lizard's"}
+            ]
+          },
+          {
+            "family": "LightRadius",
+            "tiers": [
+              {"ilvl": 12, "weight": 1000, "weight_known": true, "str": "+12 to Light Radius", "name": "Shining"}
+            ]
+          },
+          {
+            "family": "Accuracy",
+            "tiers": [
+              {"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+18 to Accuracy Rating", "name": "Sturdy"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "LifeRegeneration",
+            "tiers": [
+              {"ilvl": 12, "weight": 1000, "weight_known": true, "str": "2.1 Life Regeneration per second", "name": "of the Newt"}
+            ]
+          },
+          {
+            "family": "Strength",
+            "tiers": [
+              {"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+7 to Strength", "name": "of the Brute"}
+            ]
+          },
+          {
+            "family": "ReducedAttrReq",
+            "tiers": [
+              {"ilvl": 15, "weight": 1000, "weight_known": true, "str": "15% reduced Attribute Requirements", "name": "of the Worthy"}
+            ]
+          }
+        ]
+      },
+      "Wand": {
+        "prefix": [
+          {
+            "family": "SpellSkills",
+            "tiers": [
+              {"ilvl": 72, "weight": 500, "weight_known": true, "str": "+3 to Level of all Chaos Spell Skills", "name": "Cataclysmic"}
+            ]
+          },
+          {
+            "family": "GainExtraLight",
+            "tiers": [
+              {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Gain (28—30)% of Damage as Extra Lightning Damage", "name": "Stormbound"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(150—164) to maximum Mana", "name": "Blue"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "SpellCrit",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(54—59)% increased Critical Hit Chance for Spells", "name": "of Ruin"}
+            ]
+          }
+        ]
+      },
+      "Bow": {
+        "prefix": [
+          {
+            "family": "PhysPct",
+            "tiers": [
+              {"ilvl": 78, "weight": 500, "weight_known": true, "str": "(200—220)% increased Physical Damage", "name": "Tyrannical"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "ProjSkills",
+            "tiers": [
+              {"ilvl": 81, "weight": 250, "weight_known": true, "str": "+4 to Level of all Projectile Skills", "name": "of Mastery"}
+            ]
+          },
+          {
+            "family": "AttackSpeed",
+            "tiers": [
+              {"ilvl": 77, "weight": 1000, "weight_known": true, "str": "(20—24)% increased Attack Speed", "name": "of Celebration"}
+            ]
+          }
+        ]
+      }
+    }"#;
+    Poe2Db::load_from_str(json).expect("synthetic poe2db parses")
+}
+
+#[test]
+fn test_1_eagle_road_boot_visual_slots_and_target_ids() {
+    let boot_txt = concat!(
+        "Item Class: Boots\nRarity: Rare\nEagle Road\nSekhema Sandals\n--------\n",
+        "Energy Shield: 83\nItem Level: 81\n--------\n",
+        "{ Prefix Modifier \"Aqua\" (Tier: 4) — Mana }\n+87(80-95) to maximum Mana\n",
+        "{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }\n+142(140-159) to maximum Life\n",
+        "{ Prefix Modifier \"Cheetah's\" (Tier: 2) — Speed }\n30% increased Movement Speed\n",
+        "{ Suffix Modifier \"of the Polar Bear\" (Tier: 3) — Cold, Resistance }\n+34(31-35)% to Cold Resistance\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 6) — Life }\n5.2 Life Regeneration per second\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 2) — Fire, Resistance }\n+38(36-40)% to Fire Resistance\n",
+    );
+
+    let bin = build_synthetic_poe2tr02(&[(SLOT_BOOTS as u32, 0.4, 0.7, 0, 200.0, 0.0, 1.8)]);
+    let bank = GbdtBank::load_from_bytes(&bin).expect("load synthetic bank");
+    let pdb = build_synthetic_poe2db();
+    let mut engine = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+
+    let report = engine
+        .solve_item(boot_txt, 2, true)
+        .expect("Eagle Road boot solves cleanly");
+
+    assert_eq!(report.slot_key, "Boots (INT)");
+    assert_eq!(report.visual_slots.prefixes.len(), 3);
+    assert_eq!(report.visual_slots.suffixes.len(), 3);
+    assert_eq!(report.visual_slots.max_p, 3);
+    assert_eq!(report.visual_slots.max_s, 3);
+
+    // Exact item display order preserved (NOT canonicalized!)
+    assert!(report.visual_slots.prefixes[0].text.contains("Max Mana"));
+    assert_eq!(report.visual_slots.prefixes[0].status, "dead");
+    assert!(report.visual_slots.prefixes[2].text.contains("Move Speed"));
+    assert_eq!(report.visual_slots.prefixes[2].status, "keep");
+    assert!(report.visual_slots.suffixes[1].text.contains("Life Regen/s"));
+    assert_eq!(report.visual_slots.suffixes[1].status, "dead");
+
+    let by_kind: HashMap<&str, &RankedMove> = report
+        .ranked_lines
+        .iter()
+        .map(|ln| (ln.kind.as_str(), ln))
+        .collect();
+
+    let eldra = by_kind.get("ELDRA").expect("ELDRA action present");
+    assert_eq!(eldra.target_slot_id, "S1");
+    assert!(eldra.target_mod_text.contains("Life Regen/s"));
+    assert_eq!(eldra.short_name, "Bloodvial of Eldra");
+    assert_eq!(eldra.target_mode, "remove");
+
+    let hide = by_kind.get("HIDE_35").expect("HIDE_35 action present");
+    assert_eq!(hide.target_slot_id, "P0");
+    assert!(hide.target_mod_text.contains("Max Mana"));
+    assert_eq!(hide.short_name, "Incurable Hide");
+    assert_eq!(hide.target_mode, "remove");
+
+    let stop = by_kind.get("STOP").expect("STOP action present");
+    assert_eq!(stop.short_name, "Sell As-Is");
+
+    // Verify MDP summary populated when include_mdp = true
+    let mdp = report.mdp.as_ref().expect("MDP summary present");
+    assert!(mdp.states_in_mdp >= 1);
+    assert!(!mdp.ranked_lines.is_empty());
+}
+
+#[test]
+fn test_2_chaos_only_wand_corruption_song_anti_synergy() {
+    let wand_txt = concat!(
+        "Item Class: Wands\nRarity: Rare\nCorruption Song\nAttuned Wand\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Prefix Modifier \"Stormbound\" (Tier: 1) }\nGain 29(28-30)% of Damage as Extra Lightning Damage\n",
+        "{ Prefix Modifier \"Cataclysmic\" (Tier: 2) }\n+3 to Level of all Chaos Spell Skills\n",
+        "{ Prefix Modifier \"Blue\" (Tier: 1) }\n+155(150-164) to maximum Mana\n",
+        "{ Suffix Modifier \"of Ruin\" (Tier: 2) }\n58(54-59)% increased Critical Hit Chance for Spells\n",
+    );
+
+    let pdb = build_synthetic_poe2db();
+    let parsed = parse_poe2_item(wand_txt, &pdb).expect("parse Corruption Song");
+    assert_eq!(parsed.slot_key, "Wand");
+
+    let (st, meta) = state_from_parsed(&parsed);
+    let x = build_feature_vec(&st, &meta);
+
+    // +3 Chaos Spell * 0.75 -> round(2.25) = 2
+    assert_eq!(x[15] as i32, 2, "Chaos-only spell_lvl scaled 0.75x");
+    // Gain 29% Extra Lightning -> raw 29*1.5=44 -> scaled *0.20 = 9
+    assert_eq!(x[18] as i32, 9, "Extra Lightning scaled 0.20x on Chaos wand");
+    // 58% Spell Crit * 0.50 -> 29
+    assert_eq!(x[22] as i32, 29, "Spell Crit scaled 0.50x on Chaos wand");
+    // +155 Mana untouched
+    assert_eq!(x[4] as i32, 155);
+
+    // Contrast: +3 All Spell Skills wand must NOT apply Chaos-only anti-synergy discount!
+    let all_spell_wand = wand_txt.replace("Chaos Spell Skills", "Spell Skills");
+    let parsed_all = parse_poe2_item(&all_spell_wand, &pdb).expect("parse All-Spell wand");
+    let (st_all, meta_all) = state_from_parsed(&parsed_all);
+    let x_all = build_feature_vec(&st_all, &meta_all);
+    assert_eq!(x_all[15] as i32, 3);
+    assert_eq!(x_all[18] as i32, 44);
+    assert_eq!(x_all[22] as i32, 58);
+}
+
+#[test]
+fn test_3_high_dps_bow_723_dps_parsing_and_passthrough() {
+    let bow_txt = concat!(
+        "Item Class: Bows\nRarity: Rare\nGale String\nGemini Bow\n--------\n",
+        "Quality: +20% (augmented)\n",
+        "Physical Damage: 240-440 (augmented)\n",
+        "Elemental Damage: 60-120 (augmented)\n",
+        "Attacks per Second: 1.68 (augmented)\n",
+        "Sockets: S S\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Tyrannical\" (Tier: 1) }\n210% increased Physical Damage\n",
+        "{ Suffix Modifier \"of Mastery\" (Tier: 1) }\n+4 to Level of all Projectile Skills\n",
+        "{ Suffix Modifier \"of Celebration\" (Tier: 1) }\n22% increased Attack Speed\n",
+    );
+
+    let pdb = build_synthetic_poe2db();
+    let parsed = parse_poe2_item(bow_txt, &pdb).expect("parse high-DPS bow");
+    // Phys avg = 340 * 1.68 = 571.2, Ele avg = 90 * 1.68 = 151.2, Total = 722.4 (~723 DPS)
+    assert!((parsed.phys_dps - 571.2).abs() < 0.2, "phys_dps={}", parsed.phys_dps);
+    assert!((parsed.ele_dps - 151.2).abs() < 0.2, "ele_dps={}", parsed.ele_dps);
+    assert!((parsed.total_dps - 722.4).abs() < 0.2, "total_dps={}", parsed.total_dps);
+
+    let (st, meta) = state_from_parsed(&parsed);
+    assert_eq!(meta.slot_id, SLOT_BOW);
+    assert_eq!(meta.sockets, 2);
+    // Direct DPS passthrough into es_q20 / ev_q20 / ar_q20!
+    assert_eq!(projected_es(&st, &meta, true), parsed.total_dps.round() as i32);
+    let x = build_feature_vec(&st, &meta);
+    assert_eq!(x[0] as i32, 722);
+    assert_eq!(x[1] as i32, 571);
+    assert_eq!(x[2] as i32, 151);
+    assert_eq!(x[16] as i32, 4); // +4 Proj Skills
+    assert_eq!(x[8] as i32, 22); // 22% Attack Speed
+    assert_eq!(x[19] as i32, 210); // 210% Phys Dmg
+}
+
+#[test]
+fn test_4_breach_ring_and_mnemonic_ring_parity() {
+    let breach_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nGrim Loop\nBreach Ring\n--------\n",
+        "Item Level: 80\n--------\n+20% to Maximum Quality (implicit)\n--------\n",
+        "38% increased Lightning Damage\n26% increased Chaos Damage\n",
+    );
+    let sapphire_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nCold Band\nSapphire Ring\n--------\n",
+        "Item Level: 80\n--------\n+24% to Cold Resistance (implicit)\n--------\n",
+        "38% increased Lightning Damage\n26% increased Chaos Damage\n",
+    );
+    let mnemonic_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nMind Loop\nMnemonic Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Prefix Modifier \"Zaffre\" (Tier: 1) }\n+165 to maximum Mana\n",
+    );
+
+    let pdb = build_synthetic_poe2db();
+    let (st_br, meta_br) = state_from_parsed(&parse_poe2_item(breach_txt, &pdb).unwrap());
+    let (st_sp, meta_sp) = state_from_parsed(&parse_poe2_item(sapphire_txt, &pdb).unwrap());
+    let (st_mn, meta_mn) = state_from_parsed(&parse_poe2_item(mnemonic_txt, &pdb).unwrap());
+
+    assert!(meta_br.is_breach_ring);
+    assert!(!meta_br.is_mnemonic_ring);
+    assert!(meta_br.quality >= 40);
+    let x_br = build_feature_vec(&st_br, &meta_br);
+    assert_eq!(x_br[25], 1.0, "Breach Ring sets has_horror=1");
+    assert_eq!(x_br[27], 0.0);
+
+    assert!(!meta_sp.is_breach_ring);
+    assert_eq!(meta_sp.quality, 20);
+    let x_sp = build_feature_vec(&st_sp, &meta_sp);
+    assert_eq!(x_sp[25], 0.0, "Sapphire Ring must NOT set has_horror");
+
+    assert!(meta_mn.is_mnemonic_ring);
+    assert!(!meta_mn.is_breach_ring);
+    let x_mn = build_feature_vec(&st_mn, &meta_mn);
+    assert_eq!(x_mn[27], 1.0, "Mnemonic Ring sets has_cb=1");
+    assert_eq!(x_mn[25], 0.0);
+    assert_eq!(x_mn[4] as i32, 165);
+}
+
+#[test]
+fn test_5_junk_under_2c_ring_vendor_for_gold() {
+    let junk_ring = concat!(
+        "Item Class: Rings\nRarity: Rare\nWoe Band\nIron Ring\n--------\n",
+        "Item Level: 75\n--------\n",
+        "{ Prefix Modifier \"Shining\" (Tier: 7) }\n+12 to Light Radius\n",
+        "{ Prefix Modifier \"Sturdy\" (Tier: 8) }\n+18 to Accuracy Rating\n",
+        "{ Prefix Modifier \"Lizard's\" (Tier: 7) }\n+14 to maximum Life\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 7) }\n2.1 Life Regeneration per second\n",
+        "{ Suffix Modifier \"of the Brute\" (Tier: 7) }\n+7 to Strength\n",
+        "{ Suffix Modifier \"of the Worthy\" (Tier: 7) }\n15% reduced Attribute Requirements\n",
+    );
+
+    // Ring GBDT predicting ~0.04d (ln(1.04) ≈ 0.0392) for junk -> 0.04 * 22.5 = 0.90c < 2.0c!
+    let bin = build_synthetic_poe2tr02(&[(SLOT_RING as u32, 0.03, 0.04, 3, 100.0, 0.0, 0.05)]);
+    let bank = GbdtBank::load_from_bytes(&bin).expect("load ring bank");
+    let pdb = build_synthetic_poe2db();
+    let prices = SolverPrices::from_currency_rates(22.5, 250.0);
+    let mut engine = CraftSolverEngine::from_parts(Some(bank), pdb, prices);
+
+    let report = engine
+        .solve_item(junk_ring, 1, false)
+        .expect("junk ring solves");
+
+    assert!(
+        report.current_value_d * report.chaos_per_div < 2.0,
+        "expected < 2c, got {:.2}c",
+        report.current_value_d * report.chaos_per_div
+    );
+    assert!(report.vendor_for_gold);
+    let top = report.ranked_lines.first().expect("at least STOP move");
+    assert_eq!(top.kind, "STOP");
+    assert_eq!(top.short_name, "Vendor for Gold");
+    assert_eq!(top.target_mode, "vendor");
+    assert_eq!(top.badge, "< 2c");
+    assert!(top.target_mod_text.contains("sell to NPC for Gold"));
+}
+
+#[test]
+fn test_6_synthetic_explain_reload_and_optional_live_integration() {
+    // 6a. Synthetic POE2TR02 explain_one + reload_if_changed verification
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "poe2_craft_solver_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let bin_path = tmp_dir.join("eval_trees_test.bin");
+    let db_path = tmp_dir.join("poe2db_test.json");
+
+    // Feature 0 (es_q20) > 250 boosts log1p price by +2.5 (~11d jump!)
+    let bin = build_synthetic_poe2tr02(&[(SLOT_BOOTS as u32, 0.5, 0.6, 0, 250.0, 0.0, 2.5)]);
+    std::fs::write(&bin_path, &bin).expect("write synthetic bin");
+    std::fs::write(&db_path, r#"{"Boots (INT)": {"prefix": [], "suffix": []}}"#)
+        .expect("write synthetic db");
+
+    let mut engine = CraftSolverEngine::load(&bin_path, &db_path).expect("load engine from disk");
+    assert!(engine.has_gbdt());
+    assert!(engine.has_poe2db());
+    assert!(!engine.reload_if_changed(), "unchanged files do not reload");
+
+    let mut x = [0.0f64; N_FEATURES];
+    x[0] = 320.0;
+    let attrs = engine
+        .gbdt_bank()
+        .unwrap()
+        .explain_one(SLOT_BOOTS as usize, &x, 6);
+    assert_eq!(attrs.len(), 1);
+    assert_eq!(attrs[0].feature, "es_q20");
+    assert_eq!(attrs[0].label, "Energy Shield");
+    assert!(attrs[0].delta_d > 5.0);
+
+    // Serialization round-trip check on SolveReport
+    let bow_txt = concat!(
+        "Item Class: Bows\nRarity: Rare\nGale String\nGemini Bow\n--------\n",
+        "Physical Damage: 240-440 (augmented)\n",
+        "Attacks per Second: 1.68 (augmented)\n",
+        "Sockets: S S\nItem Level: 82\n",
+    );
+    let rep = engine.solve_item(bow_txt, 1, false).expect("solve bow");
+    let rep_json = serde_json::to_string(&rep).expect("serialize SolveReport");
+    let rep_back: SolveReport = serde_json::from_str(&rep_json).expect("deserialize SolveReport");
+    assert_eq!(rep_back.slot_key, "Bow");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    // 6b. Optional live artifact integration test if env vars or LOCALAPPDATA artifacts exist
+    let live_pair: Option<(PathBuf, PathBuf)> =
+        match (std::env::var("POE2_CRAFT_GBDT_PATH"), std::env::var("POE2_CRAFT_POE2DB_PATH")) {
+            (Ok(g), Ok(d)) => {
+                let gp = PathBuf::from(g);
+                let dp = PathBuf::from(d);
+                if gp.exists() && dp.exists() {
+                    Some((gp, dp))
+                } else {
+                    None
+                }
+            }
+            _ => std::env::var("LOCALAPPDATA").ok().and_then(|la| {
+                let dir = PathBuf::from(la)
+                    .join("poe2-ledger")
+                    .join("leagues")
+                    .join("conquerors_of_wraeclast");
+                let gp = dir.join("eval_trees_1_0.bin");
+                let dp = dir.join("poe2db_1_0.json");
+                if gp.exists() && dp.exists() {
+                    Some((gp, dp))
+                } else {
+                    None
+                }
+            }),
+        };
+
+    if let Some((gp, dp)) = live_pair {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live artifacts");
+        assert!(live_eng.gbdt_bank().unwrap().loaded_slot_count() >= 20);
+        assert!(live_eng.poe2db().slot_count() >= 50);
+
+        let boot_txt = concat!(
+            "Item Class: Boots\nRarity: Rare\nEagle Road\nSekhema Sandals\n--------\n",
+            "Energy Shield: 83\nItem Level: 81\n--------\n",
+            "{ Prefix Modifier \"Aqua\" (Tier: 4) — Mana }\n+87(80-95) to maximum Mana\n",
+            "{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }\n+142(140-159) to maximum Life\n",
+            "{ Prefix Modifier \"Cheetah's\" (Tier: 2) — Speed }\n30% increased Movement Speed\n",
+            "{ Suffix Modifier \"of the Polar Bear\" (Tier: 3) — Cold, Resistance }\n+34(31-35)% to Cold Resistance\n",
+            "{ Suffix Modifier \"of the Newt\" (Tier: 6) — Life }\n5.2 Life Regeneration per second\n",
+            "{ Suffix Modifier \"of Magma\" (Tier: 2) — Fire, Resistance }\n+38(36-40)% to Fire Resistance\n",
+        );
+        let live_rep = live_eng
+            .solve_item(boot_txt, 2, true)
+            .expect("live Eagle Road solve");
+        assert!(!live_rep.ranked_lines.is_empty());
+        assert!(!live_rep.eval_attribution.is_empty());
+        assert!(live_rep.mdp.is_some());
+
+        // Live parity: Corruption Song anti-synergy wand < 3.0d
+        let wand_txt = concat!(
+            "Item Class: Wands\nRarity: Rare\nCorruption Song\nAttuned Wand\n--------\n",
+            "Item Level: 82\n--------\n",
+            "{ Prefix Modifier \"Stormbound\" (Tier: 1) }\nGain 29(28-30)% of Damage as Extra Lightning Damage\n",
+            "{ Prefix Modifier \"Cataclysmic\" (Tier: 2) }\n+3 to Level of all Chaos Spell Skills\n",
+            "{ Prefix Modifier \"Blue\" (Tier: 1) }\n+155(150-164) to maximum Mana\n",
+            "{ Suffix Modifier \"of Ruin\" (Tier: 2) }\n58(54-59)% increased Critical Hit Chance for Spells\n",
+        );
+        let wand_rep = live_eng.solve_item(wand_txt, 1, false).expect("live wand solve");
+        assert!(wand_rep.current_value_d < 3.0, "live wand={:.2}d", wand_rep.current_value_d);
+
+        // Live parity: 723-DPS Bow > 25.0d
+        let live_bow = concat!(
+            "Item Class: Bows\nRarity: Rare\nGale String\nGemini Bow\n--------\n",
+            "Quality: +20% (augmented)\n",
+            "Physical Damage: 240-440 (augmented)\n",
+            "Elemental Damage: 60-120 (augmented)\n",
+            "Attacks per Second: 1.68 (augmented)\n",
+            "Sockets: S S\nItem Level: 82\n--------\n",
+            "{ Prefix Modifier \"Tyrannical\" (Tier: 1) }\n210% increased Physical Damage\n",
+            "{ Suffix Modifier \"of Mastery\" (Tier: 1) }\n+4 to Level of all Projectile Skills\n",
+            "{ Suffix Modifier \"of Celebration\" (Tier: 1) }\n22% increased Attack Speed\n",
+        );
+        let bow_rep = live_eng.solve_item(live_bow, 1, false).expect("live bow solve");
+        assert!(bow_rep.current_value_d > 25.0, "live bow={:.2}d", bow_rep.current_value_d);
+
+        // Live parity: Junk < 2c Ring -> Vendor for Gold
+        let junk_ring = concat!(
+            "Item Class: Rings\nRarity: Rare\nWoe Band\nIron Ring\n--------\n",
+            "Item Level: 75\n--------\n",
+            "{ Prefix Modifier \"Shining\" (Tier: 7) }\n+12 to Light Radius\n",
+            "{ Prefix Modifier \"Sturdy\" (Tier: 8) }\n+18 to Accuracy Rating\n",
+            "{ Prefix Modifier \"Lizard's\" (Tier: 7) }\n+14 to maximum Life\n",
+            "{ Suffix Modifier \"of the Newt\" (Tier: 7) }\n2.1 Life Regeneration per second\n",
+            "{ Suffix Modifier \"of the Brute\" (Tier: 7) }\n+7 to Strength\n",
+            "{ Suffix Modifier \"of the Worthy\" (Tier: 7) }\n15% reduced Attribute Requirements\n",
+        );
+        let junk_rep = live_eng.solve_item(junk_ring, 1, false).expect("live junk ring solve");
+        assert!(junk_rep.vendor_for_gold, "live junk ring value={:.3}d", junk_rep.current_value_d);
+        assert_eq!(junk_rep.ranked_lines[0].short_name, "Vendor for Gold");
+        assert_eq!(junk_rep.ranked_lines[0].target_mode, "vendor");
+    }
+}
