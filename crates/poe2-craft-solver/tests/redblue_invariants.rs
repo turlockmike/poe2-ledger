@@ -3216,4 +3216,40 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
             );
         }
     }
+
+    // 6. Unknown Item Class falls back to base_items_1_0.json ("Tyrant Blade" -> Two-Hand Sword)
+    //    and non-Sceptre Minion utility lines ("Immobilisation buildup") do NOT leak into BowProjDmg!
+    let pdb6 = build_redblue_poe2db();
+    let tyrant_txt = concat!(
+        "Item Class: Unknown\n",
+        "Rarity: Rare\n",
+        "Test Blade\n",
+        "Tyrant Blade\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Adds 77 to 112 Fire Damage\n",
+    );
+    let parsed_tb = parse_poe2_item(tyrant_txt, &pdb6).expect("parse tyrant blade");
+    assert_eq!(parsed_tb.slot_key, "Two-Hand Sword");
+
+    let minion_belt = concat!(
+        "Item Class: Belts\n",
+        "Rarity: Rare\n",
+        "Test Belt\n",
+        "Long Belt\n",
+        "--------\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "+175 to maximum Life\n",
+        "Minions have 43% increased Immobilisation buildup\n",
+    );
+    let parsed_mb = parse_poe2_item(minion_belt, &pdb6).expect("parse minion belt");
+    let (st_mb, meta_mb) = state_from_parsed(&parsed_mb);
+    let x_mb = build_feature_vec(&st_mb, &meta_mb);
+    assert_eq!(
+        x_mb[21], 0.0,
+        "Belt 'Minions have Immobilisation buildup' must NOT leak into bow_proj_dmg, got {}",
+        x_mb[21]
+    );
 }

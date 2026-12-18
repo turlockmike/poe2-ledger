@@ -982,7 +982,7 @@ pub fn classify_universal_mod(
             }
             return ("BowProjDmg", val);
         }
-        if is_minion_util_line(low) {
+        if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
             return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
         }
         if low.contains("increased rarity of items") && (tier <= 3 || val >= 15) {
@@ -1033,7 +1033,7 @@ pub fn classify_universal_mod(
     if low.contains("increased mana regeneration rate") && cat == CAT_JEWELLERY {
         return ("Good_Mana", val);
     }
-    if is_minion_util_line(low) {
+    if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
         return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
     }
     if low.contains("charm slot") {
@@ -1688,6 +1688,13 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         it.phys_dps = (phys_avg * aps_val * 10.0).round() * 0.1;
         it.ele_dps = (ele_avg * aps_val * 10.0).round() * 0.1;
         it.total_dps = ((phys_avg + ele_avg + chaos_avg) * aps_val * 10.0).round() * 0.1;
+    }
+
+    if (it.item_class.is_empty() || it.item_class.eq_ignore_ascii_case("unknown"))
+        && let Some(bi) = crate::base_items::lookup_base(&it.base_type)
+        && !bi.item_class.is_empty()
+    {
+        it.item_class = bi.item_class.clone();
     }
 
     it.slot_key = resolve_slot_key(

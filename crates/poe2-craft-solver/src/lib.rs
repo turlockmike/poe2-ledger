@@ -264,22 +264,41 @@ impl CraftSolverEngine {
         } else {
             None
         };
+        let eff_cpd = self.prices.cpd.max(1.0);
         if let Some(ref mut mdp_s) = mdp {
-            let eff_cpd = self.prices.cpd.max(1.0);
             for m in &mut mdp_s.ranked_lines {
                 if m.kind == "STOP" && m.ev_d * eff_cpd < self.vendor_min_c {
                     m.action = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
                 }
             }
+            // If even the best possible crafting move still has EV < vendor_min_c (<2c),
+            // promote STOP (Vendor for Gold) to #1 — never advise burning Exalts/Omens for 0.2c!
+            if mdp_s
+                .ranked_lines
+                .first()
+                .is_some_and(|m| m.kind != "STOP" && m.ev_d * eff_cpd < self.vendor_min_c)
+                && let Some(stop_pos) = mdp_s.ranked_lines.iter().position(|m| m.kind == "STOP")
+            {
+                let stop_m = mdp_s.ranked_lines.remove(stop_pos);
+                mdp_s.ranked_lines.insert(0, stop_m);
+            }
         }
 
-        let (visual_slots, ranked_lines) = build_visual_plan(
+        let (visual_slots, mut ranked_lines) = build_visual_plan(
             &parsed,
             &meta,
             &exp.ranked_lines,
             self.prices.cpd,
             self.vendor_min_c,
         );
+        if ranked_lines
+            .first()
+            .is_some_and(|m| m.kind != "STOP" && m.ev_d * eff_cpd < self.vendor_min_c)
+            && let Some(stop_pos) = ranked_lines.iter().position(|m| m.kind == "STOP")
+        {
+            let stop_m = ranked_lines.remove(stop_pos);
+            ranked_lines.insert(0, stop_m);
+        }
         let vendor_for_gold = ranked_lines
             .first()
             .is_some_and(|m| m.target_mode == "vendor");
