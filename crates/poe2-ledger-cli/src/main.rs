@@ -5,6 +5,7 @@
 
 mod craft_sim;
 mod craft_solve;
+mod featurize;
 mod history;
 mod merchant;
 
@@ -15,6 +16,7 @@ use craft_sim::{
     run_sweetspot,
 };
 use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
+use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
 use merchant::{MerchantArgs, run_merchant};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
@@ -142,6 +144,8 @@ enum Cmd {
     Funnel(FunnelArgs),
     /// Inspect persisted Craft Lab solve history (`craft_history.jsonl`) for a league.
     History(HistoryArgs),
+    /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
+    Featurize(FeaturizeArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -498,6 +502,10 @@ fn main() -> Result<()> {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_history(&args, &lg, explicit_state_dir.as_deref())?;
             print_output(&out);
+        }
+        Cmd::Featurize(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            run_featurize(&args, &lg, &state_dir, &cli.data_dir)?;
         }
     }
     Ok(())
@@ -869,6 +877,35 @@ mod tests {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
                 assert!(args.full);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_featurize_args_defaults_and_flags() {
+        let defaults = Cli::try_parse_from(["pcb", "featurize"]).expect("parse pcb featurize");
+        match defaults.cmd {
+            Cmd::Featurize(args) => {
+                assert_eq!(args.mode, featurize::FeaturizeModeArg::Actual);
+                assert!(args.league.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let custom = Cli::try_parse_from([
+            "pcb",
+            "featurize",
+            "--mode",
+            "projected",
+            "--league",
+            "conquerors_of_wraeclast",
+        ])
+        .expect("parse pcb featurize custom");
+        match custom.cmd {
+            Cmd::Featurize(args) => {
+                assert_eq!(args.mode, featurize::FeaturizeModeArg::Projected);
+                assert_eq!(args.league.as_deref(), Some("conquerors_of_wraeclast"));
             }
             other => panic!("unexpected command: {other:?}"),
         }

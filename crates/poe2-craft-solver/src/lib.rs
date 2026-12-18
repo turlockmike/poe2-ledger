@@ -35,14 +35,25 @@ pub use solver::{
     SolverPrices, run_expectimax, run_mdp,
 };
 pub use state::{
-    CraftState, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE,
-    build_feature_vec, eval_gbdt, eval_piecewise, eval_state_quantiles, family_name_to_id,
-    is_attack_weapon_slot, projected_defences, projected_es, slot_category, slot_key_to_id,
+    CraftState, FeaturizeMode, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE,
+    RARITY_UNIQUE, build_feature_vec, build_feature_vec_with_mode, eval_gbdt, eval_piecewise,
+    eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, mod_is_good_for_slot,
+    projected_defences, projected_es, slot_category, slot_id_to_short, slot_key_to_id,
     slot_key_to_short, slot_max_ps, slot_short_to_id,
 };
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
 pub const DEFAULT_VENDOR_MIN_CHAOS: f64 = 2.0;
+
+/// Single-item 28-feature vector and GBDT price estimate emitted by [`CraftSolverEngine::featurize_item`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FeaturizeReport {
+    pub slot: String,
+    pub slot_id: u8,
+    pub features: [f64; N_FEATURES],
+    pub q30_d: f64,
+    pub q50_d: f64,
+}
 
 /// Full crafting evaluation report returned by `CraftSolverEngine::solve_item`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,6 +236,35 @@ impl CraftSolverEngine {
     /// Parse a pasted PoE2 item using this engine's loaded `Poe2Db`.
     pub fn parse_item(&self, item_text: &str) -> Result<ParsedItem, String> {
         parse_poe2_item(item_text, &self.poe2db)
+    }
+
+    /// Parse a pasted PoE2 item into its canonical 28-feature vector and `(q30_d, q50_d)` GBDT estimate
+    /// in either [`FeaturizeMode::Actual`] (exact observed stats) or [`FeaturizeMode::Projected`]
+    /// (Q20 / 1S / Iron-Rune rollout projection on uncorrupted items).
+    pub fn featurize_item(
+        &self,
+        item_text: &str,
+        mode: FeaturizeMode,
+    ) -> Result<FeaturizeReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        let (root, meta) = state_from_parsed(&parsed);
+        let features = build_feature_vec_with_mode(&root, &meta, mode);
+        let (q30_d, q50_d) = match mode {
+            FeaturizeMode::Actual => self
+                .bank
+                .as_ref()
+                .and_then(|b| b.predict(meta.slot_id as usize, &features))
+                .map(|(q30, q50)| ((q30 * 100.0).round() * 0.01, (q50 * 100.0).round() * 0.01))
+                .unwrap_or((0.0, 0.0)),
+            FeaturizeMode::Projected => eval_gbdt(&root, &meta, self.bank.as_ref()),
+        };
+        Ok(FeaturizeReport {
+            slot: slot_id_to_short(meta.slot_id).to_string(),
+            slot_id: meta.slot_id,
+            features,
+            q30_d,
+            q50_d,
+        })
     }
 
     /// Solve a pasted PoE2 item (`Ctrl+C` or `Ctrl+Alt+C`), returning ranked crafting lines,

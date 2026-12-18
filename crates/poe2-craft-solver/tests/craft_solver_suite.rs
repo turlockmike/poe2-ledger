@@ -797,3 +797,160 @@ fn test_ring_deconflation_breach_mnemonic_mce_aoe_mana_regen() {
         );
     }
 }
+
+#[test]
+fn test_zero_drift_20slot_bug_fixes_1_to_15() {
+    let pdb = build_synthetic_poe2db();
+
+    // #1a: Flat+Pct ES must NEVER merge as a hybrid; 7-line Opulent Gloves merges %ES+Life hybrid instead
+    let gloves_7line = concat!(
+        "Item Class: Gloves\nRarity: Rare\nOnslaught Fingers\nOpulent Gloves\n--------\n",
+        "Energy Shield: 275 (augmented)\nSockets: S S\n--------\nItem Level: 82\n--------\n",
+        "Gain 53 Life per enemy killed (fractured)\n",
+        "+55 to maximum Energy Shield\n",
+        "38% increased Energy Shield\n",
+        "+40 to maximum Life\n",
+        "15% increased Rarity of Items found\n",
+        "73% increased Energy Shield (desecrated)\n",
+        "60% increased effect of Socketed Augment Items (crafted)\n",
+    );
+    let p_gl = parse_poe2_item(gloves_7line, &pdb).unwrap();
+    assert_eq!(p_gl.mods.len(), 6, "38% ES + +40 Life merges into 6 mods");
+    let (st_gl, meta_gl) = state_from_parsed(&p_gl);
+    let x_gl_proj = build_feature_vec(&st_gl, &meta_gl);
+    let x_gl_act = build_feature_vec_with_mode(&st_gl, &meta_gl, FeaturizeMode::Actual);
+    assert!(x_gl_proj[0] >= 300.0, "flat +55 ES preserved, got {}", x_gl_proj[0]);
+    assert!((x_gl_proj[3] - 40.0).abs() < 1e-6, "hybrid +40 Life preserved, got {}", x_gl_proj[3]);
+    assert!((x_gl_act[0] - 330.0).abs() < 1e-6, "Actual mode Q20 ES=275*1.2=330, got {}", x_gl_act[0]);
+
+    // #1b + #6: Corrupted 7-line Spear (AS + Companion AS hybrid) preserves observed DPS & sockets
+    let spear_corr = concat!(
+        "Item Class: Spears\nRarity: Rare\nMind Edge\nGrand Spear\n--------\n",
+        "Quality: +27% (augmented)\nPhysical Damage: 275-449 (augmented)\n",
+        "Attacks per Second: 1.60 (augmented)\nElemental Damage: 77-121 (augmented)\n",
+        "Sockets: S\n--------\nItem Level: 82\n--------\n",
+        "20% increased Physical Damage (rune)\n--------\n",
+        "Inflicts Corrupted Blood equal to 34% of Physical Hit Damage (fractured)\n",
+        "165% increased Physical Damage\n",
+        "Adds 77 to 121 Fire Damage\n",
+        "Leeches 9.32% of Physical Damage as Life\n",
+        "14% increased Attack Speed (desecrated)\n",
+        "Companions have 15% increased Attack Speed (desecrated)\n",
+        "Adds 20 to 40 Physical Damage (crafted)\n--------\nCorrupted\n",
+    );
+    let p_sp = parse_poe2_item(spear_corr, &pdb).unwrap();
+    let (st_sp, meta_sp) = state_from_parsed(&p_sp);
+    let x_sp = build_feature_vec(&st_sp, &meta_sp);
+    assert!((x_sp[0] - 738.0).abs() <= 1.0, "corrupted spear total DPS ~738, got {}", x_sp[0]);
+    assert!((x_sp[8] - 14.0).abs() < 1e-6, "player AS=14 (not companion 15), got {}", x_sp[8]);
+    assert!((x_sp[20] - 129.0).abs() <= 0.5, "flat_atk_dmg=99+30=129, got {}", x_sp[20]);
+
+    // #2: Implicits (Solar Amulet +15 Spirit; Belt Has 2 Charm Slots + +1 Charm Slot = 3)
+    let solar_am = concat!(
+        "Item Class: Amulets\nRarity: Rare\nSpirit Torque\nSolar Amulet\n--------\n",
+        "Item Level: 82\n--------\n+15 to Spirit (implicit)\n--------\n+45 to Spirit\n",
+    );
+    let (st_am, meta_am) = state_from_parsed(&parse_poe2_item(solar_am, &pdb).unwrap());
+    let x_am = build_feature_vec(&st_am, &meta_am);
+    assert!((x_am[5] - 60.0).abs() < 1e-6, "Solar Amulet 15 implicit + 45 explicit = 60, got {}", x_am[5]);
+
+    let belt_3c = concat!(
+        "Item Class: Belts\nRarity: Rare\nBramble Clasp\nMail Belt\n--------\n",
+        "Item Level: 82\n--------\nHas 2 Charm Slots (implicit)\n--------\n",
+        "+120 to maximum Life\n+1 Charm Slot\n",
+    );
+    let (st_bl, meta_bl) = state_from_parsed(&parse_poe2_item(belt_3c, &pdb).unwrap());
+    let x_bl = build_feature_vec(&st_bl, &meta_bl);
+    assert!((x_bl[13] - 3.0).abs() < 1e-6, "Belt 2 implicit + 1 explicit = 3 charms, got {}", x_bl[13]);
+
+    // #4 & #5 & #8 & #1: 7-mod Staff with runes (+1 Spell rune = +0.5, +4 All Spell = 5.5, total 6.0,
+    // 75% more Spell -> phys_pct, Can have 1 additional Crafted -> has_horror=1, 95% Mana Regen * 0.20 = 19,
+    // 7th mod 44% Cast Speed via overflow extra_bonus!)
+    let staff_7mod = concat!(
+        "Item Class: Staves\nRarity: Rare\nBehemoth Spire\nAshen Staff\n--------\n",
+        "Sockets: S S\n--------\nItem Level: 82\n--------\n",
+        "Can have 1 additional Crafted Modifier (rune)\n",
+        "+1 to Level of all Spell Skills (rune)\n",
+        "Bonded: Archon recovery period expires 30% faster (rune)\n--------\n",
+        "+24 to Intelligence (fractured)\n",
+        "+4 to Level of all Spell Skills\n",
+        "95% increased Mana Regeneration Rate\n",
+        "Gain 60% of Damage as Extra Fire Damage (desecrated)\n",
+        "Gain 13% of Elemental Damage as Extra Cold Damage (crafted)\n",
+        "75% more Spell Damage (crafted)\n",
+        "44% increased Cast Speed (crafted)\n--------\nCorrupted\n",
+    );
+    let (st_stf, meta_stf) = state_from_parsed(&parse_poe2_item(staff_7mod, &pdb).unwrap());
+    let x_stf = build_feature_vec(&st_stf, &meta_stf);
+    assert!((x_stf[15] - 6.0).abs() < 1e-6, "Staff spell_lvl=4+1.5+0.5=6.0, got {}", x_stf[15]);
+    assert!((x_stf[19] - 75.0).abs() < 1e-6, "Staff more spell -> phys_pct=75, got {}", x_stf[19]);
+    assert!((x_stf[25] - 1.0).abs() < 1e-6, "Staff additional crafted rune -> has_horror=1");
+    assert!((x_stf[4] - 19.0).abs() < 1e-6, "Staff mana regen 95*0.20=19, got {}", x_stf[4]);
+    assert!((x_stf[7] - 44.0).abs() < 1e-6, "7th mod cast speed preserved via extra_bonus, got {}", x_stf[7]);
+
+    // #4 Wand `% more Spell Damage` -> 1.5x exact f64 (49 * 1.5 = 73.5)
+    let wand_more = concat!(
+        "Item Class: Wands\nRarity: Rare\nBrood Bite\nDueling Wand\n--------\n",
+        "Item Level: 82\n--------\n49% more Spell Damage\n+4 to Level of all Spell Skills\n",
+    );
+    let (st_wm, meta_wm) = state_from_parsed(&parse_poe2_item(wand_more, &pdb).unwrap());
+    let x_wm = build_feature_vec(&st_wm, &meta_wm);
+    assert!((x_wm[18] - 73.5).abs() < 1e-6, "Wand 49% more Spell = 73.5, got {}", x_wm[18]);
+
+    // #5 & #9: Sceptre non-Bonded runes + "deal X to Y added" midpoint + reduced MCE ignored
+    let sceptre_txt = concat!(
+        "Item Class: Sceptres\nRarity: Rare\nArmageddon Chant\nRattling Sceptre\n--------\n",
+        "Sockets: S\n--------\nItem Level: 82\n--------\n",
+        "30% reduced Mana Cost Efficiency of Command Skills (rune)\n",
+        "Minions deal 60% increased Damage with Command Skills (rune)\n",
+        "Allies in your Presence have +12% to all Elemental Resistances (rune)\n--------\n",
+        "Allies in your Presence deal 26 to 42 added Attack Fire Damage\n",
+        "Allies in your Presence deal 3 to 56 added Attack Lightning Damage\n",
+    );
+    let (st_sc, meta_sc) = state_from_parsed(&parse_poe2_item(sceptre_txt, &pdb).unwrap());
+    let x_sc = build_feature_vec(&st_sc, &meta_sc);
+    assert!((x_sc[9] - 36.0).abs() < 1e-6, "Sceptre +12 all res rune = 36, got {}", x_sc[9]);
+    assert!((x_sc[21] - 60.0).abs() < 1e-6, "Sceptre minion cmd dmg rune = 60, got {}", x_sc[21]);
+    assert!((x_sc[20] - 64.0).abs() <= 1.0, "Sceptre deal X to Y added = 34+30=64, got {}", x_sc[20]);
+    assert!(x_sc[18].abs() < 1e-6, "reduced MCE must NOT add spell_dmg, got {}", x_sc[18]);
+
+    // #7: Dual-defence `% increased Evasion and Energy Shield` increments BOTH buckets
+    let hybrid_body = concat!(
+        "Item Class: Body Armours\nRarity: Rare\nPhantom Shroud\nSleek Jacket\n--------\n",
+        "Evasion Rating: 400 (augmented)\nEnergy Shield: 160 (augmented)\n--------\n",
+        "Item Level: 82\n--------\n80% increased Evasion and Energy Shield\n",
+    );
+    let (st_hb, meta_hb) = state_from_parsed(&parse_poe2_item(hybrid_body, &pdb).unwrap());
+    let (p_es, p_ev, _) = projected_defences(&st_hb, &meta_hb, false);
+    assert!(p_es > meta_hb.base_es && p_ev > meta_hb.base_ev, "dual EV/ES must boost both: es={p_es} ev={p_ev}");
+
+    // #10, #11, #12, #13, #14, #15
+    let misc_focus = concat!(
+        "Item Class: Foci\nRarity: Rare\nMind Ward\nTasalian Focus\n--------\n",
+        "Energy Shield: 200\n--------\nItem Level: 82\n--------\n",
+        "+20% to Maximum Quality (implicit)\n--------\n",
+        "45% increased Spell Damage while on Full Energy Shield\n",
+        "+8 to Maximum Rage\n",
+        "30% increased Energy Shield Recharge Rate\n",
+        "Grants Skill: Purity of Fire\n",
+    );
+    let (st_mf, meta_mf) = state_from_parsed(&parse_poe2_item(misc_focus, &pdb).unwrap());
+    let x_mf = build_feature_vec(&st_mf, &meta_mf);
+    assert!((x_mf[18] - 45.0).abs() < 1e-6, "#12 Full-ES SpellDmg -> x[18]=45, got {}", x_mf[18]);
+    assert!(x_mf[17].abs() < 1e-6, "#10 Max Rage ignored off-Jewel, got {}", x_mf[17]);
+    assert!(x_mf[11].abs() < 1e-6, "#11 ES Recharge not Good_Int, got {}", x_mf[11]);
+    assert!((x_mf[25] - 1.0).abs() < 1e-6, "#13 +20% Max Quality -> has_horror=1");
+    assert!((x_mf[26] - 1.0).abs() < 1e-6, "#14 Grants Skill: Purity of Fire -> has_cbf_chill=1");
+
+    let jewel_eff = concat!(
+        "Item Class: Jewels\nRarity: Rare\nEmber Shard\nRuby\n--------\n",
+        "Item Level: 82\n--------\n",
+        "24% increased Effect of Prefixes\n",
+        "+3 to Maximum Rage\n",
+    );
+    let (st_je, meta_je) = state_from_parsed(&parse_poe2_item(jewel_eff, &pdb).unwrap());
+    let x_je = build_feature_vec(&st_je, &meta_je);
+    assert!((x_je[27] - 1.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> has_cb_immune=1");
+    assert!((x_je[18] - 12.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> 0.5*24=12 spell_dmg, got {}", x_je[18]);
+    assert!((x_je[17] - 3.0).abs() < 1e-6, "#10 Jewel Max Rage -> melee_lvl=3, got {}", x_je[17]);
+}

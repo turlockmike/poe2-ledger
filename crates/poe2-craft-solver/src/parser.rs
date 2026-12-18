@@ -245,9 +245,15 @@ pub struct ParsedItem {
     #[serde(default)]
     pub weapon_ele_avg: f64,
     #[serde(default)]
+    pub weapon_chaos_avg: f64,
+    #[serde(default)]
     pub weapon_aps: f64,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub implicits: Vec<String>,
+    #[serde(default)]
+    pub runes: Vec<String>,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -277,8 +283,11 @@ impl Default for ParsedItem {
             rune_phys_inc: 0,
             weapon_phys_avg: 0.0,
             weapon_ele_avg: 0.0,
+            weapon_chaos_avg: 0.0,
             weapon_aps: 0.0,
             warnings: Vec::new(),
+            implicits: Vec::new(),
+            runes: Vec::new(),
             mods: Vec::new(),
         }
     }
@@ -508,34 +517,48 @@ fn parse_num_or_range(chars: &[char], start: usize) -> Option<(f64, f64, usize)>
     Some((a, b, i))
 }
 
-/// Extract midpoint numeric roll from either a pasted tooltip line or a `poe2db` range template.
-pub fn extract_midpoint_int(text: &str) -> u16 {
-    let low = text.to_ascii_lowercase();
-    // 1. Flat added damage: "Adds 20 to 40 ..." or "Adds (20-30) to (40-55) ..."
-    if let Some(pos) = low.find("adds ") {
-        let rest: Vec<char> = low[pos + 5..].chars().collect();
-        let mut i = 0;
-        while i < rest.len() && rest[i].is_whitespace() {
-            i += 1;
-        }
-        if let Some((a1, a2, mut j)) = parse_num_or_range(&rest, i) {
-            while j < rest.len() && rest[j].is_whitespace() {
-                j += 1;
+/// Extract exact midpoint `f64` for `"Adds X to Y ..."` or `"deal X to Y added ..."` lines.
+fn extract_added_range_midpoint_f64(low: &str) -> Option<f64> {
+    for (needle, require_added) in [("adds ", false), ("deal ", true)] {
+        if let Some(pos) = low.find(needle) {
+            let after = &low[pos + needle.len()..];
+            if require_added && !after.contains(" added") {
+                continue;
             }
-            if j + 3 <= rest.len()
-                && rest[j] == 't'
-                && rest[j + 1] == 'o'
-                && rest[j + 2].is_whitespace()
-            {
-                j += 3;
+            let rest: Vec<char> = after.chars().collect();
+            let mut i = 0;
+            while i < rest.len() && rest[i].is_whitespace() {
+                i += 1;
+            }
+            if let Some((a1, a2, mut j)) = parse_num_or_range(&rest, i) {
                 while j < rest.len() && rest[j].is_whitespace() {
                     j += 1;
                 }
-                if let Some((b1, b2, _)) = parse_num_or_range(&rest, j) {
-                    return (0.25 * (a1 + a2 + b1 + b2)).round().max(0.0) as u16;
+                if j + 3 <= rest.len()
+                    && rest[j] == 't'
+                    && rest[j + 1] == 'o'
+                    && rest[j + 2].is_whitespace()
+                {
+                    j += 3;
+                    while j < rest.len() && rest[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if let Some((b1, b2, _)) = parse_num_or_range(&rest, j) {
+                        return Some((0.25 * (a1 + a2 + b1 + b2)).max(0.0));
+                    }
                 }
             }
         }
+    }
+    None
+}
+
+/// Extract midpoint numeric roll from either a pasted tooltip line or a `poe2db` range template.
+pub fn extract_midpoint_int(text: &str) -> u16 {
+    let low = text.to_ascii_lowercase();
+    // 1. Flat added damage: "Adds 20 to 40 ...", "Adds (20-30) to (40-55) ...", or "deal 26 to 42 added ..."
+    if let Some(mid) = extract_added_range_midpoint_f64(&low) {
+        return mid.round().max(0.0) as u16;
     }
 
     // 2. Pasted item with explicit roll + range: "+55(48-60)" or "58(54-59)%"
@@ -643,6 +666,9 @@ fn is_spell_ele_dmg_line(low: &str) -> bool {
 }
 
 fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
+    if low.contains("allies in your presence deal") && low.contains("increased damage") {
+        return true;
+    }
     contains_any(
         low,
         &[
@@ -653,7 +679,6 @@ fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
             "increased grenade damage",
             "increased minion damage",
             "minions deal",
-            "allies in your presence deal",
             "companions deal",
             "increased melee damage",
             "increased damage while shapeshifted",
@@ -713,7 +738,7 @@ pub fn classify_universal_mod(
     if low.contains("increased effect of prefixes") || low.contains("increased effect of suffixes") {
         return ("Desec_CB", val);
     }
-    if low.contains("to maximum rage") {
+    if slot_id == SLOT_JEWEL && low.contains("to maximum rage") {
         return ("MeleeSkills", val.max(1));
     }
     if !low.contains("minion") && low.contains("to all maximum elemental resistances") {
@@ -901,47 +926,98 @@ pub fn classify_universal_mod(
         if low.contains("to level of all melee skills") {
             return ("MeleeSkills", val.max(1));
         }
-        if low.contains("energy shield") && !low.contains("recharge") {
-            if low.contains("stun threshold") {
-                return (
-                    "DefencesPercentAndStunThreshold",
-                    if val > 0 { val } else { hyb_es_by_tier(tier) },
-                );
+        if is_spell_ele_dmg_line(low) && (low.contains("energy shield") || low.contains("more ")) {
+            if low.contains("more ") {
+                if slot_id == SLOT_STAFF {
+                    return ("PhysPct", val);
+                }
+                if slot_id == SLOT_WAND {
+                    return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
+                }
             }
-            if low.contains("maximum life") && low.contains("increased") {
-                return (
-                    "BaseLocalDefencesAndLife",
-                    if val > 0 { val } else { hyb_es_by_tier(tier) },
-                );
+            return ("SpellDmg", val);
+        }
+        if cat == CAT_ARMOUR
+            && low.contains("increased")
+            && !low.contains("recharge")
+            && !low.contains("spell damage")
+            && !low.contains("damage while")
+            && !low.contains("armour break")
+            && !low.contains("applies to")
+            && !low.contains("from equipped")
+        {
+            let has_ar = low.contains("armour");
+            let has_ev = low.contains("evasion");
+            let has_es = low.contains("energy shield");
+            if has_ar && has_ev && has_es {
+                return ("PctAREVES", val);
             }
-            if low.contains("maximum mana") && low.contains("increased") {
-                return (
-                    "BaseLocalDefencesAndMana",
-                    if val > 0 { val } else { hyb_es_by_tier(tier) },
-                );
+            if has_ar && has_es {
+                return ("PctARES", val);
             }
-            if low.contains("increased") {
-                return (
-                    "DefencesPercent",
-                    if val > 0 { val } else { pct_es_by_tier(tier) },
-                );
+            if has_ev && has_es {
+                return ("PctEVES", val);
             }
-            if low.contains("to maximum energy shield") {
-                let v = if val > 0 {
-                    val
-                } else {
-                    flat_es_by_tier(slot_key, tier)
-                };
-                return ("BaseLocalDefences", v);
+            if has_ar && has_ev {
+                return ("PctAREV", val);
             }
         }
-        if low.contains("evasion rating") {
+        if low.contains("energy shield")
+            && !low.contains("recharge")
+            && !low.contains("spell damage")
+            && !low.contains("damage while")
+        {
+            if cat == CAT_ARMOUR {
+                if low.contains("stun threshold") {
+                    return (
+                        "DefencesPercentAndStunThreshold",
+                        if val > 0 { val } else { hyb_es_by_tier(tier) },
+                    );
+                }
+                if low.contains("maximum life") && low.contains("increased") {
+                    return (
+                        "BaseLocalDefencesAndLife",
+                        if val > 0 { val } else { hyb_es_by_tier(tier) },
+                    );
+                }
+                if low.contains("maximum mana") && low.contains("increased") {
+                    return (
+                        "BaseLocalDefencesAndMana",
+                        if val > 0 { val } else { hyb_es_by_tier(tier) },
+                    );
+                }
+                if low.contains("increased") {
+                    return (
+                        "DefencesPercent",
+                        if val > 0 { val } else { pct_es_by_tier(tier) },
+                    );
+                }
+                if low.contains("to maximum energy shield") {
+                    let v = if val > 0 {
+                        val
+                    } else {
+                        flat_es_by_tier(slot_key, tier)
+                    };
+                    return ("BaseLocalDefences", v);
+                }
+            } else if low.contains("increased maximum energy shield") {
+                return ("DefencesPercent", val);
+            }
+        }
+        if cat == CAT_ARMOUR && low.contains("evasion") && !low.contains("from equipped") {
             if low.contains("increased") {
                 return ("PctEV", val);
             }
-            return ("FlatEV", val);
+            if low.contains("to evasion") {
+                return ("FlatEV", val);
+            }
         }
-        if low.contains("to armour") || low.contains("increased armour") {
+        if cat == CAT_ARMOUR
+            && (low.contains("to armour") || low.contains("increased armour"))
+            && !low.contains("armour break")
+            && !low.contains("applies to")
+            && !low.contains("from equipped")
+        {
             if low.contains("increased") {
                 return ("PctAR", val);
             }
@@ -960,25 +1036,29 @@ pub fn classify_universal_mod(
         {
             return ("Good_Life", val);
         }
-        if low.contains("to maximum mana")
-            && !low.contains("regen")
-            && !low.contains("leech")
-            && (matches!(cat, CAT_JEWELLERY | CAT_WEAPON) || slot_key == "Focus")
-            && (tier <= 3 || val >= 85)
-        {
+        if low.contains("to maximum mana") && !low.contains("regen") && !low.contains("leech") {
             return ("Good_Mana", val);
+        }
+        if low.contains("increased mana regeneration rate") {
+            let mult = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+                0.20
+            } else if slot_id == SLOT_RING {
+                0.35
+            } else {
+                1.0
+            };
+            return ("Good_Mana", ((val as f64) * mult).round() as u16);
         }
         if low.contains("increased physical damage") {
             return ("PhysPct", val);
         }
-        if (low.contains("adds ") && low.contains("damage"))
+        if (low.contains("adds ")
+            && low.contains("damage")
+            && contains_any(low, &["physical", "fire", "cold", "lightning"]))
             || (low.contains("allies in your presence deal") && low.contains("added"))
         {
             if is_attack_weapon_slot(slot_id)
-                && (low.contains("fire")
-                    || low.contains("cold")
-                    || low.contains("lightning")
-                    || low.contains("chaos"))
+                && (low.contains("fire") || low.contains("cold") || low.contains("lightning"))
             {
                 return ("FlatEleDmg", val);
             }
@@ -990,7 +1070,7 @@ pub fn classify_universal_mod(
             }
             return ("Desec_CB", (val.saturating_mul(25)).max(1));
         }
-        if low.contains("mana cost efficiency") {
+        if low.contains("mana cost efficiency") && !low.contains("reduced") {
             if slot_id == SLOT_RING {
                 return ("Eldra_S", val);
             }
@@ -1062,7 +1142,7 @@ pub fn classify_universal_mod(
         let mult = if slot_id == SLOT_RING { 0.2 } else { 0.8 };
         return ("CritMulti", (((val as f64) * mult).round() as u16).max(1));
     }
-    if low.contains("mana cost efficiency") {
+    if low.contains("mana cost efficiency") && !low.contains("reduced") {
         if slot_id == SLOT_RING {
             return ("Eldra_S", val);
         }
@@ -1074,11 +1154,15 @@ pub fn classify_universal_mod(
     {
         return ("SpellSkills", val);
     }
-    if low.contains("increased mana regeneration rate") && cat == CAT_JEWELLERY {
-        if slot_id == SLOT_RING {
-            return ("Good_Mana", ((val as f64) * 0.35).round() as u16);
-        }
-        return ("Good_Mana", val);
+    if low.contains("increased mana regeneration rate") {
+        let mult = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+            0.20
+        } else if slot_id == SLOT_RING {
+            0.35
+        } else {
+            1.0
+        };
+        return ("Good_Mana", ((val as f64) * mult).round() as u16);
     }
     if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
         return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
@@ -1089,7 +1173,8 @@ pub fn classify_universal_mod(
     if low.contains("increased cast speed") {
         return ("CastSpeed", val);
     }
-    if low.contains("increased attack speed") && !low.contains("companion") {
+    let first_part = low.split(" + ").next().unwrap_or(low);
+    if first_part.contains("increased attack speed") && !first_part.contains("companion") {
         return ("AttackSpeed", val);
     }
     if !low.contains("minion")
@@ -1155,12 +1240,7 @@ pub fn classify_universal_mod(
     }
     if contains_any(
         low,
-        &[
-            "to intelligence",
-            "to strength",
-            "to dexterity",
-            "energy shield recharge",
-        ],
+        &["to intelligence", "to strength", "to dexterity"],
     ) {
         if tier <= 3 || val >= 22 {
             return ("Good_Int", if val > 0 { val } else { 28 });
@@ -1171,6 +1251,14 @@ pub fn classify_universal_mod(
         return ("Good_Rarity", val);
     }
     if is_spell_ele_dmg_line(low) {
+        if low.contains("more ") {
+            if slot_id == SLOT_STAFF {
+                return ("PhysPct", val);
+            }
+            if slot_id == SLOT_WAND {
+                return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
+            }
+        }
         return ("SpellDmg", val);
     }
     if is_bow_proj_minion_dmg_line(low) {
@@ -1446,29 +1534,58 @@ fn is_plain_hybrid_pair(a: &str, b: &str) -> bool {
             || s.contains("% increased evasion")
             || s.contains("% increased armour")
     };
-    let is_flat_def = |s: &str| {
-        s.contains("to maximum energy shield")
-            || s.contains("to evasion rating")
-            || s.contains("to armour")
-    };
     let is_life_mana_stun = |s: &str| {
         s.contains("to maximum life")
             || s.contains("to maximum mana")
             || s.contains("to stun threshold")
     };
     let is_pct_phys = |s: &str| s.contains("% increased physical damage");
+    let is_red_as = |s: &str| s.contains("reduced attack speed");
+    let is_inc_as = |s: &str| s.contains("% increased attack speed") && !s.contains("companion");
+    let is_comp_as = |s: &str| s.contains("companion") && s.contains("attack speed");
     let is_acc = |s: &str| s.contains("to accuracy rating");
+    let is_light_rad = |s: &str| s.contains("light radius");
+    let is_more_spell = |s: &str| s.contains("% more spell damage");
+    let is_pct_spirit = |s: &str| s.contains("% increased spirit") && !s.contains("reservation");
+    let is_flat_mana = |s: &str| s.contains("to maximum mana");
     let is_flat_life = |s: &str| s.contains("to maximum life");
     let is_stun = |s: &str| s.contains("to stun threshold");
 
-    pair(is_pct_def, is_flat_def)
-        || pair(is_pct_def, is_life_mana_stun)
+    pair(is_pct_def, is_life_mana_stun)
         || pair(is_pct_phys, is_acc)
+        || pair(is_pct_phys, is_red_as)
+        || pair(is_inc_as, is_comp_as)
+        || pair(is_acc, is_light_rad)
+        || pair(is_more_spell, is_flat_mana)
+        || pair(is_pct_spirit, is_flat_mana)
         || pair(is_flat_life, is_stun)
         || (al.contains("to armour") && (bl.contains("to maximum energy shield") || bl.contains("to evasion rating")))
         || (bl.contains("to armour") && (al.contains("to maximum energy shield") || al.contains("to evasion rating")))
         || (al.contains("to evasion rating") && bl.contains("to maximum energy shield"))
         || (bl.contains("to evasion rating") && al.contains("to maximum energy shield"))
+}
+
+/// Rank which half of a merged 2-line hybrid mod carries the primary value so `extract_midpoint_int`
+/// always reads the primary stat first (lower rank = placed first).
+fn hybrid_primary_rank(s: &str) -> u8 {
+    let low = s.to_ascii_lowercase();
+    if low.contains("% increased energy shield")
+        || low.contains("% increased evasion")
+        || low.contains("% increased armour")
+        || low.contains("% increased physical damage")
+        || low.contains("% more spell damage")
+        || (low.contains("% increased spirit") && !low.contains("reservation"))
+        || (low.contains("% increased attack speed") && !low.contains("companion"))
+    {
+        return 0;
+    }
+    if low.contains("to maximum life") || low.contains("to accuracy rating") {
+        return 1;
+    }
+    if low.contains("to maximum mana") {
+        return 2;
+    }
+    3
 }
 
 fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) {
@@ -1527,7 +1644,11 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
         };
         let b = it.mods.remove(j);
         let a = &mut it.mods[i];
-        a.text = format!("{} + {}", a.text, b.text);
+        if hybrid_primary_rank(&b.text) < hybrid_primary_rank(&a.text) {
+            a.text = format!("{} + {}", b.text, a.text);
+        } else {
+            a.text = format!("{} + {}", a.text, b.text);
+        }
         a.fractured |= b.fractured;
         a.desecrated |= b.desecrated;
         a.crafted |= b.crafted;
@@ -1711,6 +1832,16 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             it.fractured_item = true;
         } else if ln.to_ascii_lowercase().contains("(rune)") {
             let low = ln.to_ascii_lowercase();
+            if !low.starts_with("bonded:") {
+                let clean = ln
+                    .replace(" (rune)", "")
+                    .replace("(rune)", "")
+                    .trim()
+                    .to_string();
+                if !clean.is_empty() {
+                    it.runes.push(clean);
+                }
+            }
             if low.contains("increased") {
                 let v = extract_midpoint_int(ln) as i32;
                 if v > 0 {
@@ -1736,7 +1867,8 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     }
 
     it.weapon_phys_avg = phys_avg;
-    it.weapon_ele_avg = ele_avg + chaos_avg;
+    it.weapon_ele_avg = ele_avg;
+    it.weapon_chaos_avg = chaos_avg;
     it.weapon_aps = aps_val;
     if aps_val > 0.0 && (phys_avg > 0.0 || ele_avg > 0.0 || chaos_avg > 0.0) {
         it.phys_dps = (phys_avg * aps_val * 10.0).round() * 0.1;
@@ -1759,10 +1891,10 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         it.energy_shield,
     );
 
-    // Ring implicit `% increased maximum Mana` (e.g., Mnemonic Ring 4-7% implicit):
-    // feeds `x[13]` (`charm_slots` slot) without consuming an explicit mod slot
-    // and without double-counting when Ctrl+Alt+C includes both `{ Implicit Modifier }` and `(implicit)`.
-    if slot_key_to_id(&it.slot_key) == SLOT_RING {
+    // Capture ALL implicit modifier lines across all 20 slots (plain Ctrl+C `(implicit)` AND
+    // Ctrl+Alt+C `{ Implicit Modifier }` blocks) without consuming explicit P/S crafting slots
+    // and without double-counting when both `{ Implicit Modifier }` and `(implicit)` appear.
+    {
         let mut in_implicit = false;
         for &ln in &lines {
             if ln.starts_with("--------") || ln.is_empty() {
@@ -1774,11 +1906,21 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 in_implicit = low.contains("implicit modifier");
                 continue;
             }
-            if (in_implicit || low.contains("(implicit)")) && low.contains("increased maximum mana")
-            {
-                let v = extract_midpoint_int(ln);
-                if v > 0 {
-                    it.charm_slots = it.charm_slots.saturating_add(v.min(255) as u8);
+            if in_implicit || low.contains("(implicit)") {
+                let clean = ln
+                    .replace(" (implicit)", "")
+                    .replace("(implicit)", "")
+                    .trim()
+                    .to_string();
+                if !clean.is_empty() {
+                    let clean_low = clean.to_ascii_lowercase();
+                    if clean_low.contains("has ") && clean_low.contains("charm slot") {
+                        let v = extract_midpoint_int(&clean).min(10) as u8;
+                        if v > it.charm_slots {
+                            it.charm_slots = v;
+                        }
+                    }
+                    it.implicits.push(clean);
                 }
             }
         }
@@ -1970,7 +2112,11 @@ pub fn parsed_mod_to_token(
             1
         };
         ("Horror".to_string(), eff_ilvl)
-    } else if low.contains("melee splash") {
+    } else if low.contains("melee splash")
+        || low.contains("to maximum quality")
+        || low.contains("maximum quality is 40%")
+        || (slot_key_to_id(slot_key) == SLOT_STAFF && low.contains("additional crafted modifier"))
+    {
         val = 60;
         ("Horror".to_string(), 1)
     } else if low.contains("cannot be frozen")
@@ -1979,7 +2125,7 @@ pub fn parsed_mod_to_token(
     {
         val = 0;
         ("Eldra_S".to_string(), 65)
-    } else if low.contains("mana cost efficiency") {
+    } else if low.contains("mana cost efficiency") && !low.contains("reduced") {
         if slot_key_to_id(slot_key) == SLOT_RING {
             ("Eldra_S".to_string(), if m.ilvl > 0 { m.ilvl } else { 65 })
         } else if val >= 18 {
@@ -1995,7 +2141,7 @@ pub fn parsed_mod_to_token(
         ("SpellSkills".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
     } else if low.contains("grants skill: decompose") {
         ("Eldra_Decomp".to_string(), 65)
-    } else if low.contains("grants skill: withering presence") {
+    } else if low.contains("grants skill:") && !low.starts_with("grants skill: level ") {
         val = 0;
         ("Eldra_S".to_string(), 65)
     } else if low.contains("increased maximum mana") {
@@ -2042,7 +2188,7 @@ pub fn parsed_mod_to_token(
         if let Some(&existing) = extra_fams.get(&fam_name) {
             existing
         } else {
-            let next_id = 46usize + extra_fams.len();
+            let next_id = 50usize + extra_fams.len();
             if next_id <= 63 {
                 let id = next_id as u8;
                 extra_fams.insert(fam_name, id);
@@ -2082,12 +2228,456 @@ pub fn parsed_mod_to_token(
     )
 }
 
+fn extract_stat_f64(text: &str) -> f64 {
+    let clean = strip_paren_ranges(text);
+    if let Some(v) = extract_first_f64(&clean) {
+        v
+    } else {
+        extract_midpoint_int(text) as f64
+    }
+}
+
+/// Accumulate `eval_model.py`-identical 28-feature signals from a single raw mod line
+/// (implicits, non-Bonded runes, overflow >6 explicit mods, and merged 2-line hybrid secondaries).
+fn accumulate_extra_line(
+    line: &str,
+    slot_id: u8,
+    is_rune: bool,
+    extra: &mut [f64; crate::gbdt::N_FEATURES],
+    charm_base: &mut u8,
+) {
+    let low = line.trim().to_ascii_lowercase();
+    if low.is_empty() || low.starts_with("bonded:") {
+        return;
+    }
+    let v = extract_stat_f64(line);
+
+    if low.contains("effect of socketed augment")
+        || low.contains("melee splash")
+        || low.contains("to maximum quality")
+        || low.contains("maximum quality is 40%")
+    {
+        extra[25] = 1.0;
+    }
+    if slot_id == SLOT_STAFF && low.contains("additional crafted modifier") {
+        extra[25] = 1.0;
+    }
+    if (low.contains("cannot be frozen")
+        || low.contains("immune to chill")
+        || low.contains("skill reservation efficiency")
+        || (low.contains("grants skill:") && !low.starts_with("grants skill: level ")))
+        && !low.contains("decompose")
+    {
+        extra[26] = 1.0;
+    }
+    if contains_any(
+        &low,
+        &[
+            "corrupted blood",
+            "spirit reservation efficiency",
+            "onslaught",
+            "unholy might",
+        ],
+    ) {
+        extra[27] = 1.0;
+    }
+    if low.contains("increased maximum mana") {
+        if slot_id == SLOT_RING {
+            if v > 0.0 {
+                extra[13] += v;
+            } else {
+                extra[27] = 1.0;
+            }
+        } else {
+            extra[27] = 1.0;
+        }
+    }
+    if low.contains("mana cost efficiency") && !low.contains("reduced") && v > 0.0 {
+        if slot_id == SLOT_RING {
+            extra[19] += v;
+        } else {
+            extra[18] += 1.2 * v;
+        }
+        if v >= 18.0 {
+            extra[26] = 1.0;
+        }
+    }
+    if low.contains("increased mana regeneration rate") && v > 0.0 {
+        let mr_w = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+            0.20
+        } else if slot_id == SLOT_RING {
+            0.35
+        } else {
+            1.0
+        };
+        extra[4] += mr_w * v;
+    }
+    if low.contains("spell skills have ") && low.contains("increased area of effect") && v > 0.0 {
+        if slot_id == SLOT_RING {
+            extra[15] += v;
+        } else {
+            extra[18] += v;
+        }
+    } else if slot_id == SLOT_RING
+        && !low.contains("minion")
+        && low.contains("increased area of effect")
+        && v > 0.0
+    {
+        extra[15] += v;
+    }
+
+    // Skill levels
+    if low.contains("to level of all minion skills") && v > 0.0 {
+        extra[14] += v;
+    }
+    if is_spell_skills_line(&low) && v > 0.0 {
+        let mut lv = v;
+        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
+            lv *= 0.5;
+        } else if slot_id == SLOT_STAFF && low.contains("to level of all spell skills") {
+            lv += 1.5;
+        }
+        extra[15] += lv;
+    }
+    if low.contains("to level of all projectile skills") && v > 0.0 {
+        extra[16] += v;
+    }
+    if (low.contains("to level of all melee skills") || low.contains("to level of all attack skills"))
+        && v > 0.0
+    {
+        if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) && low.contains("attack skills") {
+            extra[16] += v;
+        } else {
+            extra[17] += v;
+        }
+    }
+
+    // Resistances (exclude minion-only resistances)
+    if !low.contains("minion") && v > 0.0 {
+        if low.contains("to all maximum elemental resistances") {
+            extra[9] += 45.0 * v;
+        } else if contains_any(
+            &low,
+            &[
+                "to maximum fire resistance",
+                "to maximum cold resistance",
+                "to maximum lightning resistance",
+            ],
+        ) {
+            extra[9] += 15.0 * v;
+        } else if low.contains("to all elemental resistances") {
+            extra[9] += 3.0 * v;
+        } else if contains_any(
+            &low,
+            &[
+                "to fire and chaos resistances",
+                "to cold and chaos resistances",
+                "to lightning and chaos resistances",
+                "to fire and chaos resistance",
+                "to cold and chaos resistance",
+                "to lightning and chaos resistance",
+            ],
+        ) {
+            extra[9] += v;
+            extra[10] += v;
+        } else if contains_any(
+            &low,
+            &[
+                "to fire resistance",
+                "to cold resistance",
+                "to lightning resistance",
+            ],
+        ) {
+            extra[9] += v;
+        } else if low.contains("to chaos resistance") {
+            extra[10] += v;
+        }
+    }
+
+    // Attributes, Life, Mana, Spirit, Rarity, Charms
+    if contains_any(&low, &["to intelligence", "to strength", "to dexterity"]) && v > 0.0 {
+        extra[11] += v;
+    }
+    if low.contains("to all attributes") && v > 0.0 {
+        extra[11] += 2.5 * v;
+    }
+    if low.contains("to maximum life") && !low.contains("regen") && !low.contains("leech") && v > 0.0
+    {
+        extra[3] += v;
+    }
+    if low.contains("to maximum mana") && !low.contains("regen") && !low.contains("leech") && v > 0.0
+    {
+        extra[4] += v;
+    }
+    if low.contains("to spirit") && !low.contains("reservation") && v > 0.0 {
+        extra[5] += v;
+    }
+    if low.contains("increased spirit") && !low.contains("reservation") && v > 0.0 {
+        extra[5] += 1.2 * v;
+    }
+    if low.contains("increased rarity of items") && v > 0.0 {
+        extra[12] += v;
+    }
+    if low.contains("has ") && low.contains("charm slot") && v > 0.0 {
+        let cv = (v.round() as u8).min(10);
+        if cv > *charm_base {
+            *charm_base = cv;
+        }
+    } else if low.contains("charm slot") && low.contains('+') && v > 0.0 {
+        extra[13] += v;
+    }
+
+    // Speed
+    if low.contains("increased movement speed") && !low.contains("minion") && v > extra[6] {
+        extra[6] = v;
+    }
+    if low.contains("increased cast speed") && v > 0.0 {
+        extra[7] += v;
+    }
+    if low.contains("increased attack speed") && !low.contains("companion") && v > 0.0 {
+        extra[8] += v;
+    }
+
+    // Spell / Phys / Flat Attack / Bow-Minion / Crit
+    if is_spell_ele_dmg_line(&low) && v > 0.0 {
+        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
+            // Ignored on wand/staff runes (matching eval_model.py#L792-L793)
+        } else if slot_id == SLOT_STAFF && low.contains("more ") {
+            extra[19] += v;
+        } else if slot_id == SLOT_WAND && low.contains("more ") {
+            extra[18] += 1.5 * v;
+        } else {
+            extra[18] += v;
+        }
+    }
+    if low.contains("gain ")
+        && low.contains("damage as extra")
+        && !(slot_id == SLOT_STAFF && is_rune)
+        && v > 0.0
+    {
+        extra[18] += 1.5 * v;
+    }
+    if low.contains("increased physical damage") && v > 0.0 {
+        extra[19] += v;
+    }
+    if let Some(mid) = extract_added_range_midpoint_f64(&low)
+        && ((low.contains("adds ")
+            && contains_any(&low, &["physical", "fire", "cold", "lightning"])
+            && low.contains("damage"))
+            || (low.contains("allies in your presence deal") && low.contains("added")))
+    {
+        extra[20] += mid;
+    }
+    if low.contains("increased maximum energy shield") && v > 0.0 {
+        extra[0] += v;
+    }
+    if low.contains("minions have ") && low.contains("increased attack and cast speed") && v > 0.0 {
+        if slot_id == SLOT_JEWEL {
+            extra[14] += 3.0 * v;
+        } else {
+            extra[8] += if slot_id == SLOT_RING { 0.2 * v } else { v };
+        }
+    } else if low.contains("minions have ")
+        && (low.contains("increased critical hit chance")
+            || low.contains("increased critical strike chance"))
+        && v > 0.0
+    {
+        if slot_id == SLOT_JEWEL {
+            extra[14] += v;
+        } else {
+            extra[22] += if slot_id == SLOT_RING { 0.2 * v } else { 0.7 * v };
+        }
+    } else if low.contains("minions have ")
+        && low.contains("increased critical damage bonus")
+        && v > 0.0
+    {
+        if slot_id == SLOT_JEWEL {
+            extra[14] += v;
+        } else {
+            extra[23] += if slot_id == SLOT_RING { 0.2 * v } else { 0.8 * v };
+        }
+    } else if low.contains("minions deal") && low.contains("increased damage") && v > 0.0 {
+        if slot_id == SLOT_JEWEL {
+            extra[14] += v;
+        } else {
+            extra[21] += if slot_id == SLOT_RING { 0.35 * v } else { v };
+        }
+    } else if is_minion_util_line(&low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) && v > 0.0 {
+        if slot_id == SLOT_JEWEL {
+            extra[14] += ((v as i32 / 2).max(1)) as f64;
+        } else {
+            extra[21] += 0.5 * v;
+        }
+    } else if !(low.contains("allies in your presence deal") && low.contains("added"))
+        && is_bow_proj_minion_dmg_line(&low)
+        && v > 0.0
+    {
+        if slot_id == SLOT_JEWEL && low.contains("minion") {
+            extra[14] += v;
+        } else {
+            extra[21] += v;
+        }
+    }
+    if !low.contains("minion")
+        && (low.contains("increased critical hit chance")
+            || low.contains("increased critical strike chance"))
+        && v > 0.0
+    {
+        extra[22] += v;
+    }
+    if !low.contains("minion")
+        && (low.contains("critical damage bonus")
+            || low.contains("critical spell damage bonus")
+            || low.contains("critical strike multiplier"))
+        && v > 0.0
+    {
+        extra[23] += v;
+    }
+
+    // Cross-side / Shield / Jewel specials
+    if (low.contains("increased effect of prefixes") || low.contains("increased effect of suffixes"))
+        && v > 0.0
+    {
+        extra[27] = 1.0;
+        extra[18] += 0.5 * v;
+    }
+    if slot_id == SLOT_JEWEL && low.contains("to maximum rage") && v > 0.0 {
+        extra[17] += v;
+    }
+    if low.contains("recover ") && low.contains("on kill") && v > 0.0 {
+        if slot_id == SLOT_JEWEL {
+            extra[13] += v;
+        } else {
+            extra[3] += 12.0 * v;
+        }
+    }
+    if slot_id == SLOT_SHIELD && v > 0.0 {
+        if low.contains("additional physical damage reduction") && !low.contains("minion") {
+            extra[19] += v;
+        }
+        if low.contains("of armour also applies to elemental damage") {
+            extra[18] += v;
+        }
+        if low.contains("increased block") {
+            extra[21] += v;
+        }
+    }
+    if slot_id == SLOT_JEWEL && v > 0.0 {
+        if low.contains("increased area of effect")
+            && !low.contains("curse")
+            && !low.contains("presence")
+            && !low.contains("warcry")
+            && !low.contains("minion")
+        {
+            extra[18] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "impale magnitude",
+                "ailment magnitude",
+                "bleed magnitude",
+                "poison magnitude",
+                "magnitude of ",
+                "armour break",
+                "global physical damage",
+                "damaging ailments deal damage",
+                "extract an additional impale",
+            ],
+        ) && (low.contains("impale")
+            || low.contains("ailment")
+            || low.contains("bleed")
+            || low.contains("poison")
+            || low.contains("armour break")
+            || low.contains("break ")
+            || low.contains("global physical"))
+        {
+            extra[19] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "curse magnitude",
+                "curse duration",
+                "area of effect of curses",
+                "faster curse activation",
+            ],
+        ) {
+            extra[10] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "shock duration",
+                "shock magnitude",
+                "magnitude of shock",
+                "chance to shock",
+                "chance to ignite",
+                "chance to inflict ailments",
+                "ignite duration",
+                "ignite magnitude",
+                "flammability",
+                "damage penetrates",
+            ],
+        ) {
+            extra[5] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "faster start of energy shield recharge",
+                "increased energy shield recharge rate",
+                "of maximum energy shield to your stun",
+                "of maximum energy shield to your ailment",
+                "taken recouped as",
+                "taken from mana before life",
+                "increased life regeneration rate",
+            ],
+        ) {
+            extra[1] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "increased projectile speed",
+                "chance to pierce",
+                "mark skills have",
+            ],
+        ) {
+            extra[16] += v;
+        }
+        if contains_any(
+            &low,
+            &[
+                "totem life",
+                "totem damage",
+                "totem placement speed",
+                "totems have",
+                "totems deal",
+                "warcry",
+                "presence area of effect",
+                "from equipped shield",
+                "banner skills have",
+                "rage on melee hit",
+            ],
+        ) {
+            extra[2] += v;
+        }
+        if low.contains("increased block") || low.contains("increased global defences") {
+            extra[0] += v;
+        }
+    }
+}
+
 /// Build the solver's `CraftState` and `ItemMeta` from a `ParsedItem`.
 pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let slot_id = slot_key_to_id(&it.slot_key);
     let cat = slot_category(slot_id);
     let mut extra_fams: HashMap<String, u8> = HashMap::new();
-    let mut toks: Vec<ModToken> = Vec::with_capacity(it.mods.len().min(6));
+    let kept = it.mods.len().min(6);
+    let mut toks: Vec<ModToken> = Vec::with_capacity(kept);
+    let mut extra_bonus = [0.0f64; crate::gbdt::N_FEATURES];
+    let mut charm_slots = it.charm_slots;
 
     let mut parsed_es_flat = 0i32;
     let mut parsed_es_inc = 0i32;
@@ -2100,7 +2690,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let mut parsed_flat_ele = 0i32;
     let mut parsed_atk_speed = 0i32;
 
-    for m in &it.mods {
+    // Only keep up to 6 mods in CraftState AND only back-compute weapon/armour bases from kept mods
+    // so dropped (>6) mods are never subtracted from base DPS/APS/defences.
+    for m in it.mods.iter().take(kept) {
         let tok = parsed_mod_to_token(m, &it.slot_key, &mut extra_fams);
         if tok.side == 0 {
             match tok.fam {
@@ -2112,6 +2704,23 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                 FAM_PCT_EV => parsed_ev_inc += tok.val as i32,
                 FAM_FLAT_AR => parsed_ar_flat += tok.val as i32,
                 FAM_PCT_AR => parsed_ar_inc += tok.val as i32,
+                FAM_PCT_AR_ES => {
+                    parsed_ar_inc += tok.val as i32;
+                    parsed_es_inc += tok.val as i32;
+                }
+                FAM_PCT_EV_ES => {
+                    parsed_ev_inc += tok.val as i32;
+                    parsed_es_inc += tok.val as i32;
+                }
+                FAM_PCT_AR_EV => {
+                    parsed_ar_inc += tok.val as i32;
+                    parsed_ev_inc += tok.val as i32;
+                }
+                FAM_PCT_AR_EV_ES => {
+                    parsed_ar_inc += tok.val as i32;
+                    parsed_ev_inc += tok.val as i32;
+                    parsed_es_inc += tok.val as i32;
+                }
                 FAM_PHYS_PCT => parsed_phys_pct += tok.val as i32,
                 FAM_FLAT_ATK => parsed_flat_phys += tok.val as i32,
                 FAM_FLAT_ELE => parsed_flat_ele += tok.val as i32,
@@ -2120,21 +2729,128 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         } else if tok.fam == FAM_ATK_SPEED {
             parsed_atk_speed += tok.val as i32;
         }
+
+        // Staff/Wand/Ring/Sceptre & flat-damage exact f64 fractional adjustments on kept mods
+        let ml = m.text.to_ascii_lowercase();
+        let first_ml = ml.split(" + ").next().unwrap_or(&ml);
+        if slot_id == SLOT_STAFF
+            && tok.fam == FAM_SPELL_LVL
+            && ml.contains("to level of all spell skills")
+        {
+            extra_bonus[15] += 1.5;
+        }
+        if slot_id == SLOT_WAND
+            && tok.fam == FAM_SPELL_DMG
+            && ml.contains("more ")
+            && is_spell_ele_dmg_line(&ml)
+        {
+            let raw_v = extract_stat_f64(&m.text);
+            extra_bonus[18] += 1.5 * raw_v - (tok.val as f64);
+        }
+        if matches!(tok.fam, FAM_FLAT_ATK | FAM_FLAT_ELE)
+            && let Some(mid_f64) = extract_added_range_midpoint_f64(first_ml)
+        {
+            extra_bonus[20] += mid_f64 - (tok.val as f64);
+        }
+        if slot_id == SLOT_RING {
+            if tok.fam == FAM_BOW_PROJ_DMG && first_ml.contains("minions deal") {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[21] += 0.35 * raw_v - (tok.val as f64);
+            } else if tok.fam == FAM_ATK_SPEED
+                && first_ml.contains("minions have ")
+                && first_ml.contains("attack and cast speed")
+            {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[8] += 0.20 * raw_v - (tok.val as f64);
+            } else if tok.fam == FAM_CRIT_CHANCE && first_ml.contains("minions have ") {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[22] += 0.20 * raw_v - (tok.val as f64);
+            } else if tok.fam == FAM_CRIT_MULTI && first_ml.contains("minions have ") {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[23] += 0.20 * raw_v - (tok.val as f64);
+            }
+        } else if slot_id != SLOT_JEWEL {
+            if tok.fam == FAM_CRIT_CHANCE && first_ml.contains("minions have ") {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[22] += 0.70 * raw_v - (tok.val as f64);
+            } else if tok.fam == FAM_CRIT_MULTI && first_ml.contains("minions have ") {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[23] += 0.80 * raw_v - (tok.val as f64);
+            } else if slot_id == SLOT_SCEPTRE
+                && tok.fam == FAM_BOW_PROJ_DMG
+                && is_minion_util_line(first_ml)
+            {
+                let raw_v = extract_stat_f64(&m.text);
+                extra_bonus[21] += 0.50 * raw_v - (tok.val as f64);
+            }
+        }
+
+        // Secondary lines of merged 2-line hybrid mods (e.g. "+40 to maximum Life", "+35 to maximum Mana")
+        if m.text.contains(" + ") {
+            for sub in m.text.split(" + ").skip(1) {
+                accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
+            }
+        }
+
         toks.push(tok);
+    }
+
+    // Overflow (>6) explicit modifiers (e.g., `Can have 1 additional Crafted Modifier` 7-mod items)
+    let mut extra_ele_extra_dmg = 0.0f64;
+    for m in it.mods.iter().skip(kept) {
+        for sub in m.text.split(" + ") {
+            let sl = sub.to_ascii_lowercase();
+            if sl.contains("gain ")
+                && sl.contains("damage as extra")
+                && contains_any(&sl, &["as extra fire", "as extra cold", "as extra lightning"])
+            {
+                extra_ele_extra_dmg += 1.5 * extract_stat_f64(sub);
+            }
+            accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
+        }
+    }
+
+    // All implicit modifiers (without consuming explicit crafting slots)
+    for imp in &it.implicits {
+        accumulate_extra_line(imp, slot_id, false, &mut extra_bonus, &mut charm_slots);
+    }
+
+    // All non-Bonded rune modifiers on non-armour, non-attack-weapon slots (matching eval_model.py#L108-L122)
+    if cat != CAT_ARMOUR && !is_attack_weapon_slot(slot_id) {
+        for rn in &it.runes {
+            let rl = rn.to_ascii_lowercase();
+            if slot_id != SLOT_STAFF
+                && rl.contains("gain ")
+                && rl.contains("damage as extra")
+                && contains_any(&rl, &["as extra fire", "as extra cold", "as extra lightning"])
+            {
+                extra_ele_extra_dmg += 1.5 * extract_stat_f64(rn);
+            }
+            accumulate_extra_line(rn, slot_id, true, &mut extra_bonus, &mut charm_slots);
+        }
     }
 
     // Anti-synergy parity: Chaos-only spell wands/staves don't scale well with Extra Ele / Spell Crit
     if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
-        let has_chaos_sp = it
+        let all_lines = it
             .mods
             .iter()
-            .any(|m| m.text.to_ascii_lowercase().contains("chaos spell"));
-        let has_other_sp = it
-            .mods
-            .iter()
-            .any(|m| is_non_chaos_spell_skills_line(&m.text.to_ascii_lowercase()));
+            .map(|m| m.text.as_str())
+            .chain(it.implicits.iter().map(String::as_str))
+            .chain(it.runes.iter().map(String::as_str));
+        let mut has_chaos_sp = false;
+        let mut has_other_sp = false;
+        for line in all_lines {
+            let low = line.to_ascii_lowercase();
+            if low.contains("chaos spell") {
+                has_chaos_sp = true;
+            }
+            if is_non_chaos_spell_skills_line(&low) {
+                has_other_sp = true;
+            }
+        }
         if has_chaos_sp && !has_other_sp {
-            for (tk, raw_m) in toks.iter_mut().zip(it.mods.iter()) {
+            for (tk, raw_m) in toks.iter_mut().zip(it.mods.iter().take(kept)) {
                 let ml = raw_m.text.to_ascii_lowercase();
                 if tk.fam == FAM_SPELL_LVL {
                     tk.val = (((tk.val as f64) * 0.75).round() as u16).max(1);
@@ -2145,6 +2861,15 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                 } else if tk.fam == FAM_CRIT_CHANCE {
                     tk.val = (((tk.val as f64) * 0.50).round() as u16).max(1);
                 }
+            }
+            if extra_bonus[15] > 0.0 {
+                extra_bonus[15] *= 0.75;
+            }
+            if extra_ele_extra_dmg > 0.0 {
+                extra_bonus[18] -= 0.80 * extra_ele_extra_dmg;
+            }
+            if extra_bonus[22] > 0.0 {
+                extra_bonus[22] *= 0.50;
             }
         }
     }
@@ -2266,26 +2991,29 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         (es, ev, ar)
     };
 
+    let (actual_es, actual_ev, actual_ar) = if is_attack_weapon_slot(slot_id) {
+        if it.weapon_aps > 0.0
+            && (it.weapon_phys_avg > 0.0 || it.weapon_ele_avg > 0.0 || it.weapon_chaos_avg > 0.0)
+        {
+            let pdps = it.weapon_phys_avg * it.weapon_aps;
+            let edps = it.weapon_ele_avg * it.weapon_aps;
+            let cdps = it.weapon_chaos_avg * it.weapon_aps;
+            (pdps + edps + cdps, pdps, edps)
+        } else {
+            (it.total_dps, it.phys_dps, it.ele_dps)
+        }
+    } else {
+        (it.energy_shield as f64, it.evasion as f64, it.armour as f64)
+    };
+    let actual_sockets = it.sockets;
+    let actual_quality = it.quality;
+
     let bt_trimmed = it.base_type.trim();
     let is_breach_ring =
         bt_trimmed.eq_ignore_ascii_case("breach ring") || (slot_id == SLOT_RING && it.quality >= 40);
     let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
 
-    let quality = if it.corrupted {
-        it.quality
-    } else {
-        it.quality.max(if is_breach_ring { 40 } else { 20 })
-    };
-    let sockets = if it.corrupted
-        || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
-        || slot_id == SLOT_SCEPTRE
-    {
-        it.sockets
-    } else {
-        it.sockets.max(1)
-    };
-
-    let packed: Vec<u64> = toks.iter().take(6).map(|t| t.pack()).collect();
+    let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
         "normal" => RARITY_NORMAL,
         "magic" => RARITY_MAGIC,
@@ -2295,6 +3023,20 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let state = CraftState::from_slice(&packed).with_rarity(rarity_id);
     let corrupted = it.corrupted || rarity_id == RARITY_UNIQUE;
 
+    let quality = if corrupted {
+        it.quality
+    } else {
+        it.quality.max(if is_breach_ring { 40 } else { 20 })
+    };
+    let sockets = if corrupted
+        || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
+        || slot_id == SLOT_SCEPTRE
+    {
+        it.sockets
+    } else {
+        it.sockets.max(1)
+    };
+
     let meta = ItemMeta {
         slot_id,
         base_es,
@@ -2303,7 +3045,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         ilvl: it.ilvl,
         sockets,
         quality,
-        charm_slots: it.charm_slots,
+        charm_slots,
         corrupted,
         is_breach_ring,
         is_mnemonic_ring,
@@ -2311,6 +3053,12 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         base_ele_avg_dmg,
         base_aps,
         weapon_rune_phys_inc,
+        actual_es,
+        actual_ev,
+        actual_ar,
+        actual_sockets,
+        actual_quality,
+        extra_bonus,
     };
     (state, meta)
 }
@@ -2598,7 +3346,7 @@ pub fn build_visual_plan(
         for (i, pm) in mods.into_iter().take(cap as usize).enumerate() {
             let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut extra_fams);
             let is_veiled = tok.is_veiled() || tok.is_fm_veiled();
-            let is_good = tok.is_good();
+            let is_good = tok.is_good_for_slot(meta.slot_id);
             let status = if pm.fractured {
                 "fractured"
             } else if is_veiled {

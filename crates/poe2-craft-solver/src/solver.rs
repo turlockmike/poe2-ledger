@@ -564,7 +564,7 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
     let f = mod_fam(tok);
     let t = mod_tier(tok) as u32;
     let v = mod_val(tok) as u32;
-    let is_dead = f == FAM_DEAD_P || f == FAM_DEAD_S || !mod_is_good(tok);
+    let is_dead = f == FAM_DEAD_P || f == FAM_DEAD_S || !mod_is_good_for_slot(tok, meta.slot_id);
     if is_dead {
         return 0;
     }
@@ -573,8 +573,16 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
         FAM_MINION | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL => 8500 + v * 200,
         FAM_MS => 8000 + v * 40,
         FAM_GOOD_SPIRIT => 7800 + v * 20,
-        FAM_FLAT_ES | FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
-            if meta.base_es > 0 {
+        FAM_FLAT_ES
+        | FAM_PCT_ES
+        | FAM_HYB_STUN
+        | FAM_HYB_LIFE
+        | FAM_HYB_MANA
+        | FAM_PCT_AR_ES
+        | FAM_PCT_EV_ES
+        | FAM_PCT_AR_EV
+        | FAM_PCT_AR_EV_ES => {
+            if meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0 {
                 7200 + v * 10
             } else {
                 3500 + v * 5
@@ -1783,14 +1791,16 @@ pub fn legal_actions_with_pools(
                 has_bv_veil = true;
             }
             if mod_side(m) == 1 {
-                if !mod_is_good(m) && (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0 {
+                if !mod_is_good_for_slot(m, meta.slot_id)
+                    && (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                {
                     let is_d = (mf & FLG_DESEC) != 0;
                     if dead_s_idx < 0 || (is_d && !dead_s_is_desec) {
                         dead_s_idx = i as i8;
                         dead_s_is_desec = is_d;
                     }
                 }
-            } else if !mod_is_good(m)
+            } else if !mod_is_good_for_slot(m, meta.slot_id)
                 && (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
                 && dead_p_idx < 0
             {
@@ -1838,7 +1848,7 @@ pub fn legal_actions_with_pools(
                 let mf = mod_flags(m);
                 let f = mod_fam(m);
                 if (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
-                    && mod_is_good(m)
+                    && mod_is_good_for_slot(m, meta.slot_id)
                     && mod_tier(m) >= 2
                 {
                     let prio = if matches!(
@@ -1927,7 +1937,7 @@ pub fn legal_actions_with_pools(
                 if mod_fam(m) == FAM_HORROR {
                     hits_horror = true;
                 }
-                if !mod_is_good(m) {
+                if !mod_is_good_for_slot(m, meta.slot_id) {
                     all_good = false;
                 }
             }
@@ -1958,12 +1968,12 @@ pub fn legal_actions_with_pools(
             let m = st.mods[i];
             if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
                 if mod_side(m) == 0 {
-                    if mod_is_good(m) {
+                    if mod_is_good_for_slot(m, meta.slot_id) {
                         unfrac_p_good += 1;
                     } else {
                         unfrac_p_dead += 1;
                     }
-                } else if mod_is_good(m) {
+                } else if mod_is_good_for_slot(m, meta.slot_id) {
                     unfrac_s_good += 1;
                 } else {
                     unfrac_s_dead += 1;
@@ -2042,7 +2052,7 @@ pub fn legal_actions_with_pools(
         if mod_side(m) == 0 && mod_fam(m) == FAM_MS && mod_val(m) >= 35 {
             has_35 = true;
         }
-        if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_is_good(m) {
+        if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_is_good_for_slot(m, meta.slot_id) {
             has_good_unfrac = true;
         }
     }

@@ -52,6 +52,10 @@ pub const FAM_CRIT_MULTI: u8 = 42;
 pub const FAM_GOOD_CHAOS_RES: u8 = 43;
 pub const FAM_GOOD_RARITY: u8 = 44;
 pub const FAM_FLAT_ELE: u8 = 45;
+pub const FAM_PCT_AR_ES: u8 = 46;
+pub const FAM_PCT_EV_ES: u8 = 47;
+pub const FAM_PCT_AR_EV: u8 = 48;
+pub const FAM_PCT_AR_EV_ES: u8 = 49;
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -242,6 +246,32 @@ pub fn slot_key_to_id(slot_key: &str) -> u8 {
     slot_short_to_id(slot_key_to_short(slot_key))
 }
 
+pub fn slot_id_to_short(slot_id: u8) -> &'static str {
+    match slot_id {
+        SLOT_BOOTS => "boots",
+        SLOT_GLOVES => "gloves",
+        SLOT_HELMET => "helmet",
+        SLOT_FOCUS => "focus",
+        SLOT_BODY => "body",
+        SLOT_RING => "ring",
+        SLOT_BELT => "belt",
+        SLOT_AMULET => "amulet",
+        SLOT_QUIVER => "quiver",
+        SLOT_WAND => "wand",
+        SLOT_SCEPTRE => "sceptre",
+        SLOT_STAFF => "staff",
+        SLOT_BOW => "bow",
+        SLOT_CROSSBOW => "crossbow",
+        SLOT_SWORD => "sword",
+        SLOT_SPEAR => "spear",
+        SLOT_QUARTERSTAFF => "quarterstaff",
+        SLOT_MACE => "mace",
+        SLOT_SHIELD => "shield",
+        SLOT_JEWEL => "jewel",
+        _ => "boots",
+    }
+}
+
 /// Canonical string family name -> u8 ID (matching `rust_bridge.py::FAM_TO_ID`).
 pub fn family_name_to_id(family: &str) -> Option<u8> {
     Some(match family {
@@ -291,6 +321,10 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "CritMulti" => FAM_CRIT_MULTI,
         "Good_ChaosRes" => FAM_GOOD_CHAOS_RES,
         "Good_Rarity" => FAM_GOOD_RARITY,
+        "PctARES" => FAM_PCT_AR_ES,
+        "PctEVES" => FAM_PCT_EV_ES,
+        "PctAREV" => FAM_PCT_AR_EV,
+        "PctAREVES" => FAM_PCT_AR_EV_ES,
         _ => return None,
     })
 }
@@ -356,7 +390,7 @@ pub const fn mod_is_good(m: u64) -> bool {
         if f == FAM_MINION || f == FAM_SPELL_LVL || f == FAM_PROJ_LVL || f == FAM_MELEE_LVL {
             return t <= 3;
         }
-        if f >= FAM_FLAT_EV && f <= FAM_FLAT_ELE {
+        if f >= FAM_FLAT_EV && f <= FAM_PCT_AR_EV_ES {
             return t <= 4;
         }
         return false;
@@ -371,6 +405,27 @@ pub const fn mod_is_good(m: u64) -> bool {
         return t <= 4;
     }
     false
+}
+
+/// Slot-aware goodness check for crafting target selection and visual slot status.
+/// `+maximum Mana` / Mana Regen always feed `x[4]` for GBDT parity, while only counting as a
+/// "keep" crafting mod on mana-relevant slots (`Ring`, `Amulet`, `Focus`, `Helmet`, `Wand`, `Staff`, `Sceptre`).
+#[inline]
+pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
+    if mod_fam(m) == FAM_GOOD_MANA {
+        let mana_slot = matches!(
+            slot_id,
+            SLOT_RING
+                | SLOT_AMULET
+                | SLOT_FOCUS
+                | SLOT_HELMET
+                | SLOT_WAND
+                | SLOT_STAFF
+                | SLOT_SCEPTRE
+        );
+        return mana_slot && mod_tier(m) <= 3;
+    }
+    mod_is_good(m)
 }
 
 /// Unpacked representation of a solver modifier token.
@@ -419,6 +474,11 @@ impl ModToken {
     #[inline]
     pub const fn is_good(self) -> bool {
         mod_is_good(self.pack())
+    }
+
+    #[inline]
+    pub const fn is_good_for_slot(self, slot_id: u8) -> bool {
+        mod_is_good_for_slot(self.pack(), slot_id)
     }
 
     #[inline]
@@ -799,6 +859,17 @@ impl<K: Copy + Eq, V: Copy> FastMap<K, V> {
     }
 }
 
+/// Feature extraction mode for [`build_feature_vec_with_mode`].
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub enum FeaturizeMode {
+    /// Crafting rollout projection: projects Q20, `sockets.max(1)` on uncorrupted items, and Iron Runes.
+    #[default]
+    Projected,
+    /// Exact observed Trade2 listing mode: uses observed defences / weapon DPS and observed sockets
+    /// without Q20 / extra-socket / Iron-Rune projection.
+    Actual,
+}
+
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ItemMeta {
     pub slot_id: u8,
@@ -824,10 +895,39 @@ pub struct ItemMeta {
     /// Socketed rune `% increased Physical Damage` on attack weapons (0 for non-attack items).
     #[serde(default)]
     pub weapon_rune_phys_inc: i32,
+    /// Observed (unprojected) Energy Shield (or Total DPS for attack weapons).
+    #[serde(default)]
+    pub actual_es: f64,
+    /// Observed (unprojected) Evasion Rating (or Phys DPS for attack weapons).
+    #[serde(default)]
+    pub actual_ev: f64,
+    /// Observed (unprojected) Armour (or Ele DPS for attack weapons).
+    #[serde(default)]
+    pub actual_ar: f64,
+    /// Observed (unprojected) socket count from the item header.
+    #[serde(default)]
+    pub actual_sockets: u8,
+    /// Observed (unprojected) quality percentage from the item header (0..=100).
+    #[serde(default)]
+    pub actual_quality: u8,
+    /// Additional `f64` feature contributions from implicits, non-Bonded runes, Staff/Wand/Sceptre
+    /// fractional adjustments, hybrid secondary lines, and >6 overflow explicit modifiers.
+    #[serde(default)]
+    pub extra_bonus: [f64; N_FEATURES],
 }
 
 #[inline]
 pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> (i32, i32, i32) {
+    // Corrupted items cannot receive Quality, sockets, or new Iron Runes — use exact observed stats!
+    if meta.corrupted
+        && (meta.actual_es > 0.0 || meta.actual_ev > 0.0 || meta.actual_ar > 0.0)
+    {
+        return (
+            meta.actual_es.round() as i32,
+            meta.actual_ev.round() as i32,
+            meta.actual_ar.round() as i32,
+        );
+    }
     let q_eff = if meta.corrupted {
         meta.quality
     } else {
@@ -892,6 +992,23 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                 FAM_PCT_EV => inc_ev += v,
                 FAM_FLAT_AR => flat_ar += v,
                 FAM_PCT_AR => inc_ar += v,
+                FAM_PCT_AR_ES => {
+                    inc_ar += v;
+                    inc_es += v;
+                }
+                FAM_PCT_EV_ES => {
+                    inc_ev += v;
+                    inc_es += v;
+                }
+                FAM_PCT_AR_EV => {
+                    inc_ar += v;
+                    inc_ev += v;
+                }
+                FAM_PCT_AR_EV_ES => {
+                    inc_ar += v;
+                    inc_ev += v;
+                    inc_es += v;
+                }
                 _ => {}
             }
         }
@@ -899,7 +1016,9 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             has_horror = true;
         }
     }
-    let per_rune = if has_horror {
+    let per_rune = if meta.corrupted {
+        0
+    } else if has_horror {
         if perfect_runes {
             32
         } else {
@@ -940,16 +1059,57 @@ pub fn projected_es(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> i3
 
 #[inline]
 pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] {
+    build_feature_vec_with_mode(st, meta, FeaturizeMode::Projected)
+}
+
+#[inline]
+pub fn build_feature_vec_with_mode(
+    st: &CraftState,
+    meta: &ItemMeta,
+    mode: FeaturizeMode,
+) -> [f64; N_FEATURES] {
     let has_horror = st.has_horror()
         || meta.is_breach_ring
-        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
-    let (es, ev, ar) = projected_defences(st, meta, meta.sockets >= 2 && has_horror);
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40)
+        || meta.extra_bonus[25] > 0.0;
     let mut x = [0.0f64; N_FEATURES];
-    x[0] = es as f64;
-    x[1] = ev as f64;
-    x[2] = ar as f64;
+    match mode {
+        FeaturizeMode::Actual => {
+            // GGG Trade2 `item.extended.{es,ev,ar,dps,pdps,edps}` normalizes uncorrupted items with
+            // quality < 20 to Q20 (without projecting extra sockets or Iron Runes).
+            let q_scale = if !meta.corrupted && meta.actual_quality < 20 {
+                1.20 / (1.0 + (meta.actual_quality as f64) * 0.01)
+            } else {
+                1.0
+            };
+            if is_attack_weapon_slot(meta.slot_id) {
+                let pdps = meta.actual_ev * q_scale;
+                let edps = meta.actual_ar;
+                let total_dps = meta.actual_es + meta.actual_ev * (q_scale - 1.0);
+                x[0] = (total_dps * 100.0).round() * 0.01;
+                x[1] = (pdps * 100.0).round() * 0.01;
+                x[2] = (edps * 100.0).round() * 0.01;
+            } else if meta.actual_es > 0.0 || meta.actual_ev > 0.0 || meta.actual_ar > 0.0 {
+                x[0] = (meta.actual_es * q_scale).round();
+                x[1] = (meta.actual_ev * q_scale).round();
+                x[2] = (meta.actual_ar * q_scale).round();
+            } else {
+                let (es, ev, ar) = projected_defences(st, meta, false);
+                x[0] = es as f64;
+                x[1] = ev as f64;
+                x[2] = ar as f64;
+            }
+            x[24] = meta.actual_sockets as f64;
+        }
+        FeaturizeMode::Projected => {
+            let (es, ev, ar) = projected_defences(st, meta, meta.sockets >= 2 && has_horror);
+            x[0] = es as f64;
+            x[1] = ev as f64;
+            x[2] = ar as f64;
+            x[24] = meta.sockets as f64;
+        }
+    }
     x[13] = meta.charm_slots as f64;
-    x[24] = meta.sockets as f64;
     x[25] = if has_horror { 1.0 } else { 0.0 };
 
     let n = st.len as usize;
@@ -977,11 +1137,7 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
             }
             FAM_GOOD_INT => x[11] += if v > 0.0 { v } else { 28.0 },
             FAM_GOOD_RARITY => x[12] += v,
-            FAM_CHARM_SLOTS => {
-                if v > x[13] {
-                    x[13] = v;
-                }
-            }
+            FAM_CHARM_SLOTS => x[13] += v,
             FAM_MINION => x[14] += v,
             FAM_SPELL_LVL => x[15] += v,
             FAM_PROJ_LVL => x[16] += v,
@@ -1008,11 +1164,32 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
                     if x[13] >= 6.0 {
                         x[27] = 1.0;
                     }
+                } else if meta.slot_id == SLOT_JEWEL && v > 0.0 {
+                    x[27] = 1.0;
+                    x[18] += 0.5 * v;
                 } else {
                     x[27] = 1.0;
                 }
             }
             _ => {}
+        }
+    }
+    for (i, &eb) in meta.extra_bonus.iter().enumerate() {
+        if eb == 0.0 {
+            continue;
+        }
+        match i {
+            6 => {
+                if eb > x[6] {
+                    x[6] = eb;
+                }
+            }
+            25..=27 => {
+                if eb > 0.0 {
+                    x[i] = 1.0;
+                }
+            }
+            _ => x[i] += eb,
         }
     }
     if meta.slot_id == SLOT_RING {
@@ -1073,7 +1250,8 @@ pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
     }
     let has_horror = st.has_horror()
         || meta.is_breach_ring
-        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40)
+        || meta.extra_bonus[25] > 0.0;
     let frac = (st.flags_union() & FLG_FRAC) != 0;
     let x = build_feature_vec(st, meta);
     let es = x[0];
@@ -1126,7 +1304,8 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
     }
     let has_horror = st.has_horror()
         || meta.is_breach_ring
-        || (meta.slot_id == SLOT_RING && meta.quality >= 40);
+        || (meta.slot_id == SLOT_RING && meta.quality >= 40)
+        || meta.extra_bonus[25] > 0.0;
     let frac = (st.flags_union() & FLG_FRAC) != 0;
     let is_pure_es = meta.base_es > 0 && meta.base_ev == 0 && meta.base_ar == 0;
     let x = build_feature_vec(st, meta);
