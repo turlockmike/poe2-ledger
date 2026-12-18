@@ -1122,7 +1122,9 @@ pub fn build_feature_vec_with_mode(
             FAM_GOOD_MANA => x[4] += v,
             FAM_GOOD_SPIRIT => x[5] += v,
             FAM_MS => {
-                if v > x[6] {
+                if meta.slot_id == SLOT_QUIVER {
+                    x[6] += v;
+                } else if v > x[6] {
                     x[6] = v;
                 }
             }
@@ -1180,7 +1182,9 @@ pub fn build_feature_vec_with_mode(
         }
         match i {
             6 => {
-                if eb > x[6] {
+                if meta.slot_id == SLOT_QUIVER {
+                    x[6] += eb;
+                } else if eb > x[6] {
                     x[6] = eb;
                 }
             }
@@ -1199,6 +1203,10 @@ pub fn build_feature_vec_with_mode(
         } else if x[13] >= 6.0 {
             x[27] = 1.0;
         }
+    }
+    if meta.slot_id == SLOT_QUIVER && x[6] > 0.0 {
+        // Feather Fletching 0.5x baseline + Ulaman double-dip (+0.5x -> 1.0x total)
+        x[21] += if x[27] > 0.0 { x[6] } else { 0.5 * x[6] };
     }
     // Strictly monotonic PoE2 1.0 jewel pillar counts (0..4) encoded in unused spell_lvl (idx 15) & flat_atk_dmg (idx 20)
     if meta.slot_id == SLOT_JEWEL {

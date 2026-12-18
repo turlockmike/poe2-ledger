@@ -709,6 +709,156 @@ fn is_minion_util_line(low: &str) -> bool {
         )
 }
 
+fn skip_req_ws(s: &str) -> Option<&str> {
+    let trimmed = s.trim_start();
+    if trimmed.len() < s.len() {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn parse_leading_uint(s: &str) -> Option<(u32, &str)> {
+    let end = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if end == 0 {
+        return None;
+    }
+    let n = s[..end].parse::<u32>().ok()?;
+    Some((n, &s[end..]))
+}
+
+fn parse_trailing_uint(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    let mut i = b.len();
+    while i > 0 && b[i - 1].is_ascii_digit() {
+        i -= 1;
+    }
+    if i == b.len() {
+        return None;
+    }
+    s[i..].parse::<u32>().ok()
+}
+
+/// Exact zero-regex mirror of `eval_model.py` Quiver Projectile/Arrow Speed regex:
+/// `(\d+)%\s+increased\s+(?:projectile|arrow)\s+speed` (plus `poe2db` range templates via `fallback_val`).
+fn parse_quiver_proj_arrow_speed(low: &str, fallback_val: u16) -> Option<f64> {
+    let clean = strip_paren_ranges(low);
+    let mut search_from = 0usize;
+    while let Some(rel) = clean[search_from..].find('%') {
+        let pct = search_from + rel;
+        let before = &clean[..pct];
+        let after = &clean[pct + 1..];
+        if let Some(rest) = skip_req_ws(after)
+            && let Some(rest) = rest.strip_prefix("increased")
+            && let Some(rest) = skip_req_ws(rest)
+            && let Some(rest) = rest
+                .strip_prefix("projectile")
+                .or_else(|| rest.strip_prefix("arrow"))
+            && let Some(rest) = skip_req_ws(rest)
+            && rest.starts_with("speed")
+        {
+            if let Some(v) = parse_trailing_uint(before) {
+                return Some(v as f64);
+            }
+            if fallback_val > 0 && low.contains(")%") {
+                return Some(fallback_val as f64);
+            }
+        }
+        search_from = pct + 1;
+    }
+    None
+}
+
+/// Exact zero-regex mirror of `eval_model.py` Quiver Pierce regex:
+/// `(?:\+?(\d+)%\s+(?:surpassing\s+)?chance\s+to\s+pierce|projectiles\s+pierce\s+(?:an|(\d+))\s+additional)`.
+fn parse_quiver_pierce(low: &str, fallback_val: u16) -> Option<f64> {
+    let clean = strip_paren_ranges(low);
+    let mut search_from = 0usize;
+    while let Some(rel) = clean[search_from..].find('%') {
+        let pct = search_from + rel;
+        let before = &clean[..pct];
+        let after = &clean[pct + 1..];
+        if let Some(mut rest) = skip_req_ws(after) {
+            if let Some(after_surp) = rest.strip_prefix("surpassing")
+                && let Some(r2) = skip_req_ws(after_surp)
+            {
+                rest = r2;
+            }
+            if let Some(rest) = rest.strip_prefix("chance")
+                && let Some(rest) = skip_req_ws(rest)
+                && let Some(rest) = rest.strip_prefix("to")
+                && let Some(rest) = skip_req_ws(rest)
+                && rest.starts_with("pierce")
+            {
+                if let Some(v) = parse_trailing_uint(before) {
+                    return Some(v as f64);
+                }
+                if fallback_val > 0 && low.contains(")%") {
+                    return Some(fallback_val as f64);
+                }
+            }
+        }
+        search_from = pct + 1;
+    }
+    let mut search_from = 0usize;
+    while let Some(rel) = clean[search_from..].find("projectiles") {
+        let pos = search_from + rel;
+        let after = &clean[pos + "projectiles".len()..];
+        if let Some(rest) = skip_req_ws(after)
+            && let Some(rest) = rest.strip_prefix("pierce")
+            && let Some(rest) = skip_req_ws(rest)
+        {
+            if let Some(r_an) = rest.strip_prefix("an")
+                && let Some(r_ws) = skip_req_ws(r_an)
+                && r_ws.starts_with("additional")
+            {
+                return Some(100.0);
+            }
+            if let Some((n, r_num)) = parse_leading_uint(rest)
+                && let Some(r_ws) = skip_req_ws(r_num)
+                && r_ws.starts_with("additional")
+            {
+                return Some(100.0 * (n as f64));
+            }
+        }
+        search_from = pos + "projectiles".len();
+    }
+    None
+}
+
+/// Exact zero-regex mirror of `eval_model.py` Quiver Additional Arrow/Projectile regex:
+/// `(?:bow\s+attacks\s+fire\s+(?:an|\d+)\s+additional\s+(?:arrow|projectile)|fire\s+(?:an|two|\d+)\s+additional\s+(?:arrow|projectile))`.
+fn matches_quiver_additional_proj(low: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(rel) = low[search_from..].find("fire") {
+        let pos = search_from + rel;
+        let after = &low[pos + "fire".len()..];
+        if let Some(rest) = skip_req_ws(after) {
+            let after_cnt = if let Some(r) = rest.strip_prefix("an") {
+                Some(r)
+            } else if let Some(r) = rest.strip_prefix("two") {
+                Some(r)
+            } else {
+                parse_leading_uint(rest).map(|(_, r)| r)
+            };
+            if let Some(r1) = after_cnt
+                && let Some(r2) = skip_req_ws(r1)
+                && let Some(r3) = r2.strip_prefix("additional")
+                && let Some(r4) = skip_req_ws(r3)
+                && (r4.starts_with("arrow") || r4.starts_with("projectile"))
+            {
+                return true;
+            }
+        }
+        search_from = pos + "fire".len();
+    }
+    false
+}
+
+fn is_quiver_ulaman_proj_speed_bow_dmg(low: &str) -> bool {
+    low.contains("increases and reductions to projectile speed also apply to damage with bows")
+}
+
 /// Map ANY PoE2 1.0 mod text across all 54 slots to `(canonical_family_name, effective_val)`.
 pub fn classify_universal_mod(
     side: u8,
@@ -890,6 +1040,22 @@ pub fn classify_universal_mod(
         }
         if low.contains("increased block") || low.contains("increased global defences") {
             return ("BaseLocalDefences", val);
+        }
+    }
+
+    // Quiver-native PoE2 1.0 affixes (Cycle #22 28-feature parity with eval_model.py)
+    if slot_id == SLOT_QUIVER {
+        if let Some(qv) = parse_quiver_proj_arrow_speed(low, val) {
+            return ("MovementVelocity", qv.round() as u16);
+        }
+        if let Some(pv) = parse_quiver_pierce(low, val) {
+            return ("PhysPct", pv.round() as u16);
+        }
+        if matches_quiver_additional_proj(low) {
+            return ("Eldra_S", 1);
+        }
+        if is_quiver_ulaman_proj_speed_bow_dmg(low) {
+            return ("Desec_CB", 1);
         }
     }
 
@@ -1403,6 +1569,11 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
         && (low.contains("increased area of effect")
             || low.contains("increased skill speed")
             || low.contains("skill effect duration"))
+    {
+        return "suffix";
+    }
+    if slot_key == "Quiver"
+        && (low.contains("chance to pierce") || matches_quiver_additional_proj(low))
     {
         return "suffix";
     }
@@ -2560,6 +2731,20 @@ fn accumulate_extra_line(
         }
         if low.contains("increased block") {
             extra[21] += v;
+        }
+    }
+    if slot_id == SLOT_QUIVER {
+        if let Some(qv) = parse_quiver_proj_arrow_speed(&low, 0) {
+            extra[6] += qv;
+        }
+        if let Some(pv) = parse_quiver_pierce(&low, 0) {
+            extra[19] += pv;
+        }
+        if matches_quiver_additional_proj(&low) {
+            extra[26] = 1.0;
+        }
+        if is_quiver_ulaman_proj_speed_bow_dmg(&low) {
+            extra[27] = 1.0;
         }
     }
     if slot_id == SLOT_JEWEL && v > 0.0 {

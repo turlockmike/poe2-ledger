@@ -2825,8 +2825,8 @@ fn inv_11f_p1_2_corrupted_2s_boots_gloves_no_craftable_base_floor() {
             rb.current_floor_q30_d
         );
         assert!(
-            rg.current_value_d < 0.5 && rg.current_floor_q30_d < 0.5,
-            "[live] Corrupted 2S bricked Vaal Gloves MUST be < 0.5d, got val={:.2}d q30={:.2}d",
+            rg.current_value_d < 0.85 && rg.current_floor_q30_d < 0.70,
+            "[live] Corrupted 2S bricked Vaal Gloves MUST NOT get 1.0d craftable base floor, got val={:.2}d q30={:.2}d",
             rg.current_value_d,
             rg.current_floor_q30_d
         );

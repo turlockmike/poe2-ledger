@@ -954,3 +954,116 @@ fn test_zero_drift_20slot_bug_fixes_1_to_15() {
     assert!((x_je[18] - 12.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> 0.5*24=12 spell_dmg, got {}", x_je[18]);
     assert!((x_je[17] - 3.0).abs() < 1e-6, "#10 Jewel Max Rage -> melee_lvl=3, got {}", x_je[17]);
 }
+
+#[test]
+fn test_quiver_cycle22_features_and_ulaman_double_dip() {
+    let pdb = build_synthetic_poe2db();
+
+    // 1. Volant Quiver baseline (NO Ulaman): 25% Arrow Speed implicit + 35% Proj Speed explicit
+    //    -> x[6] = 60.0 additive; Feather Fletching 0.5x -> x[21] = 40 (bow dmg) + 30 = 70.0
+    //    + 24% Surpassing chance to Pierce -> x[19] = 24.0
+    //    + Surpassing chance to fire an additional Projectile -> x[26] = 1.0
+    let volant_base = concat!(
+        "Item Class: Quivers\nRarity: Rare\nGale Fletch\nVolant Quiver\n--------\n",
+        "Item Level: 82\n--------\n",
+        "25% increased Arrow Speed (implicit)\n--------\n",
+        "35% increased Projectile Speed\n",
+        "40% increased Damage with Bow Skills\n",
+        "+1 to Level of all Projectile Skills\n",
+        "+24% Surpassing chance to Pierce a target\n",
+        "Bow Attacks have +45% Surpassing chance to fire an additional Projectile\n",
+    );
+    let p_base = parse_poe2_item(volant_base, &pdb).unwrap();
+    let (st_base, meta_base) = state_from_parsed(&p_base);
+    assert_eq!(meta_base.slot_id, SLOT_QUIVER);
+    let x_base = build_feature_vec(&st_base, &meta_base);
+    assert!((x_base[6] - 60.0).abs() < 1e-6, "Volant implicit 25 + explicit 35 = 60, got {}", x_base[6]);
+    assert!((x_base[21] - 70.0).abs() < 1e-6, "Bow dmg 40 + 0.5*60 = 70, got {}", x_base[21]);
+    assert!((x_base[19] - 24.0).abs() < 1e-6, "Pierce 24% -> x[19]=24, got {}", x_base[19]);
+    assert!((x_base[26] - 1.0).abs() < 1e-6, "AddProj -> x[26]=1, got {}", x_base[26]);
+    assert!(x_base[27].abs() < 1e-6, "No Ulaman -> x[27]=0, got {}", x_base[27]);
+
+    // 2. Ulaman Desecrated Prefix + Ulaman two-additional-projectiles suffix:
+    //    25% Arrow Speed implicit + 35% Proj Speed explicit = 60% -> x[27]=1.0, x[21]=40+60=100.0
+    let volant_ulaman = concat!(
+        "Item Class: Quivers\nRarity: Rare\nStorm Fletch\nVolant Quiver\n--------\n",
+        "Item Level: 82\n--------\n",
+        "25% increased Arrow Speed (implicit)\n--------\n",
+        "35% increased Projectile Speed\n",
+        "40% increased Damage with Bow Skills\n",
+        "Increases and Reductions to Projectile Speed also apply to Damage with Bows (desecrated)\n",
+        "Projectile Attacks have a 12% chance to fire two additional Projectiles while moving (desecrated)\n",
+    );
+    let (st_ul, meta_ul) = state_from_parsed(&parse_poe2_item(volant_ulaman, &pdb).unwrap());
+    let x_ul = build_feature_vec(&st_ul, &meta_ul);
+    assert!((x_ul[6] - 60.0).abs() < 1e-6, "Ulaman Volant x[6]=60, got {}", x_ul[6]);
+    assert!((x_ul[27] - 1.0).abs() < 1e-6, "Ulaman prefix -> x[27]=1, got {}", x_ul[27]);
+    assert!((x_ul[21] - 100.0).abs() < 1e-6, "Ulaman 1.0x double-dip: 40 + 60 = 100, got {}", x_ul[21]);
+    assert!((x_ul[26] - 1.0).abs() < 1e-6, "Ulaman two additional projectiles -> x[26]=1, got {}", x_ul[26]);
+
+    // 3. Penetrating Quiver implicit (+100% Surpassing chance to Pierce) + "Projectiles Pierce an additional Target"
+    //    + "Projectiles Pierce 2 additional Targets" + corrupted implicit "Bow Attacks fire an additional Arrow"
+    let pen_quiver = concat!(
+        "Item Class: Quivers\nRarity: Rare\nNeedle Case\nPenetrating Quiver\n--------\n",
+        "Item Level: 82\n--------\n",
+        "+100% Surpassing chance to Pierce a target (implicit)\n",
+        "Bow Attacks fire an additional Arrow (implicit)\n--------\n",
+        "Projectiles Pierce an additional Target\n",
+        "Projectiles Pierce 2 additional Targets\n",
+        "20% chance to Pierce\n",
+    );
+    let (st_pen, meta_pen) = state_from_parsed(&parse_poe2_item(pen_quiver, &pdb).unwrap());
+    let x_pen = build_feature_vec(&st_pen, &meta_pen);
+    assert!(
+        (x_pen[19] - 420.0).abs() < 1e-6,
+        "100 implicit + 100 an additional + 200 (2 additional) + 20% = 420, got {}",
+        x_pen[19]
+    );
+    assert!((x_pen[26] - 1.0).abs() < 1e-6, "Corrupted implicit additional arrow -> x[26]=1");
+
+    // 4. poe2db range templates classify properly for Quiver solver pool construction
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "(36—40)% increased projectile speed",
+            "ProjectileSpeed",
+            1,
+            38,
+            "Quiver"
+        ),
+        ("MovementVelocity", 38)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            1,
+            "+(24—26)% surpassing chance to pierce a target",
+            "ChanceToPierce",
+            1,
+            25,
+            "Quiver"
+        ),
+        ("PhysPct", 25)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            1,
+            "bow attacks have +(41—60)% surpassing chance to fire an additional projectile",
+            "AdditionalArrows",
+            1,
+            50,
+            "Quiver"
+        ),
+        ("Eldra_S", 1)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "increases and reductions to projectile speed also apply to damage with bows",
+            "ProjectileDamage",
+            1,
+            0,
+            "Quiver"
+        ),
+        ("Desec_CB", 1)
+    );
+}
