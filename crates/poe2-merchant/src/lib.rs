@@ -6,28 +6,34 @@
 
 #![forbid(unsafe_code)]
 
+pub mod history;
 pub mod paths;
 pub mod playbook;
 pub mod sheet;
 
+pub use history::{
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
+    read_history_tail,
+};
 pub use paths::{
-    ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME, PLAYBOOK_FILENAME,
-    PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, league_dir_under,
-    league_slug, playbook_path, reprice_done_path, reprice_sheet_path, resolve_app_data_root,
-    resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
-    resolve_playbook_path,
+    CRAFT_HISTORY_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
+    PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
+    craft_history_path, league_dir_under, league_slug, playbook_path, reprice_done_path,
+    reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
+    resolve_league_dir_with, resolve_playbook_path,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
-    PlaybookSort, PlaybookStrategy, StrategyVerdict, sort_strategies,
+    PlaybookSort, PlaybookStrategy, SUPPORTED_PLAYBOOK_SCHEMA_VERSION, StrategyVerdict,
+    sort_strategies,
 };
 pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,
     DEFAULT_POLL_COOLDOWN, DoneState, GridRect, MerchantCache, MerchantLoadStatus, PixelRect,
     QUAD_GRID_DIM, RepriceAction, RepriceFilter, RepriceItem, RepriceSheet, RepriceTabMeta,
-    TabRepriceSummary, coord_compact, coord_label, is_quad_grid, item_cell_bounds, item_in_bounds,
-    normalize_grid_dim, ordered_tabs, tile_rect_in_canvas, tile_rect_in_grid,
-    toggle_sheet_done_atomic,
+    SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary, coord_compact, coord_label, is_quad_grid,
+    item_cell_bounds, item_in_bounds, normalize_grid_dim, ordered_tabs, tile_rect_in_canvas,
+    tile_rect_in_grid, toggle_sheet_done_atomic,
 };
 
 #[cfg(test)]
@@ -528,5 +534,121 @@ mod tests {
             "Conquerors of Wraeclast",
             false
         ));
+    }
+
+    #[test]
+    fn craft_history_jsonl_roundtrip_dedupe_and_malformed_line_resilience() {
+        let tmp = TempDir::new("craft-history");
+        let lg_dir = league_dir_under(&tmp.path, "Conquerors of Wraeclast");
+        let hist_path = craft_history_path(&lg_dir);
+        assert!(hist_path.ends_with(CRAFT_HISTORY_FILENAME));
+
+        // Missing file returns empty vec
+        assert!(read_history_tail(&hist_path, 10).is_empty());
+
+        // Hash is stable across CRLF vs LF and surrounding whitespace
+        let h1 = hash_item_text("Rarity: Rare\r\nGrim Tread\r\nSekhema Sandals\r\n");
+        let h1_lf = hash_item_text("  Rarity: Rare\nGrim Tread\nSekhema Sandals  ");
+        assert_eq!(h1, h1_lf);
+        assert_eq!(h1.len(), 16);
+        let h2 = hash_item_text("Rarity: Rare\nStorm Loop\nSapphire Ring");
+        assert_ne!(h1, h2);
+
+        let make_rec = |ts: &str, name: &str, base: &str, hash: &str, sell: f64, ev: f64| {
+            CraftHistoryRecord {
+                schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
+                timestamp_utc: ts.into(),
+                league: "Conquerors of Wraeclast".into(),
+                hash: hash.into(),
+                item_name: name.into(),
+                base_type: base.into(),
+                slot_key: "Boots (INT)".into(),
+                ilvl: 82,
+                rarity: "Rare".into(),
+                sell_div: sell,
+                top_action: "Greater Exalt Prefix".into(),
+                top_short_action: "Gr. Exalt P".into(),
+                top_badge: "CRAFT".into(),
+                top_ev_div: ev,
+                top_net_div: ev - sell,
+                top_cost_div: 0.25,
+                click_target: "P3: Open Prefix".into(),
+                vendor_for_gold: false,
+                raw_text: format!("Rarity: Rare\n{name}\n{base}"),
+            }
+        };
+
+        let r1 = make_rec("2026-12-18T08:00:00Z", "Grim Tread", "Sekhema Sandals", &h1, 4.0, 6.5);
+        let r1_dup = make_rec("2026-12-18T08:00:05Z", "Grim Tread", "Sekhema Sandals", &h1, 4.0, 6.5);
+        let r2 = make_rec("2026-12-18T08:01:00Z", "Storm Loop", "Sapphire Ring", &h2, 1.5, 2.2);
+        let r3 = make_rec("2026-12-18T08:02:00Z", "Grim Tread", "Sekhema Sandals", &h1, 5.0, 7.0);
+
+        // First append creates parent dir and writes record
+        assert!(append_history_record(&hist_path, &r1).expect("append r1"));
+        // Consecutive duplicate hash is skipped
+        assert!(!append_history_record(&hist_path, &r1_dup).expect("skip dup r1"));
+        // Different hash appends
+        assert!(append_history_record(&hist_path, &r2).expect("append r2"));
+        // Non-consecutive repeat of h1 IS allowed (item re-inspected after another item)
+        assert!(append_history_record(&hist_path, &r3).expect("append r3"));
+
+        // Inject a malformed line and blank line into the JSONL file
+        use std::io::Write;
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&hist_path).unwrap();
+            writeln!(f, "{{not valid json at all").unwrap();
+            writeln!(f).unwrap();
+        }
+
+        // Tail returns newest-first and skips malformed/blank lines
+        let all = read_history_tail(&hist_path, 10);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0], r3);
+        assert_eq!(all[1], r2);
+        assert_eq!(all[2], r1);
+
+        // Limit clamps cleanly (newest-first)
+        let top2 = read_history_tail(&hist_path, 2);
+        assert_eq!(top2.len(), 2);
+        assert_eq!(top2[0].timestamp_utc, "2026-12-18T08:02:00Z");
+        assert_eq!(top2[1].timestamp_utc, "2026-12-18T08:01:00Z");
+        assert!(read_history_tail(&hist_path, 0).is_empty());
+
+        // Dedupe still works even if a malformed line trails the file
+        let r3_dup = make_rec("2026-12-18T08:02:10Z", "Grim Tread", "Sekhema Sandals", &h1, 5.0, 7.0);
+        assert!(!append_history_record(&hist_path, &r3_dup).expect("skip dup past bad line"));
+    }
+
+    #[test]
+    fn schema_version_awareness_warns_only_above_v1() {
+        // Legacy JSON without schema_version parses with None and no warning
+        let sheet_legacy = RepriceSheet::parse_json(SAMPLE_REPRICE_JSON).expect("legacy sheet");
+        assert_eq!(sheet_legacy.schema_version, None);
+        assert!(sheet_legacy.schema_warning().is_none());
+
+        let sheet_v1 = RepriceSheet::parse_json(r#"{"schema_version": 1, "items": []}"#).unwrap();
+        assert_eq!(sheet_v1.schema_version, Some(1));
+        assert!(sheet_v1.schema_warning().is_none());
+
+        let sheet_v2 = RepriceSheet::parse_json(r#"{"schema_version": 2, "items": []}"#).unwrap();
+        assert_eq!(sheet_v2.schema_version, Some(2));
+        let warn = sheet_v2.schema_warning().expect("v2 sheet warning");
+        assert!(warn.contains("schema_version 2"));
+
+        // Playbook legacy / v1 / v2
+        let pb_legacy = CraftPlaybook::parse_json(SAMPLE_PLAYBOOK_JSON).expect("legacy playbook");
+        assert_eq!(pb_legacy.schema_version, None);
+        assert!(pb_legacy.schema_warning().is_none());
+
+        let pb_v1 =
+            CraftPlaybook::parse_json(r#"{"schema_version": 1, "strategies": []}"#).unwrap();
+        assert_eq!(pb_v1.schema_version, Some(1));
+        assert!(pb_v1.schema_warning().is_none());
+
+        let pb_v3 =
+            CraftPlaybook::parse_json(r#"{"schema_version": 3, "strategies": []}"#).unwrap();
+        assert_eq!(pb_v3.schema_version, Some(3));
+        let pb_warn = pb_v3.schema_warning().expect("v3 playbook warning");
+        assert!(pb_warn.contains("schema_version 3"));
     }
 }

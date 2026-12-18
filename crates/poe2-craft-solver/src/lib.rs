@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod base_items;
 pub mod gbdt;
 pub mod parser;
 pub mod poe2db;
@@ -16,6 +17,10 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+pub use base_items::{
+    BaseItemSpec, BaseItemsDb, base_items_db, extract_canonical_base, init_base_items_from_file,
+    lookup_base,
+};
 pub use gbdt::{FEATURE_LABELS, FEATURE_NAMES, GbdtBank, MAX_SLOTS, N_FEATURES, PriceAttr};
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
@@ -249,7 +254,7 @@ impl CraftSolverEngine {
                 self.prices,
                 pools,
                 self.bank.as_ref(),
-                2500,
+                5000,
                 25,
                 3000,
             ))
@@ -270,7 +275,8 @@ impl CraftSolverEngine {
 
         let es_g = projected_es(&root, &meta, false);
         let es_p = projected_es(&root, &meta, true);
-        let warnings = build_item_warnings(
+        let mut warnings = parsed.warnings.clone();
+        warnings.extend(build_item_warnings(
             &parsed.slot_key,
             &root,
             &meta,
@@ -278,7 +284,7 @@ impl CraftSolverEngine {
             es_p,
             &self.prices,
             *unk_weights,
-        );
+        ));
 
         let x = build_feature_vec(&root, &meta);
         let eval_attribution = self

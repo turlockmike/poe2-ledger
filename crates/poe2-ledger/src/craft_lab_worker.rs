@@ -9,6 +9,11 @@ use chrono::Utc;
 use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
+use poe2_merchant::history::{
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
+    read_history_tail,
+};
+use poe2_merchant::paths::craft_history_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -211,6 +216,126 @@ pub fn record_history_entry(
     }
 }
 
+fn extract_rarity_from_raw(raw_text: &str) -> String {
+    for line in raw_text.lines().take(8) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Rarity:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                return val.to_string();
+            }
+        }
+    }
+    "Rare".to_string()
+}
+
+/// Build a persistent JSONL [`CraftHistoryRecord`] from a solved item report.
+pub fn build_history_record(
+    league: &str,
+    report: &SolveReport,
+    raw_text: &str,
+) -> CraftHistoryRecord {
+    let top = report.ranked_lines.first();
+    let top_action = top
+        .map(|m| m.action.clone())
+        .unwrap_or_else(|| "Sell As-Is".to_string());
+    let top_short_action = top
+        .map(|m| m.short_name.clone())
+        .unwrap_or_else(|| "Sell As-Is".to_string());
+    let top_badge = top
+        .map(|m| m.badge.clone())
+        .unwrap_or_else(|| {
+            if report.vendor_for_gold {
+                "VENDOR".to_string()
+            } else {
+                "STOP".to_string()
+            }
+        });
+    let top_ev_div = top.map(|m| m.ev_d).unwrap_or(report.current_value_d);
+    let top_net_div = top.map(|m| m.gain_d).unwrap_or(0.0);
+    let top_cost_div = top.map(|m| m.cost_d).unwrap_or(0.0);
+    let click_target = top
+        .map(|m| {
+            if !m.target_slot_id.is_empty() && !m.target_mod_text.is_empty() {
+                format!("{}: {}", m.target_slot_id, m.target_mod_text)
+            } else if !m.target_mod_text.is_empty() {
+                m.target_mod_text.clone()
+            } else {
+                m.target_slot_id.clone()
+            }
+        })
+        .unwrap_or_default();
+
+    CraftHistoryRecord {
+        schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
+        timestamp_utc: Utc::now().to_rfc3339(),
+        league: league.to_string(),
+        hash: hash_item_text(raw_text),
+        item_name: report.item_name.clone(),
+        base_type: report.base_type.clone(),
+        slot_key: report.slot_key.clone(),
+        ilvl: report.ilvl,
+        rarity: extract_rarity_from_raw(raw_text),
+        sell_div: report.current_value_d,
+        top_action,
+        top_short_action,
+        top_badge,
+        top_ev_div,
+        top_net_div,
+        top_cost_div,
+        click_target,
+        vendor_for_gold: report.vendor_for_gold,
+        raw_text: raw_text.to_string(),
+    }
+}
+
+/// Seed up to [`MAX_CRAFT_HISTORY`] recent UI history entries from `craft_history.jsonl`
+/// inside `league_dir` (newest-first, with monotonic IDs).
+pub fn seed_history_from_disk(league_dir: &Path, next_id: &mut u64) -> Vec<CraftHistoryEntry> {
+    let path = craft_history_path(league_dir);
+    let records = read_history_tail(&path, MAX_CRAFT_HISTORY);
+    let count = records.len() as u64;
+    let base_id = *next_id;
+    *next_id = next_id.saturating_add(count);
+
+    records
+        .into_iter()
+        .enumerate()
+        .map(|(idx, rec)| {
+            let id = base_id.saturating_add(count.saturating_sub(idx as u64));
+            let title = {
+                let base = rec.display_title();
+                if base.is_empty() {
+                    rec.slot_key.clone()
+                } else if rec.ilvl > 0 {
+                    format!("{base} (i{})", rec.ilvl)
+                } else {
+                    base
+                }
+            };
+            let best_action = if !rec.top_short_action.trim().is_empty() {
+                rec.top_short_action
+            } else if !rec.top_action.trim().is_empty() {
+                rec.top_action
+            } else {
+                "Sell As-Is".to_string()
+            };
+            CraftHistoryEntry {
+                id,
+                at_utc: rec.timestamp_utc,
+                item_title: title,
+                slot_key: rec.slot_key,
+                current_value_d: rec.sell_div,
+                best_action,
+                best_ev_d: rec.top_ev_div,
+                vendor_for_gold: rec.vendor_for_gold,
+                auto_triggered: false,
+                raw_text: rec.raw_text,
+            }
+        })
+        .collect()
+}
+
 fn run_craft_lab_worker(
     state_dir: PathBuf,
     initial_league: String,
@@ -227,6 +352,8 @@ fn run_craft_lab_worker(
         league: league.clone(),
         ..Default::default()
     };
+    let initial_league_dir = league_state_dir(&state_dir, &league);
+    snap.history = seed_history_from_disk(&initial_league_dir, &mut next_history_id);
     sync_engine_meta(&mut snap, &engine);
     tracing::info!(
         league = %league,
@@ -251,6 +378,8 @@ fn run_craft_lab_worker(
                 league = new_league;
                 engine = load_engine_for_league(&state_dir, &league, prev_pr);
                 snap.league = league.clone();
+                let new_league_dir = league_state_dir(&state_dir, &league);
+                snap.history = seed_history_from_disk(&new_league_dir, &mut next_history_id);
                 sync_engine_meta(&mut snap, &engine);
                 tracing::info!(
                     league = %league,
@@ -315,6 +444,16 @@ fn run_craft_lab_worker(
                             trimmed,
                             auto_triggered,
                         );
+                        let league_dir = league_state_dir(&state_dir, &league);
+                        let hist_path = craft_history_path(&league_dir);
+                        let rec = build_history_record(&league, &report, trimmed);
+                        if let Err(err) = append_history_record(&hist_path, &rec) {
+                            tracing::warn!(
+                                error = %err,
+                                path = %hist_path.display(),
+                                "best-effort craft_history.jsonl append failed"
+                            );
+                        }
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
                         snap.report = Some(report);
@@ -463,6 +602,34 @@ Item Level: 82
         assert_eq!(s.history.len(), 1);
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
+
+        // Verify craft_history.jsonl persisted on disk and seeds a restarted worker
+        let hist_file = craft_history_path(&league_state_dir(&tmp, "Standard"));
+        assert!(hist_file.is_file(), "craft_history.jsonl should be written");
+        let saved = read_history_tail(&hist_file, 10);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].slot_key, "Boots (INT)");
+        assert_eq!(saved[0].rarity, "Rare");
+        assert_eq!(saved[0].ilvl, 82);
+
+        let (evt_tx2, evt_rx2) = mpsc::channel();
+        let req_tx2 = spawn_craft_lab_worker(
+            tmp.clone(),
+            "Standard".into(),
+            PriceBook::new("Standard"),
+            evt_tx2,
+        )
+        .unwrap();
+        let CraftLabEvt::Snapshot(restarted) = evt_rx2
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("restarted initial snapshot");
+        assert_eq!(
+            restarted.history.len(),
+            1,
+            "restarted worker should seed snap.history from craft_history.jsonl"
+        );
+        assert_eq!(restarted.history[0].slot_key, "Boots (INT)");
+        let _ = req_tx2.send(CraftLabReq::Shutdown);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

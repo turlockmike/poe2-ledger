@@ -32,6 +32,9 @@ pub const REPRICE_DONE_FILENAME: &str = "reprice_done.json";
 /// Canonical filename for per-league craft playbooks.
 pub const PLAYBOOK_FILENAME: &str = "morning_craft_playbook.json";
 
+/// Canonical filename for per-league append-only Craft Lab solve history.
+pub const CRAFT_HISTORY_FILENAME: &str = "craft_history.jsonl";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -81,6 +84,11 @@ pub fn reprice_done_path(root: &Path, league: &str) -> PathBuf {
 /// Path to `morning_craft_playbook.json` under an explicit application data root.
 pub fn playbook_path(root: &Path, league: &str) -> PathBuf {
     league_dir_under(root, league).join(PLAYBOOK_FILENAME)
+}
+
+/// Path to `craft_history.jsonl` inside a resolved per-league directory.
+pub fn craft_history_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(CRAFT_HISTORY_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

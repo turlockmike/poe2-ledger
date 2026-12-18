@@ -341,6 +341,7 @@ pub fn format_merchant_terminal(report: &MerchantReport) -> String {
 
     if let Some(ref pb_rep) = report.playbook {
         let pb = CraftPlaybook {
+            schema_version: None,
             updated_utc: pb_rep.updated_utc.clone(),
             league: pb_rep.league.clone(),
             strategies: pb_rep.strategies.clone(),
@@ -470,6 +471,7 @@ mod tests {
             },
         );
         RepriceSheet {
+            schema_version: None,
             at_utc: "2026-12-18T06:00:00Z".into(),
             grid_rect: None,
             tabs,
@@ -526,6 +528,7 @@ mod tests {
 
     fn sample_playbook() -> CraftPlaybook {
         CraftPlaybook {
+            schema_version: None,
             updated_utc: "2026-12-18T06:16:00Z".into(),
             league: "Conquerors of Wraeclast".into(),
             strategies: vec![

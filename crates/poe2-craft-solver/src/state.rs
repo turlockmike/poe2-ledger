@@ -51,6 +51,7 @@ pub const FAM_CRIT_CHANCE: u8 = 41;
 pub const FAM_CRIT_MULTI: u8 = 42;
 pub const FAM_GOOD_CHAOS_RES: u8 = 43;
 pub const FAM_GOOD_RARITY: u8 = 44;
+pub const FAM_FLAT_ELE: u8 = 45;
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -282,6 +283,7 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "SpellDmg" => FAM_SPELL_DMG,
         "PhysPct" => FAM_PHYS_PCT,
         "FlatAtkDmg" => FAM_FLAT_ATK,
+        "FlatEleDmg" => FAM_FLAT_ELE,
         "BowProjDmg" => FAM_BOW_PROJ_DMG,
         "AttackSpeed" => FAM_ATK_SPEED,
         "CastSpeed" => FAM_CAST_SPEED,
@@ -354,7 +356,7 @@ pub const fn mod_is_good(m: u64) -> bool {
         if f == FAM_MINION || f == FAM_SPELL_LVL || f == FAM_PROJ_LVL || f == FAM_MELEE_LVL {
             return t <= 3;
         }
-        if f >= FAM_FLAT_EV && f <= FAM_GOOD_RARITY {
+        if f >= FAM_FLAT_EV && f <= FAM_FLAT_ELE {
             return t <= 4;
         }
         return false;
@@ -656,6 +658,7 @@ impl CraftState {
                 // Do NOT block Dead_P or multi-element additive buckets
                 if fam != FAM_DEAD_P
                     && fam != FAM_FLAT_ATK
+                    && fam != FAM_FLAT_ELE
                     && fam != FAM_SPELL_DMG
                     && fam != FAM_BOW_PROJ_DMG
                 {
@@ -809,10 +812,67 @@ pub struct ItemMeta {
     pub corrupted: bool,
     pub is_breach_ring: bool,
     pub is_mnemonic_ring: bool,
+    /// Q0 unaugmented base average physical damage for attack weapons (`0.0` for non-attack items).
+    #[serde(default)]
+    pub base_phys_avg_dmg: f64,
+    /// Q0 baseline average elemental/chaos damage for attack weapons (e.g. implicit/rune ele).
+    #[serde(default)]
+    pub base_ele_avg_dmg: f64,
+    /// Q0 unaugmented base attacks per second for attack weapons (`0.0` for non-attack items).
+    #[serde(default)]
+    pub base_aps: f64,
+    /// Socketed rune `% increased Physical Damage` on attack weapons (0 for non-attack items).
+    #[serde(default)]
+    pub weapon_rune_phys_inc: i32,
 }
 
 #[inline]
 pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> (i32, i32, i32) {
+    let q_eff = if meta.corrupted {
+        meta.quality
+    } else {
+        meta.quality.max(20)
+    };
+    let q_mult = 1.0 + (q_eff as f64) * 0.01;
+    let n = st.len as usize;
+
+    if is_attack_weapon_slot(meta.slot_id) {
+        if meta.base_aps > 0.0 && (meta.base_phys_avg_dmg > 0.0 || meta.base_ele_avg_dmg > 0.0) {
+            let mut phys_pct = 0i32;
+            let mut flat_phys = 0i32;
+            let mut flat_ele = 0i32;
+            let mut atk_speed = 0i32;
+            for i in 0..n {
+                let m = st.mods[i];
+                let f = mod_fam(m);
+                let v = mod_val(m) as i32;
+                match f {
+                    FAM_PHYS_PCT => phys_pct += v,
+                    FAM_FLAT_ATK => flat_phys += v,
+                    FAM_FLAT_ELE => flat_ele += v,
+                    FAM_ATK_SPEED => atk_speed += v,
+                    _ => {}
+                }
+            }
+            let phys_avg = (meta.base_phys_avg_dmg + flat_phys as f64)
+                * (1.0 + ((phys_pct + meta.weapon_rune_phys_inc) as f64) * 0.01)
+                * q_mult;
+            let ele_avg = meta.base_ele_avg_dmg + flat_ele as f64;
+            let eff_aps = meta.base_aps * (1.0 + (atk_speed as f64) * 0.01);
+            let phys_dps = phys_avg * eff_aps;
+            let ele_dps = ele_avg * eff_aps;
+            let total_dps = phys_dps + ele_dps;
+            return (
+                total_dps.round() as i32,
+                phys_dps.round() as i32,
+                ele_dps.round() as i32,
+            );
+        }
+        if meta.base_es > 0 {
+            return (meta.base_es, meta.base_ev, meta.base_ar);
+        }
+    }
+
     let mut flat_es = 0i32;
     let mut inc_es = 0i32;
     let mut flat_ev = 0i32;
@@ -820,7 +880,6 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     let mut flat_ar = 0i32;
     let mut inc_ar = 0i32;
     let mut has_horror = false;
-    let n = st.len as usize;
     for i in 0..n {
         let m = st.mods[i];
         let f = mod_fam(m);
@@ -851,17 +910,8 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     } else {
         18
     };
-    let q_eff = if meta.corrupted {
-        meta.quality
-    } else {
-        meta.quality.max(20)
-    };
-    let q_mult = 1.0 + (q_eff as f64) * 0.01;
     let rune_inc = (meta.sockets as i32) * per_rune;
 
-    if is_attack_weapon_slot(meta.slot_id) && meta.base_es > 0 {
-        return (meta.base_es, meta.base_ev, meta.base_ar);
-    }
     let es = if meta.base_es > 0 {
         (((meta.base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
             .round() as i32
@@ -941,7 +991,7 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
             FAM_MELEE_LVL => x[17] += v,
             FAM_SPELL_DMG => x[18] += v,
             FAM_PHYS_PCT => x[19] += v,
-            FAM_FLAT_ATK => x[20] += v,
+            FAM_FLAT_ATK | FAM_FLAT_ELE => x[20] += v,
             FAM_BOW_PROJ_DMG => x[21] += v,
             FAM_CRIT_CHANCE => x[22] += v,
             FAM_CRIT_MULTI => x[23] += v,
@@ -956,17 +1006,15 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
 #[inline]
 pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
     if st.is_chaos_cont() {
-        let n_m = (mod_val(st.mods[0]) as i32).max(1);
-        if meta.slot_id == SLOT_BOOTS && meta.sockets >= 2 && meta.ilvl >= 82 && meta.base_es >= 70
+        if !meta.corrupted
+            && meta.slot_id == SLOT_BOOTS
+            && meta.sockets >= 2
+            && meta.ilvl >= 82
+            && meta.base_es >= 70
         {
-            let base_bonus = ((meta.base_es - 73) as f64 * 0.30).max(0.0);
-            if n_m == 1 {
-                return ((21.00 + base_bonus) * 100.0).round() * 0.01;
-            }
-            return (((17.50 + base_bonus - 1.50 * ((n_m - 2) as f64)).max(12.0)) * 100.0).round()
-                * 0.01;
+            return 3.0;
         }
-        return 2.0;
+        return 0.0;
     }
     let has_horror = st.has_horror()
         || meta.is_breach_ring
@@ -977,12 +1025,14 @@ pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
     let ms = x[6];
 
     if meta.slot_id == SLOT_BOOTS {
-        let bf: f64 = if meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
+        let bf: f64 = if !meta.corrupted && meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
             if meta.base_es >= 70 {
                 3.0
             } else {
                 0.5
             }
+        } else if meta.corrupted {
+            0.0
         } else {
             0.3
         };
@@ -1004,8 +1054,11 @@ pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
         }
         return (bf * 100.0).round() * 0.01;
     }
-    if meta.slot_id == SLOT_GLOVES && meta.sockets >= 2 && !has_horror {
+    if meta.slot_id == SLOT_GLOVES && !meta.corrupted && meta.sockets >= 2 && !has_horror {
         return if !frac { 1.0 } else { 0.2 };
+    }
+    if meta.corrupted {
+        return 0.0;
     }
     0.5
 }
@@ -1025,17 +1078,27 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
 
     let (mut p30, mut p50) = if let Some(b) = bank {
         if let Some((q30, q50)) = b.predict(meta.slot_id as usize, &x) {
-            let mut bf =
-                if meta.slot_id == SLOT_BOOTS && is_pure_es && meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
-                    if meta.base_es >= 70 {
-                        3.0
-                    } else {
-                        0.5
-                    }
+            let mut bf = if !meta.corrupted
+                && meta.slot_id == SLOT_BOOTS
+                && is_pure_es
+                && meta.sockets >= 2
+                && meta.ilvl >= 82
+                && !frac
+            {
+                if meta.base_es >= 70 {
+                    3.0
                 } else {
-                    0.0
-                };
-            if meta.slot_id == SLOT_GLOVES && is_pure_es && meta.sockets >= 2 && !frac {
+                    0.5
+                }
+            } else {
+                0.0
+            };
+            if !meta.corrupted
+                && meta.slot_id == SLOT_GLOVES
+                && is_pure_es
+                && meta.sockets >= 2
+                && !frac
+            {
                 bf = 1.0;
             }
             (
@@ -1051,7 +1114,33 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
         (v, v)
     };
 
+    // P1-3: Clamp out-of-distribution Horror / Bloodmark / Desecrated-CB GBDT uplift on
+    // 1S low-ES (<120) low-MS (<25%) junk boots so vendor-trash boots return Vendor for Gold.
     if meta.slot_id == SLOT_BOOTS
+        && (x[25] > 0.0 || x[26] > 0.0 || x[27] > 0.0)
+        && meta.sockets < 2
+        && x[0] < 120.0
+        && x[6] < 25.0
+        && let Some(b) = bank
+    {
+        let mut x_clean = x;
+        x_clean[25] = 0.0;
+        x_clean[26] = 0.0;
+        x_clean[27] = 0.0;
+        if let Some((q30_nh, q50_nh)) = b.predict(meta.slot_id as usize, &x_clean) {
+            let cap30 = (q30_nh * 100.0).round() * 0.01;
+            let cap50 = (q50_nh * 100.0).round() * 0.01;
+            if cap50 < p50 {
+                p50 = cap50;
+            }
+            if cap30 < p30 {
+                p30 = cap30;
+            }
+        }
+    }
+
+    if !meta.corrupted
+        && meta.slot_id == SLOT_BOOTS
         && meta.sockets >= 2
         && !has_horror
         && is_pure_es

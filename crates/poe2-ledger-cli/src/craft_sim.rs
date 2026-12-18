@@ -125,7 +125,7 @@ pub struct OddsArgs {
     #[arg(long)]
     pub two_draw: bool,
     /// Override per-attempt cost in Divine Orbs (defaults to cached league rates / SolverPrices).
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub cost_div: Option<f64>,
     /// Maximum acceptable PoE2 tier rank (`1` = T1 only, `2` = T1-T2).
     #[arg(long, alias = "tier")]
@@ -202,7 +202,7 @@ pub struct SweetspotArgs {
     #[arg(long)]
     pub side_split: bool,
     /// Optional per-attempt cost in Divine Orbs (for expected cost per breakpoint).
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     pub cost_div: Option<f64>,
     /// League name (defaults to configured active league or "Conquerors of Wraeclast").
     #[arg(long)]
@@ -312,13 +312,72 @@ pub fn load_poe2db(
     Ok((db, path))
 }
 
+/// Load any additional slot keys present in a custom `poe2db_1_0.json` beyond the
+/// built-in `KNOWN_POE2DB_SLOTS` table so case-insensitive matching and suggestions stay exact.
+fn extra_slot_keys_if_needed(db: &Poe2Db, path: &Path) -> Vec<String> {
+    if poe2_craft_sim::odds::loaded_slot_keys(db).len() >= db.slot_count() {
+        return Vec::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(top) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&raw) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = top
+        .into_iter()
+        .filter(|(k, v)| k != "_meta" && v.is_object() && db.slot_db(k).is_some())
+        .map(|(k, _)| k)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Validate `pcb odds` CLI arguments before evaluation.
+pub fn validate_odds_args(args: &OddsArgs) -> Result<()> {
+    poe2_craft_sim::odds::validate_cost_div(args.cost_div).map_err(|e| anyhow::anyhow!(e))?;
+    poe2_craft_sim::odds::validate_max_tier(args.max_tier).map_err(|e| anyhow::anyhow!(e))?;
+    if args.choices == 0 {
+        bail!("Invalid --choices value (0): must be >= 1.");
+    }
+    if args.bloodvial_total == 0 {
+        bail!("Invalid --bloodvial-total value (0): must be >= 1.");
+    }
+    if args.bloodvial_hits > args.bloodvial_total {
+        bail!(
+            "Invalid Bloodvial counts: --bloodvial-hits ({}) cannot exceed --bloodvial-total ({}).",
+            args.bloodvial_hits,
+            args.bloodvial_total
+        );
+    }
+    Ok(())
+}
+
+/// Validate `pcb sweetspot` CLI arguments before evaluation.
+pub fn validate_sweetspot_args(args: &SweetspotArgs) -> Result<()> {
+    poe2_craft_sim::odds::validate_cost_div(args.cost_div).map_err(|e| anyhow::anyhow!(e))?;
+    poe2_craft_sim::odds::validate_max_tier(args.max_tier).map_err(|e| anyhow::anyhow!(e))?;
+    if args.min_ilvl == 0 {
+        bail!("Invalid --min-ilvl value (0): must be >= 1.");
+    }
+    if args.min_ilvl > args.max_ilvl {
+        bail!(
+            "Invalid ilvl range: --min-ilvl ({}) cannot exceed --max-ilvl ({}).",
+            args.min_ilvl,
+            args.max_ilvl
+        );
+    }
+    Ok(())
+}
+
 fn load_league_prices(state_dir: &Path, league: &str) -> SolverPrices {
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = ninja.load_cached_book(league);
     crate::craft_solve::solver_prices_from_book(&book)
 }
 
-/// Partition CLI `--target` inputs into exact `Poe2Db` family keys vs text/name substring matchers.
+/// Partition CLI `--target` inputs into exact `Poe2Db` family keys (including friendly aliases)
+/// vs family/text/name substring matchers.
 fn partition_targets(
     db: &Poe2Db,
     slot_key: &str,
@@ -340,7 +399,10 @@ fn partition_targets(
         if trimmed.is_empty() {
             continue;
         }
-        if known_families.is_empty() || known_families.contains(&trimmed.to_ascii_lowercase()) {
+        if poe2_craft_sim::odds::resolve_target_alias(trimmed).is_some()
+            || known_families.is_empty()
+            || known_families.contains(&trimmed.to_ascii_lowercase())
+        {
             target_families.push(trimmed.to_string());
         } else {
             target_text_contains.push(trimmed.to_string());
@@ -358,7 +420,7 @@ fn build_mechanic(args: &OddsArgs) -> CraftMechanic {
         MechanicArg::Desecrate => CraftMechanic::Desecrate {
             ancient_bone: matches!(args.grade, Some(GradeArg::Ancient)),
             echoes: args.echoes,
-            choices: args.choices.max(1),
+            choices: args.choices,
         },
         MechanicArg::Forgemark => CraftMechanic::Forgemark {
             grade: args.grade.map(Into::into).unwrap_or(CurrencyGrade::Greater),
@@ -474,9 +536,15 @@ pub fn run_odds(
     state_dir: &Path,
     data_dir: &Path,
 ) -> Result<String> {
-    let (db, _) = load_poe2db(args.poe2db.as_deref(), explicit_state_dir, data_dir, league)?;
+    validate_odds_args(args)?;
+    let (db, path) = load_poe2db(args.poe2db.as_deref(), explicit_state_dir, data_dir, league)?;
+    let extra_slots = extra_slot_keys_if_needed(&db, &path);
     let prices = load_league_prices(state_dir, league);
-    let report = compute_odds_for_args(&db, args, &prices);
+    let report = if extra_slots.is_empty() {
+        compute_odds_for_args(&db, args, &prices)?
+    } else {
+        compute_odds_for_args_with_slots(&db, args, &prices, &extra_slots)?
+    };
 
     if args.json {
         serde_json::to_string_pretty(&report).context("Failed to serialize OddsReport to JSON")
@@ -486,10 +554,30 @@ pub fn run_odds(
 }
 
 /// Pure computation helper for `pcb odds` (testable without disk I/O).
-pub fn compute_odds_for_args(db: &Poe2Db, args: &OddsArgs, prices: &SolverPrices) -> OddsReport {
-    let (target_families, target_text_contains) = partition_targets(db, &args.slot, &args.target);
+pub fn compute_odds_for_args(
+    db: &Poe2Db,
+    args: &OddsArgs,
+    prices: &SolverPrices,
+) -> Result<OddsReport> {
+    compute_odds_for_args_with_slots(db, args, prices, &[])
+}
+
+fn compute_odds_for_args_with_slots(
+    db: &Poe2Db,
+    args: &OddsArgs,
+    prices: &SolverPrices,
+    extra_slot_keys: &[String],
+) -> Result<OddsReport> {
+    validate_odds_args(args)?;
+    let slot_key = poe2_craft_sim::odds::resolve_slot_key_with_candidates(
+        db,
+        &args.slot,
+        extra_slot_keys,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
+    let (target_families, target_text_contains) = partition_targets(db, &slot_key, &args.target);
     let req = OddsRequest {
-        slot_key: args.slot.clone(),
+        slot_key,
         ilvl: args.ilvl,
         side: args.side.into(),
         target_families,
@@ -502,7 +590,9 @@ pub fn compute_odds_for_args(db: &Poe2Db, args: &OddsArgs, prices: &SolverPrices
         side_split: args.side_split,
         attempt_cost_div: args.cost_div,
     };
-    compute_odds_with_prices(db, &req, prices)
+    poe2_craft_sim::odds::validate_odds_request_with_slots(db, &req, extra_slot_keys)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(compute_odds_with_prices(db, &req, prices))
 }
 
 /// Format an `OddsReport` into a crisp human terminal readout.
@@ -619,6 +709,15 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
             "Note: No modifiers found in pool for slot \"{}\" at ilvl {} (verify exact slot name in poe2db_1_0.json).",
             report.slot_key, report.ilvl
         );
+    } else if report.target_weight <= 0.0 && !report.suggestions.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Suggestions: Target matched 0 weight on \"{}\" ({}). Try: {}",
+            report.slot_key,
+            report.side.as_str(),
+            report.suggestions.join(", ")
+        );
     }
 
     out
@@ -631,8 +730,14 @@ pub fn run_sweetspot(
     explicit_state_dir: Option<&Path>,
     data_dir: &Path,
 ) -> Result<String> {
-    let (db, _) = load_poe2db(args.poe2db.as_deref(), explicit_state_dir, data_dir, league)?;
-    let report = compute_sweetspot_for_args(&db, args);
+    validate_sweetspot_args(args)?;
+    let (db, path) = load_poe2db(args.poe2db.as_deref(), explicit_state_dir, data_dir, league)?;
+    let extra_slots = extra_slot_keys_if_needed(&db, &path);
+    let report = if extra_slots.is_empty() {
+        compute_sweetspot_for_args(&db, args)?
+    } else {
+        compute_sweetspot_for_args_with_slots(&db, args, &extra_slots)?
+    };
 
     if args.json {
         serde_json::to_string_pretty(&report).context("Failed to serialize SweetspotReport to JSON")
@@ -642,10 +747,25 @@ pub fn run_sweetspot(
 }
 
 /// Pure computation helper for `pcb sweetspot` (testable without disk I/O).
-pub fn compute_sweetspot_for_args(db: &Poe2Db, args: &SweetspotArgs) -> SweetspotReport {
-    let (target_families, target_text_contains) = partition_targets(db, &args.slot, &args.target);
+pub fn compute_sweetspot_for_args(db: &Poe2Db, args: &SweetspotArgs) -> Result<SweetspotReport> {
+    compute_sweetspot_for_args_with_slots(db, args, &[])
+}
+
+fn compute_sweetspot_for_args_with_slots(
+    db: &Poe2Db,
+    args: &SweetspotArgs,
+    extra_slot_keys: &[String],
+) -> Result<SweetspotReport> {
+    validate_sweetspot_args(args)?;
+    let slot_key = poe2_craft_sim::odds::resolve_slot_key_with_candidates(
+        db,
+        &args.slot,
+        extra_slot_keys,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
+    let (target_families, target_text_contains) = partition_targets(db, &slot_key, &args.target);
     let req = SweetspotRequest {
-        slot_key: args.slot.clone(),
+        slot_key,
         target_families,
         target_text_contains,
         max_tier: args.max_tier,
@@ -658,7 +778,9 @@ pub fn compute_sweetspot_for_args(db: &Poe2Db, args: &SweetspotArgs) -> Sweetspo
         greater_exalt_omen: args.two_draw,
         attempt_cost_div: args.cost_div,
     };
-    analyze_sweetspot(db, &req)
+    poe2_craft_sim::sweetspot::validate_sweetspot_request_with_slots(db, &req, extra_slot_keys)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(analyze_sweetspot(db, &req))
 }
 
 /// Format a `SweetspotReport` into a crisp terminal table.
@@ -707,6 +829,9 @@ pub fn format_sweetspot_terminal(report: &SweetspotReport) -> String {
         );
     }
     let _ = writeln!(out, "Advice:   {}", report.recommendation);
+    if report.optimal_ilvl.is_none() && !report.suggestions.is_empty() {
+        let _ = writeln!(out, "Suggest:  Try: {}", report.suggestions.join(", "));
+    }
 
     if let Some(ref cliff) = report.worst_dilution_cliff {
         let fams = if cliff.added_families.is_empty() {
@@ -1235,7 +1360,8 @@ mod tests {
             poe2db: None,
             json: false,
         };
-        let report = compute_odds_for_args(&db, &args, &SolverPrices::default());
+        let report = compute_odds_for_args(&db, &args, &SolverPrices::default())
+            .expect("valid odds args should succeed");
         assert!(report.hit_prob > 0.0);
         assert!(report.draw2_conditional_prob.is_some());
         assert!(report.block_impact.is_some());
@@ -1271,7 +1397,8 @@ mod tests {
             poe2db: None,
             json: false,
         };
-        let report = compute_sweetspot_for_args(&db, &args);
+        let report =
+            compute_sweetspot_for_args(&db, &args).expect("valid sweetspot args should succeed");
         assert_eq!(report.optimal_ilvl, Some(65));
         assert!(report.worst_dilution_cliff.is_some());
         let term = format_sweetspot_terminal(&report);
@@ -1421,5 +1548,272 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("poe2db_1_0.json"));
         assert!(msg.contains("--poe2db"));
+    }
+
+    #[test]
+    fn odds_and_sweetspot_cli_support_aliases_and_display_zero_weight_suggestions() {
+        let db = sample_poe2db();
+
+        // Friendly alias "ms" hits MovementVelocity in pcb odds
+        let odds_ms = OddsArgs {
+            slot: "Boots (INT)".into(),
+            target: vec!["ms".into()],
+            ilvl: 82,
+            grade: None,
+            mechanic: MechanicArg::Exalt,
+            side: SideArg::Prefix,
+            block: Vec::new(),
+            two_draw: false,
+            cost_div: Some(0.1),
+            max_tier: None,
+            echoes: 0,
+            choices: 3,
+            open_prefixes: None,
+            open_suffixes: None,
+            side_split: false,
+            essence_family: None,
+            bloodvial_total: 10,
+            bloodvial_hits: 1,
+            bloodvial_min_ilvl: 65,
+            league: None,
+            poe2db: None,
+            json: false,
+        };
+        let rep_ms = compute_odds_for_args(&db, &odds_ms, &SolverPrices::default())
+            .expect("alias odds should succeed");
+        assert!(rep_ms.target_weight > 0.0);
+        assert!(rep_ms.suggestions.is_empty());
+
+        // Typo miss displays Suggestions in pcb odds terminal output
+        let mut odds_miss = odds_ms.clone();
+        odds_miss.target = vec!["MovmentVelocity".into()];
+        let rep_miss = compute_odds_for_args(&db, &odds_miss, &SolverPrices::default())
+            .expect("miss odds on valid slot should succeed");
+        assert_eq!(rep_miss.target_weight, 0.0);
+        assert!(!rep_miss.suggestions.is_empty());
+        let odds_term = format_odds_terminal(&rep_miss);
+        assert!(odds_term.contains("Suggestions:"));
+        assert!(odds_term.contains("MovementVelocity"));
+
+        // Zero-weight miss displays Suggest line in pcb sweetspot terminal output
+        let ss_miss = SweetspotArgs {
+            slot: "Boots (INT)".into(),
+            target: vec!["MovmentVelocity".into()],
+            side: SideArg::Prefix,
+            min_ilvl: 1,
+            max_ilvl: 84,
+            grade: GradeArg::Normal,
+            max_tier: None,
+            block: Vec::new(),
+            two_draw: false,
+            side_split: false,
+            cost_div: None,
+            league: None,
+            poe2db: None,
+            json: false,
+        };
+        let rep_ss = compute_sweetspot_for_args(&db, &ss_miss)
+            .expect("miss sweetspot on valid slot should succeed");
+        assert_eq!(rep_ss.optimal_ilvl, None);
+        assert!(!rep_ss.suggestions.is_empty());
+        let ss_term = format_sweetspot_terminal(&rep_ss);
+        assert!(ss_term.contains("Suggest:"));
+        assert!(ss_term.contains("MovementVelocity"));
+    }
+
+    fn base_odds_args() -> OddsArgs {
+        OddsArgs {
+            slot: "Boots (INT)".into(),
+            target: vec!["MovementVelocity".into()],
+            ilvl: 82,
+            grade: None,
+            mechanic: MechanicArg::Exalt,
+            side: SideArg::Prefix,
+            block: Vec::new(),
+            two_draw: false,
+            cost_div: None,
+            max_tier: None,
+            echoes: 0,
+            choices: 3,
+            open_prefixes: None,
+            open_suffixes: None,
+            side_split: false,
+            essence_family: None,
+            bloodvial_total: 10,
+            bloodvial_hits: 1,
+            bloodvial_min_ilvl: 65,
+            league: None,
+            poe2db: None,
+            json: false,
+        }
+    }
+
+    fn base_sweetspot_args() -> SweetspotArgs {
+        SweetspotArgs {
+            slot: "Boots (INT)".into(),
+            target: vec!["MovementVelocity".into()],
+            side: SideArg::Prefix,
+            min_ilvl: 1,
+            max_ilvl: 84,
+            grade: GradeArg::Normal,
+            max_tier: None,
+            block: Vec::new(),
+            two_draw: false,
+            side_split: false,
+            cost_div: None,
+            league: None,
+            poe2db: None,
+            json: false,
+        }
+    }
+
+    fn multi_slot_poe2db() -> Poe2Db {
+        let json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {
+                        "family": "MovementVelocity",
+                        "tags": ["speed"],
+                        "tiers": [
+                            {"ilvl": 82, "weight": 1000, "str": "35% increased Movement Speed", "name": "Hellion's"}
+                        ]
+                    }
+                ],
+                "suffix": []
+            },
+            "Two-Hand Sword": { "prefix": [], "suffix": [] },
+            "One-Hand Sword": { "prefix": [], "suffix": [] },
+            "Ring": { "prefix": [], "suffix": [] }
+        }"#;
+        Poe2Db::load_from_str(json).expect("load multi-slot poe2db")
+    }
+
+    #[test]
+    fn cli_rejects_negative_nan_and_infinite_cost_div() {
+        let db = multi_slot_poe2db();
+        let prices = SolverPrices::default();
+
+        for bad in [-5.0, -0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut odds = base_odds_args();
+            odds.cost_div = Some(bad);
+            let err = compute_odds_for_args(&db, &odds, &prices)
+                .expect_err("odds must reject bad cost_div");
+            assert!(format!("{err}").contains("--cost-div"), "err: {err}");
+
+            let mut ss = base_sweetspot_args();
+            ss.cost_div = Some(bad);
+            let ss_err =
+                compute_sweetspot_for_args(&db, &ss).expect_err("sweetspot must reject bad cost_div");
+            assert!(format!("{ss_err}").contains("--cost-div"), "err: {ss_err}");
+        }
+    }
+
+    #[test]
+    fn cli_validates_slot_case_insensitively_and_suggests_closest_slots() {
+        let db = multi_slot_poe2db();
+        let prices = SolverPrices::default();
+
+        // Case-insensitive valid slot resolves to canonical slot key
+        let mut odds_ci = base_odds_args();
+        odds_ci.slot = "boots (int)".into();
+        let rep = compute_odds_for_args(&db, &odds_ci, &prices)
+            .expect("case-insensitive slot must succeed");
+        assert_eq!(rep.slot_key, "Boots (INT)");
+        assert!(rep.target_weight > 0.0);
+
+        let mut ss_ci = base_sweetspot_args();
+        ss_ci.slot = "BOOTS (INT)".into();
+        let ss_rep = compute_sweetspot_for_args(&db, &ss_ci)
+            .expect("case-insensitive sweetspot slot must succeed");
+        assert_eq!(ss_rep.slot_key, "Boots (INT)");
+        assert_eq!(ss_rep.optimal_ilvl, Some(82));
+
+        // Typo slot fails with closest suggestion
+        let mut odds_typo = base_odds_args();
+        odds_typo.slot = "Two Hand Sword".into();
+        let err = compute_odds_for_args(&db, &odds_typo, &prices)
+            .expect_err("typo slot must fail in odds");
+        let msg = format!("{err}");
+        assert!(msg.contains("Unknown slot 'Two Hand Sword'"), "msg: {msg}");
+        assert!(msg.contains("Closest valid slots: Two-Hand Sword"), "msg: {msg}");
+
+        let mut ss_bogus = base_sweetspot_args();
+        ss_bogus.slot = "BogusSlot".into();
+        let ss_err = compute_sweetspot_for_args(&db, &ss_bogus)
+            .expect_err("bogus slot must fail in sweetspot");
+        let ss_msg = format!("{ss_err}");
+        assert!(ss_msg.contains("Unknown slot 'BogusSlot'"), "msg: {ss_msg}");
+        assert!(ss_msg.contains("Closest valid slots:"), "msg: {ss_msg}");
+    }
+
+    #[test]
+    fn cli_rejects_inverted_ilvl_range_and_zero_max_tier() {
+        let db = multi_slot_poe2db();
+        let prices = SolverPrices::default();
+
+        // sweetspot: min_ilvl > max_ilvl
+        let mut ss_inv = base_sweetspot_args();
+        ss_inv.min_ilvl = 84;
+        ss_inv.max_ilvl = 10;
+        let err = compute_sweetspot_for_args(&db, &ss_inv)
+            .expect_err("min_ilvl > max_ilvl must fail");
+        let msg = format!("{err}");
+        assert!(msg.contains("--min-ilvl"), "msg: {msg}");
+        assert!(msg.contains("--max-ilvl"), "msg: {msg}");
+
+        // sweetspot: min_ilvl == 0
+        let mut ss_min0 = base_sweetspot_args();
+        ss_min0.min_ilvl = 0;
+        let err_min0 =
+            compute_sweetspot_for_args(&db, &ss_min0).expect_err("min_ilvl 0 must fail");
+        assert!(format!("{err_min0}").contains("--min-ilvl"));
+
+        // sweetspot: max_tier == 0
+        let mut ss_tier0 = base_sweetspot_args();
+        ss_tier0.max_tier = Some(0);
+        let err_ss_t0 =
+            compute_sweetspot_for_args(&db, &ss_tier0).expect_err("max_tier 0 must fail");
+        assert!(format!("{err_ss_t0}").contains("--max-tier"));
+
+        // odds: max_tier == 0
+        let mut odds_tier0 = base_odds_args();
+        odds_tier0.max_tier = Some(0);
+        let err_o_t0 = compute_odds_for_args(&db, &odds_tier0, &prices)
+            .expect_err("odds max_tier 0 must fail");
+        assert!(format!("{err_o_t0}").contains("--max-tier"));
+    }
+
+    #[test]
+    fn cli_rejects_zero_choices_zero_bloodvial_total_and_hits_exceeding_total() {
+        let db = multi_slot_poe2db();
+        let prices = SolverPrices::default();
+
+        // --choices 0
+        let mut ch0 = base_odds_args();
+        ch0.mechanic = MechanicArg::Desecrate;
+        ch0.choices = 0;
+        let err_ch0 =
+            compute_odds_for_args(&db, &ch0, &prices).expect_err("choices 0 must fail");
+        assert!(format!("{err_ch0}").contains("--choices"));
+
+        // --bloodvial-total 0
+        let mut bv0 = base_odds_args();
+        bv0.mechanic = MechanicArg::Bloodvial;
+        bv0.bloodvial_total = 0;
+        bv0.bloodvial_hits = 0;
+        let err_bv0 =
+            compute_odds_for_args(&db, &bv0, &prices).expect_err("bloodvial-total 0 must fail");
+        assert!(format!("{err_bv0}").contains("--bloodvial-total"));
+
+        // --bloodvial-hits > --bloodvial-total
+        let mut bv_gt = base_odds_args();
+        bv_gt.mechanic = MechanicArg::Bloodvial;
+        bv_gt.bloodvial_hits = 10;
+        bv_gt.bloodvial_total = 3;
+        let err_bv_gt = compute_odds_for_args(&db, &bv_gt, &prices)
+            .expect_err("bloodvial-hits > bloodvial-total must fail");
+        let msg = format!("{err_bv_gt}");
+        assert!(msg.contains("--bloodvial-hits"), "msg: {msg}");
+        assert!(msg.contains("--bloodvial-total"), "msg: {msg}");
     }
 }

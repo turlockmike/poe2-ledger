@@ -26,6 +26,9 @@ pub const DEFAULT_GRID_H: f64 = 842.0;
 /// Default cooldown between filesystem `stat` checks in [`MerchantCache`].
 pub const DEFAULT_POLL_COOLDOWN: Duration = Duration::from_secs(2);
 
+/// Highest `reprice_sheet.json` `schema_version` supported by this build.
+pub const SUPPORTED_SHEET_SCHEMA_VERSION: u32 = 1;
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn default_grid_dim() -> u32 {
@@ -256,6 +259,8 @@ pub struct RepriceFilter {
 /// Top-level per-league `reprice_sheet.json` payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RepriceSheet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
     #[serde(default)]
     pub at_utc: String,
     #[serde(default)]
@@ -269,6 +274,18 @@ pub struct RepriceSheet {
 }
 
 impl RepriceSheet {
+    /// Returns a human-readable warning when the sheet declares a newer `schema_version`
+    /// than supported by this build (`> 1`).
+    pub fn schema_warning(&self) -> Option<String> {
+        let v = self.schema_version?;
+        if v > SUPPORTED_SHEET_SCHEMA_VERSION {
+            Some(format!(
+                "reprice_sheet.json uses schema_version {v} (supported: <= {SUPPORTED_SHEET_SCHEMA_VERSION}); some fields may be ignored — consider updating PoE2 Crafting Bench."
+            ))
+        } else {
+            None
+        }
+    }
     /// Parse a `reprice_sheet.json` string.
     pub fn parse_json(raw: &str) -> Result<Self> {
         serde_json::from_str::<Self>(raw).context("invalid reprice_sheet.json")

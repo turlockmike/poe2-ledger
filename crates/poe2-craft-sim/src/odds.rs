@@ -256,6 +256,9 @@ pub struct OddsReport {
     pub unknown_weights: usize,
     pub matched_mods: Vec<MatchedMod>,
     pub block_impact: Option<BlockImpact>,
+    /// Top closest / highest-weight modifier families on this slot+side when `target_weight == 0`.
+    #[serde(default)]
+    pub suggestions: Vec<String>,
 }
 
 /// Minimum attempts `n` such that `1 - (1 - prob)^n >= confidence`.
@@ -450,39 +453,414 @@ pub fn estimate_attempt_cost_div(
     (chaos_cost / cpd).max(0.0)
 }
 
+/// Canonical `poe2db_1_0.json` slot keys across all 54 equipable PoE2 1.0 item slots.
+pub const KNOWN_POE2DB_SLOTS: &[&str] = &[
+    "Amulet",
+    "Belt",
+    "Body Armour (DEX)",
+    "Body Armour (DEX/INT)",
+    "Body Armour (INT)",
+    "Body Armour (STR)",
+    "Body Armour (STR/DEX)",
+    "Body Armour (STR/DEX/INT)",
+    "Body Armour (STR/INT)",
+    "Boots (DEX)",
+    "Boots (DEX/INT)",
+    "Boots (INT)",
+    "Boots (STR)",
+    "Boots (STR/DEX)",
+    "Boots (STR/INT)",
+    "Bow",
+    "Buckler",
+    "Claw",
+    "Crest Shield",
+    "Crossbow",
+    "Dagger",
+    "Emerald Jewel",
+    "Flail",
+    "Focus",
+    "Gloves (DEX)",
+    "Gloves (DEX/INT)",
+    "Gloves (INT)",
+    "Gloves (STR)",
+    "Gloves (STR/DEX)",
+    "Gloves (STR/INT)",
+    "Helmet (DEX)",
+    "Helmet (DEX/INT)",
+    "Helmet (INT)",
+    "Helmet (STR)",
+    "Helmet (STR/DEX)",
+    "Helmet (STR/INT)",
+    "One-Hand Axe",
+    "One-Hand Mace",
+    "One-Hand Sword",
+    "Quarterstaff",
+    "Quiver",
+    "Ring",
+    "Ruby Jewel",
+    "Sapphire Jewel",
+    "Sceptre",
+    "Spear",
+    "Staff",
+    "Talisman",
+    "Targe",
+    "Tower Shield",
+    "Two-Hand Axe",
+    "Two-Hand Mace",
+    "Two-Hand Sword",
+    "Wand",
+];
+
+/// Return sorted canonical slot keys known to be loaded in `db`.
+pub fn loaded_slot_keys(db: &Poe2Db) -> Vec<String> {
+    KNOWN_POE2DB_SLOTS
+        .iter()
+        .filter(|&&slot| db.slot_db(slot).is_some())
+        .map(|&slot| slot.to_string())
+        .collect()
+}
+
+fn normalize_slot_words(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn compact_slot_alnum(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn score_slot_similarity(candidate: &str, query: &str) -> (u32, usize) {
+    let cand_norm = normalize_slot_words(candidate);
+    let q_norm = normalize_slot_words(query);
+    let dist = levenshtein_distance(&cand_norm, &q_norm);
+    if q_norm.is_empty() {
+        return (0, dist);
+    }
+
+    let mut score = 0u32;
+    let cand_compact = compact_slot_alnum(candidate);
+    let q_compact = compact_slot_alnum(query);
+    if !q_compact.is_empty() && cand_compact == q_compact {
+        score += 1000;
+    }
+    if cand_norm.contains(&q_norm) || q_norm.contains(&cand_norm) {
+        score += 300;
+    }
+
+    let cand_tokens: Vec<&str> = cand_norm.split_whitespace().collect();
+    for qt in q_norm.split_whitespace() {
+        if qt.len() < 2 {
+            continue;
+        }
+        let mut best_tok = 0u32;
+        for &ct in &cand_tokens {
+            if ct == qt {
+                best_tok = best_tok.max(120);
+            } else if ct.contains(qt) || qt.contains(ct) {
+                best_tok = best_tok.max(60);
+            } else if qt.len() >= 3 && ct.len() >= 3 {
+                let td = levenshtein_distance(ct, qt);
+                if td <= 2 {
+                    best_tok = best_tok.max(((3 - td) as u32) * 35);
+                }
+            }
+        }
+        score += best_tok;
+    }
+
+    score += 200u32.saturating_sub((dist as u32).saturating_mul(15));
+
+    let prefix_len = cand_norm
+        .bytes()
+        .zip(q_norm.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    score += (prefix_len.min(12) as u32) * 5;
+
+    (score, dist)
+}
+
+/// Rank up to `limit` closest valid slot keys for an unknown `--slot` input.
+pub fn suggest_slot_keys(valid_slots: &[String], query: &str, limit: usize) -> Vec<String> {
+    if limit == 0 || valid_slots.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(u32, usize, &str)> = valid_slots
+        .iter()
+        .map(|slot| {
+            let (sim, dist) = score_slot_similarity(slot, query);
+            (sim, dist, slot.as_str())
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(b.2))
+    });
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, slot)| slot.to_string())
+        .collect()
+}
+
+/// Resolve `raw_slot` case-insensitively against slots loaded in `db` (plus optional extra keys
+/// discovered from a custom `poe2db_1_0.json`). Returns the canonical slot key or a descriptive
+/// error listing the closest valid slot keys.
+pub fn resolve_slot_key_with_candidates(
+    db: &Poe2Db,
+    raw_slot: &str,
+    extra_slot_keys: &[String],
+) -> Result<String, String> {
+    let trimmed = raw_slot.trim();
+    if !trimmed.is_empty() && db.slot_db(trimmed).is_some() {
+        return Ok(trimmed.to_string());
+    }
+
+    let mut valid_slots = loaded_slot_keys(db);
+    for extra in extra_slot_keys {
+        if db.slot_db(extra).is_some() && !valid_slots.iter().any(|s| s == extra) {
+            valid_slots.push(extra.clone());
+        }
+    }
+    valid_slots.sort();
+
+    if !trimmed.is_empty()
+        && let Some(canonical) = valid_slots.iter().find(|s| s.eq_ignore_ascii_case(trimmed))
+    {
+        return Ok(canonical.clone());
+    }
+
+    let suggestions = suggest_slot_keys(&valid_slots, trimmed, 5);
+    if suggestions.is_empty() {
+        Err(format!(
+            "Unknown slot '{trimmed}'. Loaded Poe2Db contains no slots."
+        ))
+    } else {
+        Err(format!(
+            "Unknown slot '{trimmed}'. Closest valid slots: {}",
+            suggestions.join(", ")
+        ))
+    }
+}
+
+/// Resolve `raw_slot` case-insensitively against slots loaded in `db`.
+pub fn resolve_slot_key(db: &Poe2Db, raw_slot: &str) -> Result<String, String> {
+    resolve_slot_key_with_candidates(db, raw_slot, &[])
+}
+
+/// Validate an optional per-attempt cost in Divine Orbs (`>= 0.0` and finite).
+pub fn validate_cost_div(cost_div: Option<f64>) -> Result<(), String> {
+    if let Some(cost) = cost_div
+        && (!cost.is_finite() || cost < 0.0)
+    {
+        return Err(format!(
+            "Invalid --cost-div value ({cost}): must be a finite, non-negative number (>= 0.0)."
+        ));
+    }
+    Ok(())
+}
+
+/// Validate an optional maximum tier rank (`>= 1` when specified).
+pub fn validate_max_tier(max_tier: Option<u8>) -> Result<(), String> {
+    if max_tier == Some(0) {
+        return Err(
+            "Invalid --max-tier value (0): must be >= 1 (e.g. 1 for T1 only, 2 for T1-T2)."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validate an [`OddsRequest`] against `db` (plus optional extra loaded slot keys),
+/// returning the canonical slot key on success or a descriptive validation error.
+pub fn validate_odds_request_with_slots(
+    db: &Poe2Db,
+    req: &OddsRequest,
+    extra_slot_keys: &[String],
+) -> Result<String, String> {
+    validate_cost_div(req.attempt_cost_div)?;
+    validate_max_tier(req.max_tier)?;
+
+    match &req.mechanic {
+        CraftMechanic::Desecrate { choices: 0, .. } => {
+            return Err("Invalid --choices value (0): must be >= 1 for Desecrate.".to_string());
+        }
+        CraftMechanic::Bloodvial {
+            total_candidates: 0,
+            ..
+        } => {
+            return Err("Invalid --bloodvial-total value (0): must be >= 1.".to_string());
+        }
+        CraftMechanic::Bloodvial {
+            total_candidates,
+            matching_candidates,
+            ..
+        } if matching_candidates > total_candidates => {
+            return Err(format!(
+                "Invalid Bloodvial counts: --bloodvial-hits ({matching_candidates}) cannot exceed --bloodvial-total ({total_candidates})."
+            ));
+        }
+        _ => {}
+    }
+
+    resolve_slot_key_with_candidates(db, &req.slot_key, extra_slot_keys)
+}
+
+/// Validate an [`OddsRequest`] against `db`, returning the canonical slot key on success.
+pub fn validate_odds_request(db: &Poe2Db, req: &OddsRequest) -> Result<String, String> {
+    validate_odds_request_with_slots(db, req, &[])
+}
+
+/// Map common human-friendly shorthand aliases (case-insensitive, spaces/hyphens normalized
+/// to underscores) onto canonical `poe2db_1_0.json` modifier family names.
+pub fn resolve_target_alias(raw: &str) -> Option<&'static str> {
+    let norm = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match norm.as_str() {
+        "es%" | "%es" | "increased_es" => Some("LocalIncreasedEnergyShieldPercent"),
+        "flat_es" => Some("LocalEnergyShield"),
+        "ms" | "movespeed" | "movement_speed" => Some("MovementVelocity"),
+        "life" | "max_life" => Some("IncreasedLife"),
+        "mana" | "max_mana" => Some("IncreasedMana"),
+        "spirit" => Some("BaseSpirit"),
+        "rarity" => Some("ItemFoundRarity"),
+        "cast_speed" | "cs" => Some("CastSpeed"),
+        "attack_speed" | "as" => Some("AttackSpeed"),
+        "crit" => Some("CriticalStrikeChance"),
+        "phys%" | "%phys" => Some("LocalPhysicalDamagePercent"),
+        "flat_phys" => Some("LocalAddedPhysicalDamage"),
+        "chaos_res" => Some("ChaosResistance"),
+        _ => None,
+    }
+}
+
+fn known_slot_families_lower(db: &Poe2Db, slot_key: &str) -> HashSet<String> {
+    let empty = HashSet::new();
+    let mut known = HashSet::new();
+    for side in ["prefix", "suffix"] {
+        let (tiers, _) = db.build_mod_pool(slot_key, side, 0, 100, &empty);
+        for t in tiers {
+            known.insert(t.family.to_ascii_lowercase());
+        }
+    }
+    known
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TargetMatcher {
-    families_lower: HashSet<String>,
-    text_substrings_lower: Vec<String>,
+    exact_families_lower: HashSet<String>,
+    substrings_lower: Vec<String>,
     max_tier: Option<u8>,
 }
 
 impl TargetMatcher {
-    pub(crate) fn new(
+    pub(crate) fn for_slot(
+        db: &Poe2Db,
+        slot_key: &str,
         target_families: &[String],
         target_text_contains: &[String],
         max_tier: Option<u8>,
     ) -> Self {
-        let families_lower = target_families
-            .iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let text_substrings_lower = target_text_contains
-            .iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let known = known_slot_families_lower(db, slot_key);
+        let mut exact_families_lower = HashSet::new();
+        let mut substrings_lower = Vec::new();
+
+        for raw in target_families {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(canonical) = resolve_target_alias(trimmed) {
+                let canon_low = canonical.to_ascii_lowercase();
+                exact_families_lower.insert(canon_low.clone());
+                // Also include live PoE2 1.0 `poe2db_1_0.json` family equivalents when present
+                // on the slot (e.g. DefencesPercent / BaseLocalDefences / ItemFoundRarityIncrease).
+                let extra_aliases: &[&str] = match canonical {
+                    "LocalIncreasedEnergyShieldPercent" => &["defencespercent"],
+                    "LocalEnergyShield" => &["baselocaldefences"],
+                    "ItemFoundRarity" => &[
+                        "itemfoundrarityincrease",
+                        "itemfoundrarityincreaseprefix",
+                    ],
+                    "LocalAddedPhysicalDamage" => &["physicaldamage"],
+                    _ => &[],
+                };
+                for &alt in extra_aliases {
+                    if known.contains(alt) {
+                        exact_families_lower.insert(alt.to_string());
+                    }
+                }
+                continue;
+            }
+            let low = trimmed.to_ascii_lowercase();
+            if known.is_empty() || known.contains(&low) {
+                exact_families_lower.insert(low);
+            } else {
+                substrings_lower.push(low);
+            }
+        }
+
+        for raw in target_text_contains {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(canonical) = resolve_target_alias(trimmed) {
+                let canon_low = canonical.to_ascii_lowercase();
+                exact_families_lower.insert(canon_low.clone());
+                // Also include live PoE2 1.0 `poe2db_1_0.json` family equivalents when present
+                // on the slot (e.g. DefencesPercent / BaseLocalDefences / ItemFoundRarityIncrease).
+                let extra_aliases: &[&str] = match canonical {
+                    "LocalIncreasedEnergyShieldPercent" => &["defencespercent"],
+                    "LocalEnergyShield" => &["baselocaldefences"],
+                    "ItemFoundRarity" => &[
+                        "itemfoundrarityincrease",
+                        "itemfoundrarityincreaseprefix",
+                    ],
+                    "LocalAddedPhysicalDamage" => &["physicaldamage"],
+                    _ => &[],
+                };
+                for &alt in extra_aliases {
+                    if known.contains(alt) {
+                        exact_families_lower.insert(alt.to_string());
+                    }
+                }
+                continue;
+            }
+            let low = trimmed.to_ascii_lowercase();
+            if known.contains(&low) {
+                exact_families_lower.insert(low);
+            } else {
+                substrings_lower.push(low);
+            }
+        }
+
         let norm_max_tier = max_tier.filter(|&t| t > 0);
         Self {
-            families_lower,
-            text_substrings_lower,
+            exact_families_lower,
+            substrings_lower,
             max_tier: norm_max_tier,
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.families_lower.is_empty() && self.text_substrings_lower.is_empty()
+        self.exact_families_lower.is_empty() && self.substrings_lower.is_empty()
     }
 
     pub(crate) fn matches_tier(&self, tier: &PooledTier) -> bool {
@@ -496,17 +874,15 @@ impl TargetMatcher {
             return false;
         }
         let fam_low = tier.family.to_ascii_lowercase();
-        if self.families_lower.contains(&fam_low) {
+        if self.exact_families_lower.contains(&fam_low) {
             return true;
         }
-        if !self.text_substrings_lower.is_empty() {
+        if !self.substrings_lower.is_empty() {
             let text_low = tier.text.to_ascii_lowercase();
             let name_low = tier.name.to_ascii_lowercase();
-            if self
-                .text_substrings_lower
-                .iter()
-                .any(|needle| text_low.contains(needle) || name_low.contains(needle))
-            {
+            if self.substrings_lower.iter().any(|needle| {
+                fam_low.contains(needle) || text_low.contains(needle) || name_low.contains(needle)
+            }) {
                 return true;
             }
         }
@@ -517,17 +893,138 @@ impl TargetMatcher {
         if self.is_empty() {
             return false;
         }
-        let low = family.trim().to_ascii_lowercase();
-        if self.families_lower.contains(&low) {
+        let canonical = resolve_target_alias(family).unwrap_or(family);
+        let low = canonical.trim().to_ascii_lowercase();
+        if self.exact_families_lower.contains(&low) {
             return true;
         }
-        self.text_substrings_lower
-            .iter()
-            .any(|needle| low.contains(needle))
+        self.substrings_lower.iter().any(|needle| low.contains(needle))
     }
 }
 
-/// Resolve user-supplied `blocked_groups` case-insensitively to canonical `Poe2Db` family keys.
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.is_empty() {
+        return b_bytes.len();
+    }
+    if b_bytes.is_empty() {
+        return a_bytes.len();
+    }
+    let mut prev: Vec<usize> = (0..=b_bytes.len()).collect();
+    let mut curr = vec![0usize; b_bytes.len() + 1];
+    for (i, &ac) in a_bytes.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b_bytes.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_bytes.len()]
+}
+
+fn score_suggestion(fam_low: &str, text_low: &str, queries: &[String]) -> u32 {
+    let mut best = 0u32;
+    for q in queries {
+        if q.is_empty() {
+            continue;
+        }
+        let mut s = 0u32;
+        if fam_low.contains(q) || q.contains(fam_low) {
+            s += 100;
+        }
+        if q.len() >= 3 {
+            let dist = levenshtein_distance(fam_low, q);
+            if dist <= 3 {
+                s += ((4 - dist) as u32) * 30;
+            }
+        }
+        let prefix_len = fam_low
+            .bytes()
+            .zip(q.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if prefix_len >= 3 {
+            s += (prefix_len.min(12) as u32) * 5;
+        }
+        for tok in q.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if tok.len() < 3 {
+                continue;
+            }
+            if fam_low.contains(tok) {
+                s += 40;
+            } else if text_low.contains(tok) {
+                s += 20;
+            }
+        }
+        if s > best {
+            best = s;
+        }
+    }
+    best
+}
+
+/// Rank up to `limit` closest / highest-weight modifier families on the given slot+side pool.
+pub(crate) fn suggest_target_families(
+    pool: &SidePool,
+    raw_queries: &[String],
+    limit: usize,
+) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut by_family: BTreeMap<String, (f64, String)> = BTreeMap::new();
+    for tiers in [&pool.prefix, &pool.suffix] {
+        for t in tiers {
+            let w = t.weight as f64;
+            if w <= 0.0 {
+                continue;
+            }
+            let entry = by_family
+                .entry(t.family.clone())
+                .or_insert_with(|| (0.0, t.text.to_ascii_lowercase()));
+            entry.0 += w;
+        }
+    }
+    if by_family.is_empty() {
+        return Vec::new();
+    }
+
+    let mut queries = Vec::with_capacity(raw_queries.len() * 2);
+    for raw in raw_queries {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        queries.push(trimmed.to_ascii_lowercase());
+        if let Some(canonical) = resolve_target_alias(trimmed) {
+            queries.push(canonical.to_ascii_lowercase());
+        }
+    }
+
+    let mut scored: Vec<(u32, f64, String)> = by_family
+        .into_iter()
+        .map(|(fam, (weight, text_low))| {
+            let fam_low = fam.to_ascii_lowercase();
+            let sim = score_suggestion(&fam_low, &text_low, &queries);
+            (sim, weight, fam)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    scored.into_iter().take(limit).map(|(_, _, f)| f).collect()
+}
+
+/// Resolve user-supplied `blocked_groups` case-insensitively (and via friendly aliases)
+/// to canonical `Poe2Db` family keys.
 pub(crate) fn resolve_blocked_set(
     db: &Poe2Db,
     slot_key: &str,
@@ -539,8 +1036,9 @@ pub(crate) fn resolve_blocked_set(
     for g in blocked_groups {
         let trimmed = g.trim();
         if !trimmed.is_empty() {
-            exact.insert(trimmed.to_string());
-            lower.insert(trimmed.to_ascii_lowercase());
+            let resolved = resolve_target_alias(trimmed).unwrap_or(trimmed);
+            exact.insert(resolved.to_string());
+            lower.insert(resolved.to_ascii_lowercase());
         }
     }
     if lower.is_empty() {
@@ -1022,7 +1520,7 @@ fn eval_desecrate_pool(
     }
 
     let draw1_prob = (target_weight / total_weight).clamp(0.0, 1.0);
-    let hit_prob = exact_desecrate_hit_prob(&totals, &hits, choices.max(1), echoes);
+    let hit_prob = exact_desecrate_hit_prob(&totals, &hits, choices, echoes);
 
     let mut matched_mods = Vec::new();
     for (side_lbl, tiers) in [("prefix", &pool.prefix), ("suffix", &pool.suffix)] {
@@ -1208,6 +1706,18 @@ pub fn compute_odds(db: &Poe2Db, req: &OddsRequest) -> OddsReport {
     compute_odds_inner(db, req, req.attempt_cost_div.unwrap_or(0.0).max(0.0))
 }
 
+/// Validate `req` against `db` and compute exact single-step crafting odds.
+pub fn try_compute_odds(db: &Poe2Db, req: &OddsRequest) -> Result<OddsReport, String> {
+    let canonical_slot = validate_odds_request(db, req)?;
+    if canonical_slot == req.slot_key {
+        Ok(compute_odds(db, req))
+    } else {
+        let mut resolved = req.clone();
+        resolved.slot_key = canonical_slot;
+        Ok(compute_odds(db, &resolved))
+    }
+}
+
 /// Compute exact single-step crafting odds, deriving attempt cost in Divines from `prices`
 /// whenever `req.attempt_cost_div` is `None`.
 pub fn compute_odds_with_prices(
@@ -1222,14 +1732,56 @@ pub fn compute_odds_with_prices(
     compute_odds_inner(db, req, cost_div)
 }
 
+/// Validate `req` against `db` and compute exact single-step crafting odds using `prices`
+/// whenever `req.attempt_cost_div` is `None`.
+pub fn try_compute_odds_with_prices(
+    db: &Poe2Db,
+    req: &OddsRequest,
+    prices: &SolverPrices,
+) -> Result<OddsReport, String> {
+    let canonical_slot = validate_odds_request(db, req)?;
+    if canonical_slot == req.slot_key {
+        Ok(compute_odds_with_prices(db, req, prices))
+    } else {
+        let mut resolved = req.clone();
+        resolved.slot_key = canonical_slot;
+        Ok(compute_odds_with_prices(db, &resolved, prices))
+    }
+}
+
 fn compute_odds_inner(db: &Poe2Db, req: &OddsRequest, attempt_cost_div: f64) -> OddsReport {
-    let matcher = TargetMatcher::new(
+    let matcher = TargetMatcher::for_slot(
+        db,
+        &req.slot_key,
         &req.target_families,
         &req.target_text_contains,
         req.max_tier,
     );
     let blocked = resolve_blocked_set(db, &req.slot_key, req.ilvl, &req.blocked_groups);
     let eval = evaluate_mechanic(db, req, &matcher, &blocked);
+
+    let suggestions = if eval.target_weight <= 0.0 {
+        let slot_id = slot_key_to_id(&req.slot_key);
+        let (cap_p, cap_s) = slot_max_ps(slot_id);
+        let empty = HashSet::new();
+        let sug_pool = fetch_side_pools(
+            db,
+            &req.slot_key,
+            req.side,
+            0,
+            req.ilvl,
+            cap_p,
+            cap_s,
+            &empty,
+        );
+        let mut queries =
+            Vec::with_capacity(req.target_families.len() + req.target_text_contains.len());
+        queries.extend(req.target_families.iter().cloned());
+        queries.extend(req.target_text_contains.iter().cloned());
+        suggest_target_families(&sug_pool, &queries, 5)
+    } else {
+        Vec::new()
+    };
 
     let block_impact = if !blocked.is_empty() {
         let empty = HashSet::new();
@@ -1284,5 +1836,289 @@ fn compute_odds_inner(db: &Poe2Db, req: &OddsRequest, attempt_cost_div: f64) -> 
         unknown_weights: eval.unknown_weights,
         matched_mods: eval.matched_mods,
         block_impact,
+        suggestions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alias_test_db() -> Poe2Db {
+        let json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {
+                        "family": "LocalIncreasedEnergyShieldPercent",
+                        "tags": ["defences"],
+                        "tiers": [
+                            {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(80-100)% increased Energy Shield", "name": "Unassailable"}
+                        ]
+                    },
+                    {
+                        "family": "LocalEnergyShield",
+                        "tags": ["defences"],
+                        "tiers": [
+                            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(45-54) to maximum Energy Shield", "name": "Dazzling"}
+                        ]
+                    },
+                    {
+                        "family": "MovementVelocity",
+                        "tags": ["speed"],
+                        "tiers": [
+                            {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"}
+                        ]
+                    },
+                    {
+                        "family": "IncreasedLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 60, "weight": 2500, "weight_known": true, "str": "+(60-79) to maximum Life", "name": "Virile"}
+                        ]
+                    },
+                    {
+                        "family": "IncreasedMana",
+                        "tags": ["mana"],
+                        "tiers": [
+                            {"ilvl": 60, "weight": 3000, "weight_known": true, "str": "+(50-69) to maximum Mana", "name": "Sapphire"}
+                        ]
+                    },
+                    {
+                        "family": "ItemFoundRarity",
+                        "tags": ["drop"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 800, "weight_known": true, "str": "(20-25)% increased Rarity of Items found", "name": "Hoarder's"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "ChaosResistance",
+                        "tags": ["chaos", "resistance"],
+                        "tiers": [
+                            {"ilvl": 78, "weight": 500, "weight_known": true, "str": "+(23-27)% to Chaos Resistance", "name": "of Bameth"}
+                        ]
+                    },
+                    {
+                        "family": "CastSpeed",
+                        "tags": ["caster", "speed"],
+                        "tiers": [
+                            {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "(14-16)% increased Cast Speed", "name": "of Expertise"}
+                        ]
+                    },
+                    {
+                        "family": "AttackSpeed",
+                        "tags": ["attack", "speed"],
+                        "tiers": [
+                            {"ilvl": 70, "weight": 1200, "weight_known": true, "str": "(14-16)% increased Attack Speed", "name": "of Celebration"}
+                        ]
+                    },
+                    {
+                        "family": "CriticalStrikeChance",
+                        "tags": ["critical"],
+                        "tiers": [
+                            {"ilvl": 70, "weight": 900, "weight_known": true, "str": "(25-30)% increased Critical Hit Chance", "name": "of Precision"}
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        Poe2Db::load_from_str(json).expect("load alias test db")
+    }
+
+    #[test]
+    fn resolves_all_friendly_target_aliases() {
+        let cases = [
+            ("es%", "LocalIncreasedEnergyShieldPercent"),
+            ("%es", "LocalIncreasedEnergyShieldPercent"),
+            ("increased_es", "LocalIncreasedEnergyShieldPercent"),
+            ("Increased ES", "LocalIncreasedEnergyShieldPercent"),
+            ("flat_es", "LocalEnergyShield"),
+            ("ms", "MovementVelocity"),
+            ("movespeed", "MovementVelocity"),
+            ("movement_speed", "MovementVelocity"),
+            ("life", "IncreasedLife"),
+            ("max_life", "IncreasedLife"),
+            ("mana", "IncreasedMana"),
+            ("max_mana", "IncreasedMana"),
+            ("spirit", "BaseSpirit"),
+            ("rarity", "ItemFoundRarity"),
+            ("cast_speed", "CastSpeed"),
+            ("cs", "CastSpeed"),
+            ("attack_speed", "AttackSpeed"),
+            ("as", "AttackSpeed"),
+            ("crit", "CriticalStrikeChance"),
+            ("phys%", "LocalPhysicalDamagePercent"),
+            ("%phys", "LocalPhysicalDamagePercent"),
+            ("flat_phys", "LocalAddedPhysicalDamage"),
+            ("chaos_res", "ChaosResistance"),
+        ];
+        for (alias, expected) in cases {
+            assert_eq!(
+                resolve_target_alias(alias),
+                Some(expected),
+                "alias {alias} should map to {expected}"
+            );
+        }
+        assert_eq!(resolve_target_alias("NonExistentAlias"), None);
+    }
+
+    #[test]
+    fn target_matcher_supports_aliases_exact_and_family_or_text_substrings() {
+        let db = alias_test_db();
+
+        // Friendly alias es% matches ONLY LocalIncreasedEnergyShieldPercent (not flat LocalEnergyShield)
+        let req_es = OddsRequest::exalt("Boots (INT)", 82, AffixSide::Prefix, vec!["es%".into()]);
+        let rep_es = compute_odds(&db, &req_es);
+        assert_eq!(rep_es.matched_mods.len(), 1);
+        assert_eq!(
+            rep_es.matched_mods[0].family,
+            "LocalIncreasedEnergyShieldPercent"
+        );
+        assert!(rep_es.suggestions.is_empty());
+
+        // Friendly alias flat_es matches ONLY LocalEnergyShield
+        let req_flat =
+            OddsRequest::exalt("Boots (INT)", 82, AffixSide::Prefix, vec!["flat_es".into()]);
+        let rep_flat = compute_odds(&db, &req_flat);
+        assert_eq!(rep_flat.matched_mods.len(), 1);
+        assert_eq!(rep_flat.matched_mods[0].family, "LocalEnergyShield");
+
+        // Case-insensitive exact family match
+        let req_exact = OddsRequest::exalt(
+            "Boots (INT)",
+            82,
+            AffixSide::Suffix,
+            vec!["chaosresistance".into()],
+        );
+        let rep_exact = compute_odds(&db, &req_exact);
+        assert_eq!(rep_exact.matched_mods.len(), 1);
+        assert_eq!(rep_exact.matched_mods[0].family, "ChaosResistance");
+
+        // Case-insensitive substring on family name ("velocity" -> MovementVelocity)
+        let req_fam_sub =
+            OddsRequest::exalt("Boots (INT)", 82, AffixSide::Prefix, vec!["velocity".into()]);
+        let rep_fam_sub = compute_odds(&db, &req_fam_sub);
+        assert_eq!(rep_fam_sub.matched_mods.len(), 1);
+        assert_eq!(rep_fam_sub.matched_mods[0].family, "MovementVelocity");
+
+        // Case-insensitive substring on mod text ("rarity of items" -> ItemFoundRarity)
+        let req_txt_sub = OddsRequest::exalt(
+            "Boots (INT)",
+            82,
+            AffixSide::Prefix,
+            vec!["rarity of items".into()],
+        );
+        let rep_txt_sub = compute_odds(&db, &req_txt_sub);
+        assert_eq!(rep_txt_sub.matched_mods.len(), 1);
+        assert_eq!(rep_txt_sub.matched_mods[0].family, "ItemFoundRarity");
+    }
+
+    #[test]
+    fn zero_weight_miss_populates_closest_and_highest_weight_suggestions() {
+        let db = alias_test_db();
+
+        // Typo query -> closest family ranked first
+        let req_typo = OddsRequest::exalt(
+            "Boots (INT)",
+            82,
+            AffixSide::Prefix,
+            vec!["MovmentVelocity".into()],
+        );
+        let rep_typo = compute_odds(&db, &req_typo);
+        assert_eq!(rep_typo.target_weight, 0.0);
+        assert_eq!(rep_typo.suggestions.len(), 5);
+        assert_eq!(rep_typo.suggestions[0], "MovementVelocity");
+
+        // Unrelated query -> top 5 highest-weight families on Boots (INT) prefix
+        let req_miss = OddsRequest::exalt(
+            "Boots (INT)",
+            82,
+            AffixSide::Prefix,
+            vec!["zzzzzz_nothing".into()],
+        );
+        let rep_miss = compute_odds(&db, &req_miss);
+        assert_eq!(rep_miss.target_weight, 0.0);
+        assert_eq!(rep_miss.suggestions.len(), 5);
+        // Highest weights on prefix are IncreasedMana (3000) then IncreasedLife (2500)
+        assert_eq!(rep_miss.suggestions[0], "IncreasedMana");
+        assert_eq!(rep_miss.suggestions[1], "IncreasedLife");
+
+        // Non-breaking serde deserialization without `suggestions`
+        let mut val = serde_json::to_value(&rep_miss).unwrap();
+        val.as_object_mut().unwrap().remove("suggestions");
+        let parsed: OddsReport = serde_json::from_value(val).expect("legacy json without suggestions");
+        assert!(parsed.suggestions.is_empty());
+    }
+
+    #[test]
+    fn validate_odds_request_rejects_invalid_cost_slot_tier_choices_and_bloodvial() {
+        let json = r#"{
+            "Boots (INT)": { "prefix": [], "suffix": [] },
+            "Two-Hand Sword": { "prefix": [], "suffix": [] },
+            "One-Hand Sword": { "prefix": [], "suffix": [] },
+            "Ring": { "prefix": [], "suffix": [] }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load validation db");
+
+        // P1-4: negative, NaN, and infinite attempt_cost_div rejected
+        for bad_cost in [-5.0, -0.001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut req = OddsRequest::exalt("Ring", 82, AffixSide::Both, vec!["life".into()]);
+            req.attempt_cost_div = Some(bad_cost);
+            let err = try_compute_odds(&db, &req).expect_err("bad cost_div must fail");
+            assert!(err.contains("--cost-div"), "unexpected err: {err}");
+        }
+        // Zero and positive cost_div accepted
+        let mut req_zero_cost = OddsRequest::exalt("Ring", 82, AffixSide::Both, vec!["life".into()]);
+        req_zero_cost.attempt_cost_div = Some(0.0);
+        assert!(try_compute_odds(&db, &req_zero_cost).is_ok());
+
+        // P2-1: unknown slot rejected with closest suggestion; case-insensitive slot canonicalized
+        let req_typo =
+            OddsRequest::exalt("Two Hand Sword", 82, AffixSide::Prefix, vec!["phys%".into()]);
+        let err_typo = try_compute_odds(&db, &req_typo).expect_err("typo slot must fail");
+        assert!(err_typo.contains("Unknown slot 'Two Hand Sword'"), "err: {err_typo}");
+        assert!(err_typo.contains("Two-Hand Sword"), "expected suggestion in: {err_typo}");
+
+        let req_ci = OddsRequest::exalt("boots (int)", 82, AffixSide::Prefix, vec!["ms".into()]);
+        let rep_ci = try_compute_odds(&db, &req_ci).expect("case-insensitive slot resolves");
+        assert_eq!(rep_ci.slot_key, "Boots (INT)");
+
+        // P2-2: max_tier == Some(0) rejected
+        let mut req_tier0 = OddsRequest::exalt("Ring", 82, AffixSide::Prefix, vec!["life".into()]);
+        req_tier0.max_tier = Some(0);
+        let err_tier0 = try_compute_odds(&db, &req_tier0).expect_err("max_tier 0 must fail");
+        assert!(err_tier0.contains("--max-tier"), "err: {err_tier0}");
+
+        // P2-3: Desecrate choices == 0 rejected
+        let mut req_ch0 = OddsRequest::exalt("Ring", 82, AffixSide::Prefix, vec!["life".into()]);
+        req_ch0.mechanic = CraftMechanic::Desecrate {
+            ancient_bone: false,
+            echoes: 0,
+            choices: 0,
+        };
+        let err_ch0 = try_compute_odds(&db, &req_ch0).expect_err("choices 0 must fail");
+        assert!(err_ch0.contains("--choices"), "err: {err_ch0}");
+
+        // P2-3: Bloodvial total == 0 rejected
+        let mut req_bv0 = OddsRequest::exalt("Ring", 82, AffixSide::Suffix, vec!["life".into()]);
+        req_bv0.mechanic = CraftMechanic::Bloodvial {
+            total_candidates: 0,
+            matching_candidates: 0,
+            min_item_ilvl: 65,
+        };
+        let err_bv0 = try_compute_odds(&db, &req_bv0).expect_err("bloodvial total 0 must fail");
+        assert!(err_bv0.contains("--bloodvial-total"), "err: {err_bv0}");
+
+        // P2-3: Bloodvial hits > total rejected
+        let mut req_bv_gt = OddsRequest::exalt("Ring", 82, AffixSide::Suffix, vec!["life".into()]);
+        req_bv_gt.mechanic = CraftMechanic::Bloodvial {
+            total_candidates: 3,
+            matching_candidates: 10,
+            min_item_ilvl: 65,
+        };
+        let err_bv_gt =
+            try_compute_odds(&db, &req_bv_gt).expect_err("bloodvial hits > total must fail");
+        assert!(err_bv_gt.contains("--bloodvial-hits"), "err: {err_bv_gt}");
     }
 }

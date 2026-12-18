@@ -175,6 +175,7 @@ mod tests {
             },
         );
         RepriceSheet {
+            schema_version: None,
             at_utc: "2026-12-17T09:00:00Z".into(),
             grid_rect: None,
             tabs,

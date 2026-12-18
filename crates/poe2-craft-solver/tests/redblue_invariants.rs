@@ -12,7 +12,8 @@ use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
 use poe2_craft_solver::solver::{
     ACT_ALCHEMY, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
     ACT_ELDRA, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE,
-    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_HORROR, ACT_PE_BATTLE, ACT_PE_SORCERY, ACT_REGAL,
+    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_HORROR, ACT_OMEN_LIGHT, ACT_PE_BATTLE,
+    ACT_PE_SORCERY, ACT_REGAL,
     ACT_RIB_P, ACT_RIB_S, ACT_SOV_ALLOY, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM, action_label,
     action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
 };
@@ -1789,12 +1790,12 @@ fn inv_07a_3x_t1_es_2s_gloves_no_1d_clamp_and_no_chaos_loop() {
 }
 
 #[test]
-fn inv_07b_boots_chaos_loop_strictly_ilvl_82_plus() {
+fn inv_07b_boots_chaos_loop_eliminated_and_chaos_1c_honest() {
     let pr = SolverPrices::default();
     let one_mod = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)]);
     let mut acts = Vec::new();
 
-    for ilvl in [75u8, 80, 81] {
+    for ilvl in [75u8, 80, 81, 82, 84] {
         let meta = ItemMeta {
             slot_id: SLOT_BOOTS,
             base_es: 83,
@@ -1806,27 +1807,15 @@ fn inv_07b_boots_chaos_loop_strictly_ilvl_82_plus() {
         legal_actions(&one_mod, &meta, &pr, &mut acts);
         assert!(
             !acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP),
-            "Boots at ilvl={ilvl} (<= 81) MUST NOT emit ACT_CHAOS_LOOP"
+            "Phantom ACT_CHAOS_LOOP must NEVER be emitted on Boots at ilvl={ilvl}"
         );
-    }
-
-    for ilvl in [82u8, 84] {
-        let meta = ItemMeta {
-            slot_id: SLOT_BOOTS,
-            base_es: 83,
-            ilvl,
-            sockets: 2,
-            quality: 20,
-            ..ItemMeta::default()
-        };
-        legal_actions(&one_mod, &meta, &pr, &mut acts);
         assert!(
-            acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP),
-            "2S Pure-ES Boots at ilvl={ilvl} (>= 82) MUST emit ACT_CHAOS_LOOP"
+            acts.iter().any(|a| a.kind == ACT_CHAOS_1C),
+            "Honest ACT_CHAOS_1C must be legal on 1-mod Rare Boots at ilvl={ilvl}"
         );
     }
 
-    // 1S Boots even at ilvl 82 must NOT emit ACT_CHAOS_LOOP
+    // 1S Boots at ilvl 82 must also NEVER emit ACT_CHAOS_LOOP
     let meta_1s = ItemMeta {
         slot_id: SLOT_BOOTS,
         base_es: 83,
@@ -2397,4 +2386,667 @@ fn inv_10_real_clipboard_replay_mikes_tricky_items() {
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
         replay_all(&mut live_eng, "live");
     }
+}
+
+// ============================================================================
+// INVARIANT 11: Red-Team Audit Regression Suite (P0-1..P0-4, P1-1..P1-3, P2-4..P2-5)
+// ============================================================================
+
+#[test]
+fn inv_11a_p0_1_plain_ctrl_c_2mod_magic_side_resolution() {
+    let plain_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Magic\n",
+        "Hoarder's Breach Ring of the Phoenix\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "24% increased Rarity of Items found\n",
+        "+43% to Fire Resistance\n",
+    );
+    let adv_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Magic\n",
+        "Hoarder's Breach Ring of the Phoenix\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hoarder's\" (Tier: 1) }\n",
+        "24% increased Rarity of Items found\n",
+        "{ Suffix Modifier \"of the Phoenix\" (Tier: 1) }\n",
+        "+43% to Fire Resistance\n",
+    );
+    // Also test reversed line order and a 2-mod Magic where both infer prefix.
+    let plain_ring_rev = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Magic\n",
+        "Hoarder's Breach Ring of the Phoenix\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+43% to Fire Resistance\n",
+        "24% increased Rarity of Items found\n",
+    );
+    let both_prefix_magic = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Magic\n",
+        "Virile Breach Ring of the Cloud\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+75 to maximum Life\n",
+        "+82 to maximum Mana\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let p_plain = parse_poe2_item(plain_ring, &pdb).expect("parse plain ring");
+    let p_adv = parse_poe2_item(adv_ring, &pdb).expect("parse adv ring");
+    assert_eq!(p_plain.prefixes().len(), 1, "Plain 2-mod Magic MUST have 1 Prefix");
+    assert_eq!(p_plain.suffixes().len(), 1, "Plain 2-mod Magic MUST have 1 Suffix");
+    assert!(p_plain.prefixes()[0].text.contains("Rarity"));
+    assert!(p_plain.suffixes()[0].text.contains("Fire Resistance"));
+    assert_eq!(p_adv.prefixes().len(), 1);
+    assert_eq!(p_adv.suffixes().len(), 1);
+
+    let p_rev = parse_poe2_item(plain_ring_rev, &pdb).expect("parse reversed plain ring");
+    assert_eq!(p_rev.prefixes().len(), 1);
+    assert_eq!(p_rev.suffixes().len(), 1);
+    assert!(p_rev.prefixes()[0].text.contains("Rarity"));
+
+    let p_both_p = parse_poe2_item(both_prefix_magic, &pdb).expect("parse both-prefix magic");
+    assert_eq!(p_both_p.prefixes().len(), 1);
+    assert_eq!(p_both_p.suffixes().len(), 1);
+
+    let mut eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        pdb,
+        SolverPrices::default(),
+    );
+    let rep_plain = eng.solve_item(plain_ring, 2, false).expect("solve plain ring");
+    let rep_adv = eng.solve_item(adv_ring, 2, false).expect("solve adv ring");
+    assert_eq!(rep_plain.slots, "P=1/3 (open=2) | S=1/3 (open=2)");
+    assert_eq!(rep_plain.slots, rep_adv.slots);
+    assert!(
+        !rep_plain.ranked_lines.iter().any(|m| m.kind == "AUGMENT"),
+        "Full 2-mod Magic ring MUST NEVER recommend illegal AUGMENT!"
+    );
+    assert!(
+        rep_plain.ranked_lines.iter().any(|m| m.kind == "G_ESSENCE"),
+        "2-mod Magic ring with Rarity Prefix MUST allow Greater Essence of Opulence!"
+    );
+}
+
+#[test]
+fn inv_11b_p0_2_plain_ctrl_c_explicit_veil_side_suffix_vs_prefix() {
+    let desec_suffix_txt = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Miracle Stride\n",
+        "Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 137\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "35% increased Movement Speed\n",
+        "+54 to maximum Energy Shield\n",
+        "Desecrated Suffix\n",
+    );
+    let fm_suffix_txt = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Miracle Stride\n",
+        "Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 137\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "35% increased Movement Speed\n",
+        "+54 to maximum Energy Shield\n",
+        "Undying Hide Forgemarked Suffix\n",
+    );
+    let desec_prefix_txt = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Miracle Stride\n",
+        "Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 137\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "35% increased Movement Speed\n",
+        "+54 to maximum Energy Shield\n",
+        "Desecrated Prefix\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let p_ds = parse_poe2_item(desec_suffix_txt, &pdb).expect("parse Desecrated Suffix");
+    let (st_ds, _) = state_from_parsed(&p_ds);
+    assert_eq!(st_ds.count_ps(), (2, 1), "Desecrated Suffix MUST be P=2, S=1");
+    assert!(
+        (0..(st_ds.len as usize)).any(|i| {
+            let m = st_ds.mods[i];
+            mod_side(m) == 1 && mod_fam(m) == FAM_DESEC_VEIL && (mod_flags(m) & FLG_VEILED) != 0
+        }),
+        "Desecrated Suffix must map to suffix FAM_DESEC_VEIL"
+    );
+
+    let p_fm = parse_poe2_item(fm_suffix_txt, &pdb).expect("parse Undying Hide Forgemarked Suffix");
+    let (st_fm, _) = state_from_parsed(&p_fm);
+    assert_eq!(st_fm.count_ps(), (2, 1), "Undying Hide Forgemarked Suffix MUST be P=2, S=1");
+    assert!(
+        (0..(st_fm.len as usize)).any(|i| {
+            let m = st_fm.mods[i];
+            mod_side(m) == 1
+                && mod_fam(m) == FAM_HIDE50_VEIL
+                && (mod_flags(m) & FLG_FM_VEILED) != 0
+        }),
+        "Undying Hide Forgemarked Suffix must map to suffix FAM_HIDE50_VEIL"
+    );
+
+    let p_dp = parse_poe2_item(desec_prefix_txt, &pdb).expect("parse Desecrated Prefix");
+    let (st_dp, _) = state_from_parsed(&p_dp);
+    assert_eq!(st_dp.count_ps(), (3, 0), "Desecrated Prefix MUST be P=3, S=0");
+    assert!(
+        (0..(st_dp.len as usize)).any(|i| {
+            let m = st_dp.mods[i];
+            mod_side(m) == 0 && mod_fam(m) == FAM_DESEC_VEIL_P && (mod_flags(m) & FLG_VEILED) != 0
+        }),
+        "Desecrated Prefix must map to prefix FAM_DESEC_VEIL_P"
+    );
+}
+
+#[test]
+fn inv_11c_p0_3_no_chaos_loop_phantom_ev_normal_and_magic_2s_boots() {
+    let normal_2s_boots = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Normal\n",
+        "Exceptional Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 83\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+    );
+    let magic_2s_boots = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Magic\n",
+        "Sekhema Sandals of the Tempest\n",
+        "--------\n",
+        "Energy Shield: 83\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 1) }\n",
+        "+42% to Lightning Resistance\n",
+    );
+
+    // Direct eval_piecewise sanity on FAM_CHAOS_CONT: never 21.00 / 24.00d!
+    let chaos_cont = CraftState::from_slice(&[pack_mod(0, FAM_CHAOS_CONT, 1, 82, 1, 0)]);
+    let boot_meta = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    assert!(
+        eval_piecewise(&chaos_cont, &boot_meta) <= 3.5,
+        "FAM_CHAOS_CONT must NEVER return hardcoded 21.00-24.00d phantom money!"
+    );
+
+    let check = |eng: &mut CraftSolverEngine, tag: &str| {
+        let rep_n = eng
+            .solve_item(normal_2s_boots, 3, true)
+            .expect("solve normal 2S Sekhema");
+        let rep_m = eng
+            .solve_item(magic_2s_boots, 3, true)
+            .expect("solve magic 2S Sekhema");
+        assert!(!rep_n.ranked_lines.iter().any(|m| m.kind == "CHAOS_LOOP"), "[{tag}]");
+        assert!(!rep_m.ranked_lines.iter().any(|m| m.kind == "CHAOS_LOOP"), "[{tag}]");
+
+        let alch_ev = rep_n
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "ALCHEMY")
+            .map_or(0.0, |m| m.ev_d);
+        let mdp_n_top = rep_n.mdp.as_ref().unwrap().ranked_lines[0].ev_d;
+        assert!(
+            alch_ev <= mdp_n_top + 1.5,
+            "[{tag}] Normal 2S Sekhema D3 Alchemy EV ({alch_ev:.2}d) must NOT hallucinate far above MDP ({mdp_n_top:.2}d)"
+        );
+        if tag == "live" {
+            assert!(
+                alch_ev < 10.0,
+                "[live] Normal 2S Sekhema Alchemy EV hallucinated phantom Chaos Loop: {alch_ev:.2}d (MDP={mdp_n_top:.2}d)"
+            );
+        }
+
+        let gess_ev = rep_m
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "G_ESSENCE")
+            .map_or(0.0, |m| m.ev_d);
+        let mdp_m_top = rep_m.mdp.as_ref().unwrap().ranked_lines[0].ev_d;
+        assert!(
+            gess_ev <= mdp_m_top + 1.5,
+            "[{tag}] Magic 2S Sekhema D3 Greater Opulence EV ({gess_ev:.2}d) must NOT hallucinate far above MDP ({mdp_m_top:.2}d)"
+        );
+        if tag == "live" {
+            assert!(
+                gess_ev < 12.0,
+                "[live] Magic 2S Sekhema Greater Opulence EV hallucinated phantom Chaos Loop: {gess_ev:.2}d (MDP={mdp_m_top:.2}d)"
+            );
+        }
+    };
+
+    let mut synth = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::default(),
+    );
+    check(&mut synth, "synthetic");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        check(&mut live, "live");
+    }
+}
+
+#[test]
+fn inv_11d_p0_4_mdp_frontier_no_budget_starvation_normal_and_magic() {
+    let normal_tiara = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Normal\n",
+        "Ancestral Tiara\n",
+        "--------\n",
+        "Energy Shield: 109\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+    );
+    let magic_amulet = concat!(
+        "Item Class: Amulets\n",
+        "Rarity: Magic\n",
+        "Solar Amulet of the Archmage\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Archmage\" (Tier: 1) }\n",
+        "+3 to Level of all Spell Skills\n",
+    );
+
+    // 1. Synthetic tight-budget test (max_states = 40 forces heavy frontier overflow!)
+    let pdb = build_redblue_poe2db();
+    let bank = build_redblue_gbdt();
+    let pr = SolverPrices::default();
+    let parsed_t = parse_poe2_item(normal_tiara, &pdb).unwrap();
+    let (root_t, meta_t) = state_from_parsed(&parsed_t);
+    let (pools_t, _) = pdb.build_mod_pools(&parsed_t.slot_key, meta_t.ilvl);
+    let exp_t = run_expectimax(root_t, meta_t, pr, &pools_t, Some(&bank), 2);
+    let mdp_tight = run_mdp(root_t, meta_t, pr, &pools_t, Some(&bank), 40, 20, 200);
+    let exp_top = exp_t.ranked_lines[0].ev_d;
+    let mdp_top = mdp_tight.ranked_lines[0].ev_d;
+    assert!(
+        mdp_top >= exp_top * 0.70,
+        "Tight-budget MDP starved frontier states: MDP={mdp_top:.2}d vs D2={exp_top:.2}d"
+    );
+
+    // 2. Live artifact verification on both Ancestral Tiara & +3 Spell Solar Amulet
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+
+        let rep_t = live.solve_item(normal_tiara, 2, true).expect("live normal tiara");
+        let d2_t = rep_t.ranked_lines[0].ev_d;
+        let mdp_t_obj = rep_t.mdp.as_ref().unwrap();
+        let mdp_t = mdp_t_obj.ranked_lines[0].ev_d;
+        assert!(
+            mdp_t >= 1.0 && mdp_t >= d2_t * 0.85,
+            "[live] Normal Ancestral Tiara MDP collapsed due to frontier starvation: MDP={mdp_t:.2}d vs D2={d2_t:.2}d (was 0.32d before fix)"
+        );
+
+        let rep_a = live.solve_item(magic_amulet, 2, true).expect("live +3 spell amulet");
+        let d2_a = rep_a.ranked_lines[0].ev_d;
+        let mdp_a = rep_a.mdp.as_ref().unwrap().ranked_lines[0].ev_d;
+        assert!(
+            mdp_a >= d2_a * 0.85,
+            "[live] +3 Spell Solar Amulet MDP collapsed due to frontier starvation: MDP={mdp_a:.2}d vs D2={d2_a:.2}d"
+        );
+        let mdp_aug = rep_a
+            .mdp
+            .as_ref()
+            .unwrap()
+            .ranked_lines
+            .iter()
+            .filter(|m| m.kind == "AUGMENT")
+            .map(|m| m.ev_d)
+            .fold(0.0f64, f64::max);
+        let mdp_gess = rep_a
+            .mdp
+            .as_ref()
+            .unwrap()
+            .ranked_lines
+            .iter()
+            .filter(|m| m.kind == "G_ESSENCE")
+            .map(|m| m.ev_d)
+            .fold(0.0f64, f64::max);
+        assert!(
+            mdp_aug > mdp_gess,
+            "[live] +3 Spell Solar Amulet MDP AUGMENT ({mdp_aug:.2}d) must beat G_ESSENCE ({mdp_gess:.2}d) without budget starvation!"
+        );
+    }
+}
+
+#[test]
+fn inv_11e_p1_1_attack_weapon_dynamic_dps_projection() {
+    let bow_1mod = concat!(
+        "Item Class: Bows\n",
+        "Rarity: Rare\n",
+        "Rift Branch\n",
+        "Gemini Bow\n",
+        "--------\n",
+        "Physical Damage: 60-100\n",
+        "Attacks per Second: 1.30\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Worthy\" (Tier: 3) }\n",
+        "14% reduced Attribute Requirements\n",
+    );
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(bow_1mod, &pdb).expect("parse 1-mod Gemini Bow");
+    let (st0, meta) = state_from_parsed(&parsed);
+    assert!(meta.base_phys_avg_dmg > 70.0 && meta.base_aps > 1.2);
+
+    let (tot0, phys0, ele0) = projected_defences(&st0, &meta, false);
+    assert!(tot0 > 100 && phys0 == tot0 && ele0 == 0);
+
+    // Slam T1 %Phys (+175%) -> total_dps & phys_dps MUST jump substantially!
+    let st_phys = st0.with_added(pack_mod(0, FAM_PHYS_PCT, 1, 82, 175, 0));
+    let (tot_p, phys_p, _) = projected_defences(&st_phys, &meta, false);
+    assert!(
+        tot_p > tot0 * 2,
+        "Slamming +175% Phys must >2x DPS: base={tot0}, after={tot_p}"
+    );
+    assert_eq!(tot_p, phys_p);
+
+    // Slam T1 Attack Speed (+22%) -> total_dps MUST increase by ~22%!
+    let st_as = st_phys.with_added(pack_mod(1, FAM_ATK_SPEED, 1, 82, 22, 0));
+    let (tot_as, _, _) = projected_defences(&st_as, &meta, false);
+    assert!(
+        tot_as > tot_p + 40,
+        "Slamming +22% Attack Speed must raise DPS: before={tot_p}, after={tot_as}"
+    );
+
+    // Slam Flat Ele (+60 avg) -> ele_dps & total_dps MUST increase!
+    let st_ele = st_as.with_added(pack_mod(0, FAM_FLAT_ELE, 1, 82, 60, 0));
+    let (tot_e, phys_e, ele_e) = projected_defences(&st_ele, &meta, false);
+    assert_eq!(phys_e, tot_as);
+    assert!(ele_e > 70, "Flat Ele must raise ele_dps (got {ele_e})");
+    assert!(tot_e > tot_as + 70);
+
+    // Verify live GBDT valuation increases dynamically on slamming %Phys + Attack Speed!
+    if let Some((gp, _)) = find_live_artifacts() {
+        let bank = GbdtBank::load_from_file(&gp).expect("load live gbdt");
+        let (_, v0) = eval_gbdt(&st0, &meta, Some(&bank));
+        let (_, v_as) = eval_gbdt(&st_as, &meta, Some(&bank));
+        assert!(
+            v_as > v0 + 1.0,
+            "[live] Dynamic weapon DPS projection must increase GBDT value: base={v0:.2}d -> phys+AS={v_as:.2}d"
+        );
+    }
+
+    // Fallback to base_items::lookup_base when tooltip has no Physical Damage / APS lines
+    let minimal_bow = concat!(
+        "Item Class: Bows\n",
+        "Rarity: Normal\n",
+        "Gemini Bow\n",
+        "--------\n",
+        "Item Level: 82\n",
+    );
+    let (st_min, meta_min) = state_from_parsed(&parse_poe2_item(minimal_bow, &pdb).unwrap());
+    assert!((meta_min.base_phys_avg_dmg - 55.5).abs() < 1e-6);
+    assert!((meta_min.base_aps - 1.15).abs() < 1e-6);
+    let (min0, _, _) = projected_defences(&st_min, &meta_min, false);
+    let (min1, _, _) = projected_defences(
+        &st_min.with_added(pack_mod(0, FAM_PHYS_PCT, 1, 82, 175, 0)),
+        &meta_min,
+        false,
+    );
+    assert!(min1 > min0 * 2);
+}
+
+#[test]
+fn inv_11f_p1_2_corrupted_2s_boots_gloves_no_craftable_base_floor() {
+    let corr_boots = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Bramble Tread\n",
+        "Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 83\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hale\" (Tier: 8) }\n",
+        "+12 to maximum Life\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 8) }\n",
+        "1.8 Life Regeneration per second\n",
+        "--------\n",
+        "Corrupted\n",
+    );
+    let corr_gloves = concat!(
+        "Item Class: Gloves\n",
+        "Rarity: Rare\n",
+        "Bramble Grip\n",
+        "Vaal Gloves\n",
+        "--------\n",
+        "Energy Shield: 51\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hale\" (Tier: 8) }\n",
+        "+12 to maximum Life\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 8) }\n",
+        "1.8 Life Regeneration per second\n",
+        "--------\n",
+        "Corrupted\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let (st_b, m_b) = state_from_parsed(&parse_poe2_item(corr_boots, &pdb).unwrap());
+    let (st_g, m_g) = state_from_parsed(&parse_poe2_item(corr_gloves, &pdb).unwrap());
+    assert!(m_b.corrupted && m_g.corrupted);
+    assert_eq!(eval_piecewise(&st_b, &m_b), 0.0, "Corrupted bricked 2S boots piecewise must be 0.0");
+    assert_eq!(eval_piecewise(&st_g, &m_g), 0.0, "Corrupted bricked 2S gloves piecewise must be 0.0");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        let rb = live.solve_item(corr_boots, 2, false).expect("solve corrupted boots");
+        let rg = live.solve_item(corr_gloves, 2, false).expect("solve corrupted gloves");
+        assert!(
+            rb.current_value_d < 0.5 && rb.current_floor_q30_d < 0.5,
+            "[live] Corrupted 2S bricked Sekhema Sandals MUST be < 0.5d, got val={:.2}d q30={:.2}d",
+            rb.current_value_d,
+            rb.current_floor_q30_d
+        );
+        assert!(
+            rg.current_value_d < 0.5 && rg.current_floor_q30_d < 0.5,
+            "[live] Corrupted 2S bricked Vaal Gloves MUST be < 0.5d, got val={:.2}d q30={:.2}d",
+            rg.current_value_d,
+            rg.current_floor_q30_d
+        );
+    }
+}
+
+#[test]
+fn inv_11g_p1_3_junk_1s_0ms_boots_horror_gate_vendor_for_gold() {
+    let wrapped_sandals = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Woe Slippers\n",
+        "Wrapped Sandals\n",
+        "--------\n",
+        "Energy Shield: 18\n",
+        "Sockets: S\n",
+        "Item Level: 66\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hale\" (Tier: 8) }\n",
+        "+14 to maximum Life\n",
+        "{ Prefix Modifier \"Beryl\" (Tier: 7) }\n",
+        "+18 to maximum Mana\n",
+        "{ Prefix Modifier \"Shining\" (Tier: 7) }\n",
+        "+10 to Light Radius\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 7) }\n",
+        "2.1 Life Regeneration per second\n",
+        "{ Suffix Modifier \"of the Brute\" (Tier: 7) }\n",
+        "+7 to Strength\n",
+        "{ Suffix Modifier \"of the Worthy\" (Tier: 7) }\n",
+        "14% reduced Attribute Requirements\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let parsed = parse_poe2_item(wrapped_sandals, &pdb).expect("parse Wrapped Sandals");
+    let (st, meta) = state_from_parsed(&parsed);
+    let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st, &meta, &SolverPrices::default(), Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_HORROR),
+        "1S 18-ES 0%-MS Wrapped Sandals MUST NOT emit ACT_HORROR!"
+    );
+
+    // Positive check: 1S boot WITH 30% MS still allows Horror!
+    let st_ms = st.with_replaced(0, pack_mod(0, FAM_MS, 2, 65, 30, 0));
+    legal_actions_with_pools(&st_ms, &meta, &SolverPrices::default(), Some(&pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_HORROR),
+        "1S boot with 30% MS (>= 25%) SHOULD allow ACT_HORROR"
+    );
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        // Verify Horror GBDT uplift is clamped on 1S low-ES low-MS boot
+        let st_with_horror = st.with_replaced(5, pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED));
+        let (_, v_no_h) = eval_gbdt(&st, &meta, live.gbdt_bank());
+        let (_, v_h) = eval_gbdt(&st_with_horror, &meta, live.gbdt_bank());
+        assert!(
+            v_h <= v_no_h + 0.01,
+            "[live] Horror uplift must be clamped on 1S 18-ES 0%-MS junk boot: no_h={v_no_h:.2}d, h={v_h:.2}d"
+        );
+
+        let rep = live
+            .solve_item(wrapped_sandals, 3, true)
+            .expect("solve live Wrapped Sandals");
+        assert!(
+            !rep.ranked_lines.iter().any(|m| m.kind == "HORROR"),
+            "[live] Wrapped Sandals must NOT emit HORROR"
+        );
+        assert_eq!(
+            rep.ranked_lines[0].kind, "STOP",
+            "[live] Wrapped Sandals top move must be STOP, got {:?}",
+            rep.ranked_lines[0]
+        );
+        assert!(
+            rep.vendor_for_gold && rep.ranked_lines[0].short_name == "Vendor for Gold",
+            "[live] Wrapped Sandals must return Vendor for Gold (val={:.3}d)",
+            rep.current_value_d
+        );
+        assert_eq!(
+            rep.mdp.as_ref().unwrap().ranked_lines[0].kind,
+            "STOP",
+            "[live] Wrapped Sandals MDP top move must be STOP"
+        );
+    }
+}
+
+#[test]
+fn inv_11h_p2_4_fractured_desecrated_no_dead_omen_light() {
+    let pr = SolverPrices::default();
+    let meta = ItemMeta {
+        slot_id: SLOT_HELMET,
+        base_es: 84,
+        ilvl: 82,
+        sockets: 1,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+
+    // Only Desecrated mod is Fractured -> ACT_OMEN_LIGHT MUST NOT be emitted!
+    let frac_desec_only = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+        pack_mod(1, FAM_DESEC_S, 1, 65, 16, FLG_FRAC | FLG_DESEC),
+    ]);
+    let mut acts = Vec::new();
+    legal_actions(&frac_desec_only, &meta, &pr, &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "Dead ACT_OMEN_LIGHT must NOT be pushed when the only Desecrated mod is Fractured!"
+    );
+
+    // Unfractured Desecrated mod -> ACT_OMEN_LIGHT MUST be emitted!
+    let removable_desec = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+        pack_mod(1, FAM_DESEC_S, 1, 65, 16, FLG_DESEC),
+    ]);
+    legal_actions(&removable_desec, &meta, &pr, &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "ACT_OMEN_LIGHT must be pushed when an unfractured Desecrated mod exists!"
+    );
+}
+
+#[test]
+fn inv_11i_p2_5_over_six_mods_emits_clear_warning() {
+    let malformed_8_mod = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Overflow Band\n",
+        "Sapphire Ring\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hale\" (Tier: 1) }\n",
+        "+80 to maximum Life\n",
+        "{ Prefix Modifier \"Beryl\" (Tier: 1) }\n",
+        "+120 to maximum Mana\n",
+        "{ Prefix Modifier \"Glinting\" (Tier: 1) }\n",
+        "Adds 10 to 20 Physical Damage\n",
+        "{ Prefix Modifier \"Extra\" (Tier: 1) }\n",
+        "Adds 10 to 20 Fire Damage\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 1) }\n",
+        "+40% to Fire Resistance\n",
+        "{ Suffix Modifier \"of the Polar Bear\" (Tier: 1) }\n",
+        "+40% to Cold Resistance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 1) }\n",
+        "+40% to Lightning Resistance\n",
+        "{ Suffix Modifier \"of the Genius\" (Tier: 1) }\n",
+        "+30 to Intelligence\n",
+    );
+    let pdb = build_redblue_poe2db();
+    let parsed = parse_poe2_item(malformed_8_mod, &pdb).expect("parse 8-mod item");
+    assert_eq!(parsed.mods.len(), 8);
+    assert!(
+        parsed
+            .warnings
+            .iter()
+            .any(|w| w.contains("8") && w.contains("max 6")),
+        "ParsedItem.warnings must warn about >6 explicit mods, got {:?}",
+        parsed.warnings
+    );
+
+    let mut eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        pdb,
+        SolverPrices::default(),
+    );
+    let rep = eng.solve_item(malformed_8_mod, 1, false).expect("solve 8-mod item");
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.contains("8") && w.contains("max 6")),
+        "SolveReport.warnings must surface >6 explicit mods warning, got {:?}",
+        rep.warnings
+    );
 }

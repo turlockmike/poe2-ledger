@@ -538,7 +538,7 @@ fn catalyst_priority(side: u8, fam: u8) -> u8 {
             FAM_GOOD_SPIRIT => 10,
             FAM_SPELL_LVL | FAM_MINION => 9,
             FAM_FLAT_ES | FAM_PCT_ES | FAM_HYB_STUN => 8,
-            FAM_FLAT_ATK => 7,
+            FAM_FLAT_ATK | FAM_FLAT_ELE => 7,
             FAM_GOOD_LIFE => 6,
             FAM_SPELL_DMG | FAM_BOW_PROJ_DMG => 5,
             FAM_GOOD_MANA => 4,
@@ -580,7 +580,7 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
                 3500 + v * 5
             }
         }
-        FAM_PHYS_PCT | FAM_FLAT_ATK => 7200 + v * 10,
+        FAM_PHYS_PCT | FAM_FLAT_ATK | FAM_FLAT_ELE => 7200 + v * 10,
         FAM_SPELL_DMG | FAM_BOW_PROJ_DMG => 6800 + v * 10,
         FAM_CRIT_CHANCE | FAM_CRIT_MULTI | FAM_ATK_SPEED | FAM_CAST_SPEED => 6600 + v * 15,
         FAM_DESEC_RES_T1 | FAM_GOOD_RES_T1 => 6200 + v * 10,
@@ -1641,12 +1641,28 @@ pub fn legal_actions_with_pools(
     }
 
     // 4. Essence of Horror (Boots/Gloves — data-driven from poe2db, protects FLG_FM_VEILED)
+    // P1-3: Gate Horror on 1S low-ES (<140) low-MS (<25%) junk boots.
     if caps.horror.is_some() && !has_crafted {
+        let allow_horror_base = if meta.slot_id == SLOT_BOOTS {
+            let es_proj = projected_es(st, meta, false);
+            let mut max_ms = 0u16;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_fam(m) == FAM_MS && mod_val(m) > max_ms {
+                    max_ms = mod_val(m);
+                }
+            }
+            meta.sockets >= 2 || es_proj >= 140 || max_ms >= 25
+        } else {
+            true
+        };
         let mut unfrac_s = 0u8;
-        for i in 0..(st.len as usize) {
-            let m = st.mods[i];
-            if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
-                unfrac_s += 1;
+        if allow_horror_base {
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                    unfrac_s += 1;
+                }
             }
         }
         if unfrac_s > 0 {
@@ -1964,8 +1980,12 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 7c. Omen of Light + Annul
-    if has_desecrated && !has_veiled && !has_fm_veiled && cat != CAT_JEWEL {
+    // 7c. Omen of Light + Annul (P2-4: only when an unfractured Desecrated mod exists)
+    let has_removable_desecrated = (0..(st.len as usize)).any(|i| {
+        let f = mod_flags(st.mods[i]);
+        (f & FLG_DESEC) != 0 && (f & FLG_FRAC) == 0
+    });
+    if has_removable_desecrated && !has_veiled && !has_fm_veiled && cat != CAT_JEWEL {
         out.push(Action {
             kind: ACT_OMEN_LIGHT,
             grade_perfect: false,
@@ -2006,30 +2026,38 @@ pub fn legal_actions_with_pools(
         });
     }
 
-    // 10. Expectimax Chaos Loop continuation (ONLY 2S Pure-ES Boots ilvl >= 82!)
-    if !fractured
+    // 10. Honest 1c Chaos Orb reroll (P0-3: replaces phantom ACT_CHAOS_LOOP shortcut)
+    let mut has_35 = false;
+    let mut has_good_unfrac = false;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        if mod_side(m) == 0 && mod_fam(m) == FAM_MS && mod_val(m) >= 35 {
+            has_35 = true;
+        }
+        if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_is_good(m) {
+            has_good_unfrac = true;
+        }
+    }
+    let allow_chaos_2mod = st.len == 2
+        && !fractured
+        && (!has_good_unfrac
+            || (meta.slot_id == SLOT_BOOTS
+                && meta.sockets >= 2
+                && meta.ilvl >= 82
+                && meta.base_es >= 50
+                && !has_35));
+    if !has_veiled
         && !has_fm_veiled
         && st.len >= 1
-        && meta.slot_id == SLOT_BOOTS
-        && meta.sockets >= 2
-        && meta.ilvl >= 82
-        && meta.base_es >= 50
+        && ((!fractured && (st.len == 1 || allow_chaos_2mod))
+            || (fractured && unfrac_cnt == 1))
     {
-        let mut has_35 = false;
-        for i in 0..(st.len as usize) {
-            let m = st.mods[i];
-            if mod_side(m) == 0 && mod_fam(m) == FAM_MS && mod_val(m) >= 35 {
-                has_35 = true;
-            }
-        }
-        if !has_35 {
-            out.push(Action {
-                kind: ACT_CHAOS_LOOP,
-                grade_perfect: false,
-                target_idx: -1,
-                cost_d: 0.0,
-            });
-        }
+        out.push(Action {
+            kind: ACT_CHAOS_1C,
+            grade_perfect: false,
+            target_idx: -1,
+            cost_d: 1.0 / cpd,
+        });
     }
 }
 
@@ -2184,8 +2212,58 @@ pub fn transitions(
             }
         }
         ACT_CHAOS_LOOP => {
-            let tok = pack_mod(0, FAM_CHAOS_CONT, 1, 82, st.len as u16, 0);
-            out.push((1.0, CraftState::from_slice(&[tok])));
+            // Disabled phantom shortcut (P0-3); kept only for enum/const compatibility.
+        }
+        ACT_CHAOS_1C => {
+            let mut unfrac = [0usize; 6];
+            let mut cnt = 0usize;
+            for i in 0..(st.len as usize) {
+                if (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                    unfrac[cnt] = i;
+                    cnt += 1;
+                }
+            }
+            if cnt == 0 {
+                return;
+            }
+            let p_rem = 1.0 / (cnt as f64);
+            for &idx in unfrac.iter().take(cnt) {
+                let tmp = st.with_removed(idx);
+                let (op, os) = tmp.open_ps(meta.slot_id);
+                let p_open = op > 0;
+                let s_open = os > 0;
+                let blk = tmp.prefix_blocked_mask();
+                let sblk = tmp.suffix_blocked_mask();
+                let p_tot = if p_open {
+                    pools.unblocked_prefix_weight(0, blk)
+                } else {
+                    0.0
+                };
+                let s_tot = if s_open {
+                    pools.unblocked_suffix_weight(0, sblk)
+                } else {
+                    0.0
+                };
+                let tot = p_tot + s_tot;
+                if tot <= 0.0 {
+                    continue;
+                }
+                if p_tot > 0.0 {
+                    let ps = p_tot / tot;
+                    pools.prefix_outcomes(0, blk, false, pbuf);
+                    for &(pr, tok) in pbuf.iter() {
+                        add_trans(out, p_rem * ps * pr, tmp.with_added(tok));
+                    }
+                }
+                if s_tot > 0.0 {
+                    let ss = s_tot / tot;
+                    pools.suffix_outcomes(0, sblk, false, pbuf);
+                    for &(pr, tok) in pbuf.iter() {
+                        add_trans(out, p_rem * ss * pr, tmp.with_added(tok));
+                    }
+                }
+            }
+            prune_states_top_k(out, 28);
         }
         ACT_EXALT_P => {
             let blk = st.prefix_blocked_mask();
@@ -2201,6 +2279,7 @@ pub fn transitions(
                 let fam1 = mod_fam(t1);
                 let blk2 = if fam1 == FAM_DEAD_P
                     || fam1 == FAM_FLAT_ATK
+                    || fam1 == FAM_FLAT_ELE
                     || fam1 == FAM_SPELL_DMG
                     || fam1 == FAM_BOW_PROJ_DMG
                 {
@@ -2718,7 +2797,7 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
             || f == FAM_HORROR
             || f == FAM_ELDRA_S
             || f == FAM_DESEC_CB
-            || (FAM_FLAT_EV..=FAM_GOOD_RARITY).contains(&f)
+            || (FAM_FLAT_EV..=FAM_FLAT_ELE).contains(&f)
         {
             if f == FAM_FLAT_ES && mod_tier(m) >= 5 {
                 let il = if mod_ilvl(m) < 20 { 8 } else { 35 };
@@ -2828,7 +2907,7 @@ fn mdp_legal_actions(
     if meta.slot_id == SLOT_BOOTS && meta.sockets >= 2 && meta.ilvl >= 82 && meta.base_es >= 50 {
         if !fractured && !has_35 && !has_v {
             out.retain(|a| match a.kind {
-                ACT_STOP | ACT_ANNUL => true,
+                ACT_STOP | ACT_ANNUL | ACT_CHAOS_1C => true,
                 ACT_WHITTLE_P | ACT_WHITTLE_G | ACT_HIDE_35 | ACT_HIDE_50 => good_es >= 2,
                 ACT_EXALT_P | ACT_EXALT_P2 => is_root && has_30,
                 _ => false,
@@ -2871,6 +2950,7 @@ fn mdp_legal_actions(
         && st.len >= 1
         && ((!fractured && (st.len == 1 || (!has_35 && st.len <= 2)))
             || (fractured && unfrac_cnt == 1))
+        && !out.iter().any(|a| a.kind == ACT_CHAOS_1C)
     {
         out.push(Action {
             kind: ACT_CHAOS_1C,
@@ -2964,10 +3044,10 @@ fn mdp_transitions(
         let ans = abstract_state(&ns);
         add_trans(out, p, ans);
     }
-    if matches!(act.kind, ACT_EXALT_P2 | ACT_EXALT_S2) && out.len() > 24 {
+    if matches!(act.kind, ACT_EXALT_P2 | ACT_EXALT_S2) && out.len() > 48 {
         let mut kept_sum = 0.0f64;
         out.retain(|&(p, _)| {
-            if p >= 0.004 {
+            if p >= 0.0005 {
                 kept_sum += p;
                 true
             } else {
@@ -3068,7 +3148,8 @@ impl<'a> ExpectimaxEngine<'a> {
         legal_actions_with_pools(&st, &self.meta, &self.pr, Some(self.pools), &mut acts);
 
         let (op, os) = st.open_ps(self.meta.slot_id);
-        if self.meta.slot_id == SLOT_BOOTS
+        if st.is_rare()
+            && self.meta.slot_id == SLOT_BOOTS
             && self.meta.sockets >= 2
             && self.meta.ilvl >= 82
             && self.meta.base_es >= 50
@@ -3088,7 +3169,7 @@ impl<'a> ExpectimaxEngine<'a> {
             let flg = st.flags_union();
             if (flg & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0 && !has_35 && good_es < 2 {
                 acts.retain(|a| {
-                    a.kind == ACT_STOP || a.kind == ACT_ANNUL || a.kind == ACT_CHAOS_LOOP
+                    a.kind == ACT_STOP || a.kind == ACT_ANNUL || a.kind == ACT_CHAOS_1C
                 });
             }
             if has_35 && st.len >= 4 {
@@ -3457,6 +3538,76 @@ impl Xoshiro256 {
     }
 }
 
+struct MdpFrontierExpectimax<'a> {
+    meta: ItemMeta,
+    pr: SolverPrices,
+    pools: &'a ModPools,
+    bank: Option<&'a GbdtBank>,
+    eval_cache: FastMap<(u64, u64), (f64, f64)>,
+    memo: FastMap<ExpKey, f64>,
+    scratch: MdpScratch,
+    nodes_left: usize,
+}
+
+impl<'a> MdpFrontierExpectimax<'a> {
+    #[inline]
+    fn eval_q50(&mut self, st: &CraftState) -> f64 {
+        let fh = eval_feature_hash(st, &self.meta);
+        if let Some(&(_, p50)) = self.eval_cache.get(fh, fh.0) {
+            return p50;
+        }
+        let v = eval_state_quantiles(st, &self.meta, self.bank);
+        self.eval_cache.insert(fh, fh.0, v, |k| k.0);
+        v.1
+    }
+
+    fn solve(&mut self, st: CraftState, d: u8) -> f64 {
+        if d == 0 || self.nodes_left == 0 {
+            return self.eval_q50(&st);
+        }
+        let ek = ExpKey { st, d };
+        let eh = ek.hash();
+        if let Some(&v) = self.memo.get(ek, eh) {
+            return v;
+        }
+        self.nodes_left -= 1;
+        let mut best_v = self.eval_q50(&st);
+        let mut acts = Vec::with_capacity(20);
+        mdp_legal_actions(&st, &self.meta, &self.pr, self.pools, false, &mut acts);
+        let mut trans = Vec::with_capacity(32);
+
+        for act in acts {
+            if act.kind == ACT_STOP {
+                continue;
+            }
+            mdp_transitions(&st, &act, &self.meta, self.pools, &mut self.scratch, &mut trans);
+            if trans.is_empty() {
+                continue;
+            }
+            let next_d = if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
+                d
+            } else {
+                d - 1
+            };
+            let mut ev = -act.cost_d;
+            if next_d == 0 {
+                for &(p, ns) in &trans {
+                    ev += p * self.eval_q50(&ns);
+                }
+            } else {
+                for &(p, ns) in &trans {
+                    ev += p * self.solve(ns, next_d);
+                }
+            }
+            if ev > best_v + 1e-6 {
+                best_v = ev;
+            }
+        }
+        self.memo.insert(ek, eh, best_v, |k| k.hash());
+        best_v
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_mdp(
     root: CraftState,
@@ -3474,13 +3625,18 @@ pub fn run_mdp(
 
     let mut states: Vec<CraftState> = Vec::with_capacity(max_states);
     states.push(r0);
+    let mut depth_of: Vec<u8> = Vec::with_capacity(max_states);
+    depth_of.push(0);
     let mut idx_of: FastMap<CraftState, usize> =
         FastMap::with_capacity(max_states, CraftState::empty(), 0);
     idx_of.insert(r0, r0.fx_hash(), 0, |k| k.fx_hash());
     let mut adj: Vec<Vec<ActionEdges>> = vec![Vec::new(); max_states];
     let mut expanded: Vec<bool> = vec![false; max_states];
-    let mut heap: BinaryHeap<(u64, usize)> = BinaryHeap::with_capacity(max_states);
-    heap.push((1_000_000_000u64, 0usize));
+    let mut truncated: Vec<bool> = vec![false; max_states];
+    // Priority key: (depth_tier, mass_u, sid) so ALL depth-1 children of root expand before
+    // deep subtrees can starve low-branching vs high-branching root actions (P0-4).
+    let mut heap: BinaryHeap<(u8, u64, usize)> = BinaryHeap::with_capacity(max_states);
+    heap.push((u8::MAX, 1_000_000_000u64, 0usize));
 
     let mut acts = Vec::with_capacity(24);
     let mut scratch = MdpScratch {
@@ -3490,12 +3646,17 @@ pub fn run_mdp(
     };
     let mut trans = Vec::with_capacity(64);
 
-    while let Some((mass_u, sid)) = heap.pop() {
+    while let Some((_tier, mass_u, sid)) = heap.pop() {
         if expanded[sid] {
             continue;
         }
         expanded[sid] = true;
+        if states.len() >= max_states && depth_of[sid] >= 2 {
+            truncated[sid] = true;
+            continue;
+        }
         let st = states[sid];
+        let child_depth = depth_of[sid].saturating_add(1);
         mdp_legal_actions(&st, &meta, &pr, pools, sid == 0, &mut acts);
         acts.sort_by_key(|a| match a.kind {
             ACT_STOP
@@ -3541,13 +3702,21 @@ pub fn run_mdp(
                     let id = states.len();
                     idx_of.insert(ns, nh, id, |k| k.fx_hash());
                     states.push(ns);
+                    depth_of.push(child_depth);
+                    let child_tier = if ns.is_normal() || ns.is_magic() {
+                        u8::MAX.saturating_sub(child_depth.min(2))
+                    } else {
+                        u8::MAX.saturating_sub(child_depth.saturating_add(1).min(3))
+                    };
                     let cm = ((mass_f * p * 0.90) * 1e9).round() as u64;
-                    heap.push((cm.max(1), id));
+                    heap.push((child_tier, cm.max(1), id));
                     id
                 };
                 edges.push((p, nid));
             }
-            if !overflow && !edges.is_empty() {
+            if overflow {
+                truncated[sid] = true;
+            } else if !edges.is_empty() {
                 acts_out.push((act, edges));
             }
         }
@@ -3555,18 +3724,23 @@ pub fn run_mdp(
     }
 
     let stop_act = Action::stop();
-    adj.truncate(states.len());
-    for slot in &mut adj {
+    let n = states.len();
+    adj.truncate(n);
+    expanded.truncate(n);
+    truncated.truncate(n);
+    for (s, slot) in adj.iter_mut().enumerate() {
+        if !expanded[s] {
+            truncated[s] = true;
+        }
         if slot.is_empty() {
             slot.push((stop_act, Vec::new()));
         }
     }
 
-    let n = states.len();
     let mut q30_vals = vec![0.0f64; n];
     let mut q50_vals = vec![0.0f64; n];
     let mut eval_cache: FastMap<(u64, u64), (f64, f64)> =
-        FastMap::with_capacity(2048, (u64::MAX, u64::MAX), (0.0, 0.0));
+        FastMap::with_capacity(4096, (u64::MAX, u64::MAX), (0.0, 0.0));
     for i in 0..n {
         let fh = eval_feature_hash(&states[i], &meta);
         let (f30, f50) = if let Some(&hit) = eval_cache.get(fh, fh.0) {
@@ -3580,6 +3754,57 @@ pub fn run_mdp(
         q50_vals[i] = f50;
     }
 
+    // P0-4: Evaluate truncated frontier states with a fast shared-memo bounded Expectimax fallback
+    // (depth = 2) so budget truncation NEVER collapses frontier states to immediate STOP value.
+    let mut term_q50 = q50_vals.clone();
+    let mut term_q30 = q30_vals.clone();
+    let any_truncated = (1..n).any(|s| truncated[s]);
+    if any_truncated {
+        let mut f_eng = MdpFrontierExpectimax {
+            meta,
+            pr,
+            pools,
+            bank,
+            eval_cache,
+            memo: FastMap::with_capacity(
+                16384,
+                ExpKey {
+                    st: CraftState::empty(),
+                    d: 255,
+                },
+                0.0,
+            ),
+            scratch,
+            nodes_left: 20_000,
+        };
+        let mut frontier: Vec<usize> = (1..n).filter(|&s| truncated[s]).collect();
+        frontier.sort_unstable_by_key(|&s| (depth_of[s], states[s].len));
+        for s in frontier {
+            if f_eng.nodes_left == 0 {
+                break;
+            }
+            let st_s = states[s];
+            // Normal/Magic and depth-1 root children get d=2; deeper Rare frontier
+            // states get fast 1-step greedy lookahead (d=1) under a hard node budget so
+            // MDP never stalls on high-branching items.
+            let fallback_d = if depth_of[s] <= 1 || st_s.is_normal() || st_s.is_magic() {
+                2u8
+            } else {
+                1u8
+            };
+            let fv = f_eng.solve(st_s, fallback_d);
+            if fv > term_q50[s] + 1e-6 {
+                let ratio = if q50_vals[s] > 1e-6 {
+                    (q30_vals[s] / q50_vals[s]).clamp(0.5, 1.0)
+                } else {
+                    0.75
+                };
+                term_q50[s] = fv;
+                term_q30[s] = q30_vals[s].max((fv * ratio).min(fv));
+            }
+        }
+    }
+
     let mut pol_idx: Vec<usize> = (0..n)
         .map(|s| {
             adj[s]
@@ -3588,7 +3813,7 @@ pub fn run_mdp(
                 .unwrap_or(0)
         })
         .collect();
-    let mut v = q50_vals.clone();
+    let mut v = term_q50.clone();
     let mut rhs = vec![0.0f64; n];
     let mut iters = 0usize;
 
@@ -3601,7 +3826,7 @@ pub fn run_mdp(
             let cur_q = {
                 let (act, ref edges) = adj[s][cur_ai];
                 if act.kind == ACT_STOP || edges.is_empty() {
-                    q50_vals[s]
+                    term_q50[s]
                 } else {
                     let mut qv = -act.cost_d;
                     for &(p, ns) in edges {
@@ -3613,7 +3838,7 @@ pub fn run_mdp(
             let mut best_q = cur_q;
             for (ai, (act, edges)) in adj[s].iter().enumerate() {
                 let qv = if act.kind == ACT_STOP || edges.is_empty() {
-                    q50_vals[s]
+                    term_q50[s]
                 } else {
                     let mut acc = -act.cost_d;
                     for &(p, ns) in edges {
@@ -3637,7 +3862,7 @@ pub fn run_mdp(
         for s in 0..n {
             let (act, ref edges) = adj[s][pol_idx[s]];
             rhs[s] = if act.kind == ACT_STOP || edges.is_empty() {
-                q50_vals[s]
+                term_q50[s]
             } else {
                 -act.cost_d
             };
@@ -3648,7 +3873,7 @@ pub fn run_mdp(
     for s in 0..n {
         let (act, ref edges) = adj[s][pol_idx[s]];
         rhs[s] = if act.kind == ACT_STOP || edges.is_empty() {
-            q50_vals[s]
+            term_q50[s]
         } else {
             -act.cost_d
         };
@@ -3662,8 +3887,8 @@ pub fn run_mdp(
         let (act, ref edges) = adj[s][pol_idx[s]];
         if act.kind == ACT_STOP || edges.is_empty() {
             c_rhs[s] = 0.0;
-            m2_rhs[s] = q50_vals[s] * q50_vals[s];
-            fl_rhs[s] = q30_vals[s];
+            m2_rhs[s] = term_q50[s] * term_q50[s];
+            fl_rhs[s] = term_q30[s];
         } else {
             let r = -act.cost_d;
             c_rhs[s] = act.cost_d;
@@ -3673,7 +3898,7 @@ pub fn run_mdp(
     }
     let mut c_vec = vec![0.0f64; n];
     let mut m2_vec: Vec<f64> = v.iter().map(|&x| x * x).collect();
-    let mut v_floor = q30_vals.clone();
+    let mut v_floor = term_q30.clone();
     solve_linear_policy(n, &adj, &pol_idx, &c_rhs, &mut c_vec);
     solve_linear_policy(n, &adj, &pol_idx, &m2_rhs, &mut m2_vec);
     solve_linear_policy(n, &adj, &pol_idx, &fl_rhs, &mut v_floor);
@@ -3712,7 +3937,7 @@ pub fn run_mdp(
                 }
                 cur = nxt;
             }
-            let ex = q50_vals[cur];
+            let ex = term_q50[cur];
             if ex >= 30.0 {
                 hit30 += 1;
             }
@@ -4075,16 +4300,17 @@ mod tests {
         assert_eq!(mod_val(trans[0].1.mods[0]), 2);
         assert_eq!(mod_ilvl(trans[0].1.mods[0]), 72);
 
-        // P0-9: Chaos Loop illegal on Gloves & ilvl 81 Boots, legal on ilvl 82 2S Boots
+        // P0-9 / P0-3: Phantom Chaos Loop shortcut is eliminated everywhere; honest 1c Chaos Orb is emitted instead
         let g_meta = ItemMeta { slot_id: SLOT_GLOVES, ilvl: 82, sockets: 2, base_es: 57, ..ItemMeta::default() };
         let one_mod = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)]);
         legal_actions(&one_mod, &g_meta, &pr, &mut acts);
         assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP), "Chaos Loop must NOT appear on Gloves");
         let b81 = ItemMeta { slot_id: SLOT_BOOTS, ilvl: 81, sockets: 2, base_es: 83, ..ItemMeta::default() };
         legal_actions(&one_mod, &b81, &pr, &mut acts);
-        assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP), "Chaos Loop requires ilvl >= 82 on Boots");
+        assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP), "Chaos Loop must NOT appear on ilvl 81 Boots");
         legal_actions(&one_mod, &boot_meta, &pr, &mut acts);
-        assert!(acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP));
+        assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP), "Phantom ACT_CHAOS_LOOP must be eliminated on Boots");
+        assert!(acts.iter().any(|a| a.kind == ACT_CHAOS_1C), "Honest ACT_CHAOS_1C must be emitted on 1-mod Rare Boots");
 
         // P0-10: Fracturing Orb legal on Armour (>=4 mods), Upgrade FM rejects T1 skill mod
         let four_mod_boot = CraftState::from_slice(&[

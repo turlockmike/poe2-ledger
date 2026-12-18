@@ -11,6 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 /// Default cooldown between filesystem `stat` checks in [`PlaybookCache`].
 pub const DEFAULT_PLAYBOOK_POLL_COOLDOWN: Duration = Duration::from_secs(2);
 
+/// Highest `morning_craft_playbook.json` `schema_version` supported by this build.
+pub const SUPPORTED_PLAYBOOK_SCHEMA_VERSION: u32 = 1;
+
 /// Classified actionability verdict for a [`PlaybookStrategy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -243,6 +246,8 @@ impl PlaybookStrategy {
 /// Top-level `morning_craft_playbook.json` payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CraftPlaybook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u32>,
     #[serde(default)]
     pub updated_utc: String,
     #[serde(default)]
@@ -252,6 +257,19 @@ pub struct CraftPlaybook {
 }
 
 impl CraftPlaybook {
+    /// Returns a human-readable warning when the playbook declares a newer `schema_version`
+    /// than supported by this build (`> 1`).
+    pub fn schema_warning(&self) -> Option<String> {
+        let v = self.schema_version?;
+        if v > SUPPORTED_PLAYBOOK_SCHEMA_VERSION {
+            Some(format!(
+                "morning_craft_playbook.json uses schema_version {v} (supported: <= {SUPPORTED_PLAYBOOK_SCHEMA_VERSION}); some fields may be ignored — consider updating PoE2 Crafting Bench."
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Parse `morning_craft_playbook.json` supporting either a wrapped object
     /// (`{ "updated_utc": ..., "league": ..., "strategies": [...] }`) or a bare JSON array `[...]`.
     pub fn parse_json(raw: &str) -> Result<Self> {
@@ -260,6 +278,7 @@ impl CraftPlaybook {
             let strategies: Vec<PlaybookStrategy> =
                 serde_json::from_str(trimmed).context("invalid playbook strategy array JSON")?;
             return Ok(Self {
+                schema_version: None,
                 updated_utc: String::new(),
                 league: String::new(),
                 strategies,

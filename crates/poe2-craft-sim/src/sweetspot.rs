@@ -5,7 +5,7 @@
 //! (highest hit probability / lowest dilution), the worst dilution cliff, avoided junk mod
 //! families, and a concise human-readable recommendation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use poe2_craft_solver::poe2db::Poe2Db;
 use poe2_craft_solver::state::{slot_key_to_id, slot_max_ps};
@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::odds::{
     AffixSide, CurrencyGrade, EvaluatedPool, SidePool, TargetMatcher, confidence_tries,
-    eval_exalt_pool, fetch_side_pools, resolve_blocked_set,
+    eval_exalt_pool, fetch_side_pools, resolve_blocked_set, resolve_slot_key_with_candidates,
+    suggest_target_families, validate_cost_div, validate_max_tier,
 };
 
 /// Default upper item level for PoE2 1.0 sweetspot sweeps.
@@ -152,6 +153,9 @@ pub struct SweetspotReport {
     pub dilution_traps: Vec<DilutionTrap>,
     pub breakpoints: Vec<SweetspotRow>,
     pub recommendation: String,
+    /// Top closest / highest-weight modifier families on this slot+side when no target matched.
+    #[serde(default)]
+    pub suggestions: Vec<String>,
 }
 
 struct LevelSnapshot {
@@ -205,6 +209,47 @@ fn pool_tier_keys(pool: &SidePool) -> BTreeSet<(String, String, u8)> {
     keys
 }
 
+/// Validate a [`SweetspotRequest`] against `db` (plus optional extra loaded slot keys),
+/// returning the canonical slot key on success or a descriptive validation error.
+pub fn validate_sweetspot_request_with_slots(
+    db: &Poe2Db,
+    req: &SweetspotRequest,
+    extra_slot_keys: &[String],
+) -> Result<String, String> {
+    validate_cost_div(req.attempt_cost_div)?;
+    validate_max_tier(req.max_tier)?;
+    if req.min_ilvl == 0 {
+        return Err("Invalid --min-ilvl value (0): must be >= 1.".to_string());
+    }
+    if req.min_ilvl > req.max_ilvl {
+        return Err(format!(
+            "Invalid ilvl range: --min-ilvl ({}) cannot exceed --max-ilvl ({}).",
+            req.min_ilvl, req.max_ilvl
+        ));
+    }
+    resolve_slot_key_with_candidates(db, &req.slot_key, extra_slot_keys)
+}
+
+/// Validate a [`SweetspotRequest`] against `db`, returning the canonical slot key on success.
+pub fn validate_sweetspot_request(db: &Poe2Db, req: &SweetspotRequest) -> Result<String, String> {
+    validate_sweetspot_request_with_slots(db, req, &[])
+}
+
+/// Validate `req` against `db` and sweep `ilvl` across `[req.min_ilvl..=req.max_ilvl]`.
+pub fn try_analyze_sweetspot(
+    db: &Poe2Db,
+    req: &SweetspotRequest,
+) -> Result<SweetspotReport, String> {
+    let canonical_slot = validate_sweetspot_request(db, req)?;
+    if canonical_slot == req.slot_key {
+        Ok(analyze_sweetspot(db, req))
+    } else {
+        let mut resolved = req.clone();
+        resolved.slot_key = canonical_slot;
+        Ok(analyze_sweetspot(db, &resolved))
+    }
+}
+
 /// Sweep `ilvl` across `[req.min_ilvl..=req.max_ilvl]` to find the optimal crafting base `ilvl`
 /// and quantify dilution traps above that sweetspot. Never panics on empty/unknown slots or
 /// impossible targets.
@@ -213,7 +258,9 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
     let max_ilvl = req.max_ilvl.max(min_ilvl);
     let slot_id = slot_key_to_id(&req.slot_key);
     let (open_p, open_s) = slot_max_ps(slot_id);
-    let matcher = TargetMatcher::new(
+    let matcher = TargetMatcher::for_slot(
+        db,
+        &req.slot_key,
         &req.target_families,
         &req.target_text_contains,
         req.max_tier,
@@ -293,6 +340,22 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
         .unwrap_or_else(|| eval_level(db, req, &matcher, 84, open_p, open_s).eval.hit_prob);
 
     let Some(first_unlock) = unlock_ilvl else {
+        let empty = HashSet::new();
+        let sug_pool = fetch_side_pools(
+            db,
+            &req.slot_key,
+            req.side,
+            0,
+            max_ilvl,
+            open_p,
+            open_s,
+            &empty,
+        );
+        let mut queries =
+            Vec::with_capacity(req.target_families.len() + req.target_text_contains.len());
+        queries.extend(req.target_families.iter().cloned());
+        queries.extend(req.target_text_contains.iter().cloned());
+        let suggestions = suggest_target_families(&sug_pool, &queries, 5);
         let recommendation = format!(
             "No matching target modifiers roll on {} ({}) between ilvl {} and {}.",
             req.slot_key,
@@ -320,6 +383,7 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
             dilution_traps: Vec::new(),
             breakpoints,
             recommendation,
+            suggestions,
         };
     };
 
@@ -515,5 +579,130 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
         dilution_traps,
         breakpoints,
         recommendation,
+        suggestions: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sweetspot_test_db() -> Poe2Db {
+        let json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {
+                        "family": "MovementVelocity",
+                        "tags": ["speed"],
+                        "tiers": [
+                            {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"},
+                            {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "30% increased Movement Speed", "name": "Cheetah's"}
+                        ]
+                    },
+                    {
+                        "family": "LocalIncreasedEnergyShieldPercent",
+                        "tags": ["defences"],
+                        "tiers": [
+                            {"ilvl": 74, "weight": 1500, "weight_known": true, "str": "(80-100)% increased Energy Shield", "name": "Unassailable"}
+                        ]
+                    },
+                    {
+                        "family": "IncreasedMana",
+                        "tags": ["mana"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 4000, "weight_known": true, "str": "+(50-69) to maximum Mana", "name": "Sapphire"}
+                        ]
+                    }
+                ],
+                "suffix": []
+            }
+        }"#;
+        Poe2Db::load_from_str(json).expect("load sweetspot test db")
+    }
+
+    #[test]
+    fn sweetspot_supports_friendly_aliases_and_zero_weight_suggestions() {
+        let db = sweetspot_test_db();
+
+        // Friendly alias "ms" resolves to MovementVelocity
+        let req_ms = SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["ms".into()], None);
+        let rep_ms = analyze_sweetspot(&db, &req_ms);
+        assert_eq!(rep_ms.optimal_ilvl, Some(65));
+        assert!(rep_ms.suggestions.is_empty());
+
+        // Friendly alias "es%" resolves to LocalIncreasedEnergyShieldPercent
+        let req_es = SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["es%".into()], None);
+        let rep_es = analyze_sweetspot(&db, &req_es);
+        assert_eq!(rep_es.optimal_ilvl, Some(74));
+        assert!(rep_es.suggestions.is_empty());
+
+        // Zero-weight miss populates suggestions (highest weight + closest)
+        let req_miss = SweetspotRequest::new(
+            "Boots (INT)",
+            AffixSide::Prefix,
+            vec!["MovmentVelocity".into()],
+            None,
+        );
+        let rep_miss = analyze_sweetspot(&db, &req_miss);
+        assert_eq!(rep_miss.optimal_ilvl, None);
+        assert!(!rep_miss.suggestions.is_empty());
+        assert_eq!(rep_miss.suggestions[0], "MovementVelocity");
+
+        // Legacy JSON without `suggestions` deserializes cleanly
+        let mut val = serde_json::to_value(&rep_miss).unwrap();
+        val.as_object_mut().unwrap().remove("suggestions");
+        let parsed: SweetspotReport =
+            serde_json::from_value(val).expect("legacy sweetspot json without suggestions");
+        assert!(parsed.suggestions.is_empty());
+    }
+
+    #[test]
+    fn validate_sweetspot_request_rejects_bad_ilvl_range_tier_cost_and_slot() {
+        let db = sweetspot_test_db();
+
+        // P2-2: min_ilvl > max_ilvl rejected
+        let mut req_inv =
+            SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["ms".into()], None);
+        req_inv.min_ilvl = 84;
+        req_inv.max_ilvl = 10;
+        let err_inv = try_analyze_sweetspot(&db, &req_inv).expect_err("min > max must fail");
+        assert!(err_inv.contains("--min-ilvl"), "err: {err_inv}");
+        assert!(err_inv.contains("--max-ilvl"), "err: {err_inv}");
+
+        // P2-2: min_ilvl == 0 rejected
+        let mut req_min0 =
+            SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["ms".into()], None);
+        req_min0.min_ilvl = 0;
+        let err_min0 = try_analyze_sweetspot(&db, &req_min0).expect_err("min_ilvl 0 must fail");
+        assert!(err_min0.contains("--min-ilvl"), "err: {err_min0}");
+
+        // P2-2: max_tier == Some(0) rejected
+        let req_tier0 =
+            SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["ms".into()], Some(0));
+        let err_tier0 = try_analyze_sweetspot(&db, &req_tier0).expect_err("max_tier 0 must fail");
+        assert!(err_tier0.contains("--max-tier"), "err: {err_tier0}");
+
+        // P1-4: negative / NaN / inf cost_div rejected
+        for bad_cost in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut req_cost =
+                SweetspotRequest::new("Boots (INT)", AffixSide::Prefix, vec!["ms".into()], None);
+            req_cost.attempt_cost_div = Some(bad_cost);
+            let err_cost =
+                try_analyze_sweetspot(&db, &req_cost).expect_err("invalid cost_div must fail");
+            assert!(err_cost.contains("--cost-div"), "err: {err_cost}");
+        }
+
+        // P2-1: unknown slot rejected with closest suggestion; case-insensitive slot canonicalized
+        let req_bad_slot =
+            SweetspotRequest::new("Boots INT", AffixSide::Prefix, vec!["ms".into()], None);
+        let err_slot = try_analyze_sweetspot(&db, &req_bad_slot).expect_err("bad slot must fail");
+        assert!(err_slot.contains("Unknown slot 'Boots INT'"), "err: {err_slot}");
+        assert!(err_slot.contains("Boots (INT)"), "err: {err_slot}");
+
+        let req_ci =
+            SweetspotRequest::new("boots (int)", AffixSide::Prefix, vec!["ms".into()], None);
+        let rep_ci = try_analyze_sweetspot(&db, &req_ci).expect("case-insensitive slot resolves");
+        assert_eq!(rep_ci.slot_key, "Boots (INT)");
+        assert_eq!(rep_ci.optimal_ilvl, Some(65));
     }
 }

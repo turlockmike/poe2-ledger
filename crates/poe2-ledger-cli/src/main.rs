@@ -5,6 +5,7 @@
 
 mod craft_sim;
 mod craft_solve;
+mod history;
 mod merchant;
 
 use anyhow::Result;
@@ -14,6 +15,7 @@ use craft_sim::{
     run_sweetspot,
 };
 use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
+use history::{HistoryArgs, run_history};
 use merchant::{MerchantArgs, run_merchant};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
@@ -138,6 +140,8 @@ enum Cmd {
     Markov(MarkovArgs),
     /// Run a deterministic Monte Carlo profit-craft batch funnel simulation and optional sensitivity sweep.
     Funnel(FunnelArgs),
+    /// Inspect persisted Craft Lab solve history (`craft_history.jsonl`) for a league.
+    History(HistoryArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -490,6 +494,11 @@ fn main() -> Result<()> {
             let out = run_funnel(&args)?;
             print_output(&out);
         }
+        Cmd::History(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_history(&args, &lg, explicit_state_dir.as_deref())?;
+            print_output(&out);
+        }
     }
     Ok(())
 }
@@ -825,6 +834,41 @@ mod tests {
                 assert_eq!(args.seed, 99);
                 assert!(args.sensitivity);
                 assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_history_args_defaults_and_flags() {
+        let defaults = Cli::try_parse_from(["pcb", "history"]).expect("parse pcb history defaults");
+        match defaults.cmd {
+            Cmd::History(args) => {
+                assert_eq!(args.limit, 20);
+                assert!(args.league.is_none());
+                assert!(!args.json);
+                assert!(!args.full);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let custom = Cli::try_parse_from([
+            "pcb",
+            "history",
+            "--limit",
+            "5",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+            "--full",
+        ])
+        .expect("parse pcb history custom");
+        match custom.cmd {
+            Cmd::History(args) => {
+                assert_eq!(args.limit, 5);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+                assert!(args.full);
             }
             other => panic!("unexpected command: {other:?}"),
         }
