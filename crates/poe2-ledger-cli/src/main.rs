@@ -10,6 +10,7 @@ mod featurize;
 mod history;
 mod market_cmd;
 mod merchant;
+mod train;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -23,6 +24,7 @@ use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
+use train::{TrainArgs, run_train};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
@@ -163,6 +165,8 @@ enum Cmd {
     Market(MarketArgs),
     /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
     Featurize(FeaturizeArgs),
+    /// Train the 20-slot strictly-monotonic Histogram GBDT (`POE2TR02`) natively in Rust.
+    Train(TrainArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -539,6 +543,11 @@ fn main() -> Result<()> {
         Cmd::Featurize(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             run_featurize(&args, &lg, &state_dir, &cli.data_dir)?;
+        }
+        Cmd::Train(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_train(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
         }
     }
     Ok(())
@@ -1032,6 +1041,57 @@ mod tests {
                 assert!(args.refresh);
                 assert!(args.json);
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_train_args_defaults_and_flags() {
+        let minimal = Cli::try_parse_from([
+            "pcb",
+            "train",
+            "--input",
+            "rows.jsonl",
+            "--output",
+            "eval_trees_1_0.bin",
+        ])
+        .expect("parse pcb train minimal");
+        match minimal.cmd {
+            Cmd::Train(args) => {
+                assert_eq!(args.input, PathBuf::from("rows.jsonl"));
+                assert_eq!(args.output, PathBuf::from("eval_trees_1_0.bin"));
+                assert!(!args.cv);
+                assert!(!args.json);
+                assert!(args.league.is_none());
+                assert!(args.poe2db.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let full = Cli::try_parse_from([
+            "pcb",
+            "train",
+            "--input",
+            "rows.jsonl",
+            "--output",
+            "out.bin",
+            "--cv",
+            "--json",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--poe2db",
+            "poe2db_1_0.json",
+        ])
+        .expect("parse pcb train full");
+        match full.cmd {
+            Cmd::Train(args) => {
+                assert_eq!(args.input, PathBuf::from("rows.jsonl"));
+                assert_eq!(args.output, PathBuf::from("out.bin"));
+                assert!(args.cv);
+                assert!(args.json);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert_eq!(args.poe2db, Some(PathBuf::from("poe2db_1_0.json")));
             }
             other => panic!("unexpected command: {other:?}"),
         }

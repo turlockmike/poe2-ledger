@@ -99,6 +99,54 @@ pub struct SingleGbdt {
 }
 
 impl SingleGbdt {
+    /// Fuse `K` bagged GBDTs into one flat `SingleGbdt` whose `predict_log(x)` equals the exact
+    /// arithmetic average of all `K` models (matching `eval_model.py::export_trees_binary`).
+    pub fn fuse_bagged(models: &[SingleGbdt]) -> Self {
+        if models.is_empty() {
+            return Self {
+                baseline: 0.0,
+                tree_offsets: Vec::new(),
+                nodes: Vec::new(),
+            };
+        }
+        let scale = 1.0 / (models.len() as f64);
+        let baseline: f64 = models.iter().map(|m| m.baseline).sum::<f64>() * scale;
+        let total_trees: usize = models.iter().map(|m| m.tree_offsets.len()).sum();
+        let total_nodes: usize = models.iter().map(|m| m.nodes.len()).sum();
+        let mut tree_offsets = Vec::with_capacity(total_trees);
+        let mut nodes = Vec::with_capacity(total_nodes);
+        for m in models {
+            let base_off = nodes.len() as u32;
+            for &off in &m.tree_offsets {
+                tree_offsets.push(base_off + off);
+            }
+            for &nd in &m.nodes {
+                if nd.is_leaf != 0 {
+                    nodes.push(TreeNode {
+                        val_or_thr: nd.val_or_thr * scale,
+                        left: 0,
+                        right: 0,
+                        is_leaf: 1,
+                        feat: 0,
+                    });
+                } else {
+                    nodes.push(TreeNode {
+                        val_or_thr: nd.val_or_thr,
+                        left: base_off + nd.left,
+                        right: base_off + nd.right,
+                        is_leaf: 0,
+                        feat: nd.feat,
+                    });
+                }
+            }
+        }
+        Self {
+            baseline,
+            tree_offsets,
+            nodes,
+        }
+    }
+
     #[inline]
     pub fn predict_log(&self, x: &[f64; N_FEATURES]) -> f64 {
         let mut sum = self.baseline;
@@ -242,6 +290,81 @@ impl GbdtBank {
         Ok(GbdtBank { slots, n_features })
     }
 
+    /// Serialize this bank to the exact `POE2TR02` binary format consumed by `load_from_bytes`
+    /// and Python's `FlatBinGbdt`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let n_slots = self.loaded_slot_count() as u32;
+        let est_nodes: usize = self
+            .slots
+            .iter()
+            .flatten()
+            .map(|s| s.q25.nodes.len() + s.q50.nodes.len())
+            .sum();
+        let mut buf = Vec::with_capacity(16 + (n_slots as usize) * 36 + est_nodes * 22);
+        buf.extend_from_slice(b"POE2TR02");
+        buf.extend_from_slice(&n_slots.to_le_bytes());
+        buf.extend_from_slice(&(self.n_features as u32).to_le_bytes());
+
+        for (slot_id, entry_opt) in self.slots.iter().enumerate() {
+            let Some(entry) = entry_opt else {
+                continue;
+            };
+            buf.extend_from_slice(&(slot_id as u32).to_le_bytes());
+            for gbdt in [&entry.q25, &entry.q50] {
+                buf.extend_from_slice(&gbdt.baseline.to_le_bytes());
+                buf.extend_from_slice(&(gbdt.tree_offsets.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&(gbdt.nodes.len() as u32).to_le_bytes());
+                for &off in &gbdt.tree_offsets {
+                    buf.extend_from_slice(&off.to_le_bytes());
+                }
+                for nd in &gbdt.nodes {
+                    let is_leaf = if nd.is_leaf != 0 { 1u8 } else { 0u8 };
+                    let feat = if is_leaf != 0 { 0u8 } else { nd.feat };
+                    let left = if is_leaf != 0 { 0u32 } else { nd.left };
+                    let right = if is_leaf != 0 { 0u32 } else { nd.right };
+                    buf.push(is_leaf);
+                    buf.push(feat);
+                    buf.extend_from_slice(&0u16.to_le_bytes());
+                    buf.extend_from_slice(&left.to_le_bytes());
+                    buf.extend_from_slice(&right.to_le_bytes());
+                    buf.extend_from_slice(&nd.val_or_thr.to_le_bytes());
+                }
+            }
+        }
+        buf
+    }
+
+    /// Atomically serialize and write this bank to disk as a `POE2TR02` binary file.
+    pub fn save_to_file(&self, path: &Path) -> Result<usize, String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {}: {}", parent.display(), e))?;
+        }
+        let bytes = self.to_bytes();
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("gbdt.bin"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        fs::write(&tmp_path, &bytes)
+            .map_err(|e| format!("write {}: {}", tmp_path.display(), e))?;
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "rename {} -> {}: {}",
+                tmp_path.display(),
+                path.display(),
+                e
+            ));
+        }
+        Ok(bytes.len())
+    }
+
     pub fn loaded_slot_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
     }
@@ -294,5 +417,80 @@ impl GbdtBank {
                 .then_with(|| a.0.cmp(&b.0))
         });
         out.into_iter().take(top_k).map(|(_, attr)| attr).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_single_gbdt(base: f64, feat: u8, thr: f64, left_v: f64, right_v: f64) -> SingleGbdt {
+        SingleGbdt {
+            baseline: base,
+            tree_offsets: vec![0],
+            nodes: vec![
+                TreeNode {
+                    val_or_thr: thr,
+                    left: 1,
+                    right: 2,
+                    is_leaf: 0,
+                    feat,
+                },
+                TreeNode {
+                    val_or_thr: left_v,
+                    left: 0,
+                    right: 0,
+                    is_leaf: 1,
+                    feat: 0,
+                },
+                TreeNode {
+                    val_or_thr: right_v,
+                    left: 0,
+                    right: 0,
+                    is_leaf: 1,
+                    feat: 0,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn poe2tr02_byte_roundtrip_zero_diff() {
+        let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+        let m1 = sample_single_gbdt(0.5, 0, 200.0, -0.2, 0.4);
+        let m2 = sample_single_gbdt(0.7, 6, 30.0, -0.1, 0.6);
+        let q50 = SingleGbdt::fuse_bagged(&[m1.clone(), m2.clone()]);
+        let q25 = sample_single_gbdt(0.3, 0, 200.0, -0.15, 0.25);
+        slots[0] = Some(SlotGbdt {
+            q25: q25.clone(),
+            q50: q50.clone(),
+        });
+        slots[5] = Some(SlotGbdt { q25, q50 });
+
+        let bank = GbdtBank {
+            slots,
+            n_features: N_FEATURES,
+        };
+        let bytes = bank.to_bytes();
+        assert_eq!(&bytes[0..8], b"POE2TR02");
+        let loaded = GbdtBank::load_from_bytes(&bytes).expect("roundtrip load");
+        assert_eq!(loaded.loaded_slot_count(), 2);
+        assert_eq!(loaded.n_features, N_FEATURES);
+
+        // Exact 0.000000 prediction diff across probe points and exact bagged average check.
+        for es in [0.0, 199.9, 200.0, 200.1, 500.0] {
+            for ms in [0.0, 30.0, 35.0] {
+                let mut x = [0.0f64; N_FEATURES];
+                x[0] = es;
+                x[6] = ms;
+                let (p30_a, p50_a) = bank.predict(0, &x).unwrap();
+                let (p30_b, p50_b) = loaded.predict(0, &x).unwrap();
+                assert_eq!(p30_a, p30_b);
+                assert_eq!(p50_a, p50_b);
+                let expected_q50_log = 0.5 * (m1.predict_log(&x) + m2.predict_log(&x));
+                let got_q50_log = loaded.slots[0].as_ref().unwrap().q50.predict_log(&x);
+                assert!((expected_q50_log - got_q50_log).abs() < 1e-12);
+            }
+        }
     }
 }

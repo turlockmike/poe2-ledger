@@ -9,6 +9,7 @@ pub mod parser;
 pub mod poe2db;
 pub mod solver;
 pub mod state;
+pub mod train;
 
 use std::collections::HashMap;
 use std::fs;
@@ -40,6 +41,11 @@ pub use state::{
     eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, mod_is_good_for_slot,
     projected_defences, projected_es, slot_category, slot_id_to_short, slot_key_to_id,
     slot_key_to_short, slot_max_ps, slot_short_to_id,
+};
+
+pub use train::{
+    HistGbdtConfig, NUM_CANONICAL_SLOTS, SlotTrainMetrics, TrainReport, TrainRow,
+    slot_monotonic_cst, train_bank, verify_bank_monotonicity,
 };
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
