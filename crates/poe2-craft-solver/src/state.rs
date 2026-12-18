@@ -951,9 +951,6 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
     x[13] = meta.charm_slots as f64;
     x[24] = meta.sockets as f64;
     x[25] = if has_horror { 1.0 } else { 0.0 };
-    if meta.is_mnemonic_ring {
-        x[27] = 1.0;
-    }
 
     let n = st.len as usize;
     for i in 0..n {
@@ -995,9 +992,35 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
             FAM_BOW_PROJ_DMG => x[21] += v,
             FAM_CRIT_CHANCE => x[22] += v,
             FAM_CRIT_MULTI => x[23] += v,
-            FAM_ELDRA_S => x[26] = 1.0,
-            FAM_DESEC_CB => x[27] = 1.0,
+            FAM_ELDRA_S => {
+                if meta.slot_id == SLOT_RING && v > 0.0 {
+                    x[19] += v;
+                    if v >= 18.0 {
+                        x[26] = 1.0;
+                    }
+                } else {
+                    x[26] = 1.0;
+                }
+            }
+            FAM_DESEC_CB => {
+                if meta.slot_id == SLOT_RING && v > 0.0 {
+                    x[13] += v;
+                    if x[13] >= 6.0 {
+                        x[27] = 1.0;
+                    }
+                } else {
+                    x[27] = 1.0;
+                }
+            }
             _ => {}
+        }
+    }
+    if meta.slot_id == SLOT_RING {
+        if meta.is_mnemonic_ring && x[13] <= 0.0 {
+            x[13] = 6.0;
+            x[27] = 1.0;
+        } else if x[13] >= 6.0 {
+            x[27] = 1.0;
         }
     }
     // Strictly monotonic PoE2 1.0 jewel pillar counts (0..4) encoded in unused spell_lvl (idx 15) & flat_atk_dmg (idx 20)

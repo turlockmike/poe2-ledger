@@ -653,3 +653,147 @@ fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
     assert!((x_em[20] - 4.0).abs() < 1e-6, "emerald attack_pillars={}", x_em[20]);
     assert!((x_em[15] - 1.0).abs() < 1e-6, "emerald caster_pillars={}", x_em[15]);
 }
+
+#[test]
+fn test_ring_deconflation_breach_mnemonic_mce_aoe_mana_regen() {
+    let pdb = build_synthetic_poe2db();
+
+    // 1. High-end Breach Ring (85d archetype: %MaxMana + >=18% MCE + T1 Mana + Cast Speed)
+    let breach_85d_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nTempest Coil\nBreach Ring\n--------\n",
+        "Quality: +40%\nItem Level: 82\n--------\n",
+        "+20% to Maximum Quality (implicit)\n--------\n",
+        "36% increased Mana Cost Efficiency of Spells\n",
+        "+247 to maximum Mana\n",
+        "7% increased maximum Mana (desecrated)\n",
+        "18% increased Cast Speed\n",
+        "+32 to Strength\n",
+        "+40% to Fire Resistance\n",
+    );
+    let p_br85 = parse_poe2_item(breach_85d_txt, &pdb).expect("parse 85d breach ring");
+    let (st_br85, meta_br85) = state_from_parsed(&p_br85);
+    let x_br85 = build_feature_vec(&st_br85, &meta_br85);
+    assert_eq!(meta_br85.slot_id, SLOT_RING);
+    assert!((x_br85[4] - 247.0).abs() < 1e-6, "mana={}", x_br85[4]);
+    assert!((x_br85[7] - 18.0).abs() < 1e-6, "cast_speed={}", x_br85[7]);
+    assert!((x_br85[9] - 40.0).abs() < 1e-6, "ele_res={}", x_br85[9]);
+    assert!((x_br85[11] - 32.0).abs() < 1e-6, "all_attr={}", x_br85[11]);
+    assert!((x_br85[13] - 7.0).abs() < 1e-6, "ring %MaxMana -> x[13], got {}", x_br85[13]);
+    assert!((x_br85[18]).abs() < 1e-6, "MCE must NOT leak into spell_dmg, got {}", x_br85[18]);
+    assert!((x_br85[19] - 36.0).abs() < 1e-6, "ring MCE -> x[19], got {}", x_br85[19]);
+    assert!((x_br85[25] - 1.0).abs() < 1e-6, "Breach Ring sets has_horror=1");
+    assert!((x_br85[26] - 1.0).abs() < 1e-6, "MCE >= 18 sets has_cbf_chill=1");
+    assert!((x_br85[27] - 1.0).abs() < 1e-6, "%MaxMana >= 6 sets has_cb_immune=1");
+
+    // 2. 20d Breach Ring archetype (plain Ctrl+C with Skill Speed suffix -> exact 3P / 3S layout)
+    let breach_20d_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nCarrion Whorl\nBreach Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "+20% to Maximum Quality (implicit)\n--------\n",
+        "+147 to maximum Mana\n",
+        "29% increased Mana Cost Efficiency of Spells\n",
+        "7% increased maximum Mana (desecrated)\n",
+        "17% increased Cast Speed\n",
+        "+22 to Strength\n",
+        "5% increased Skill Speed\n",
+    );
+    let p_br20 = parse_poe2_item(breach_20d_txt, &pdb).expect("parse 20d breach ring");
+    assert_eq!(p_br20.prefixes().len(), 3, "expected 3 prefixes, got {:?}", p_br20.prefixes());
+    assert_eq!(p_br20.suffixes().len(), 3, "expected 3 suffixes, got {:?}", p_br20.suffixes());
+    let (st_br20, meta_br20) = state_from_parsed(&p_br20);
+    let x_br20 = build_feature_vec(&st_br20, &meta_br20);
+    assert!((x_br20[13] - 7.0).abs() < 1e-6);
+    assert!((x_br20[19] - 29.0).abs() < 1e-6);
+    assert!((x_br20[26] - 1.0).abs() < 1e-6);
+    assert!((x_br20[27] - 1.0).abs() < 1e-6);
+
+    // 3. 5d Mnemonic Ring (5% implicit + 6% explicit = 11% total, plain Ctrl+C AND Ctrl+Alt+C!)
+    let mn_5d_plain = concat!(
+        "Item Class: Rings\nRarity: Rare\nPlague Twirl\nMnemonic Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "5% increased maximum Mana (implicit)\n--------\n",
+        "+88 to maximum Mana\n",
+        "26% increased Mana Cost Efficiency of Spells\n",
+        "6% increased maximum Mana (desecrated)\n",
+        "14% increased Critical Spell Damage Bonus\n",
+    );
+    let mn_5d_adv_both = concat!(
+        "Item Class: Rings\nRarity: Rare\nPlague Twirl\nMnemonic Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier — Mana }\n5(4-7)% increased maximum Mana (implicit)\n--------\n",
+        "{ Prefix Modifier \"Zaffre\" (Tier: 2) }\n+88 to maximum Mana\n",
+        "{ Prefix Modifier \"Frugal\" (Tier: 1) }\n26% increased Mana Cost Efficiency of Spells\n",
+        "{ Desecrated Prefix Modifier \"of the Mind\" (Tier: 1) }\n6(4-7)% increased maximum Mana\n",
+        "{ Suffix Modifier \"of Potency\" (Tier: 3) }\n14% increased Critical Spell Damage Bonus\n",
+    );
+    let mn_5d_adv_notag = concat!(
+        "Item Class: Rings\nRarity: Rare\nPlague Twirl\nMnemonic Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier — Mana }\n5(4-7)% increased maximum Mana\n--------\n",
+        "{ Prefix Modifier \"Zaffre\" (Tier: 2) }\n+88 to maximum Mana\n",
+        "{ Prefix Modifier \"Frugal\" (Tier: 1) }\n26% increased Mana Cost Efficiency of Spells\n",
+        "{ Desecrated Prefix Modifier \"of the Mind\" (Tier: 1) }\n6(4-7)% increased maximum Mana\n",
+        "{ Suffix Modifier \"of Potency\" (Tier: 3) }\n14% increased Critical Spell Damage Bonus\n",
+    );
+    for (label, txt) in [
+        ("plain", mn_5d_plain),
+        ("adv_with_tag", mn_5d_adv_both),
+        ("adv_no_tag", mn_5d_adv_notag),
+    ] {
+        let parsed = parse_poe2_item(txt, &pdb).expect(label);
+        assert_eq!(parsed.mods.len(), 4, "{label}: implicit must NOT occupy explicit mod slot");
+        let (st, meta) = state_from_parsed(&parsed);
+        let x = build_feature_vec(&st, &meta);
+        assert!(
+            (x[13] - 11.0).abs() < 1e-6,
+            "{label}: expected 5% implicit + 6% explicit = 11%, got {}",
+            x[13]
+        );
+        assert!((x[19] - 26.0).abs() < 1e-6, "{label}: MCE x[19]={}", x[19]);
+        assert!((x[26] - 1.0).abs() < 1e-6, "{label}: MCE>=18 x[26]={}", x[26]);
+        assert!((x[27] - 1.0).abs() < 1e-6, "{label}: %MaxMana>=6 x[27]={}", x[27]);
+    }
+
+    // 4. Threshold & deconflation checks:
+    //    - 5% implicit only Mnemonic Ring -> x[13]=5, x[27]=0 (strict >=6 gate!)
+    //    - 15% MCE (<18%) -> x[19]=15, x[26]=0, x[18]=0 (never leaks into SpellDmg!)
+    //    - Spell AoE 12% -> x[15]=12, x[18]=0 (never leaks into SpellDmg!)
+    //    - Mana Regen 70% -> 0.35x = 25 into x[4] (not 70!)
+    let mn_5pct_mce15_txt = concat!(
+        "Item Class: Rings\nRarity: Rare\nGale Band\nMnemonic Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "5% increased maximum Mana (implicit)\n--------\n",
+        "15% increased Mana Cost Efficiency of Spells\n",
+        "Spell Skills have 12% increased Area of Effect\n",
+        "70% increased Mana Regeneration Rate\n",
+    );
+    let (st_sub, meta_sub) = state_from_parsed(&parse_poe2_item(mn_5pct_mce15_txt, &pdb).unwrap());
+    let x_sub = build_feature_vec(&st_sub, &meta_sub);
+    assert!((x_sub[13] - 5.0).abs() < 1e-6, "5% implicit -> x[13]=5, got {}", x_sub[13]);
+    assert!((x_sub[27]).abs() < 1e-6, "5% < 6% must NOT set x[27]=1, got {}", x_sub[27]);
+    assert!((x_sub[19] - 15.0).abs() < 1e-6, "15% MCE -> x[19]=15, got {}", x_sub[19]);
+    assert!((x_sub[26]).abs() < 1e-6, "15% MCE < 18% must NOT set x[26]=1, got {}", x_sub[26]);
+    assert!((x_sub[15] - 12.0).abs() < 1e-6, "Ring Spell AoE -> x[15]=12, got {}", x_sub[15]);
+    assert!((x_sub[18]).abs() < 1e-6, "Ring MCE & AoE must NOT leak into x[18], got {}", x_sub[18]);
+    assert!((x_sub[4] - 25.0).abs() < 1e-6, "Ring Mana Regen 70% * 0.35 = 25, got {}", x_sub[4]);
+
+    // 5. Synthetic GBDT regression guard: Ring GBDT splitting on x[19] (MCE >= 18) and x[13] (%MaxMana >= 6)
+    //    must value 85d Breach, 20d Breach, and 5d Mnemonic high (NOT Vendor / 0-2d!).
+    let bin = build_synthetic_poe2tr02(&[(SLOT_RING as u32, 0.01, 0.02, 19, 20.0, 0.0, 3.0)]);
+    let bank = GbdtBank::load_from_bytes(&bin).expect("load synthetic ring bank");
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+    for (label, txt) in [
+        ("85d Breach", breach_85d_txt),
+        ("20d Breach", breach_20d_txt),
+        ("5d Mnemonic plain", mn_5d_plain),
+        ("5d Mnemonic adv", mn_5d_adv_both),
+    ] {
+        let rep = eng.solve_item(txt, 1, false).expect(label);
+        assert!(
+            !rep.vendor_for_gold && rep.current_value_d >= 10.0,
+            "{label} must NOT collapse to Vendor/1-2d, got {:.2}d (vendor={})",
+            rep.current_value_d,
+            rep.vendor_for_gold
+        );
+    }
+}

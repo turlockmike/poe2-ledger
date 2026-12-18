@@ -432,11 +432,17 @@ impl Poe2Db {
             let low = m.text.to_ascii_lowercase();
             let mid_val = extract_midpoint_int(&m.text);
 
-            let (fam_id, tier, val): (u8, u8, u16) = if low.contains("corrupted blood")
+            let (fam_id, tier, val): (u8, u8, u16) = if low.contains("increased maximum mana") {
+                let v = if slot_key_to_id(slot_key) == SLOT_RING {
+                    mid_val
+                } else {
+                    0
+                };
+                (FAM_DESEC_CB, 1, v)
+            } else if low.contains("corrupted blood")
                 || low.contains("spirit reservation efficiency")
                 || low.contains("onslaught")
                 || low.contains("unholy might")
-                || low.contains("increased maximum mana")
             {
                 (FAM_DESEC_CB, 1, 0)
             } else {

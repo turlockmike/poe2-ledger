@@ -985,10 +985,22 @@ pub fn classify_universal_mod(
             return ("FlatAtkDmg", val);
         }
         if low.contains("increased maximum mana") {
+            if slot_id == SLOT_RING {
+                return ("Desec_CB", val);
+            }
             return ("Desec_CB", (val.saturating_mul(25)).max(1));
         }
-        if low.contains("increased mana cost efficiency of spells") {
+        if low.contains("mana cost efficiency") {
+            if slot_id == SLOT_RING {
+                return ("Eldra_S", val);
+            }
             return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
+        }
+        if slot_id == SLOT_RING
+            && low.contains("increased area of effect")
+            && !low.contains("minion")
+        {
+            return ("SpellSkills", val);
         }
         if low.contains("spell skills have ") && low.contains("increased area of effect") {
             return ("SpellDmg", val);
@@ -1050,10 +1062,22 @@ pub fn classify_universal_mod(
         let mult = if slot_id == SLOT_RING { 0.2 } else { 0.8 };
         return ("CritMulti", (((val as f64) * mult).round() as u16).max(1));
     }
-    if low.contains("increased mana cost efficiency of spells") {
+    if low.contains("mana cost efficiency") {
+        if slot_id == SLOT_RING {
+            return ("Eldra_S", val);
+        }
         return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
     }
+    if slot_id == SLOT_RING
+        && low.contains("increased area of effect")
+        && !low.contains("minion")
+    {
+        return ("SpellSkills", val);
+    }
     if low.contains("increased mana regeneration rate") && cat == CAT_JEWELLERY {
+        if slot_id == SLOT_RING {
+            return ("Good_Mana", ((val as f64) * 0.35).round() as u16);
+        }
         return ("Good_Mana", val);
     }
     if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
@@ -1285,6 +1309,13 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
         if matches!(slot_key, "Wand" | "Staff" | "Sceptre" | "Focus") {
             return "prefix";
         }
+        return "suffix";
+    }
+    if slot_key == "Ring"
+        && (low.contains("increased area of effect")
+            || low.contains("increased skill speed")
+            || low.contains("skill effect duration"))
+    {
         return "suffix";
     }
     if contains_any(
@@ -1728,6 +1759,31 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         it.energy_shield,
     );
 
+    // Ring implicit `% increased maximum Mana` (e.g., Mnemonic Ring 4-7% implicit):
+    // feeds `x[13]` (`charm_slots` slot) without consuming an explicit mod slot
+    // and without double-counting when Ctrl+Alt+C includes both `{ Implicit Modifier }` and `(implicit)`.
+    if slot_key_to_id(&it.slot_key) == SLOT_RING {
+        let mut in_implicit = false;
+        for &ln in &lines {
+            if ln.starts_with("--------") || ln.is_empty() {
+                in_implicit = false;
+                continue;
+            }
+            let low = ln.to_ascii_lowercase();
+            if ln.starts_with('{') {
+                in_implicit = low.contains("implicit modifier");
+                continue;
+            }
+            if (in_implicit || low.contains("(implicit)")) && low.contains("increased maximum mana")
+            {
+                let v = extract_midpoint_int(ln);
+                if v > 0 {
+                    it.charm_slots = it.charm_slots.saturating_add(v.min(255) as u8);
+                }
+            }
+        }
+    }
+
     // Parse Ctrl+Alt+C advanced modifier blocks
     let mut idx = 0usize;
     let mut saw_advanced_headers = false;
@@ -1921,18 +1977,29 @@ pub fn parsed_mod_to_token(
         || low.contains("immune to chill")
         || low.contains("skill reservation efficiency")
     {
+        val = 0;
         ("Eldra_S".to_string(), 65)
-    } else if low.contains("mana cost efficiency of spells") {
-        if val >= 18 {
+    } else if low.contains("mana cost efficiency") {
+        if slot_key_to_id(slot_key) == SLOT_RING {
+            ("Eldra_S".to_string(), if m.ilvl > 0 { m.ilvl } else { 65 })
+        } else if val >= 18 {
             ("Eldra_S".to_string(), 65)
         } else {
             val = ((val as f64) * 1.2).round() as u16;
             ("SpellDmg".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
         }
+    } else if slot_key_to_id(slot_key) == SLOT_RING
+        && low.contains("increased area of effect")
+        && !low.contains("minion")
+    {
+        ("SpellSkills".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
     } else if low.contains("grants skill: decompose") {
         ("Eldra_Decomp".to_string(), 65)
     } else if low.contains("grants skill: withering presence") {
+        val = 0;
         ("Eldra_S".to_string(), 65)
+    } else if low.contains("increased maximum mana") {
+        ("Desec_CB".to_string(), 65)
     } else if contains_any(
         &low,
         &[
@@ -1940,9 +2007,9 @@ pub fn parsed_mod_to_token(
             "spirit reservation efficiency",
             "onslaught",
             "unholy might",
-            "increased maximum mana",
         ],
     ) {
+        val = 0;
         ("Desec_CB".to_string(), 65)
     } else {
         let (cfam, cval) = classify_universal_mod(side, &low, &m.family, m.tier, val, slot_key);
