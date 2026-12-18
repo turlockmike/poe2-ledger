@@ -125,6 +125,15 @@ enum Cmd {
     },
     /// Inspect Merchant Tab reprice map (12x12/24x24 ASCII grid + actionable cuts) and optional Craft Playbook.
     Merchant {
+        /// Run a live Trade2 Merchant Tab (`status: securable`) scan + solver pass and save `reprice_sheet.json`.
+        #[arg(long)]
+        refresh: bool,
+        /// Re-evaluate cached Merchant items from `merchant_item_cache.json` without hitting Trade2.
+        #[arg(long)]
+        cached: bool,
+        /// Override PoE2 Trade2 account name (e.g. `Account#1234`); defaults to `craft_stash_config.json`.
+        #[arg(long)]
+        account: Option<String>,
         /// League name (defaults to configured active league or "Conquerors of Wraeclast").
         #[arg(long)]
         league: Option<String>,
@@ -466,6 +475,9 @@ fn main() -> Result<()> {
             print_output(&out);
         }
         Cmd::Merchant {
+            refresh,
+            cached,
+            account,
             league,
             tab,
             playbook,
@@ -476,6 +488,9 @@ fn main() -> Result<()> {
                 league: lg,
                 state_dir: explicit_state_dir,
                 data_dir: cli.data_dir,
+                refresh,
+                cached,
+                account,
                 tab,
                 playbook,
                 json,
@@ -642,6 +657,10 @@ mod tests {
         let cli = Cli::try_parse_from([
             "pcb",
             "merchant",
+            "--refresh",
+            "--cached",
+            "--account",
+            "TestExile#1234",
             "--league",
             "Conquerors of Wraeclast",
             "--tab",
@@ -652,11 +671,17 @@ mod tests {
         .expect("parse merchant");
         match cli.cmd {
             Cmd::Merchant {
+                refresh,
+                cached,
+                account,
                 league,
                 tab,
                 playbook,
                 json,
             } => {
+                assert!(refresh);
+                assert!(cached);
+                assert_eq!(account.as_deref(), Some("TestExile#1234"));
                 assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert_eq!(tab.as_deref(), Some("Boots"));
                 assert!(playbook);

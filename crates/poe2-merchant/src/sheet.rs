@@ -304,6 +304,13 @@ impl RepriceSheet {
         Self::load(&path).ok()
     }
 
+    /// Atomically persist `reprice_sheet.json` to `path` via temp file + rename.
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_string_pretty(self)
+            .context("failed to serialize RepriceSheet to JSON")?;
+        atomic_write_bytes(path, json.as_bytes())
+    }
+
     /// Merge IDs from a sidecar [`DoneState`] into `self.done_ids` without duplicates.
     pub fn merge_done_state(&mut self, done: &DoneState) {
         let mut seen: HashSet<String> = self.done_ids.iter().cloned().collect();

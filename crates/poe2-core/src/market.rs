@@ -679,6 +679,28 @@ pub struct TradeStashEntry {
     pub item_text: String,
 }
 
+/// One item fetched from a public account instant-buyout (`status: securable`) Merchant Tab
+/// search on Trade2. Preserves `indexed_utc`, exact buyout `price_amount`/`price_currency`,
+/// stash placement, and canonical PoE2 `item_text` for native repricing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TradeMerchantEntry {
+    pub id: String,
+    pub tab: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub price_amount: f64,
+    pub price_currency: String,
+    pub price_tag: String,
+    pub indexed_utc: String,
+    pub name: String,
+    pub base_type: String,
+    pub rarity: String,
+    pub ilvl: u8,
+    pub item_text: String,
+}
+
 pub struct TradeClient {
     agent: ureq::Agent,
     state: Mutex<TradeState>,
@@ -1044,6 +1066,133 @@ impl TradeClient {
         }
 
         Ok(out)
+    }
+
+    /// Fetch all instant-buyout (`status: securable`) Merchant Tab listings for `account` in
+    /// `league`, optionally excluding a currency (e.g. `Some("wisdom")`).
+    pub fn fetch_account_merchant_stash(
+        &self,
+        league: &str,
+        account: &str,
+        exclude_currency: Option<&str>,
+    ) -> anyhow::Result<Vec<TradeMerchantEntry>> {
+        let mut cache = HashMap::new();
+        self.fetch_account_merchant_stash_cached(league, account, exclude_currency, &mut cache)
+    }
+
+    /// Cache-aware Trade2 Merchant Tab (`status: securable`) fetcher.
+    ///
+    /// Queries `/api/trade2/search/poe2/{league}` with `status: { option: "securable" }` and
+    /// `account.input = account`. When the account has more than 100 securable listings,
+    /// automatically fans out across `divine >= 1`, `chaos >= 1`, and `exalted >= 1` price bands
+    /// (with `desc` + `asc` fallback if any band exceeds 100) so high-value tabs are captured
+    /// completely. Reuses any listing ID already present in `cache` to skip `/api/trade2/fetch`.
+    pub fn fetch_account_merchant_stash_cached(
+        &self,
+        league: &str,
+        account: &str,
+        exclude_currency: Option<&str>,
+        cache: &mut HashMap<String, TradeMerchantEntry>,
+    ) -> anyhow::Result<Vec<TradeMerchantEntry>> {
+        let acct = account.trim();
+        if acct.is_empty() {
+            anyhow::bail!("Trade2 merchant stash scan requires a non-empty account name");
+        }
+
+        let search_url = format!(
+            "{}/api/trade2/search/poe2/{}",
+            Self::BASE,
+            url_encode(league)
+        );
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out: Vec<TradeMerchantEntry> = Vec::new();
+
+        // 1) Broad securable search sorted highest-value first so <=100 item shops take 1 search.
+        let broad_query = build_merchant_search_query(acct, None, "desc");
+        let (broad_total, broad_returned) = self.fetch_merchant_query_batch(
+            &search_url,
+            &broad_query,
+            &mut seen_ids,
+            cache,
+            &mut out,
+        )?;
+
+        // 2) If >100 securable listings exist, fan out cleanly across currency bands so high-value
+        //    Divine/Chaos/Exalted tabs are never truncated by Trade2's 100-ID per-search cap.
+        if broad_total > broad_returned {
+            for &(curr, min_val) in &[("divine", 1u32), ("chaos", 1u32), ("exalted", 1u32)] {
+                if exclude_currency.is_some_and(|ex| ex.eq_ignore_ascii_case(curr)) {
+                    continue;
+                }
+                let q_desc = build_merchant_search_query(acct, Some((curr, min_val)), "desc");
+                let (band_total, band_ret) = self.fetch_merchant_query_batch(
+                    &search_url,
+                    &q_desc,
+                    &mut seen_ids,
+                    cache,
+                    &mut out,
+                )?;
+                if band_total > band_ret {
+                    let q_asc = build_merchant_search_query(acct, Some((curr, min_val)), "asc");
+                    let _ = self.fetch_merchant_query_batch(
+                        &search_url,
+                        &q_asc,
+                        &mut seen_ids,
+                        cache,
+                        &mut out,
+                    )?;
+                }
+            }
+        }
+
+        Ok(filter_merchant_entries(out, exclude_currency))
+    }
+
+    fn fetch_merchant_query_batch(
+        &self,
+        search_url: &str,
+        query_body: &serde_json::Value,
+        seen_ids: &mut std::collections::HashSet<String>,
+        cache: &mut HashMap<String, TradeMerchantEntry>,
+        out: &mut Vec<TradeMerchantEntry>,
+    ) -> anyhow::Result<(usize, usize)> {
+        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
+        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
+
+        let sjson = self.post_search_with_backoff(search_url, query_body, BATCH_MAX_WAIT)?;
+        let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
+            return Ok((0, 0));
+        };
+        let total = sjson.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let ids: Vec<&str> = sjson
+            .get("result")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let returned_len = ids.len();
+
+        let (hits, missing_ids) = partition_cached_listing_ids(&ids, seen_ids, cache);
+        out.extend(hits);
+
+        for chunk in missing_ids.chunks(10) {
+            let fetch_url = format!(
+                "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
+                Self::BASE,
+                chunk.join(",")
+            );
+            let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
+            if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
+                for entry in res {
+                    if let Some(parsed) = parse_trade2_merchant_entry(entry) {
+                        cache.insert(parsed.id.clone(), parsed.clone());
+                        out.push(parsed);
+                    }
+                }
+            }
+            std::thread::sleep(MIN_FETCH_PACE);
+        }
+
+        Ok((total, returned_len))
     }
 
     fn post_search_with_backoff(
@@ -1664,6 +1813,118 @@ pub fn parse_trade2_stash_entry(entry: &serde_json::Value) -> Option<TradeStashE
     })
 }
 
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's instant-buyout
+/// (`status: securable`) Merchant Tab listings, optionally scoped to a currency floor band.
+pub fn build_merchant_search_query(
+    account: &str,
+    price_band: Option<(&str, u32)>,
+    sort_dir: &str,
+) -> serde_json::Value {
+    let mut trade_filters = serde_json::Map::new();
+    trade_filters.insert(
+        "account".to_string(),
+        serde_json::json!({ "input": account.trim() }),
+    );
+    if let Some((curr, min_val)) = price_band {
+        trade_filters.insert(
+            "price".to_string(),
+            serde_json::json!({
+                "option": curr,
+                "min": min_val
+            }),
+        );
+    }
+    serde_json::json!({
+        "query": {
+            "status": { "option": "securable" },
+            "filters": {
+                "trade_filters": {
+                    "filters": serde_json::Value::Object(trade_filters)
+                }
+            }
+        },
+        "sort": { "price": sort_dir }
+    })
+}
+
+/// Deduplicate listing IDs across search bands and split into cached hits vs IDs that
+/// still require `/api/trade2/fetch`.
+pub fn partition_cached_listing_ids(
+    ids: &[&str],
+    seen_ids: &mut std::collections::HashSet<String>,
+    cache: &HashMap<String, TradeMerchantEntry>,
+) -> (Vec<TradeMerchantEntry>, Vec<String>) {
+    let mut hits = Vec::new();
+    let mut missing = Vec::new();
+    for &id in ids {
+        if !seen_ids.insert(id.to_string()) {
+            continue;
+        }
+        if let Some(hit) = cache.get(id) {
+            hits.push(hit.clone());
+        } else {
+            missing.push(id.to_string());
+        }
+    }
+    (hits, missing)
+}
+
+/// Filter fetched [`TradeMerchantEntry`] items by excluding a specific buyout currency
+/// (for example `Some("wisdom")` to keep Craft Stash Wisdom tabs out of Merchant Reprice).
+pub fn filter_merchant_entries(
+    entries: Vec<TradeMerchantEntry>,
+    exclude_currency: Option<&str>,
+) -> Vec<TradeMerchantEntry> {
+    let Some(excl) = exclude_currency.map(str::trim).filter(|s| !s.is_empty()) else {
+        return entries;
+    };
+    entries
+        .into_iter()
+        .filter(|e| !e.price_currency.eq_ignore_ascii_case(excl))
+        .collect()
+}
+
+/// Parse one element of a Trade2 `/api/trade2/fetch` `result` array into a [`TradeMerchantEntry`],
+/// capturing `listing.indexed`, exact buyout `price_amount`/`price_currency`, stash placement,
+/// and canonical PoE2 item text.
+pub fn parse_trade2_merchant_entry(entry: &serde_json::Value) -> Option<TradeMerchantEntry> {
+    let base = parse_trade2_stash_entry(entry)?;
+    let listing = entry.get("listing");
+    let indexed_utc = listing
+        .and_then(|l| l.get("indexed"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let price = listing.and_then(|l| l.get("price"));
+    let price_amount = price
+        .and_then(|p| p.get("amount"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let price_currency = price
+        .and_then(|p| p.get("currency"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    Some(TradeMerchantEntry {
+        id: base.id,
+        tab: base.tab,
+        x: base.x,
+        y: base.y,
+        w: base.w,
+        h: base.h,
+        price_amount,
+        price_currency,
+        price_tag: base.price_tag,
+        indexed_utc,
+        name: base.name,
+        base_type: base.base_type,
+        rarity: base.rarity,
+        ilvl: base.ilvl,
+        item_text: base.item_text,
+    })
+}
+
 #[cfg(test)]
 mod rate_state_tests {
     use super::*;
@@ -1776,5 +2037,132 @@ mod rate_state_tests {
         assert!(txt.contains("Rarity: Magic"));
         assert!(txt.contains("Cheetah's Sekhema Sandals of the Fox"));
         assert!(txt.contains("Corrupted"));
+    }
+
+    #[test]
+    fn parse_trade2_merchant_entry_extracts_indexed_price_and_item_text() {
+        let entry = serde_json::json!({
+            "id": "merch-01",
+            "listing": {
+                "indexed": "2026-12-18T10:15:30Z",
+                "stash": { "name": "2+d", "x": 6, "y": 4 },
+                "price": { "amount": 12, "currency": "divine" }
+            },
+            "item": {
+                "w": 2,
+                "h": 2,
+                "ilvl": 82,
+                "frameType": 2,
+                "rarity": "Rare",
+                "name": "Ghoul Road",
+                "typeLine": "Sekhema Sandals",
+                "baseType": "Sekhema Sandals",
+                "explicitMods": ["35% increased Movement Speed", "+48 to maximum [Energy Shield]"],
+                "extended": { "category": "armour", "subcategories": ["boots"] }
+            }
+        });
+
+        let parsed = parse_trade2_merchant_entry(&entry).expect("parse merchant entry");
+        assert_eq!(parsed.id, "merch-01");
+        assert_eq!(parsed.tab, "2+d");
+        assert_eq!((parsed.x, parsed.y, parsed.w, parsed.h), (6, 4, 2, 2));
+        assert!((parsed.price_amount - 12.0).abs() < 1e-9);
+        assert_eq!(parsed.price_currency, "divine");
+        assert_eq!(parsed.price_tag, "12 divine");
+        assert_eq!(parsed.indexed_utc, "2026-12-18T10:15:30Z");
+        assert!(parsed.item_text.contains("Item Class: Boots"));
+        assert!(parsed.item_text.contains("35% increased Movement Speed"));
+    }
+
+    #[test]
+    fn merchant_search_query_uses_securable_and_price_bands() {
+        let broad = build_merchant_search_query("TestExile#1234", None, "desc");
+        assert_eq!(broad["query"]["status"]["option"], "securable");
+        assert_eq!(
+            broad["query"]["filters"]["trade_filters"]["filters"]["account"]["input"],
+            "TestExile#1234"
+        );
+        assert!(broad["query"]["filters"]["trade_filters"]["filters"].get("price").is_none());
+        assert_eq!(broad["sort"]["price"], "desc");
+
+        let div_band = build_merchant_search_query("TestExile#1234", Some(("divine", 1)), "asc");
+        assert_eq!(div_band["query"]["status"]["option"], "securable");
+        assert_eq!(
+            div_band["query"]["filters"]["trade_filters"]["filters"]["price"]["option"],
+            "divine"
+        );
+        assert_eq!(
+            div_band["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+            1
+        );
+        assert_eq!(div_band["sort"]["price"], "asc");
+    }
+
+    #[test]
+    fn merchant_filter_excludes_wisdom_currency_case_insensitively() {
+        let mk = |id: &str, cur: &str| TradeMerchantEntry {
+            id: id.into(),
+            tab: "Boots".into(),
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            price_amount: 5.0,
+            price_currency: cur.into(),
+            price_tag: format!("5 {cur}"),
+            indexed_utc: "2026-12-18T10:00:00Z".into(),
+            name: "Item".into(),
+            base_type: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            item_text: String::new(),
+        };
+        let filtered = filter_merchant_entries(
+            vec![mk("a", "divine"), mk("b", "Wisdom"), mk("c", "chaos")],
+            Some("wisdom"),
+        );
+        let ids: Vec<&str> = filtered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "c"]);
+    }
+
+    #[test]
+    fn merchant_listing_id_cache_reuses_unchanged_ids_and_deduplicates_across_bands() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            "id-cached".to_string(),
+            TradeMerchantEntry {
+                id: "id-cached".into(),
+                tab: "Boots".into(),
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 2,
+                price_amount: 8.0,
+                price_currency: "divine".into(),
+                price_tag: "8 divine".into(),
+                indexed_utc: "2026-12-18T08:00:00Z".into(),
+                name: "Cached Boot".into(),
+                base_type: "Sekhema Sandals".into(),
+                rarity: "Rare".into(),
+                ilvl: 82,
+                item_text: String::new(),
+            },
+        );
+
+        let mut seen = std::collections::HashSet::new();
+        let (hits1, missing1) =
+            partition_cached_listing_ids(&["id-cached", "id-new-1"], &mut seen, &cache);
+        assert_eq!(hits1.len(), 1);
+        assert_eq!(hits1[0].id, "id-cached");
+        assert_eq!(missing1, vec!["id-new-1".to_string()]);
+
+        // Overlapping band returns id-cached and id-new-1 again plus id-new-2 -> only id-new-2 is missing
+        let (hits2, missing2) = partition_cached_listing_ids(
+            &["id-cached", "id-new-1", "id-new-2"],
+            &mut seen,
+            &cache,
+        );
+        assert!(hits2.is_empty());
+        assert_eq!(missing2, vec!["id-new-2".to_string()]);
     }
 }

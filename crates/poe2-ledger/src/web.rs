@@ -112,6 +112,7 @@ pub enum WebCmd {
     SolveCraftClipboard { depth: u8 },
     SolveCraftText { text: String, depth: u8 },
     MarkRepriceDone { id: String },
+    RefreshMerchantSheet,
     ScanCraftStash,
     ToggleCraftStashDone { id: String },
     MarkCraftStashBatchDone { ids: Vec<String> },
@@ -155,6 +156,9 @@ pub struct CompanionSnapshot {
     pub craft_stash_scanning: bool,
     pub craft_stash_status: Option<String>,
     pub craft_stash_seq: u64,
+    pub merchant_refreshing: bool,
+    pub merchant_status: Option<String>,
+    pub merchant_seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

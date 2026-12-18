@@ -5,6 +5,7 @@
 //! atomic `reprice_done.json` sidecar state, craft playbooks, and league path resolution).
 
 use anyhow::{Context, Result, bail};
+use poe2_core::reprice::{MerchantScanOptions, run_merchant_reprice_scan};
 use poe2_merchant::paths::{
     PLAYBOOK_FILENAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, league_dir_under,
     resolve_app_data_root, resolve_league_dir, resolve_playbook_path,
@@ -25,6 +26,9 @@ pub struct MerchantArgs {
     /// Explicit `--state-dir` override. When `None`, uses `poe2_merchant::paths::resolve_league_dir`.
     pub state_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
+    pub refresh: bool,
+    pub cached: bool,
+    pub account: Option<String>,
     pub tab: Option<String>,
     pub playbook: bool,
     pub json: bool,
@@ -416,7 +420,28 @@ pub fn format_merchant_json(report: &MerchantReport) -> Result<String> {
 /// Execute `merchant` and return the formatted stdout string (JSON or ASCII terminal view).
 pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
     let league_dir = resolve_merchant_league_dir(args.state_dir.as_deref(), &args.league);
-    let sheet = load_merged_reprice_sheet(&league_dir);
+    let sheet = if args.refresh || args.cached {
+        let effective_state_dir = args
+            .state_dir
+            .clone()
+            .or_else(|| {
+                league_dir
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_else(resolve_app_data_root);
+        let opts = MerchantScanOptions {
+            league: args.league.clone(),
+            state_dir: effective_state_dir,
+            data_dir: args.data_dir.clone(),
+            account_override: args.account.clone(),
+            from_cache_only: args.cached && !args.refresh,
+        };
+        Some(run_merchant_reprice_scan(&opts, None)?)
+    } else {
+        load_merged_reprice_sheet(&league_dir)
+    };
     let playbook = if args.playbook {
         load_merchant_playbook(
             args.state_dir.as_deref(),
@@ -431,7 +456,7 @@ pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
     if sheet.is_none() && playbook.is_none() {
         let expected = league_dir.join(REPRICE_SHEET_FILENAME);
         bail!(
-            "No {REPRICE_SHEET_FILENAME} found at {} (pass --state-dir / --league or generate a reprice sheet first)",
+            "No {REPRICE_SHEET_FILENAME} found at {} (run `pcb merchant --refresh` or pass --state-dir / --league)",
             expected.display()
         );
     }
@@ -678,6 +703,79 @@ mod tests {
         assert_eq!(report.tabs[0].summary.done, 1);
         assert_eq!(report.actionable_items.len(), 1);
         assert_eq!(report.actionable_items[0].id, "i3");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_merchant_cached_mode_rebuilds_sheet_offline_and_emits_json() {
+        use poe2_core::market::TradeMerchantEntry;
+        use poe2_merchant::{CraftStashConfig, craft_stash_config_path};
+        use std::collections::HashMap;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pcb-merchant-cached-cli-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "Test League";
+        let lg_dir = league_dir_under(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        let cfg = CraftStashConfig {
+            account: "TestExile#1234".into(),
+            ..Default::default()
+        };
+        cfg.save_atomic(&craft_stash_config_path(&dir, league))
+            .unwrap();
+
+        let mut cache = HashMap::new();
+        cache.insert(
+            "m1".to_string(),
+            TradeMerchantEntry {
+                id: "m1".into(),
+                tab: "2+d".into(),
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 2,
+                price_amount: 10.0,
+                price_currency: "divine".into(),
+                price_tag: "10 divine".into(),
+                indexed_utc: "2026-01-01T00:00:00Z".into(),
+                name: "Storm Stride".into(),
+                base_type: "Sekhema Sandals".into(),
+                rarity: "Rare".into(),
+                ilvl: 82,
+                item_text: "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nItem Level: 82".into(),
+            },
+        );
+        std::fs::write(
+            lg_dir.join("merchant_item_cache.json"),
+            serde_json::to_string_pretty(&cache).unwrap(),
+        )
+        .unwrap();
+
+        let out = run_merchant(&MerchantArgs {
+            league: league.into(),
+            state_dir: Some(dir.clone()),
+            data_dir: dir.join("empty_data"),
+            refresh: false,
+            cached: true,
+            account: None,
+            tab: None,
+            playbook: false,
+            json: true,
+        })
+        .expect("run_merchant --cached --json");
+
+        let parsed: MerchantReport = serde_json::from_str(&out).expect("parse MerchantReport");
+        assert_eq!(parsed.tabs.len(), 1);
+        assert_eq!(parsed.tabs[0].summary.name, "2+d");
+        assert_eq!(parsed.tabs[0].summary.cut, 1);
+        assert_eq!(parsed.actionable_items.len(), 1);
+        assert_eq!(parsed.actionable_items[0].id, "m1");
+        assert!(lg_dir.join(REPRICE_SHEET_FILENAME).is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

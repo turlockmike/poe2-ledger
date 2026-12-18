@@ -62,6 +62,7 @@ pub struct MerchantUiState {
     pub playbook_filter: PlaybookFilter,
     pub expanded_strategy_id: Option<String>,
     pub craft_stash: crate::gpui_craft_stash::CraftStashUiState,
+    last_seen_refresh_seq: u64,
     cache: MerchantCache,
 }
 
@@ -69,8 +70,18 @@ impl MerchantUiState {
     /// Mtime-cached loader for `reprice_sheet.json`, `reprice_done.json`, and
     /// `morning_craft_playbook.json` via `poe2_merchant::MerchantCache`.
     /// Idle repaints do zero disk I/O (stat checks are throttled and file reads only happen on mtime change).
-    pub fn ensure_loaded(&mut self, state_dir: &Path, league: &str, force: bool) {
-        let status = self.cache.ensure_loaded(state_dir, league, force);
+    pub fn ensure_loaded(
+        &mut self,
+        state_dir: &Path,
+        league: &str,
+        refresh_seq: u64,
+        force: bool,
+    ) {
+        let seq_changed = refresh_seq != self.last_seen_refresh_seq;
+        if seq_changed {
+            self.last_seen_refresh_seq = refresh_seq;
+        }
+        let status = self.cache.ensure_loaded(state_dir, league, force || seq_changed);
         if status.league_changed {
             self.selected_tab = None;
             self.selected_item_id = None;
@@ -99,7 +110,11 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
     let state_dir = app.state_dir.clone();
     let league = app.snap.league.clone();
     let scan_seq = app.snap.craft_stash_seq;
-    app.merchant_ui.ensure_loaded(&state_dir, &league, false);
+    let merch_seq = app.snap.merchant_seq;
+    let merch_refreshing = app.snap.merchant_refreshing;
+    let merch_status = app.snap.merchant_status.clone();
+    app.merchant_ui
+        .ensure_loaded(&state_dir, &league, merch_seq, false);
     app.merchant_ui
         .craft_stash
         .ensure_loaded(&state_dir, &league, scan_seq, false);
@@ -160,8 +175,46 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
+                .when(sub_tab == MerchantSubTab::RepriceMap, |d| {
+                    let btn_lbl = if merch_refreshing {
+                        "Refreshing..."
+                    } else {
+                        "Refresh Merchant"
+                    };
+                    let mut row = d.child(
+                        poe_primary_btn("merch-refresh-btn", btn_lbl).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.snap.merchant_refreshing {
+                                    return;
+                                }
+                                let _ = this.cmd_tx.send(WebCmd::RefreshMerchantSheet);
+                                this.show_toast(
+                                    "Refreshing Merchant tabs via Trade2 + Craft Solver...",
+                                    GOLD,
+                                );
+                                cx.notify();
+                            },
+                        )),
+                    );
+                    if let Some(ref st) = merch_status {
+                        let low = st.to_ascii_lowercase();
+                        let (fg, bg, bdr) = if low.contains("failed")
+                            || low.contains("error")
+                            || low.contains("not configured")
+                        {
+                            (RED_BRIGHT, 0x261414, 0x6e2a28)
+                        } else if merch_refreshing {
+                            (AMBER, 0x241d10, 0x664e22)
+                        } else {
+                            (GREEN, 0x132417, 0x2c663a)
+                        };
+                        row = row.child(status_pill(st, fg, bg, bdr));
+                    }
+                    row
+                })
                 .when(
                     sub_tab == MerchantSubTab::RepriceMap
                         && app
@@ -219,7 +272,8 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                             let sd = this.state_dir.clone();
                             let lg = this.snap.league.clone();
                             let seq = this.snap.craft_stash_seq;
-                            this.merchant_ui.ensure_loaded(&sd, &lg, true);
+                            let mseq = this.snap.merchant_seq;
+                            this.merchant_ui.ensure_loaded(&sd, &lg, mseq, true);
                             this.merchant_ui
                                 .craft_stash
                                 .ensure_loaded(&sd, &lg, seq, true);
@@ -265,7 +319,7 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
                     .max_w(px(600.0))
                     .text_size(px(12.5))
                     .text_color(rgb(MUTED))
-                    .child("Place a per-league reprice_sheet.json inside your active league state directory to visualize 12×12 Merchant Tabs, copy new prices with one click, and track completed reprices. In PoE2, press F6 to cycle the live in-game reprice overlay (and F7 for Craft Stash)."),
+                    .child("Click \"Refresh Merchant\" above (or run `pcb merchant --refresh`) to scan your instant-buyout Merchant Tabs via Trade2 + Craft Solver and populate the 12×12 reprice grid. In PoE2, press F6 to cycle the live in-game reprice overlay (and F7 for Craft Stash)."),
             );
     };
 
@@ -1477,7 +1531,7 @@ mod tests {
         std::fs::write(lg_dir.join("reprice_sheet.json"), sheet.to_string()).unwrap();
 
         let mut ui = MerchantUiState::default();
-        ui.ensure_loaded(&tmp, "Test League", true);
+        ui.ensure_loaded(&tmp, "Test League", 0, true);
         assert!(ui.sheet().is_some());
         assert!(ui.toggle_done_local("item-1"));
         assert!(
@@ -1487,6 +1541,25 @@ mod tests {
                 .contains(&"item-1".to_string())
         );
         assert!(!ui.toggle_done_local("item-1"));
+
+        // Bumping refresh_seq forces immediate auto-reload even when force == false
+        let updated = serde_json::json!({
+            "at_utc": "2026-12-18T12:00:00Z",
+            "items": [{
+                "id": "item-2",
+                "name": "Storm Stride",
+                "base": "Sekhema Sandals",
+                "tab": "Boots",
+                "x": 2, "y": 0, "w": 2, "h": 2,
+                "current_price": "8d",
+                "new_price": "7d",
+                "action": "CUT"
+            }],
+            "done_ids": []
+        });
+        std::fs::write(lg_dir.join("reprice_sheet.json"), updated.to_string()).unwrap();
+        ui.ensure_loaded(&tmp, "Test League", 1, false);
+        assert_eq!(ui.sheet().unwrap().items[0].id, "item-2");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

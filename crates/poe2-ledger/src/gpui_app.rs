@@ -120,6 +120,9 @@ struct SnapshotFingerprint {
     craft_stash_scanning: bool,
     craft_stash_status: Option<String>,
     craft_stash_seq: u64,
+    merchant_refreshing: bool,
+    merchant_status: Option<String>,
+    merchant_seq: u64,
 }
 
 impl SnapshotFingerprint {
@@ -162,6 +165,9 @@ impl SnapshotFingerprint {
             craft_stash_scanning: s.craft_stash_scanning,
             craft_stash_status: s.craft_stash_status.clone(),
             craft_stash_seq: s.craft_stash_seq,
+            merchant_refreshing: s.merchant_refreshing,
+            merchant_status: s.merchant_status.clone(),
+            merchant_seq: s.merchant_seq,
         }
     }
 }

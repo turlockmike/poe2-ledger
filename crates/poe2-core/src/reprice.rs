@@ -1,21 +1,718 @@
-//! Merchant Tab Reprice Overlay model & 1440p `HudScene` builder.
+//! Merchant Tab Reprice Overlay model, native Trade2 + `poe2-craft-solver` Merchant Reprice
+//! scanner (`pcb merchant --refresh` & GPUI **"Refresh Merchant"** button), and 1440p `HudScene`
+//! builder (`F6`).
 //!
-//! Reads the per-league exchange file `<app_data_root>\leagues\<league>\reprice_sheet.json`
+//! Reads & writes the per-league exchange file `<app_data_root>\leagues\<league>\reprice_sheet.json`
 //! (primary `%LOCALAPPDATA%\poe2-crafting-bench\`, fallback `%LOCALAPPDATA%\poe2-ledger\`)
 //! and maps item `(x, y, w, h)` grid coordinates onto PoE2's left-side 12×12 (or 24×24 quad)
 //! stash/merchant panel in 1440p reference coordinates so `CompositionHud` can draw click-through
 //! Direct2D price badges directly over the in-game Merchant Tab.
 
+use crate::craft_stash::{format_compact_val, resolve_solver_artifact, solver_prices_from_book};
+use crate::market::{
+    NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
+};
 use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
-use crate::state::HudTheme;
-use poe2_merchant::{DoneState, RepriceAction, reprice_done_path, tile_rect_in_grid};
-use std::path::Path;
+use crate::state::{HudTheme, league_state_dir};
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport};
+use poe2_merchant::{
+    CraftStashConfig, DEFAULT_GRID_DIM, DoneState, QUAD_GRID_DIM, RepriceAction,
+    SUPPORTED_SHEET_SCHEMA_VERSION, craft_stash_config_path, normalize_grid_dim, reprice_done_path,
+    tile_rect_in_grid,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::craft_stash::{build_craft_stash_overlay_frame, load_craft_stash_sheet};
 pub use poe2_merchant::{
     DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y, GridRect, RepriceItem,
     RepriceSheet, RepriceTabMeta, ordered_tabs, reprice_sheet_path,
 };
+
+/// Parameters for running a native Merchant Tab Trade2 scan + craft solver reprice pass.
+#[derive(Debug, Clone)]
+pub struct MerchantScanOptions {
+    pub league: String,
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub account_override: Option<String>,
+    pub from_cache_only: bool,
+}
+
+/// Direction for clean PoE2 merchant price rounding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceDirection {
+    Cut,
+    Raise,
+}
+
+/// Compute listing age in hours from an RFC-3339 `indexed_utc` timestamp vs `now`, rounded to 0.1h.
+pub fn compute_age_hours(indexed_utc: &str, now: DateTime<Utc>) -> f64 {
+    let trimmed = indexed_utc.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let Ok(indexed) = DateTime::parse_from_rfc3339(trimmed) else {
+        return 0.0;
+    };
+    let secs = (now - indexed.with_timezone(&Utc)).num_seconds().max(0) as f64;
+    ((secs / 3600.0) * 10.0).round() / 10.0
+}
+
+/// Convert a Trade2 listing buyout `(amount, currency)` into Divines using live `cpd` & `epd`.
+pub fn ask_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 {
+    if !amount.is_finite() || amount <= 0.0 {
+        return 0.0;
+    }
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    let eff_epd = if epd.is_finite() && epd > 0.0 {
+        epd
+    } else {
+        200.0
+    };
+    match currency.trim().to_ascii_lowercase().as_str() {
+        "divine" | "div" | "d" => amount,
+        "chaos" | "c" => amount / eff_cpd,
+        "exalted" | "ex" | "exa" => amount / eff_epd,
+        _ => 0.0,
+    }
+}
+
+/// Format an existing buyout price compactly (`"12d"`, `"45c"`, `"15ex"`).
+pub fn format_listing_price(amount: f64, currency: &str, fallback_tag: &str) -> String {
+    if !amount.is_finite() || amount <= 0.0 {
+        return fallback_tag.trim().to_string();
+    }
+    let num = if (amount - amount.round()).abs() < 1e-6 {
+        format!("{}", amount.round() as i64)
+    } else {
+        let s = format!("{amount:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    match currency.trim().to_ascii_lowercase().as_str() {
+        "divine" | "div" | "d" => format!("{num}d"),
+        "chaos" | "c" => format!("{num}c"),
+        "exalted" | "ex" | "exa" => format!("{num}ex"),
+        "" => fallback_tag.trim().to_string(),
+        other => format!("{num} {other}"),
+    }
+}
+
+/// Round a target Divine price to clean PoE2 Merchant Tab increments (`d` or `c`), never below `1c`.
+///
+/// For `PriceDirection::Cut`, returns `None` if `ask_div` is already at the `1c` floor, and
+/// guarantees the returned price is strictly lower than `ask_div`.
+/// For `PriceDirection::Raise`, guarantees the returned price is strictly higher than `ask_div`.
+pub fn round_merchant_price(
+    target_div: f64,
+    cpd: f64,
+    dir: PriceDirection,
+    ask_div: f64,
+) -> Option<(String, f64)> {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    let floor_div = 1.0 / eff_cpd;
+
+    match dir {
+        PriceDirection::Cut => {
+            if !ask_div.is_finite() || ask_div <= floor_div * 1.01 {
+                return None;
+            }
+            let target = target_div.max(floor_div);
+            if target >= 4.0 {
+                let mut d = target.round().max(1.0);
+                if d >= ask_div - 1e-6 {
+                    d = (ask_div.floor() - 1.0).max(1.0);
+                }
+                if d >= ask_div - 1e-6 {
+                    // Fallback to chaos below ask_div
+                    let raw_c = (target * eff_cpd).min(ask_div * eff_cpd - 1.0);
+                    let c = ((raw_c / 5.0).floor() * 5.0).max(1.0);
+                    return Some((format!("{}c", c as u64), c / eff_cpd));
+                }
+                return Some((format!("{}d", d as u64), d));
+            }
+            if target >= 1.5 {
+                let d_int = target.round();
+                if d_int >= 1.0
+                    && d_int < ask_div - 1e-6
+                    && (d_int - target).abs() <= target * 0.12
+                {
+                    return Some((format!("{}d", d_int as u64), d_int));
+                }
+                let raw_c = target * eff_cpd;
+                let max_c = (ask_div * eff_cpd - 1e-6).floor().max(1.0);
+                let mut c = (raw_c / 5.0).round() * 5.0;
+                if c >= ask_div * eff_cpd - 1e-6 {
+                    c = (max_c / 5.0).floor() * 5.0;
+                }
+                if c < 1.0 || c >= ask_div * eff_cpd - 1e-6 {
+                    c = (ask_div * eff_cpd - 1.0).floor().max(1.0);
+                }
+                return Some((format!("{}c", c as u64), c / eff_cpd));
+            }
+            if (0.94..=1.06).contains(&target) && 1.0 < ask_div - 1e-6 {
+                return Some(("1d".to_string(), 1.0));
+            }
+            let raw_c = target * eff_cpd;
+            let step = if raw_c >= 20.0 { 5.0 } else { 1.0 };
+            let mut c = (raw_c / step).round() * step;
+            if c >= ask_div * eff_cpd - 1e-6 {
+                let max_c = (ask_div * eff_cpd - 1.0).floor().max(1.0);
+                c = if step > 1.0 && max_c >= 20.0 {
+                    (max_c / step).floor() * step
+                } else {
+                    max_c
+                };
+            }
+            if c >= ask_div * eff_cpd - 1e-6 {
+                c = (ask_div * eff_cpd - 1.0).floor().max(1.0);
+            }
+            c = c.max(1.0);
+            if c / eff_cpd >= ask_div - 1e-9 {
+                return None;
+            }
+            Some((format!("{}c", c as u64), c / eff_cpd))
+        }
+        PriceDirection::Raise => {
+            if !ask_div.is_finite() || ask_div <= 0.0 {
+                return None;
+            }
+            let target = target_div.max(ask_div * 1.10);
+            if target >= 2.0 {
+                let mut d = target.round().max(2.0);
+                if d <= ask_div + 1e-6 {
+                    d = ask_div.ceil() + 1.0;
+                }
+                return Some((format!("{}d", d as u64), d));
+            }
+            if (0.94..=1.06).contains(&target) && 1.0 > ask_div + 1e-6 {
+                return Some(("1d".to_string(), 1.0));
+            }
+            let raw_c = target * eff_cpd;
+            let step = if raw_c >= 20.0 { 5.0 } else { 1.0 };
+            let mut c = (raw_c / step).round() * step;
+            if c <= ask_div * eff_cpd + 1e-6 {
+                c = ((ask_div * eff_cpd) / step).floor() * step + step;
+            }
+            c = c.max(1.0);
+            Some((format!("{}c", c as u64), c / eff_cpd))
+        }
+    }
+}
+
+/// Apply PoE2 1.0 merchant repricing rules (including Cycle #21's `age_h < 12.0` HOLD cap)
+/// to a single [`TradeMerchantEntry`] + optional depth-2 [`SolveReport`].
+pub fn classify_merchant_item(
+    entry: &TradeMerchantEntry,
+    report: Option<&SolveReport>,
+    now: DateTime<Utc>,
+    cpd: f64,
+    epd: f64,
+) -> RepriceItem {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    let floor_div = 1.0 / eff_cpd;
+    let age_hours = compute_age_hours(&entry.indexed_utc, now);
+    let ask_div = ask_to_div(entry.price_amount, &entry.price_currency, eff_cpd, epd);
+    let current_price =
+        format_listing_price(entry.price_amount, &entry.price_currency, &entry.price_tag);
+
+    let (model_d, opt_ev_d, top_kind, craft_tip) = match report {
+        Some(rep) => {
+            let q50 = if rep.current_median_q50_d.is_finite() && rep.current_median_q50_d > 0.0 {
+                rep.current_median_q50_d
+            } else {
+                rep.current_value_d.max(0.0)
+            };
+            let top = rep.ranked_lines.first();
+            let kind = top.map(|m| m.kind.as_str()).unwrap_or("STOP").to_string();
+            let opt = top.map(|m| m.ev_d).unwrap_or(q50).max(0.0);
+            let tip = match top {
+                Some(mv)
+                    if !mv.kind.eq_ignore_ascii_case("STOP")
+                        && !mv.kind.eq_ignore_ascii_case("VENDOR") =>
+                {
+                    let step = if !mv.target_mod_text.is_empty() && mv.target_mode != "none" {
+                        format!("{} -> {}", mv.short_name, mv.target_mod_text)
+                    } else {
+                        mv.short_name.clone()
+                    };
+                    let delta = (opt - q50).max(0.0);
+                    format!(
+                        "Craft: {step} (+{delta:.1}d EV -> {})",
+                        format_compact_val(opt, eff_cpd)
+                    )
+                }
+                _ => String::new(),
+            };
+            (q50, opt, kind, tip)
+        }
+        None => (0.0, 0.0, "STOP".to_string(), String::new()),
+    };
+
+    let (action, new_price, reason) = if ask_div <= 0.0 {
+        (
+            RepriceAction::Hold,
+            current_price.clone(),
+            "Unpriced listing".to_string(),
+        )
+    } else if age_hours >= 4.0 && model_d > 0.0 && ask_div > model_d * 1.15 {
+        // Overpriced vs model & sitting >= 4h -> CUT (~15-20% toward model_d, floor 1c)
+        let target_div = (ask_div * 0.82)
+            .max(model_d)
+            .min(ask_div * 0.85)
+            .max(floor_div);
+        if let Some((np, _)) =
+            round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
+        {
+            (
+                RepriceAction::Cut,
+                np,
+                format!(
+                    "Overpriced vs model {} ({:.1}h)",
+                    format_compact_val(model_d, eff_cpd),
+                    age_hours
+                ),
+            )
+        } else {
+            (
+                RepriceAction::Hold,
+                current_price.clone(),
+                format!("At 1c floor ({:.1}h)", age_hours),
+            )
+        }
+    } else if age_hours >= 12.0 {
+        // Cycle #21 rule: NEVER stay stuck in UNDERPRICED_HOLD once age >= 12h;
+        // always Dutch-auction cut ~15-20% even if model_d > ask_div.
+        let target_div = (ask_div * 0.82).max(floor_div);
+        if let Some((np, _)) =
+            round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
+        {
+            let why = if model_d > ask_div {
+                format!(
+                    "Stale {:.1}h — cut despite model {}",
+                    age_hours,
+                    format_compact_val(model_d, eff_cpd)
+                )
+            } else if model_d > 0.0 {
+                format!(
+                    "Stale {:.1}h (model {})",
+                    age_hours,
+                    format_compact_val(model_d, eff_cpd)
+                )
+            } else {
+                format!("Stale {:.1}h — Dutch auction cut", age_hours)
+            };
+            (RepriceAction::Cut, np, why)
+        } else {
+            (
+                RepriceAction::Hold,
+                current_price.clone(),
+                format!("Stale {:.1}h at 1c floor", age_hours),
+            )
+        }
+    } else if age_hours < 12.0 && model_d >= ask_div * 1.50 && ask_div >= 0.5 {
+        // Fresh listing severely underpriced vs model -> RAISE
+        let target_div = (ask_div * 0.35 + model_d * 0.65)
+            .min(model_d)
+            .min(ask_div * 2.5);
+        if let Some((np, _)) =
+            round_merchant_price(target_div, eff_cpd, PriceDirection::Raise, ask_div)
+        {
+            (
+                RepriceAction::Raise,
+                np,
+                format!(
+                    "Underpriced vs model {} ({:.1}h)",
+                    format_compact_val(model_d, eff_cpd),
+                    age_hours
+                ),
+            )
+        } else {
+            (
+                RepriceAction::Hold,
+                current_price.clone(),
+                format!(
+                    "Underpriced vs model {} ({:.1}h)",
+                    format_compact_val(model_d, eff_cpd),
+                    age_hours
+                ),
+            )
+        }
+    } else if opt_ev_d - model_d >= 1.5
+        && !top_kind.eq_ignore_ascii_case("STOP")
+        && !top_kind.eq_ignore_ascii_case("VENDOR")
+        && !craft_tip.is_empty()
+    {
+        (RepriceAction::Craft, current_price.clone(), craft_tip)
+    } else {
+        let why = if model_d > 0.0 && age_hours < 4.0 {
+            format!(
+                "Fresh {:.1}h (model {})",
+                age_hours,
+                format_compact_val(model_d, eff_cpd)
+            )
+        } else if model_d > 0.0 {
+            format!(
+                "Fair vs model {} ({:.1}h)",
+                format_compact_val(model_d, eff_cpd),
+                age_hours
+            )
+        } else {
+            format!("Holding ({:.1}h)", age_hours)
+        };
+        (RepriceAction::Hold, current_price.clone(), why)
+    };
+
+    let display_name = if !entry.name.trim().is_empty() {
+        entry.name.clone()
+    } else if let Some(rep) = report
+        && !rep.item_name.trim().is_empty()
+    {
+        rep.item_name.clone()
+    } else {
+        entry.base_type.clone()
+    };
+
+    let base = if !entry.base_type.trim().is_empty() {
+        entry.base_type.clone()
+    } else if let Some(rep) = report {
+        rep.base_type.clone()
+    } else {
+        String::new()
+    };
+
+    RepriceItem {
+        id: entry.id.clone(),
+        name: display_name,
+        base,
+        tab: entry.tab.clone(),
+        x: entry.x,
+        y: entry.y,
+        w: entry.w.max(1),
+        h: entry.h.max(1),
+        current_price,
+        new_price,
+        action: action.as_str().to_string(),
+        reason,
+        age_hours,
+    }
+}
+
+/// Evaluate all fetched [`TradeMerchantEntry`] items in parallel across up to 8 threads using
+/// `CraftSolverEngine::solve_item_with_pool_cache`, apply repricing rules, auto-detect `12` vs `24`
+/// quad grid dimensions per tab, and assemble a deterministic [`RepriceSheet`].
+pub fn evaluate_merchant_entries(
+    entries: Vec<TradeMerchantEntry>,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    now: DateTime<Utc>,
+) -> RepriceSheet {
+    let prices = engine.prices();
+    let cpd = prices.cpd;
+    let epd = prices.ex_per_div;
+    let total_entries = entries.len();
+
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut text_to_group: HashMap<&str, usize> = HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
+            groups[g_idx].1.push(idx);
+        } else {
+            let g_idx = groups.len();
+            text_to_group.insert(entry.item_text.as_str(), g_idx);
+            groups.push((entry.item_text.as_str(), vec![idx]));
+        }
+    }
+
+    let mut solved_by_idx: Vec<Option<SolveReport>> = vec![None; total_entries];
+    if !groups.is_empty() {
+        let max_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let num_workers = max_workers.min(groups.len());
+        let total_unique = groups.len();
+        if total_unique >= 8 {
+            eprintln!(
+                "[merchant] evaluating {total_entries} listings ({total_unique} unique) across {num_workers} threads..."
+            );
+        }
+
+        let depth = 2u8;
+        let include_mdp = false;
+
+        let group_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
+            let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
+            groups
+                .iter()
+                .map(|&(text, _)| {
+                    if text.trim().is_empty() {
+                        Err("empty item text".into())
+                    } else {
+                        engine.solve_item_with_pool_cache(text, depth, include_mdp, &mut local_pools)
+                    }
+                })
+                .collect()
+        } else {
+            let next_work = AtomicUsize::new(0);
+            let completed = AtomicUsize::new(0);
+            let groups_slice: &[(&str, Vec<usize>)] = &groups;
+
+            let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..num_workers)
+                        .map(|_| {
+                            let next_ref = &next_work;
+                            let done_ref = &completed;
+                            s.spawn(move || {
+                                let mut local_pools: HashMap<(String, u8), (ModPools, usize)> =
+                                    HashMap::new();
+                                let mut batch = Vec::new();
+                                loop {
+                                    let g_idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                    if g_idx >= groups_slice.len() {
+                                        break;
+                                    }
+                                    let text = groups_slice[g_idx].0;
+                                    let rep = if text.trim().is_empty() {
+                                        Err("empty item text".into())
+                                    } else {
+                                        engine.solve_item_with_pool_cache(
+                                            text,
+                                            depth,
+                                            include_mdp,
+                                            &mut local_pools,
+                                        )
+                                    };
+                                    batch.push((g_idx, rep));
+
+                                    let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if done.is_multiple_of(25) || done == total_unique {
+                                        eprintln!(
+                                            "[merchant] evaluated {done}/{total_unique} unique listings..."
+                                        );
+                                    }
+                                }
+                                batch
+                            })
+                        })
+                        .collect();
+
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_default())
+                        .collect()
+                });
+
+            let mut out: Vec<Option<Result<SolveReport, String>>> =
+                (0..total_unique).map(|_| None).collect();
+            for batch in worker_batches {
+                for (g_idx, rep) in batch {
+                    out[g_idx] = Some(rep);
+                }
+            }
+            out.into_iter()
+                .map(|r| r.unwrap_or_else(|| Err("worker did not return result".into())))
+                .collect()
+        };
+
+        for ((_, indices), rep) in groups.into_iter().zip(group_reports) {
+            if let Ok(report) = rep {
+                for orig_idx in indices {
+                    solved_by_idx[orig_idx] = Some(report.clone());
+                }
+            }
+        }
+    }
+
+    let items: Vec<RepriceItem> = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            classify_merchant_item(entry, solved_by_idx[idx].as_ref(), now, cpd, epd)
+        })
+        .collect();
+
+    let mut tabs: HashMap<String, RepriceTabMeta> = HashMap::new();
+    let mut max_extents: HashMap<String, u32> = HashMap::new();
+    for it in &items {
+        let ext = (it.x + it.w.max(1)).max(it.y + it.h.max(1));
+        max_extents
+            .entry(it.tab.clone())
+            .and_modify(|m| *m = (*m).max(ext))
+            .or_insert(ext);
+
+        let meta = tabs.entry(it.tab.clone()).or_insert_with(|| RepriceTabMeta {
+            name: it.tab.clone(),
+            grid: DEFAULT_GRID_DIM,
+            total: 0,
+            cut: 0,
+            hold: 0,
+            raise: 0,
+            craft: 0,
+        });
+        meta.total += 1;
+        match it.parsed_action() {
+            RepriceAction::Cut => meta.cut += 1,
+            RepriceAction::Raise => meta.raise += 1,
+            RepriceAction::Craft => meta.craft += 1,
+            RepriceAction::Hold => meta.hold += 1,
+        }
+    }
+
+    for (tab_name, meta) in &mut tabs {
+        if let Some(&ov) = grid_override.get(tab_name) {
+            meta.grid = normalize_grid_dim(ov);
+        } else if max_extents.get(tab_name).copied().unwrap_or(0) > DEFAULT_GRID_DIM {
+            meta.grid = QUAD_GRID_DIM;
+        } else {
+            meta.grid = DEFAULT_GRID_DIM;
+        }
+    }
+
+    RepriceSheet {
+        schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
+        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        grid_rect: None,
+        tabs,
+        items,
+        done_ids: Vec::new(),
+    }
+}
+
+/// Shared end-to-end native runner for BOTH `pcb merchant --refresh` and the GPUI
+/// **"Refresh Merchant"** button:
+/// 1. Reads account & grid overrides from `craft_stash_config.json` (or `--account` override).
+/// 2. Queries Trade2 `status: securable` Merchant Tab listings (excluding `wisdom`), reusing
+///    disk-backed `merchant_item_cache.json` so unchanged listing IDs skip `/api/trade2/fetch`
+///    (or reads offline when `opts.from_cache_only` is true).
+/// 3. Evaluates all listings in parallel across up to 8 threads via `CraftSolverEngine`
+///    (`eval_trees_1_0.bin`, `poe2db_1_0.json`, and cached `poe.ninja` `SolverPrices`).
+/// 4. Applies PoE2 1.0 repricing rules (including the `age_h < 12.0` HOLD cap), auto-detects
+///    12×12 vs 24×24 quad grids, preserves `reprice_done.json`, and atomically writes
+///    `reprice_sheet.json`.
+pub fn run_merchant_reprice_scan(
+    opts: &MerchantScanOptions,
+    trade: Option<&TradeClient>,
+) -> Result<RepriceSheet> {
+    let cfg_path = craft_stash_config_path(&opts.state_dir, &opts.league);
+    let mut cfg = CraftStashConfig::load(&cfg_path).unwrap_or_default();
+
+    if let Some(ref acct) = opts.account_override
+        && !acct.trim().is_empty()
+    {
+        cfg.account = acct.trim().to_string();
+    }
+
+    if !cfg.is_configured() {
+        bail!(
+            "Merchant account is not configured. Set \"account\" in {} (e.g. {{\"account\":\"YourName#1234\"}}) or pass --account.",
+            cfg_path.display()
+        );
+    }
+
+    let item_cache_path =
+        league_state_dir(&opts.state_dir, &opts.league).join("merchant_item_cache.json");
+    let mut item_cache: HashMap<String, TradeMerchantEntry> =
+        std::fs::read_to_string(&item_cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
+    let entries = if opts.from_cache_only {
+        if item_cache.is_empty() {
+            bail!(
+                "No cached Merchant items found at {}. Run `pcb merchant --refresh` first.",
+                item_cache_path.display()
+            );
+        }
+        let mut cached = filter_merchant_entries(
+            item_cache.values().cloned().collect(),
+            Some("wisdom"),
+        );
+        cached.sort_by(|a, b| {
+            a.tab
+                .cmp(&b.tab)
+                .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        cached
+    } else {
+        let owned_trade;
+        let client = match trade {
+            Some(t) => t,
+            None => {
+                owned_trade = TradeClient::new();
+                &owned_trade
+            }
+        };
+
+        let fetched = client
+            .fetch_account_merchant_stash_cached(
+                &opts.league,
+                &cfg.account,
+                Some("wisdom"),
+                &mut item_cache,
+            )
+            .context("Trade2 Merchant Tab scan failed")?;
+
+        // Retain live listing IDs + persist disk cache atomically so unchanged listings skip /fetch.
+        let active_ids: HashSet<&str> = fetched.iter().map(|e| e.id.as_str()).collect();
+        item_cache.retain(|k, _| active_ids.contains(k.as_str()));
+        if let Ok(bytes) = serde_json::to_vec(&item_cache) {
+            let _ = atomic_write_bytes(&item_cache_path, &bytes);
+        }
+        fetched
+    };
+
+    let gbdt_path = resolve_solver_artifact(
+        &opts.state_dir,
+        &opts.data_dir,
+        &opts.league,
+        "eval_trees_1_0.bin",
+    );
+    let poe2db_path = resolve_solver_artifact(
+        &opts.state_dir,
+        &opts.data_dir,
+        &opts.league,
+        "poe2db_1_0.json",
+    );
+    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+
+    let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
+    let book = ninja.load_cached_book(&opts.league);
+    engine.set_prices(solver_prices_from_book(&book));
+
+    let mut sheet = evaluate_merchant_entries(entries, &cfg.grid_override, &engine, Utc::now());
+
+    let sheet_path = reprice_sheet_path(&opts.state_dir, &opts.league);
+    sheet
+        .save_atomic(&sheet_path)
+        .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+
+    // Preserve existing reprice_done.json sidecar state and merge it into the returned sheet.
+    let done_path = reprice_done_path(&opts.state_dir, &opts.league);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
+    }
+
+    Ok(sheet)
+}
 
 pub fn load_reprice_sheet(state_dir: &Path, league: &str) -> Option<RepriceSheet> {
     let mut sheet = RepriceSheet::load_for_league(state_dir, league)?;
@@ -269,5 +966,264 @@ mod tests {
         assert_eq!(cut.bounds.height, 140);
         assert!(panel.holds(400, 500));
         assert!(!panel.holds(1600, 500));
+    }
+
+    fn make_merchant_entry(
+        id: &str,
+        tab: &str,
+        x: u32,
+        y: u32,
+        amount: f64,
+        currency: &str,
+        indexed_utc: &str,
+    ) -> TradeMerchantEntry {
+        TradeMerchantEntry {
+            id: id.into(),
+            tab: tab.into(),
+            x,
+            y,
+            w: 2,
+            h: 2,
+            price_amount: amount,
+            price_currency: currency.into(),
+            price_tag: format!("{amount} {currency}"),
+            indexed_utc: indexed_utc.into(),
+            name: "Ghoul Road".into(),
+            base_type: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            item_text: "Item Class: Boots\nRarity: Rare\nGhoul Road\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield".into(),
+        }
+    }
+
+    fn make_solve_report(q50_d: f64, kind: &str, short_name: &str, ev_d: f64) -> SolveReport {
+        use poe2_craft_solver::{RankedMove, VisualSlots};
+        SolveReport {
+            engine: "test".into(),
+            item: "Ghoul Road".into(),
+            item_name: "Ghoul Road".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            slots: String::new(),
+            visual_slots: VisualSlots {
+                prefixes: Vec::new(),
+                suffixes: Vec::new(),
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 25.0,
+            vendor_for_gold: false,
+            projected_es_greater: 0,
+            projected_es_perfect: 0,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: q50_d,
+            current_floor_q30_d: q50_d * 0.85,
+            current_median_q50_d: q50_d,
+            unk_poe2db_weights: 0,
+            depth: 2,
+            states_evaluated: 8,
+            elapsed_ms: 1.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![RankedMove {
+                action: short_name.into(),
+                kind: kind.into(),
+                short_name: short_name.into(),
+                badge: String::new(),
+                cost_d: 0.3,
+                ev_d,
+                floor_ev_d: None,
+                gain_d: ev_d - q50_d,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: String::new(),
+                target_mod_text: String::new(),
+                target_mode: "none".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            }],
+            mdp: None,
+        }
+    }
+
+    #[test]
+    fn reprice_rules_age_12h_never_stays_stuck_in_underpriced_hold() {
+        let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // 13h old, listed at 5d while model thinks it's worth 9d (would be RAISE/HOLD if < 12h)
+        let entry = make_merchant_entry("stale-under", "Boots", 0, 0, 5.0, "divine", "2026-12-18T05:00:00Z");
+        let rep = make_solve_report(9.0, "STOP", "Sell As-Is", 9.0);
+        let item = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
+
+        assert_eq!(item.parsed_action(), RepriceAction::Cut);
+        assert_eq!(item.current_price, "5d");
+        assert_eq!(item.new_price, "4d");
+        assert!((item.age_hours - 13.0).abs() < 0.11);
+        assert!(item.reason.contains("Stale 13.0h"));
+    }
+
+    #[test]
+    fn reprice_rules_cut_raise_craft_hold_transitions_and_1c_floor() {
+        let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // 1) CUT: age >= 4h and ask > model * 1.15
+        let e_cut = make_merchant_entry("cut1", "Boots", 0, 0, 12.0, "divine", "2026-12-18T12:00:00Z");
+        let r_cut = make_solve_report(8.0, "STOP", "Sell As-Is", 8.0);
+        let i_cut = classify_merchant_item(&e_cut, Some(&r_cut), now, 25.0, 200.0);
+        assert_eq!(i_cut.parsed_action(), RepriceAction::Cut);
+        assert_eq!(i_cut.current_price, "12d");
+        assert_eq!(i_cut.new_price, "10d");
+
+        // 2) RAISE: age < 12h, model >= ask * 1.50, ask >= 0.5d
+        let e_raise = make_merchant_entry("raise1", "2+d", 2, 0, 2.0, "divine", "2026-12-18T15:00:00Z");
+        let r_raise = make_solve_report(4.0, "STOP", "Sell As-Is", 4.0);
+        let i_raise = classify_merchant_item(&e_raise, Some(&r_raise), now, 25.0, 200.0);
+        assert_eq!(i_raise.parsed_action(), RepriceAction::Raise);
+        assert_eq!(i_raise.current_price, "2d");
+        assert_eq!(i_raise.new_price, "3d");
+        assert!(i_raise.reason.contains("Underpriced vs model"));
+
+        // 3) CRAFT: opt_ev_d - model_d >= 1.5 and top_kind != STOP
+        let e_craft = make_merchant_entry("craft1", "2+d", 4, 0, 4.0, "divine", "2026-12-18T16:30:00Z");
+        let r_craft = make_solve_report(4.2, "HORROR", "Essence of Horror", 7.0);
+        let i_craft = classify_merchant_item(&e_craft, Some(&r_craft), now, 25.0, 200.0);
+        assert_eq!(i_craft.parsed_action(), RepriceAction::Craft);
+        assert_eq!(i_craft.new_price, "4d");
+        assert!(i_craft.reason.contains("Essence of Horror"));
+
+        // 4) HOLD: fresh & fairly priced
+        let e_hold = make_merchant_entry("hold1", "Boots", 6, 0, 5.0, "divine", "2026-12-18T17:00:00Z");
+        let r_hold = make_solve_report(4.8, "STOP", "Sell As-Is", 4.8);
+        let i_hold = classify_merchant_item(&e_hold, Some(&r_hold), now, 25.0, 200.0);
+        assert_eq!(i_hold.parsed_action(), RepriceAction::Hold);
+        assert_eq!(i_hold.new_price, "5d");
+
+        // 5) 1c floor: never cuts below 1c even when 24h stale
+        let e_floor = make_merchant_entry("floor1", "Dump", 8, 0, 1.0, "chaos", "2026-12-17T18:00:00Z");
+        let r_floor = make_solve_report(0.01, "STOP", "Sell As-Is", 0.01);
+        let i_floor = classify_merchant_item(&e_floor, Some(&r_floor), now, 25.0, 200.0);
+        assert_eq!(i_floor.parsed_action(), RepriceAction::Hold);
+        assert_eq!(i_floor.new_price, "1c");
+        assert!(i_floor.reason.contains("1c floor"));
+    }
+
+    #[test]
+    fn merchant_price_rounding_produces_clean_div_and_chaos_increments() {
+        let cpd = 25.0;
+        assert_eq!(
+            round_merchant_price(24.6, cpd, PriceDirection::Cut, 30.0).map(|x| x.0),
+            Some("25d".into())
+        );
+        assert_eq!(
+            round_merchant_price(9.84, cpd, PriceDirection::Cut, 12.0).map(|x| x.0),
+            Some("10d".into())
+        );
+        assert_eq!(
+            round_merchant_price(1.64, cpd, PriceDirection::Cut, 2.0).map(|x| x.0),
+            Some("40c".into())
+        );
+        assert_eq!(
+            round_merchant_price(0.82, cpd, PriceDirection::Cut, 1.0).map(|x| x.0),
+            Some("20c".into())
+        );
+        assert_eq!(
+            round_merchant_price(0.04, cpd, PriceDirection::Cut, 2.0 / cpd).map(|x| x.0),
+            Some("1c".into())
+        );
+        assert_eq!(
+            round_merchant_price(0.02, cpd, PriceDirection::Cut, 1.0 / cpd),
+            None
+        );
+        assert_eq!(
+            round_merchant_price(3.3, cpd, PriceDirection::Raise, 2.0).map(|x| x.0),
+            Some("3d".into())
+        );
+        assert_eq!(
+            round_merchant_price(1.4, cpd, PriceDirection::Raise, 1.0).map(|x| x.0),
+            Some("35c".into())
+        );
+    }
+
+    #[test]
+    fn offline_cached_merchant_scan_evaluates_preserves_done_and_detects_quad_grid() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-merchant-cached-scan-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "Test League";
+        let lg_dir = league_state_dir(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // Shared craft_stash_config.json provides account
+        let cfg = CraftStashConfig {
+            account: "TestExile#1234".into(),
+            ..Default::default()
+        };
+        cfg.save_atomic(&craft_stash_config_path(&dir, league))
+            .unwrap();
+
+        // Pre-existing reprice_done.json must be preserved
+        let done = DoneState {
+            done_ids: vec!["m-quad".into()],
+        };
+        done.save_atomic(&reprice_done_path(&dir, league)).unwrap();
+
+        // Disk-backed merchant_item_cache.json with a 12x12 tab, a 24x24 quad tab, and a wisdom item (excluded)
+        let mut cache: HashMap<String, TradeMerchantEntry> = HashMap::new();
+        cache.insert(
+            "m-boots".into(),
+            make_merchant_entry("m-boots", "Boots", 0, 0, 10.0, "divine", "2026-01-01T00:00:00Z"),
+        );
+        cache.insert(
+            "m-quad".into(),
+            make_merchant_entry("m-quad", "QuadDump", 18, 20, 4.0, "divine", "2026-01-01T00:00:00Z"),
+        );
+        cache.insert(
+            "m-wisdom".into(),
+            make_merchant_entry("m-wisdom", "Craft", 0, 0, 999.0, "wisdom", "2026-01-01T00:00:00Z"),
+        );
+        std::fs::write(
+            lg_dir.join("merchant_item_cache.json"),
+            serde_json::to_string_pretty(&cache).unwrap(),
+        )
+        .unwrap();
+
+        let opts = MerchantScanOptions {
+            league: league.into(),
+            state_dir: dir.clone(),
+            data_dir: dir.join("empty_data"),
+            account_override: None,
+            from_cache_only: true,
+        };
+        let sheet = run_merchant_reprice_scan(&opts, None).expect("offline cached merchant scan");
+
+        // Wisdom item excluded; 2 merchant items evaluated
+        assert_eq!(sheet.items.len(), 2);
+        assert!(sheet.items.iter().all(|i| i.id != "m-wisdom"));
+        // Stale items (>= 12h old) are CUT
+        assert!(sheet.items.iter().all(|i| i.is_cut()));
+        // Auto-detected 12x12 vs 24x24 quad grid
+        assert_eq!(sheet.grid_dim_for_tab("Boots"), 12);
+        assert_eq!(sheet.grid_dim_for_tab("QuadDump"), 24);
+        // Existing reprice_done.json preserved & merged
+        assert!(sheet.done_set().contains("m-quad"));
+        // reprice_sheet.json atomically written on disk
+        let disk_sheet = load_reprice_sheet(&dir, league).expect("reload saved reprice_sheet.json");
+        assert_eq!(disk_sheet.items.len(), 2);
+        assert!(disk_sheet.done_set().contains("m-quad"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

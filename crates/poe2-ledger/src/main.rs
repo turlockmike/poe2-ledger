@@ -697,6 +697,7 @@ fn run_hud_worker(
     let mut craft_stash_tab_idx: Option<usize> = None;
     let mut craft_stash_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let craft_stash_scan_in_flight = Arc::new(AtomicBool::new(false));
+    let merchant_refresh_in_flight = Arc::new(AtomicBool::new(false));
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -966,6 +967,91 @@ fn run_hud_worker(
                 WebCmd::MarkRepriceDone { id } => {
                     if let Err(e) = toggle_reprice_done_atomic(&state_dir, &league, &id) {
                         tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");
+                    }
+                }
+                WebCmd::RefreshMerchantSheet => {
+                    if merchant_refresh_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.merchant_refreshing = true;
+                            snap.merchant_status = Some("Refreshing...".into());
+                        }
+                        let trade_bg = Arc::clone(&trade);
+                        let snap_bg = Arc::clone(&web_snap);
+                        let flag_bg = Arc::clone(&merchant_refresh_in_flight);
+                        let opts = poe2_core::reprice::MerchantScanOptions {
+                            league: league.clone(),
+                            state_dir: state_dir.clone(),
+                            data_dir: data_dir.clone(),
+                            account_override: None,
+                            from_cache_only: false,
+                        };
+                        let spawn_res = std::thread::Builder::new()
+                            .name("poe2-merchant-refresh".into())
+                            .spawn(move || {
+                                let _guard = AtomicFlagGuard {
+                                    flag: flag_bg,
+                                    value_on_drop: false,
+                                };
+                                let result = poe2_core::reprice::run_merchant_reprice_scan(
+                                    &opts,
+                                    Some(&trade_bg),
+                                );
+                                if let Ok(mut snap) = snap_bg.lock() {
+                                    snap.merchant_refreshing = false;
+                                    snap.merchant_seq = snap.merchant_seq.wrapping_add(1);
+                                    match result {
+                                        Ok(sheet) => {
+                                            let cut = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| i.is_cut())
+                                                .count();
+                                            let raise = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| i.is_raise())
+                                                .count();
+                                            let craft = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| i.is_craft())
+                                                .count();
+                                            let msg = format!(
+                                                "Refreshed {} items ({cut} CUT · {raise} RAISE · {craft} CRAFT)",
+                                                sheet.items.len()
+                                            );
+                                            tracing::info!(
+                                                items = sheet.items.len(),
+                                                cut,
+                                                raise,
+                                                craft,
+                                                "Merchant Reprice scan completed"
+                                            );
+                                            snap.merchant_status = Some(msg);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "Merchant Reprice scan failed"
+                                            );
+                                            snap.merchant_status =
+                                                Some(format!("Refresh failed: {e}"));
+                                        }
+                                    }
+                                }
+                            });
+                        if let Err(e) = spawn_res {
+                            tracing::warn!(error = %e, "failed to spawn merchant refresh thread");
+                            merchant_refresh_in_flight.store(false, Ordering::Release);
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.merchant_refreshing = false;
+                                snap.merchant_status =
+                                    Some(format!("Refresh thread error: {e}"));
+                            }
+                        }
                     }
                 }
                 WebCmd::ScanCraftStash => {
