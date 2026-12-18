@@ -59,6 +59,7 @@ pub(crate) enum ActiveTab {
     CraftLab,
     CraftSim,
     Merchant,
+    Market,
     Stash,
     Build,
     Theme,
@@ -178,6 +179,8 @@ pub struct LedgerApp {
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
+    pub(crate) market_ui: crate::gpui_market::MarketUiState,
+    pub(crate) market_search_focus: FocusHandle,
 
     // Stash Tracker state (rendered in gpui_ledger.rs)
     pub(crate) stash_mode: StashViewMode,
@@ -257,6 +260,7 @@ impl LedgerApp {
             .clone();
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let search_focus = cx.focus_handle();
+        let market_search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
         let build_code_focus = cx.focus_handle();
         let oauth_client_id_focus = cx.focus_handle();
@@ -331,6 +335,8 @@ impl LedgerApp {
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
+            market_ui: crate::gpui_market::MarketUiState::default(),
+            market_search_focus,
             stash_mode: StashViewMode::List,
             sort_col: StashSortCol::Total,
             sort_asc: false,
@@ -783,6 +789,10 @@ impl LedgerApp {
                 "Merchant & Playbook",
                 "Visual 12×12 Merchant Tab reprice map with one-click copy & completion tracking, plus Craft Playbook cards.",
             ),
+            ActiveTab::Market => (
+                "Market & Exchange",
+                "Ad-free live poe.ninja PoE2 currency exchange & unique browser with 7d sparklines, 24h volume, and favorites.",
+            ),
             ActiveTab::Stash => (
                 "Stash Tracker",
                 "Track your stash wealth over time, category breakdown, and live priced stacks.",
@@ -813,6 +823,7 @@ impl LedgerApp {
             (ActiveTab::CraftLab, "Craft Lab", None),
             (ActiveTab::CraftSim, "Craft Sim", None),
             (ActiveTab::Merchant, "Merchant", None),
+            (ActiveTab::Market, "Market", None),
             (ActiveTab::Stash, "Stash", None),
             (ActiveTab::Build, "Build & Sim", None),
             (ActiveTab::Theme, "HUD Theme", None),
@@ -2816,6 +2827,7 @@ impl Render for LedgerApp {
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
+            ActiveTab::Market => self.render_market_tab(window, cx),
             ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),

@@ -273,7 +273,7 @@ impl PriceBook {
     }
 }
 
-fn extract_rates(v: &serde_json::Value) -> (f64, f64, f64) {
+pub(crate) fn extract_rates(v: &serde_json::Value) -> (f64, f64, f64) {
     let core = v.get("core");
     let primary = core
         .and_then(|c| c.get("primary"))

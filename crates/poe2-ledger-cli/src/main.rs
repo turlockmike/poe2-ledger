@@ -8,6 +8,7 @@ mod craft_solve;
 mod craft_stash;
 mod featurize;
 mod history;
+mod market_cmd;
 mod merchant;
 
 use anyhow::Result;
@@ -20,6 +21,7 @@ use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
+use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
@@ -148,6 +150,8 @@ enum Cmd {
     History(HistoryArgs),
     /// Inspect Craft Stash (Wisdom-priced tabs): 12x12/24x24 ASCII map (C/S/J) + ranked craft triage.
     CraftStash(CraftStashArgs),
+    /// Inspect live PoE2 Market / Currency Exchange & Unique prices (ad-free poe.ninja browser).
+    Market(MarketArgs),
     /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
     Featurize(FeaturizeArgs),
 }
@@ -510,6 +514,11 @@ fn main() -> Result<()> {
         Cmd::CraftStash(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_craft_stash(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::Market(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_market(&args, &lg, &state_dir)?;
             print_output(&out);
         }
         Cmd::Featurize(args) => {
@@ -951,6 +960,53 @@ mod tests {
                 assert_eq!(args.filter, craft_stash::CraftStashFilterArg::Craft);
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_market_args_defaults_and_flags() {
+        let defaults = Cli::try_parse_from(["pcb", "market"]).expect("parse pcb market defaults");
+        match defaults.cmd {
+            Cmd::Market(args) => {
+                assert_eq!(args.category, "currency");
+                assert!(args.search.is_none());
+                assert_eq!(args.sort, market_cmd::MarketSortArg::Price);
+                assert!(!args.asc);
+                assert_eq!(args.top, 25);
+                assert!(!args.refresh);
+                assert!(!args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let custom = Cli::try_parse_from([
+            "pcb",
+            "market",
+            "--category",
+            "breach",
+            "--search",
+            "reaver",
+            "--sort",
+            "volume",
+            "--top",
+            "10",
+            "--refresh",
+            "--json",
+            "--league",
+            "Conquerors of Wraeclast",
+        ])
+        .expect("parse pcb market flags");
+        match custom.cmd {
+            Cmd::Market(args) => {
+                assert_eq!(args.category, "breach");
+                assert_eq!(args.search.as_deref(), Some("reaver"));
+                assert_eq!(args.sort, market_cmd::MarketSortArg::Volume);
+                assert_eq!(args.top, 10);
+                assert!(args.refresh);
+                assert!(args.json);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
             }
             other => panic!("unexpected command: {other:?}"),
         }

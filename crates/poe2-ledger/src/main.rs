@@ -28,6 +28,8 @@ mod gpui_ledger;
 #[cfg(windows)]
 mod gpui_maps;
 #[cfg(windows)]
+mod gpui_market;
+#[cfg(windows)]
 mod gpui_merchant;
 #[cfg(windows)]
 mod gpui_sim;

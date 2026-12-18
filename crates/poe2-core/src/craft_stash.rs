@@ -8,7 +8,7 @@ use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
+use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport, SolverPrices};
 use poe2_merchant::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
     CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
@@ -17,6 +17,8 @@ use poe2_merchant::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 /// Minimum net EV gain (in Divines) over stopping required to recommend crafting (`~1c`).
 pub const MIN_CRAFT_NET_GAIN_D: f64 = 0.05;
@@ -246,63 +248,189 @@ pub fn classify_solved_item(entry: &TradeStashEntry, report: &SolveReport) -> Cr
     }
 }
 
-/// Evaluate a list of fetched [`TradeStashEntry`] items with `engine`, auto-detecting
-/// `12` vs `24` quad grid dimensions per tab and assembling a complete [`CraftStashSheet`].
+fn make_skipped_item(entry: &TradeStashEntry, err: &str) -> CraftStashItem {
+    CraftStashItem {
+        id: entry.id.clone(),
+        name: if entry.name.is_empty() {
+            entry.base_type.clone()
+        } else {
+            entry.name.clone()
+        },
+        base: entry.base_type.clone(),
+        rarity: entry.rarity.clone(),
+        ilvl: entry.ilvl,
+        slot: "Unknown".to_string(),
+        tab: entry.tab.clone(),
+        x: entry.x,
+        y: entry.y,
+        w: entry.w.max(1),
+        h: entry.h.max(1),
+        price_tag: entry.price_tag.clone(),
+        verdict: CraftVerdict::Sell,
+        orb_bucket: OrbBucket::Other,
+        short_tag: "CHECK".to_string(),
+        as_is_d: 0.0,
+        opt_ev_d: 0.0,
+        net_gain_d: 0.0,
+        step_cost_d: 0.0,
+        best_move: "Inspect manually".to_string(),
+        top_kind: "STOP".to_string(),
+        summary_line: format!("Solver skipped: {err}"),
+        item_text: entry.item_text.clone(),
+    }
+}
+
+/// Evaluate a list of fetched [`TradeStashEntry`] items with `engine` in parallel across up to 8
+/// worker threads (lock-free dynamic work stealing + `item_text` deduplication), reusing any
+/// unchanged item IDs from `existing_items`, auto-detecting `12` vs `24` quad grid dimensions per
+/// tab, and assembling a deterministic [`CraftStashSheet`].
 pub fn evaluate_trade_stash_entries(
     entries: Vec<TradeStashEntry>,
     league: &str,
     account: &str,
     grid_override: &HashMap<String, u32>,
-    engine: &mut CraftSolverEngine,
+    engine: &CraftSolverEngine,
+    existing_items: Option<&HashMap<String, CraftStashItem>>,
 ) -> CraftStashSheet {
     let cpd = engine.prices().cpd;
-    let mut items = Vec::with_capacity(entries.len());
-
     let total_entries = entries.len();
+    let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
+    let mut unsolved_groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut text_to_group: HashMap<&str, usize> = HashMap::new();
+    let mut reused_count = 0usize;
+
     for (idx, entry) in entries.iter().enumerate() {
-        let is_normal = entry.rarity.eq_ignore_ascii_case("normal");
-        // Depth-2 batch triage avoids Magic/Rare depth-3 state-space blowups while
-        // keeping Normal MDP exact; clicking "Open in Craft Lab" runs full depth-3 + MDP.
-        let depth = 2;
-        let include_mdp = is_normal;
-        if idx > 0 && idx % 25 == 0 {
-            eprintln!("[craft-stash] evaluated {idx}/{total_entries} items...");
+        if let Some(prev_map) = existing_items
+            && let Some(prev) = prev_map.get(&entry.id)
+            && prev.item_text == entry.item_text
+        {
+            let mut reused = prev.clone();
+            // Refresh live stash placement & price tag in case the item moved tabs/slots.
+            reused.tab = entry.tab.clone();
+            reused.x = entry.x;
+            reused.y = entry.y;
+            reused.w = entry.w.max(1);
+            reused.h = entry.h.max(1);
+            reused.price_tag = entry.price_tag.clone();
+            results[idx] = Some(reused);
+            reused_count += 1;
+        } else if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
+            unsolved_groups[g_idx].1.push(idx);
+        } else {
+            let g_idx = unsolved_groups.len();
+            text_to_group.insert(entry.item_text.as_str(), g_idx);
+            unsolved_groups.push((entry.item_text.as_str(), vec![idx]));
+        }
+    }
+
+    if !unsolved_groups.is_empty() {
+        let max_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 8);
+        let num_workers = max_workers.min(unsolved_groups.len());
+        let total_unique = unsolved_groups.len();
+        let total_unsolved = total_entries - reused_count;
+
+        if reused_count > 0 {
+            eprintln!(
+                "[craft-stash] reusing {reused_count} unchanged items, solving {total_unsolved} items ({total_unique} unique) across {num_workers} threads..."
+            );
+        } else if total_unique >= 8 {
+            eprintln!(
+                "[craft-stash] solving {total_unsolved} items ({total_unique} unique) in parallel across {num_workers} threads..."
+            );
         }
 
-        let item = match engine.solve_item(&entry.item_text, depth, include_mdp) {
-            Ok(report) => classify_solved_item(entry, &report),
-            Err(err) => CraftStashItem {
-                id: entry.id.clone(),
-                name: if entry.name.is_empty() {
-                    entry.base_type.clone()
-                } else {
-                    entry.name.clone()
-                },
-                base: entry.base_type.clone(),
-                rarity: entry.rarity.clone(),
-                ilvl: entry.ilvl,
-                slot: "Unknown".to_string(),
-                tab: entry.tab.clone(),
-                x: entry.x,
-                y: entry.y,
-                w: entry.w.max(1),
-                h: entry.h.max(1),
-                price_tag: entry.price_tag.clone(),
-                verdict: CraftVerdict::Sell,
-                orb_bucket: OrbBucket::Other,
-                short_tag: "CHECK".to_string(),
-                as_is_d: 0.0,
-                opt_ev_d: 0.0,
-                net_gain_d: 0.0,
-                step_cost_d: 0.0,
-                best_move: "Inspect manually".to_string(),
-                top_kind: "STOP".to_string(),
-                summary_line: format!("Solver skipped: {err}"),
-                item_text: entry.item_text.clone(),
-            },
+        // Depth-2 batch triage (Normal items already expand 4-ply through Transmute->Augment->Regal/Essence->Exalt);
+        // clicking "Open in Craft Lab" runs full depth-3 + infinite-horizon MDP + 3k risk rollouts.
+        let depth = 2u8;
+        let include_mdp = false;
+
+        let solved_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
+            let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
+            unsolved_groups
+                .iter()
+                .map(|&(text, _)| {
+                    engine.solve_item_with_pool_cache(text, depth, include_mdp, &mut local_pools)
+                })
+                .collect()
+        } else {
+            let next_work = AtomicUsize::new(0);
+            let completed = AtomicUsize::new(0);
+            let groups_slice: &[(&str, Vec<usize>)] = &unsolved_groups;
+
+            let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = (0..num_workers)
+                        .map(|_| {
+                            let next_ref = &next_work;
+                            let done_ref = &completed;
+                            s.spawn(move || {
+                                let mut local_pools: HashMap<(String, u8), (ModPools, usize)> =
+                                    HashMap::new();
+                                let mut batch = Vec::new();
+                                loop {
+                                    let g_idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                    if g_idx >= groups_slice.len() {
+                                        break;
+                                    }
+                                    let text = groups_slice[g_idx].0;
+                                    let rep = engine.solve_item_with_pool_cache(
+                                        text,
+                                        depth,
+                                        include_mdp,
+                                        &mut local_pools,
+                                    );
+                                    batch.push((g_idx, rep));
+
+                                    let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                                    if done.is_multiple_of(25) || done == total_unique {
+                                        eprintln!(
+                                            "[craft-stash] evaluated {done}/{total_unique} unique items..."
+                                        );
+                                    }
+                                }
+                                batch
+                            })
+                        })
+                        .collect();
+
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_default())
+                        .collect()
+                });
+
+            let mut out: Vec<Option<Result<SolveReport, String>>> =
+                (0..total_unique).map(|_| None).collect();
+            for batch in worker_batches {
+                for (g_idx, rep) in batch {
+                    out[g_idx] = Some(rep);
+                }
+            }
+            out.into_iter()
+                .map(|r| r.unwrap_or_else(|| Err("worker did not return result".into())))
+                .collect()
         };
-        items.push(item);
+
+        for ((_, indices), rep) in unsolved_groups.into_iter().zip(solved_reports) {
+            match rep {
+                Ok(report) => {
+                    for orig_idx in indices {
+                        results[orig_idx] = Some(classify_solved_item(&entries[orig_idx], &report));
+                    }
+                }
+                Err(err) => {
+                    for orig_idx in indices {
+                        results[orig_idx] = Some(make_skipped_item(&entries[orig_idx], &err));
+                    }
+                }
+            }
+        }
     }
+
+    let items: Vec<CraftStashItem> = results.into_iter().flatten().collect();
 
     // Build per-tab metadata with auto-detected 12 vs 24 quad grid (honoring grid_override)
     let mut tabs: HashMap<String, CraftStashTabMeta> = HashMap::new();
@@ -459,15 +587,22 @@ pub fn run_craft_stash_scan(
     let book = ninja.load_cached_book(&opts.league);
     engine.set_prices(solver_prices_from_book(&book));
 
+    let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
+    let existing_items: Option<HashMap<String, CraftStashItem>> = if !opts.from_cache_only {
+        load_reusable_existing_items(&sheet_path, gbdt_path.as_deref())
+    } else {
+        None
+    };
+
     let mut sheet = evaluate_trade_stash_entries(
         entries,
         &opts.league,
         &cfg.account,
         &cfg.grid_override,
-        &mut engine,
+        &engine,
+        existing_items.as_ref(),
     );
 
-    let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
     sheet
         .save_atomic(&sheet_path)
         .with_context(|| format!("failed to save {}", sheet_path.display()))?;
@@ -478,6 +613,32 @@ pub fn run_craft_stash_scan(
     }
 
     Ok(sheet)
+}
+
+fn path_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Load existing `craft_stash_sheet.json` items for incremental reuse only when `eval_trees_1_0.bin`
+/// has not been updated since the existing sheet was written.
+fn load_reusable_existing_items(
+    sheet_path: &Path,
+    gbdt_path: Option<&Path>,
+) -> Option<HashMap<String, CraftStashItem>> {
+    let sheet_mtime = path_mtime(sheet_path)?;
+    if let Some(gbdt) = gbdt_path
+        && let Some(gbdt_mtime) = path_mtime(gbdt)
+        && gbdt_mtime > sheet_mtime
+    {
+        return None;
+    }
+    let sheet = CraftStashSheet::load(sheet_path).ok()?;
+    let map: HashMap<String, CraftStashItem> = sheet
+        .items
+        .into_iter()
+        .map(|it| (it.id.clone(), it))
+        .collect();
+    (!map.is_empty()).then_some(map)
 }
 
 /// Load `craft_stash_sheet.json` for `league` and merge `craft_stash_done.json` sidecar IDs.
@@ -820,5 +981,99 @@ mod tests {
         assert!(banner.contains("F7 next · Esc clear"));
         assert!(panel.holds(400, 500));
         assert!(!panel.holds(1600, 500));
+    }
+
+    #[test]
+    fn parallel_evaluation_matches_sequential_deterministically_and_respects_cache() {
+        let mut engine = CraftSolverEngine::from_parts(
+            None,
+            poe2_craft_solver::Poe2Db::empty(),
+            SolverPrices::default(),
+        );
+
+        let entries: Vec<TradeStashEntry> = (0..12)
+            .map(|i| TradeStashEntry {
+                id: format!("item-{i:02}"),
+                tab: if i % 2 == 0 { "Wisdom1" } else { "Wisdom2" }.into(),
+                x: (i % 6) as u32 * 2,
+                y: (i / 6) as u32 * 2,
+                w: 2,
+                h: 2,
+                price_tag: "999 wisdom".into(),
+                name: if i % 3 == 0 {
+                    String::new()
+                } else {
+                    format!("Storm Stride {i}")
+                },
+                base_type: "Sekhema Sandals".into(),
+                rarity: if i % 3 == 0 { "Normal" } else { "Rare" }.into(),
+                ilvl: 82,
+                item_text: if i % 3 == 0 {
+                    "Item Class: Boots\nRarity: Normal\nSekhema Sandals\n--------\nItem Level: 82"
+                        .into()
+                } else {
+                    format!(
+                        "Item Class: Boots\nRarity: Rare\nStorm Stride {i}\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield"
+                    )
+                },
+            })
+            .collect();
+
+        // Sequential reference evaluation
+        let seq_items: Vec<CraftStashItem> = entries
+            .iter()
+            .map(|e| match engine.solve_item(&e.item_text, 2, false) {
+                Ok(report) => classify_solved_item(e, &report),
+                Err(err) => panic!("unexpected solve error: {err}"),
+            })
+            .collect();
+
+        // Parallel evaluation without cache
+        let par_sheet = evaluate_trade_stash_entries(
+            entries.clone(),
+            "Conquerors of Wraeclast",
+            "TestExile#1234",
+            &HashMap::new(),
+            &engine,
+            None,
+        );
+        assert_eq!(par_sheet.items.len(), seq_items.len());
+        for (par, seq) in par_sheet.items.iter().zip(&seq_items) {
+            assert_eq!(par.id, seq.id);
+            assert_eq!(par.verdict, seq.verdict);
+            assert_eq!(par.orb_bucket, seq.orb_bucket);
+            assert_eq!(par.short_tag, seq.short_tag);
+            assert_eq!(par.best_move, seq.best_move);
+            assert!((par.opt_ev_d - seq.opt_ev_d).abs() < 1e-9);
+            assert!((par.net_gain_d - seq.net_gain_d).abs() < 1e-9);
+        }
+
+        // Unchanged-ID cache reuse (with a sentinel verdict + moved slot coords)
+        let mut cached_map = HashMap::new();
+        let mut sentinel = par_sheet.items[0].clone();
+        sentinel.summary_line = "CACHED_SENTINEL".into();
+        sentinel.x = 99;
+        cached_map.insert(sentinel.id.clone(), sentinel);
+
+        let mut moved_entries = entries.clone();
+        moved_entries[0].x = 4;
+        moved_entries[0].y = 6;
+        moved_entries[0].tab = "MovedTab".into();
+
+        let cached_sheet = evaluate_trade_stash_entries(
+            moved_entries,
+            "Conquerors of Wraeclast",
+            "TestExile#1234",
+            &HashMap::new(),
+            &engine,
+            Some(&cached_map),
+        );
+        // Item 0 reused the cached solve result while updating live stash coords
+        assert_eq!(cached_sheet.items[0].summary_line, "CACHED_SENTINEL");
+        assert_eq!(cached_sheet.items[0].tab, "MovedTab");
+        assert_eq!((cached_sheet.items[0].x, cached_sheet.items[0].y), (4, 6));
+        // Remaining items solved fresh and match sequential output
+        assert_eq!(cached_sheet.items[1].id, seq_items[1].id);
+        assert_eq!(cached_sheet.items[1].summary_line, seq_items[1].summary_line);
     }
 }

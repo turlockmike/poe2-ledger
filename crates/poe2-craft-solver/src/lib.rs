@@ -284,7 +284,51 @@ impl CraftSolverEngine {
             self.pool_cache.insert(cache_key.clone(), built);
         }
         let (pools, unk_weights) = self.pool_cache.get(&cache_key).unwrap();
+        self.solve_parsed_with_pools(parsed, root, meta, pools, *unk_weights, depth, include_mdp)
+    }
 
+    /// Solve a pasted PoE2 item using an immutable `&self` reference and a caller-owned
+    /// thread-local pool cache. Enables lock-free parallel batch solving across `std::thread::scope`
+    /// without cloning `GbdtBank` or `Poe2Db`.
+    pub fn solve_item_with_pool_cache(
+        &self,
+        item_text: &str,
+        depth: u8,
+        include_mdp: bool,
+        local_pool_cache: &mut HashMap<(String, u8), (ModPools, usize)>,
+    ) -> Result<SolveReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        let (root, meta) = state_from_parsed(&parsed);
+
+        let cache_key = (parsed.slot_key.clone(), meta.ilvl);
+        if let Some((pools, unk_weights)) = self.pool_cache.get(&cache_key) {
+            return self.solve_parsed_with_pools(
+                parsed,
+                root,
+                meta,
+                pools,
+                *unk_weights,
+                depth,
+                include_mdp,
+            );
+        }
+        let (pools, unk_weights) = local_pool_cache
+            .entry(cache_key)
+            .or_insert_with(|| self.poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl));
+        self.solve_parsed_with_pools(parsed, root, meta, pools, *unk_weights, depth, include_mdp)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_parsed_with_pools(
+        &self,
+        parsed: ParsedItem,
+        root: CraftState,
+        meta: ItemMeta,
+        pools: &ModPools,
+        unk_weights: usize,
+        depth: u8,
+        include_mdp: bool,
+    ) -> Result<SolveReport, String> {
         // Normal items don't decrement depth on TRANSMUTE/AUGMENT, so depth=3 expands depth-5 (760k+ states, ~15s).
         // Cap Normal expectimax at depth=2 (effectively 4-ply through Magic->Rare) while MDP runs infinite horizon in <0.2s.
         let eff_depth = if root.is_normal() { depth.min(2) } else { depth };
@@ -353,7 +397,7 @@ impl CraftSolverEngine {
             es_g,
             es_p,
             &self.prices,
-            *unk_weights,
+            unk_weights,
         ));
 
         let x = build_feature_vec(&root, &meta);
@@ -402,7 +446,7 @@ impl CraftSolverEngine {
             current_value_d: exp.current_value_d,
             current_floor_q30_d: exp.current_floor_q30_d,
             current_median_q50_d: exp.current_median_q50_d,
-            unk_poe2db_weights: *unk_weights,
+            unk_poe2db_weights: unk_weights,
             depth,
             states_evaluated: exp.states_evaluated,
             elapsed_ms: exp.elapsed_ms,
