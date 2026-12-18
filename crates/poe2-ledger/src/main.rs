@@ -985,6 +985,7 @@ fn run_hud_worker(
                             account_override: None,
                             currency_override: None,
                             prices_override: None,
+                            from_cache_only: false,
                         };
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-craft-stash-scan".into())

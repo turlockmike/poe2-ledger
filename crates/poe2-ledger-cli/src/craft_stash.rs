@@ -51,6 +51,9 @@ pub struct CraftStashArgs {
     /// Run a live Trade2 Wisdom-tab buyout scan + craft solver pass and save `craft_stash_sheet.json`.
     #[arg(long)]
     pub refresh: bool,
+    /// Re-evaluate cached Wisdom items from `craft_stash_item_cache.json` without hitting Trade2.
+    #[arg(long)]
+    pub cached: bool,
     /// Override PoE2 Trade2 account name (e.g. `Account#1234`); defaults to `craft_stash_config.json`.
     #[arg(long)]
     pub account: Option<String>,
@@ -358,7 +361,7 @@ pub fn run_craft_stash(
         None => None,
     };
 
-    let sheet = if args.refresh {
+    let sheet = if args.refresh || args.cached {
         let opts = CraftStashScanOptions {
             league: league.to_string(),
             state_dir: state_dir.to_path_buf(),
@@ -366,6 +369,7 @@ pub fn run_craft_stash(
             account_override: args.account.clone(),
             currency_override: args.currency.clone(),
             prices_override,
+            from_cache_only: args.cached && !args.refresh,
         };
         run_craft_stash_scan(&opts, None)?
     } else {

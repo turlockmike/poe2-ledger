@@ -30,6 +30,7 @@ pub struct CraftStashScanOptions {
     pub account_override: Option<String>,
     pub currency_override: Option<String>,
     pub prices_override: Option<Vec<u32>>,
+    pub from_cache_only: bool,
 }
 
 /// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
@@ -257,10 +258,16 @@ pub fn evaluate_trade_stash_entries(
     let cpd = engine.prices().cpd;
     let mut items = Vec::with_capacity(entries.len());
 
-    for entry in &entries {
+    let total_entries = entries.len();
+    for (idx, entry) in entries.iter().enumerate() {
         let is_normal = entry.rarity.eq_ignore_ascii_case("normal");
-        let depth = if is_normal { 2 } else { 3 };
+        // Depth-2 batch triage avoids Magic/Rare depth-3 state-space blowups while
+        // keeping Normal MDP exact; clicking "Open in Craft Lab" runs full depth-3 + MDP.
+        let depth = 2;
         let include_mdp = is_normal;
+        if idx > 0 && idx % 25 == 0 {
+            eprintln!("[craft-stash] evaluated {idx}/{total_entries} items...");
+        }
 
         let item = match engine.solve_item(&entry.item_text, depth, include_mdp) {
             Ok(report) => classify_solved_item(entry, &report),
@@ -382,15 +389,6 @@ pub fn run_craft_stash_scan(
         );
     }
 
-    let owned_trade;
-    let client = match trade {
-        Some(t) => t,
-        None => {
-            owned_trade = TradeClient::new();
-            &owned_trade
-        }
-    };
-
     let item_cache_path =
         league_state_dir(&opts.state_dir, &opts.league).join("craft_stash_item_cache.json");
     let mut item_cache: HashMap<String, TradeStashEntry> = std::fs::read_to_string(&item_cache_path)
@@ -398,28 +396,50 @@ pub fn run_craft_stash_scan(
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
-    let entries = client
-        .fetch_account_buyout_stash_cached(
-            &opts.league,
-            &cfg.account,
-            &cfg.currency,
-            &cfg.prices,
-            &mut item_cache,
-        )
-        .context("Trade2 Wisdom-tab buyout scan failed")?;
+    let entries = if opts.from_cache_only {
+        if item_cache.is_empty() {
+            bail!(
+                "No cached Wisdom items found at {}. Run `pcb craft-stash --refresh` first.",
+                item_cache_path.display()
+            );
+        }
+        let mut cached: Vec<TradeStashEntry> = item_cache.values().cloned().collect();
+        cached.sort_by(|a, b| a.tab.cmp(&b.tab).then_with(|| (a.y, a.x).cmp(&(b.y, b.x))));
+        cached
+    } else {
+        let owned_trade;
+        let client = match trade {
+            Some(t) => t,
+            None => {
+                owned_trade = TradeClient::new();
+                &owned_trade
+            }
+        };
 
-    // Keep only current live IDs + persist cache atomically so unchanged items skip /fetch on rescan.
-    let active_ids: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-    item_cache.retain(|k, _| active_ids.contains(k.as_str()));
-    if let Ok(bytes) = serde_json::to_vec(&item_cache) {
-        if let Some(parent) = item_cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        let fetched = client
+            .fetch_account_buyout_stash_cached(
+                &opts.league,
+                &cfg.account,
+                &cfg.currency,
+                &cfg.prices,
+                &mut item_cache,
+            )
+            .context("Trade2 Wisdom-tab buyout scan failed")?;
+
+        // Keep only current live IDs + persist cache atomically so unchanged items skip /fetch on rescan.
+        let active_ids: HashSet<&str> = fetched.iter().map(|e| e.id.as_str()).collect();
+        item_cache.retain(|k, _| active_ids.contains(k.as_str()));
+        if let Ok(bytes) = serde_json::to_vec(&item_cache) {
+            if let Some(parent) = item_cache_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let tmp = item_cache_path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &item_cache_path);
+            }
         }
-        let tmp = item_cache_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &item_cache_path);
-        }
-    }
+        fetched
+    };
 
     let gbdt_path = resolve_solver_artifact(
         &opts.state_dir,
