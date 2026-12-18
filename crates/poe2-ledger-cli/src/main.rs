@@ -1,12 +1,18 @@
-//! `poe2-ledger-cli`: Offline PoE2 stash-screenshot analyzer, HUD simulator, poe.ninja price
-//! fetcher, Trade2 `status: securable` price checker, `runs.jsonl` session profit reporter,
-//! `craft-solve` Expectimax/MDP crafting solver, and `merchant` 12x12 reprice + playbook desk.
+//! `pcb` (`poe2-ledger-cli`): PoE2 Crafting Bench CLI — Expectimax/MDP crafting solver,
+//! exact crafting odds / ilvl sweetspot / Markov chain / Monte Carlo funnel simulator,
+//! 12x12 & 24x24 merchant repricer + craft playbook desk, poe.ninja price fetcher,
+//! Trade2 `status: securable` price checker, offline stash-screenshot analyzer, and run ledger.
 
+mod craft_sim;
 mod craft_solve;
 mod merchant;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use craft_sim::{
+    FunnelArgs, MarkovArgs, OddsArgs, SweetspotArgs, run_funnel, run_markov, run_odds,
+    run_sweetspot,
+};
 use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
 use merchant::{MerchantArgs, run_merchant};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
@@ -14,13 +20,17 @@ use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
 use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
-use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir, migrate_legacy_app_dir};
+use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser, Debug)]
-#[command(name = "poe2-ledger-cli", version, about = "PoE2 market, stash screenshot, and run-ledger CLI")]
+#[command(
+    name = "pcb",
+    version,
+    about = "PoE2 Crafting Bench CLI (craft solver, simulator, merchant repricer, stash ledger)"
+)]
 struct Cli {
     #[arg(long, default_value = "data")]
     data_dir: PathBuf,
@@ -81,6 +91,7 @@ enum Cmd {
         out_dir: Option<PathBuf>,
     },
     /// Solve optimal PoE2 1.0 crafting moves for an item via `poe2-craft-solver` (GBDT + Expectimax + optional MDP).
+    #[command(alias = "solve")]
     CraftSolve {
         /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
         #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
@@ -104,7 +115,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect Merchant Tab reprice map (12x12 ASCII grid + actionable cuts) and optional Craft Playbook.
+    /// Inspect Merchant Tab reprice map (12x12/24x24 ASCII grid + actionable cuts) and optional Craft Playbook.
     Merchant {
         /// League name (defaults to configured active league or "Conquerors of Wraeclast").
         #[arg(long)]
@@ -119,6 +130,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Exact single-step PoE2 1.0 crafting odds, CI tries, mod blocking, and currency costs.
+    Odds(OddsArgs),
+    /// Sweep item levels to find the optimal crafting base ilvl and avoid dilution traps.
+    Sweetspot(SweetspotArgs),
+    /// Solve an absorbing Markov chain `(I - Q)` JSON file and stop-point counterfactuals.
+    Markov(MarkovArgs),
+    /// Run a deterministic Monte Carlo profit-craft batch funnel simulation and optional sensitivity sweep.
+    Funnel(FunnelArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -133,16 +152,19 @@ fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
 }
 
 fn default_state_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let target = base.join("poe2-ledger");
-    let _ = migrate_legacy_app_dir(&base.join("poe2-hud"), &target);
-    target
+    poe2_merchant::paths::resolve_app_data_root()
+}
+
+fn print_output(out: &str) {
+    print!("{out}");
+    if !out.ends_with('\n') {
+        println!();
+    }
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let explicit_state_dir = cli.state_dir.clone();
     let state_dir = cli.state_dir.unwrap_or_else(default_state_dir);
 
     match cli.cmd {
@@ -425,10 +447,7 @@ fn main() -> Result<()> {
                 mdp,
                 json,
             })?;
-            print!("{out}");
-            if !out.ends_with('\n') {
-                println!();
-            }
+            print_output(&out);
         }
         Cmd::Merchant {
             league,
@@ -439,16 +458,37 @@ fn main() -> Result<()> {
             let lg = resolve_league(league, &state_dir);
             let out = run_merchant(&MerchantArgs {
                 league: lg,
-                state_dir,
+                state_dir: explicit_state_dir,
                 data_dir: cli.data_dir,
                 tab,
                 playbook,
                 json,
             })?;
-            print!("{out}");
-            if !out.ends_with('\n') {
-                println!();
-            }
+            print_output(&out);
+        }
+        Cmd::Odds(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_odds(
+                &args,
+                &lg,
+                explicit_state_dir.as_deref(),
+                &state_dir,
+                &cli.data_dir,
+            )?;
+            print_output(&out);
+        }
+        Cmd::Sweetspot(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_sweetspot(&args, &lg, explicit_state_dir.as_deref(), &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::Markov(args) => {
+            let out = run_markov(&args)?;
+            print_output(&out);
+        }
+        Cmd::Funnel(args) => {
+            let out = run_funnel(&args)?;
+            print_output(&out);
         }
     }
     Ok(())
@@ -488,11 +528,12 @@ fn draw_rect_outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_sim::{GradeArg, MechanicArg, SideArg};
 
     #[test]
     fn parse_craft_solve_defaults_and_flags() {
         let cli = Cli::try_parse_from([
-            "poe2-ledger-cli",
+            "pcb",
             "--state-dir",
             "/tmp/state",
             "craft-solve",
@@ -531,9 +572,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_craft_solve_default_depth_and_clipboard() {
-        let cli = Cli::try_parse_from(["poe2-ledger-cli", "craft-solve", "--clipboard"])
-            .expect("parse craft-solve --clipboard");
+    fn parse_solve_alias_maps_to_craft_solve() {
+        let cli = Cli::try_parse_from(["pcb", "solve", "--clipboard", "--mdp"])
+            .expect("parse pcb solve alias");
         match cli.cmd {
             Cmd::CraftSolve {
                 file,
@@ -548,7 +589,7 @@ mod tests {
                 assert!(!stdin);
                 assert!(clipboard);
                 assert_eq!(depth, 3);
-                assert!(!mdp);
+                assert!(mdp);
                 assert!(!json);
             }
             other => panic!("unexpected command: {other:?}"),
@@ -557,20 +598,14 @@ mod tests {
 
     #[test]
     fn parse_craft_solve_rejects_conflicting_inputs() {
-        let res = Cli::try_parse_from([
-            "poe2-ledger-cli",
-            "craft-solve",
-            "--file",
-            "a.txt",
-            "--stdin",
-        ]);
+        let res = Cli::try_parse_from(["pcb", "craft-solve", "--file", "a.txt", "--stdin"]);
         assert!(res.is_err());
     }
 
     #[test]
     fn parse_merchant_args() {
         let cli = Cli::try_parse_from([
-            "poe2-ledger-cli",
+            "pcb",
             "merchant",
             "--league",
             "Conquerors of Wraeclast",
@@ -591,6 +626,205 @@ mod tests {
                 assert_eq!(tab.as_deref(), Some("Boots"));
                 assert!(playbook);
                 assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_odds_args_all_flags() {
+        let cli = Cli::try_parse_from([
+            "pcb",
+            "odds",
+            "--slot",
+            "Boots (INT)",
+            "--target",
+            "MovementVelocity",
+            "--ilvl",
+            "82",
+            "--grade",
+            "greater",
+            "--mechanic",
+            "exalt",
+            "--side",
+            "prefix",
+            "--block",
+            "IncreasedLife",
+            "--block",
+            "IncreasedMana",
+            "--two-draw",
+            "--cost-div",
+            "0.25",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--poe2db",
+            "poe2db_1_0.json",
+            "--json",
+        ])
+        .expect("parse pcb odds");
+
+        match cli.cmd {
+            Cmd::Odds(args) => {
+                assert_eq!(args.slot, "Boots (INT)");
+                assert_eq!(args.target, vec!["MovementVelocity"]);
+                assert_eq!(args.ilvl, 82);
+                assert_eq!(args.grade, Some(GradeArg::Greater));
+                assert_eq!(args.mechanic, MechanicArg::Exalt);
+                assert_eq!(args.side, SideArg::Prefix);
+                assert_eq!(args.block, vec!["IncreasedLife", "IncreasedMana"]);
+                assert!(args.two_draw);
+                assert_eq!(args.cost_div, Some(0.25));
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert_eq!(args.poe2db, Some(PathBuf::from("poe2db_1_0.json")));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_odds_grade_and_mechanic_variants() {
+        for (grade_str, expected_grade) in [
+            ("normal", GradeArg::Normal),
+            ("greater", GradeArg::Greater),
+            ("perfect", GradeArg::Perfect),
+            ("forgemark", GradeArg::Forgemark),
+            ("ancient", GradeArg::Ancient),
+        ] {
+            let cli = Cli::try_parse_from([
+                "pcb",
+                "odds",
+                "--slot",
+                "Ring",
+                "--target",
+                "FireResistance",
+                "--grade",
+                grade_str,
+            ])
+            .expect("parse grade variant");
+            match cli.cmd {
+                Cmd::Odds(a) => assert_eq!(a.grade, Some(expected_grade)),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+
+        for (mech_str, expected_mech) in [
+            ("exalt", MechanicArg::Exalt),
+            ("desecrate", MechanicArg::Desecrate),
+            ("forgemark", MechanicArg::Forgemark),
+            ("essence", MechanicArg::Essence),
+            ("bloodvial", MechanicArg::Bloodvial),
+        ] {
+            let cli = Cli::try_parse_from([
+                "pcb",
+                "odds",
+                "--slot",
+                "Ring",
+                "--target",
+                "FireResistance",
+                "--mechanic",
+                mech_str,
+            ])
+            .expect("parse mechanic variant");
+            match cli.cmd {
+                Cmd::Odds(a) => assert_eq!(a.mechanic, expected_mech),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_sweetspot_args() {
+        let cli = Cli::try_parse_from([
+            "pcb",
+            "sweetspot",
+            "--slot",
+            "Boots (INT)",
+            "--target",
+            "MovementVelocity",
+            "--side",
+            "prefix",
+            "--max-ilvl",
+            "82",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb sweetspot");
+        match cli.cmd {
+            Cmd::Sweetspot(args) => {
+                assert_eq!(args.slot, "Boots (INT)");
+                assert_eq!(args.target, vec!["MovementVelocity"]);
+                assert_eq!(args.side, SideArg::Prefix);
+                assert_eq!(args.max_ilvl, 82);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_markov_args() {
+        let cli = Cli::try_parse_from([
+            "pcb",
+            "markov",
+            "--file",
+            "chain.json",
+            "--stop-state",
+            "MID",
+            "--json",
+        ])
+        .expect("parse pcb markov");
+        match cli.cmd {
+            Cmd::Markov(args) => {
+                assert_eq!(args.file, PathBuf::from("chain.json"));
+                assert_eq!(args.stop_state.as_deref(), Some("MID"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_funnel_args_defaults_and_flags() {
+        let defaults = Cli::try_parse_from(["pcb", "funnel", "--file", "recipe.json"])
+            .expect("parse pcb funnel defaults");
+        match defaults.cmd {
+            Cmd::Funnel(args) => {
+                assert_eq!(args.file, PathBuf::from("recipe.json"));
+                assert_eq!(args.trials, 10_000);
+                assert_eq!(args.batch, 20);
+                assert_eq!(args.seed, 42);
+                assert!(!args.sensitivity);
+                assert!(!args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let custom = Cli::try_parse_from([
+            "pcb",
+            "funnel",
+            "--file",
+            "recipe.json",
+            "--trials",
+            "5000",
+            "--batch",
+            "15",
+            "--seed",
+            "99",
+            "--sensitivity",
+            "--json",
+        ])
+        .expect("parse pcb funnel custom");
+        match custom.cmd {
+            Cmd::Funnel(args) => {
+                assert_eq!(args.file, PathBuf::from("recipe.json"));
+                assert_eq!(args.trials, 5_000);
+                assert_eq!(args.batch, 15);
+                assert_eq!(args.seed, 99);
+                assert!(args.sensitivity);
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }

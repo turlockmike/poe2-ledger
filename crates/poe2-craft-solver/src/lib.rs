@@ -21,15 +21,19 @@ pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
     build_visual_plan, parse_poe2_item, resolve_slot_key, state_from_parsed,
 };
-pub use poe2db::{ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb};
+pub use poe2db::{
+    BloodmarkMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb,
+};
 pub use solver::{
-    Action, ActionOutcome, ExpectimaxOutput, MdpSummary, ModPools, ParetoMove, PoolEntry,
-    RawRankedLine, RiskRollout, SolverPrices, run_expectimax, run_mdp,
+    Action, ActionOutcome, EssenceCap, ExpectimaxOutput, GreaterEssenceCap, GreaterEssenceKind,
+    MdpSummary, ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities,
+    SolverPrices, run_expectimax, run_mdp,
 };
 pub use state::{
-    CraftState, ItemMeta, ModToken, build_feature_vec, eval_gbdt, eval_piecewise,
-    eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, projected_defences,
-    projected_es, slot_category, slot_key_to_id, slot_key_to_short, slot_max_ps, slot_short_to_id,
+    CraftState, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE,
+    build_feature_vec, eval_gbdt, eval_piecewise, eval_state_quantiles, family_name_to_id,
+    is_attack_weapon_slot, projected_defences, projected_es, slot_category, slot_key_to_id,
+    slot_key_to_short, slot_max_ps, slot_short_to_id,
 };
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.

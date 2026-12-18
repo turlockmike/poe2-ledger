@@ -3988,7 +3988,9 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "poe2-craft-solver",
  "poe2-cv",
+ "poe2-merchant",
  "rayon",
  "serde",
  "serde_json",
@@ -3996,6 +3998,15 @@ dependencies = [
  "tracing",
  "ttf-parser",
  "ureq",
+]
+
+[[package]]
+name = "poe2-craft-sim"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "poe2-craft-solver",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4026,8 +4037,10 @@ dependencies = [
  "gpui",
  "image",
  "poe2-core",
+ "poe2-craft-sim",
  "poe2-craft-solver",
  "poe2-cv",
+ "poe2-merchant",
  "poe2-win",
  "serde",
  "serde_json",
@@ -4046,12 +4059,23 @@ dependencies = [
  "arboard",
  "clap",
  "poe2-core",
+ "poe2-craft-sim",
  "poe2-craft-solver",
  "poe2-cv",
+ "poe2-merchant",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "poe2-merchant"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -58,6 +58,16 @@ pub const FLG_DESEC: u8 = 1 << 2;
 pub const FLG_VEILED: u8 = 1 << 3;
 pub const FLG_FM_VEILED: u8 = 1 << 4;
 
+// Canonical item rarity IDs
+pub const RARITY_NORMAL: u8 = 0;
+pub const RARITY_MAGIC: u8 = 1;
+pub const RARITY_RARE: u8 = 2;
+pub const RARITY_UNIQUE: u8 = 3;
+
+const fn default_rarity_rare() -> u8 {
+    RARITY_RARE
+}
+
 // Canonical 20 GBDT slot IDs matching eval_model.SLOT_SHORT_TO_ID
 pub const SLOT_BOOTS: u8 = 0;
 pub const SLOT_GLOVES: u8 = 1;
@@ -137,7 +147,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "Ring" => "ring",
         "Amulet" => "amulet",
         "Quiver" => "quiver",
-        "Wand" | "Talisman" => "wand",
+        "Wand" => "wand",
         "Sceptre" => "sceptre",
         "Staff" => "staff",
         "Bow" => "bow",
@@ -145,7 +155,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "One-Hand Sword" | "Two-Hand Sword" | "One-Hand Axe" | "Two-Hand Axe" | "Dagger"
         | "Claw" => "sword",
         "Spear" => "spear",
-        "Quarterstaff" => "quarterstaff",
+        "Quarterstaff" | "Talisman" => "quarterstaff",
         "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
         "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" => "jewel",
         other => {
@@ -174,13 +184,13 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 "crossbow"
             } else if low.contains("bow") {
                 "bow"
-            } else if low.contains("quarterstaff") {
+            } else if low.contains("quarterstaff") || low.contains("talisman") {
                 "quarterstaff"
             } else if low.contains("staff") || low.contains("staves") {
                 "staff"
             } else if low.contains("sceptre") {
                 "sceptre"
-            } else if low.contains("wand") || low.contains("talisman") {
+            } else if low.contains("wand") {
                 "wand"
             } else if low.contains("spear") {
                 "spear"
@@ -445,6 +455,8 @@ pub struct CraftState {
     pub mods: [u64; 6],
     pub len: u8,
     pub is_magic: bool,
+    #[serde(default = "default_rarity_rare")]
+    pub rarity: u8,
 }
 
 impl CraftState {
@@ -454,7 +466,35 @@ impl CraftState {
             mods: [0; 6],
             len: 0,
             is_magic: false,
+            rarity: RARITY_RARE,
         }
+    }
+
+    #[inline]
+    pub const fn is_normal(&self) -> bool {
+        !self.is_magic && self.rarity == RARITY_NORMAL
+    }
+
+    #[inline]
+    pub const fn is_magic(&self) -> bool {
+        self.is_magic || self.rarity == RARITY_MAGIC
+    }
+
+    #[inline]
+    pub const fn is_rare(&self) -> bool {
+        !self.is_magic && self.rarity == RARITY_RARE
+    }
+
+    #[inline]
+    pub const fn is_unique(&self) -> bool {
+        !self.is_magic && self.rarity == RARITY_UNIQUE
+    }
+
+    #[inline]
+    pub const fn with_rarity(mut self, rarity: u8) -> Self {
+        self.rarity = rarity;
+        self.is_magic = rarity == RARITY_MAGIC;
+        self
     }
 
     #[inline]
@@ -468,8 +508,17 @@ impl CraftState {
     }
 
     #[inline]
+    pub fn as_magic(&self) -> Self {
+        let mut ns = *self;
+        ns.rarity = RARITY_MAGIC;
+        ns.is_magic = true;
+        ns
+    }
+
+    #[inline]
     pub fn as_rare(&self) -> Self {
         let mut ns = *self;
+        ns.rarity = RARITY_RARE;
         ns.is_magic = false;
         ns
     }
@@ -516,6 +565,7 @@ impl CraftState {
     pub fn with_removed(&self, idx: usize) -> Self {
         let mut ns = Self::empty();
         ns.is_magic = self.is_magic;
+        ns.rarity = self.rarity;
         let n = self.len as usize;
         let mut w = 0;
         let mut i = 0;
@@ -537,7 +587,12 @@ impl CraftState {
 
     #[inline]
     pub fn fx_hash(&self) -> u64 {
-        let mut h: u64 = ((self.len as u64) | (if self.is_magic { 0x80 } else { 0 }))
+        let eff_rarity = if self.is_magic {
+            RARITY_MAGIC
+        } else {
+            self.rarity
+        } as u64;
+        let mut h: u64 = ((self.len as u64) | (eff_rarity << 4))
             .wrapping_mul(0x517cc1b727220a95);
         let n = self.len as usize;
         for i in 0..n {
@@ -770,7 +825,7 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
         let m = st.mods[i];
         let f = mod_fam(m);
         let v = mod_val(m) as i32;
-        if mod_side(m) == 0 {
+        if mod_side(m) == 0 || meta.slot_id == SLOT_JEWEL {
             match f {
                 FAM_FLAT_ES => flat_es += v,
                 FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => inc_es += v,
@@ -780,7 +835,8 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                 FAM_PCT_AR => inc_ar += v,
                 _ => {}
             }
-        } else if f == FAM_HORROR {
+        }
+        if mod_side(m) == 1 && f == FAM_HORROR {
             has_horror = true;
         }
     }
@@ -795,7 +851,12 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     } else {
         18
     };
-    let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
+    let q_eff = if meta.corrupted {
+        meta.quality
+    } else {
+        meta.quality.max(20)
+    };
+    let q_mult = 1.0 + (q_eff as f64) * 0.01;
     let rune_inc = (meta.sockets as i32) * per_rune;
 
     if is_attack_weapon_slot(meta.slot_id) && meta.base_es > 0 {
@@ -862,7 +923,11 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
             FAM_ATK_SPEED => x[8] += v,
             FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => x[9] += v,
             FAM_GOOD_CHAOS_RES => x[10] += v,
-            FAM_DESEC_S => x[10] += if v > 0.0 { v } else { 16.0 },
+            FAM_DESEC_S => {
+                let rv = if v > 0.0 { v } else { 15.0 };
+                x[9] += rv;
+                x[10] += rv;
+            }
             FAM_GOOD_INT => x[11] += if v > 0.0 { v } else { 28.0 },
             FAM_GOOD_RARITY => x[12] += v,
             FAM_CHARM_SLOTS => {
@@ -870,26 +935,10 @@ pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] 
                     x[13] = v;
                 }
             }
-            FAM_MINION => {
-                if v > x[14] {
-                    x[14] = v;
-                }
-            }
-            FAM_SPELL_LVL => {
-                if v > x[15] {
-                    x[15] = v;
-                }
-            }
-            FAM_PROJ_LVL => {
-                if v > x[16] {
-                    x[16] = v;
-                }
-            }
-            FAM_MELEE_LVL => {
-                if v > x[17] {
-                    x[17] = v;
-                }
-            }
+            FAM_MINION => x[14] += v,
+            FAM_SPELL_LVL => x[15] += v,
+            FAM_PROJ_LVL => x[16] += v,
+            FAM_MELEE_LVL => x[17] += v,
             FAM_SPELL_DMG => x[18] += v,
             FAM_PHYS_PCT => x[19] += v,
             FAM_FLAT_ATK => x[20] += v,
@@ -916,12 +965,6 @@ pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
             }
             return (((17.50 + base_bonus - 1.50 * ((n_m - 2) as f64)).max(12.0)) * 100.0).round()
                 * 0.01;
-        }
-        if meta.slot_id == SLOT_GLOVES && meta.sockets >= 2 && meta.ilvl >= 80 {
-            if n_m == 1 {
-                return 21.50;
-            }
-            return (((18.50 - 1.50 * ((n_m - 2) as f64)).max(12.5)) * 100.0).round() * 0.01;
         }
         return 2.0;
     }
@@ -1008,7 +1051,7 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
         (v, v)
     };
 
-    if (meta.slot_id == SLOT_BOOTS || meta.slot_id == SLOT_GLOVES)
+    if meta.slot_id == SLOT_BOOTS
         && meta.sockets >= 2
         && !has_horror
         && is_pure_es

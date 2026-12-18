@@ -2,10 +2,10 @@
 //!
 //! Strictly follows Grinding Gear Games' documented OAuth 2.1 Authorization Code Grant with PKCE:
 //! - No client ID is hardcoded; the user supplies their own registered OAuth `client_id` in Settings.
-//! - Uses `poe2-ledger`'s own `User-Agent` header (`OAuth poe2-ledger/<version>`).
+//! - Uses PoE2 Crafting Bench's own `User-Agent` header (`OAuth poe2-crafting-bench/<version>`).
 //! - Receives the authorization callback on a temporary loopback listener (`http://localhost:<port><path>`),
 //!   verifies the CSRF `state` token, exchanges the authorization code with `code_verifier`, and stores
-//!   the token locally in `%LOCALAPPDATA%\poe2-ledger\oauth_token.json`.
+//!   the token locally in `%LOCALAPPDATA%\poe2-crafting-bench\oauth_token.json` (falling back to legacy `%LOCALAPPDATA%\poe2-ledger\`).
 
 use crate::market::atomic_write_json;
 use anyhow::{Context, Result, bail};
@@ -23,7 +23,7 @@ const OAUTH_SCOPE: &str = "account:profile account:characters";
 
 pub fn user_agent() -> String {
     format!(
-        "OAuth poe2-ledger/{} (https://github.com/turlockmike/poe2-ledger)",
+        "OAuth poe2-crafting-bench/{} (https://github.com/turlockmike/poe2-ledger)",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -187,7 +187,7 @@ where
                     let _ = write_html_response(
                         &mut stream,
                         "200 OK",
-                        "<h2>poe2-ledger connected</h2><p>Authorization received. You can close this tab and return to poe2-ledger.</p>",
+                        "<h2>PoE2 Crafting Bench connected</h2><p>Authorization received. You can close this tab and return to PoE2 Crafting Bench.</p>",
                     );
                     break got_code;
                 }
@@ -204,7 +204,7 @@ where
 
 fn write_html_response(stream: &mut impl Write, status: &str, body_html: &str) -> std::io::Result<()> {
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>poe2-ledger OAuth</title>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>PoE2 Crafting Bench OAuth</title>\
          <style>body{{background:#12100d;color:#e5d8bd;font-family:system-ui,sans-serif;padding:40px;max-width:520px;margin:auto;}}</style>\
          </head><body>{body_html}</body></html>"
     );

@@ -1,30 +1,26 @@
-//! Native Rust GPUI (`gpui 0.2.2`) Companion UI for `poe2-ledger`.
+//! Native Rust GPUI (`gpui 0.2.2`) Companion UI for `PoE2 Crafting Bench`.
 //!
-//! Renders all 5 Companion tabs on the GPU (Direct3D 11.1) with zero Chromium/WebView2
-//! child processes, matching the dark-fantasy PoE2 aesthetic and layout craft of the
-//! reference UI while keeping idle/hidden rendering at 0 FPS.
+//! Renders all Companion tabs on the GPU (Direct3D 11.1) with zero Chromium/WebView2
+//! child processes, matching the dark-fantasy PoE2 aesthetic and layout craft while
+//! keeping idle/hidden rendering at 0 FPS.
 
 #![cfg(windows)]
 
-use crate::gpui_charts::{
-    CornerPos, DonutSlice, SplinePoint, build_donut_slices, build_uniform_x_ticks, donut_hit_slice,
-    render_baroque_corner, render_donut_ring_chart, render_eye_icon, render_passive_tree_canvas,
-    render_spline_area_chart, render_split_compare_canvas, spline_hit_index,
-};
+use crate::gpui_charts::{CornerPos, render_baroque_corner, render_split_compare_canvas};
+use crate::gpui_ledger::{ChartRange, StashSortCol, StashViewMode};
 use crate::theme_presets::{
-    COLOR_SWATCHES, DONUT_PALETTE, SIM_ITEMS, add_tier, adjust_tier_threshold, build_theme_payload,
+    COLOR_SWATCHES, SIM_ITEMS, add_tier, adjust_tier_threshold, build_theme_payload,
     built_in_presets, cycle_tier_label, fmt_bytes, fmt_comma_int, fmt_compact_num, fmt_div,
-    fmt_div_signed, fmt_qty, fmt_relative_age, item_monogram, parse_hex_u32, remove_tier,
+    fmt_relative_age, item_monogram, parse_hex_u32, remove_tier,
 };
 use crate::web::{CompanionSnapshot, SettingsUpdatePayload, WebCmd};
-use chrono::{Duration as ChronoDuration, Local, Utc};
 use gpui::{
     AnyElement, Bounds, BoxShadow, ClipboardItem, Context, Div, ElementId, FocusHandle, FontWeight,
     Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
     Pixels, SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative, rgb, rgba,
 };
-use poe2_core::state::{HudTier, MAX_HUD_TIERS, PricedItemCount};
+use poe2_core::state::{HudTier, MAX_HUD_TIERS};
 use poe2_win::input::ScanKey;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -36,77 +32,39 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 // ----------------------------------------------------------------------------- PoE2 Design Tokens
 
-const BG: u32 = 0x0a0908;
-const TOPBAR_BG: u32 = 0x0c0a09;
-const CARD_TOP: u32 = 0x151310;
-const CARD_BOT: u32 = 0x110f0c;
-const CARD_2: u32 = 0x1b1713;
-const RECESS_BG: u32 = 0x0d0b09;
-const BORDER: u32 = 0x32291e;
-const BORDER_HI: u32 = 0x665236;
-const HERO_BDR: u32 = 0x6b5638;
-const GOLD: u32 = 0xc8aa6e;
-const GOLD_HI: u32 = 0xf0d79e;
-const GOLD_DIM: u32 = 0x7f6a44;
-const GOLD_DARK: u32 = 0x2b2318;
-const TEXT: u32 = 0xece6da;
-const TEXT_SOFT: u32 = 0xcfc6b6;
-const MUTED: u32 = 0x93897a;
-const DIM: u32 = 0x6c6356;
-const GREEN: u32 = 0x4df273;
-const RED: u32 = 0xe86868;
-const AMBER: u32 = 0xf0b94a;
-const BLUE: u32 = 0x7ab8e8;
-
-// Strict shared column widths for Snapshot Details (header == every row)
-const COL_STASH_W: f32 = 152.0;
-const COL_QTY_W: f32 = 76.0;
-const COL_UNIT_W: f32 = 108.0;
-const COL_TOTAL_W: f32 = 120.0;
-const COL_MUTE_W: f32 = 46.0;
-
-// Strict shared column widths for Map Runs table
-const RUN_CHEV_W: f32 = 24.0;
-const RUN_TIER_W: f32 = 74.0;
-const RUN_TIME_W: f32 = 72.0;
-const RUN_GROSS_W: f32 = 88.0;
-const RUN_COST_W: f32 = 78.0;
-const RUN_NET_W: f32 = 100.0;
-const RUN_PACE_W: f32 = 96.0;
+pub(crate) const BG: u32 = 0x0a0908;
+pub(crate) const TOPBAR_BG: u32 = 0x0c0a09;
+pub(crate) const CARD_TOP: u32 = 0x151310;
+pub(crate) const CARD_BOT: u32 = 0x110f0c;
+pub(crate) const CARD_2: u32 = 0x1b1713;
+pub(crate) const RECESS_BG: u32 = 0x0d0b09;
+pub(crate) const BORDER: u32 = 0x32291e;
+pub(crate) const BORDER_HI: u32 = 0x665236;
+pub(crate) const HERO_BDR: u32 = 0x6b5638;
+pub(crate) const GOLD: u32 = 0xc8aa6e;
+pub(crate) const GOLD_HI: u32 = 0xf0d79e;
+pub(crate) const GOLD_DIM: u32 = 0x7f6a44;
+pub(crate) const GOLD_DARK: u32 = 0x2b2318;
+pub(crate) const TEXT: u32 = 0xece6da;
+pub(crate) const TEXT_SOFT: u32 = 0xcfc6b6;
+pub(crate) const MUTED: u32 = 0x93897a;
+pub(crate) const DIM: u32 = 0x6c6356;
+pub(crate) const GREEN: u32 = 0x4df273;
+pub(crate) const RED: u32 = 0xe86868;
+pub(crate) const AMBER: u32 = 0xf0b94a;
+pub(crate) const BLUE: u32 = 0x7ab8e8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveTab {
+pub(crate) enum ActiveTab {
+    CraftLab,
+    CraftSim,
+    Merchant,
     Stash,
     Build,
-    CraftLab,
-    Merchant,
     Theme,
     Diag,
     Runs,
     Settings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StashViewMode {
-    List,
-    Stashes,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StashSortCol {
-    Total,
-    Unit,
-    Qty,
-    Name,
-    Stash,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChartRange {
-    All,
-    Day,
-    SixHours,
-    OneHour,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +115,7 @@ struct SnapshotFingerprint {
     oauth_busy: bool,
     oauth_chars_len: usize,
     craft_lab_seq: u64,
+    hud_pob2_upgrade_enabled: bool,
 }
 
 impl SnapshotFingerprint {
@@ -195,6 +154,7 @@ impl SnapshotFingerprint {
             oauth_busy: s.oauth_busy,
             oauth_chars_len: s.oauth_characters.len(),
             craft_lab_seq: s.craft_lab.as_ref().map(|c| c.seq).unwrap_or(0),
+            hud_pob2_upgrade_enabled: s.hud_pob2_upgrade_enabled,
         }
     }
 }
@@ -207,35 +167,37 @@ pub struct LedgerApp {
 
     pub(crate) snap: CompanionSnapshot,
     last_fp: SnapshotFingerprint,
-    active_tab: ActiveTab,
+    pub(crate) active_tab: ActiveTab,
+    last_seen_craft_solved_key: Option<(u64, String)>,
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
+    pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
 
-    // Tab 1: Stash Tracker
-    stash_mode: StashViewMode,
-    sort_col: StashSortCol,
-    sort_asc: bool,
-    chart_range: ChartRange,
-    chart_hover_idx: Option<usize>,
-    chart_bounds: Rc<Cell<Bounds<Pixels>>>,
-    donut_bounds: Rc<Cell<Bounds<Pixels>>>,
-    donut_hover_tab: Option<String>,
-    selected_tab_filter: Option<String>,
-    selected_tier_filter: Option<usize>,
-    show_value_filters: bool,
-    min_total_div: f64,
-    min_unit_div: f64,
-    show_all_rows: bool,
-    show_muted_rows: bool,
-    collapsed_tabs: HashSet<String>,
-    muted_items: HashSet<(String, String)>,
-    search_focus: FocusHandle,
-    search_query: String,
+    // Stash Tracker state (rendered in gpui_ledger.rs)
+    pub(crate) stash_mode: StashViewMode,
+    pub(crate) sort_col: StashSortCol,
+    pub(crate) sort_asc: bool,
+    pub(crate) chart_range: ChartRange,
+    pub(crate) chart_hover_idx: Option<usize>,
+    pub(crate) chart_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) donut_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) donut_hover_tab: Option<String>,
+    pub(crate) selected_tab_filter: Option<String>,
+    pub(crate) selected_tier_filter: Option<usize>,
+    pub(crate) show_value_filters: bool,
+    pub(crate) min_total_div: f64,
+    pub(crate) min_unit_div: f64,
+    pub(crate) show_all_rows: bool,
+    pub(crate) show_muted_rows: bool,
+    pub(crate) collapsed_tabs: HashSet<String>,
+    pub(crate) muted_items: HashSet<(String, String)>,
+    pub(crate) search_focus: FocusHandle,
+    pub(crate) search_query: String,
 
-    // Tab 2: HUD Colors & Thresholds
+    // Tab: HUD Colors & Thresholds
     expanded_color_tier: Option<usize>,
 
-    // Tab 3: Screenshots & Diag
+    // Tab: Screenshots & Diag
     diag_mode: DiagViewMode,
     diag_loaded_seq: u64,
     diag_hud_image: Option<Arc<Image>>,
@@ -252,20 +214,20 @@ pub struct LedgerApp {
     lightbox_actual_size: bool,
     lightbox_focus: FocusHandle,
 
-    // Tab 4: Map Runs
-    expanded_run_id: Option<String>,
+    // Map Runs state (rendered in gpui_maps.rs)
+    pub(crate) expanded_run_id: Option<String>,
 
-    // Tab 2 (Build & Sim) & Tab 6 (Settings OAuth/PoB2 inputs)
-    build_code_focus: FocusHandle,
-    build_code_buf: String,
-    oauth_client_id_focus: FocusHandle,
-    oauth_client_id_buf: String,
-    oauth_port_focus: FocusHandle,
-    oauth_port_buf: String,
-    oauth_path_focus: FocusHandle,
-    oauth_path_buf: String,
-    pob2_exe_focus: FocusHandle,
-    pob2_exe_buf: String,
+    // Build & Settings OAuth/PoB2 inputs (rendered in gpui_build.rs & Settings)
+    pub(crate) build_code_focus: FocusHandle,
+    pub(crate) build_code_buf: String,
+    pub(crate) oauth_client_id_focus: FocusHandle,
+    pub(crate) oauth_client_id_buf: String,
+    pub(crate) oauth_port_focus: FocusHandle,
+    pub(crate) oauth_port_buf: String,
+    pub(crate) oauth_path_focus: FocusHandle,
+    pub(crate) oauth_path_buf: String,
+    pub(crate) pob2_exe_focus: FocusHandle,
+    pub(crate) pob2_exe_buf: String,
 
     // Transient bottom-right gilded toast
     toast: Option<(String, u32, Instant)>,
@@ -346,6 +308,11 @@ impl LedgerApp {
             }
         });
 
+        let initial_craft_solved_key = initial_snap
+            .craft_lab
+            .as_ref()
+            .and_then(|c| c.history.first().map(|h| (h.id, h.at_utc.clone())));
+
         Self {
             snap_shared,
             item_icons,
@@ -353,8 +320,10 @@ impl LedgerApp {
             cmd_tx,
             snap: initial_snap,
             last_fp: initial_fp,
-            active_tab: ActiveTab::Stash,
+            active_tab: ActiveTab::CraftLab,
+            last_seen_craft_solved_key: initial_craft_solved_key,
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
+            sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
             stash_mode: StashViewMode::List,
             sort_col: StashSortCol::Total,
@@ -427,7 +396,15 @@ impl LedgerApp {
 
     fn apply_snapshot(&mut self, latest: CompanionSnapshot) {
         let diag_changed = latest.diag_seq != self.snap.diag_seq;
+        let new_solved_key = latest
+            .craft_lab
+            .as_ref()
+            .and_then(|c| c.history.first().map(|h| (h.id, h.at_utc.clone())));
         self.snap = latest;
+        if new_solved_key.is_some() && new_solved_key != self.last_seen_craft_solved_key {
+            self.last_seen_craft_solved_key = new_solved_key;
+            self.active_tab = ActiveTab::CraftLab;
+        }
         if diag_changed && self.active_tab == ActiveTab::Diag {
             self.reload_diag_assets(true);
             self.show_toast("Diagnostic screenshot captured", GOLD);
@@ -508,7 +485,7 @@ impl LedgerApp {
         cx.notify();
     }
 
-    fn push_settings(
+    pub(crate) fn push_settings(
         &mut self,
         payload: SettingsUpdatePayload,
         toast_msg: Option<&str>,
@@ -554,7 +531,7 @@ impl LedgerApp {
         cx.notify();
     }
 
-    fn current_settings_payload(&self) -> SettingsUpdatePayload {
+    pub(crate) fn current_settings_payload(&self) -> SettingsUpdatePayload {
         let s = &self.snap.settings;
         SettingsUpdatePayload {
             league: self.snap.league.clone(),
@@ -582,7 +559,7 @@ impl LedgerApp {
         }
     }
 
-    fn icon_raw(&self, item_name: &str, size_px: f32) -> AnyElement {
+    pub(crate) fn icon_raw(&self, item_name: &str, size_px: f32) -> AnyElement {
         if let Some(path) = self.item_icons.get(item_name)
             && path.is_file()
         {
@@ -607,7 +584,7 @@ impl LedgerApp {
         }
     }
 
-    fn icon_framed(&self, item_name: &str, box_px: f32) -> AnyElement {
+    pub(crate) fn icon_framed(&self, item_name: &str, box_px: f32) -> AnyElement {
         div()
             .w(px(box_px))
             .h(px(box_px))
@@ -623,7 +600,7 @@ impl LedgerApp {
             .into_any_element()
     }
 
-    fn div_icon(&self, size_px: f32) -> AnyElement {
+    pub(crate) fn div_icon(&self, size_px: f32) -> AnyElement {
         self.icon_raw("Divine Orb", size_px)
     }
 
@@ -688,7 +665,7 @@ impl LedgerApp {
                                             .text_size(px(13.5))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(GOLD_HI))
-                                            .child("poe2-ledger"),
+                                            .child("PoE2 Crafting Bench"),
                                     ),
                             )
                             .child(status_pill(
@@ -788,21 +765,25 @@ impl LedgerApp {
 
     fn render_hero_frame(&self, cx: &mut Context<Self>) -> Div {
         let (title, subtitle) = match self.active_tab {
+            ActiveTab::CraftLab => (
+                "Craft Lab",
+                "PoE2 1.0 Expectimax + Infinite-Horizon MDP crafting advisor with interactive mod targets and risk rollouts.",
+            ),
+            ActiveTab::CraftSim => (
+                "Craft Sim",
+                "Exact PoE2 1.0 crafting odds, 63/80/90% CI tries, ilvl dilution-trap sweetspots, and Monte Carlo profit funnels.",
+            ),
+            ActiveTab::Merchant => (
+                "Merchant & Playbook",
+                "Visual 12×12 Merchant Tab reprice map with one-click copy & completion tracking, plus Craft Playbook cards.",
+            ),
             ActiveTab::Stash => (
                 "Stash Tracker",
                 "Track your stash wealth over time, category breakdown, and live priced stacks.",
             ),
             ActiveTab::Build => (
-                "Build & Ctrl+C Upgrade Sim",
-                "Inspect your active PoE2 character, equipped gear, passive tree, and live Ctrl+C upgrade sims.",
-            ),
-            ActiveTab::CraftLab => (
-                "Craft Lab",
-                "PoE2 1.0 Expectimax + Infinite-Horizon MDP crafting advisor with interactive mod targets and risk rollouts.",
-            ),
-            ActiveTab::Merchant => (
-                "Merchant & Playbook",
-                "Visual 12×12 Merchant Tab reprice map with one-click copy & completion tracking, plus Craft Playbook cards.",
+                "Build & PoB2 Sim",
+                "Inspect your active PoE2 character, equipped gear, passive tree, and optional PoB2 Ctrl+C upgrade sims.",
             ),
             ActiveTab::Theme => (
                 "HUD Colors & Thresholds",
@@ -823,10 +804,11 @@ impl LedgerApp {
         };
 
         let tabs = [
+            (ActiveTab::CraftLab, "Craft Lab", None),
+            (ActiveTab::CraftSim, "Craft Sim", None),
+            (ActiveTab::Merchant, "Merchant", None),
             (ActiveTab::Stash, "Stash", None),
             (ActiveTab::Build, "Build & Sim", None),
-            (ActiveTab::CraftLab, "Craft Lab", None),
-            (ActiveTab::Merchant, "Merchant", None),
             (ActiveTab::Theme, "HUD Theme", None),
             (ActiveTab::Diag, "Diagnostics", None),
             (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
@@ -969,1419 +951,6 @@ impl LedgerApp {
                                     .text_color(rgb(MUTED))
                                     .child(subtitle),
                             ),
-                    ),
-            )
-    }
-
-    // ------------------------------------------------------------------------- Tab 1: Stash Tracker
-
-    fn render_stash_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let tiers = self.snap.theme.effective_tiers();
-        let mut tabs_sorted: Vec<(&String, &poe2_core::state::StashTabState)> =
-            self.snap.state.stash.iter().collect();
-        tabs_sorted.sort_by(|a, b| b.1.total_div.total_cmp(&a.1.total_div));
-
-        // Assign stable PoE2 muted jewel color per non-empty tab
-        let mut tab_colors: HashMap<String, u32> = HashMap::new();
-        let mut donut_input: Vec<(String, f64, u32)> = Vec::new();
-        let mut all_rows: Vec<(String, PricedItemCount)> = Vec::new();
-        let mut grand_unmuted_div = 0.0f64;
-
-        let mut color_idx = 0usize;
-        for (kind, tab_state) in &tabs_sorted {
-            let mut t_unmuted = 0.0f64;
-            for item in &tab_state.items {
-                if !self.muted_items.contains(&((*kind).clone(), item.name.clone())) {
-                    t_unmuted += item.total_div;
-                }
-                all_rows.push(((*kind).clone(), item.clone()));
-            }
-            grand_unmuted_div += t_unmuted;
-            let col = DONUT_PALETTE[color_idx % DONUT_PALETTE.len()];
-            tab_colors.insert((*kind).clone(), col);
-            if t_unmuted > 1e-6 {
-                donut_input.push(((*kind).clone(), t_unmuted, col));
-                color_idx += 1;
-            }
-        }
-        let slices = build_donut_slices(&donut_input);
-
-        // 1. Top 2-column chart grid (1.06fr Spline | 0.94fr Donut)
-        let spline_card = self.render_spline_card(grand_unmuted_div, cx);
-        let donut_card = self.render_donut_card(slices, grand_unmuted_div, cx);
-        let top_grid = div()
-            .flex()
-            .gap(px(16.0))
-            .child(div().flex_grow().min_w_0().w(px(540.0)).child(spline_card))
-            .child(div().flex_grow().min_w_0().w(px(480.0)).child(donut_card));
-
-        // 2. Snapshot Details table
-        let details_card = self.render_snapshot_details(all_rows, &tab_colors, &tiers, window, cx);
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(top_grid)
-            .child(details_card)
-    }
-
-    fn render_spline_card(&self, current_total: f64, cx: &mut Context<Self>) -> Div {
-        let now = Utc::now();
-        let cutoff = match self.chart_range {
-            ChartRange::All => None,
-            ChartRange::Day => Some(now - ChronoDuration::hours(24)),
-            ChartRange::SixHours => Some(now - ChronoDuration::hours(6)),
-            ChartRange::OneHour => Some(now - ChronoDuration::hours(1)),
-        };
-
-        let raw_pts: Vec<(chrono::DateTime<Utc>, f64)> = self
-            .snap
-            .history
-            .iter()
-            .filter(|p| cutoff.is_none_or(|c| p.timestamp >= c))
-            .map(|p| (p.timestamp, p.total_div))
-            .collect();
-
-        let (spline_pts, x_ticks) = build_spline_points_and_ticks(&raw_pts, self.chart_range);
-        let (delta_div, delta_pct) = if raw_pts.len() >= 2 {
-            let first = raw_pts.first().unwrap().1;
-            let last = raw_pts.last().unwrap().1;
-            let d = last - first;
-            let pct = if first.abs() > 1e-6 {
-                (d / first) * 100.0
-            } else {
-                0.0
-            };
-            (Some(d), Some(pct))
-        } else {
-            (None, None)
-        };
-
-        let ex_equiv = if self.snap.ex_per_div > 0.0 {
-            format!("≈ {} ex", fmt_comma_int((current_total * self.snap.ex_per_div).round() as i64))
-        } else {
-            String::new()
-        };
-
-        let ranges = [
-            (ChartRange::All, "All"),
-            (ChartRange::Day, "24h"),
-            (ChartRange::SixHours, "6h"),
-            (ChartRange::OneHour, "1h"),
-        ];
-
-        let pts_for_move = spline_pts.clone();
-        let bounds_for_move = Rc::clone(&self.chart_bounds);
-
-        poe_card()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(card_heading("Stash Value Over Time"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(20.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT))
-                                                    .child(fmt_div(current_total)),
-                                            )
-                                            .child(self.div_icon(18.0)),
-                                    )
-                                    .when_some(delta_div, |d, dv| {
-                                        let col = if dv > 0.005 {
-                                            GREEN
-                                        } else if dv < -0.005 {
-                                            RED
-                                        } else {
-                                            MUTED
-                                        };
-                                        let pct_s = delta_pct
-                                            .map(|p| format!(" ({:+.1}%)", p))
-                                            .unwrap_or_default();
-                                        d.child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(col))
-                                                .child(format!("{}d{pct_s}", fmt_div_signed(dv))),
-                                        )
-                                    })
-                                    .when(!ex_equiv.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(DIM))
-                                                .child(ex_equiv),
-                                        )
-                                    })
-                                    .when(!self.muted_items.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(AMBER))
-                                                .child(format!(
-                                                    "Excl. {} muted",
-                                                    self.muted_items.len()
-                                                )),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        poe_seg().children(ranges.into_iter().enumerate().map(|(i, (r, lbl))| {
-                            seg_btn(("crng", i), lbl, self.chart_range == r).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.chart_range = r;
-                                    this.chart_hover_idx = None;
-                                    cx.notify();
-                                }),
-                            )
-                        })),
-                    ),
-            )
-            .child(if spline_pts.is_empty() {
-                div()
-                    .h(px(222.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(rgb(MUTED))
-                    .child("Open your stash in PoE2 to record wealth snapshots over time.")
-                    .into_any_element()
-            } else {
-                div()
-                    .id("spline-chart-wrap")
-                    .w_full()
-                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                        let next = spline_hit_index(
-                            ev.position.x,
-                            bounds_for_move.get(),
-                            &pts_for_move,
-                        );
-                        if this.chart_hover_idx != next {
-                            this.chart_hover_idx = next;
-                            cx.notify();
-                        }
-                    }))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !hovered && this.chart_hover_idx.is_some() {
-                            this.chart_hover_idx = None;
-                            cx.notify();
-                        }
-                    }))
-                    .child(render_spline_area_chart(
-                        spline_pts,
-                        x_ticks,
-                        self.chart_hover_idx,
-                        Rc::clone(&self.chart_bounds),
-                    ))
-                    .into_any_element()
-            })
-    }
-
-    fn render_donut_card(
-        &self,
-        slices: Vec<DonutSlice>,
-        grand_total: f64,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let active_slice = self
-            .donut_hover_tab
-            .as_deref()
-            .or(self.selected_tab_filter.as_deref())
-            .and_then(|name| slices.iter().find(|s| s.name == name));
-
-        let center_val = active_slice.map(|s| s.value).unwrap_or(grand_total);
-        let center_sub = active_slice
-            .map(|s| format!("{} · {:.0}%", s.name, s.pct))
-            .unwrap_or_else(|| format!("{} tabs", slices.len()));
-
-        let slices_for_move = slices.clone();
-        let slices_for_click = slices.clone();
-        let bounds_for_move = Rc::clone(&self.donut_bounds);
-        let bounds_for_click = Rc::clone(&self.donut_bounds);
-
-        poe_card()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(card_heading("Value Breakdown"))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                                    .child("Click any slice or category to filter Snapshot Details."),
-                            ),
-                    )
-                    .when_some(self.selected_tab_filter.clone(), |d, tab| {
-                        d.child(
-                            div()
-                                .id("donut-clear-filter")
-                                .px(px(9.0))
-                                .py(px(3.0))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .bg(rgba(0xc8aa6e22))
-                                .border_1()
-                                .border_color(rgb(GOLD))
-                                .text_size(px(11.5))
-                                .text_color(rgb(GOLD_HI))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected_tab_filter = None;
-                                    cx.notify();
-                                }))
-                                .child(format!("Filtered: {tab} ×")),
-                        )
-                    }),
-            )
-            .child(if slices.is_empty() {
-                div()
-                    .h(px(222.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(rgb(MUTED))
-                    .child("No priced stash tabs scanned yet.")
-            } else {
-                let slice_count = slices.len();
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(
-                        div()
-                            .id("donut-ring-wrap")
-                            .relative()
-                            .w(px(216.0))
-                            .h(px(216.0))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .on_mouse_move(cx.listener(
-                                move |this, ev: &MouseMoveEvent, _, cx| {
-                                    let hit = donut_hit_slice(
-                                        ev.position,
-                                        bounds_for_move.get(),
-                                        &slices_for_move,
-                                    );
-                                    if this.donut_hover_tab != hit {
-                                        this.donut_hover_tab = hit;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                if !hovered && this.donut_hover_tab.is_some() {
-                                    this.donut_hover_tab = None;
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    if let Some(hit) = donut_hit_slice(
-                                        ev.position,
-                                        bounds_for_click.get(),
-                                        &slices_for_click,
-                                    ) {
-                                        this.selected_tab_filter =
-                                            if this.selected_tab_filter.as_deref()
-                                                == Some(hit.as_str())
-                                            {
-                                                None
-                                            } else {
-                                                Some(hit)
-                                            };
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .child(render_donut_ring_chart(
-                                slices.clone(),
-                                self.selected_tab_filter.clone(),
-                                self.donut_hover_tab.clone(),
-                                Rc::clone(&self.donut_bounds),
-                            ))
-                            // Center readout inside donut hole
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(19.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT))
-                                                    .child(fmt_div(center_val)),
-                                            )
-                                            .child(self.div_icon(16.0)),
-                                    )
-                                    .child(
-                                        div()
-                                            .max_w(px(108.0))
-                                            .truncate()
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(MUTED))
-                                            .child(center_sub),
-                                    ),
-                            ),
-                    )
-                    // Right-aligned clean vertical legend with visible scroll hint when > 7 tabs
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .id("donut-legend-scroll")
-                                    .w_full()
-                                    .max_h(px(206.0))
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .children(slices.iter().enumerate().map(|(i, s)| {
-                                        let is_sel = self.selected_tab_filter.as_deref()
-                                            == Some(s.name.as_str());
-                                        let name_click = s.name.clone();
-                                        let name_hover = s.name.clone();
-                                        div()
-                                            .id(("legend-row", i))
-                                            .px(px(8.0))
-                                            .py(px(3.5))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .border_1()
-                                            .bg(if is_sel {
-                                                rgba(0xc8aa6e1f)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .border_color(if is_sel {
-                                                rgba(0xc8aa6e80)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .hover(|st| st.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(8.0))
-                                            .on_hover(cx.listener(
-                                                move |this, hovered: &bool, _, cx| {
-                                                    let next = if *hovered {
-                                                        Some(name_hover.clone())
-                                                    } else if this.donut_hover_tab.as_deref()
-                                                        == Some(name_hover.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        return;
-                                                    };
-                                                    if this.donut_hover_tab != next {
-                                                        this.donut_hover_tab = next;
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.selected_tab_filter =
-                                                    if this.selected_tab_filter.as_deref()
-                                                        == Some(name_click.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        Some(name_click.clone())
-                                                    };
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .size(px(9.0))
-                                                            .rounded_full()
-                                                            .flex_shrink_0()
-                                                            .bg(rgb(s.color)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(TEXT_SOFT))
-                                                            .truncate()
-                                                            .child(s.name.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.0))
-                                                    .flex_shrink_0()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(GOLD_HI))
-                                                            .child(format!("{}d", fmt_div(s.value))),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w(px(30.0))
-                                                            .flex()
-                                                            .justify_end()
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MUTED))
-                                                            .child(format!("{:.0}%", s.pct)),
-                                                    ),
-                                            )
-                                    })),
-                            )
-                            .when(slice_count > 7, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(8.0))
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(DIM))
-                                        .child(format!(
-                                            "Scroll to view all {slice_count} priced tabs ▾"
-                                        )),
-                                )
-                            }),
-                    )
-            })
-    }
-
-    fn render_snapshot_details(
-        &self,
-        all_rows: Vec<(String, PricedItemCount)>,
-        tab_colors: &HashMap<String, u32>,
-        tiers: &[HudTier],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let query_low = self.search_query.trim().to_ascii_lowercase();
-        let mut filtered: Vec<(String, PricedItemCount)> = all_rows
-            .into_iter()
-            .filter(|(tab, item)| {
-                let is_muted = self.muted_items.contains(&(tab.clone(), item.name.clone()));
-                if is_muted && !self.show_muted_rows {
-                    return false;
-                }
-                if let Some(ref wanted_tab) = self.selected_tab_filter
-                    && tab != wanted_tab
-                {
-                    return false;
-                }
-                if let Some(wanted_tier) = self.selected_tier_filter
-                    && resolve_tier_index(tiers, item.total_div) != wanted_tier
-                {
-                    return false;
-                }
-                if self.min_total_div > 0.0 && item.total_div < self.min_total_div {
-                    return false;
-                }
-                if self.min_unit_div > 0.0 && item.unit_div < self.min_unit_div {
-                    return false;
-                }
-                if !query_low.is_empty()
-                    && !item.name.to_ascii_lowercase().contains(&query_low)
-                    && !tab.to_ascii_lowercase().contains(&query_low)
-                {
-                    return false;
-                }
-                true
-            })
-            .collect();
-
-        filtered.sort_by(|a, b| {
-            let ord = match self.sort_col {
-                StashSortCol::Total => a.1.total_div.total_cmp(&b.1.total_div),
-                StashSortCol::Unit => a.1.unit_div.total_cmp(&b.1.unit_div),
-                StashSortCol::Qty => a.1.count.cmp(&b.1.count),
-                StashSortCol::Name => a.1.name.cmp(&b.1.name),
-                StashSortCol::Stash => a.0.cmp(&b.0).then_with(|| a.1.total_div.total_cmp(&b.1.total_div)),
-            };
-            if self.sort_asc { ord } else { ord.reverse() }
-        });
-
-        let visible_sum: f64 = filtered
-            .iter()
-            .filter(|(tab, it)| !self.muted_items.contains(&(tab.clone(), it.name.clone())))
-            .map(|(_, it)| it.total_div)
-            .sum();
-
-        let active_vfilter_count = usize::from(self.selected_tier_filter.is_some())
-            + usize::from(self.min_total_div > 0.0)
-            + usize::from(self.min_unit_div > 0.0);
-
-        let search_focused = self.search_focus.is_focused(window);
-        let search_box = div()
-            .id("stash-search-box")
-            .track_focus(&self.search_focus)
-            .flex_1()
-            .min_w(px(220.0))
-            .max_w(px(460.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(4.0))
-            .bg(rgb(RECESS_BG))
-            .border_1()
-            .border_color(rgb(if search_focused { GOLD } else { BORDER }))
-            .cursor_text()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.search_focus);
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let ks = &ev.keystroke;
-                if ks.modifiers.control && ks.key.eq_ignore_ascii_case("a") {
-                    this.search_query.clear();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                if ks.modifiers.control && ks.key.eq_ignore_ascii_case("v") {
-                    if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        this.search_query.push_str(txt.trim());
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
-                match ks.key.as_str() {
-                    "backspace" => {
-                        if ks.modifiers.control {
-                            this.search_query.clear();
-                        } else {
-                            this.search_query.pop();
-                        }
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "escape" => {
-                        if !this.search_query.is_empty() {
-                            this.search_query.clear();
-                        } else {
-                            window.blur();
-                        }
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "space" if !ks.modifiers.control && !ks.modifiers.alt => {
-                        this.search_query.push(' ');
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    _ if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
-                        if let Some(ch) = ks.key_char.as_deref()
-                            && !ch.chars().any(char::is_control)
-                        {
-                            this.search_query.push_str(ch);
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }
-                    _ => {}
-                }
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child("⌕"))
-                    .child(if self.search_query.is_empty() {
-                        div()
-                            .flex()
-                            .items_center()
-                            .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(13.0)).mr(px(2.0)).bg(rgb(GOLD)))
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(DIM))
-                                    .child("Search items or stash…"),
-                            )
-                    } else {
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(TEXT))
-                                    .truncate()
-                                    .child(self.search_query.clone()),
-                            )
-                            .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(13.0)).ml(px(1.0)).bg(rgb(GOLD)))
-                            })
-                    }),
-            )
-            .when(!self.search_query.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("search-clear")
-                        .px(px(4.0))
-                        .cursor_pointer()
-                        .text_size(px(13.0))
-                        .text_color(rgb(MUTED))
-                        .hover(|s| s.text_color(rgb(GOLD_HI)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.search_query.clear();
-                            cx.notify();
-                        }))
-                        .child("×"),
-                )
-            });
-
-        // Compact single-row Snapshot toolbar
-        let toolbar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(card_heading("Snapshot Details"))
-                    .child(search_box)
-                    .child(
-                        poe_seg()
-                            .child(
-                                seg_btn(
-                                    "view-list",
-                                    "LIST",
-                                    self.stash_mode == StashViewMode::List,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stash_mode = StashViewMode::List;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                seg_btn(
-                                    "view-stashes",
-                                    "STASHES",
-                                    self.stash_mode == StashViewMode::Stashes,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stash_mode = StashViewMode::Stashes;
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .child(
-                        poe_btn("toggle-vfilters")
-                            .when(self.show_value_filters || active_vfilter_count > 0, |b| {
-                                b.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI))
-                            })
-                            .child(if active_vfilter_count > 0 {
-                                format!("Value Filters ({active_vfilter_count}) ▾")
-                            } else {
-                                "Value Filters ▾".to_string()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_value_filters = !this.show_value_filters;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .when(!self.muted_items.is_empty(), |d| {
-                        let n = self.muted_items.len();
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .id("toggle-show-muted")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .bg(rgba(0xf0b94a1c))
-                                        .border_1()
-                                        .border_color(rgba(0xf0b94a70))
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(AMBER))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_muted_rows = !this.show_muted_rows;
-                                            cx.notify();
-                                        }))
-                                        .child(if self.show_muted_rows {
-                                            format!("Hiding {n} muted (shown)")
-                                        } else {
-                                            format!("{n} hidden · Inspect")
-                                        }),
-                                )
-                                .child(
-                                    poe_btn("restore-muted")
-                                        .child("Show all")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.muted_items.clear();
-                                            this.show_muted_rows = false;
-                                            this.show_toast("Restored all hidden items", GOLD);
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(status_pill(
-                        &format!("{} items · {} d", filtered.len(), fmt_div(visible_sum)),
-                        None,
-                        GOLD_HI,
-                        0x171410,
-                        0x2e251a,
-                    )),
-            );
-
-        // Collapsible Value Filters drawer
-        let min_tot_presets: &[f64] = &[0.0, 0.1, 0.5, 1.0, 5.0, 10.0, 25.0];
-        let min_unit_presets: &[f64] = &[0.0, 0.05, 0.25, 1.0, 5.0];
-        let vfilter_drawer = div()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(5.0))
-            .bg(rgb(0x0f0d0b))
-            .border_1()
-            .border_color(rgb(0x352b1e))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Tier:"))
-                    .child(
-                        tier_filter_pill(
-                            "vf-tier-all",
-                            "All",
-                            GOLD_HI,
-                            self.selected_tier_filter.is_none(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected_tier_filter = None;
-                            cx.notify();
-                        })),
-                    )
-                    .children(tiers.iter().enumerate().map(|(i, tier)| {
-                        let col = parse_hex_u32(&tier.color);
-                        tier_filter_pill(
-                            ("vf-tier", i),
-                            &tier.label,
-                            col,
-                            self.selected_tier_filter == Some(i),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_tier_filter = if this.selected_tier_filter == Some(i) {
-                                None
-                            } else {
-                                Some(i)
-                            };
-                            cx.notify();
-                        }))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Min Total:"))
-                            .children(min_tot_presets.iter().enumerate().map(|(i, &v)| {
-                                let lbl = if v == 0.0 {
-                                    "Any".to_string()
-                                } else {
-                                    format!("≥{v}d")
-                                };
-                                tier_filter_pill(
-                                    ("vf-mt", i),
-                                    &lbl,
-                                    GOLD_HI,
-                                    (self.min_total_div - v).abs() < 0.001,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.min_total_div = v;
-                                    cx.notify();
-                                }))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Min Unit:"))
-                            .children(min_unit_presets.iter().enumerate().map(|(i, &v)| {
-                                let lbl = if v == 0.0 {
-                                    "Any".to_string()
-                                } else {
-                                    format!("≥{v}d")
-                                };
-                                tier_filter_pill(
-                                    ("vf-mu", i),
-                                    &lbl,
-                                    GOLD_HI,
-                                    (self.min_unit_div - v).abs() < 0.001,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.min_unit_div = v;
-                                    cx.notify();
-                                }))
-                            })),
-                    ),
-            );
-
-        // Strict-width Table Header (identical widths to every row)
-        let sort_arrow = |col: StashSortCol, label: &str| -> String {
-            if self.sort_col == col {
-                format!("{label} {}", if self.sort_asc { "▲" } else { "▼" })
-            } else {
-                label.to_string()
-            }
-        };
-
-        let table_header = div()
-            .w_full()
-            .px(px(12.0))
-            .py(px(9.0))
-            .bg(rgb(0x171410))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(200.0))
-                    .child(
-                        col_sort_btn(
-                            "th-item",
-                            &sort_arrow(StashSortCol::Name, "Item"),
-                            self.sort_col == StashSortCol::Name,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Name, true);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_STASH_W))
-                    .flex_shrink_0()
-                    .child(
-                        col_sort_btn(
-                            "th-stash",
-                            &sort_arrow(StashSortCol::Stash, "Stash"),
-                            self.sort_col == StashSortCol::Stash,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Stash, true);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_QTY_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        col_sort_btn(
-                            "th-qty",
-                            &sort_arrow(StashSortCol::Qty, "Units"),
-                            self.sort_col == StashSortCol::Qty,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Qty, false);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_UNIT_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        col_sort_btn(
-                            "th-unit",
-                            &sort_arrow(StashSortCol::Unit, "Unit Value"),
-                            self.sort_col == StashSortCol::Unit,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Unit, false);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_TOTAL_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        col_sort_btn(
-                            "th-total",
-                            &sort_arrow(StashSortCol::Total, "Total Value"),
-                            self.sort_col == StashSortCol::Total,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Total, false);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_MUTE_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
-                    .child("Mute"),
-            );
-
-        let limit = if self.show_all_rows {
-            filtered.len()
-        } else {
-            60.min(filtered.len())
-        };
-
-        let table_body = if filtered.is_empty() {
-            div()
-                .py(px(36.0))
-                .flex()
-                .justify_center()
-                .text_size(px(13.0))
-                .text_color(rgb(MUTED))
-                .child(if self.snap.state.stash.is_empty() {
-                    "Open your Stash in Path of Exile 2 to populate live wealth tracking."
-                } else {
-                    "No items match the current search or filter criteria."
-                })
-        } else if self.stash_mode == StashViewMode::List {
-            div()
-                .flex()
-                .flex_col()
-                .children(filtered.iter().take(limit).enumerate().map(
-                    |(i, (tab_kind, item))| {
-                        let tab_col = tab_colors.get(tab_kind).copied().unwrap_or(GOLD);
-                        self.render_ledger_row(i, tab_kind, tab_col, item, tiers, cx)
-                    },
-                ))
-                .when(filtered.len() > limit, |d| {
-                    let total_n = filtered.len();
-                    d.child(
-                        div()
-                            .py(px(10.0))
-                            .flex()
-                            .justify_center()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
-                            .child(
-                                poe_btn("show-all-rows")
-                                    .child(format!("Show all {total_n} items"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_all_rows = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                })
-        } else {
-            // Collapsible STASHES accordion
-            let mut order: Vec<String> = Vec::new();
-            let mut grouped: HashMap<String, Vec<PricedItemCount>> = HashMap::new();
-            for (k, it) in &filtered {
-                if !grouped.contains_key(k) {
-                    order.push(k.clone());
-                }
-                grouped.entry(k.clone()).or_default().push(it.clone());
-            }
-            order.sort_by(|a, b| {
-                let ta: f64 = grouped[a].iter().map(|i| i.total_div).sum();
-                let tb: f64 = grouped[b].iter().map(|i| i.total_div).sum();
-                tb.total_cmp(&ta)
-            });
-
-            let mut row_seq = 0usize;
-            div()
-                .flex()
-                .flex_col()
-                .children(order.into_iter().enumerate().map(|(gi, kind)| {
-                    let items = grouped.remove(&kind).unwrap_or_default();
-                    let tab_col = tab_colors.get(&kind).copied().unwrap_or(GOLD);
-                    let collapsed = self.collapsed_tabs.contains(&kind);
-                    let group_div: f64 = items
-                        .iter()
-                        .filter(|it| !self.muted_items.contains(&(kind.clone(), it.name.clone())))
-                        .map(|it| it.total_div)
-                        .sum();
-                    let group_units: u32 = items.iter().map(|it| it.count).sum();
-                    let k_toggle = kind.clone();
-
-                    let mut children_rows = Vec::new();
-                    if !collapsed {
-                        for it in &items {
-                            let idx = row_seq;
-                            row_seq += 1;
-                            children_rows
-                                .push(self.render_ledger_row(idx, &kind, tab_col, it, tiers, cx));
-                        }
-                    }
-
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id(("acc-hdr", gi))
-                                .px(px(12.0))
-                                .py(px(9.0))
-                                .cursor_pointer()
-                                .bg(rgb(0x16130f))
-                                .border_b_1()
-                                .border_color(rgb(BORDER))
-                                .hover(|s| s.bg(rgb(CARD_2)))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.collapsed_tabs.remove(&k_toggle) {
-                                        this.collapsed_tabs.insert(k_toggle.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(GOLD))
-                                                .child(if collapsed { "▸" } else { "▾" }),
-                                        )
-                                        .child(div().size(px(9.0)).rounded_full().bg(rgb(tab_col)))
-                                        .child(
-                                            div()
-                                                .font_family("Georgia")
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(GOLD_HI))
-                                                .child(kind.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(MUTED))
-                                                .child(format!(
-                                                    "{} stacks · {} units",
-                                                    items.len(),
-                                                    fmt_qty(group_units)
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(GOLD_HI))
-                                                .child(fmt_div(group_div)),
-                                        )
-                                        .child(self.div_icon(14.0)),
-                                ),
-                        )
-                        .children(children_rows)
-                }))
-        };
-
-        poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(toolbar)
-            .when(self.show_value_filters, |d| d.child(vfilter_drawer))
-            .child(
-                div()
-                    .w_full()
-                    .rounded(px(5.0))
-                    .bg(rgb(0x0f0d0b))
-                    .border_1()
-                    .border_color(rgb(0x262018))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(table_header)
-                    .child(table_body),
-            )
-    }
-
-    fn toggle_sort(&mut self, col: StashSortCol, default_asc: bool) {
-        if self.sort_col == col {
-            self.sort_asc = !self.sort_asc;
-        } else {
-            self.sort_col = col;
-            self.sort_asc = default_asc;
-        }
-    }
-
-    fn render_ledger_row(
-        &self,
-        idx: usize,
-        tab_kind: &str,
-        tab_color: u32,
-        item: &PricedItemCount,
-        tiers: &[HudTier],
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mute_key = (tab_kind.to_string(), item.name.clone());
-        let muted = self.muted_items.contains(&mute_key);
-        let tier_idx = resolve_tier_index(tiers, item.total_div);
-        let tier_color = tiers
-            .get(tier_idx)
-            .map(|t| parse_hex_u32(&t.color))
-            .unwrap_or(TEXT);
-
-        div()
-            .w_full()
-            .px(px(12.0))
-            .py(px(6.0))
-            .border_b_1()
-            .border_color(rgba(0xfff0d20c))
-            .hover(|s| s.bg(rgba(0xc8aa6e0e)))
-            .when(muted, |d| d.opacity(0.45))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            // Col 1: Item
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(200.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(self.icon_framed(&item.name, 32.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT))
-                            .truncate()
-                            .child(item.name.clone()),
-                    ),
-            )
-            // Col 2: Stash (subtle dark pill with Donut dot)
-            .child(
-                div()
-                    .w(px(COL_STASH_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .max_w(px(COL_STASH_W - 4.0))
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x181410))
-                            .border_1()
-                            .border_color(rgb(0x2c241b))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .size(px(7.5))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(rgb(tab_color)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(TEXT_SOFT))
-                                    .truncate()
-                                    .child(tab_kind.to_string()),
-                            ),
-                    ),
-            )
-            // Col 3: Units (right-aligned exact comma qty)
-            .child(
-                div()
-                    .w(px(COL_QTY_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(12.5))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(fmt_qty(item.count)),
-            )
-            // Col 4: Unit Value (right-aligned + inline Divine icon)
-            .child(
-                div()
-                    .w(px(COL_UNIT_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(MUTED))
-                            .child(fmt_div(item.unit_div)),
-                    )
-                    .child(self.div_icon(14.0)),
-            )
-            // Col 5: Total Value (right-aligned, bold tier color + inline Divine icon)
-            .child(
-                div()
-                    .w(px(COL_TOTAL_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(tier_color))
-                            .child(fmt_div(item.total_div)),
-                    )
-                    .child(self.div_icon(15.0)),
-            )
-            // Col 6: Mute (crisp 15×15 GPU-vector eye / slashed-eye icon)
-            .child(
-                div()
-                    .w(px(COL_MUTE_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id(("eye-mute", idx))
-                            .size(px(26.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(rgb(CARD_2)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.muted_items.remove(&mute_key) {
-                                    this.muted_items.insert(mute_key.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(render_eye_icon(muted, if muted { AMBER } else { MUTED })),
                     ),
             )
     }
@@ -3595,1365 +2164,6 @@ impl LedgerApp {
             .child(browser_card)
     }
 
-    // ------------------------------------------------------------------------- Tab 4: Map Runs Ledger
-
-    fn render_runs_tab(&self, cx: &mut Context<Self>) -> Div {
-        let runs = &self.snap.recent_runs;
-        let tiers = self.snap.theme.effective_tiers();
-        let total_net: f64 = runs.iter().map(|r| r.net_div).sum();
-        let total_gross: f64 = runs.iter().map(|r| r.gross_div).sum();
-        let total_cost: f64 = runs.iter().map(|r| r.cost_div).sum();
-        let profitable = runs.iter().filter(|r| r.net_div > 0.0).count();
-        let total_active_s: f64 = runs.iter().map(|r| r.active_s).sum();
-        let avg_active_m = if runs.is_empty() {
-            0.0
-        } else {
-            (total_active_s / runs.len() as f64) / 60.0
-        };
-        let pace = self.snap.session_div_per_hr;
-
-        let kpis = div()
-            .grid()
-            .grid_cols(4)
-            .gap(px(12.0))
-            .child(kpi_rich_card(
-                "SESSION PACE",
-                format!("{} d/hr", fmt_div(pace)),
-                if pace < 0.0 { RED } else { GOLD_HI },
-                "Active map time only".into(),
-            ))
-            .child(kpi_rich_card(
-                "TOTAL NET",
-                format!("{} d", fmt_div_signed(total_net)),
-                if total_net >= 0.0 { GREEN } else { RED },
-                format!("Gross {}d · Cost {}d", fmt_div(total_gross), fmt_div(total_cost)),
-            ))
-            .child(kpi_rich_card(
-                "MAPS COMPLETED",
-                runs.len().to_string(),
-                TEXT,
-                if runs.is_empty() {
-                    "No maps recorded yet".into()
-                } else {
-                    format!(
-                        "Profitable: {}/{} ({:.0}%)",
-                        profitable,
-                        runs.len(),
-                        (profitable as f64 / runs.len() as f64) * 100.0
-                    )
-                },
-            ))
-            .child(kpi_rich_card(
-                "AVG ACTIVE TIME",
-                format!("{:.1}m", avg_active_m),
-                GOLD_HI,
-                format!("Total active: {:.1}m", total_active_s / 60.0),
-            ));
-
-        // Aligned 8-column Map Runs table
-        let run_header = div()
-            .w_full()
-            .px(px(12.0))
-            .py(px(9.0))
-            .bg(rgb(0x171410))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(MUTED))
-            .child(div().w(px(RUN_CHEV_W)).flex_shrink_0())
-            .child(div().flex_1().min_w(px(160.0)).child("Area"))
-            .child(div().w(px(RUN_TIER_W)).flex_shrink_0().child("Waystone"))
-            .child(div().w(px(RUN_TIME_W)).flex_shrink_0().flex().justify_end().child("Active"))
-            .child(div().w(px(RUN_GROSS_W)).flex_shrink_0().flex().justify_end().child("Gross"))
-            .child(div().w(px(RUN_COST_W)).flex_shrink_0().flex().justify_end().child("Cost"))
-            .child(div().w(px(RUN_NET_W)).flex_shrink_0().flex().justify_end().child("Net"))
-            .child(div().w(px(RUN_PACE_W)).flex_shrink_0().flex().justify_end().child("Pace"));
-
-        let table_card = poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(card_heading("Recent Map Runs"))
-            .child(
-                div()
-                    .w_full()
-                    .rounded(px(5.0))
-                    .bg(rgb(0x0f0d0b))
-                    .border_1()
-                    .border_color(rgb(0x262018))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .child(run_header)
-                    .child(if runs.is_empty() {
-                        div()
-                            .py(px(36.0))
-                            .flex()
-                            .justify_center()
-                            .text_size(px(13.0))
-                            .text_color(rgb(MUTED))
-                            .child("Complete a map and return to your Hideout to record your first run.")
-                    } else {
-                        div().flex().flex_col().children(runs.iter().rev().take(60).enumerate().map(
-                            |(i, run)| {
-                                let expanded =
-                                    self.expanded_run_id.as_deref() == Some(run.run_id.as_str());
-                                let run_id = run.run_id.clone();
-                                let total_s = run.active_s.round().max(0.0) as u64;
-                                let mins = total_s / 60;
-                                let secs = total_s % 60;
-                                let net_col = if run.net_div < 0.0 {
-                                    RED
-                                } else {
-                                    parse_hex_u32(
-                                        &tiers[resolve_tier_index(&tiers, run.net_div)].color,
-                                    )
-                                };
-                                let ws_label = run
-                                    .waystone
-                                    .as_ref()
-                                    .and_then(|w| w.tier.map(|t| format!("T{t} · {}m", w.mods.len())))
-                                    .unwrap_or_else(|| "—".into());
-                                let corrupted =
-                                    run.waystone.as_ref().is_some_and(|w| w.corrupted);
-                                let ended_local = run
-                                    .ended_at
-                                    .with_timezone(&Local)
-                                    .format("%H:%M")
-                                    .to_string();
-
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .id(("mrun", i))
-                                            .w_full()
-                                            .px(px(12.0))
-                                            .py(px(9.0))
-                                            .cursor_pointer()
-                                            .bg(if expanded {
-                                                rgb(CARD_2)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .border_b_1()
-                                            .border_color(rgba(0xfff0d20c))
-                                            .hover(|s| s.bg(rgba(0xc8aa6e0e)))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.expanded_run_id =
-                                                    if this.expanded_run_id.as_deref()
-                                                        == Some(run_id.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        Some(run_id.clone())
-                                                    };
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_CHEV_W))
-                                                    .flex_shrink_0()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(GOLD))
-                                                    .child(if expanded { "▾" } else { "▸" }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(160.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(7.0))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.0))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(rgb(TEXT))
-                                                            .truncate()
-                                                            .child(run.area.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(DIM))
-                                                            .child(format!(
-                                                                "L{} · {}",
-                                                                run.area_level, ended_local
-                                                            )),
-                                                    )
-                                                    .when(corrupted, |d| {
-                                                        d.child(status_pill(
-                                                            "Corrupted",
-                                                            None,
-                                                            RED,
-                                                            0x261212,
-                                                            0x692929,
-                                                        ))
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_TIER_W))
-                                                    .flex_shrink_0()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(GOLD_HI))
-                                                    .child(ws_label),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_TIME_W))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .justify_end()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(TEXT_SOFT))
-                                                    .child(format!("{mins}m {secs:02}s")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_GROSS_W))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .justify_end()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(MUTED))
-                                                    .child(format!("{}d", fmt_div(run.gross_div))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_COST_W))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .justify_end()
-                                                    .text_size(px(12.0))
-                                                    .text_color(rgb(DIM))
-                                                    .child(format!("{}d", fmt_div(run.cost_div))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_NET_W))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_end()
-                                                    .gap(px(3.0))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.5))
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(rgb(net_col))
-                                                            .child(fmt_div_signed(run.net_div)),
-                                                    )
-                                                    .child(self.div_icon(14.0)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(RUN_PACE_W))
-                                                    .flex_shrink_0()
-                                                    .flex()
-                                                    .justify_end()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(GOLD_HI))
-                                                    .child(format!("{} d/hr", fmt_div(run.div_per_hr))),
-                                            ),
-                                    )
-                                    // 2-Column Expanded Drawer (Waystone/Tablets left | Iconized Loot Delta right)
-                                    .when(expanded, |d| {
-                                        d.child(self.render_run_drawer(run))
-                                    })
-                            },
-                        ))
-                    }),
-            );
-
-        div().flex().flex_col().gap(px(16.0)).child(kpis).child(table_card)
-    }
-
-    fn render_run_drawer(&self, run: &poe2_core::state::MapRunRecord) -> Div {
-        let mut ws_pills: Vec<AnyElement> = Vec::new();
-        let mut ws_mods: Vec<String> = Vec::new();
-        if let Some(ref ws) = run.waystone {
-            if let Some(t) = ws.tier {
-                ws_pills.push(status_pill(&format!("Tier {t}"), None, GOLD_HI, GOLD_DARK, GOLD).into_any_element());
-            }
-            if let Some(r) = ws.item_rarity {
-                ws_pills.push(status_pill(&format!("+{r}% IIR"), None, BLUE, 0x131b24, 0x2c4257).into_any_element());
-            }
-            if let Some(p) = ws.pack_size {
-                ws_pills.push(status_pill(&format!("+{p}% Pack"), None, TEXT_SOFT, 0x171410, BORDER).into_any_element());
-            }
-            if let Some(m) = ws.monster_rarity {
-                ws_pills.push(status_pill(&format!("+{m}% Rares"), None, GOLD_HI, 0x171410, BORDER).into_any_element());
-            }
-            if let Some(rev) = ws.revives {
-                ws_pills.push(status_pill(&format!("{rev} Revives"), None, MUTED, 0x171410, BORDER).into_any_element());
-            }
-            for m in &ws.mods {
-                ws_mods.push(m.text.clone());
-            }
-        }
-
-        div()
-            .p(px(14.0))
-            .bg(rgb(0x100e0b))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .grid()
-            .grid_cols(2)
-            .gap(px(16.0))
-            // Left: Waystone & Tablets
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .font_family("Georgia")
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(GOLD_HI))
-                            .child("Waystone & Tablets"),
-                    )
-                    .when(!ws_pills.is_empty(), |d| {
-                        d.child(div().flex().flex_wrap().gap(px(5.0)).children(ws_pills))
-                    })
-                    .when(ws_mods.is_empty() && run.tablets.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(DIM))
-                                .child("No staged waystone or tablet mods captured for this run."),
-                        )
-                    })
-                    .children(ws_mods.into_iter().take(10).map(|m| {
-                        div()
-                            .pl(px(8.0))
-                            .border_l_2()
-                            .border_color(rgb(GOLD_DIM))
-                            .text_size(px(11.5))
-                            .text_color(rgb(TEXT_SOFT))
-                            .child(m)
-                    }))
-                    .children(run.tablets.iter().map(|tab| {
-                        let title = tab.kind.as_deref().unwrap_or("Tablet");
-                        let uses = tab
-                            .uses_remaining
-                            .map(|u| format!(" ({u} uses)"))
-                            .unwrap_or_default();
-                        div()
-                            .mt(px(4.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(GOLD))
-                                    .child(format!("{title}{uses}")),
-                            )
-                            .children(tab.mods.iter().take(4).map(|m| {
-                                div()
-                                    .pl(px(8.0))
-                                    .border_l_2()
-                                    .border_color(rgb(BORDER_HI))
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(MUTED))
-                                    .child(m.text.clone())
-                            }))
-                    })),
-            )
-            // Right: Itemized Loot Delta
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .font_family("Georgia")
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(GOLD_HI))
-                            .child(format!("Itemized Loot Delta ({})", run.loot_delta.len())),
-                    )
-                    .when(run.loot_delta.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(DIM))
-                                .child("No inventory bag delta recorded for this map."),
-                        )
-                    })
-                    .children(run.loot_delta.iter().take(16).map(|ld| {
-                        let gain = ld.value_div >= 0.0;
-                        div()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x15120f))
-                            .border_l_2()
-                            .border_color(rgb(if gain { GREEN } else { RED }))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .min_w_0()
-                                    .child(self.icon_framed(&ld.name, 26.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(TEXT))
-                                            .truncate()
-                                            .child(ld.name.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(MUTED))
-                                            .child(format!("{:+}", ld.count_delta)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(if gain { GREEN } else { RED }))
-                                                    .child(fmt_div_signed(ld.value_div)),
-                                            )
-                                            .child(self.div_icon(13.0)),
-                                    ),
-                            )
-                    })),
-            )
-    }
-
-    // ------------------------------------------------------------------------- Tab 2: Build & Ctrl+C Sim
-
-    fn save_oauth_pob_inputs(&mut self, cx: &mut Context<Self>) {
-        let mut p = self.current_settings_payload();
-        let cid = self.oauth_client_id_buf.trim().to_string();
-        p.oauth_client_id = if cid.is_empty() { None } else { Some(cid) };
-        let parsed_port = self
-            .oauth_port_buf
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|&port| port >= 1024)
-            .unwrap_or(47822);
-        p.oauth_redirect_port = parsed_port;
-        self.oauth_port_buf = parsed_port.to_string();
-        let raw_path = self.oauth_path_buf.trim().to_string();
-        p.oauth_redirect_path = if raw_path.is_empty() || raw_path.starts_with('/') {
-            raw_path
-        } else {
-            format!("/{raw_path}")
-        };
-        self.oauth_path_buf = p.oauth_redirect_path.clone();
-        let exe = self.pob2_exe_buf.trim().to_string();
-        p.pob2_exe = if exe.is_empty() { None } else { Some(exe) };
-        self.push_settings(p, Some("Saved OAuth & PoB2 settings"), cx);
-    }
-
-    fn render_build_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let s = &self.snap.settings;
-        let has_client_id = s
-            .oauth_client_id
-            .as_deref()
-            .is_some_and(|v| !v.trim().is_empty());
-        let code_focused = self.build_code_focus.is_focused(window);
-
-        // Left Top Card: Active Character, Live Stats & Import Sources
-        let mut char_card = poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(card_heading("Active Character & Build Sources"))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x100e0b))
-                            .border_1()
-                            .border_color(rgb(if self.snap.pob2_exe_detected.is_some() {
-                                0x3b6e44
-                            } else {
-                                BORDER
-                            }))
-                            .text_size(px(11.0))
-                            .text_color(rgb(if self.snap.pob2_exe_detected.is_some() {
-                                0x6ae682
-                            } else {
-                                MUTED
-                            }))
-                            .child(if self.snap.pob2_exe_detected.is_some() {
-                                "pob2-core Ready"
-                            } else {
-                                "pob2.exe Not Found"
-                            }),
-                    ),
-            );
-
-        if let Some(ref b) = self.snap.active_build {
-            let asc = if b.ascendancy.is_empty() || b.ascendancy == "None" {
-                b.class.clone()
-            } else {
-                format!("{} ({})", b.ascendancy, b.class)
-            };
-            let stat_chip = |label: &str, val: String, accent: u32| {
-                div()
-                    .px(px(9.0))
-                    .py(px(6.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(0x100e0b))
-                    .border_1()
-                    .border_color(rgb(0x282118))
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(10.0)).text_color(rgb(DIM)).child(label.to_string()))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(accent))
-                            .child(val),
-                    )
-            };
-            char_card = char_card.child(
-                div()
-                    .p(px(10.0))
-                    .rounded(px(5.0))
-                    .bg(rgb(0x110f0c))
-                    .border_1()
-                    .border_color(rgb(BORDER_HI))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(15.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(GOLD_HI))
-                                            .child(format!("{}  ·  Lv {}", b.name, b.level)),
-                                    )
-                                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child(
-                                        format!(
-                                            "{asc}  ·  {}  ·  {} passives",
-                                            b.main_skill.as_deref().unwrap_or("No main skill"),
-                                            b.allocated_nodes
-                                        ),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(0x1e1912))
-                                    .border_1()
-                                    .border_color(rgb(BORDER))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(GOLD))
-                                    .child(b.source.to_ascii_uppercase()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(4)
-                            .gap(px(6.0))
-                            .child(stat_chip(&b.dps_label, fmt_comma_int(b.dps.round() as i64), GOLD_HI))
-                            .child(stat_chip("Total EHP", fmt_comma_int(b.ehp.round() as i64), 0x6ae682))
-                            .child(stat_chip(
-                                "Life / ES",
-                                format!("{} / {}", b.life.round() as i64, b.energy_shield.round() as i64),
-                                TEXT,
-                            ))
-                            .child(stat_chip("Spirit", format!("{}", b.spirit.round() as i64), 0x7ac7ff))
-                            .child(stat_chip("Fire Res", format!("{}%", b.fire_res.round() as i64), if b.fire_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
-                            .child(stat_chip("Cold Res", format!("{}%", b.cold_res.round() as i64), if b.cold_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
-                            .child(stat_chip("Light Res", format!("{}%", b.lightning_res.round() as i64), if b.lightning_res >= 75.0 { 0x6ae682 } else { 0xf26464 }))
-                            .child(stat_chip("Chaos Res", format!("{}%", b.chaos_res.round() as i64), if b.chaos_res >= 50.0 { 0x6ae682 } else { 0xc8aa6e })),
-                    ),
-            );
-        } else {
-            char_card = char_card.child(
-                div()
-                    .p(px(12.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(0x100e0b))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
-                    .child("No build loaded yet. Select a local PoB2 build below, paste a share code, or connect GGG OAuth to enable instant Ctrl+C upgrade sims."),
-            );
-        }
-
-        if let Some(ref st) = self.snap.build_status {
-            char_card = char_card.child(
-                div()
-                    .px(px(9.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(0x13100c))
-                    .border_1()
-                    .border_color(rgb(0x2d251b))
-                    .text_size(px(11.0))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(st.clone()),
-            );
-        }
-
-        // GGG OAuth Character Sync block
-        let mut oauth_box = div()
-            .p(px(10.0))
-            .rounded(px(4.0))
-            .bg(rgb(0x100e0b))
-            .border_1()
-            .border_color(rgb(0x282118))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child("GGG Character API (OAuth 2.1 PKCE)"),
-                            )
-                            .child(div().text_size(px(11.0)).text_color(rgb(DIM)).child(
-                                if self.snap.oauth_connected {
-                                    format!(
-                                        "Connected{} · {} PoE2 character(s)",
-                                        self.snap
-                                            .oauth_username
-                                            .as_deref()
-                                            .map(|u| format!(" as {u}"))
-                                            .unwrap_or_default(),
-                                        self.snap.oauth_characters.len()
-                                    )
-                                } else if has_client_id {
-                                    format!(
-                                        "Ready (redirect: {})",
-                                        poe2_core::oauth::build_redirect_uri(
-                                            s.oauth_redirect_port,
-                                            &s.oauth_redirect_path
-                                        )
-                                    )
-                                } else {
-                                    "Set your OAuth Client ID in Settings to sync characters directly".into()
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .when(!has_client_id && !self.snap.oauth_connected, |d| {
-                                d.child(poe_btn("bld-cfg-oauth").child("Set Client ID →").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.active_tab = ActiveTab::Settings;
-                                        cx.notify();
-                                    }),
-                                ))
-                            })
-                            .when(has_client_id && !self.snap.oauth_connected, |d| {
-                                d.child(
-                                    poe_primary_btn(
-                                        "bld-oauth-connect",
-                                        if self.snap.oauth_busy {
-                                            "Waiting for Browser…"
-                                        } else {
-                                            "Connect GGG OAuth"
-                                        },
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::OAuthConnect);
-                                        this.show_toast("Launching GGG OAuth in browser…", GOLD);
-                                        cx.notify();
-                                    })),
-                                )
-                            })
-                            .when(self.snap.oauth_connected, |d| {
-                                d.child(poe_btn("bld-oauth-refresh").child("Refresh").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::OAuthRefreshCharacters);
-                                        this.show_toast("Refreshing GGG characters…", GOLD);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(poe_btn("bld-oauth-disc").child("Disconnect").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::OAuthDisconnect);
-                                        cx.notify();
-                                    }),
-                                ))
-                            }),
-                    ),
-            );
-        if !self.snap.oauth_characters.is_empty() {
-            let active_name = self
-                .snap
-                .active_build
-                .as_ref()
-                .map(|b| b.name.as_str())
-                .unwrap_or("");
-            oauth_box = oauth_box.child(div().flex().flex_wrap().gap(px(6.0)).children(
-                self.snap.oauth_characters.iter().enumerate().map(|(i, ch)| {
-                    let cname = ch.name.clone();
-                    let label = format!("{} (Lv{} {})", ch.name, ch.level, ch.class);
-                    let is_active = ch.name == active_name;
-                    tier_filter_pill(("ochar", i), &label, GOLD_HI, is_active).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let _ = this
-                                .cmd_tx
-                                .send(WebCmd::OAuthImportCharacter(cname.clone()));
-                            this.show_toast(format!("Syncing {cname}…"), GOLD);
-                            cx.notify();
-                        }),
-                    )
-                }),
-            ));
-        }
-        char_card = char_card.child(oauth_box);
-
-        // Local Builds + PoB2 Share Code import
-        let active_path = self
-            .snap
-            .active_build
-            .as_ref()
-            .and_then(|b| b.source_path.as_deref())
-            .unwrap_or("");
-        char_card = char_card
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                                    .child(format!(
-                                        "Local PoB2 Builds ({} found):",
-                                        self.snap.local_builds.len()
-                                    )),
-                            )
-                            .child(poe_btn("bld-rescan-local").child("Rescan").on_click(
-                                cx.listener(|this, _, _, _| {
-                                    let _ = this.cmd_tx.send(WebCmd::RefreshLocalBuilds);
-                                }),
-                            )),
-                    )
-                    .child(if self.snap.local_builds.is_empty() {
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(DIM))
-                            .child("No .xml / .json / .build files found in Documents\\Path of Building (PoE2)\\Builds\\ or %LOCALAPPDATA%\\poe2-ledger\\builds\\")
-                    } else {
-                        div().flex().flex_wrap().gap(px(6.0)).children(
-                            self.snap.local_builds.iter().take(12).enumerate().map(|(i, bf)| {
-                                let p = bf.path.clone();
-                                let nm = bf.name.clone();
-                                let is_active = bf.path.to_string_lossy() == active_path;
-                                tier_filter_pill(("lbld", i), &bf.name, GOLD, is_active).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::LoadBuildFile(p.clone()));
-                                        this.show_toast(format!("Loading {nm}…"), GOLD);
-                                        cx.notify();
-                                    }),
-                                )
-                            }),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .id("bld-code-input")
-                            .track_focus(&self.build_code_focus)
-                            .flex_1()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x0d0b09))
-                            .border_1()
-                            .border_color(rgb(if code_focused { GOLD } else { BORDER }))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.focus(&this.build_code_focus);
-                                cx.notify();
-                            }))
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                if handle_text_input_key(ev, &mut this.build_code_buf, window, cx)
-                                    && !this.build_code_buf.trim().is_empty()
-                                {
-                                    let code = std::mem::take(&mut this.build_code_buf);
-                                    let _ = this.cmd_tx.send(WebCmd::LoadBuildCode {
-                                        code,
-                                        name: Some("Pasted Build".into()),
-                                    });
-                                    this.show_toast("Importing share code…", GOLD);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(if self.build_code_buf.is_empty() {
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(DIM))
-                                    .child("Paste PoB2 share code (Ctrl+V) and press Enter…")
-                            } else {
-                                let preview = if self.build_code_buf.len() > 48 {
-                                    format!("{}… ({} chars)", &self.build_code_buf[..48], self.build_code_buf.len())
-                                } else {
-                                    self.build_code_buf.clone()
-                                };
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(TEXT))
-                                    .child(preview)
-                            }),
-                    )
-                    .child(poe_btn("bld-import-code").child("Import Code").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if !this.build_code_buf.trim().is_empty() {
-                                let code = std::mem::take(&mut this.build_code_buf);
-                                let _ = this.cmd_tx.send(WebCmd::LoadBuildCode {
-                                    code,
-                                    name: Some("Pasted Build".into()),
-                                });
-                                this.show_toast("Importing share code…", GOLD);
-                                cx.notify();
-                            }
-                        }),
-                    )),
-            );
-
-        // Right Top Card: Lightweight Passive Tree Preview
-        let mut tree_card = poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(card_heading("Passive Skill Tree Preview"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .text_size(px(10.5))
-                            .text_color(rgb(MUTED))
-                            .child("● Keystone")
-                            .child("● Notable")
-                            .child("● Jewel"),
-                    ),
-            );
-        if let Some(tree) = self
-            .snap
-            .active_build
-            .as_ref()
-            .and_then(|b| b.tree.clone())
-        {
-            let keystones: Vec<String> = tree
-                .nodes
-                .iter()
-                .filter(|n| n.allocated && n.kind == 2 && !n.name.is_empty())
-                .map(|n| n.name.clone())
-                .take(8)
-                .collect();
-            let notables_cnt = tree
-                .nodes
-                .iter()
-                .filter(|n| n.allocated && n.kind == 1)
-                .count();
-            tree_card = tree_card
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(340.0))
-                        .rounded(px(5.0))
-                        .bg(rgb(0x090806))
-                        .border_1()
-                        .border_color(rgb(0x282118))
-                        .overflow_hidden()
-                        .child(render_passive_tree_canvas(tree)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
-                                .child(format!("{notables_cnt} Notables")),
-                        )
-                        .children(keystones.into_iter().map(|ks| {
-                            div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .bg(rgb(0x1f1910))
-                                .border_1()
-                                .border_color(rgb(0x735b2c))
-                                .text_size(px(10.5))
-                                .text_color(rgb(GOLD_HI))
-                                .child(ks)
-                        })),
-                );
-        } else {
-            tree_card = tree_card.child(
-                div()
-                    .w_full()
-                    .h(px(340.0))
-                    .rounded(px(5.0))
-                    .bg(rgb(0x090806))
-                    .border_1()
-                    .border_color(rgb(0x282118))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(rgb(DIM))
-                    .child("Load a build to view its allocated passive tree"),
-            );
-        }
-
-        // Bottom Left Card: Equipped Items
-        let mut gear_card = poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(card_heading("Equipped Gear"));
-        if let Some(ref b) = self.snap.active_build {
-            if b.items.is_empty() {
-                gear_card = gear_card.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(DIM))
-                        .child("No equipped gear in this build (e.g. .build planner skeleton). Press Ctrl+C on items in-game and click Equip to populate slots."),
-                );
-            } else {
-                gear_card = gear_card.children(b.items.iter().enumerate().map(|(idx, it)| {
-                    let r_col = match it.rarity.to_ascii_uppercase().as_str() {
-                        "UNIQUE" | "RELIC" => 0xd47635,
-                        "RARE" => 0xf2e16b,
-                        "MAGIC" => 0x7ea6ff,
-                        _ => TEXT_SOFT,
-                    };
-                    let can_weight = matches!(
-                        it.slot.as_str(),
-                        "Amulet"
-                            | "Helmet"
-                            | "Gloves"
-                            | "Boots"
-                            | "Body Armour"
-                            | "Belt"
-                            | "Ring 1"
-                            | "Ring 2"
-                            | "Weapon 1"
-                            | "Weapon 2"
-                    );
-                    let slot_for_btn = it.slot.clone();
-                    div()
-                        .px(px(9.0))
-                        .py(px(5.0))
-                        .rounded(px(4.0))
-                        .bg(rgb(0x100e0b))
-                        .border_1()
-                        .border_color(rgb(0x241e16))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .w(px(96.0))
-                                .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
-                                .child(it.slot.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(r_col))
-                                .child(if it.name.is_empty() {
-                                    it.base.clone()
-                                } else {
-                                    it.name.clone()
-                                }),
-                        )
-                        .when(can_weight, |d| {
-                            d.child(
-                                poe_btn(("bld-wtrade", idx))
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .text_size(px(10.5))
-                                    .child("Trade2 ⚡")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::OpenWeightedTrade {
-                                            slot: slot_for_btn.clone(),
-                                            max_price: None,
-                                        });
-                                        this.show_toast(
-                                            format!("Computing Flux-aware Trade2 for {slot_for_btn} (all prices)…"),
-                                            GOLD,
-                                        );
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                }));
-            }
-        } else {
-            gear_card = gear_card.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(DIM))
-                    .child("Equipped slots will appear here once a character is loaded."),
-            );
-        }
-
-        // Bottom Right Card: Last Ctrl+C Upgrade Sim + 1-Click Equip to Build
-        let mut sim_card = poe_card()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(card_heading("Last Ctrl+C Upgrade Sim"));
-        if let Some(ref sim) = self.snap.last_item_sim {
-            let c = &sim.card;
-            // Refined PoE2 obsidian/antique palette: subtle bronze card border, 3px left accent,
-            // muted verdict pill, per-metric delta chips, soft warm amber caveat notes.
-            let (v_txt, pill_bg, pill_bdr, pill_fg, accent_bar) = match c.verdict {
-                poe2_core::models::UpgradeVerdict::Upgrade => {
-                    ("UPGRADE", 0x16261b, 0x356143, 0x8be0a4, 0x4da66a)
-                }
-                poe2_core::models::UpgradeVerdict::Sidegrade => {
-                    ("SIDEGRADE", 0x261f12, 0x6b5830, 0xf0d79e, 0xc8aa6e)
-                }
-                poe2_core::models::UpgradeVerdict::Downgrade => {
-                    ("DOWNGRADE", 0x291818, 0x633532, 0xe09892, 0xb85d56)
-                }
-                poe2_core::models::UpgradeVerdict::Equipped => {
-                    ("EQUIPPED", 0x14242b, 0x335e6e, 0x9ad8eb, 0x5da8bf)
-                }
-                poe2_core::models::UpgradeVerdict::PriceCheck => {
-                    ("PRICE GUIDE", 0x261f12, 0x7a643e, 0xf2d488, 0xd4ad5a)
-                }
-            };
-            let delta_col = |v: f64, eps: f64| -> u32 {
-                if v >= eps {
-                    0x8be0a4
-                } else if v <= -eps {
-                    0xe09892
-                } else {
-                    MUTED
-                }
-            };
-            let sim_chip = |label: &str, val: String, col: u32| {
-                div()
-                    .px(px(9.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(0x14120e))
-                    .border_1()
-                    .border_color(rgb(0x2a2319))
-                    .flex()
-                    .flex_col()
-                    .child(div().text_size(px(10.0)).text_color(rgb(DIM)).child(label.to_string()))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(col))
-                            .child(val),
-                    )
-            };
-
-            let mut metrics_row = div()
-                .flex()
-                .flex_wrap()
-                .gap(px(8.0))
-                .child(sim_chip("DPS", format!("{:+.1}%", c.dps_pct), delta_col(c.dps_pct, 0.2)))
-                .child(sim_chip("EHP", format!("{:+.1}%", c.ehp_pct), delta_col(c.ehp_pct, 0.2)));
-            if c.life_delta.abs() >= 1.0 {
-                metrics_row = metrics_row.child(sim_chip(
-                    "Life",
-                    format!("{:+.0}", c.life_delta),
-                    delta_col(c.life_delta, 1.0),
-                ));
-            }
-            if c.es_delta.abs() >= 1.0 {
-                metrics_row = metrics_row.child(sim_chip(
-                    "Energy Shield",
-                    format!("{:+.0}", c.es_delta),
-                    delta_col(c.es_delta, 1.0),
-                ));
-            }
-            if c.spirit_delta.abs() >= 1.0 {
-                metrics_row = metrics_row.child(sim_chip(
-                    "Spirit",
-                    format!("{:+.0}", c.spirit_delta),
-                    if c.spirit_delta > 0.0 { 0x7ac7ff } else { 0xe09892 },
-                ));
-            }
-
-            sim_card = sim_card
-                .child(
-                    div()
-                        .rounded(px(5.0))
-                        .bg(rgb(0x100e0b))
-                        .border_1()
-                        .border_color(rgb(0x30281d))
-                        .overflow_hidden()
-                        .flex()
-                        .child(div().w(px(3.5)).bg(rgb(accent_bar)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .p(px(12.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .px(px(8.0))
-                                                        .py(px(2.0))
-                                                        .rounded(px(3.0))
-                                                        .bg(rgb(pill_bg))
-                                                        .border_1()
-                                                        .border_color(rgb(pill_bdr))
-                                                        .text_size(px(11.0))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(rgb(pill_fg))
-                                                        .child(v_txt),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(rgb(TEXT))
-                                                        .child(c.slot.clone()),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(DIM))
-                                                .child(format!("{} ms", c.elapsed_ms)),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(GOLD_HI))
-                                        .child(c.item_title.clone()),
-                                )
-                                .child(metrics_row)
-                                .when(c.price_headline.is_some(), |d| {
-                                    let ph = c.price_headline.clone().unwrap_or_default();
-                                    let pd = c.price_detail.clone().unwrap_or_default();
-                                    d.child(
-                                        div()
-                                            .px(px(9.0))
-                                            .py(px(6.0))
-                                            .rounded(px(4.0))
-                                            .bg(rgb(0x19150d))
-                                            .border_1()
-                                            .border_color(rgb(0x524226))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(GOLD_HI))
-                                                    .child(ph),
-                                            )
-                                            .when(!pd.is_empty(), |inner| {
-                                                inner.child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(rgb(TEXT_SOFT))
-                                                        .child(pd),
-                                                )
-                                            }),
-                                    )
-                                })
-                                .when(!c.red_flags.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .px(px(9.0))
-                                            .py(px(6.0))
-                                            .rounded(px(4.0))
-                                            .bg(rgb(0x18130d))
-                                            .border_1()
-                                            .border_color(rgb(0x3b2f1d))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(3.0))
-                                            .children(c.red_flags.iter().map(|rf| {
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(0xd4a65a))
-                                                    .child(format!("Tradeoff: {rf}"))
-                                            })),
-                                    )
-                                }),
-                        ),
-                )
-                .child({
-                    let can_equip = self.snap.active_build.is_some()
-                        && !matches!(c.verdict, poe2_core::models::UpgradeVerdict::PriceCheck);
-                    let tip = if can_equip {
-                        "Tip: press Ctrl+V in-game to equip copied gear directly"
-                    } else {
-                        "Local kNN price check (load a build XML above to simulate DPS/EHP upgrades)"
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(DIM))
-                                .child(tip),
-                        )
-                        .when(can_equip, |el| {
-                            el.child(
-                                poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::EquipLastSimItem);
-                                        this.show_toast("Equipping item into active build…", GOLD);
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                });
-        } else {
-            sim_card = sim_card.child(
-                div()
-                    .p(px(12.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(0x100e0b))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
-                    .child("Hover any gear item in Path of Exile 2 and press Ctrl+C. poe2-ledger reads the clipboard once, runs pob2-core, and shows the DPS/EHP/Red-Flag upgrade card right next to your cursor."),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(16.0))
-                    .child(char_card)
-                    .child(tree_card),
-            )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap(px(16.0))
-                    .child(gear_card)
-                    .child(sim_card),
-            )
-    }
-
     // ------------------------------------------------------------------------- Tab 6: Settings
 
     fn render_settings_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -5016,7 +2226,7 @@ impl LedgerApp {
                                     )),
                             )
                             .child(div().text_size(px(11.0)).text_color(rgb(DIM)).child(
-                                "Per-league state saved under %LOCALAPPDATA%\\poe2-ledger\\leagues\\",
+                                "Per-league state saved under %LOCALAPPDATA%\\poe2-crafting-bench\\leagues\\",
                             )),
                     )
                     .child(poe_btn("set-refresh-now").child("Refresh Now").on_click(
@@ -5597,10 +2807,11 @@ impl LedgerApp {
 impl Render for LedgerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_body = match self.active_tab {
+            ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
+            ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
+            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
             ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
-            ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
-            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
             ActiveTab::Runs => self.render_runs_tab(cx),
@@ -5653,7 +2864,7 @@ impl Render for LedgerApp {
 
 // ----------------------------------------------------------------------------- PoE2 UI Primitives
 
-fn poe_card() -> Div {
+pub(crate) fn poe_card() -> Div {
     div()
         .bg(linear_gradient(
             180.0,
@@ -5672,7 +2883,7 @@ fn poe_card() -> Div {
         }])
 }
 
-fn card_heading(title: &str) -> Div {
+pub(crate) fn card_heading(title: &str) -> Div {
     div()
         .font_family("Georgia")
         .text_size(px(16.0))
@@ -5681,7 +2892,7 @@ fn card_heading(title: &str) -> Div {
         .child(title.to_string())
 }
 
-fn poe_seg() -> Div {
+pub(crate) fn poe_seg() -> Div {
     div()
         .flex()
         .items_center()
@@ -5693,7 +2904,7 @@ fn poe_seg() -> Div {
         .rounded(px(4.0))
 }
 
-fn seg_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
+pub(crate) fn seg_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
     let base = div()
         .id(id)
         .px(px(10.0))
@@ -5715,7 +2926,7 @@ fn seg_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div>
     }
 }
 
-fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
+pub(crate) fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(11.0))
@@ -5743,7 +2954,7 @@ fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
         })
 }
 
-fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+pub(crate) fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(11.0))
@@ -5770,7 +2981,7 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .child(SharedString::from(label.to_string()))
 }
 
-fn mini_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
+pub(crate) fn mini_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(22.0))
@@ -5789,7 +3000,7 @@ fn mini_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .child(SharedString::from(label.to_string()))
 }
 
-fn glow_dot(color: u32) -> Div {
+pub(crate) fn glow_dot(color: u32) -> Div {
     div()
         .size(px(7.0))
         .rounded_full()
@@ -5803,7 +3014,7 @@ fn glow_dot(color: u32) -> Div {
         }])
 }
 
-fn status_pill(
+pub(crate) fn status_pill(
     text: &str,
     dot_color: Option<u32>,
     fg: u32,
@@ -5829,7 +3040,7 @@ fn status_pill(
         )
 }
 
-fn tier_filter_pill(
+pub(crate) fn tier_filter_pill(
     id: impl Into<ElementId>,
     label: &str,
     accent: u32,
@@ -5859,7 +3070,7 @@ fn tier_filter_pill(
         .child(SharedString::from(label.to_string()))
 }
 
-fn col_sort_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
+pub(crate) fn col_sort_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
@@ -5870,7 +3081,7 @@ fn col_sort_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful
         .child(SharedString::from(label.to_string()))
 }
 
-fn kpi_rich_card(label: &str, value: String, color: u32, subtitle: String) -> Div {
+pub(crate) fn kpi_rich_card(label: &str, value: String, color: u32, subtitle: String) -> Div {
     poe_card()
         .p(px(15.0))
         .flex()
@@ -5893,7 +3104,7 @@ fn kpi_rich_card(label: &str, value: String, color: u32, subtitle: String) -> Di
         .child(div().text_size(px(11.5)).text_color(rgb(DIM)).child(subtitle))
 }
 
-fn poe_toggle_switch(on: bool) -> Div {
+pub(crate) fn poe_toggle_switch(on: bool) -> Div {
     div()
         .w(px(38.0))
         .h(px(21.0))
@@ -5915,7 +3126,7 @@ fn poe_toggle_switch(on: bool) -> Div {
         )
 }
 
-fn path_readout_row(label: &str, path: &str) -> Div {
+pub(crate) fn path_readout_row(label: &str, path: &str) -> Div {
     div()
         .px(px(10.0))
         .py(px(7.0))
@@ -5947,7 +3158,7 @@ fn path_readout_row(label: &str, path: &str) -> Div {
         )
 }
 
-fn poe_kbd(key: &str) -> Div {
+pub(crate) fn poe_kbd(key: &str) -> Div {
     div()
         .px(px(7.0))
         .py(px(2.0))
@@ -5967,7 +3178,7 @@ fn poe_kbd(key: &str) -> Div {
         .child(key.to_string())
 }
 
-fn hotkey_tile(keys: &[&str], title: &str, desc: &str) -> Div {
+pub(crate) fn hotkey_tile(keys: &[&str], title: &str, desc: &str) -> Div {
     let mut key_row = div().flex().items_center().gap(px(4.0));
     for (i, k) in keys.iter().enumerate() {
         if i > 0 {
@@ -6010,57 +3221,6 @@ pub(crate) fn resolve_tier_index(tiers: &[HudTier], value_div: f64) -> usize {
         }
     }
     best
-}
-
-fn build_spline_points_and_ticks(
-    raw: &[(chrono::DateTime<Utc>, f64)],
-    range: ChartRange,
-) -> (Vec<SplinePoint>, Vec<(f32, String)>) {
-    if raw.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    // Downsample gently to at most 80 smooth points while preserving endpoints
-    let sampled: Vec<(chrono::DateTime<Utc>, f64)> = if raw.len() <= 80 {
-        raw.to_vec()
-    } else {
-        let mut out = Vec::with_capacity(80);
-        let step = (raw.len() - 1) as f64 / 79.0;
-        for i in 0..80 {
-            let idx = (i as f64 * step).round() as usize;
-            out.push(raw[idx.min(raw.len() - 1)]);
-        }
-        out
-    };
-
-    let t0 = sampled.first().unwrap().0.timestamp_millis();
-    let t1 = sampled.last().unwrap().0.timestamp_millis();
-    let span = (t1 - t0).max(1) as f64;
-    let fmt = match range {
-        ChartRange::All => "%b %d %H:%M",
-        _ => "%H:%M",
-    };
-
-    let pts = sampled
-        .iter()
-        .enumerate()
-        .map(|(i, (ts, val))| {
-            let x_norm = if sampled.len() == 1 {
-                0.5
-            } else if t1 == t0 {
-                i as f32 / (sampled.len() - 1) as f32
-            } else {
-                ((ts.timestamp_millis() - t0) as f64 / span).clamp(0.0, 1.0) as f32
-            };
-            let label = ts.with_timezone(&Local).format(fmt).to_string();
-            SplinePoint {
-                x_norm,
-                value: *val,
-                label,
-            }
-        })
-        .collect();
-    let x_ticks = build_uniform_x_ticks(t0, t1, fmt, 5);
-    (pts, x_ticks)
 }
 
 fn load_png_image(path: &Path) -> Option<Arc<Image>> {
@@ -6172,7 +3332,7 @@ fn read_diag_summary(path: &Path) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn handle_text_input_key(
+pub(crate) fn handle_text_input_key(
     ev: &KeyDownEvent,
     buf: &mut String,
     window: &mut Window,

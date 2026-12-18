@@ -9,10 +9,10 @@ fn main() {
         if ico.exists() {
             res.set_icon(ico.to_str().unwrap());
         }
-        res.set("ProductName", "poe2-ledger — PoE2 Stash Ledger & Passive HUD");
+        res.set("ProductName", "PoE2 Crafting Bench");
         res.set(
             "FileDescription",
-            "Passive Path of Exile 2 HUD overlay and Stash Tracker companion",
+            "PoE2 Crafting Bench — Craft Solver, Simulator, Merchant Repricer & Passive HUD",
         );
         res.set("LegalCopyright", "MIT License");
         if let Err(e) = res.compile() {

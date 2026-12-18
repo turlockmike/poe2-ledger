@@ -1,4 +1,5 @@
-//! Core vision, market, stash, inventory, and run-ledger logic for poe2-ledger (pure Rust).
+//! Core vision, market, stash, inventory, rare pricing, and run-ledger logic for PoE2 Crafting Bench (pure Rust).
+#![forbid(unsafe_code)]
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod client_log;

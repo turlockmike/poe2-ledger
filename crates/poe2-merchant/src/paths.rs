@@ -1,0 +1,213 @@
+//! Cross-tool application data root and per-league directory resolution.
+//!
+//! Resolution precedence for [`resolve_app_data_root`]:
+//! 1. `POE2_CRAFTING_BENCH_DATA_DIR` environment variable (if set and non-empty).
+//! 2. `POE2_LEDGER_DATA_DIR` environment variable (if set and non-empty).
+//! 3. `<LOCALAPPDATA>/poe2-crafting-bench` if it already exists.
+//! 4. `<LOCALAPPDATA>/poe2-ledger` if `poe2-crafting-bench` does not yet exist and
+//!    the legacy `poe2-ledger` directory exists.
+//! 5. `<LOCALAPPDATA>/poe2-crafting-bench` for fresh installs.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Primary application data directory name under `%LOCALAPPDATA%`.
+pub const PRIMARY_APP_DIR_NAME: &str = "poe2-crafting-bench";
+
+/// Legacy application data directory name under `%LOCALAPPDATA%` (automatic fallback).
+pub const LEGACY_APP_DIR_NAME: &str = "poe2-ledger";
+
+/// Primary environment override for the application data root.
+pub const ENV_PRIMARY_DATA_DIR: &str = "POE2_CRAFTING_BENCH_DATA_DIR";
+
+/// Legacy environment override for the application data root.
+pub const ENV_LEGACY_DATA_DIR: &str = "POE2_LEDGER_DATA_DIR";
+
+/// Canonical filename for per-league merchant reprice sheets.
+pub const REPRICE_SHEET_FILENAME: &str = "reprice_sheet.json";
+
+/// Canonical filename for the atomic per-league completed-item sidecar.
+pub const REPRICE_DONE_FILENAME: &str = "reprice_done.json";
+
+/// Canonical filename for per-league craft playbooks.
+pub const PLAYBOOK_FILENAME: &str = "morning_craft_playbook.json";
+
+/// Convert an arbitrary league name into a safe lowercase directory slug
+/// (fallback `"standard"`).
+///
+/// Matches `poe2_core::state::sanitize_league_dir` byte-for-byte so existing
+/// `<root>/leagues/<slug>/` directories resolve identically across tools.
+pub fn league_slug(league: &str) -> String {
+    let mut out = String::with_capacity(league.len());
+    let mut last_sep = false;
+    for c in league.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_sep = false;
+        } else if c == '-' || c == '_' {
+            if !out.is_empty() && !last_sep {
+                out.push(c);
+                last_sep = true;
+            }
+        } else if !out.is_empty() && !last_sep {
+            out.push('_');
+            last_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-');
+    if trimmed.is_empty() {
+        "standard".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Per-league directory under an explicit application data root:
+/// `<root>/leagues/<league_slug(league)>`.
+pub fn league_dir_under(root: &Path, league: &str) -> PathBuf {
+    root.join("leagues").join(league_slug(league))
+}
+
+/// Path to `reprice_sheet.json` under an explicit application data root.
+pub fn reprice_sheet_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(REPRICE_SHEET_FILENAME)
+}
+
+/// Path to `reprice_done.json` under an explicit application data root.
+pub fn reprice_done_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(REPRICE_DONE_FILENAME)
+}
+
+/// Path to `morning_craft_playbook.json` under an explicit application data root.
+pub fn playbook_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(PLAYBOOK_FILENAME)
+}
+
+/// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,
+/// then falling back to an optional shared `data_dir`.
+pub fn resolve_playbook_path(
+    root: &Path,
+    data_dir: Option<&Path>,
+    league: &str,
+) -> Option<PathBuf> {
+    let league_file = playbook_path(root, league);
+    if league_file.is_file() {
+        return Some(league_file);
+    }
+    if let Some(dir) = data_dir {
+        let fallback = dir.join(PLAYBOOK_FILENAME);
+        if fallback.is_file() {
+            return Some(fallback);
+        }
+    }
+    None
+}
+
+fn non_empty_env<F>(get_env: &F, key: &str) -> Option<PathBuf>
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    let raw = get_env(key)?;
+    if raw.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
+fn resolve_local_data_base<F>(get_env: &F, fallback_base: &Path) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    if let Some(dir) = non_empty_env(get_env, "LOCALAPPDATA") {
+        return dir;
+    }
+    if let Some(dir) = non_empty_env(get_env, "XDG_DATA_HOME") {
+        return dir;
+    }
+    if let Some(home) = non_empty_env(get_env, "HOME") {
+        return home.join(".local").join("share");
+    }
+    fallback_base.to_path_buf()
+}
+
+/// Pure, testable implementation of [`resolve_app_data_root`] parameterized by an
+/// environment lookup closure and fallback base directory.
+pub fn resolve_app_data_root_with<F>(get_env: F, fallback_base: &Path) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    if let Some(dir) = non_empty_env(&get_env, ENV_PRIMARY_DATA_DIR) {
+        return dir;
+    }
+    if let Some(dir) = non_empty_env(&get_env, ENV_LEGACY_DATA_DIR) {
+        return dir;
+    }
+
+    let base = resolve_local_data_base(&get_env, fallback_base);
+    let primary = base.join(PRIMARY_APP_DIR_NAME);
+    if primary.exists() {
+        return primary;
+    }
+
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    if legacy.exists() {
+        return legacy;
+    }
+
+    primary
+}
+
+/// Resolve the active application data root directory.
+///
+/// Checks `POE2_CRAFTING_BENCH_DATA_DIR`, then `POE2_LEDGER_DATA_DIR`, then
+/// `%LOCALAPPDATA%\poe2-crafting-bench\`, falling back seamlessly to
+/// `%LOCALAPPDATA%\poe2-ledger\` when `poe2-crafting-bench` does not yet exist.
+pub fn resolve_app_data_root() -> PathBuf {
+    let fallback = std::env::temp_dir();
+    resolve_app_data_root_with(|k| std::env::var_os(k), &fallback)
+}
+
+/// Pure, testable implementation of [`resolve_league_dir`] parameterized by an
+/// environment lookup closure and fallback base directory.
+pub fn resolve_league_dir_with<F>(league: &str, get_env: F, fallback_base: &Path) -> PathBuf
+where
+    F: Fn(&str) -> Option<OsString>,
+{
+    if let Some(dir) = non_empty_env(&get_env, ENV_PRIMARY_DATA_DIR) {
+        return league_dir_under(&dir, league);
+    }
+    if let Some(dir) = non_empty_env(&get_env, ENV_LEGACY_DATA_DIR) {
+        return league_dir_under(&dir, league);
+    }
+
+    let base = resolve_local_data_base(&get_env, fallback_base);
+    let primary_root = base.join(PRIMARY_APP_DIR_NAME);
+    let legacy_root = base.join(LEGACY_APP_DIR_NAME);
+
+    let primary_league = league_dir_under(&primary_root, league);
+    if primary_league.exists() {
+        return primary_league;
+    }
+
+    let legacy_league = league_dir_under(&legacy_root, league);
+    if legacy_league.exists() {
+        return legacy_league;
+    }
+
+    if !primary_root.exists() && legacy_root.exists() {
+        legacy_league
+    } else {
+        primary_league
+    }
+}
+
+/// Resolve the active per-league data directory (`<app_data_root>/leagues/<slug>`).
+///
+/// Honors `POE2_CRAFTING_BENCH_DATA_DIR` / `POE2_LEDGER_DATA_DIR` overrides, checks
+/// `%LOCALAPPDATA%\poe2-crafting-bench\leagues\<slug>\` first, and falls back
+/// seamlessly to `%LOCALAPPDATA%\poe2-ledger\leagues\<slug>\` when the new path
+/// does not yet exist.
+pub fn resolve_league_dir(league: &str) -> PathBuf {
+    let fallback = std::env::temp_dir();
+    resolve_league_dir_with(league, |k| std::env::var_os(k), &fallback)
+}

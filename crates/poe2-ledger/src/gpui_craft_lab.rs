@@ -1,4 +1,4 @@
-//! Self-contained native GPUI (`gpui 0.2.2`) Craft Lab tab for `poe2-ledger`.
+//! Self-contained native GPUI (`gpui 0.2.2`) Craft Lab tab for `PoE2 Crafting Bench`.
 //!
 //! Renders the live Expectimax + Infinite-Horizon MDP crafting advisor backed by
 //! `poe2-craft-solver` and `crate::craft_lab_worker`:

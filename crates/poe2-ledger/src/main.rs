@@ -1,11 +1,11 @@
-//! `poe2-ledger`: GGG-policy-compliant, manual-trigger PoE2 HUD overlay + native GPUI desktop app.
+//! `PoE2 Crafting Bench`: GGG-policy-compliant, manual-trigger PoE2 HUD overlay + native GPUI desktop app.
 //! - Strictly 1 screen capture per manual key press (default `~`, configurable) — zero background polling
 //! - Instant zero-capture HUD dismiss on `Esc`, movement (`WASD`/arrows/`Space`), click-to-move, Alt-Tab, or zone change
 //! - Native Rust GPUI (`gpui 0.2.2`) Companion window + Windows System Tray (`tray-icon`)
 //! - DirectComposition + Direct2D/DirectWrite click-through overlay (WDA_EXCLUDEFROMCAPTURE)
 //! - Stash unit + stack prices & total net worth -> atomic `state.json` + `history.jsonl`
 //! - `Client.txt` map timer + manual inventory bag diffing + Waystone/Tablet mods -> `runs.jsonl`
-//! - Opt-in `Alt+C` rare clipboard pricing (once per press) + `pob2-core` upgrade DPS/EHP delta
+//! - Live `Ctrl+C` Craft Lab Expectimax/MDP HUD suggestions + unified 20-slot GBDT/kNN pricing + opt-in `pob2-core` upgrade deltas
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -16,11 +16,19 @@ mod desktop;
 #[cfg(windows)]
 mod gpui_app;
 #[cfg(windows)]
+mod gpui_build;
+#[cfg(windows)]
 mod gpui_charts;
 #[cfg(windows)]
 mod gpui_craft_lab;
 #[cfg(windows)]
+mod gpui_ledger;
+#[cfg(windows)]
+mod gpui_maps;
+#[cfg(windows)]
 mod gpui_merchant;
+#[cfg(windows)]
+mod gpui_sim;
 mod theme_presets;
 mod web;
 
@@ -29,10 +37,11 @@ use clap::Parser;
 use poe2_core::engine::{FrameOutcome, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::rare::{
-    CraftPriceBook, MarketCompBook, build_rare_trade_query, evaluate_craft_price,
-    evaluate_market_comp_price, evaluate_pob2_upgrade, parse_clipboard_item, parse_item_features,
+    CraftPriceBook, CraftPriceRule, MarketCompBook, build_rare_trade_query, evaluate_pob2_upgrade,
+    evaluate_rare_price_unified, parse_clipboard_item, parse_item_features,
 };
 use poe2_core::state::{Settings, league_state_dir, migrate_legacy_app_dir};
+use poe2_craft_solver::{GbdtBank, Poe2Db, SolveReport};
 use poe2_win::input::{HotkeyAction, ScanKey, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::{Path, PathBuf};
@@ -43,9 +52,9 @@ use web::{CompanionSnapshot, WebCmd, spawn_companion_server};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "poe2-ledger",
+    name = "poe2-crafting-bench",
     version,
-    about = "Passive Rust HUD overlay and Stash Ledger desktop app for Path of Exile 2"
+    about = "PoE2 Crafting Bench — Passive Rust HUD overlay, Craft Solver, Simulator, Merchant Repricer & Stash Ledger"
 )]
 struct Args {
     /// Directory containing shipped `data/` assets.
@@ -78,10 +87,7 @@ struct Args {
 }
 
 fn default_state_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("poe2-ledger")
+    poe2_merchant::paths::resolve_app_data_root()
 }
 
 fn legacy_poe2_hud_dir() -> PathBuf {
@@ -91,19 +97,36 @@ fn legacy_poe2_hud_dir() -> PathBuf {
         .join("poe2-hud")
 }
 
+fn has_catalog_asset(dir: &Path) -> bool {
+    dir.join("catalog").join("catalog.json").is_file()
+}
+
 fn resolve_data_dir(arg: Option<PathBuf>) -> PathBuf {
     if let Some(p) = arg {
         return p;
     }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    if let Some(ref dir) = exe_dir {
         let beside = dir.join("data");
-        if beside.is_dir() {
+        if has_catalog_asset(&beside) {
             return beside;
         }
     }
-    PathBuf::from("data")
+    let cwd_data = PathBuf::from("data");
+    if has_catalog_asset(&cwd_data) {
+        return cwd_data;
+    }
+    if let Some(ref dir) = exe_dir
+        && let Some(repo_root) = dir.parent().and_then(Path::parent)
+    {
+        let repo_data = repo_root.join("data");
+        if has_catalog_asset(&repo_data) {
+            return repo_data;
+        }
+    }
+    cwd_data
 }
 
 #[cfg(windows)]
@@ -116,7 +139,7 @@ fn validate_data_dir(data_dir: &Path) -> Result<()> {
     let catalog_json = data_dir.join("catalog").join("catalog.json");
     if !catalog_json.is_file() {
         anyhow::bail!(
-            "Missing shipped assets: expected '{}' to exist.\n\nEnsure the `data/` folder is placed beside poe2-ledger.exe (or pass --data-dir).",
+            "Missing shipped assets: expected '{}' to exist.\n\nEnsure the `data/` folder is placed beside poe2-crafting-bench.exe (or pass --data-dir).",
             catalog_json.display()
         );
     }
@@ -124,8 +147,8 @@ fn validate_data_dir(data_dir: &Path) -> Result<()> {
 }
 
 fn rotate_log_file(state_dir: &Path) {
-    let log_path = state_dir.join("poe2-ledger.log");
-    let prev_path = state_dir.join("poe2-ledger.prev.log");
+    let log_path = state_dir.join("poe2-crafting-bench.log");
+    let prev_path = state_dir.join("poe2-crafting-bench.prev.log");
     if log_path.exists() {
         let _ = std::fs::remove_file(&prev_path);
         let _ = std::fs::rename(&log_path, &prev_path);
@@ -138,7 +161,7 @@ fn init_logging(state_dir: &Path, has_console: bool) {
         return;
     }
     rotate_log_file(state_dir);
-    let log_path = state_dir.join("poe2-ledger.log");
+    let log_path = state_dir.join("poe2-crafting-bench.log");
     if let Ok(file) = std::fs::File::create(&log_path) {
         let _ = tracing_subscriber::fmt()
             .with_ansi(false)
@@ -236,18 +259,23 @@ impl Drop for AtomicFlagGuard {
 }
 
 fn main() -> Result<()> {
+    let is_selftest = std::env::args_os().any(|a| a == "--selftest");
     #[cfg(windows)]
-    let has_console = cfg!(debug_assertions) || attach_parent_console_if_present();
+    let has_console = cfg!(debug_assertions) || is_selftest || attach_parent_console_if_present();
     #[cfg(not(windows))]
     let has_console = true;
 
     if let Err(e) = run_app(has_console) {
         tracing::error!(error = %e, "fatal startup error");
+        if is_selftest {
+            eprintln!("poe2-crafting-bench selftest failed: {e:#}");
+            return Err(e);
+        }
         #[cfg(windows)]
         if !has_console {
             desktop::show_error_dialog(
-                "poe2-ledger — Startup Error",
-                &format!("poe2-ledger failed to start:\n\n{e:#}"),
+                "PoE2 Crafting Bench — Startup Error",
+                &format!("PoE2 Crafting Bench failed to start:\n\n{e:#}"),
             );
         }
         return Err(e);
@@ -286,7 +314,7 @@ fn run_app(has_console: bool) -> Result<()> {
     if args.selftest {
         let engine = OverlayEngine::load(&data_dir, &state_dir, settings, None)?;
         println!(
-            "poe2-ledger selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
+            "poe2-crafting-bench selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
             engine.catalog.items.len(),
             engine.stash_reader.tab_kinds().len(),
             engine.rune_book.len(),
@@ -311,7 +339,7 @@ fn run_app(has_console: bool) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = user_had_explicit_league;
-        anyhow::bail!("poe2-ledger live overlay requires Windows");
+        anyhow::bail!("PoE2 Crafting Bench live overlay requires Windows");
     }
 
     Ok(())
@@ -339,7 +367,7 @@ fn run_windows_app(
             Some(guard) => Some(guard),
             None => {
                 tracing::info!(
-                    "another poe2-ledger instance is already running; focused existing window"
+                    "another PoE2 Crafting Bench instance is already running; focused existing window"
                 );
                 return Ok(());
             }
@@ -447,7 +475,7 @@ fn run_windows_app(
     let worker_shutdown = Arc::clone(&shutdown_flag);
     let worker_done_bg = Arc::clone(&worker_done);
     let worker_handle = std::thread::Builder::new()
-        .name("poe2-ledger-worker".into())
+        .name("poe2-crafting-bench-worker".into())
         .spawn(move || {
             if let Err(e) = run_hud_worker(
                 engine,
@@ -633,8 +661,7 @@ fn run_hud_worker(
     let craft_req_tx = craft_lab_worker::spawn_craft_lab_worker(
         state_dir.clone(),
         league.clone(),
-        engine.price_book.chaos_per_div,
-        engine.price_book.ex_per_div,
+        engine.price_book.clone(),
         craft_evt_tx,
     )?;
 
@@ -653,9 +680,13 @@ fn run_hud_worker(
     let mut last_draw_ms: Option<u64> = None;
     let mut diag_seq: u64 = 0;
     let mut pending_ctrl_c: Option<(Instant, i32, i32)> = None;
+    let mut pending_craft_hud: Option<(String, i32, i32)> = None;
+    let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
     let mut market_comps_cache: Option<(PathBuf, std::time::SystemTime, MarketCompBook)> = None;
+    let mut gbdt_bank_cache: Option<(PathBuf, std::time::SystemTime, GbdtBank)> = None;
+    let mut poe2db_cache: Option<(PathBuf, std::time::SystemTime, Poe2Db)> = None;
     let mut reprice_tab_idx: Option<usize> = None;
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let settings_path = state_dir.join("settings.json");
@@ -663,14 +694,14 @@ fn run_hud_worker(
     tracing::info!(
         %league,
         scan_key = keys.scan_key().as_str(),
-        "poe2-ledger worker running (manual scan on hotkey, zero background screen captures)"
+        "PoE2 Crafting Bench worker running (manual scan on hotkey, zero background screen captures)"
     );
 
     let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
 
     loop {
         if shutdown_flag.load(Ordering::Acquire) {
-            tracing::info!("shutting down poe2-ledger worker via shutdown flag");
+            tracing::info!("shutting down PoE2 Crafting Bench worker via shutdown flag");
             let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
             let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::Shutdown);
             if let Some(h) = &mut hud {
@@ -702,10 +733,9 @@ fn run_hud_worker(
                     engine.apply_price_book(cached);
                 }
                 let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetLeague(league.clone()));
-                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
-                    chaos_per_div: engine.price_book.chaos_per_div,
-                    ex_per_div: engine.price_book.ex_per_div,
-                });
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetPriceBook(Box::new(
+                    engine.price_book.clone(),
+                )));
                 let _ = engine.settings.save_atomic(&settings_path);
                 try_spawn_price_fetch(false, league.clone(), &mut pending_price_fetch);
                 last_price_refresh = Instant::now();
@@ -719,10 +749,9 @@ fn run_hud_worker(
         // Apply fresh price book with automatic repricing of saved stash + inventory
         while let Ok(book) = price_rx.try_recv() {
             if engine.apply_price_book(book) {
-                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
-                    chaos_per_div: engine.price_book.chaos_per_div,
-                    ex_per_div: engine.price_book.ex_per_div,
-                });
+                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetPriceBook(Box::new(
+                    engine.price_book.clone(),
+                )));
                 tracing::info!(
                     league = %engine.price_book.league,
                     items = engine.price_book.by_name.len(),
@@ -845,10 +874,9 @@ fn run_hud_worker(
                         }
                         let _ = craft_req_tx
                             .send(craft_lab_worker::CraftLabReq::SetLeague(league.clone()));
-                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetRates {
-                            chaos_per_div: engine.price_book.chaos_per_div,
-                            ex_per_div: engine.price_book.ex_per_div,
-                        });
+                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetPriceBook(
+                            Box::new(engine.price_book.clone()),
+                        ));
                         if !available_leagues.iter().any(|l| l == &league) {
                             available_leagues.push(league.clone());
                         }
@@ -932,8 +960,15 @@ fn run_hud_worker(
                         tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");
                     }
                 }
+                WebCmd::SetHudPob2Mode(on) => {
+                    hud_pob2_upgrade_enabled = on;
+                    tracing::info!(
+                        hud_pob2_upgrade_enabled = on,
+                        "updated Ctrl+C HUD mode (default: Live Craft Solver)"
+                    );
+                }
                 WebCmd::Quit => {
-                    tracing::info!("shutting down poe2-ledger worker");
+                    tracing::info!("shutting down PoE2 Crafting Bench worker");
                     let _ = build_req_tx.send(build_worker::BuildReq::Shutdown);
                     let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::Shutdown);
                     if let Some(h) = &mut hud {
@@ -1006,7 +1041,7 @@ fn run_hud_worker(
                 }
                 HotkeyAction::CheckRareClipboard if poe_in_front => {
                     if let Some(txt) = read_clipboard_text()
-                        && let Some(item) = parse_clipboard_item(&txt)
+                        && is_poe2_clipboard_item(&txt)
                     {
                         let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
                             item_text: txt.clone(),
@@ -1014,7 +1049,8 @@ fn run_hud_worker(
                             include_mdp: true,
                             auto_triggered: true,
                         });
-                        if engine.settings.enable_rare_check
+                        if let Some(item) = parse_clipboard_item(&txt)
+                            && engine.settings.enable_rare_check
                             && rare_check_in_flight
                                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                                 .is_ok()
@@ -1250,103 +1286,145 @@ fn run_hud_worker(
             pending_ctrl_c = None;
             if poe_in_front
                 && let Some(txt) = read_clipboard_text()
-                && let Some(item) = parse_clipboard_item(&txt)
+                && is_poe2_clipboard_item(&txt)
             {
-                // 0) Always forward every manual Ctrl+C PoE2 item to the native Craft Lab solver
+                let trimmed_txt = txt.trim().to_string();
+                // 0) Always forward every manual Ctrl+C PoE2 item (Normal / Magic / Rare / Unique)
+                //    to the native Craft Lab solver (~15ms depth-3 Expectimax + MDP).
                 let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
-                    item_text: txt.clone(),
+                    item_text: trimmed_txt.clone(),
                     depth: 3,
                     include_mdp: true,
                     auto_triggered: true,
                 });
 
-                // 1) Instant (<1ms) local craft/price guide OR local 1.0 market-comp kNN estimate
-                if enabled
-                    && (engine.settings.enable_ctrl_c_sim || engine.settings.enable_rare_check)
-                {
-                    let craft_book =
-                        load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
-                    let comp_book = load_market_comps_cached(
-                        &state_dir,
-                        &data_dir,
-                        &league,
-                        &mut market_comps_cache,
-                    );
-                    if let Some(price_card) =
-                        build_instant_price_card(&item, craft_book, comp_book, cx, cy)
-                        && let Some(ref win) = current_win
-                        && win.visible_unobstructed
-                    {
-                        let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
-                            card: price_card.clone(),
-                            raw_item_text: txt.clone(),
-                            item_class: item.item_class.clone(),
-                            rarity: item.rarity.clone(),
-                        };
-                        if let Ok(mut snap) = web_snap.lock() {
-                            snap.last_item_sim = Some(price_outcome);
-                        }
-                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                            let view = poe2_core::models::GameView::new(
-                                win.client_box.width,
-                                win.client_box.height,
-                            );
-                            poe2_core::models::HudScene {
-                                screen: win.client_box,
-                                scale: view.scale,
-                                crop_left: view.crop_left,
-                                labels: Vec::new(),
-                                summary_lines: Vec::new(),
-                                summary_anchor: None,
-                                cutouts: Vec::new(),
-                                upgrade_card: None,
-                                theme: engine.settings.theme.clone(),
-                            }
-                        });
-                        scene.upgrade_card = Some(price_card.clone());
-                        if hud.is_none()
-                            && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                if !hud_pob2_upgrade_enabled {
+                    // Default mode: Live Craft Solver Direct2D HUD card (pops when CraftLabEvt::Snapshot returns)
+                    if enabled {
+                        pending_craft_hud = Some((trimmed_txt, cx, cy));
+                    }
+                } else {
+                    // Explicit opt-in PoB2 DPS/EHP HUD mode: instant unified price card + PoB2 comparison
+                    if let Some(item) = parse_clipboard_item(&trimmed_txt) {
+                        if enabled
+                            && (engine.settings.enable_ctrl_c_sim || engine.settings.enable_rare_check)
                         {
-                            match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
-                                Ok(created) => {
-                                    hud = Some(created);
-                                    hud_retry_after = None;
+                            let cpd = if engine.price_book.chaos_per_div > 0.0 {
+                                engine.price_book.chaos_per_div
+                            } else {
+                                22.5
+                            };
+                            let craft_book = load_craft_prices_cached(
+                                &state_dir,
+                                &league,
+                                &mut craft_price_cache,
+                            );
+                            let comp_book = load_market_comps_cached(
+                                &state_dir,
+                                &data_dir,
+                                &league,
+                                &mut market_comps_cache,
+                            );
+                            let gbdt_bank = load_gbdt_bank_cached(
+                                &state_dir,
+                                &data_dir,
+                                &league,
+                                &mut gbdt_bank_cache,
+                            );
+                            let poe2db = load_poe2db_cached(
+                                &state_dir,
+                                &data_dir,
+                                &league,
+                                &mut poe2db_cache,
+                            );
+                            if let Some(price_card) = build_instant_price_card(
+                                &trimmed_txt,
+                                &item,
+                                craft_book,
+                                comp_book,
+                                gbdt_bank,
+                                poe2db,
+                                cpd,
+                                cx,
+                                cy,
+                            ) && let Some(ref win) = current_win
+                                && win.visible_unobstructed
+                            {
+                                let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
+                                    card: price_card.clone(),
+                                    raw_item_text: trimmed_txt.clone(),
+                                    item_class: item.item_class.clone(),
+                                    rarity: item.rarity.clone(),
+                                };
+                                if let Ok(mut snap) = web_snap.lock() {
+                                    snap.last_item_sim = Some(price_outcome);
                                 }
-                                Err(e) => {
-                                    tracing::warn!(error = %e, "HUD create failed for price card");
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
+                                let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                                    let view = poe2_core::models::GameView::new(
+                                        win.client_box.width,
+                                        win.client_box.height,
+                                    );
+                                    poe2_core::models::HudScene {
+                                        screen: win.client_box,
+                                        scale: view.scale,
+                                        crop_left: view.crop_left,
+                                        labels: Vec::new(),
+                                        summary_lines: Vec::new(),
+                                        summary_anchor: None,
+                                        cutouts: Vec::new(),
+                                        upgrade_card: None,
+                                        theme: engine.settings.theme.clone(),
+                                    }
+                                });
+                                scene.upgrade_card = Some(price_card.clone());
+                                if hud.is_none()
+                                    && hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                {
+                                    match CompositionHud::create(
+                                        win.client_box,
+                                        div_icon_path.as_deref(),
+                                    ) {
+                                        Ok(created) => {
+                                            hud = Some(created);
+                                            hud_retry_after = None;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "HUD create failed for price card");
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
+                                    }
+                                }
+                                if let Some(h) = &mut hud {
+                                    if let Err(e) = h.draw(&scene) {
+                                        tracing::warn!(error = %e, "HUD draw failed for price card");
+                                        hud = None;
+                                        hud_visible = false;
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                    } else {
+                                        hud_visible = true;
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        tracing::info!(
+                                            slot = %price_card.slot,
+                                            headline = ?price_card.price_headline,
+                                            "drew instant Ctrl+C unified price card"
+                                        );
+                                    }
                                 }
                             }
                         }
-                        if let Some(h) = &mut hud {
-                            if let Err(e) = h.draw(&scene) {
-                                tracing::warn!(error = %e, "HUD draw failed for price card");
-                                hud = None;
-                                hud_visible = false;
-                                hud_retry_after =
-                                    Some(Instant::now() + Duration::from_millis(500));
-                            } else {
-                                hud_visible = true;
-                                if let Ok(mut snap) = web_snap.lock() {
-                                    snap.hud_visible = true;
-                                }
-                                tracing::info!(
-                                    slot = %price_card.slot,
-                                    headline = ?price_card.price_headline,
-                                    "drew instant Ctrl+C local price card"
-                                );
-                            }
+                        if enabled && engine.settings.enable_ctrl_c_sim {
+                            let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
+                                item_text: trimmed_txt,
+                                cursor_x: cx,
+                                cursor_y: cy,
+                            });
                         }
                     }
-                }
-                // 2) Also trigger optional PoB2 upgrade sim if enabled
-                if enabled && engine.settings.enable_ctrl_c_sim {
-                    let _ = build_req_tx.send(build_worker::BuildReq::CompareClipboard {
-                        item_text: txt,
-                        cursor_x: cx,
-                        cursor_y: cy,
-                    });
                 }
             }
         }
@@ -1389,15 +1467,43 @@ fn run_hud_worker(
                     }
                 }
                 build_worker::BuildEvt::ItemSimReady(mut outcome) => {
-                    // Attach instant local craft price OR local market-comp kNN estimate onto PoB2 upgrade card
+                    // Attach unified rare price (explicit rules -> 20-slot GBDT -> kNN fallback) onto PoB2 upgrade card
                     if let Some(item) = parse_clipboard_item(&outcome.raw_item_text) {
-                        let matched = load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache)
-                            .and_then(|book| evaluate_craft_price(&item, book))
-                            .or_else(|| {
-                                load_market_comps_cached(&state_dir, &data_dir, &league, &mut market_comps_cache)
-                                    .and_then(|comps| evaluate_market_comp_price(&item, comps))
-                            });
-                        if let Some(m) = matched {
+                        let cpd = if engine.price_book.chaos_per_div > 0.0 {
+                            engine.price_book.chaos_per_div
+                        } else {
+                            22.5
+                        };
+                        let craft_book = load_craft_prices_cached(
+                            &state_dir,
+                            &league,
+                            &mut craft_price_cache,
+                        );
+                        let rules: &[CraftPriceRule] =
+                            craft_book.map(|b| b.rules.as_slice()).unwrap_or(&[]);
+                        let comps = load_market_comps_cached(
+                            &state_dir,
+                            &data_dir,
+                            &league,
+                            &mut market_comps_cache,
+                        );
+                        let bank = load_gbdt_bank_cached(
+                            &state_dir,
+                            &data_dir,
+                            &league,
+                            &mut gbdt_bank_cache,
+                        );
+                        let poe2db =
+                            load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
+                        if let Some(m) = evaluate_rare_price_unified(
+                            &outcome.raw_item_text,
+                            &item,
+                            rules,
+                            comps,
+                            bank,
+                            poe2db,
+                            cpd,
+                        ) {
                             outcome.card.price_headline = Some(m.headline);
                             outcome.card.price_detail = Some(m.detail);
                         }
@@ -1475,12 +1581,139 @@ fn run_hud_worker(
             }
         }
 
-        // Drain Craft Lab solver snapshots into companion state
+        // Drain Craft Lab solver snapshots into companion state + draw live Ctrl+C Craft Solver HUD card
         while let Ok(craft_lab_worker::CraftLabEvt::Snapshot(craft_snap)) =
             craft_evt_rx.try_recv()
         {
+            let craft_card_to_draw = if !craft_snap.solving
+                && let Some((raw_txt, cx, cy)) = pending_craft_hud.take()
+            {
+                let cpd = if craft_snap.chaos_per_div > 0.0 {
+                    craft_snap.chaos_per_div
+                } else if engine.price_book.chaos_per_div > 0.0 {
+                    engine.price_book.chaos_per_div
+                } else {
+                    22.5
+                };
+                if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
+                    && let Some(ref report) = craft_snap.report
+                {
+                    let card = build_craft_solver_hud_card(report, cpd, cx, cy);
+                    let parsed = parse_clipboard_item(&raw_txt);
+                    let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
+                        card: card.clone(),
+                        raw_item_text: raw_txt,
+                        item_class: parsed
+                            .as_ref()
+                            .map(|p| p.item_class.clone())
+                            .unwrap_or_else(|| report.item_class.clone()),
+                        rarity: parsed
+                            .as_ref()
+                            .map(|p| p.rarity.clone())
+                            .unwrap_or_else(|| "Rare".to_string()),
+                    };
+                    Some((card, outcome))
+                } else if let Some(item) = parse_clipboard_item(&raw_txt) {
+                    let craft_book =
+                        load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
+                    let comp_book = load_market_comps_cached(
+                        &state_dir,
+                        &data_dir,
+                        &league,
+                        &mut market_comps_cache,
+                    );
+                    let gbdt_bank = load_gbdt_bank_cached(
+                        &state_dir,
+                        &data_dir,
+                        &league,
+                        &mut gbdt_bank_cache,
+                    );
+                    let poe2db =
+                        load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
+                    build_instant_price_card(
+                        &raw_txt, &item, craft_book, comp_book, gbdt_bank, poe2db, cpd, cx, cy,
+                    )
+                    .map(|card| {
+                        let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
+                            card: card.clone(),
+                            raw_item_text: raw_txt,
+                            item_class: item.item_class.clone(),
+                            rarity: item.rarity.clone(),
+                        };
+                        (card, outcome)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
             if let Ok(mut snap) = web_snap.lock() {
                 snap.craft_lab = Some(*craft_snap);
+                if let Some((_, ref outcome)) = craft_card_to_draw {
+                    snap.last_item_sim = Some(outcome.clone());
+                }
+            }
+
+            if let Some((craft_card, _)) = craft_card_to_draw
+                && enabled
+                && poe_in_front
+                && let Some(ref win) = current_win
+                && win.visible_unobstructed
+            {
+                let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                    let view = poe2_core::models::GameView::new(
+                        win.client_box.width,
+                        win.client_box.height,
+                    );
+                    poe2_core::models::HudScene {
+                        screen: win.client_box,
+                        scale: view.scale,
+                        crop_left: view.crop_left,
+                        labels: Vec::new(),
+                        summary_lines: Vec::new(),
+                        summary_anchor: None,
+                        cutouts: Vec::new(),
+                        upgrade_card: None,
+                        theme: engine.settings.theme.clone(),
+                    }
+                });
+                scene.upgrade_card = Some(craft_card.clone());
+                if hud.is_none()
+                    && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                {
+                    match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
+                        Ok(created) => {
+                            hud = Some(created);
+                            hud_retry_after = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "HUD create failed for craft solver card");
+                            hud_retry_after =
+                                Some(Instant::now() + Duration::from_millis(500));
+                        }
+                    }
+                }
+                if let Some(h) = &mut hud {
+                    if let Err(e) = h.draw(&scene) {
+                        tracing::warn!(error = %e, "HUD draw failed for craft solver card");
+                        hud = None;
+                        hud_visible = false;
+                        hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                    } else {
+                        hud_visible = true;
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.hud_visible = true;
+                        }
+                        tracing::info!(
+                            slot = %craft_card.slot,
+                            headline = ?craft_card.price_headline,
+                            ms = craft_card.elapsed_ms,
+                            "drew live Ctrl+C Craft Solver HUD card"
+                        );
+                    }
+                }
             }
         }
 
@@ -1671,6 +1904,7 @@ fn run_hud_worker(
                 snap.available_leagues = available_leagues.clone();
                 snap.hud_enabled = enabled;
                 snap.hud_visible = hud_visible;
+                snap.hud_pob2_upgrade_enabled = hud_pob2_upgrade_enabled;
                 snap.poe_attached = last_seen_win;
                 snap.current_zone = engine.state.current_zone.clone();
                 snap.last_draw_ms = last_draw_ms;
@@ -1758,10 +1992,231 @@ fn load_market_comps_cached<'a>(
         .filter(|b| b.league.is_empty() || b.league.eq_ignore_ascii_case(league))
 }
 
+fn is_poe2_clipboard_item(raw: &str) -> bool {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.contains("Item Class:") || parse_clipboard_item(trimmed).is_some()
+}
+
+fn fmt_hud_craft_val(val_d: f64, cpd: f64) -> String {
+    if !val_d.is_finite() {
+        return "—".to_string();
+    }
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    if val_d.abs() < 0.85 {
+        let c = val_d * eff_cpd;
+        if c.abs() < 10.0 {
+            format!("{c:.1}c")
+        } else {
+            format!("{c:.0}c")
+        }
+    } else if val_d.abs() >= 100.0 {
+        format!("{val_d:.1}d")
+    } else {
+        format!("{val_d:.2}d")
+    }
+}
+
+fn fmt_hud_craft_delta(delta_d: f64, cpd: f64) -> String {
+    if !delta_d.is_finite() {
+        return "—".to_string();
+    }
+    if delta_d.abs() < 1e-4 {
+        return "+0c".to_string();
+    }
+    let sign = if delta_d >= 0.0 { "+" } else { "-" };
+    format!("{sign}{}", fmt_hud_craft_val(delta_d.abs(), cpd))
+}
+
+fn build_craft_solver_hud_card(
+    report: &SolveReport,
+    cpd: f64,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> poe2_core::models::HudUpgradeCard {
+    let top = report.ranked_lines.first();
+    let is_stop = top.is_none_or(|m| m.kind == "stop" || m.action == "STOP");
+    let val_str = fmt_hud_craft_val(report.current_value_d, cpd);
+    let q30_str = fmt_hud_craft_val(report.current_floor_q30_d, cpd);
+
+    let slot_hdr = if is_stop && report.vendor_for_gold {
+        format!("{} · VENDOR", report.slot_key)
+    } else if is_stop {
+        format!("{} · SELL AS-IS", report.slot_key)
+    } else {
+        format!("{} · CRAFT #1", report.slot_key)
+    };
+
+    let item_title = if report.item_name.is_empty() {
+        report.base_type.clone()
+    } else {
+        report.item_name.clone()
+    };
+
+    let subtitle_rhs = if let Some(m) = top
+        && !is_stop
+    {
+        let mut parts: Vec<String> = Vec::new();
+        if !m.target_mod_text.is_empty() {
+            let short_mod: String = m.target_mod_text.chars().take(36).collect();
+            parts.push(format!("Click: {short_mod}"));
+        }
+        if !m.next_step_short.is_empty() {
+            parts.push(format!("Next: {}", m.next_step_short));
+        }
+        if parts.is_empty() {
+            format!("{} · i{} · {}", report.base_type, report.ilvl, report.slots)
+        } else {
+            parts.join(" · ")
+        }
+    } else {
+        format!("{} · i{} · {}", report.base_type, report.ilvl, report.slots)
+    };
+
+    let (headline, detail) = if let Some(m) = top
+        && !is_stop
+    {
+        let h = format!(
+            "FLIP: #1 {} · EV {} ({} net)",
+            m.short_name,
+            fmt_hud_craft_val(m.ev_d, cpd),
+            fmt_hud_craft_delta(m.gain_d, cpd)
+        );
+        let d = format!(
+            "EV {} · Net {} · Cost {} · Sell {} · q30 {}",
+            fmt_hud_craft_val(m.ev_d, cpd),
+            fmt_hud_craft_delta(m.gain_d, cpd),
+            fmt_hud_craft_val(m.cost_d, cpd),
+            val_str,
+            q30_str
+        );
+        (h, d)
+    } else if report.vendor_for_gold {
+        let h = format!("VENDOR FOR GOLD (< 2c) · {val_str}");
+        let d = format!(
+            "Sell {val_str} · Floor q30 {q30_str} · {} · i{}",
+            report.slots, report.ilvl
+        );
+        (h, d)
+    } else {
+        let h = format!("LIST: SELL AS-IS · {val_str} (q30 {q30_str})");
+        let d = format!(
+            "Sell {val_str} · Floor q30 {q30_str} · Median {} · {}",
+            fmt_hud_craft_val(report.current_median_q50_d, cpd),
+            report.slots
+        );
+        (h, d)
+    };
+
+    let mut extra_lines: Vec<String> = Vec::new();
+    if let Some(m2) = report.ranked_lines.get(1)
+        && top.is_none_or(|m1| m2.short_name != m1.short_name)
+    {
+        extra_lines.push(format!(
+            "#2 {} · EV {} ({} net, cost {})",
+            m2.short_name,
+            fmt_hud_craft_val(m2.ev_d, cpd),
+            fmt_hud_craft_delta(m2.gain_d, cpd),
+            fmt_hud_craft_val(m2.cost_d, cpd)
+        ));
+    }
+    if let Some(w) = report.warnings.first() {
+        let short_w: String = w.chars().take(72).collect();
+        extra_lines.push(short_w);
+    }
+
+    poe2_core::models::HudUpgradeCard {
+        anchor_x,
+        anchor_y,
+        verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
+        slot: slot_hdr,
+        item_title,
+        build_name: subtitle_rhs,
+        dps_pct: 0.0,
+        ehp_pct: 0.0,
+        life_delta: 0.0,
+        es_delta: 0.0,
+        spirit_delta: 0.0,
+        red_flags: extra_lines,
+        elapsed_ms: report.elapsed_ms.round().max(0.0) as u64,
+        price_headline: Some(headline),
+        price_detail: Some(detail),
+    }
+}
+
+fn load_gbdt_bank_cached<'a>(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    cache: &'a mut Option<(PathBuf, std::time::SystemTime, GbdtBank)>,
+) -> Option<&'a GbdtBank> {
+    let candidates = [
+        league_state_dir(state_dir, league).join("eval_trees_1_0.bin"),
+        state_dir.join("eval_trees_1_0.bin"),
+        data_dir.join("eval_trees_1_0.bin"),
+    ];
+    let path = candidates.into_iter().find(|p| p.is_file())?;
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let needs_reload = match cache {
+        Some((p, t, _)) => p != &path || *t != mtime,
+        None => true,
+    };
+    if needs_reload {
+        let bank = GbdtBank::load_from_file(&path).ok()?;
+        tracing::info!(
+            slots = bank.loaded_slot_count(),
+            path = %path.display(),
+            "loaded local PoE2 1.0 eval_trees_1_0.bin GBDT bank"
+        );
+        *cache = Some((path, mtime, bank));
+    }
+    cache.as_ref().map(|(_, _, b)| b)
+}
+
+fn load_poe2db_cached<'a>(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    cache: &'a mut Option<(PathBuf, std::time::SystemTime, Poe2Db)>,
+) -> Option<&'a Poe2Db> {
+    let candidates = [
+        league_state_dir(state_dir, league).join("poe2db_1_0.json"),
+        state_dir.join("poe2db_1_0.json"),
+        data_dir.join("poe2db_1_0.json"),
+    ];
+    let path = candidates.into_iter().find(|p| p.is_file())?;
+    let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let needs_reload = match cache {
+        Some((p, t, _)) => p != &path || *t != mtime,
+        None => true,
+    };
+    if needs_reload {
+        let db = Poe2Db::load_from_file(&path).ok()?;
+        tracing::info!(
+            slots = db.slot_count(),
+            path = %path.display(),
+            "loaded local PoE2 1.0 poe2db_1_0.json"
+        );
+        *cache = Some((path, mtime, db));
+    }
+    cache.as_ref().map(|(_, _, db)| db)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_instant_price_card(
+    raw_text: &str,
     item: &poe2_core::rare::ClipboardItem,
     book: Option<&CraftPriceBook>,
     comps: Option<&MarketCompBook>,
+    bank: Option<&GbdtBank>,
+    poe2db: Option<&Poe2Db>,
+    chaos_per_div: f64,
     anchor_x: i32,
     anchor_y: i32,
 ) -> Option<poe2_core::models::HudUpgradeCard> {
@@ -1771,9 +2226,16 @@ fn build_instant_price_card(
     } else {
         item.name.clone()
     };
-    let matched = book
-        .and_then(|b| evaluate_craft_price(item, b))
-        .or_else(|| comps.and_then(|c| evaluate_market_comp_price(item, c)));
+    let rules: &[CraftPriceRule] = book.map(|b| b.rules.as_slice()).unwrap_or(&[]);
+    let matched = evaluate_rare_price_unified(
+        raw_text,
+        item,
+        rules,
+        comps,
+        bank,
+        poe2db,
+        chaos_per_div,
+    );
     if let Some(m) = matched {
         return Some(poe2_core::models::HudUpgradeCard {
             anchor_x,
@@ -1823,32 +2285,23 @@ fn build_instant_price_card(
     })
 }
 
-/// Toggle `id` inside the per-league `reprice_sheet.json` `done_ids` array and save atomically.
+/// Toggle `id` inside the per-league `reprice_sheet.json` `done_ids` array (and sync sidecar
+/// `reprice_done.json` if present) atomically via `poe2_merchant`.
 fn toggle_reprice_done_atomic(state_dir: &Path, league: &str, id: &str) -> Result<bool> {
-    let path = poe2_core::reprice::reprice_sheet_path(state_dir, league);
-    let raw = std::fs::read_to_string(&path)?;
-    let mut sheet: poe2_core::reprice::RepriceSheet = serde_json::from_str(&raw)?;
-    let added = if let Some(pos) = sheet.done_ids.iter().position(|d| d == id) {
-        sheet.done_ids.remove(pos);
-        false
-    } else {
-        sheet.done_ids.push(id.to_string());
-        true
-    };
-    // Preserve any extra keys in reprice_sheet.json if present, updating only `done_ids`.
-    let serialized = if let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let Some(obj) = doc.as_object_mut()
+    let sheet_path = poe2_merchant::reprice_sheet_path(state_dir, league);
+    let added = poe2_merchant::toggle_sheet_done_atomic(&sheet_path, id)?;
+    let done_path = poe2_merchant::reprice_done_path(state_dir, league);
+    if done_path.is_file()
+        && let Ok(mut done_state) = poe2_merchant::DoneState::load(&done_path)
     {
-        obj.insert("done_ids".to_string(), serde_json::json!(sheet.done_ids));
-        serde_json::to_string_pretty(&doc)?
-    } else {
-        serde_json::to_string_pretty(&sheet)?
-    };
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serialized.as_bytes())?;
-    if std::fs::rename(&tmp, &path).is_err() {
-        std::fs::write(&path, serialized.as_bytes())?;
-        let _ = std::fs::remove_file(&tmp);
+        let changed = if added {
+            done_state.insert(id.to_string())
+        } else {
+            done_state.remove(id)
+        };
+        if changed {
+            let _ = done_state.save_atomic(&done_path);
+        }
     }
     Ok(added)
 }
@@ -1907,8 +2360,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let log_path = dir.join("poe2-ledger.log");
-        let prev_path = dir.join("poe2-ledger.prev.log");
+        let log_path = dir.join("poe2-crafting-bench.log");
+        let prev_path = dir.join("poe2-crafting-bench.prev.log");
         std::fs::write(&log_path, "run-1").unwrap();
         rotate_log_file(&dir);
         assert!(!log_path.exists());

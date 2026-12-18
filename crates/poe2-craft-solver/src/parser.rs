@@ -10,7 +10,17 @@ use crate::state::*;
 
 /// Built-in verified PoE2 1.0 base Energy Shield values for common endgame bases.
 pub fn base_es_for(base_type: &str) -> Option<i32> {
-    Some(match base_type {
+    let mut bt = base_type.trim();
+    loop {
+        if let Some(rest) = bt.strip_prefix("Exceptional ") {
+            bt = rest.trim_start();
+        } else if let Some(rest) = bt.strip_prefix("Superior ") {
+            bt = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    Some(match bt {
         "Sekhema Sandals" => 83,
         "Sandsworn Sandals" => 78,
         "Luxurious Slippers" => 73,
@@ -21,7 +31,9 @@ pub fn base_es_for(base_type: &str) -> Option<i32> {
         "Ancestral Tiara" => 109,
         "Kamasan Tiara" => 104,
         "Sorcerous Tiara" => 99,
-        "Tasalian Focus" => 135,
+        "Skycrown Tiara" => 90,
+        "Twilight Tiara" => 84,
+        "Tasalian Focus" => 120,
         "Sacred Focus" => 127,
         "Druidic Focus" => 119,
         "Vile Robe" => 185,
@@ -95,11 +107,14 @@ const KNOWN_MAGIC_BASES: &[&str] = &[
     "Ancestral Tiara",
     "Kamasan Tiara",
     "Sorcerous Tiara",
+    "Skycrown Tiara",
+    "Twilight Tiara",
     "Tasalian Focus",
     "Sacred Focus",
     "Druidic Focus",
     "Vile Robe",
     "Sacramental Robe",
+    "Flowing Raiment",
     "Breach Ring",
     "Mnemonic Ring",
     "Prismatic Ring",
@@ -107,13 +122,71 @@ const KNOWN_MAGIC_BASES: &[&str] = &[
     "Ruby Ring",
     "Topaz Ring",
     "Amethyst Ring",
+    "Iron Ring",
+    "Gold Ring",
+    "Lazuli Ring",
+    "Emerald Ring",
+    "Pearl Ring",
+    "Unset Ring",
     "Solar Amulet",
     "Stellar Amulet",
+    "Gold Amulet",
+    "Jade Amulet",
+    "Lapis Amulet",
+    "Amber Amulet",
+    "Crimson Amulet",
+    "Azure Amulet",
+    "Heavy Belt",
+    "Fine Belt",
+    "Utility Belt",
+    "Rawhide Belt",
+    "Linen Belt",
+    "Plate Belt",
+    "Double Belt",
+    "Wide Belt",
+    "Long Belt",
+    "Mail Belt",
+    "Ornate Belt",
     "Gemini Bow",
     "Warmonger Bow",
     "Attuned Wand",
     "Siphoning Wand",
 ];
+
+fn normalize_base_type(raw_bt: &str, rarity: &str) -> String {
+    let mut s = raw_bt.trim();
+    loop {
+        let low = s.to_ascii_lowercase();
+        if low.starts_with("exceptional ") {
+            s = s["exceptional".len()..].trim_start();
+        } else if low.starts_with("superior ") {
+            s = s["superior".len()..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if base_es_for(s).is_some() {
+        return s.to_string();
+    }
+    let is_magic = rarity.eq_ignore_ascii_case("magic");
+    let is_normal = rarity.eq_ignore_ascii_case("normal");
+    if is_magic || is_normal {
+        let mut best_match = "";
+        let s_low = s.to_ascii_lowercase();
+        for &known_bt in KNOWN_MAGIC_BASES {
+            if s_low.contains(&known_bt.to_ascii_lowercase()) && known_bt.len() > best_match.len() {
+                best_match = known_bt;
+            }
+        }
+        if !best_match.is_empty() {
+            return best_match.to_string();
+        }
+        if is_magic && let Some(of_pos) = s.find(" of ") {
+            s = s[..of_pos].trim();
+        }
+    }
+    s.to_string()
+}
 
 fn slot_map_default(item_class: &str) -> String {
     match item_class {
@@ -247,6 +320,12 @@ pub struct ParsedItem {
     pub sockets: u8,
     pub corrupted: bool,
     pub fractured_item: bool,
+    #[serde(default)]
+    pub rune_es_inc: i32,
+    #[serde(default)]
+    pub rune_ev_inc: i32,
+    #[serde(default)]
+    pub rune_ar_inc: i32,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -270,6 +349,9 @@ impl Default for ParsedItem {
             sockets: 0,
             corrupted: false,
             fractured_item: false,
+            rune_es_inc: 0,
+            rune_ev_inc: 0,
+            rune_ar_inc: 0,
             mods: Vec::new(),
         }
     }
@@ -640,9 +722,23 @@ fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
             "increased damage with bow",
             "increased projectile damage",
             "increased attack damage",
+            "increased elemental damage with attacks",
+            "increased grenade damage",
             "increased minion damage",
             "minions deal",
             "allies in your presence deal",
+            "companions deal",
+            "increased melee damage",
+            "increased damage while shapeshifted",
+            "increased damage with swords",
+            "increased damage with spears",
+            "increased damage with maces",
+            "increased damage with axes",
+            "increased damage with daggers",
+            "increased damage with claws",
+            "increased damage with crossbows",
+            "increased damage with quarterstaves",
+            "increased damage with hits against rare",
         ],
     )
 }
@@ -670,7 +766,157 @@ pub fn classify_universal_mod(
     val: u16,
     slot_key: &str,
 ) -> (&'static str, u16) {
-    let cat = slot_category(slot_key_to_id(slot_key));
+    let slot_id = slot_key_to_id(slot_key);
+    let cat = slot_category(slot_id);
+
+    // Shield-native PoE2 1.0 defensive affixes (28-feature parity with eval_model.py)
+    if slot_id == SLOT_SHIELD {
+        if low.contains("additional physical damage reduction") && !low.contains("minion") {
+            return ("PhysPct", val);
+        }
+        if low.contains("of armour also applies to elemental damage") {
+            return ("SpellDmg", val);
+        }
+        if low.contains("increased block") {
+            return ("BowProjDmg", val);
+        }
+    }
+
+    // Jewel-native & cross-side PoE2 1.0 affixes (28-feature parity with eval_model.py)
+    if low.contains("increased effect of prefixes") || low.contains("increased effect of suffixes") {
+        return ("Desec_CB", val);
+    }
+    if low.contains("to maximum rage") {
+        return ("MeleeSkills", val.max(1));
+    }
+    if !low.contains("minion") && low.contains("to all maximum elemental resistances") {
+        return ("Good_Res_T1", val.saturating_mul(45));
+    }
+    if !low.contains("minion")
+        && contains_any(
+            low,
+            &[
+                "to maximum fire resistance",
+                "to maximum cold resistance",
+                "to maximum lightning resistance",
+            ],
+        )
+    {
+        return ("Good_Res_T1", val.saturating_mul(15));
+    }
+    if low.contains("recover ") && low.contains("on kill") {
+        if slot_id == SLOT_JEWEL {
+            return ("CharmSlots", val.max(1));
+        } else {
+            return ("Good_Life", val.saturating_mul(12));
+        }
+    }
+    if slot_id == SLOT_JEWEL {
+        if low.contains("increased area of effect")
+            && !low.contains("curse")
+            && !low.contains("presence")
+            && !low.contains("warcry")
+            && !low.contains("minion")
+        {
+            return ("SpellDmg", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "impale magnitude",
+                "ailment magnitude",
+                "bleed magnitude",
+                "poison magnitude",
+                "magnitude of ",
+                "armour break",
+                "global physical damage",
+                "increased armour",
+                "damaging ailments deal damage",
+                "extract an additional impale",
+            ],
+        ) && (low.contains("impale")
+            || low.contains("ailment")
+            || low.contains("bleed")
+            || low.contains("poison")
+            || low.contains("armour break")
+            || low.contains("break ")
+            || low.contains("global physical"))
+        {
+            return ("PhysPct", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "curse magnitude",
+                "curse duration",
+                "area of effect of curses",
+                "faster curse activation",
+            ],
+        ) {
+            return ("Good_ChaosRes", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "shock duration",
+                "shock magnitude",
+                "magnitude of shock",
+                "chance to shock",
+                "chance to ignite",
+                "chance to inflict ailments",
+                "ignite duration",
+                "ignite magnitude",
+                "flammability",
+                "damage penetrates",
+            ],
+        ) {
+            return ("Good_Spirit", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "faster start of energy shield recharge",
+                "increased energy shield recharge rate",
+                "of maximum energy shield to your stun",
+                "of maximum energy shield to your ailment",
+                "taken recouped as",
+                "taken from mana before life",
+                "increased life regeneration rate",
+            ],
+        ) {
+            return ("FlatEV", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "increased projectile speed",
+                "chance to pierce",
+                "mark skills have",
+            ],
+        ) {
+            return ("ProjSkills", val);
+        }
+        if contains_any(
+            low,
+            &[
+                "totem life",
+                "totem damage",
+                "totem placement speed",
+                "totems have",
+                "totems deal",
+                "warcry",
+                "presence area of effect",
+                "from equipped shield",
+                "banner skills have",
+                "rage on melee hit",
+            ],
+        ) {
+            return ("FlatAR", val);
+        }
+        if low.contains("increased block") || low.contains("increased global defences") {
+            return ("BaseLocalDefences", val);
+        }
+    }
 
     if side == 0 {
         if low.contains("movement speed") || raw_fam == "MovementVelocity" {
@@ -696,9 +942,13 @@ pub fn classify_universal_mod(
         if low.contains("to level of all projectile skills") {
             return ("ProjSkills", val.max(1));
         }
-        if low.contains("to level of all melee skills")
-            || low.contains("to level of all attack skills")
-        {
+        if low.contains("to level of all attack skills") {
+            if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
+                return ("ProjSkills", val.max(1));
+            }
+            return ("MeleeSkills", val.max(1));
+        }
+        if low.contains("to level of all melee skills") {
             return ("MeleeSkills", val.max(1));
         }
         if low.contains("energy shield") && !low.contains("recharge") {
@@ -747,6 +997,9 @@ pub fn classify_universal_mod(
             }
             return ("FlatAR", val);
         }
+        if low.contains("increased spirit") && !low.contains("reservation") {
+            return ("Good_Spirit", ((val as f64) * 1.2).round() as u16);
+        }
         if low.contains("to spirit") && !low.contains("reservation") {
             return ("Good_Spirit", val);
         }
@@ -768,7 +1021,9 @@ pub fn classify_universal_mod(
         if low.contains("increased physical damage") {
             return ("PhysPct", val);
         }
-        if low.contains("adds ") && low.contains("damage") {
+        if (low.contains("adds ") && low.contains("damage"))
+            || (low.contains("allies in your presence deal") && low.contains("added"))
+        {
             return ("FlatAtkDmg", val);
         }
         if low.contains("increased maximum mana") {
@@ -810,8 +1065,13 @@ pub fn classify_universal_mod(
     if low.contains("to level of all projectile skills") {
         return ("ProjSkills", val.max(1));
     }
-    if low.contains("to level of all melee skills") || low.contains("to level of all attack skills")
-    {
+    if low.contains("to level of all attack skills") {
+        if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
+            return ("ProjSkills", val.max(1));
+        }
+        return ("MeleeSkills", val.max(1));
+    }
+    if low.contains("to level of all melee skills") {
         return ("MeleeSkills", val.max(1));
     }
     if low.contains("minions have ") && low.contains("increased attack and cast speed") {
@@ -844,45 +1104,60 @@ pub fn classify_universal_mod(
     if low.contains("increased attack speed") && !low.contains("companion") {
         return ("AttackSpeed", val);
     }
-    if low.contains("critical hit chance") || low.contains("critical strike chance") {
+    if !low.contains("minion")
+        && (low.contains("critical hit chance") || low.contains("critical strike chance"))
+    {
         return ("CritChance", val);
     }
-    if low.contains("critical damage bonus")
-        || low.contains("critical spell damage bonus")
-        || low.contains("critical strike multiplier")
+    if !low.contains("minion")
+        && (low.contains("critical damage bonus")
+            || low.contains("critical spell damage bonus")
+            || low.contains("critical strike multiplier"))
     {
         return ("CritMulti", val);
     }
-    if low.contains("all elemental resistances") {
-        let v3 = val.saturating_mul(3);
-        if tier <= 2 || val >= 12 {
-            return ("Good_Res_T1", v3);
+    if !low.contains("minion") && !low.contains("enemies") && !low.contains("penetrates") {
+        if contains_any(
+            low,
+            &[
+                "fire and chaos resistance",
+                "cold and chaos resistance",
+                "lightning and chaos resistance",
+            ],
+        ) {
+            return ("Desec_S", if val > 0 { val } else { 15 });
         }
-        if tier <= 4 {
-            return ("Good_Res", v3);
+        if low.contains("all elemental resistances") {
+            let v3 = val.saturating_mul(3);
+            if tier <= 2 || val >= 12 {
+                return ("Good_Res_T1", v3);
+            }
+            if tier <= 4 {
+                return ("Good_Res", v3);
+            }
+            return ("Dead_S", 0);
         }
-        return ("Dead_S", 0);
-    }
-    if contains_any(
-        low,
-        &["fire resistance", "cold resistance", "lightning resistance"],
-    ) {
-        if low.contains("and chaos resistance") {
-            return ("Desec_S", if val > 0 { val } else { 16 });
+        if contains_any(
+            low,
+            &["fire resistance", "cold resistance", "lightning resistance"],
+        ) {
+            if low.contains("and chaos resistance") {
+                return ("Desec_S", if val > 0 { val } else { 15 });
+            }
+            if tier <= 2 || val >= 36 {
+                return ("Good_Res_T1", if val > 0 { val } else { 40 });
+            }
+            if tier <= 4 || val >= 24 {
+                return ("Good_Res", if val > 0 { val } else { 32 });
+            }
+            return ("Dead_S", 0);
         }
-        if tier <= 2 || val >= 36 {
-            return ("Good_Res_T1", if val > 0 { val } else { 40 });
+        if low.contains("chaos resistance") {
+            if tier <= 4 || val >= 15 {
+                return ("Good_ChaosRes", val);
+            }
+            return ("Dead_S", 0);
         }
-        if tier <= 4 || val >= 24 {
-            return ("Good_Res", if val > 0 { val } else { 32 });
-        }
-        return ("Dead_S", 0);
-    }
-    if low.contains("chaos resistance") {
-        if tier <= 4 || val >= 15 {
-            return ("Good_ChaosRes", val);
-        }
-        return ("Dead_S", 0);
     }
     if low.contains("to all attributes") {
         if tier <= 3 || val >= 12 {
@@ -966,26 +1241,35 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
     false
 }
 
-/// Parse `{ [Fractured|Desecrated|Crafted] Prefix|Suffix Modifier "Name" (Tier: N) ... }`.
-fn parse_mod_header(line: &str) -> Option<(String, String, String, u8)> {
+/// Parse `{ [Fractured] [Desecrated] [Crafted] Prefix|Suffix Modifier "Name" (Tier: N) ... }`.
+/// Returns `(fractured, desecrated, crafted, side, name, tier)`.
+fn parse_mod_header(line: &str) -> Option<(bool, bool, bool, String, String, u8)> {
     let s = line.trim();
     if !s.starts_with('{') {
         return None;
     }
     let mut rest = s[1..].trim_start();
-    let rest_low = rest.to_ascii_lowercase();
-    let kind = if rest_low.starts_with("fractured ") {
-        rest = rest["fractured".len()..].trim_start();
-        "fractured"
-    } else if rest_low.starts_with("desecrated ") {
-        rest = rest["desecrated".len()..].trim_start();
-        "desecrated"
-    } else if rest_low.starts_with("crafted ") {
-        rest = rest["crafted".len()..].trim_start();
-        "crafted"
-    } else {
-        ""
-    };
+    let mut fractured = false;
+    let mut desecrated = false;
+    let mut crafted = false;
+    loop {
+        let rest_low = rest.to_ascii_lowercase();
+        if rest_low.starts_with("fractured ") {
+            fractured = true;
+            rest = rest["fractured".len()..].trim_start();
+        } else if rest_low.starts_with("desecrated ") {
+            desecrated = true;
+            rest = rest["desecrated".len()..].trim_start();
+        } else if rest_low.starts_with("crafted ") {
+            crafted = true;
+            rest = rest["crafted".len()..].trim_start();
+        } else if rest_low.starts_with("master ") {
+            crafted = true;
+            rest = rest["master".len()..].trim_start();
+        } else {
+            break;
+        }
+    }
 
     let rest_low2 = rest.to_ascii_lowercase();
     let side = if rest_low2.starts_with("prefix ") {
@@ -1021,13 +1305,20 @@ fn parse_mod_header(line: &str) -> Option<(String, String, String, u8)> {
             tier = t;
         }
     }
-    Some((kind.to_string(), side.to_string(), name, tier))
+    Some((fractured, desecrated, crafted, side.to_string(), name, tier))
 }
 
-fn infer_plain_mod_side(low: &str) -> &'static str {
+fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
+    if low.contains("to level of all") {
+        if matches!(slot_key, "Wand" | "Staff" | "Sceptre" | "Focus") {
+            return "prefix";
+        }
+        return "suffix";
+    }
     if contains_any(
         low,
         &[
+            "bloodmarked",
             "resistance",
             "to intelligence",
             "to strength",
@@ -1042,6 +1333,11 @@ fn infer_plain_mod_side(low: &str) -> &'static str {
             "critical strike multiplier",
             "life regeneration",
             "mana regeneration",
+            "energy shield recharge",
+            "leech",
+            "on kill",
+            "per enemy killed",
+            "rarity of items",
             "stun threshold",
             "reduced attribute requirements",
             "effect of socketed augment",
@@ -1076,6 +1372,9 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || ln.starts_with("Charm Slots:")
         || ln.starts_with("Sockets:")
         || ln.starts_with("Requirements:")
+        || low.starts_with("requires:")
+        || low.starts_with("requires level")
+        || low.starts_with("bonded:")
         || ln.starts_with("Level:")
         || ln.starts_with("Str:")
         || ln.starts_with("Dex:")
@@ -1118,28 +1417,19 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         } else if let Some(rest) = ln.strip_prefix("Rarity:") {
             saw_header = true;
             it.rarity = rest.trim().to_string();
+            if it.rarity.eq_ignore_ascii_case("unique") {
+                it.corrupted = true;
+            }
             if i + 1 < non_empty.len() && non_empty[i + 1] != "--------" {
-                if it.rarity == "Rare" && i + 2 < non_empty.len() && non_empty[i + 2] != "--------"
-                {
+                let two_line = (it.rarity.eq_ignore_ascii_case("rare")
+                    || it.rarity.eq_ignore_ascii_case("unique"))
+                    && i + 2 < non_empty.len()
+                    && non_empty[i + 2] != "--------";
+                if two_line {
                     it.name = non_empty[i + 1].to_string();
-                    it.base_type = non_empty[i + 2].to_string();
+                    it.base_type = normalize_base_type(non_empty[i + 2], &it.rarity);
                 } else {
-                    let raw_bt = non_empty[i + 1];
-                    if it.rarity == "Magic" && base_es_for(raw_bt).is_none() {
-                        let mut best_match = "";
-                        for &known_bt in KNOWN_MAGIC_BASES {
-                            if raw_bt.contains(known_bt) && known_bt.len() > best_match.len() {
-                                best_match = known_bt;
-                            }
-                        }
-                        it.base_type = if best_match.is_empty() {
-                            raw_bt.to_string()
-                        } else {
-                            best_match.to_string()
-                        };
-                    } else {
-                        it.base_type = raw_bt.to_string();
-                    }
+                    it.base_type = normalize_base_type(non_empty[i + 1], &it.rarity);
                 }
             }
         } else if let Some(rest) = ln.strip_prefix("Item Level:") {
@@ -1180,10 +1470,26 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 .filter(|c| matches!(c, 'S' | 'R' | 'G' | 'B' | 'W'))
                 .count()
                 .min(6) as u8;
-        } else if ln == "Corrupted" {
+        } else if ln == "Corrupted" || ln == "Mirrored" || ln == "Unidentified" {
             it.corrupted = true;
         } else if ln == "Fractured Item" {
             it.fractured_item = true;
+        } else if ln.to_ascii_lowercase().contains("(rune)") {
+            let low = ln.to_ascii_lowercase();
+            if low.contains("increased") {
+                let v = extract_midpoint_int(ln) as i32;
+                if v > 0 {
+                    if low.contains("energy shield") {
+                        it.rune_es_inc += v;
+                    }
+                    if low.contains("evasion") {
+                        it.rune_ev_inc += v;
+                    }
+                    if low.contains("armour") {
+                        it.rune_ar_inc += v;
+                    }
+                }
+            }
         }
     }
 
@@ -1209,7 +1515,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     let mut idx = 0usize;
     let mut saw_advanced_headers = false;
     while idx < lines.len() {
-        if let Some((kind, side, name, tier)) = parse_mod_header(lines[idx]) {
+        if let Some((fractured, desecrated, crafted, side, name, tier)) =
+            parse_mod_header(lines[idx])
+        {
             saw_advanced_headers = true;
             let mut stat_lines: Vec<&str> = Vec::new();
             let mut j = idx + 1;
@@ -1220,6 +1528,8 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     || nxt.starts_with('{')
                     || nxt == "Fractured Item"
                     || nxt == "Corrupted"
+                    || nxt == "Mirrored"
+                    || nxt == "Unidentified"
                 {
                     break;
                 }
@@ -1234,9 +1544,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 name,
                 tier,
                 text: stat_txt,
-                fractured: kind == "fractured",
-                desecrated: kind == "desecrated",
-                crafted: kind == "crafted",
+                fractured,
+                desecrated,
+                crafted,
                 family: fam,
                 ilvl,
                 is_good,
@@ -1283,7 +1593,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 continue;
             }
             let clean_low = clean_txt.to_ascii_lowercase();
-            let side = infer_plain_mod_side(&clean_low).to_string();
+            let side = infer_plain_mod_side(&clean_low, &it.slot_key).to_string();
             let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, "", &clean_txt);
             let is_good = is_good_parsed_mod(&side, &clean_txt, 0);
             it.mods.push(ParsedMod {
@@ -1337,20 +1647,46 @@ pub fn parsed_mod_to_token(
             "bloodmarked by eldra",
             "bloodmarked by rithva",
             "bloodmarked by komaki",
+            "bloodmarked by sevira",
         ],
     ) {
         fm_veiled = true;
         ("Eldra_Veil".to_string(), 65)
     } else if contains_any(
         &low,
-        &["perfect forgemark", "eternal gold", "sovereign iron"],
+        &[
+            "perfect forgemark",
+            "eternal gold",
+            "sovereign iron",
+            "undying hide",
+        ],
     ) {
         fm_veiled = true;
         ("Hide50_Veil".to_string(), 50)
-    } else if low.contains("forgemark") {
+    } else if contains_any(
+        &low,
+        &[
+            "forgemark",
+            "incurable hide",
+            "auric gold",
+            "sanguine iron",
+            "raw bloodstone",
+        ],
+    ) {
         fm_veiled = true;
         ("Hide35_Veil".to_string(), 35)
-    } else if low.contains("effect of socketed augment") || low.contains("melee splash") {
+    } else if low.contains("effect of socketed augment") {
+        let eff_v = if val > 0 { val } else { 60 };
+        val = eff_v;
+        let eff_ilvl = if m.ilvl > 0 {
+            m.ilvl
+        } else if eff_v <= 35 {
+            65
+        } else {
+            1
+        };
+        ("Horror".to_string(), eff_ilvl)
+    } else if low.contains("melee splash") {
         val = 60;
         ("Horror".to_string(), 1)
     } else if low.contains("cannot be frozen")
@@ -1516,10 +1852,14 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         )
     } else {
         let q_mult = 1.0 + (it.quality as f64) * 0.01;
+        let total_es_inc = parsed_es_inc + it.rune_es_inc;
+        let total_ev_inc = parsed_ev_inc + it.rune_ev_inc;
+        let total_ar_inc = parsed_ar_inc + it.rune_ar_inc;
         let es = if let Some(b) = base_es_for(&it.base_type) {
             b
         } else if it.energy_shield > 0 {
-            let est = ((it.energy_shield as f64) / (q_mult * (1.0 + (parsed_es_inc as f64) * 0.01))
+            let est = ((it.energy_shield as f64)
+                / (q_mult * (1.0 + (total_es_inc as f64) * 0.01))
                 - (parsed_es_flat as f64))
                 .round() as i32;
             est.max(20)
@@ -1535,7 +1875,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         };
 
         let ev = if it.evasion > 0 {
-            let est = ((it.evasion as f64) / (q_mult * (1.0 + (parsed_ev_inc as f64) * 0.01))
+            let est = ((it.evasion as f64) / (q_mult * (1.0 + (total_ev_inc as f64) * 0.01))
                 - (parsed_ev_flat as f64))
                 .round() as i32;
             est.max(20)
@@ -1544,7 +1884,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         };
 
         let ar = if it.armour > 0 {
-            let est = ((it.armour as f64) / (q_mult * (1.0 + (parsed_ar_inc as f64) * 0.01))
+            let est = ((it.armour as f64) / (q_mult * (1.0 + (total_ar_inc as f64) * 0.01))
                 - (parsed_ar_flat as f64))
                 .round() as i32;
             est.max(20)
@@ -1559,8 +1899,13 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         bt_trimmed.eq_ignore_ascii_case("breach ring") || (slot_id == SLOT_RING && it.quality >= 40);
     let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
 
-    let quality = it.quality.max(if is_breach_ring { 40 } else { 20 });
-    let sockets = if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
+    let quality = if it.corrupted {
+        it.quality
+    } else {
+        it.quality.max(if is_breach_ring { 40 } else { 20 })
+    };
+    let sockets = if it.corrupted
+        || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
         || slot_id == SLOT_SCEPTRE
     {
         it.sockets
@@ -1569,8 +1914,14 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     };
 
     let packed: Vec<u64> = toks.iter().take(6).map(|t| t.pack()).collect();
-    let mut state = CraftState::from_slice(&packed);
-    state.is_magic = it.rarity.trim().eq_ignore_ascii_case("magic");
+    let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
+        "normal" => RARITY_NORMAL,
+        "magic" => RARITY_MAGIC,
+        "unique" => RARITY_UNIQUE,
+        _ => RARITY_RARE,
+    };
+    let state = CraftState::from_slice(&packed).with_rarity(rarity_id);
+    let corrupted = it.corrupted || rarity_id == RARITY_UNIQUE;
 
     let meta = ItemMeta {
         slot_id,
@@ -1581,7 +1932,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         sockets,
         quality,
         charm_slots: it.charm_slots,
-        corrupted: it.corrupted,
+        corrupted,
         is_breach_ring,
         is_mnemonic_ring,
     };
@@ -1688,8 +2039,8 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
                 "+DEXTRAL".into()
             },
         ),
-        "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+4/+6 MELEE".into()),
-        "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+3/+4 SPELL".into()),
+        "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+2/+3 ATTACK".into()),
+        "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+2/+3 SPELL".into()),
         "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
         "RIB_P" | "RIB_S" => {
             let bone = if low.contains("collarbone") {
@@ -1710,7 +2061,11 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         }
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" => {
             let nm = if k.contains('2') {
-                "2× Greater Exalt"
+                if low.contains("perfect") {
+                    "2× Perfect Exalt"
+                } else {
+                    "2× Greater Exalt"
+                }
             } else if low.contains("perfect") {
                 "Perfect Exalt"
             } else {
@@ -1754,12 +2109,12 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             "LOWEST iLVL".into(),
         ),
         "UPGRADE_FM" => {
-            let nm = if low.contains("silver") {
-                "Crimson Silver"
-            } else if low.contains("copper") {
-                "Crimson Copper"
+            let nm = if low.contains("oil") || low.contains("silver") {
+                "Sanguar Oil"
+            } else if low.contains("resin") || low.contains("copper") {
+                "Sanguar Resin"
             } else {
-                "Crimson Leather"
+                "Sanguar Thread"
             };
             (nm.into(), "+1 TIER".into())
         }
@@ -1775,9 +2130,51 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         "ANNUL" => ("Orb of Annulment".into(), "RANDOM".into()),
         "FRACTURE" => ("Fracturing Orb".into(), "1/4 LOCK".into()),
         "CHAOS_LOOP" => ("Chaos Spam (35% MS)".into(), "LOOP".into()),
-        "G_ESSENCE" => ("Greater Essence".into(), "UPGRADE".into()),
-        "AUGMENT" => ("Orb of Augmentation".into(), "MAGIC".into()),
-        "REGAL" => ("Regal Orb".into(), "TO RARE".into()),
+        "G_ESSENCE" => {
+            let nm = if low.contains("opulence") {
+                "Greater Opulence"
+            } else if low.contains("haste") {
+                "Greater Haste"
+            } else if low.contains("alacrity") {
+                "Greater Alacrity"
+            } else {
+                "Greater Essence"
+            };
+            (nm.into(), "UPGRADE".into())
+        }
+        "TRANSMUTE" => (
+            if low.contains("perfect") {
+                "Perfect Transmute".into()
+            } else {
+                "Greater Transmute".into()
+            },
+            if low.contains("perfect") {
+                "i70+".into()
+            } else {
+                "i44+".into()
+            },
+        ),
+        "ALCHEMY" => ("Orb of Alchemy".into(), "TO RARE".into()),
+        "AUGMENT" => (
+            if low.contains("perfect") {
+                "Perfect Augment".into()
+            } else {
+                "Greater Augment".into()
+            },
+            if low.contains("perfect") {
+                "i70+".into()
+            } else {
+                "i44+".into()
+            },
+        ),
+        "REGAL" => (
+            if low.contains("perfect") {
+                "Perfect Regal".into()
+            } else {
+                "Greater Regal".into()
+            },
+            "TO RARE".into(),
+        ),
         _ => {
             let head = raw_label.split('(').next().unwrap_or(raw_label).trim();
             let trunc: String = head.chars().take(32).collect();
@@ -1922,7 +2319,7 @@ pub fn build_visual_plan(
         let mut cands: Vec<&VisualModSlot> = all_filled
             .iter()
             .copied()
-            .filter(|x| !x.fractured && !x.veiled && x.keep)
+            .filter(|x| !x.fractured && !x.veiled && x.keep && parse_tier_num(&x.tier, 1) >= 2)
             .collect();
         cands.sort_by_key(|x| -(parse_tier_num(&x.tier, 1) as i16));
         cands.first().copied()
@@ -2039,14 +2436,32 @@ pub fn build_visual_plan(
                 t_mode = "random".to_string();
                 t_txt = format!("1 random mod of {}", all_filled.len());
             }
-            "G_ESSENCE" | "AUGMENT" | "REGAL" => {
-                if let Some(open_any) = s_slots.iter().chain(p_slots.iter()).find(|x| x.empty) {
+            "AUGMENT" => {
+                let p_cnt = p_slots.iter().filter(|x| !x.empty).count();
+                let s_cnt = s_slots.iter().filter(|x| !x.empty).count();
+                if p_cnt == 0 {
+                    t_id = "P0".to_string();
+                } else if s_cnt == 0 {
+                    t_id = "S0".to_string();
+                } else if let Some(open_any) = p_slots.iter().chain(s_slots.iter()).find(|x| x.empty) {
+                    t_id = open_any.id.clone();
+                }
+                t_mode = "add".to_string();
+                t_txt = "Add 2nd Magic Mod".to_string();
+            }
+            "G_ESSENCE" | "REGAL" | "TRANSMUTE" | "ALCHEMY" => {
+                if k == "G_ESSENCE" {
+                    if let Some(open_s) = s_slots.iter().chain(p_slots.iter()).find(|x| x.empty) {
+                        t_id = open_s.id.clone();
+                    }
+                } else if let Some(open_any) = p_slots.iter().chain(s_slots.iter()).find(|x| x.empty) {
                     t_id = open_any.id.clone();
                 }
                 t_mode = "add".to_string();
                 t_txt = match k {
                     "G_ESSENCE" => "Upgrade Magic → Rare (+Guaranteed Mod)",
-                    "AUGMENT" => "Add 2nd Magic Mod",
+                    "TRANSMUTE" => "Upgrade Normal → Magic (+1 Mod)",
+                    "ALCHEMY" => "Upgrade Normal → 4-mod Rare",
                     _ => "Upgrade Magic → Rare (+1 Mod)",
                 }
                 .to_string();
@@ -2151,7 +2566,11 @@ pub fn build_item_warnings(
     if cat == CAT_JEWEL {
         warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark IS legal; Bloodvials, Desecration & Fracturing Orbs are NOT legal.".into());
     }
-    if root.has_horror() {
+    let has_ilvl1_horror = (0..(root.len as usize)).any(|i| {
+        let m = root.mods[i];
+        mod_fam(m) == FAM_HORROR && mod_ilvl(m) <= 1
+    });
+    if has_ilvl1_horror {
         warnings.push(
             "Essence of Horror is ilvl 1 — DO NOT Omen of Whittling (it will delete Horror!)."
                 .into(),

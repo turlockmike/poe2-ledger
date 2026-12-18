@@ -2,9 +2,9 @@
 //! `poe2-craft-solver` and cached `poe.ninja` league exchange rates.
 
 use anyhow::{Context, Result, bail};
-use poe2_core::market::NinjaClient;
+use poe2_core::market::{NinjaClient, PriceBook};
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{CraftSolverEngine, RankedMove, SolveReport, VisualModSlot};
+use poe2_craft_solver::{CraftSolverEngine, RankedMove, SolveReport, SolverPrices, VisualModSlot};
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -86,6 +86,34 @@ pub fn resolve_solver_artifact(
     None
 }
 
+/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
+/// Falls back cleanly to [`SolverPrices::default()`] when the book has no entry or zero rates.
+pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
+    let defaults = SolverPrices::default();
+    let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
+        book.chaos_per_div
+    } else {
+        defaults.cpd
+    };
+    let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
+        book.ex_per_div
+    } else {
+        defaults.ex_per_div
+    };
+    SolverPrices::from_lookup(cpd, epd, |name| {
+        let p = book.find(name)?;
+        if p.chaos.is_finite() && p.chaos > 0.0 {
+            Some(p.chaos)
+        } else if p.divine.is_finite() && p.divine > 0.0 {
+            Some(p.divine * cpd)
+        } else if p.exalted.is_finite() && p.exalted > 0.0 && epd > 0.0 {
+            Some((p.exalted / epd) * cpd)
+        } else {
+            None
+        }
+    })
+}
+
 /// Execute `craft-solve` and return the formatted stdout string (JSON or terminal readout).
 pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
     let item_text = read_item_text(&args.input)?;
@@ -105,12 +133,11 @@ pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
 
     let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
 
-    // Apply live cached poe.ninja Divine exchange rates if available (fallback: SolverPrices defaults).
+    // Apply live cached poe.ninja prices for all crafting currencies + Divine/Exalted rates
+    // via SolverPrices::from_lookup (falls back cleanly to defaults when cache is absent).
     let ninja = NinjaClient::new(args.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&args.league);
-    if book.chaos_per_div > 0.0 || book.ex_per_div > 0.0 {
-        engine.set_currency_rates(book.chaos_per_div, book.ex_per_div);
-    }
+    engine.set_prices(solver_prices_from_book(&book));
 
     let report = engine
         .solve_item(&item_text, args.depth, args.mdp)
@@ -666,6 +693,46 @@ mod tests {
         assert_eq!(parsed.slot_key, "Boots (INT)");
         assert_eq!(parsed.ranked_lines.len(), 2);
         assert!(parsed.mdp.is_some());
+    }
+
+    #[test]
+    fn solver_prices_from_book_uses_live_lookup_and_clean_fallback() {
+        let empty = PriceBook::new("Standard");
+        let fallback = solver_prices_from_book(&empty);
+        let defaults = SolverPrices::default();
+        assert!((fallback.cpd - defaults.cpd).abs() < 1e-9);
+        assert!((fallback.whittling - defaults.whittling).abs() < 1e-9);
+        assert_eq!(fallback.live_resolved, 0);
+        assert!(fallback.fallback_used >= 50);
+
+        let mut book = PriceBook::new("Conquerors of Wraeclast");
+        book.chaos_per_div = 35.0;
+        book.ex_per_div = 350.0;
+        let mk = |chaos: f64, divine: f64| poe2_core::market::Price {
+            divine,
+            exalted: divine * 350.0,
+            chaos,
+            listings: None,
+            category: "Currency".to_string(),
+        };
+        book.by_name
+            .insert("Omen of Whittling".into(), mk(88.0, 88.0 / 35.0));
+        book.by_name
+            .insert("Omen of Light".into(), mk(0.0, 6.0)); // divine fallback -> 210c
+        book.by_name
+            .insert("Preserved Rib".into(), mk(3.25, 3.25 / 35.0));
+        book.by_name
+            .insert("Sanguar Oil".into(), mk(2.5, 2.5 / 35.0));
+
+        let pr = solver_prices_from_book(&book);
+        assert!((pr.cpd - 35.0).abs() < 1e-9);
+        assert!((pr.ex_per_div - 350.0).abs() < 1e-9);
+        assert!((pr.whittling - 88.0).abs() < 1e-9);
+        assert!((pr.omen_of_light - 210.0).abs() < 1e-9);
+        assert!((pr.rib - 3.25).abs() < 1e-9);
+        assert!((pr.crimson_silver - 2.5).abs() < 1e-9);
+        assert!((pr.horror - defaults.horror).abs() < 1e-9);
+        assert_eq!(pr.live_resolved, 4);
     }
 
     #[test]

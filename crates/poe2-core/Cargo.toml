@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 poe2-cv.workspace = true
+poe2-craft-solver.workspace = true
+poe2-merchant.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

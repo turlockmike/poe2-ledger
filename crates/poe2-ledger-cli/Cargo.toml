@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "pcb"
+path = "src/main.rs"
+
 [dependencies]
 poe2-cv.workspace = true
 poe2-core.workspace = true
 poe2-craft-solver.workspace = true
+poe2-craft-sim.workspace = true
+poe2-merchant.workspace = true
 anyhow.workspace = true
 arboard.workspace = true
 clap.workspace = true

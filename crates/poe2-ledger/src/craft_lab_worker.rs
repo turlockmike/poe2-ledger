@@ -6,21 +6,61 @@
 //! `Ctrl+C` solve history pushed back to the companion snapshot via `mpsc`.
 
 use chrono::Utc;
+use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{CraftSolverEngine, SolveReport};
+use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 pub const MAX_CRAFT_HISTORY: usize = 25;
 
+/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
+/// Falls back to `fallback_cpd` / `fallback_epd` (or [`SolverPrices::default()`]) when the book
+/// has missing/zero exchange rates, and falls back to default prices for any currency not present.
+pub fn solver_prices_from_book_with_fallback(
+    book: &PriceBook,
+    fallback_cpd: f64,
+    fallback_epd: f64,
+) -> SolverPrices {
+    let defaults = SolverPrices::default();
+    let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
+        book.chaos_per_div
+    } else if fallback_cpd.is_finite() && fallback_cpd > 0.0 {
+        fallback_cpd
+    } else {
+        defaults.cpd
+    };
+    let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
+        book.ex_per_div
+    } else if fallback_epd.is_finite() && fallback_epd > 0.0 {
+        fallback_epd
+    } else {
+        defaults.ex_per_div
+    };
+    SolverPrices::from_lookup(cpd, epd, |name| {
+        let p = book.find(name)?;
+        if p.chaos.is_finite() && p.chaos > 0.0 {
+            Some(p.chaos)
+        } else if p.divine.is_finite() && p.divine > 0.0 {
+            Some(p.divine * cpd)
+        } else if p.exalted.is_finite() && p.exalted > 0.0 && epd > 0.0 {
+            Some((p.exalted / epd) * cpd)
+        } else {
+            None
+        }
+    })
+}
+
+/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
+pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
+    solver_prices_from_book_with_fallback(book, 0.0, 0.0)
+}
+
 #[derive(Debug, Clone)]
 pub enum CraftLabReq {
     SetLeague(String),
-    SetRates {
-        chaos_per_div: f64,
-        ex_per_div: f64,
-    },
+    SetPriceBook(Box<PriceBook>),
     SolveText {
         item_text: String,
         depth: u8,
@@ -58,6 +98,10 @@ pub struct CraftLabSnapshot {
     pub poe2db_loaded: bool,
     pub chaos_per_div: f64,
     pub ex_per_div: f64,
+    #[serde(default)]
+    pub live_prices_resolved: u16,
+    #[serde(default)]
+    pub fallback_prices_used: u16,
     pub solving: bool,
     pub last_error: Option<String>,
     pub last_raw_text: Option<String>,
@@ -68,8 +112,7 @@ pub struct CraftLabSnapshot {
 pub fn spawn_craft_lab_worker(
     state_dir: PathBuf,
     initial_league: String,
-    initial_chaos_per_div: f64,
-    initial_ex_per_div: f64,
+    initial_price_book: PriceBook,
     evt_tx: mpsc::Sender<CraftLabEvt>,
 ) -> std::io::Result<mpsc::Sender<CraftLabReq>> {
     let (req_tx, req_rx) = mpsc::channel::<CraftLabReq>();
@@ -79,8 +122,7 @@ pub fn spawn_craft_lab_worker(
             run_craft_lab_worker(
                 state_dir,
                 initial_league,
-                initial_chaos_per_div,
-                initial_ex_per_div,
+                initial_price_book,
                 req_rx,
                 evt_tx,
             );
@@ -91,30 +133,14 @@ pub fn spawn_craft_lab_worker(
 fn load_engine_for_league(
     state_dir: &Path,
     league: &str,
-    chaos_per_div: f64,
-    ex_per_div: f64,
+    prices: SolverPrices,
 ) -> CraftSolverEngine {
     let dir = league_state_dir(state_dir, league);
     let gbdt_path = dir.join("eval_trees_1_0.bin");
     let poe2db_path = dir.join("poe2db_1_0.json");
     let mut engine = CraftSolverEngine::load_optional(Some(&gbdt_path), Some(&poe2db_path));
-    apply_rates(&mut engine, chaos_per_div, ex_per_div);
+    engine.set_prices(prices);
     engine
-}
-
-fn apply_rates(engine: &mut CraftSolverEngine, chaos_per_div: f64, ex_per_div: f64) {
-    let cur = engine.prices();
-    let cpd = if chaos_per_div.is_finite() && chaos_per_div > 0.0 {
-        chaos_per_div
-    } else {
-        cur.cpd
-    };
-    let epd = if ex_per_div.is_finite() && ex_per_div > 0.0 {
-        ex_per_div
-    } else {
-        cur.ex_per_div
-    };
-    engine.set_currency_rates(cpd, epd);
 }
 
 fn sync_engine_meta(snap: &mut CraftLabSnapshot, engine: &CraftSolverEngine) {
@@ -127,6 +153,8 @@ fn sync_engine_meta(snap: &mut CraftLabSnapshot, engine: &CraftSolverEngine) {
     let pr = engine.prices();
     snap.chaos_per_div = pr.cpd;
     snap.ex_per_div = pr.ex_per_div;
+    snap.live_prices_resolved = pr.live_resolved;
+    snap.fallback_prices_used = pr.fallback_used;
 }
 
 fn push_snapshot(snap: &mut CraftLabSnapshot, evt_tx: &mpsc::Sender<CraftLabEvt>) {
@@ -186,18 +214,13 @@ pub fn record_history_entry(
 fn run_craft_lab_worker(
     state_dir: PathBuf,
     initial_league: String,
-    initial_chaos_per_div: f64,
-    initial_ex_per_div: f64,
+    initial_price_book: PriceBook,
     req_rx: mpsc::Receiver<CraftLabReq>,
     evt_tx: mpsc::Sender<CraftLabEvt>,
 ) {
     let mut league = initial_league;
-    let mut engine = load_engine_for_league(
-        &state_dir,
-        &league,
-        initial_chaos_per_div,
-        initial_ex_per_div,
-    );
+    let initial_prices = solver_prices_from_book(&initial_price_book);
+    let mut engine = load_engine_for_league(&state_dir, &league, initial_prices);
     let mut next_history_id: u64 = 0;
 
     let mut snap = CraftLabSnapshot {
@@ -211,6 +234,8 @@ fn run_craft_lab_worker(
         gbdt_slots = snap.gbdt_slots,
         poe2db_loaded = snap.poe2db_loaded,
         cpd = snap.chaos_per_div,
+        live_prices = snap.live_prices_resolved,
+        fallback_prices = snap.fallback_prices_used,
         "craft lab worker ready"
     );
     push_snapshot(&mut snap, &evt_tx);
@@ -224,7 +249,7 @@ fn run_craft_lab_worker(
                 }
                 let prev_pr = engine.prices();
                 league = new_league;
-                engine = load_engine_for_league(&state_dir, &league, prev_pr.cpd, prev_pr.ex_per_div);
+                engine = load_engine_for_league(&state_dir, &league, prev_pr);
                 snap.league = league.clone();
                 sync_engine_meta(&mut snap, &engine);
                 tracing::info!(
@@ -236,17 +261,20 @@ fn run_craft_lab_worker(
                 );
                 push_snapshot(&mut snap, &evt_tx);
             }
-            CraftLabReq::SetRates {
-                chaos_per_div,
-                ex_per_div,
-            } => {
-                let prev = engine.prices();
-                apply_rates(&mut engine, chaos_per_div, ex_per_div);
-                let next = engine.prices();
-                if (prev.cpd - next.cpd).abs() > 0.005 || (prev.ex_per_div - next.ex_per_div).abs() > 0.05 {
-                    sync_engine_meta(&mut snap, &engine);
-                    push_snapshot(&mut snap, &evt_tx);
-                }
+            CraftLabReq::SetPriceBook(book) => {
+                let cur = engine.prices();
+                let next = solver_prices_from_book_with_fallback(&book, cur.cpd, cur.ex_per_div);
+                engine.set_prices(next);
+                sync_engine_meta(&mut snap, &engine);
+                tracing::info!(
+                    league = %book.league,
+                    cpd = next.cpd,
+                    epd = next.ex_per_div,
+                    live_prices = next.live_resolved,
+                    fallback_prices = next.fallback_used,
+                    "craft lab worker applied live price book"
+                );
+                push_snapshot(&mut snap, &evt_tx);
             }
             CraftLabReq::SolveText {
                 item_text,
@@ -359,8 +387,11 @@ Item Level: 82
         std::fs::create_dir_all(&tmp).unwrap();
 
         let (evt_tx, evt_rx) = mpsc::channel();
+        let mut init_book = PriceBook::new("Standard");
+        init_book.chaos_per_div = 22.0;
+        init_book.ex_per_div = 250.0;
         let req_tx =
-            spawn_craft_lab_worker(tmp.clone(), "Standard".into(), 22.0, 250.0, evt_tx).unwrap();
+            spawn_craft_lab_worker(tmp.clone(), "Standard".into(), init_book, evt_tx).unwrap();
 
         // Initial startup snapshot
         let CraftLabEvt::Snapshot(init) = evt_rx
@@ -369,6 +400,41 @@ Item Level: 82
         assert_eq!(init.league, "Standard");
         assert!(!init.gbdt_loaded);
         assert!((init.chaos_per_div - 22.0).abs() < 0.01);
+        assert_eq!(init.live_prices_resolved, 0);
+        assert!(init.fallback_prices_used > 0);
+
+        // Push a live PriceBook update and verify live currency resolution
+        let mut live_book = PriceBook::new("Standard");
+        live_book.chaos_per_div = 30.0;
+        live_book.ex_per_div = 300.0;
+        live_book.by_name.insert(
+            "Omen of Whittling".to_string(),
+            poe2_core::market::Price {
+                divine: 3.0,
+                exalted: 900.0,
+                chaos: 90.0,
+                listings: None,
+                category: "Ritual".to_string(),
+            },
+        );
+        live_book.by_name.insert(
+            "Omen of Light".to_string(),
+            poe2_core::market::Price {
+                divine: 10.0,
+                exalted: 3000.0,
+                chaos: 300.0,
+                listings: None,
+                category: "Ritual".to_string(),
+            },
+        );
+        req_tx
+            .send(CraftLabReq::SetPriceBook(Box::new(live_book)))
+            .unwrap();
+        let CraftLabEvt::Snapshot(updated) = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("updated price book snapshot");
+        assert!((updated.chaos_per_div - 30.0).abs() < 0.01);
+        assert_eq!(updated.live_prices_resolved, 2);
 
         // Solve sample boots
         req_tx
@@ -398,5 +464,46 @@ Item Level: 82
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn solver_prices_from_book_resolves_live_currencies_and_falls_back_cleanly() {
+        let empty = PriceBook::new("Standard");
+        let fallback_pr = solver_prices_from_book(&empty);
+        let defaults = SolverPrices::default();
+        assert!((fallback_pr.cpd - defaults.cpd).abs() < 1e-9);
+        assert!((fallback_pr.whittling - defaults.whittling).abs() < 1e-9);
+        assert_eq!(fallback_pr.live_resolved, 0);
+        assert!(fallback_pr.fallback_used >= 50);
+
+        let mut book = PriceBook::new("Conquerors of Wraeclast");
+        book.chaos_per_div = 40.0;
+        book.ex_per_div = 400.0;
+        let mk = |chaos: f64, divine: f64| poe2_core::market::Price {
+            divine,
+            exalted: divine * 400.0,
+            chaos,
+            listings: None,
+            category: "Currency".to_string(),
+        };
+        book.by_name
+            .insert("Omen of Whittling".into(), mk(123.5, 123.5 / 40.0));
+        book.by_name
+            .insert("Omen of Light".into(), mk(0.0, 5.5)); // divine-only fallback conversion
+        book.by_name
+            .insert("Sanguar Thread".into(), mk(4.2, 4.2 / 40.0));
+        book.by_name
+            .insert("Perfect Exalted Orb".into(), mk(55.0, 55.0 / 40.0));
+
+        let pr = solver_prices_from_book(&book);
+        assert!((pr.cpd - 40.0).abs() < 1e-9);
+        assert!((pr.ex_per_div - 400.0).abs() < 1e-9);
+        assert!((pr.whittling - 123.5).abs() < 1e-9);
+        assert!((pr.omen_of_light - 220.0).abs() < 1e-9);
+        assert!((pr.crimson_leather - 4.2).abs() < 1e-9);
+        assert!((pr.perfect_exalt - 55.0).abs() < 1e-9);
+        assert!((pr.horror - defaults.horror).abs() < 1e-9);
+        assert_eq!(pr.live_resolved, 4);
+        assert_eq!(pr.live_resolved + pr.fallback_used, fallback_pr.fallback_used);
     }
 }

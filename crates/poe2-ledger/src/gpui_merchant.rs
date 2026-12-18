@@ -1,15 +1,15 @@
-//! Self-contained native GPUI (`gpui 0.2.2`) Merchant tab for `poe2-ledger`.
+//! Self-contained native GPUI (`gpui 0.2.2`) Merchant tab for `PoE2 Crafting Bench`.
 //!
-//! Reads per-league `reprice_sheet.json` (via `poe2_core::reprice`) and optional
-//! `morning_craft_playbook.json` from `poe2_core::state::league_state_dir(&state_dir, &league)`
-//! using mtime caching so idle rendering performs zero disk I/O.
+//! Backed by `poe2_merchant::MerchantCache`, reading per-league `reprice_sheet.json`,
+//! `reprice_done.json`, and optional `morning_craft_playbook.json` with mtime caching
+//! so idle rendering performs zero disk I/O.
 //!
 //! Features:
 //! - Sub-toggle: `Reprice Map (12×12)` | `Craft Playbook`
 //! - 12×12 (or 24×24 quad) visual Merchant Stash Grid with exact `(x, y, w, h)` tiles,
-//!   tab selector pills with actionable `CUT` counts, red `CUT` / green `RAISE` / dimmed `HOLD`
-//!   styling, tile inspector, one-click copy `new_price` to clipboard, and `Mark Done` toggle
-//!   persisting `done_ids` back to `reprice_sheet.json` via `WebCmd::MarkRepriceDone`.
+//!   tab selector pills with actionable `CUT` counts, red `CUT` / green `RAISE` / amber `CRAFT` /
+//!   dimmed `HOLD` styling, tile inspector, one-click copy `new_price` to clipboard, and
+//!   `Mark Done` toggle persisting `done_ids` via `WebCmd::MarkRepriceDone`.
 //! - Craft Playbook view with `All` / `GO` / `TRAP` filter and expandable strategy cards.
 
 #![cfg(windows)]
@@ -20,12 +20,12 @@ use gpui::{
     BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
 };
-use poe2_core::reprice::{RepriceItem, RepriceSheet, load_reprice_sheet, ordered_tabs, reprice_sheet_path};
-use poe2_core::state::league_state_dir;
-use serde::{Deserialize, Deserializer, Serialize};
+use poe2_merchant::{
+    MerchantCache, PlaybookFilter, PlaybookStrategy, RepriceAction, RepriceItem, RepriceSheet,
+    StrategyVerdict, coord_compact, tile_rect_in_canvas,
+};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::path::Path;
 
 // PoE2 Dark-Gold Palette (matching gpui_app.rs)
 const CARD_TOP: u32 = 0x151310;
@@ -45,101 +45,12 @@ const AMBER: u32 = 0xf0b94a;
 const BLUE: u32 = 0x7ab8e8;
 
 const GRID_CANVAS_PX: f32 = 552.0;
-const MTIME_POLL_COOLDOWN: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MerchantSubTab {
     #[default]
     RepriceMap,
     CraftPlaybook,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PlaybookFilter {
-    #[default]
-    All,
-    Go,
-    Trap,
-}
-
-fn deserialize_string_or_num<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(match val {
-        Some(serde_json::Value::String(s)) => s,
-        Some(serde_json::Value::Number(n)) => {
-            if let Some(f) = n.as_f64() {
-                format!("{f:+.0}%")
-            } else {
-                n.to_string()
-            }
-        }
-        Some(serde_json::Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    })
-}
-
-/// Strategy card entry loaded from per-league `morning_craft_playbook.json`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlaybookStrategy {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default, alias = "name")]
-    pub title: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub verdict: String,
-    #[serde(default)]
-    pub slot: String,
-    #[serde(default)]
-    pub odds_label: String,
-    #[serde(default)]
-    pub avg_attempts: String,
-    #[serde(default, alias = "base_cost")]
-    pub cost_per_attempt: String,
-    #[serde(default)]
-    pub exit_summary: String,
-    #[serde(default)]
-    pub nocraft_baseline: String,
-    #[serde(default)]
-    pub ev_div: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_string_or_num")]
-    pub roi_pct: String,
-    #[serde(default)]
-    pub bankroll_rec: String,
-    #[serde(default)]
-    pub source: String,
-    #[serde(default, alias = "steps")]
-    pub decision_tree: Vec<String>,
-    #[serde(default)]
-    pub salvage_rules: Vec<String>,
-    #[serde(default, alias = "notes")]
-    pub pitfalls: String,
-    #[serde(default)]
-    pub updated_utc: String,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct PlaybookFile {
-    #[serde(default)]
-    updated_utc: String,
-    #[serde(default)]
-    strategies: Vec<PlaybookStrategy>,
-}
-
-/// Parse `morning_craft_playbook.json` supporting either `{ "strategies": [...] }` or `[...]`.
-pub fn parse_playbook_json(raw: &str) -> Result<(String, Vec<PlaybookStrategy>), String> {
-    if let Ok(doc) = serde_json::from_str::<PlaybookFile>(raw)
-        && (!doc.strategies.is_empty() || raw.contains("\"strategies\""))
-    {
-        return Ok((doc.updated_utc, doc.strategies));
-    }
-    serde_json::from_str::<Vec<PlaybookStrategy>>(raw)
-        .map(|list| (String::new(), list))
-        .map_err(|e| format!("invalid playbook json: {e}"))
 }
 
 #[derive(Debug, Default)]
@@ -149,84 +60,36 @@ pub struct MerchantUiState {
     pub selected_item_id: Option<String>,
     pub playbook_filter: PlaybookFilter,
     pub expanded_strategy_id: Option<String>,
-
-    cached_league: String,
-    last_stat_check: Option<Instant>,
-    reprice_cache_key: Option<(PathBuf, Option<SystemTime>)>,
-    reprice_sheet: Option<RepriceSheet>,
-    playbook_cache_key: Option<(PathBuf, Option<SystemTime>)>,
-    playbook_updated_utc: String,
-    playbook_strategies: Vec<PlaybookStrategy>,
+    cache: MerchantCache,
 }
 
 impl MerchantUiState {
-    /// Mtime-cached loader for `reprice_sheet.json` and `morning_craft_playbook.json`.
+    /// Mtime-cached loader for `reprice_sheet.json`, `reprice_done.json`, and
+    /// `morning_craft_playbook.json` via `poe2_merchant::MerchantCache`.
     /// Idle repaints do zero disk I/O (stat checks are throttled and file reads only happen on mtime change).
     pub fn ensure_loaded(&mut self, state_dir: &Path, league: &str, force: bool) {
-        let league_changed = self.cached_league != league;
-        if !force
-            && !league_changed
-            && self
-                .last_stat_check
-                .is_some_and(|t| t.elapsed() < MTIME_POLL_COOLDOWN)
-        {
-            return;
+        let status = self.cache.ensure_loaded(state_dir, league, force);
+        if status.league_changed {
+            self.selected_tab = None;
+            self.selected_item_id = None;
         }
-        self.cached_league = league.to_string();
-        self.last_stat_check = Some(Instant::now());
+    }
 
-        // 1) Reprice sheet (mtime cached)
-        let r_path = reprice_sheet_path(state_dir, league);
-        let r_mtime = std::fs::metadata(&r_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-        let r_key = (r_path, r_mtime);
-        if force || self.reprice_cache_key.as_ref() != Some(&r_key) {
-            self.reprice_cache_key = Some(r_key);
-            self.reprice_sheet = if r_mtime.is_some() {
-                load_reprice_sheet(state_dir, league)
-            } else {
-                None
-            };
-            if league_changed {
-                self.selected_tab = None;
-                self.selected_item_id = None;
-            }
-        }
+    pub fn sheet(&self) -> Option<&RepriceSheet> {
+        self.cache.sheet()
+    }
 
-        // 2) Morning craft playbook (mtime cached)
-        let p_path = league_state_dir(state_dir, league).join("morning_craft_playbook.json");
-        let p_mtime = std::fs::metadata(&p_path)
-            .ok()
-            .and_then(|m| m.modified().ok());
-        let p_key = (p_path.clone(), p_mtime);
-        if force || self.playbook_cache_key.as_ref() != Some(&p_key) {
-            self.playbook_cache_key = Some(p_key);
-            if p_mtime.is_some()
-                && let Ok(raw) = std::fs::read_to_string(&p_path)
-                && let Ok((updated, strats)) = parse_playbook_json(&raw)
-            {
-                self.playbook_updated_utc = updated;
-                self.playbook_strategies = strats;
-            } else {
-                self.playbook_updated_utc.clear();
-                self.playbook_strategies.clear();
-            }
-        }
+    pub fn strategies(&self) -> &[PlaybookStrategy] {
+        self.cache.strategies()
+    }
+
+    pub fn playbook_updated_utc(&self) -> &str {
+        self.cache.playbook_updated_utc()
     }
 
     /// Optimistically toggle `id` in the cached `reprice_sheet.done_ids` for 0ms UI responsiveness.
     pub fn toggle_done_local(&mut self, id: &str) -> bool {
-        let Some(ref mut sheet) = self.reprice_sheet else {
-            return false;
-        };
-        if let Some(pos) = sheet.done_ids.iter().position(|d| d == id) {
-            sheet.done_ids.remove(pos);
-            false
-        } else {
-            sheet.done_ids.push(id.to_string());
-            true
-        }
+        self.cache.toggle_done_local(id)
     }
 }
 
@@ -238,20 +101,10 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
     let sub_tab = app.merchant_ui.sub_tab;
     let reprice_count = app
         .merchant_ui
-        .reprice_sheet
-        .as_ref()
-        .map(|s| {
-            let done: HashSet<&str> = s.done_ids.iter().map(String::as_str).collect();
-            s.items
-                .iter()
-                .filter(|it| {
-                    let act = it.action.to_ascii_uppercase();
-                    (act == "CUT" || act == "RAISE") && !done.contains(it.id.as_str())
-                })
-                .count()
-        })
+        .sheet()
+        .map(RepriceSheet::pending_price_changes)
         .unwrap_or(0);
-    let playbook_count = app.merchant_ui.playbook_strategies.len();
+    let playbook_count = app.merchant_ui.strategies().len();
 
     let header_bar = poe_card()
         .py(px(12.0))
@@ -295,14 +148,12 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                     sub_tab == MerchantSubTab::RepriceMap
                         && app
                             .merchant_ui
-                            .reprice_sheet
-                            .as_ref()
+                            .sheet()
                             .is_some_and(|s| !s.at_utc.is_empty()),
                     |d| {
                         let ts = app
                             .merchant_ui
-                            .reprice_sheet
-                            .as_ref()
+                            .sheet()
                             .map(|s| s.at_utc.chars().take(19).collect::<String>())
                             .unwrap_or_default();
                         d.child(status_pill(&format!("Sheet: {ts}"), MUTED, 0x171410, 0x2e251a))
@@ -310,11 +161,11 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                 )
                 .when(
                     sub_tab == MerchantSubTab::CraftPlaybook
-                        && !app.merchant_ui.playbook_updated_utc.is_empty(),
+                        && !app.merchant_ui.playbook_updated_utc().is_empty(),
                     |d| {
                         let ts: String = app
                             .merchant_ui
-                            .playbook_updated_utc
+                            .playbook_updated_utc()
                             .chars()
                             .take(19)
                             .collect();
@@ -353,7 +204,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
 }
 
 fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
-    let Some(sheet) = app.merchant_ui.reprice_sheet.clone() else {
+    let Some(sheet) = app.merchant_ui.sheet().cloned() else {
         return poe_card()
             .py(px(34.0))
             .px(px(28.0))
@@ -378,7 +229,7 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
             );
     };
 
-    let tabs = ordered_tabs(&sheet);
+    let tabs = sheet.ordered_tabs();
     if tabs.is_empty() {
         return poe_card()
             .p(px(24.0))
@@ -400,53 +251,27 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
     };
 
     let done_set: HashSet<String> = sheet.done_ids.iter().cloned().collect();
-    let grid_dim = sheet
-        .tabs
-        .get(&active_tab)
-        .map(|m| m.grid.max(12))
-        .unwrap_or(12);
+    let grid_dim = sheet.grid_dim_for_tab(&active_tab);
 
     let tab_items: Vec<RepriceItem> = sheet
-        .items
-        .iter()
-        .filter(|it| it.tab == active_tab)
+        .items_for_tab(&active_tab)
+        .into_iter()
         .cloned()
         .collect();
 
     // Auto-select first actionable tile in tab if current selection isn't in this tab
-    let selected_item = match app.merchant_ui.selected_item_id.as_ref() {
-        Some(id) => tab_items.iter().find(|it| &it.id == id).cloned(),
-        None => None,
-    }
-    .or_else(|| {
-        tab_items
-            .iter()
-            .find(|it| {
-                let a = it.action.to_ascii_uppercase();
-                (a == "CUT" || a == "RAISE") && !done_set.contains(&it.id)
-            })
-            .or_else(|| tab_items.first())
-            .cloned()
-    });
+    let selected_item = sheet
+        .select_default_item(&active_tab, app.merchant_ui.selected_item_id.as_deref())
+        .cloned();
     let selected_id = selected_item.as_ref().map(|it| it.id.clone());
 
     // Tab selector pills with actionable CUT counts
     let mut tab_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (ti, tab_name) in tabs.iter().enumerate() {
-        let mut cut_left = 0usize;
-        let mut raise_left = 0usize;
-        let mut total_cnt = 0usize;
-        for it in sheet.items.iter().filter(|i| &i.tab == tab_name) {
-            total_cnt += 1;
-            if done_set.contains(&it.id) {
-                continue;
-            }
-            match it.action.to_ascii_uppercase().as_str() {
-                "CUT" => cut_left += 1,
-                "RAISE" => raise_left += 1,
-                _ => {}
-            }
-        }
+        let summary = sheet.tab_summary(tab_name);
+        let cut_left = summary.pending_cut;
+        let raise_left = summary.pending_raise;
+        let total_cnt = summary.total;
         let is_active = tab_name == &active_tab;
         let tab_clone = tab_name.clone();
         let mut pill = div()
@@ -558,31 +383,26 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
 
     // Place item tiles at exact (x, y, w, h)
     for (idx, it) in tab_items.iter().enumerate() {
-        let act = it.action.to_ascii_uppercase();
+        let act = it.parsed_action();
         let is_done = done_set.contains(&it.id);
         let is_sel = selected_id.as_deref() == Some(it.id.as_str());
 
-        let tile_x = (it.x as f32 * cell_px + 1.5).min(GRID_CANVAS_PX - cell_px);
-        let tile_y = (it.y as f32 * cell_px + 1.5).min(GRID_CANVAS_PX - cell_px);
-        let tile_w = (it.w.max(1) as f32 * cell_px - 3.0).max(16.0);
-        let tile_h = (it.h.max(1) as f32 * cell_px - 3.0).max(16.0);
+        let (tile_x, tile_y, tile_w, tile_h) =
+            tile_rect_in_canvas(it, GRID_CANVAS_PX, grid_dim, 1.5, 16.0);
 
         let (bg_col, bdr_col, txt_col, badge_txt) = if is_done {
             (rgba(0x1f2b1f77), rgb(0x38573b), DIM, Some("✓"))
         } else {
-            match act.as_str() {
-                "CUT" => (rgba(0xe8484836), rgb(RED_BRIGHT), RED_BRIGHT, Some("CUT")),
-                "RAISE" => (rgba(0x4df27328), rgb(GREEN), GREEN, Some("UP")),
-                _ => (rgba(0x1e1a15aa), rgb(0x3a3125), MUTED, None),
+            match act {
+                RepriceAction::Cut => (rgba(0xe8484836), rgb(RED_BRIGHT), RED_BRIGHT, Some("CUT")),
+                RepriceAction::Raise => (rgba(0x4df27328), rgb(GREEN), GREEN, Some("UP")),
+                RepriceAction::Craft => (rgba(0xf0b94a28), rgb(AMBER), AMBER, Some("CRAFT")),
+                RepriceAction::Hold => (rgba(0x1e1a15aa), rgb(0x3a3125), MUTED, None),
             }
         };
 
-        let price_str = if act == "HOLD" || is_done {
-            it.current_price.clone()
-        } else {
-            it.new_price.clone()
-        };
-        let show_sub = !is_done && (act == "CUT" || act == "RAISE") && tile_h >= 42.0;
+        let price_str = it.display_price(is_done).to_string();
+        let show_sub = !is_done && act.is_price_change() && tile_h >= 42.0;
         let show_name = tile_w >= 72.0 && tile_h >= 66.0;
         let item_id_click = it.id.clone();
 
@@ -644,7 +464,13 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
                     12.5
                 }))
                 .font_weight(FontWeight::BOLD)
-                .text_color(rgb(if is_done { DIM } else if act == "HOLD" { TEXT_SOFT } else { TEXT }))
+                .text_color(rgb(if is_done {
+                    DIM
+                } else if act == RepriceAction::Hold {
+                    TEXT_SOFT
+                } else {
+                    TEXT
+                }))
                 .truncate()
                 .child(price_str),
         );
@@ -770,12 +596,14 @@ fn render_tile_inspector(
         );
     };
 
-    let act = it.action.to_ascii_uppercase();
+    let act = it.parsed_action();
+    let act_label = act.as_str();
     let is_done = done_set.contains(&it.id);
-    let act_col = match act.as_str() {
-        "CUT" => RED_BRIGHT,
-        "RAISE" => GREEN,
-        _ => MUTED,
+    let act_col = match act {
+        RepriceAction::Cut => RED_BRIGHT,
+        RepriceAction::Raise => GREEN,
+        RepriceAction::Craft => AMBER,
+        RepriceAction::Hold => MUTED,
     };
 
     let copy_price = it.new_price.clone();
@@ -828,9 +656,9 @@ fn render_tile_inspector(
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(act_col))
                         .child(if is_done {
-                            format!("{act} · DONE")
+                            format!("{act_label} · DONE")
                         } else {
-                            act.clone()
+                            act_label.to_string()
                         }),
                 ),
         )
@@ -942,12 +770,9 @@ fn render_tab_queue(
 ) -> Div {
     let mut actionable: Vec<&RepriceItem> = tab_items
         .iter()
-        .filter(|it| {
-            let act = it.action.to_ascii_uppercase();
-            act == "CUT" || act == "RAISE"
-        })
+        .filter(|it| it.is_price_change())
         .collect();
-    // Undone first, then CUT before RAISE, then row/col order
+    // Undone first, then row/col order
     actionable.sort_by(|a, b| {
         done_set
             .contains(&a.id)
@@ -973,10 +798,10 @@ fn render_tab_queue(
         for (idx, it) in actionable.iter().take(16).enumerate() {
             let is_done = done_set.contains(&it.id);
             let is_sel = selected_id == Some(it.id.as_str());
-            let act = it.action.to_ascii_uppercase();
+            let act = it.parsed_action();
             let col = if is_done {
                 DIM
-            } else if act == "CUT" {
+            } else if act == RepriceAction::Cut {
                 RED_BRIGHT
             } else {
                 GREEN
@@ -1014,7 +839,7 @@ fn render_tab_queue(
                                     .font_family("Consolas")
                                     .text_size(px(10.5))
                                     .text_color(rgb(DIM))
-                                    .child(format!("C{:02}R{:02}", it.x + 1, it.y + 1)),
+                                    .child(coord_compact(it)),
                             )
                             .child(
                                 div()
@@ -1024,7 +849,7 @@ fn render_tab_queue(
                                     .child(if is_done {
                                         "✓".to_string()
                                     } else {
-                                        act.clone()
+                                        act.as_str().to_string()
                                     }),
                             )
                             .child(
@@ -1071,7 +896,7 @@ fn render_tab_queue(
 }
 
 fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
-    let strategies = app.merchant_ui.playbook_strategies.clone();
+    let strategies: Vec<PlaybookStrategy> = app.merchant_ui.strategies().to_vec();
     if strategies.is_empty() {
         return poe_card()
             .py(px(34.0))
@@ -1101,22 +926,12 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
     let expanded_id = app.merchant_ui.expanded_strategy_id.clone();
 
     let total_cnt = strategies.len();
-    let go_cnt = strategies
-        .iter()
-        .filter(|s| s.verdict.eq_ignore_ascii_case("GO"))
-        .count();
-    let trap_cnt = strategies
-        .iter()
-        .filter(|s| s.verdict.eq_ignore_ascii_case("TRAP"))
-        .count();
+    let go_cnt = strategies.iter().filter(|s| s.is_go()).count();
+    let trap_cnt = strategies.iter().filter(|s| s.is_trap()).count();
 
     let filtered: Vec<&PlaybookStrategy> = strategies
         .iter()
-        .filter(|s| match filter {
-            PlaybookFilter::All => true,
-            PlaybookFilter::Go => s.verdict.eq_ignore_ascii_case("GO"),
-            PlaybookFilter::Trap => s.verdict.eq_ignore_ascii_case("TRAP"),
-        })
+        .filter(|s| filter.matches(s.parsed_verdict()))
         .collect();
 
     let filter_bar = div()
@@ -1169,19 +984,14 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
 
     let mut cards = div().flex().flex_col().gap(px(10.0));
     for (idx, strat) in filtered.iter().enumerate() {
-        let key_id = if strat.id.is_empty() {
-            format!("strat-{idx}")
-        } else {
-            strat.id.clone()
-        };
+        let key_id = strat.effective_id(idx);
         let is_expanded = expanded_id.as_deref() == Some(key_id.as_str());
-        let verdict_up = strat.verdict.to_ascii_uppercase();
-        let (v_col, v_bdr) = if verdict_up == "GO" {
-            (GREEN, 0x2c663a)
-        } else if verdict_up == "TRAP" {
-            (RED_BRIGHT, 0x6e2a28)
-        } else {
-            (AMBER, 0x5c4620)
+        let verdict = strat.parsed_verdict();
+        let verdict_up = strat.verdict.trim().to_ascii_uppercase();
+        let (v_col, v_bdr) = match verdict {
+            StrategyVerdict::Go => (GREEN, 0x2c663a),
+            StrategyVerdict::Trap => (RED_BRIGHT, 0x6e2a28),
+            StrategyVerdict::Watch | StrategyVerdict::Other => (AMBER, 0x5c4620),
         };
 
         let ev_str = strat
@@ -1558,6 +1368,7 @@ fn status_pill(text: &str, fg: u32, bg_hex: u32, border_hex: u32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poe2_merchant::{CraftPlaybook, league_dir_under};
 
     #[test]
     fn parse_playbook_supports_wrapped_and_array_schemas() {
@@ -1586,27 +1397,27 @@ mod tests {
                 }
             ]
         }"#;
-        let (ts, strats) = parse_playbook_json(wrapped).expect("wrapped parse");
-        assert_eq!(ts, "2026-12-18T06:00:00Z");
-        assert_eq!(strats.len(), 2);
-        assert_eq!(strats[0].title, "2S ES Boots");
-        assert_eq!(strats[0].roi_pct, "+297% ROI");
-        assert_eq!(strats[1].title, "Mid Wand Trap");
-        assert_eq!(strats[1].roi_pct, "-30%");
-        assert_eq!(strats[1].pitfalls, "Oversupplied");
+        let pb = CraftPlaybook::parse_json(wrapped).expect("wrapped parse");
+        assert_eq!(pb.updated_utc, "2026-12-18T06:00:00Z");
+        assert_eq!(pb.strategies.len(), 2);
+        assert_eq!(pb.strategies[0].title, "2S ES Boots");
+        assert_eq!(pb.strategies[0].roi_pct, "+297% ROI");
+        assert_eq!(pb.strategies[1].title, "Mid Wand Trap");
+        assert_eq!(pb.strategies[1].roi_pct, "-30%");
+        assert_eq!(pb.strategies[1].pitfalls, "Oversupplied");
 
         let bare = r#"[{"name":"Simple","verdict":"GO","ev_div":2.5}]"#;
-        let (ts2, strats2) = parse_playbook_json(bare).expect("bare parse");
-        assert!(ts2.is_empty());
-        assert_eq!(strats2.len(), 1);
-        assert_eq!(strats2[0].title, "Simple");
+        let pb2 = CraftPlaybook::parse_json(bare).expect("bare parse");
+        assert!(pb2.updated_utc.is_empty());
+        assert_eq!(pb2.strategies.len(), 1);
+        assert_eq!(pb2.strategies[0].title, "Simple");
     }
 
     #[test]
     fn merchant_ui_mtime_cache_loads_and_toggles_done() {
         let tmp = std::env::temp_dir().join(format!("poe2-merch-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let lg_dir = league_state_dir(&tmp, "Test League");
+        let lg_dir = league_dir_under(&tmp, "Test League");
         std::fs::create_dir_all(&lg_dir).unwrap();
 
         let sheet = serde_json::json!({
@@ -1627,11 +1438,10 @@ mod tests {
 
         let mut ui = MerchantUiState::default();
         ui.ensure_loaded(&tmp, "Test League", true);
-        assert!(ui.reprice_sheet.is_some());
+        assert!(ui.sheet().is_some());
         assert!(ui.toggle_done_local("item-1"));
         assert!(
-            ui.reprice_sheet
-                .as_ref()
+            ui.sheet()
                 .unwrap()
                 .done_ids
                 .contains(&"item-1".to_string())

@@ -1,0 +1,532 @@
+//! `poe2-merchant`: Shared, UI-agnostic Merchant Reprice Sheet, Craft Playbook,
+//! atomic `done_ids` persistence, grid geometry, and league data path resolution.
+//!
+//! Designed so the GPUI desktop app, CLI, and Direct2D in-game HUD overlay all share
+//! a single source of truth with zero UI/OS/CV dependencies.
+
+#![forbid(unsafe_code)]
+
+pub mod paths;
+pub mod playbook;
+pub mod sheet;
+
+pub use paths::{
+    ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME, PLAYBOOK_FILENAME,
+    PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, league_dir_under,
+    league_slug, playbook_path, reprice_done_path, reprice_sheet_path, resolve_app_data_root,
+    resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
+    resolve_playbook_path,
+};
+pub use playbook::{
+    CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
+    PlaybookSort, PlaybookStrategy, StrategyVerdict, sort_strategies,
+};
+pub use sheet::{
+    CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,
+    DEFAULT_POLL_COOLDOWN, DoneState, GridRect, MerchantCache, MerchantLoadStatus, PixelRect,
+    QUAD_GRID_DIM, RepriceAction, RepriceFilter, RepriceItem, RepriceSheet, RepriceTabMeta,
+    TabRepriceSummary, coord_compact, coord_label, is_quad_grid, item_cell_bounds, item_in_bounds,
+    normalize_grid_dim, ordered_tabs, tile_rect_in_canvas, tile_rect_in_grid,
+    toggle_sheet_done_atomic,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "poe2-merchant-test-{label}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create test tempdir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_env(entries: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let map: HashMap<String, OsString> = entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), OsString::from(*v)))
+            .collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    const SAMPLE_REPRICE_JSON: &str = r#"{
+        "at_utc": "2026-12-18T06:00:00Z",
+        "extra_meta": 42,
+        "tabs": {
+            "Boots": { "name": "Boots", "grid": 12, "total": 3, "cut": 1, "hold": 1, "raise": 0, "craft": 1 },
+            "QuadDump": { "name": "QuadDump", "grid": 24, "total": 2, "cut": 1, "hold": 0, "raise": 1 }
+        },
+        "items": [
+            {
+                "id": "b1",
+                "name": "Ghoul Road",
+                "base": "Sekhema Sandals",
+                "tab": "Boots",
+                "x": 0, "y": 0, "w": 2, "h": 2,
+                "current_price": "12d",
+                "new_price": "11d",
+                "action": "CUT",
+                "reason": "Slow 10h",
+                "age_hours": 10.0
+            },
+            {
+                "id": "b2",
+                "name": "Hold Boot",
+                "base": "Bound Sandals",
+                "tab": "Boots",
+                "x": 2, "y": 0, "w": 2, "h": 2,
+                "current_price": "5d",
+                "new_price": "5d",
+                "action": "HOLD",
+                "reason": "Fresh",
+                "age_hours": 1.0
+            },
+            {
+                "id": "b3",
+                "name": "Craft Base",
+                "base": "Sandsworn Sandals",
+                "tab": "Boots",
+                "x": 10, "y": 10, "w": 2, "h": 2,
+                "current_price": "4d",
+                "new_price": "4d",
+                "action": "CRAFT",
+                "reason": "Open P3 +5d EV",
+                "age_hours": 0.5
+            },
+            {
+                "id": "q1",
+                "name": "Storm Bind",
+                "base": "Wide Belt",
+                "tab": "QuadDump",
+                "x": 14, "y": 18, "w": 2, "h": 1,
+                "current_price": "4d",
+                "new_price": "3d",
+                "action": "CUT",
+                "reason": "Stale 18h",
+                "age_hours": 18.0
+            },
+            {
+                "id": "q2",
+                "name": "Victory Call",
+                "base": "Tasalian Focus",
+                "tab": "QuadDump",
+                "x": 22, "y": 22, "w": 2, "h": 2,
+                "current_price": "20d",
+                "new_price": "25d",
+                "action": "RAISE",
+                "reason": "Underpriced",
+                "age_hours": 2.0
+            }
+        ],
+        "done_ids": []
+    }"#;
+
+    const SAMPLE_PLAYBOOK_JSON: &str = r#"{
+        "updated_utc": "2026-12-18T06:16:00Z",
+        "league": "Conquerors of Wraeclast",
+        "strategies": [
+            {
+                "id": "boots_2s",
+                "title": "2S i82 ES Boots 35% MS Horror Tree",
+                "category": "jackpot_tree",
+                "verdict": "GO",
+                "slot": "Boots (INT)",
+                "odds_label": "1 in 4.2",
+                "avg_attempts": "4.2",
+                "cost_per_attempt": "5.88d avg",
+                "exit_summary": "Sell 35% MS + T1 ES for 35d+",
+                "nocraft_baseline": "Base sells 2d",
+                "ev_div": 17.44,
+                "roi_pct": "+297% ROI",
+                "bankroll_rec": "30d+",
+                "source": "craft-sim",
+                "decision_tree": ["Essence Horror", "Desecrate suffix"],
+                "salvage_rules": ["Keep T2 ES + 30% MS -> 8d"]
+            },
+            {
+                "id": "ring_watch",
+                "name": "Breach Ring Mid Roll",
+                "category": "value",
+                "verdict": "WATCH",
+                "slot": "Ring",
+                "base_cost": "1.2d",
+                "ev_div": 2.15,
+                "roi_pct": 145.5,
+                "steps": ["Roll chaos", "Exalt open prefix"]
+            },
+            {
+                "id": "helm_trap",
+                "name": "Rare Chaos-Loop Tiara",
+                "category": "trap",
+                "verdict": "TRAP",
+                "slot": "Helmet (INT)",
+                "ev_div": -6.30,
+                "roi_pct": -30,
+                "notes": "White funnel strictly dominates Rare Chaos loop."
+            },
+            {
+                "id": "experimental_note",
+                "title": "Unrated Experiment",
+                "verdict": "EXPERIMENTAL",
+                "slot": "Amulet"
+            }
+        ]
+    }"#;
+
+    #[test]
+    fn league_slug_normalizes_consistently() {
+        assert_eq!(league_slug("Conquerors of Wraeclast"), "conquerors_of_wraeclast");
+        assert_eq!(league_slug("  SSF-Hardcore_1.0!  "), "ssf-hardcore_1_0");
+        assert_eq!(league_slug(""), "standard");
+        assert_eq!(league_slug("   ---   "), "standard");
+    }
+
+    #[test]
+    fn app_data_root_and_league_dir_fallback_behavior() {
+        let tmp = TempDir::new("paths-fallback");
+        let local_app = tmp.path.join("LocalAppData");
+        std::fs::create_dir_all(&local_app).unwrap();
+        let local_str = local_app.to_string_lossy().into_owned();
+
+        // 1) Neither directory exists -> fresh install uses poe2-crafting-bench
+        let env_only_local = make_env(&[("LOCALAPPDATA", &local_str)]);
+        let root_fresh = resolve_app_data_root_with(&env_only_local, &tmp.path);
+        assert_eq!(root_fresh, local_app.join(PRIMARY_APP_DIR_NAME));
+
+        // 2) Legacy poe2-ledger exists, poe2-crafting-bench does not -> seamless fallback
+        let legacy_root = local_app.join(LEGACY_APP_DIR_NAME);
+        let legacy_lg = league_dir_under(&legacy_root, "Conquerors of Wraeclast");
+        std::fs::create_dir_all(&legacy_lg).unwrap();
+
+        let root_fallback = resolve_app_data_root_with(&env_only_local, &tmp.path);
+        assert_eq!(root_fallback, legacy_root);
+        let lg_fallback =
+            resolve_league_dir_with("Conquerors of Wraeclast", &env_only_local, &tmp.path);
+        assert_eq!(lg_fallback, legacy_lg);
+
+        // 3) poe2-crafting-bench root created without the league yet -> root prefers primary,
+        //    league dir still finds existing legacy league until migrated.
+        let primary_root = local_app.join(PRIMARY_APP_DIR_NAME);
+        std::fs::create_dir_all(&primary_root).unwrap();
+        let root_primary = resolve_app_data_root_with(&env_only_local, &tmp.path);
+        assert_eq!(root_primary, primary_root);
+        let lg_still_legacy =
+            resolve_league_dir_with("Conquerors of Wraeclast", &env_only_local, &tmp.path);
+        assert_eq!(lg_still_legacy, legacy_lg);
+
+        // 4) Once primary league dir exists -> primary wins everywhere
+        let primary_lg = league_dir_under(&primary_root, "Conquerors of Wraeclast");
+        std::fs::create_dir_all(&primary_lg).unwrap();
+        let lg_primary =
+            resolve_league_dir_with("Conquerors of Wraeclast", &env_only_local, &tmp.path);
+        assert_eq!(lg_primary, primary_lg);
+
+        // 5) Env overrides win over %LOCALAPPDATA% (PRIMARY > LEGACY)
+        let custom_legacy = tmp.path.join("override-legacy");
+        let custom_primary = tmp.path.join("override-primary");
+        let custom_legacy_str = custom_legacy.to_string_lossy().into_owned();
+        let custom_primary_str = custom_primary.to_string_lossy().into_owned();
+        let env_legacy = make_env(&[
+            ("LOCALAPPDATA", &local_str),
+            (ENV_LEGACY_DATA_DIR, &custom_legacy_str),
+        ]);
+        assert_eq!(
+            resolve_app_data_root_with(&env_legacy, &tmp.path),
+            custom_legacy
+        );
+
+        let env_both = make_env(&[
+            ("LOCALAPPDATA", &local_str),
+            (ENV_LEGACY_DATA_DIR, &custom_legacy_str),
+            (ENV_PRIMARY_DATA_DIR, &custom_primary_str),
+        ]);
+        assert_eq!(
+            resolve_app_data_root_with(&env_both, &tmp.path),
+            custom_primary
+        );
+        assert_eq!(
+            resolve_league_dir_with("Test League", &env_both, &tmp.path),
+            custom_primary.join("leagues").join("test_league")
+        );
+    }
+
+    #[test]
+    fn reprice_sheet_deserialization_summaries_and_filters() {
+        let sheet = RepriceSheet::parse_json(SAMPLE_REPRICE_JSON).expect("parse sample sheet");
+        assert_eq!(sheet.items.len(), 5);
+        assert_eq!(sheet.pending_price_changes(), 3); // b1 CUT, q1 CUT, q2 RAISE
+
+        // QuadDump has 2 price changes (CUT + RAISE), Boots has 1 (CUT)
+        assert_eq!(sheet.ordered_tabs(), vec!["QuadDump", "Boots"]);
+        assert_eq!(sheet.grid_dim_for_tab("Boots"), 12);
+        assert_eq!(sheet.grid_dim_for_tab("QuadDump"), 24);
+        assert!(is_quad_grid(sheet.grid_dim_for_tab("QuadDump")));
+        assert!(!is_quad_grid(sheet.grid_dim_for_tab("Boots")));
+
+        let summaries = sheet.tab_summaries(None);
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].name, "QuadDump");
+        assert_eq!(summaries[0].pending_cut, 1);
+        assert_eq!(summaries[0].pending_raise, 1);
+        assert_eq!(summaries[0].pending_actionable, 2);
+
+        assert_eq!(summaries[1].name, "Boots");
+        assert_eq!(summaries[1].cut, 1);
+        assert_eq!(summaries[1].craft, 1);
+        assert_eq!(summaries[1].hold, 1);
+        assert_eq!(summaries[1].pending_actionable, 2); // CUT + CRAFT
+
+        // Stale filter (>= 8h): q1 (18h) then b1 (10h)
+        let stale = sheet.stale_items(8.0, None, false);
+        let stale_ids: Vec<&str> = stale.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(stale_ids, vec!["q1", "b1"]);
+
+        // Cut filter
+        let cuts = sheet.cut_items(Some("boots"), false);
+        assert_eq!(cuts.len(), 1);
+        assert_eq!(cuts[0].id, "b1");
+        assert_eq!(cuts[0].display_price(false), "11d");
+        assert_eq!(cuts[0].display_price(true), "12d");
+        assert_eq!(cuts[0].display_label(), "Ghoul Road (Sekhema Sandals)");
+    }
+
+    #[test]
+    fn grid_coordinate_bounds_and_mapping() {
+        let sheet = RepriceSheet::parse_json(SAMPLE_REPRICE_JSON).unwrap();
+        let boot = &sheet.items[0]; // (0, 0, 2, 2) on 12x12
+        let bounds = item_cell_bounds(boot, 12).expect("in bounds");
+        assert_eq!(bounds, CellBounds { x: 0, y: 0, w: 2, h: 2 });
+        assert_eq!(coord_label(boot), "C01,R01 (2x2)");
+        assert_eq!(coord_compact(boot), "C01R01");
+
+        // Exact 1440p overlay projection matches poe2-core/src/reprice.rs
+        let rect = tile_rect_in_grid(boot, GridRect::default(), 12);
+        assert_eq!(rect.x.round() as i32, 22);
+        assert_eq!(rect.y.round() as i32, 168);
+        assert_eq!(rect.width.round() as i32, 140);
+        assert_eq!(rect.height.round() as i32, 140);
+
+        // Quad item at (22, 22, 2, 2) is out-of-bounds on 12x12, in-bounds on 24x24
+        let quad_item = &sheet.items[4];
+        assert!(!item_in_bounds(quad_item, 12));
+        assert!(item_cell_bounds(quad_item, 12).is_none());
+        assert!(item_in_bounds(quad_item, 24));
+        assert_eq!(
+            item_cell_bounds(quad_item, 24),
+            Some(CellBounds { x: 22, y: 22, w: 2, h: 2 })
+        );
+
+        // Oversized span clamps cleanly to grid boundary
+        let mut edge = boot.clone();
+        edge.x = 11;
+        edge.y = 11;
+        edge.w = 3;
+        edge.h = 4;
+        assert_eq!(
+            item_cell_bounds(&edge, 12),
+            Some(CellBounds { x: 11, y: 11, w: 1, h: 1 })
+        );
+
+        // Canvas projection stays within canvas bounds
+        let (tx, ty, tw, th) = tile_rect_in_canvas(boot, 552.0, 12, 1.5, 16.0);
+        assert!((tx - 1.5).abs() < 1e-3);
+        assert!((ty - 1.5).abs() < 1e-3);
+        assert!((tw - 89.0).abs() < 1e-3);
+        assert!((th - 89.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn done_state_atomic_roundtrip_and_sheet_toggle() {
+        let tmp = TempDir::new("done-roundtrip");
+        let done_path = reprice_done_path(&tmp.path, "Test League");
+
+        // Missing file loads as empty
+        let empty = DoneState::load(&done_path).expect("load missing");
+        assert!(empty.done_ids.is_empty());
+
+        // Toggle ON persists atomically and leaves no temp files behind
+        assert!(DoneState::toggle_and_save(&done_path, "b1").expect("toggle on"));
+        assert!(DoneState::toggle_and_save(&done_path, "q1").expect("toggle on 2"));
+        let reloaded = DoneState::load(&done_path).expect("reload");
+        assert_eq!(reloaded.done_ids, vec!["b1".to_string(), "q1".to_string()]);
+
+        // Verify no leftover .tmp files in directory
+        let parent = done_path.parent().unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Toggle OFF removes b1
+        assert!(!DoneState::toggle_and_save(&done_path, "b1").expect("toggle off"));
+        let reloaded2 = DoneState::load(&done_path).expect("reload 2");
+        assert_eq!(reloaded2.done_ids, vec!["q1".to_string()]);
+
+        // Bare JSON array also parses cleanly
+        let bare = DoneState::parse_json(r#"["x1", "x2"]"#).expect("parse bare array");
+        assert_eq!(bare.done_ids, vec!["x1", "x2"]);
+
+        // Legacy in-sheet toggle preserves unknown top-level keys
+        let sheet_path = reprice_sheet_path(&tmp.path, "Test League");
+        std::fs::write(&sheet_path, SAMPLE_REPRICE_JSON).unwrap();
+        assert!(toggle_sheet_done_atomic(&sheet_path, "b1").expect("sheet toggle on"));
+        let raw_after = std::fs::read_to_string(&sheet_path).unwrap();
+        assert!(raw_after.contains("\"extra_meta\": 42"));
+        let parsed = RepriceSheet::parse_json(&raw_after).unwrap();
+        assert_eq!(parsed.done_ids, vec!["b1".to_string()]);
+        assert!(!toggle_sheet_done_atomic(&sheet_path, "b1").expect("sheet toggle off"));
+    }
+
+    #[test]
+    fn playbook_deserialization_verdicts_filters_and_sorting() {
+        let pb = CraftPlaybook::parse_json(SAMPLE_PLAYBOOK_JSON).expect("parse sample playbook");
+        assert_eq!(pb.updated_utc, "2026-12-18T06:16:00Z");
+        assert_eq!(pb.league, "Conquerors of Wraeclast");
+        assert_eq!(pb.strategies.len(), 4);
+
+        // Alias & roi_pct checks
+        assert_eq!(pb.strategies[0].roi_pct, "+297% ROI");
+        assert_eq!(pb.strategies[1].title, "Breach Ring Mid Roll");
+        assert_eq!(pb.strategies[1].cost_per_attempt, "1.2d");
+        assert_eq!(pb.strategies[1].roi_pct, "145.5%");
+        assert_eq!(pb.strategies[1].decision_tree.len(), 2);
+        assert_eq!(pb.strategies[2].roi_pct, "-30%");
+        assert_eq!(
+            pb.strategies[2].trap_note(),
+            "White funnel strictly dominates Rare Chaos loop."
+        );
+        assert_eq!(pb.strategies[3].ev_div, None);
+        assert_eq!(pb.strategies[3].ev_div_or_zero(), 0.0);
+
+        // Verdict counts
+        let counts = pb.counts();
+        assert_eq!(counts.total, 4);
+        assert_eq!(counts.go, 1);
+        assert_eq!(counts.watch, 1);
+        assert_eq!(counts.trap, 1);
+        assert_eq!(counts.other, 1);
+        assert_eq!(counts.watch_or_other(), 2);
+
+        // Filters & sorting
+        assert_eq!(pb.filter(PlaybookFilter::Go).len(), 1);
+        assert_eq!(pb.filter(PlaybookFilter::Trap).len(), 1);
+        assert_eq!(pb.filter(PlaybookFilter::Actionable).len(), 3);
+        assert_eq!(pb.filter_by_slot("boots").len(), 1);
+
+        let sorted = pb.query(PlaybookFilter::All, None, PlaybookSort::VerdictThenEvDesc);
+        let ids: Vec<&str> = sorted.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["boots_2s", "ring_watch", "experimental_note", "helm_trap"]
+        );
+
+        let by_ev = pb.query(PlaybookFilter::All, None, PlaybookSort::EvDesc);
+        let ev_ids: Vec<&str> = by_ev.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ev_ids,
+            vec!["boots_2s", "ring_watch", "helm_trap", "experimental_note"]
+        );
+
+        // Bare JSON array format
+        let bare = CraftPlaybook::parse_json(r#"[{"name":"Quick Flip","verdict":"GO","ev_div":3.0}]"#)
+            .expect("parse bare array");
+        assert!(bare.updated_utc.is_empty());
+        assert_eq!(bare.strategies.len(), 1);
+        assert_eq!(bare.strategies[0].title, "Quick Flip");
+        assert!(bare.strategies[0].is_go());
+    }
+
+    #[test]
+    fn merchant_cache_loads_merges_done_and_persists() {
+        let tmp = TempDir::new("merchant-cache");
+        let lg_dir = league_dir_under(&tmp.path, "Conquerors of Wraeclast");
+        std::fs::create_dir_all(&lg_dir).unwrap();
+        std::fs::write(lg_dir.join(REPRICE_SHEET_FILENAME), SAMPLE_REPRICE_JSON).unwrap();
+        std::fs::write(lg_dir.join(PLAYBOOK_FILENAME), SAMPLE_PLAYBOOK_JSON).unwrap();
+
+        let mut cache = MerchantCache::with_cooldown(Duration::from_secs(60));
+        let st1 = cache.ensure_loaded(&tmp.path, "Conquerors of Wraeclast", false);
+        assert!(st1.league_changed);
+        assert!(st1.sheet_reloaded);
+        assert!(st1.playbook_reloaded);
+        assert_eq!(cache.sheet().unwrap().pending_price_changes(), 3);
+        assert_eq!(cache.strategies().len(), 4);
+
+        // Idle second call within cooldown does zero I/O
+        let st2 = cache.ensure_loaded(&tmp.path, "Conquerors of Wraeclast", false);
+        assert!(!st2.any_changed());
+
+        // Toggle done and persist to reprice_done.json
+        assert!(
+            cache
+                .toggle_done_and_persist(&tmp.path, "Conquerors of Wraeclast", "q1")
+                .expect("persist done")
+        );
+        assert_eq!(cache.sheet().unwrap().pending_price_changes(), 2);
+
+        // Fresh cache picks up both reprice_sheet.json and reprice_done.json merged
+        let mut cache2 = MerchantCache::new();
+        cache2.ensure_loaded(&tmp.path, "Conquerors of Wraeclast", true);
+        assert_eq!(cache2.sheet().unwrap().pending_price_changes(), 2);
+        assert!(cache2.done_state().contains("q1"));
+    }
+
+    #[test]
+    fn playbook_cache_supports_data_dir_fallback_and_invalidation() {
+        let tmp = TempDir::new("playbook-cache");
+        let data_dir = tmp.path.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(data_dir.join(PLAYBOOK_FILENAME), SAMPLE_PLAYBOOK_JSON).unwrap();
+
+        let mut cache = PlaybookCache::with_cooldown(Duration::from_secs(60));
+        assert!(cache.ensure_loaded_for_league(
+            &tmp.path,
+            Some(&data_dir),
+            "Conquerors of Wraeclast",
+            false
+        ));
+        assert_eq!(cache.strategies().len(), 4);
+        assert_eq!(cache.updated_utc(), "2026-12-18T06:16:00Z");
+
+        // Second idle call hits cooldown
+        assert!(!cache.ensure_loaded_for_league(
+            &tmp.path,
+            Some(&data_dir),
+            "Conquerors of Wraeclast",
+            false
+        ));
+
+        cache.invalidate();
+        assert!(cache.ensure_loaded_for_league(
+            &tmp.path,
+            Some(&data_dir),
+            "Conquerors of Wraeclast",
+            false
+        ));
+    }
+}

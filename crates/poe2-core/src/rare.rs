@@ -896,6 +896,13 @@ pub fn evaluate_craft_price(
     item: &ClipboardItem,
     book: &CraftPriceBook,
 ) -> Option<CraftPriceMatch> {
+    evaluate_craft_rules(item, &book.rules)
+}
+
+fn evaluate_craft_rules(
+    item: &ClipboardItem,
+    rules: &[CraftPriceRule],
+) -> Option<CraftPriceMatch> {
     if item.corrupted {
         return None;
     }
@@ -903,7 +910,7 @@ pub fn evaluate_craft_price(
     let ilvl = item.item_level.unwrap_or(0);
     let base_lc = item.base_type.to_ascii_lowercase();
 
-    for rule in &book.rules {
+    for rule in rules {
         if !rule.slot.eq_ignore_ascii_case(&f.slot) {
             continue;
         }
@@ -1270,6 +1277,135 @@ pub fn evaluate_market_comp_price(
     })
 }
 
+fn fmt_div_or_chaos(div: f64, chaos_per_div: f64) -> String {
+    if div >= 0.50 {
+        format!("{div:.2}d")
+    } else {
+        let c = div * chaos_per_div;
+        if c >= 1.0 {
+            format!("{c:.0}c")
+        } else {
+            format!("{c:.1}c")
+        }
+    }
+}
+
+/// Evaluate a Rare or Magic PoE2 item using the 20-slot Monotonic Quantile GBDT bank
+/// (`eval_trees_1_0.bin`, `POE2TR02`).
+///
+/// Returns `None` when the item is not Rare/Magic, cannot be parsed, or the item's slot
+/// is not loaded in `bank`, allowing callers to seamlessly fall back to kNN market comps.
+pub fn evaluate_gbdt_rare_price(
+    raw_text: &str,
+    item: &ClipboardItem,
+    bank: &poe2_craft_solver::GbdtBank,
+    poe2db: Option<&poe2_craft_solver::Poe2Db>,
+    chaos_per_div: f64,
+) -> Option<CraftPriceMatch> {
+    if !item.rarity.eq_ignore_ascii_case("Rare") && !item.rarity.eq_ignore_ascii_case("Magic") {
+        return None;
+    }
+    let empty_db;
+    let db_ref = match poe2db {
+        Some(db) => db,
+        None => {
+            empty_db = poe2_craft_solver::Poe2Db::empty();
+            &empty_db
+        }
+    };
+    let parsed = poe2_craft_solver::parse_poe2_item(raw_text, db_ref).ok()?;
+    let (state, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+    let x = poe2_craft_solver::build_feature_vec(&state, &meta);
+    let (raw_p30, raw_p50) = bank.predict(meta.slot_id as usize, &x)?;
+
+    let corrupted = item.corrupted || meta.corrupted;
+    let mult = if corrupted { 0.85 } else { 1.0 };
+    let p30_d = raw_p30 * mult;
+    let p50_d = raw_p50 * mult;
+
+    let cpd = if chaos_per_div > 0.0 && chaos_per_div.is_finite() {
+        chaos_per_div
+    } else {
+        20.0
+    };
+    let p50_c = p50_d * cpd;
+    let is_vendor = p50_c < poe2_craft_solver::DEFAULT_VENDOR_MIN_CHAOS;
+
+    let slot_short = poe2_craft_solver::slot_key_to_short(&parsed.slot_key);
+    let (kind, headline) = if is_vendor {
+        ("vendor".to_string(), "Vendor for Gold (< 2c)".to_string())
+    } else {
+        let p50_str = fmt_div_or_chaos(p50_d, cpd);
+        let p30_str = fmt_div_or_chaos(p30_d, cpd);
+        let corr_tag = if corrupted { " · Corrupted" } else { "" };
+        (
+            "est".to_string(),
+            format!("EST: ~{p50_str} (floor {p30_str}) · GBDT{corr_tag}"),
+        )
+    };
+
+    let drivers = bank.explain_one(meta.slot_id as usize, &x, 3);
+    let driver_summary = if drivers.is_empty() {
+        format!("GBDT 1.0 ({})", parsed.slot_key)
+    } else {
+        let formatted: Vec<String> = drivers
+            .iter()
+            .map(|attr| {
+                let d = attr.delta_d * mult;
+                let sign = if d >= 0.0 { "+" } else { "-" };
+                let mag = d.abs();
+                let delta_str = if mag >= 0.50 {
+                    format!("{sign}{mag:.2}d")
+                } else {
+                    format!("{sign}{:.0}c", (mag * cpd).max(1.0))
+                };
+                format!("{} ({delta_str})", attr.label)
+            })
+            .collect();
+        format!("Drivers: {}", formatted.join(", "))
+    };
+
+    let f = parse_item_features(item);
+    let stat_sum = f.summary_line();
+    let detail = if stat_sum.is_empty() {
+        driver_summary
+    } else {
+        format!("{stat_sum}  |  {driver_summary}")
+    };
+
+    Some(CraftPriceMatch {
+        rule_id: format!("gbdt_{slot_short}"),
+        kind,
+        headline,
+        detail,
+        features: f,
+    })
+}
+
+/// Unified Rare/Magic item price evaluator:
+/// 1. Explicit `craft_prices.json` rules (`evaluate_craft_price`)
+/// 2. 20-slot Monotonic Quantile GBDT (`evaluate_gbdt_rare_price`, when `bank` is provided and slot loaded)
+/// 3. Local `market_comps.json` kNN fallback (`evaluate_market_comp_price`)
+pub fn evaluate_rare_price_unified(
+    raw_text: &str,
+    item: &ClipboardItem,
+    rules: &[CraftPriceRule],
+    comps: Option<&MarketCompBook>,
+    bank: Option<&poe2_craft_solver::GbdtBank>,
+    poe2db: Option<&poe2_craft_solver::Poe2Db>,
+    chaos_per_div: f64,
+) -> Option<CraftPriceMatch> {
+    if let Some(m) = evaluate_craft_rules(item, rules) {
+        return Some(m);
+    }
+    if let Some(b) = bank
+        && let Some(m) = evaluate_gbdt_rare_price(raw_text, item, b, poe2db, chaos_per_div)
+    {
+        return Some(m);
+    }
+    comps.and_then(|c| evaluate_market_comp_price(item, c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1580,5 +1716,137 @@ mod tests {
         let bf2 = parse_item_features(&belt2);
         assert_eq!(bf2.charm_slots, 2);
         assert!(passes_void_flux_quality_gate("belt", &bf2));
+    }
+
+    #[test]
+    fn gbdt_and_unified_rare_pricing_cover_drivers_corruption_vendor_and_fallback() {
+        use poe2_craft_solver::gbdt::{GbdtBank, MAX_SLOTS, N_FEATURES, SingleGbdt, SlotGbdt, TreeNode};
+
+        // Synthetic GBDT bank with ONLY slot 0 (Boots) loaded:
+        // Movement Speed (feature 6) > 25 adds +1.5 to log1p(div), else baseline (~0.03d -> < 2c at 20 c/d).
+        let make_tree = |baseline: f64| SingleGbdt {
+            baseline,
+            tree_offsets: vec![0],
+            nodes: vec![
+                TreeNode {
+                    is_leaf: 0,
+                    feat: 6,
+                    left: 1,
+                    right: 2,
+                    val_or_thr: 25.0,
+                },
+                TreeNode {
+                    is_leaf: 1,
+                    feat: 0,
+                    left: 0,
+                    right: 0,
+                    val_or_thr: 0.0,
+                },
+                TreeNode {
+                    is_leaf: 1,
+                    feat: 0,
+                    left: 0,
+                    right: 0,
+                    val_or_thr: 1.5,
+                },
+            ],
+        };
+        let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+        slots[0] = Some(SlotGbdt {
+            q25: make_tree(0.02),
+            q50: make_tree(0.03),
+        });
+        let bank = GbdtBank {
+            slots,
+            n_features: N_FEATURES,
+        };
+
+        // 1. High-MS Boots -> GBDT predicts ~3.62d with Movement Speed driver
+        let fast_boots_raw = "Item Class: Boots\nRarity: Rare\nWind Stride\nSekhema Sandals\n--------\nEnergy Shield: 220 (augmented)\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+60 to maximum Energy Shield\n+35% to Fire Resistance\n";
+        let fast_boots = parse_clipboard_item(fast_boots_raw).unwrap();
+        let m_fast = evaluate_gbdt_rare_price(fast_boots_raw, &fast_boots, &bank, None, 20.0)
+            .expect("gbdt boots prediction");
+        assert_eq!(m_fast.rule_id, "gbdt_boots");
+        assert_eq!(m_fast.kind, "est");
+        assert!(m_fast.headline.contains("3.62d"), "got {}", m_fast.headline);
+        assert!(m_fast.headline.contains("GBDT"), "got {}", m_fast.headline);
+        assert!(m_fast.detail.contains("Movement Speed"), "got {}", m_fast.detail);
+
+        // 2. Corrupted Boots -> 0.85x multiplier applied (~3.08d)
+        let corr_boots_raw = format!("{fast_boots_raw}--------\nCorrupted\n");
+        let corr_boots = parse_clipboard_item(&corr_boots_raw).unwrap();
+        let m_corr = evaluate_gbdt_rare_price(&corr_boots_raw, &corr_boots, &bank, None, 20.0)
+            .expect("corrupted gbdt boots prediction");
+        assert!(m_corr.headline.contains("3.08d"), "got {}", m_corr.headline);
+        assert!(m_corr.headline.contains("Corrupted"), "got {}", m_corr.headline);
+
+        // 3. Low-value Boots (< 2c) -> "Vendor for Gold (< 2c)"
+        let slow_boots_raw = "Item Class: Boots\nRarity: Rare\nBrick Tread\nSekhema Sandals\n--------\nEnergy Shield: 120\n--------\nItem Level: 75\n--------\n+12 to maximum Life\n+10% to Fire Resistance\n";
+        let slow_boots = parse_clipboard_item(slow_boots_raw).unwrap();
+        let m_vendor = evaluate_gbdt_rare_price(slow_boots_raw, &slow_boots, &bank, None, 20.0)
+            .expect("vendor boots prediction");
+        assert_eq!(m_vendor.kind, "vendor");
+        assert_eq!(m_vendor.headline, "Vendor for Gold (< 2c)");
+
+        // 4. Unloaded slot (Ring, slot 5) -> GBDT returns None so unified falls back to kNN comps
+        let ring_raw = "Item Class: Rings\nRarity: Rare\nTest Band\nPrismatic Ring\n--------\nItem Level: 80\n--------\n+120 to maximum Life\n+42% to Fire Resistance\n+40% to Cold Resistance\n";
+        let ring = parse_clipboard_item(ring_raw).unwrap();
+        assert!(evaluate_gbdt_rare_price(ring_raw, &ring, &bank, None, 20.0).is_none());
+
+        let mut comps = MarketCompBook {
+            schema_version: 1,
+            league: "Conquerors of Wraeclast".into(),
+            ex_per_div: 120.0,
+            chaos_per_div: 20.0,
+            flux_prices_ex: [("Void Flux".into(), 18.0)].into_iter().collect(),
+            listings: Vec::new(),
+        };
+        for i in 0..5 {
+            comps.listings.push(MarketCompListing {
+                slot: "ring".into(),
+                rarity: "Rare".into(),
+                base_type: "Prismatic Ring".into(),
+                ilvl: 80,
+                price_ex: 120.0 + (i as f64) * 5.0,
+                life: 120,
+                ele_res: 82,
+                chaos_res: 0,
+                ..Default::default()
+            });
+        }
+        let unified_ring = evaluate_rare_price_unified(
+            ring_raw,
+            &ring,
+            &[],
+            Some(&comps),
+            Some(&bank),
+            None,
+            20.0,
+        )
+        .expect("unified kNN fallback for unloaded ring slot");
+        assert_eq!(unified_ring.rule_id, "market_knn_ring");
+
+        // 5. Rules take priority over GBDT in evaluate_rare_price_unified
+        let rule = CraftPriceRule {
+            id: "boots_custom".into(),
+            slot: "Boots".into(),
+            rarity: Some("Rare".into()),
+            kind: "sell".into(),
+            ms_min: Some(35),
+            headline: "LIST: 5d".into(),
+            detail: "Rule wins".into(),
+            ..Default::default()
+        };
+        let unified_rule = evaluate_rare_price_unified(
+            fast_boots_raw,
+            &fast_boots,
+            &[rule],
+            Some(&comps),
+            Some(&bank),
+            None,
+            20.0,
+        )
+        .expect("rule should win over GBDT");
+        assert_eq!(unified_rule.rule_id, "boots_custom");
     }
 }

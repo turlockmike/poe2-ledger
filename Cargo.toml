@@ -4,6 +4,8 @@ members = [
     "crates/poe2-cv",
     "crates/poe2-core",
     "crates/poe2-craft-solver",
+    "crates/poe2-craft-sim",
+    "crates/poe2-merchant",
     "crates/poe2-win",
     "crates/poe2-ledger",
     "crates/poe2-ledger-cli",
@@ -20,6 +22,8 @@ authors = ["turlockmike"]
 poe2-cv = { path = "crates/poe2-cv" }
 poe2-core = { path = "crates/poe2-core" }
 poe2-craft-solver = { path = "crates/poe2-craft-solver" }
+poe2-craft-sim = { path = "crates/poe2-craft-sim" }
+poe2-merchant = { path = "crates/poe2-merchant" }
 poe2-win = { path = "crates/poe2-win" }
 
 anyhow = "1.0"
@@ -52,4 +56,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.poe2-craft-solver]
+opt-level = 3
+
+[profile.release.package.poe2-craft-sim]
 opt-level = 3

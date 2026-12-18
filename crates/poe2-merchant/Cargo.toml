@@ -1,0 +1,11 @@
+[package]
+name = "poe2-merchant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared PoE2 Merchant Reprice Sheet, Craft Playbook, done-state persistence, and league data path resolution"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

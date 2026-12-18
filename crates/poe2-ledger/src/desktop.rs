@@ -1,4 +1,4 @@
-//! Native Windows desktop shell for `poe2-ledger`:
+//! Native Windows desktop shell for `PoE2 Crafting Bench`:
 //! - Single-instance Win32 mutex (re-launching focuses the existing window)
 //! - Native Rust GPUI (`gpui 0.2.2`) Companion window — zero Chromium/WebView2 processes
 //! - Native Windows System Tray (`tray-icon`) on a dedicated blocking Win32 message thread —
@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-const WINDOW_TITLE: &str = "poe2-ledger — Stash Ledger & Companion";
+const WINDOW_TITLE: &str = "PoE2 Crafting Bench";
 const EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/poe2-ledger.ico");
 const WM_TRAY_SYNC: u32 = WM_APP + 17;
 
@@ -58,7 +58,7 @@ impl Drop for SingleInstanceGuard {
 /// window and return `Ok(None)` so this process can exit cleanly.
 pub fn acquire_single_instance() -> Result<Option<SingleInstanceGuard>> {
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\poe2-ledger-single-instance"))?;
+        let handle = CreateMutexW(None, false, w!("Local\\poe2-crafting-bench-single-instance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
             if let Some(hwnd) = find_companion_hwnd() {
@@ -150,8 +150,9 @@ impl DesktopLoop {
 }
 
 fn find_companion_hwnd() -> Option<HWND> {
+    let title_w: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        let hwnd = FindWindowW(None, w!("poe2-ledger — Stash Ledger & Companion")).ok()?;
+        let hwnd = FindWindowW(None, PCWSTR::from_raw(title_w.as_ptr())).ok()?;
         if hwnd.0.is_null() { None } else { Some(hwnd) }
     }
 }
@@ -196,7 +197,7 @@ fn spawn_tray_thread(
     cmd_tx: mpsc::Sender<WebCmd>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
-        .name("poe2-ledger-tray".into())
+        .name("poe2-crafting-bench-tray".into())
         .spawn(move || {
             let tid = unsafe { GetCurrentThreadId() };
             let initial_status = {
@@ -209,12 +210,12 @@ fn spawn_tray_thread(
             };
 
             let menu = Menu::new();
-            let mi_open = MenuItem::new("Open Stash Ledger", true, None);
+            let mi_open = MenuItem::new("Open PoE2 Crafting Bench", true, None);
             let mi_toggle = MenuItem::new("Hide / Disable HUD Overlay (Alt+F)", true, None);
             let mi_shot = MenuItem::new("Diagnostic Snapshot (Alt+Shift+F)", true, None);
             let mi_refresh = MenuItem::new("Refresh Prices", true, None);
             let mi_data = MenuItem::new("Open Data Folder", true, None);
-            let mi_quit = MenuItem::new("Quit poe2-ledger", true, None);
+            let mi_quit = MenuItem::new("Quit PoE2 Crafting Bench", true, None);
 
             let id_open = mi_open.id().clone();
             let id_toggle = mi_toggle.id().clone();
@@ -234,7 +235,7 @@ fn spawn_tray_thread(
 
             let mut tray_builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("poe2-ledger — HUD ON · Waiting for PoE2");
+                .with_tooltip("PoE2 Crafting Bench — HUD ON · Waiting for PoE2");
             if let Some(icon) = load_tray_icon() {
                 tray_builder = tray_builder.with_icon(icon);
             }
@@ -248,7 +249,7 @@ fn spawn_tray_thread(
                     } else {
                         "Waiting for PoE2"
                     };
-                    let tip = format!("poe2-ledger — {hud_txt} · {poe_txt}");
+                    let tip = format!("PoE2 Crafting Bench — {hud_txt} · {poe_txt}");
                     if let Some(t) = tray {
                         let _ = t.set_tooltip(Some(tip));
                     }
@@ -330,7 +331,7 @@ fn spawn_tray_thread(
 }
 
 /// Launch the native GPUI Companion window + Windows System Tray on the main thread.
-/// Blocks until the user chooses "Quit poe2-ledger" from the System Tray menu.
+/// Blocks until the user chooses "Quit PoE2 Crafting Bench" from the System Tray menu.
 #[allow(clippy::too_many_arguments)]
 pub fn run_desktop_app(
     desktop_loop: DesktopLoop,

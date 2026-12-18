@@ -21,33 +21,23 @@ const MAX_LOADED_RUNS: usize = 100;
 
 /// Map an arbitrary league name into a safe lowercase directory name (fallback `"standard"`).
 pub fn sanitize_league_dir(league: &str) -> String {
-    let mut out = String::with_capacity(league.len());
-    let mut last_sep = false;
-    for c in league.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            last_sep = false;
-        } else if c == '-' || c == '_' {
-            if !out.is_empty() && !last_sep {
-                out.push(c);
-                last_sep = true;
-            }
-        } else if !out.is_empty() && !last_sep {
-            out.push('_');
-            last_sep = true;
-        }
-    }
-    let trimmed = out.trim_matches(|c| c == '_' || c == '-');
-    if trimmed.is_empty() {
-        "standard".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    poe2_merchant::paths::league_slug(league)
+}
+
+/// Resolve the active application data root directory (`%LOCALAPPDATA%\poe2-crafting-bench`
+/// primary, with seamless fallback to legacy `%LOCALAPPDATA%\poe2-ledger`).
+pub fn resolve_app_data_root() -> PathBuf {
+    poe2_merchant::paths::resolve_app_data_root()
+}
+
+/// Resolve the active per-league state directory under the primary or legacy app data root.
+pub fn resolve_league_state_dir(league: &str) -> PathBuf {
+    poe2_merchant::paths::resolve_league_dir(league)
 }
 
 /// Per-league isolated state directory: `<base>/leagues/<sanitized_league>`.
 pub fn league_state_dir(base: &Path, league: &str) -> PathBuf {
-    base.join("leagues").join(sanitize_league_dir(league))
+    poe2_merchant::paths::league_dir_under(base, league)
 }
 
 /// One-time migration from legacy root `state.json`/`history.jsonl`/`runs.jsonl` into the
@@ -100,9 +90,10 @@ fn copy_dir_recursive_missing(src: &Path, dst: &Path) -> usize {
     copied
 }
 
-/// One-time non-destructive migration from a legacy app state folder (e.g. `%LOCALAPPDATA%\poe2-hud`)
-/// into the renamed `%LOCALAPPDATA%\poe2-ledger` directory. Skips immediately if `target_dir`
-/// already contains `settings.json` or `leagues/`, or if `legacy_dir` does not exist.
+/// One-time non-destructive migration from a legacy app state folder (e.g. `%LOCALAPPDATA%\poe2-hud`
+/// or `%LOCALAPPDATA%\poe2-ledger`) into the active app state directory (e.g.
+/// `%LOCALAPPDATA%\poe2-crafting-bench`). Skips immediately if `target_dir` already contains
+/// `settings.json` or `leagues/`, or if `legacy_dir` does not exist.
 /// Returns `true` if any files were migrated.
 pub fn migrate_legacy_app_dir(legacy_dir: &Path, target_dir: &Path) -> bool {
     if legacy_dir == target_dir || !legacy_dir.is_dir() {

@@ -1,128 +1,28 @@
 //! Merchant Tab Reprice Overlay model & 1440p `HudScene` builder.
 //!
-//! Reads the per-league exchange file `%LOCALAPPDATA%\poe2-ledger\leagues\<league>\reprice_sheet.json`
+//! Reads the per-league exchange file `<app_data_root>\leagues\<league>\reprice_sheet.json`
+//! (primary `%LOCALAPPDATA%\poe2-crafting-bench\`, fallback `%LOCALAPPDATA%\poe2-ledger\`)
 //! and maps item `(x, y, w, h)` grid coordinates onto PoE2's left-side 12×12 (or 24×24 quad)
 //! stash/merchant panel in 1440p reference coordinates so `CompositionHud` can draw click-through
 //! Direct2D price badges directly over the in-game Merchant Tab.
 
 use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
-use crate::state::{HudTheme, league_state_dir};
-use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use crate::state::HudTheme;
+use poe2_merchant::{DoneState, RepriceAction, reprice_done_path, tile_rect_in_grid};
+use std::path::Path;
 
-/// Exact measured 1440p reference inner grid of PoE2's left-side 12×12 / 24×24 stash & merchant panel.
-pub const DEFAULT_GRID_X: f64 = 22.0;
-pub const DEFAULT_GRID_Y: f64 = 168.0;
-pub const DEFAULT_GRID_W: f64 = 842.0;
-pub const DEFAULT_GRID_H: f64 = 842.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct GridRect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Default for GridRect {
-    fn default() -> Self {
-        Self {
-            x: DEFAULT_GRID_X,
-            y: DEFAULT_GRID_Y,
-            width: DEFAULT_GRID_W,
-            height: DEFAULT_GRID_H,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RepriceTabMeta {
-    pub name: String,
-    #[serde(default = "default_grid_dim")]
-    pub grid: u32,
-    #[serde(default)]
-    pub total: usize,
-    #[serde(default)]
-    pub cut: usize,
-    #[serde(default)]
-    pub hold: usize,
-    #[serde(default)]
-    pub raise: usize,
-}
-
-fn default_grid_dim() -> u32 {
-    12
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RepriceItem {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub base: String,
-    pub tab: String,
-    pub x: u32,
-    pub y: u32,
-    #[serde(default = "default_span")]
-    pub w: u32,
-    #[serde(default = "default_span")]
-    pub h: u32,
-    pub current_price: String,
-    pub new_price: String,
-    pub action: String,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub age_hours: f64,
-}
-
-fn default_span() -> u32 {
-    1
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct RepriceSheet {
-    #[serde(default)]
-    pub at_utc: String,
-    #[serde(default)]
-    pub grid_rect: Option<GridRect>,
-    #[serde(default)]
-    pub tabs: HashMap<String, RepriceTabMeta>,
-    #[serde(default)]
-    pub items: Vec<RepriceItem>,
-    #[serde(default)]
-    pub done_ids: Vec<String>,
-}
-
-pub fn reprice_sheet_path(state_dir: &Path, league: &str) -> PathBuf {
-    league_state_dir(state_dir, league).join("reprice_sheet.json")
-}
+pub use poe2_merchant::{
+    DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y, GridRect, RepriceItem,
+    RepriceSheet, RepriceTabMeta, ordered_tabs, reprice_sheet_path,
+};
 
 pub fn load_reprice_sheet(state_dir: &Path, league: &str) -> Option<RepriceSheet> {
-    let path = reprice_sheet_path(state_dir, league);
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<RepriceSheet>(&raw).ok()
-}
-
-/// Order tabs by actionable (`CUT` + `RAISE`) count descending, then total items descending.
-pub fn ordered_tabs(sheet: &RepriceSheet) -> Vec<String> {
-    let done: HashSet<&str> = sheet.done_ids.iter().map(String::as_str).collect();
-    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
-    for it in &sheet.items {
-        let entry = counts.entry(it.tab.as_str()).or_insert((0, 0));
-        entry.1 += 1;
-        let act = it.action.to_ascii_uppercase();
-        if (act == "CUT" || act == "RAISE") && !done.contains(it.id.as_str()) {
-            entry.0 += 1;
-        }
+    let mut sheet = RepriceSheet::load_for_league(state_dir, league)?;
+    let done_path = reprice_done_path(state_dir, league);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
     }
-    let mut tabs: Vec<(&str, usize, usize)> = counts
-        .into_iter()
-        .map(|(name, (actionable, total))| (name, actionable, total))
-        .collect();
-    tabs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(b.0)));
-    tabs.into_iter().map(|(n, _, _)| n.to_string()).collect()
+    Some(sheet)
 }
 
 /// Build a Direct2D `HudScene` overlaying a single merchant tab's items directly on PoE2's grid,
@@ -137,34 +37,28 @@ pub fn build_reprice_scene(
 ) -> (HudScene, PixelBox) {
     let view = GameView::new(screen.width, screen.height);
     let grid_rect = sheet.grid_rect.unwrap_or_default();
-    let grid_dim = sheet
-        .tabs
-        .get(tab_name)
-        .map(|t| t.grid.max(12))
-        .unwrap_or(12) as f64;
-    let cell_w = grid_rect.width / grid_dim;
-    let cell_h = grid_rect.height / grid_dim;
+    let grid_dim_u32 = sheet.grid_dim_for_tab(tab_name);
+    let grid_dim = grid_dim_u32 as f64;
 
-    let done: HashSet<&str> = sheet.done_ids.iter().map(String::as_str).collect();
+    let done = sheet.done_set();
     let mut labels = Vec::new();
     let mut cut_cnt = 0usize;
     let mut raise_cnt = 0usize;
     let mut hold_cnt = 0usize;
 
     for it in sheet.items.iter().filter(|i| i.tab == tab_name) {
-        let is_done = done.contains(it.id.as_str());
-        let act = it.action.to_ascii_uppercase();
-        if is_done {
+        if done.contains(it.id.as_str()) {
             continue;
         }
-        let x0 = (grid_rect.x + it.x as f64 * cell_w).round() as i32;
-        let y0 = (grid_rect.y + it.y as f64 * cell_h).round() as i32;
-        let x1 = (grid_rect.x + (it.x + it.w.max(1)) as f64 * cell_w).round() as i32;
-        let y1 = (grid_rect.y + (it.y + it.h.max(1)) as f64 * cell_h).round() as i32;
+        let rect = tile_rect_in_grid(it, grid_rect, grid_dim_u32);
+        let x0 = rect.x.round() as i32;
+        let y0 = rect.y.round() as i32;
+        let x1 = (rect.x + rect.width).round() as i32;
+        let y1 = (rect.y + rect.height).round() as i32;
         let bounds = PixelBox::new(x0, y0, (x1 - x0).max(16), (y1 - y0).max(16));
 
-        match act.as_str() {
-            "CUT" => {
+        match it.parsed_action() {
+            RepriceAction::Cut => {
                 cut_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
@@ -180,7 +74,7 @@ pub fn build_reprice_scene(
                     dim: false,
                 });
             }
-            "RAISE" => {
+            RepriceAction::Raise => {
                 raise_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
@@ -196,7 +90,7 @@ pub fn build_reprice_scene(
                     dim: false,
                 });
             }
-            _ => {
+            RepriceAction::Craft | RepriceAction::Hold => {
                 hold_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
@@ -252,6 +146,7 @@ pub fn build_reprice_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn sample_sheet() -> RepriceSheet {
         let mut tabs = HashMap::new();
@@ -264,6 +159,7 @@ mod tests {
                 cut: 1,
                 hold: 1,
                 raise: 0,
+                craft: 0,
             },
         );
         tabs.insert(
@@ -275,6 +171,7 @@ mod tests {
                 cut: 2,
                 hold: 0,
                 raise: 0,
+                craft: 0,
             },
         );
         RepriceSheet {

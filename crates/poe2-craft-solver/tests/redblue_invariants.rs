@@ -1,0 +1,2400 @@
+//! Permanent Red/Blue Adversarial Regression Test Suite for `poe2-craft-solver` (PoE2 1.0).
+//!
+//! 100% self-contained (zero skips even without `%LOCALAPPDATA%` files) via deterministic
+//! synthetic `Poe2Db` + `GbdtBank` (`POE2TR02`) fixtures, plus optional live-artifact checks
+//! whenever `eval_trees_1_0.bin` and `poe2db_1_0.json` are present on disk.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use poe2_craft_solver::gbdt::N_FEATURES;
+use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
+use poe2_craft_solver::solver::{
+    ACT_ALCHEMY, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
+    ACT_ELDRA, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE,
+    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_HORROR, ACT_PE_BATTLE, ACT_PE_SORCERY, ACT_REGAL,
+    ACT_RIB_P, ACT_RIB_S, ACT_SOV_ALLOY, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM, action_label,
+    action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
+};
+use poe2_craft_solver::state::*;
+use poe2_craft_solver::*;
+
+// ============================================================================
+// Deterministic Synthetic Fixtures (POE2TR02 GbdtBank + Poe2Db)
+// ============================================================================
+
+/// A single decision stump: if `x[feat] <= thr` add `left_v`, else add `right_v`.
+#[derive(Copy, Clone)]
+struct Stump {
+    feat: u8,
+    thr: f64,
+    left_v: f64,
+    right_v: f64,
+}
+
+/// Build an in-memory `POE2TR02` binary buffer with arbitrary stumps per slot.
+fn build_synthetic_poe2tr02(slots: &[(u32, f64, f64, &[Stump])]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"POE2TR02");
+    buf.extend_from_slice(&(slots.len() as u32).to_le_bytes());
+    buf.extend_from_slice(&(N_FEATURES as u32).to_le_bytes());
+
+    for &(slot_id, b25, b50, stumps) in slots {
+        buf.extend_from_slice(&slot_id.to_le_bytes());
+        for baseline in [b25, b50] {
+            let n_trees = stumps.len() as u32;
+            let n_nodes = (stumps.len() * 3) as u32;
+            buf.extend_from_slice(&baseline.to_le_bytes());
+            buf.extend_from_slice(&n_trees.to_le_bytes());
+            buf.extend_from_slice(&n_nodes.to_le_bytes());
+            for ti in 0..stumps.len() {
+                buf.extend_from_slice(&((ti * 3) as u32).to_le_bytes());
+            }
+            for (ti, st) in stumps.iter().enumerate() {
+                let base = (ti * 3) as u32;
+                // Split node
+                buf.push(0);
+                buf.push(st.feat);
+                buf.push(0);
+                buf.push(0);
+                buf.extend_from_slice(&(base + 1).to_le_bytes());
+                buf.extend_from_slice(&(base + 2).to_le_bytes());
+                buf.extend_from_slice(&st.thr.to_le_bytes());
+                // Left leaf
+                buf.push(1);
+                buf.push(0);
+                buf.push(0);
+                buf.push(0);
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&st.left_v.to_le_bytes());
+                // Right leaf
+                buf.push(1);
+                buf.push(0);
+                buf.push(0);
+                buf.push(0);
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&st.right_v.to_le_bytes());
+            }
+        }
+    }
+    buf
+}
+
+/// Build a comprehensive synthetic `Poe2Db` with capability tables matching PoE2 1.0 truth.
+fn build_redblue_poe2db() -> Poe2Db {
+    let json = r#"{
+      "_meta": {"version": "redblue-synthetic-1.0"},
+      "Helmet (INT)": {
+        "prefix": [
+          {
+            "family": "BaseLocalDefences",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(61—73) to maximum Energy Shield", "name": "Dazzling"},
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"},
+              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(42—47) to maximum Energy Shield", "name": "Pulsing"},
+              {"ilvl": 20, "weight": 1000, "weight_known": true, "str": "+(15—22) to maximum Energy Shield", "name": "Shining"}
+            ]
+          },
+          {
+            "family": "DefencesPercent",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(80—91)% increased Energy Shield", "name": "Indomitable"},
+              {"ilvl": 35, "weight": 1000, "weight_known": true, "str": "(45—55)% increased Energy Shield", "name": "Resolute"}
+            ]
+          },
+          {
+            "family": "DefencesPercentAndStunThreshold",
+            "tiers": [
+              {"ilvl": 74, "weight": 800, "weight_known": true, "str": "(33—42)% increased Energy Shield + +(40—55) to Stun Threshold", "name": "Seraphim's"}
+            ]
+          },
+          {
+            "family": "ItemFoundRarityIncreasePrefix",
+            "tiers": [
+              {"ilvl": 47, "weight": 1000, "weight_known": true, "str": "(16—19)% increased Rarity of Items found", "name": "Hoarder's"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tiers": [
+              {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(70—85) to maximum Mana", "name": "Aqua"},
+              {"ilvl": 12, "weight": 1000, "weight_known": true, "str": "+(15—25) to maximum Mana", "name": "Beryl"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+            ]
+          },
+          {
+            "family": "LightningResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(31—35)% to Lightning Resistance", "name": "of the Maelstrom"}
+            ]
+          },
+          {
+            "family": "ChaosResistance",
+            "tiers": [
+              {"ilvl": 56, "weight": 250, "weight_known": true, "str": "+(16—19)% to Chaos Resistance", "name": "of Expulsion"}
+            ]
+          },
+          {
+            "family": "LocalAttributeRequirements",
+            "tiers": [
+              {"ilvl": 52, "weight": 800, "weight_known": true, "str": "30% reduced Attribute Requirements", "name": "of the Skilled"}
+            ]
+          },
+          {
+            "family": "ItemFoundRarityIncrease",
+            "tiers": [
+              {"ilvl": 60, "weight": 500, "weight_known": true, "str": "(18—24)% increased Rarity of Items found", "name": "of Excavation"}
+            ]
+          }
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "BloodmarkHelm1", "str": "12% increased Light Radius"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "BloodmarkHelm2", "str": "10% reduced Stun Duration on you"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "BloodmarkHelm3", "str": "15% increased Stun Recovery"}
+        ]
+      },
+      "Boots (INT)": {
+        "prefix": [
+          {
+            "family": "MovementVelocity",
+            "tiers": [
+              {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"},
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "30% increased Movement Speed", "name": "Cheetah's"},
+              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "25% increased Movement Speed", "name": "Gazelle's"}
+            ]
+          },
+          {
+            "family": "BaseLocalDefences",
+            "tiers": [
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"},
+              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(42—47) to maximum Energy Shield", "name": "Pulsing"},
+              {"ilvl": 20, "weight": 1000, "weight_known": true, "str": "+(14—20) to maximum Energy Shield", "name": "Shining"}
+            ]
+          },
+          {
+            "family": "DefencesPercent",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Dauntless"}
+            ]
+          },
+          {
+            "family": "IncreasedLife",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(140—159) to maximum Life", "name": "Athlete's"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tiers": [
+              {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(80—95) to maximum Mana", "name": "Aqua"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+            ]
+          },
+          {
+            "family": "ColdResistance",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(31—35)% to Cold Resistance", "name": "of the Polar Bear"}
+            ]
+          },
+          {
+            "family": "LifeRegeneration",
+            "tiers": [
+              {"ilvl": 28, "weight": 1000, "weight_known": true, "str": "(4.0—6.0) Life Regeneration per second", "name": "of the Newt"}
+            ]
+          }
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "EssenceOfHorror", "str": "60% increased effect of Socketed Augment Items"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraCBF", "str": "Cannot be Frozen"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraChill", "str": "Immune to Chill"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraDecomp", "str": "Grants Skill: Decompose"}
+        ]
+      },
+      "Gloves (INT)": {
+        "prefix": [
+          {
+            "family": "BaseLocalDefences",
+            "tiers": [
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"}
+            ]
+          },
+          {
+            "family": "DefencesPercent",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}
+            ]
+          },
+          {
+            "family": "DefencesPercentAndStunThreshold",
+            "tiers": [
+              {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(35—42)% increased Energy Shield + +(40—55) to Stun Threshold", "name": "Seraphim's"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+            ]
+          },
+          {
+            "family": "LifeRegeneration",
+            "tiers": [
+              {"ilvl": 28, "weight": 1000, "weight_known": true, "str": "5.0 Life Regeneration per second", "name": "of the Newt"}
+            ]
+          }
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "EssenceOfHorror", "str": "60% increased effect of Socketed Augment Items"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "GloveBM1", "str": "10% increased Light Radius"}
+        ]
+      },
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]}
+        ],
+        "suffix": [
+          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "BodyBM1", "str": "10% increased Skill Reservation Efficiency"}
+        ]
+      },
+      "Focus": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]}
+        ],
+        "suffix": [
+          {"family": "CastSpeed", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(21—25)% increased Cast Speed", "name": "of Resonance"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 60, "name": "Greater Essence of Alacrity", "family": "CastSpeed", "str": "(21—25)% increased Cast Speed"}
+        ],
+        "perfect_essence": [],
+        "bloodmark": []
+      },
+      "Tower Shield": {
+        "prefix": [
+          {"family": "FlatAR", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+120 to Armour", "name": "Carapaced"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      },
+      "Ring": {
+        "prefix": [
+          {
+            "family": "IncreasedLife",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"},
+              {"ilvl": 8, "weight": 1000, "weight_known": true, "str": "+(10—19) to maximum Life", "name": "Lizard's"}
+            ]
+          },
+          {"family": "LightRadius", "tiers": [{"ilvl": 12, "weight": 1000, "weight_known": true, "str": "+12 to Light Radius", "name": "Shining"}]},
+          {"family": "Accuracy", "tiers": [{"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+18 to Accuracy Rating", "name": "Sturdy"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 12, "weight": 1000, "weight_known": true, "str": "2.1 Life Regeneration per second", "name": "of the Newt"}]},
+          {"family": "Strength", "tiers": [{"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+7 to Strength", "name": "of the Brute"}]},
+          {"family": "ReducedAttrReq", "tiers": [{"ilvl": 15, "weight": 1000, "weight_known": true, "str": "15% reduced Attribute Requirements", "name": "of the Worthy"}]},
+          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 500, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecRingLife", "str": "+(50—65) to maximum Life"},
+          {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "DesecRingDeadP", "str": "+15 to Light Radius"}
+        ],
+        "desecrated_suffix": [
+          {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecRingRes", "str": "+(14—16)% to Fire and Chaos Resistances"},
+          {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "DesecRingDeadS", "str": "10% increased Stun Recovery"}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "RithvaBM", "str": "15% increased Stun Recovery"}
+        ]
+      },
+      "Amulet": {
+        "prefix": [
+          {"family": "IncreasedLife", "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}]}
+        ],
+        "suffix": [
+          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "AmuletBM", "str": "10% increased Skill Reservation Efficiency"}
+        ]
+      },
+      "Belt": {
+        "prefix": [
+          {"family": "IncreasedLife", "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "5.0 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 75, "weight": 1000, "weight_known": true, "family": "SeviraCharm", "str": "+1 Charm Slot"},
+          {"gen": "suffix", "ilvl": 75, "weight": 1000, "weight_known": true, "family": "SeviraDead", "str": "10% increased Stun Recovery"}
+        ]
+      },
+      "Quiver": {
+        "prefix": [
+          {"family": "FlatAtkDmg", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "Adds 15 to 25 Physical Damage to Attacks", "name": "Flaring"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      },
+      "Wand": {
+        "prefix": [
+          {"family": "SpellSkills", "tiers": [{"ilvl": 72, "weight": 500, "weight_known": true, "str": "+3 to Level of all Chaos Spell Skills", "name": "Cataclysmic"}]},
+          {"family": "GainExtraLight", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Gain (28—30)% of Damage as Extra Lightning Damage", "name": "Stormbound"}]},
+          {"family": "IncreasedMana", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(150—164) to maximum Mana", "name": "Blue"}]}
+        ],
+        "suffix": [
+          {"family": "SpellCrit", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(54—59)% increased Critical Hit Chance for Spells", "name": "of Ruin"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 60, "name": "Greater Essence of Alacrity", "family": "CastSpeed", "str": "(21—25)% increased Cast Speed"}
+        ],
+        "perfect_essence": [
+          {"gen": "prefix", "ilvl": 72, "name": "Perfect Essence of Sorcery", "family": "SpellSkills", "str": "+2 to Level of all Spell Skills"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "KomakiBM", "str": "10% increased Skill Reservation Efficiency"}
+        ]
+      },
+      "Staff": {
+        "prefix": [
+          {"family": "SpellDmg", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(90—110)% increased Spell Damage", "name": "Runic"}]}
+        ],
+        "suffix": [
+          {"family": "CastSpeed", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(32—40)% increased Cast Speed", "name": "of Resonance"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 60, "name": "Greater Essence of Alacrity", "family": "CastSpeed", "str": "(32—40)% increased Cast Speed"}
+        ],
+        "perfect_essence": [
+          {"gen": "prefix", "ilvl": 72, "name": "Perfect Essence of Sorcery", "family": "SpellSkills", "str": "+3 to Level of all Spell Skills"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "StaffBM", "str": "10% increased Skill Reservation Efficiency"}
+        ]
+      },
+      "Sceptre": {
+        "prefix": [
+          {"family": "Good_Spirit", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(40—50)% increased Spirit", "name": "Spiritual"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "5 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      },
+      "Bow": {
+        "prefix": [
+          {"family": "PhysPct", "tiers": [{"ilvl": 78, "weight": 500, "weight_known": true, "str": "(200—220)% increased Physical Damage", "name": "Tyrannical"}]}
+        ],
+        "suffix": [
+          {"family": "AttackSpeed", "tiers": [{"ilvl": 77, "weight": 1000, "weight_known": true, "str": "(20—24)% increased Attack Speed", "name": "of Celebration"}]},
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 30, "name": "Greater Essence of Haste", "family": "AttackSpeed", "str": "(14—16)% increased Attack Speed"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 72, "name": "Perfect Essence of Battle", "family": "AttackSkills", "str": "+2 to Level of all Attack Skills"},
+          {"gen": "suffix", "ilvl": 65, "name": "Sovereign Alloy", "family": "SovereignAlloy", "str": "25% increased effect of Socketed Augment Items"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "BowBM", "str": "10% increased Stun Recovery"}
+        ]
+      },
+      "Talisman": {
+        "prefix": [
+          {"family": "PhysPct", "tiers": [{"ilvl": 78, "weight": 500, "weight_known": true, "str": "(180—200)% increased Physical Damage", "name": "Tyrannical"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [
+          {"gen": "suffix", "ilvl": 60, "name": "Greater Essence of Haste", "family": "AttackSpeed", "str": "(22—26)% increased Attack Speed"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 72, "name": "Perfect Essence of Battle", "family": "AttackSkills", "str": "+3 to Level of all Attack Skills"},
+          {"gen": "suffix", "ilvl": 65, "name": "Sovereign Alloy", "family": "SovereignAlloy", "str": "25% increased effect of Socketed Augment Items"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "TalismanBM", "str": "10% increased Stun Recovery"}
+        ]
+      },
+      "Claw": {
+        "prefix": [
+          {"family": "PhysPct", "tiers": [{"ilvl": 78, "weight": 500, "weight_known": true, "str": "(160—180)% increased Physical Damage", "name": "Tyrannical"}]}
+        ],
+        "suffix": [
+          {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      }
+    }"#;
+    Poe2Db::load_from_str(json).expect("redblue synthetic poe2db parses")
+}
+
+/// Build a realistic multi-slot synthetic `GbdtBank` covering Helmet, Boots, Gloves, Ring, Wand.
+fn build_redblue_gbdt() -> GbdtBank {
+    let helmet_stumps = [
+        // Reward ES (feat 0) strongly so hitting ES prefix on 2S Tiara is hugely profitable
+        Stump {
+            feat: 0,
+            thr: 180.0,
+            left_v: 0.0,
+            right_v: 1.15,
+        },
+        Stump {
+            feat: 0,
+            thr: 260.0,
+            left_v: 0.0,
+            right_v: 1.25,
+        },
+        // Modest reward for Rarity (feat 12) & Ele Res (feat 9)
+        Stump {
+            feat: 12,
+            thr: 14.0,
+            left_v: 0.0,
+            right_v: 0.35,
+        },
+        Stump {
+            feat: 9,
+            thr: 28.0,
+            left_v: 0.0,
+            right_v: 0.30,
+        },
+    ];
+    let boots_stumps = [
+        Stump {
+            feat: 0,
+            thr: 200.0,
+            left_v: 0.0,
+            right_v: 1.6,
+        },
+        Stump {
+            feat: 6,
+            thr: 34.0,
+            left_v: 0.0,
+            right_v: 1.4,
+        },
+    ];
+    let gloves_stumps = [
+        // 3x T1 ES 2S Gloves -> es_q20 > 300 -> exp_m1(0.3 + 2.4) ≈ 13.88d (must NOT clamp to 1.0d!)
+        Stump {
+            feat: 0,
+            thr: 280.0,
+            left_v: 0.0,
+            right_v: 2.4,
+        },
+    ];
+    let ring_stumps = [
+        // Dead 6-mod ring -> exp_m1(0.03) ≈ 0.03d (~0.68c < 2c!).
+        // Even replacing 1 mod with 1 res or 1 life barely adds +0.06d (< Collarbone + Dextral Necro cost).
+        Stump {
+            feat: 3,
+            thr: 65.0,
+            left_v: 0.0,
+            right_v: 0.04,
+        },
+        Stump {
+            feat: 9,
+            thr: 30.0,
+            left_v: 0.0,
+            right_v: 0.05,
+        },
+        Stump {
+            feat: 10,
+            thr: 14.0,
+            left_v: 0.0,
+            right_v: 0.05,
+        },
+    ];
+    let wand_stumps = [
+        Stump {
+            feat: 15,
+            thr: 2.5,
+            left_v: 0.0,
+            right_v: 0.9,
+        },
+        Stump {
+            feat: 18,
+            thr: 30.0,
+            left_v: 0.0,
+            right_v: 0.6,
+        },
+    ];
+
+    let bytes = build_synthetic_poe2tr02(&[
+        (SLOT_HELMET as u32, 0.15, 0.20, &helmet_stumps),
+        (SLOT_BOOTS as u32, 0.35, 0.50, &boots_stumps),
+        (SLOT_GLOVES as u32, 0.25, 0.30, &gloves_stumps),
+        (SLOT_RING as u32, 0.02, 0.03, &ring_stumps),
+        (SLOT_WAND as u32, 0.25, 0.35, &wand_stumps),
+    ]);
+    GbdtBank::load_from_bytes(&bytes).expect("synthetic POE2TR02 loads")
+}
+
+/// Locate live `%LOCALAPPDATA%` (or env override) artifacts if installed on this machine.
+fn find_live_artifacts() -> Option<(PathBuf, PathBuf)> {
+    if let (Ok(g), Ok(d)) = (
+        std::env::var("POE2_CRAFT_GBDT_PATH"),
+        std::env::var("POE2_CRAFT_POE2DB_PATH"),
+    ) {
+        let gp = PathBuf::from(g);
+        let dp = PathBuf::from(d);
+        if gp.exists() && dp.exists() {
+            return Some((gp, dp));
+        }
+    }
+    let la = std::env::var("LOCALAPPDATA").ok()?;
+    let dir = PathBuf::from(la)
+        .join("poe2-ledger")
+        .join("leagues")
+        .join("conquerors_of_wraeclast");
+    let gp = dir.join("eval_trees_1_0.bin");
+    let dp = dir.join("poe2db_1_0.json");
+    if gp.exists() && dp.exists() {
+        Some((gp, dp))
+    } else {
+        None
+    }
+}
+
+fn assert_no_recombinator_in_report(rep: &SolveReport) {
+    assert!(
+        !rep.engine.to_ascii_lowercase().contains("recombinator"),
+        "engine string leaked Recombinator"
+    );
+    for w in &rep.warnings {
+        assert!(
+            !w.to_ascii_lowercase().contains("recombinator"),
+            "warning leaked Recombinator: {w}"
+        );
+    }
+    for mv in &rep.ranked_lines {
+        assert!(
+            !mv.action.to_ascii_lowercase().contains("recombinator")
+                && !mv.short_name.to_ascii_lowercase().contains("recombinator")
+                && !mv.target_mod_text.to_ascii_lowercase().contains("recombinator")
+                && !mv.next_step_short.to_ascii_lowercase().contains("recombinator"),
+            "ranked move leaked Recombinator: {:?}",
+            mv
+        );
+        for o in &mv.outcomes {
+            assert!(
+                !o.label.to_ascii_lowercase().contains("recombinator")
+                    && !o.next_best.to_ascii_lowercase().contains("recombinator"),
+                "outcome leaked Recombinator: {:?}",
+                o
+            );
+        }
+    }
+    if let Some(mdp) = &rep.mdp {
+        for mv in &mdp.ranked_lines {
+            assert!(
+                !mv.action.to_ascii_lowercase().contains("recombinator"),
+                "MDP ranked line leaked Recombinator: {}",
+                mv.action
+            );
+        }
+    }
+}
+
+// ============================================================================
+// INVARIANT 1: Rarity Legality Matrix
+// ============================================================================
+
+#[test]
+fn inv_01a_normal_white_skycrown_tiara_only_stop_transmute_alchemy() {
+    let white_tiara = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Normal\n",
+        "Exceptional Skycrown Tiara\n",
+        "--------\n",
+        "Quality: +26% (augmented)\n",
+        "Energy Shield: 113 (augmented)\n",
+        "--------\n",
+        "Requirements:\n",
+        "Level: 72\n",
+        "Int: 145\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let parsed = parse_poe2_item(white_tiara, &pdb).expect("parse white Skycrown Tiara");
+    assert_eq!(parsed.base_type, "Skycrown Tiara");
+    assert_eq!(parsed.slot_key, "Helmet (INT)");
+    assert_eq!(parsed.sockets, 2);
+    assert_eq!(parsed.ilvl, 82);
+    assert!(parsed.mods.is_empty());
+
+    let (st, meta) = state_from_parsed(&parsed);
+    assert!(st.is_normal());
+    assert!(!st.is_magic());
+    assert!(!st.is_rare());
+    assert!(!meta.corrupted);
+    assert_eq!(meta.base_es, 90);
+    assert_eq!(meta.sockets, 2);
+
+    let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
+
+    let allowed: HashSet<u8> = [ACT_STOP, ACT_TRANSMUTE, ACT_ALCHEMY].into_iter().collect();
+    let found: HashSet<u8> = acts.iter().map(|a| a.kind).collect();
+    assert_eq!(
+        found, allowed,
+        "Normal item MUST allow ONLY {{STOP, TRANSMUTE, ALCHEMY}}, got {:?}",
+        acts
+    );
+
+    // Explicitly verify forbidden action families never appear
+    for forbidden in [
+        ACT_RIB_P,
+        ACT_RIB_S,
+        ACT_EXALT_P,
+        ACT_EXALT_P2,
+        ACT_EXALT_S,
+        ACT_EXALT_S2,
+        ACT_CHAOS_LOOP,
+        ACT_CHAOS_1C,
+        ACT_G_ESSENCE,
+        ACT_HORROR,
+        ACT_PE_BATTLE,
+        ACT_PE_SORCERY,
+        ACT_SOV_ALLOY,
+        ACT_HIDE_35,
+        ACT_HIDE_50,
+        ACT_HIDE_S_35,
+        ACT_ELDRA,
+        ACT_AUGMENT,
+        ACT_REGAL,
+    ] {
+        assert!(
+            !found.contains(&forbidden),
+            "Normal item emitted forbidden action kind {forbidden}"
+        );
+    }
+
+    // End-to-end Expectimax + MDP check
+    let mut eng = CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb, pr);
+    let rep = eng
+        .solve_item(white_tiara, 2, true)
+        .expect("solve white tiara");
+    let kinds: HashSet<&str> = rep.ranked_lines.iter().map(|m| m.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["STOP", "TRANSMUTE", "ALCHEMY"].into_iter().collect(),
+        "Expectimax ranked lines must ONLY contain STOP/TRANSMUTE/ALCHEMY"
+    );
+    let mdp_kinds: HashSet<&str> = rep
+        .mdp
+        .as_ref()
+        .unwrap()
+        .ranked_lines
+        .iter()
+        .map(|m| m.kind.as_str())
+        .collect();
+    assert!(
+        mdp_kinds
+            .iter()
+            .all(|k| matches!(*k, "STOP" | "TRANSMUTE" | "ALCHEMY")),
+        "MDP ranked lines leaked illegal Normal action: {:?}",
+        mdp_kinds
+    );
+}
+
+#[test]
+fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let (pools, _) = pdb.build_mod_pools("Helmet (INT)", 82);
+    let meta = ItemMeta {
+        slot_id: SLOT_HELMET,
+        base_es: 90,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+
+    // 1-mod Magic (0P + 1S): ONLY {STOP, AUGMENT, REGAL, G_ESSENCE}
+    let m1 = CraftState::from_slice(&[pack_mod(1, FAM_DEAD_S, 2, 52, 0, 0)])
+        .with_rarity(RARITY_MAGIC);
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&m1, &meta, &pr, Some(&pools), &mut acts);
+    let kinds1: HashSet<u8> = acts.iter().map(|a| a.kind).collect();
+    assert_eq!(
+        kinds1,
+        [ACT_STOP, ACT_AUGMENT, ACT_REGAL, ACT_G_ESSENCE]
+            .into_iter()
+            .collect(),
+        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE}}, got {:?}",
+        acts
+    );
+
+    // 2-mod Magic (1P + 1S, non-Rarity): ONLY {STOP, REGAL, G_ESSENCE} (AUGMENT illegal when 1P+1S full!)
+    let m2 = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0),
+    ])
+    .with_rarity(RARITY_MAGIC);
+    legal_actions_with_pools(&m2, &meta, &pr, Some(&pools), &mut acts);
+    let kinds2: HashSet<u8> = acts.iter().map(|a| a.kind).collect();
+    assert_eq!(
+        kinds2,
+        [ACT_STOP, ACT_REGAL, ACT_G_ESSENCE].into_iter().collect(),
+        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE}} (no AUGMENT), got {:?}",
+        acts
+    );
+    assert!(
+        !kinds2.contains(&ACT_AUGMENT),
+        "2-mod Magic (1P+1S) must NOT allow AUGMENT"
+    );
+}
+
+#[test]
+fn inv_01c_unique_corrupted_mirrored_unidentified_only_stop() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let mut eng = CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb.clone(), pr);
+
+    let uncraftable_cases = [
+        (
+            "Unique",
+            "Item Class: Helmets\nRarity: Unique\nCrown of Eyes\nSkycrown Tiara\n--------\nEnergy Shield: 90\nItem Level: 82\n",
+        ),
+        (
+            "Corrupted",
+            "Item Class: Helmets\nRarity: Rare\nDoom Crown\nSkycrown Tiara\n--------\nEnergy Shield: 90\nItem Level: 82\n--------\n{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n96% increased Energy Shield\n--------\nCorrupted\n",
+        ),
+        (
+            "Mirrored",
+            "Item Class: Helmets\nRarity: Rare\nMirror Crown\nSkycrown Tiara\n--------\nEnergy Shield: 90\nItem Level: 82\n--------\n{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n96% increased Energy Shield\n--------\nMirrored\n",
+        ),
+        (
+            "Unidentified",
+            "Item Class: Helmets\nRarity: Rare\nSkycrown Tiara\n--------\nEnergy Shield: 90\nItem Level: 82\n--------\nUnidentified\n",
+        ),
+    ];
+
+    for (label, txt) in uncraftable_cases {
+        let parsed = parse_poe2_item(txt, &pdb).expect(label);
+        let (st, meta) = state_from_parsed(&parsed);
+        assert!(meta.corrupted, "{label} must set corrupted=true");
+
+        let mut acts = Vec::new();
+        legal_actions(&st, &meta, &pr, &mut acts);
+        assert_eq!(acts.len(), 1, "{label} must have exactly 1 legal action");
+        assert_eq!(acts[0].kind, ACT_STOP, "{label} must ONLY allow STOP");
+
+        let rep = eng.solve_item(txt, 2, true).expect(label);
+        assert_eq!(
+            rep.ranked_lines.len(),
+            1,
+            "{label} Expectimax must emit ONLY STOP"
+        );
+        assert_eq!(rep.ranked_lines[0].kind, "STOP");
+        assert_eq!(
+            rep.mdp.as_ref().unwrap().ranked_lines.len(),
+            1,
+            "{label} MDP must emit ONLY STOP"
+        );
+        assert_eq!(rep.mdp.as_ref().unwrap().ranked_lines[0].kind, "STOP");
+    }
+}
+
+// ============================================================================
+// INVARIANT 2: Minimum Modifier Level Family-Retention (min_ilvl = 44, 50, 70)
+// ============================================================================
+
+#[test]
+fn inv_02_min_ilvl_family_retention_helmet_and_boots_i82() {
+    let check_db = |pdb: &Poe2Db, tag: &str| {
+        for slot_key in ["Helmet (INT)", "Boots (INT)"] {
+            let (pools, _) = pdb.build_mod_pools(slot_key, 82);
+            for (min_name, entries) in [
+                ("p44", &pools.p44),
+                ("p50", &pools.p50),
+                ("p70", &pools.p70),
+            ] {
+                let has_pct_es = entries.iter().any(|e| mod_fam(e.mod_u64) == FAM_PCT_ES);
+                let has_flat_es = entries.iter().any(|e| mod_fam(e.mod_u64) == FAM_FLAT_ES);
+                assert!(
+                    has_pct_es,
+                    "[{tag}] {slot_key} {min_name} dropped DefencesPercent (%ES) family!"
+                );
+                assert!(
+                    has_flat_es,
+                    "[{tag}] {slot_key} {min_name} dropped BaseLocalDefences (Flat ES) family!"
+                );
+            }
+            // In p70, retained %ES and Flat ES MUST be T1 (highest rollable tier)!
+            let pct_p70: Vec<u8> = pools
+                .p70
+                .iter()
+                .filter(|e| mod_fam(e.mod_u64) == FAM_PCT_ES)
+                .map(|e| mod_tier(e.mod_u64))
+                .collect();
+            let flat_p70: Vec<u8> = pools
+                .p70
+                .iter()
+                .filter(|e| mod_fam(e.mod_u64) == FAM_FLAT_ES)
+                .map(|e| mod_tier(e.mod_u64))
+                .collect();
+            assert!(
+                pct_p70.contains(&1),
+                "[{tag}] {slot_key} p70 must retain T1 %ES, got tiers {:?}",
+                pct_p70
+            );
+            assert!(
+                flat_p70.contains(&1),
+                "[{tag}] {slot_key} p70 must retain T1 Flat ES, got tiers {:?}",
+                flat_p70
+            );
+        }
+    };
+
+    // Always run on synthetic PoE2Db
+    let synth = build_redblue_poe2db();
+    check_db(&synth, "synthetic");
+
+    // Optionally verify on live poe2db_1_0.json when installed
+    if let Some((_, dp)) = find_live_artifacts() {
+        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+        check_db(&live_db, "live");
+    }
+}
+
+// ============================================================================
+// INVARIANT 3: 1-Mod Magic Dominance & UI Highlight
+// ============================================================================
+
+#[test]
+fn inv_03a_skycrown_tiara_of_the_skilled_augment_beats_regal_and_highlights_p0() {
+    let tiara_txt = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Skycrown Tiara of the Skilled\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 108 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Skilled\" (Tier: 1) }\n",
+        "30% reduced Attribute Requirements\n",
+    );
+
+    let check_engine = |eng: &mut CraftSolverEngine, tag: &str| {
+        let rep = eng
+            .solve_item(tiara_txt, 2, false)
+            .expect("solve Skycrown Tiara of the Skilled");
+        assert_eq!(rep.base_type, "Skycrown Tiara", "[{tag}]");
+        assert_eq!(rep.slot_key, "Helmet (INT)", "[{tag}]");
+        assert_eq!(rep.sockets, 2, "[{tag}]");
+
+        let g_aug = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "AUGMENT" && m.action.contains("Greater"))
+            .unwrap_or_else(|| panic!("[{tag}] missing Greater Augment"));
+        let g_regal = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "REGAL" && m.action.contains("Greater"))
+            .unwrap_or_else(|| panic!("[{tag}] missing Greater Regal"));
+
+        assert!(
+            g_aug.ev_d > g_regal.ev_d,
+            "[{tag}] Greater Augment (i44+) EV={:.3}d MUST strictly beat Greater Regal EV={:.3}d",
+            g_aug.ev_d,
+            g_regal.ev_d
+        );
+        assert_eq!(
+            g_aug.target_slot_id, "P0",
+            "[{tag}] 0P+1S Magic Augment MUST highlight P0, NOT S1!"
+        );
+        assert_ne!(g_aug.target_slot_id, "S1");
+    };
+
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::default(),
+    );
+    check_engine(&mut synth_eng, "synthetic");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        check_engine(&mut live_eng, "live");
+    }
+}
+
+#[test]
+fn inv_03b_unfaltering_kamasan_tiara_augment_highlights_s0() {
+    let kamasan_txt = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Unfaltering Kamasan Tiara\n",
+        "--------\n",
+        "Energy Shield: 200 (augmented)\n",
+        "Sockets: S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n",
+        "92% increased Energy Shield\n",
+    );
+
+    let mut eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::default(),
+    );
+    let rep = eng
+        .solve_item(kamasan_txt, 2, false)
+        .expect("solve Unfaltering Kamasan Tiara");
+    assert_eq!(rep.base_type, "Kamasan Tiara");
+    assert_eq!(rep.slot_key, "Helmet (INT)");
+
+    let g_aug = rep
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "AUGMENT" && m.action.contains("Greater"))
+        .expect("Greater Augment present on 1P+0S Magic");
+    assert_eq!(
+        g_aug.target_slot_id, "S0",
+        "1P+0S Magic Augment MUST highlight S0!"
+    );
+}
+
+// ============================================================================
+// INVARIANT 4: 1 Crafted Mod Cap & Slot-Exact Essences
+// ============================================================================
+
+#[test]
+fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+    let mut pbuf = Vec::new();
+    let mut pbuf2 = Vec::new();
+    let mut trans = Vec::new();
+
+    // Case 1: Boots Magic -> Opulence sets FLG_CRAFTED -> Horror MUST be illegal on resulting Rare!
+    let (boots_pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
+    let boots_meta = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let boots_magic = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 28, 0, 0),
+    ])
+    .with_rarity(RARITY_MAGIC);
+    legal_actions_with_pools(&boots_magic, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    let ge_boots = acts
+        .iter()
+        .find(|a| a.kind == ACT_G_ESSENCE)
+        .copied()
+        .expect("Opulence legal on Magic Boots");
+    transitions(
+        &boots_magic,
+        &ge_boots,
+        &boots_meta,
+        &boots_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    let rare_boots = trans[0].1;
+    assert!(rare_boots.is_rare());
+    assert_ne!(
+        rare_boots.flags_union() & FLG_CRAFTED,
+        0,
+        "ACT_G_ESSENCE MUST set FLG_CRAFTED"
+    );
+    legal_actions_with_pools(&rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_HORROR),
+        "Horror MUST be illegal after ACT_G_ESSENCE sets FLG_CRAFTED!"
+    );
+
+    // Case 2: Bow Magic -> Haste sets FLG_CRAFTED -> PE_Battle & SovAlloy MUST be illegal!
+    let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
+    let bow_meta = ItemMeta {
+        slot_id: SLOT_BOW,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    let bow_magic = CraftState::from_slice(&[
+        pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+    ])
+    .with_rarity(RARITY_MAGIC);
+    legal_actions_with_pools(&bow_magic, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    let ge_bow = acts
+        .iter()
+        .find(|a| a.kind == ACT_G_ESSENCE)
+        .copied()
+        .expect("Haste legal on Magic Bow");
+    transitions(
+        &bow_magic,
+        &ge_bow,
+        &bow_meta,
+        &bow_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    let rare_bow = trans[0].1;
+    assert_ne!(rare_bow.flags_union() & FLG_CRAFTED, 0);
+    legal_actions_with_pools(&rare_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    assert!(
+        !acts
+            .iter()
+            .any(|a| matches!(a.kind, ACT_PE_BATTLE | ACT_SOV_ALLOY)),
+        "PE_Battle & SovAlloy MUST be illegal after FLG_CRAFTED is set!"
+    );
+
+    // Case 3: Wand Magic -> Alacrity sets FLG_CRAFTED -> PE_Sorcery MUST be illegal!
+    let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
+    let wand_meta = ItemMeta {
+        slot_id: SLOT_WAND,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    let wand_magic = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)])
+        .with_rarity(RARITY_MAGIC);
+    legal_actions_with_pools(&wand_magic, &wand_meta, &pr, Some(&wand_pools), &mut acts);
+    let ge_wand = acts
+        .iter()
+        .find(|a| a.kind == ACT_G_ESSENCE)
+        .copied()
+        .expect("Alacrity legal on Magic Wand");
+    transitions(
+        &wand_magic,
+        &ge_wand,
+        &wand_meta,
+        &wand_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    let rare_wand = trans[0].1;
+    assert_ne!(rare_wand.flags_union() & FLG_CRAFTED, 0);
+    legal_actions_with_pools(&rare_wand, &wand_meta, &pr, Some(&wand_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_PE_SORCERY),
+        "PE_Sorcery MUST be illegal after FLG_CRAFTED is set!"
+    );
+}
+
+#[test]
+fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+    let one_p_magic =
+        CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 60, 80, 0)]).with_rarity(RARITY_MAGIC);
+
+    let mut check_db = |pdb: &Poe2Db, tag: &str| {
+        // Opulence LEGAL on Helmet, Boots, Gloves, Ring, Amulet
+        for sk in ["Helmet (INT)", "Boots (INT)", "Gloves (INT)", "Ring", "Amulet"] {
+            let sid = slot_key_to_id(sk);
+            let (pools, _) = pdb.build_mod_pools(sk, 82);
+            let meta = ItemMeta {
+                slot_id: sid,
+                ilvl: 82,
+                ..ItemMeta::default()
+            };
+            assert_eq!(
+                pools.caps.g_essence.map(|g| g.kind),
+                Some(GreaterEssenceKind::Opulence),
+                "[{tag}] {sk} MUST have Greater Essence of Opulence"
+            );
+            legal_actions_with_pools(&one_p_magic, &meta, &pr, Some(&pools), &mut acts);
+            assert!(
+                acts.iter().any(|a| a.kind == ACT_G_ESSENCE),
+                "[{tag}] Opulence MUST be legal on {sk}"
+            );
+        }
+
+        // Opulence ILLEGAL on Body, Focus, Shield, Belt, Quiver
+        for sk in ["Body Armour (INT)", "Focus", "Tower Shield", "Belt", "Quiver"] {
+            let (pools, _) = pdb.build_mod_pools(sk, 82);
+            assert_ne!(
+                pools.caps.g_essence.map(|g| g.kind),
+                Some(GreaterEssenceKind::Opulence),
+                "[{tag}] Opulence MUST be illegal on {sk}"
+            );
+        }
+
+        // Alacrity LEGAL on Wand, Staff, Focus; ILLEGAL on Sceptre, Talisman
+        for sk in ["Wand", "Staff", "Focus"] {
+            let sid = slot_key_to_id(sk);
+            let (pools, _) = pdb.build_mod_pools(sk, 82);
+            let meta = ItemMeta {
+                slot_id: sid,
+                ilvl: 82,
+                ..ItemMeta::default()
+            };
+            assert_eq!(
+                pools.caps.g_essence.map(|g| g.kind),
+                Some(GreaterEssenceKind::Alacrity),
+                "[{tag}] {sk} MUST have Greater Essence of Alacrity"
+            );
+            legal_actions_with_pools(&one_p_magic, &meta, &pr, Some(&pools), &mut acts);
+            assert!(acts.iter().any(|a| a.kind == ACT_G_ESSENCE));
+        }
+        for sk in ["Sceptre", "Talisman"] {
+            let (pools, _) = pdb.build_mod_pools(sk, 82);
+            assert_ne!(
+                pools.caps.g_essence.map(|g| g.kind),
+                Some(GreaterEssenceKind::Alacrity),
+                "[{tag}] Alacrity MUST be illegal on {sk}"
+            );
+        }
+
+        // Claw has 0 essences -> G_ESSENCE / PE_BATTLE / SOV_ALLOY ALL ILLEGAL
+        let (claw_pools, _) = pdb.build_mod_pools("Claw", 82);
+        let claw_meta = ItemMeta {
+            slot_id: slot_key_to_id("Claw"),
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&one_p_magic, &claw_meta, &pr, Some(&claw_pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_G_ESSENCE),
+            "[{tag}] Claw must NOT allow G_ESSENCE"
+        );
+        let claw_rare = CraftState::from_slice(&[
+            pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0),
+            pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+        ]);
+        legal_actions_with_pools(&claw_rare, &claw_meta, &pr, Some(&claw_pools), &mut acts);
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a.kind, ACT_PE_BATTLE | ACT_SOV_ALLOY | ACT_G_ESSENCE)),
+            "[{tag}] Claw must NOT allow PE_BATTLE / SOV_ALLOY / G_ESSENCE"
+        );
+
+        // Duplicate family guard: Magic item already having Rarity suffix CANNOT use Opulence
+        let (helm_pools, _) = pdb.build_mod_pools("Helmet (INT)", 82);
+        let helm_meta = ItemMeta {
+            slot_id: SLOT_HELMET,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        let magic_has_rarity_s =
+            CraftState::from_slice(&[pack_mod(1, FAM_GOOD_RARITY, 2, 60, 20, 0)])
+                .with_rarity(RARITY_MAGIC);
+        legal_actions_with_pools(
+            &magic_has_rarity_s,
+            &helm_meta,
+            &pr,
+            Some(&helm_pools),
+            &mut acts,
+        );
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_G_ESSENCE),
+            "[{tag}] Magic item already having Rarity suffix MUST block Opulence"
+        );
+    };
+
+    check_db(&build_redblue_poe2db(), "synthetic");
+    if let Some((_, dp)) = find_live_artifacts() {
+        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+        check_db(&live_db, "live");
+    }
+
+    // Also verify SlotCapabilities::fallback agrees on Claw & Opulence/Alacrity slots
+    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).g_essence.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).pe_battle.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).sov_alloy.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_BODY, Some("Body Armour (INT)")).g_essence.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_BELT, Some("Belt")).g_essence.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_SCEPTRE, Some("Sceptre")).g_essence.is_none());
+}
+
+// ============================================================================
+// INVARIANT 5: Exact PoE2 1.0 Slot & Action Legality
+// ============================================================================
+
+#[test]
+fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+
+    // Catalyse LEGAL on Ring & Amulet, ILLEGAL on Belt
+    let open_rare = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 60, 80, 0)]);
+    for (sk, sid, expect_cat) in [
+        ("Ring", SLOT_RING, true),
+        ("Amulet", SLOT_AMULET, true),
+        ("Belt", SLOT_BELT, false),
+    ] {
+        let (pools, _) = pdb.build_mod_pools(sk, 82);
+        let meta = ItemMeta {
+            slot_id: sid,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&open_rare, &meta, &pr, Some(&pools), &mut acts);
+        let has_cat_p = acts.iter().any(|a| a.kind == ACT_CATALYSE_P);
+        let has_cat_s = acts.iter().any(|a| a.kind == ACT_CATALYSE_S);
+        assert_eq!(has_cat_p, expect_cat, "{sk} CATALYSE_P legality mismatch");
+        assert_eq!(has_cat_s, expect_cat, "{sk} CATALYSE_S legality mismatch");
+    }
+
+    // Quiver uses Preserved Jawbone (NEVER Preserved Rib), and RIB_S replacement ILLEGAL on non-full 4-mod Rare (open_p > 0 && open_s == 0)
+    let (q_pools, _) = pdb.build_mod_pools("Quiver", 82);
+    let q_meta = ItemMeta {
+        slot_id: SLOT_QUIVER,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    let four_mod_1p3s = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ATK, 1, 60, 20, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+        pack_mod(1, FAM_GOOD_RES, 3, 50, 30, 0),
+        pack_mod(1, FAM_GOOD_INT, 2, 50, 25, 0),
+    ]);
+    assert_eq!(four_mod_1p3s.open_ps(SLOT_QUIVER), (2, 0));
+    legal_actions_with_pools(&four_mod_1p3s, &q_meta, &pr, Some(&q_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_RIB_S),
+        "RIB_S replacement MUST be illegal on non-full 4-mod Rare (open_p > 0 && open_s == 0)"
+    );
+    let rib_p = acts
+        .iter()
+        .find(|a| a.kind == ACT_RIB_P)
+        .expect("RIB_P legal when open_p > 0");
+    let rib_lbl = action_label_with_pools(&four_mod_1p3s, rib_p, &q_meta, &pr, Some(&q_pools));
+    assert!(
+        rib_lbl.contains("Preserved Jawbone"),
+        "Quiver must use Preserved Jawbone, got: {rib_lbl}"
+    );
+    assert!(
+        !rib_lbl.contains("Preserved Rib"),
+        "Quiver must NEVER mention Preserved Rib, got: {rib_lbl}"
+    );
+    assert_eq!(short_action_name("RIB_P", &rib_lbl).0, "Preserved Jawbone");
+
+    // Symmetrically: when 6/6 full (open_p == 0 && open_s == 0), RIB_S replacement IS legal
+    let full_6mod = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ATK, 1, 60, 20, 0),
+        pack_mod(0, FAM_BOW_PROJ_DMG, 1, 60, 40, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 50, 80, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+        pack_mod(1, FAM_GOOD_RES, 3, 50, 30, 0),
+        pack_mod(1, FAM_GOOD_INT, 2, 50, 25, 0),
+    ]);
+    legal_actions_with_pools(&full_6mod, &q_meta, &pr, Some(&q_pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_RIB_S),
+        "Full 6-mod Rare must allow RIB_S replacement"
+    );
+}
+
+#[test]
+fn inv_05b_bloodvial_ilvl_and_slot_gates() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+    let rare_with_dead_s = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 50, 80, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+    ]);
+
+    // Bloodvials ILLEGAL at ilvl < 65 (e.g. Boots/Ring/Wand at ilvl 64), LEGAL at ilvl 65
+    for (sk, sid) in [
+        ("Boots (INT)", SLOT_BOOTS),
+        ("Ring", SLOT_RING),
+        ("Wand", SLOT_WAND),
+    ] {
+        let (pools64, _) = pdb.build_mod_pools(sk, 64);
+        let meta64 = ItemMeta {
+            slot_id: sid,
+            ilvl: 64,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&rare_with_dead_s, &meta64, &pr, Some(&pools64), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "Bloodvial MUST be illegal at ilvl 64 on {sk}"
+        );
+
+        let (pools65, _) = pdb.build_mod_pools(sk, 65);
+        let meta65 = ItemMeta {
+            slot_id: sid,
+            ilvl: 65,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&rare_with_dead_s, &meta65, &pr, Some(&pools65), &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "Bloodvial MUST be legal at ilvl 65 on {sk}"
+        );
+    }
+
+    // Sevira (Belt) ILLEGAL at ilvl 74, LEGAL at ilvl 75
+    let (belt_pools74, _) = pdb.build_mod_pools("Belt", 74);
+    let belt74 = ItemMeta {
+        slot_id: SLOT_BELT,
+        ilvl: 74,
+        ..ItemMeta::default()
+    };
+    legal_actions_with_pools(
+        &rare_with_dead_s,
+        &belt74,
+        &pr,
+        Some(&belt_pools74),
+        &mut acts,
+    );
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_ELDRA),
+        "Bloodvial of Sevira MUST be illegal at ilvl 74"
+    );
+    let (belt_pools75, _) = pdb.build_mod_pools("Belt", 75);
+    let belt75 = ItemMeta {
+        slot_id: SLOT_BELT,
+        ilvl: 75,
+        ..ItemMeta::default()
+    };
+    legal_actions_with_pools(
+        &rare_with_dead_s,
+        &belt75,
+        &pr,
+        Some(&belt_pools75),
+        &mut acts,
+    );
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_ELDRA),
+        "Bloodvial of Sevira MUST be legal at ilvl 75"
+    );
+
+    // Bloodvials ILLEGAL on Sceptre / Focus / Shield / Quiver even at ilvl 82!
+    for (sk, sid) in [
+        ("Sceptre", SLOT_SCEPTRE),
+        ("Focus", SLOT_FOCUS),
+        ("Tower Shield", SLOT_SHIELD),
+        ("Quiver", SLOT_QUIVER),
+    ] {
+        let (pools, _) = pdb.build_mod_pools(sk, 82);
+        let meta = ItemMeta {
+            slot_id: sid,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&rare_with_dead_s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "Bloodvials MUST be illegal on {sk} even at ilvl 82"
+        );
+    }
+}
+
+#[test]
+fn inv_05c_fm_veiled_protected_from_crafted_replacement() {
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+    let mut pbuf = Vec::new();
+    let mut pbuf2 = Vec::new();
+    let mut trans = Vec::new();
+
+    // 1. Boots: ONLY suffix is FLG_FM_VEILED -> Horror MUST be illegal
+    let (boots_pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
+    let boots_meta = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    let fm_veil_s = pack_mod(1, FAM_ELDRA_VEIL, 0, 65, 0, FLG_FM_VEILED);
+    let boots_only_veil = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), fm_veil_s]);
+    legal_actions_with_pools(&boots_only_veil, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    assert!(!acts.iter().any(|a| a.kind == ACT_HORROR));
+
+    // Boots with 1 normal suffix + 1 FLG_FM_VEILED suffix -> Horror ONLY replaces normal suffix, NEVER fm_veil_s!
+    let boots_mixed = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 28, 0, 0),
+        fm_veil_s,
+    ]);
+    legal_actions_with_pools(&boots_mixed, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    let hor = acts
+        .iter()
+        .find(|a| a.kind == ACT_HORROR)
+        .copied()
+        .expect("Horror legal when another unfractured non-veiled suffix exists");
+    transitions(
+        &boots_mixed,
+        &hor,
+        &boots_meta,
+        &boots_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    assert_eq!(trans.len(), 1);
+    assert!(
+        (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_s),
+        "Horror MUST preserve FLG_FM_VEILED suffix untouched!"
+    );
+
+    // 2. Bow: ONLY suffix is FLG_FM_VEILED -> PE_Battle & SovAlloy MUST be illegal
+    let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
+    let bow_meta = ItemMeta {
+        slot_id: SLOT_BOW,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    let bow_only_veil = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0), fm_veil_s]);
+    legal_actions_with_pools(&bow_only_veil, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    assert!(!acts.iter().any(|a| a.kind == ACT_PE_BATTLE));
+    assert!(!acts.iter().any(|a| a.kind == ACT_SOV_ALLOY));
+
+    // Bow with normal suffix + FLG_FM_VEILED suffix -> PE_Battle & SovAlloy preserve fm_veil_s
+    let bow_mixed = CraftState::from_slice(&[
+        pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+        fm_veil_s,
+    ]);
+    legal_actions_with_pools(&bow_mixed, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    for k in [ACT_PE_BATTLE, ACT_SOV_ALLOY] {
+        let act = acts.iter().find(|a| a.kind == k).copied().unwrap();
+        transitions(
+            &bow_mixed,
+            &act,
+            &bow_meta,
+            &bow_pools,
+            &mut pbuf,
+            &mut pbuf2,
+            &mut trans,
+        );
+        assert_eq!(trans.len(), 1);
+        assert!(
+            (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_s),
+            "Action kind {k} MUST preserve FLG_FM_VEILED suffix!"
+        );
+    }
+
+    // 3. Wand: ONLY prefix is FLG_FM_VEILED -> PE_Sorcery MUST be illegal
+    let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
+    let wand_meta = ItemMeta {
+        slot_id: SLOT_WAND,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    let fm_veil_p = pack_mod(0, FAM_HIDE50_VEIL, 0, 50, 0, FLG_FM_VEILED);
+    let wand_only_veil =
+        CraftState::from_slice(&[fm_veil_p, pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0)]);
+    legal_actions_with_pools(&wand_only_veil, &wand_meta, &pr, Some(&wand_pools), &mut acts);
+    assert!(!acts.iter().any(|a| a.kind == ACT_PE_SORCERY));
+
+    // Wand with normal prefix + FLG_FM_VEILED prefix -> PE_Sorcery preserves fm_veil_p
+    let wand_mixed = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        fm_veil_p,
+        pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0),
+    ]);
+    legal_actions_with_pools(&wand_mixed, &wand_meta, &pr, Some(&wand_pools), &mut acts);
+    let sorc = acts
+        .iter()
+        .find(|a| a.kind == ACT_PE_SORCERY)
+        .copied()
+        .expect("PE_Sorcery legal when unfractured non-veiled prefix exists");
+    transitions(
+        &wand_mixed,
+        &sorc,
+        &wand_meta,
+        &wand_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    assert_eq!(trans.len(), 1);
+    assert!(
+        (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_p),
+        "PE_Sorcery MUST preserve FLG_FM_VEILED prefix!"
+    );
+}
+
+#[test]
+fn inv_05d_fracture_armour_upgrade_fm_t1_guard_and_zero_recombinator_strings() {
+    let pr = SolverPrices::default();
+    let mut acts = Vec::new();
+
+    // Fracture LEGAL on 4+ mod Armour (Helmet, Boots, Gloves, Body)
+    let four_mod_armour = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 60, 65, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 40, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 28, 0, 0),
+    ]);
+    for sid in [SLOT_HELMET, SLOT_BOOTS, SLOT_GLOVES, SLOT_BODY] {
+        let meta = ItemMeta {
+            slot_id: sid,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions(&four_mod_armour, &meta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_FRACTURE),
+            "Fracture MUST be legal on 4-mod Armour slot_id={sid}"
+        );
+    }
+
+    // UPGRADE_FM NEVER targets already-T1 (tier == 1) skill mods
+    let low_wand = ItemMeta {
+        slot_id: SLOT_WAND,
+        ilvl: 35,
+        ..ItemMeta::default()
+    };
+    let t1_only = CraftState::from_slice(&[pack_mod(0, FAM_SPELL_LVL, 1, 30, 3, 0)]);
+    legal_actions(&t1_only, &low_wand, &pr, &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+        "UPGRADE_FM must NEVER target already-T1 skill mod"
+    );
+
+    // When both T1 skill mod and T2 good mod exist, UPGRADE_FM targets ONLY the T2 mod!
+    let t1_skill_and_t2_res = CraftState::from_slice(&[
+        pack_mod(0, FAM_SPELL_LVL, 1, 30, 3, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 2, 30, 36, 0),
+    ]);
+    legal_actions(&t1_skill_and_t2_res, &low_wand, &pr, &mut acts);
+    let upg = acts
+        .iter()
+        .find(|a| a.kind == ACT_UPGRADE_FM)
+        .expect("UPGRADE_FM legal for T2 mod");
+    let target_m = t1_skill_and_t2_res.mods[upg.target_idx as usize];
+    assert_eq!(mod_tier(target_m), 2, "UPGRADE_FM must target T2 mod, not T1");
+    assert_ne!(mod_fam(target_m), FAM_SPELL_LVL);
+
+    // Zero "Recombinator" strings across ALL 35 action labels + short_action_name + solver report!
+    let meta = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    for kind in 0..=ACT_ALCHEMY {
+        for perfect in [false, true] {
+            let act = Action {
+                kind,
+                grade_perfect: perfect,
+                target_idx: 0,
+                cost_d: 0.1,
+            };
+            let lbl = action_label(&four_mod_armour, &act, &meta, &pr);
+            assert!(
+                !lbl.to_ascii_lowercase().contains("recombinator"),
+                "action_label({kind}) leaked Recombinator: {lbl}"
+            );
+            let (sn, bg) = short_action_name(&format!("{kind}"), &lbl);
+            assert!(!sn.to_ascii_lowercase().contains("recombinator"));
+            assert!(!bg.to_ascii_lowercase().contains("recombinator"));
+        }
+    }
+}
+
+// ============================================================================
+// INVARIANT 6: Junk < 2c Item at depth = 1, 2, 3
+// ============================================================================
+
+#[test]
+fn inv_06_dead_6mod_i68_iron_ring_vendor_for_gold_depth_1_2_3() {
+    let dead_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Blight Coil\n",
+        "Iron Ring\n",
+        "--------\n",
+        "Item Level: 68\n",
+        "--------\n",
+        "{ Prefix Modifier \"Shining\" (Tier: 7) }\n",
+        "+12 to Light Radius\n",
+        "{ Prefix Modifier \"Sturdy\" (Tier: 8) }\n",
+        "+18 to Accuracy Rating\n",
+        "{ Prefix Modifier \"Lizard's\" (Tier: 7) }\n",
+        "+14 to maximum Life\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 7) }\n",
+        "2.1 Life Regeneration per second\n",
+        "{ Suffix Modifier \"of the Brute\" (Tier: 7) }\n",
+        "+7 to Strength\n",
+        "{ Suffix Modifier \"of the Worthy\" (Tier: 7) }\n",
+        "15% reduced Attribute Requirements\n",
+    );
+
+    let check_engine = |eng: &mut CraftSolverEngine, tag: &str| {
+        for depth in [1u8, 2, 3] {
+            let rep = eng
+                .solve_item(dead_ring, depth, false)
+                .expect("solve dead i68 Iron Ring");
+            let top = rep.ranked_lines.first().expect("at least STOP");
+            assert_eq!(
+                top.kind, "STOP",
+                "[{tag} depth={depth}] Dead 6-mod i68 Iron Ring MUST return STOP, got {} (ev={:.3}d, gain={:.3}d)",
+                top.action, top.ev_d, top.gain_d
+            );
+            assert_eq!(
+                top.short_name, "Vendor for Gold",
+                "[{tag} depth={depth}] expected Vendor for Gold"
+            );
+            assert!(rep.vendor_for_gold, "[{tag} depth={depth}] vendor_for_gold must be true");
+            assert_no_recombinator_in_report(&rep);
+        }
+    };
+
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::from_currency_rates(22.5, 250.0),
+    );
+    check_engine(&mut synth_eng, "synthetic");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        check_engine(&mut live_eng, "live");
+    }
+}
+
+// ============================================================================
+// INVARIANT 7: 2S Pure-ES Gloves & Boots ACT_CHAOS_LOOP
+// ============================================================================
+
+#[test]
+fn inv_07a_3x_t1_es_2s_gloves_no_1d_clamp_and_no_chaos_loop() {
+    let gloves_txt = concat!(
+        "Item Class: Gloves\n",
+        "Rarity: Rare\n",
+        "Spirit Touch\n",
+        "Vaal Gloves\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 355 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Blazing\" (Tier: 1) }\n",
+        "+58(48-60) to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n",
+        "98(92-100)% increased Energy Shield\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n",
+        "40(35-42)% increased Energy Shield\n",
+        "+50(40-55) to Stun Threshold\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 1) }\n",
+        "+38(36-40)% to Fire Resistance\n",
+    );
+
+    let check_engine = |eng: &mut CraftSolverEngine, tag: &str| {
+        let rep = eng
+            .solve_item(gloves_txt, 2, false)
+            .expect("solve 3x T1 ES 2S Gloves");
+        assert_eq!(rep.slot_key, "Gloves (INT)", "[{tag}]");
+        assert!(
+            rep.current_value_d > 1.5,
+            "[{tag}] 3x T1 ES 2S Gloves MUST NOT clamp to 1.0d (got {:.2}d)",
+            rep.current_value_d
+        );
+        assert!(
+            !rep.ranked_lines.iter().any(|m| m.kind == "CHAOS_LOOP"),
+            "[{tag}] Gloves MUST NEVER emit ACT_CHAOS_LOOP!"
+        );
+    };
+
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::default(),
+    );
+    check_engine(&mut synth_eng, "synthetic");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        check_engine(&mut live_eng, "live");
+    }
+}
+
+#[test]
+fn inv_07b_boots_chaos_loop_strictly_ilvl_82_plus() {
+    let pr = SolverPrices::default();
+    let one_mod = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)]);
+    let mut acts = Vec::new();
+
+    for ilvl in [75u8, 80, 81] {
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 83,
+            ilvl,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        legal_actions(&one_mod, &meta, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP),
+            "Boots at ilvl={ilvl} (<= 81) MUST NOT emit ACT_CHAOS_LOOP"
+        );
+    }
+
+    for ilvl in [82u8, 84] {
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 83,
+            ilvl,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        legal_actions(&one_mod, &meta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP),
+            "2S Pure-ES Boots at ilvl={ilvl} (>= 82) MUST emit ACT_CHAOS_LOOP"
+        );
+    }
+
+    // 1S Boots even at ilvl 82 must NOT emit ACT_CHAOS_LOOP
+    let meta_1s = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 82,
+        sockets: 1,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    legal_actions(&one_mod, &meta_1s, &pr, &mut acts);
+    assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_LOOP));
+}
+
+// ============================================================================
+// INVARIANT 8: Parser & 28-Feature Parity Invariants
+// ============================================================================
+
+#[test]
+fn inv_08a_compound_tags_rune_es_subtraction_bonded_requires_and_fm_veils() {
+    let pdb = build_redblue_poe2db();
+
+    // 1. Compound `{ Fractured Desecrated Suffix ... }` preserves BOTH fractured=true AND desecrated=true
+    // 2. Socketed `18% increased Armour, Evasion and Energy Shield (rune)` on Twilight Tiara keeps base_es == 84
+    let twilight_txt = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Rare\n",
+        "Mind Crown\n",
+        "Twilight Tiara\n",
+        "--------\n",
+        "Energy Shield: 99 (augmented)\n",
+        "Sockets: S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "18% increased Armour, Evasion and Energy Shield (rune)\n",
+        "--------\n",
+        "{ Fractured Desecrated Suffix Modifier \"of Amanamu\" (Tier: 1) }\n",
+        "+15(13-17)% to Fire and Chaos Resistances\n",
+        "{ Desecrated Fractured Prefix Modifier \"Unassailable\" (Tier: 1) }\n",
+        "92% increased Energy Shield\n",
+    );
+    let parsed = parse_poe2_item(twilight_txt, &pdb).expect("parse Twilight Tiara");
+    assert_eq!(parsed.mods.len(), 2);
+    assert!(parsed.mods[0].fractured && parsed.mods[0].desecrated);
+    assert!(parsed.mods[1].fractured && parsed.mods[1].desecrated);
+    assert_eq!(parsed.rune_es_inc, 18);
+    let (st, meta) = state_from_parsed(&parsed);
+    assert_eq!(
+        meta.base_es, 84,
+        "Twilight Tiara with 18% rune MUST keep base_es == 84 (never inflated to 99!)"
+    );
+    assert_ne!(st.flags_union() & FLG_FRAC, 0);
+    assert_ne!(st.flags_union() & FLG_DESEC, 0);
+
+    // Also verify rune subtraction math on an unknown base NOT in base_es_for!
+    let custom_base_txt = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Rare\n",
+        "Mystery Hood\n",
+        "Unknown Custom Hood\n",
+        "--------\n",
+        "Energy Shield: 118 (augmented)\n",
+        "Sockets: S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "18% increased Armour, Evasion and Energy Shield (rune)\n",
+    );
+    let p_unk = parse_poe2_item(custom_base_txt, &pdb).expect("parse unknown base with rune");
+    let (_, m_unk) = state_from_parsed(&p_unk);
+    assert_eq!(
+        m_unk.base_es, 100,
+        "118 ES with 18% rune must back-compute to 100 base ES, not 118"
+    );
+
+    // 3. `Bonded:` and `Requires:` lines in plain Ctrl+C NEVER become explicit prefixes
+    let plain_txt = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Rare\n",
+        "Soul Crown\n",
+        "Skycrown Tiara\n",
+        "--------\n",
+        "Energy Shield: 90\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Requires: Level 72, 145 Int\n",
+        "--------\n",
+        "Bonded: +14 to Intelligence\n",
+        "--------\n",
+        "+38% to Fire Resistance\n",
+    );
+    let p_plain = parse_poe2_item(plain_txt, &pdb).expect("parse plain Ctrl+C");
+    assert_eq!(
+        p_plain.mods.len(),
+        1,
+        "Bonded:/Requires: must NOT become explicit mods: {:?}",
+        p_plain.mods
+    );
+    assert_eq!(p_plain.mods[0].side, "suffix");
+
+    // 4. `Bloodmarked by Sevira` & `Undying Hide` set FLG_FM_VEILED
+    let veiled_belt = concat!(
+        "Item Class: Belts\n",
+        "Rarity: Rare\n",
+        "Gloom Cord\n",
+        "Heavy Belt\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Undying Hide\" (Tier: 0) }\n",
+        "Undying Hide Forgemark\n",
+        "{ Suffix Modifier \"Bloodmarked\" (Tier: 0) }\n",
+        "Bloodmarked by Sevira\n",
+    );
+    let p_veil = parse_poe2_item(veiled_belt, &pdb).expect("parse fm-veiled belt");
+    assert_eq!(p_veil.mods.len(), 2);
+    let mut extra = std::collections::HashMap::new();
+    let tok_hide = parsed_mod_to_token(&p_veil.mods[0], &p_veil.slot_key, &mut extra);
+    let tok_sevira = parsed_mod_to_token(&p_veil.mods[1], &p_veil.slot_key, &mut extra);
+    assert!(tok_hide.is_fm_veiled(), "Undying Hide MUST set FLG_FM_VEILED");
+    assert_eq!(tok_hide.fam, FAM_HIDE50_VEIL);
+    assert!(
+        tok_sevira.is_fm_veiled(),
+        "Bloodmarked by Sevira MUST set FLG_FM_VEILED"
+    );
+    assert_eq!(tok_sevira.fam, FAM_ELDRA_VEIL);
+}
+
+#[test]
+fn inv_08b_corrupted_q0_0s_shield_jewel_bow_sum_dual_res_and_minion_enemy_ignore() {
+    let pdb = Poe2Db::empty();
+
+    // 1. Corrupted 0-socket 0%-quality item keeps sockets == 0 && quality == 0
+    let corr_txt = concat!(
+        "Item Class: Foci\n",
+        "Rarity: Rare\n",
+        "Void Ward\n",
+        "Tasalian Focus\n",
+        "--------\n",
+        "Energy Shield: 120\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Corrupted\n",
+    );
+    let (_, m_corr) = state_from_parsed(&parse_poe2_item(corr_txt, &pdb).unwrap());
+    assert!(m_corr.corrupted);
+    assert_eq!(m_corr.sockets, 0, "Corrupted 0-socket must remain 0");
+    assert_eq!(m_corr.quality, 0, "Corrupted Q0 must remain 0");
+
+    // 2. Shield (PDR -> x[19], Armour->Ele -> x[18], Block -> x[21])
+    let shield_txt = concat!(
+        "Item Class: Shields\n",
+        "Rarity: Rare\n",
+        "Bastion Wall\n",
+        "Tower Shield\n",
+        "--------\n",
+        "Armour: 420\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of Titan\" (Tier: 1) }\n",
+        "8% additional Physical Damage Reduction\n",
+        "{ Suffix Modifier \"of Elements\" (Tier: 1) }\n",
+        "32% of Armour also applies to Elemental Damage\n",
+        "{ Prefix Modifier \"Sturdy\" (Tier: 1) }\n",
+        "24% increased Block chance\n",
+    );
+    let (st_sh, m_sh) = state_from_parsed(&parse_poe2_item(shield_txt, &pdb).unwrap());
+    let x_sh = build_feature_vec(&st_sh, &m_sh);
+    assert_eq!(x_sh[19] as i32, 8, "Shield PDR -> phys_pct (x[19])");
+    assert_eq!(x_sh[18] as i32, 32, "Shield Armour->Ele -> spell_dmg (x[18])");
+    assert_eq!(x_sh[21] as i32, 24, "Shield Block -> bow_proj_dmg (x[21])");
+
+    // 3. Jewel affixes (4-mod rare Sapphire Jewel testing Jewel-native feature mappings)
+    let jewel_txt = concat!(
+        "Item Class: Jewels\n",
+        "Rarity: Rare\n",
+        "Astral Eye\n",
+        "Sapphire Jewel\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Mighty\" (Tier: 1) }\n",
+        "12% increased Area of Effect\n",
+        "{ Prefix Modifier \"Shocking\" (Tier: 1) }\n",
+        "18% increased Magnitude of Shock you inflict\n",
+        "{ Suffix Modifier \"of Recovering\" (Tier: 1) }\n",
+        "Recover 2% of Life on Kill\n",
+        "{ Suffix Modifier \"of Curses\" (Tier: 1) }\n",
+        "14% increased Curse Magnitude\n",
+    );
+    let (st_jw, m_jw) = state_from_parsed(&parse_poe2_item(jewel_txt, &pdb).unwrap());
+    assert_eq!(m_jw.slot_id, SLOT_JEWEL);
+    let x_jw = build_feature_vec(&st_jw, &m_jw);
+    assert_eq!(x_jw[18] as i32, 12, "Jewel AoE -> spell_dmg (x[18])");
+    assert_eq!(x_jw[5] as i32, 18, "Jewel Shock Mag -> spirit (x[5])");
+    assert_eq!(x_jw[13] as i32, 2, "Jewel Recover on Kill -> charm_slots (x[13])");
+    assert_eq!(x_jw[10] as i32, 14, "Jewel Curse Mag -> chaos_res (x[10])");
+
+    // Second Jewel test: +Maximum Rage, +Max Fire Res, Faster ES Recharge (Prefix), Block (Prefix), Totem Damage (Prefix), Prefix Effect
+    let jewel2_txt = concat!(
+        "Item Class: Jewels\n",
+        "Rarity: Rare\n",
+        "Crimson Eye\n",
+        "Ruby Jewel\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Furious\" (Tier: 1) }\n",
+        "+2 to Maximum Rage\n",
+        "{ Prefix Modifier \"Recharging\" (Tier: 1) }\n",
+        "15% faster start of Energy Shield Recharge\n",
+        "{ Suffix Modifier \"of Warding\" (Tier: 1) }\n",
+        "+2% to Maximum Fire Resistance\n",
+        "{ Suffix Modifier \"of Precision\" (Tier: 1) }\n",
+        "8% increased Effect of Prefixes\n",
+    );
+    let (st_jw2, m_jw2) = state_from_parsed(&parse_poe2_item(jewel2_txt, &pdb).unwrap());
+    let x_jw2 = build_feature_vec(&st_jw2, &m_jw2);
+    assert_eq!(x_jw2[17] as i32, 2, "Jewel Max Rage -> melee_lvl (x[17])");
+    assert_eq!(x_jw2[1] as i32, 15, "Jewel Faster ES Recharge -> ev_q20 (x[1])");
+    assert_eq!(x_jw2[9] as i32, 30, "Jewel +2 Max Fire Res -> ele_res (2*15=30)");
+    assert_eq!(x_jw2[27] as i32, 1, "Jewel Effect of Prefixes -> Desec_CB (x[27]=1)");
+
+    let jewel3_txt = concat!(
+        "Item Class: Jewels\n",
+        "Rarity: Rare\n",
+        "Verdant Eye\n",
+        "Emerald Jewel\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Swift\" (Tier: 1) }\n",
+        "8% increased Projectile Speed\n",
+        "{ Prefix Modifier \"Guarding\" (Tier: 1) }\n",
+        "6% increased Block chance\n",
+    );
+    let (st_jw3, m_jw3) = state_from_parsed(&parse_poe2_item(jewel3_txt, &pdb).unwrap());
+    let x_jw3 = build_feature_vec(&st_jw3, &m_jw3);
+    assert_eq!(x_jw3[16] as i32, 8, "Jewel Proj Speed -> proj_lvl (x[16])");
+    assert_eq!(x_jw3[0] as i32, 6, "Jewel Block chance -> es_q20 (x[0])");
+
+    // 4. Bow `+Attack Skills -> proj_lvl` AND summed (`+=`) skill levels
+    let bow_sum_txt = concat!(
+        "Item Class: Bows\n",
+        "Rarity: Rare\n",
+        "Storm Volley\n",
+        "Gemini Bow\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of Battle\" (Tier: 1) }\n",
+        "+2 to Level of all Attack Skills\n",
+        "{ Prefix Modifier \"of Mastery\" (Tier: 1) }\n",
+        "+4 to Level of all Projectile Skills\n",
+    );
+    let (st_bow, m_bow) = state_from_parsed(&parse_poe2_item(bow_sum_txt, &pdb).unwrap());
+    let x_bow = build_feature_vec(&st_bow, &m_bow);
+    assert_eq!(
+        x_bow[16] as i32, 6,
+        "Bow +2 Attack + +4 Projectile MUST sum (+=) to 6 in proj_lvl (x[16])"
+    );
+    assert_eq!(x_bow[17] as i32, 0, "Bow +Attack must NOT go to melee_lvl");
+
+    // 5. Dual "Fire and Chaos Resistances" adds to BOTH ele_res (x[9]) and chaos_res (x[10])
+    // 6. "Minions have ... Resistance" and "Enemies in your Storms have ... Resistance" MUST be ignored!
+    let res_edge_txt = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Dual Loop\n",
+        "Sapphire Ring\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Desecrated Suffix Modifier \"of Amanamu\" (Tier: 1) }\n",
+        "+16(13-17)% to Fire and Chaos Resistances\n",
+        "{ Suffix Modifier \"of Minions\" (Tier: 2) }\n",
+        "Minions have +32% to Cold Resistance\n",
+        "{ Suffix Modifier \"of Storms\" (Tier: 2) }\n",
+        "Enemies in your Storms have -12% to Lightning Resistance\n",
+    );
+    let (st_res, m_res) = state_from_parsed(&parse_poe2_item(res_edge_txt, &pdb).unwrap());
+    let x_res = build_feature_vec(&st_res, &m_res);
+    assert_eq!(
+        x_res[9] as i32, 16,
+        "Dual Fire+Chaos Res must add 16 to ele_res and ignore Minion/Enemy res"
+    );
+    assert_eq!(
+        x_res[10] as i32, 16,
+        "Dual Fire+Chaos Res must add 16 to chaos_res"
+    );
+}
+
+// ============================================================================
+// INVARIANT 9: Live SolverPrices::from_lookup
+// ============================================================================
+
+#[test]
+fn inv_09_solver_prices_from_lookup_updates_and_counts() {
+    let defaults = SolverPrices::default();
+
+    let prices = SolverPrices::from_lookup(28.5, 310.0, |name| match name {
+        "Omen of Whittling" => Some(111.0),
+        "Omen of Light" => Some(299.0),
+        "Essence of Horror" => Some(9.25),
+        "Bloodvial of Eldra" => Some(7.75),
+        "Incurable Hide" => Some(12.5),
+        "Undying Hide" => Some(95.0),
+        "Fracturing Orb" => Some(140.0),
+        "Greater Orb of Augmentation" => Some(0.11),
+        "Perfect Orb of Augmentation" => Some(6.25),
+        "Greater Orb of Transmutation" => Some(0.09),
+        "Perfect Orb of Transmutation" => Some(2.40),
+        "Sanguar Thread" => Some(0.35),
+        "Sanguar Oil" => Some(2.85),
+        "Sanguar Resin" => Some(0.95),
+        "Flesh Catalyst" => Some(0.40), // scaled x20 -> 8.0
+        // Adversarial non-finite / non-positive values must fallback cleanly!
+        "Orb of Annulment" => Some(0.0),
+        "Preserved Rib" => Some(-3.0),
+        "Greater Chaos Orb" => Some(f64::NAN),
+        "Perfect Chaos Orb" => Some(f64::INFINITY),
+        _ => None,
+    });
+
+    assert_eq!(prices.cpd, 28.5);
+    assert_eq!(prices.ex_per_div, 310.0);
+    assert_eq!(prices.whittling, 111.0);
+    assert_eq!(prices.omen_of_light, 299.0);
+    assert_eq!(prices.horror, 9.25);
+    assert_eq!(prices.eldra, 7.75);
+    assert_eq!(prices.hide_35, 12.5);
+    assert_eq!(prices.hide_50, 95.0);
+    assert_eq!(prices.fracturing_orb, 140.0);
+    assert_eq!(prices.greater_augment, 0.11);
+    assert_eq!(prices.perfect_augment, 6.25);
+    assert_eq!(prices.greater_transmute, 0.09);
+    assert_eq!(prices.perfect_transmute, 2.40);
+    assert_eq!(prices.crimson_leather, 0.35);
+    assert_eq!(prices.crimson_silver, 2.85);
+    assert_eq!(prices.crimson_copper, 0.95);
+    assert!((prices.catalyst_20 - 8.0).abs() < 1e-9);
+
+    // Invalid lookups must preserve default fallback values
+    assert_eq!(prices.annul, defaults.annul);
+    assert_eq!(prices.rib, defaults.rib);
+    assert_eq!(prices.greater_chaos, defaults.greater_chaos);
+    assert_eq!(prices.perfect_chaos, defaults.perfect_chaos);
+
+    // Exact accounting: 15 valid live hits, 39 fallbacks (total 54 tracked prices)
+    assert_eq!(prices.live_resolved, 15);
+    assert_eq!(prices.fallback_used, 39);
+    assert_eq!(prices.live_resolved + prices.fallback_used, 54);
+
+    // Empty lookup -> 0 live, 54 fallback
+    let empty_pr = SolverPrices::from_lookup(22.5, 250.0, |_| None);
+    assert_eq!(empty_pr.live_resolved, 0);
+    assert_eq!(empty_pr.fallback_used, 54);
+}
+
+// ============================================================================
+// INVARIANT 10: Real Clipboard Replay (Mike's Tricky Items)
+// ============================================================================
+
+#[test]
+fn inv_10_real_clipboard_replay_mikes_tricky_items() {
+    let white_skycrown = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Normal\n",
+        "Exceptional Skycrown Tiara\n",
+        "--------\n",
+        "Quality: +26% (augmented)\n",
+        "Energy Shield: 113 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+    );
+
+    let skilled_skycrown = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Skycrown Tiara of the Skilled\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 108 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Skilled\" (Tier: 1) }\n",
+        "30% reduced Attribute Requirements\n",
+    );
+
+    let hoarder_skycrown = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Hoarder's Skycrown Tiara of Expulsion\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 108 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Hoarder's\" (Tier: 2) }\n",
+        "18(16-19)% increased Rarity of Items found\n",
+        "{ Suffix Modifier \"of Expulsion\" (Tier: 2) }\n",
+        "+18(16-19)% to Chaos Resistance\n",
+    );
+
+    let twilight_maelstrom = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Twilight Tiara of the Maelstrom\n",
+        "--------\n",
+        "Energy Shield: 99 (augmented)\n",
+        "Sockets: S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "18% increased Armour, Evasion and Energy Shield (rune)\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Maelstrom\" (Tier: 2) }\n",
+        "+34(31-35)% to Lightning Resistance\n",
+    );
+
+    let eagle_road_boots = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Eagle Road\n",
+        "Sekhema Sandals\n",
+        "--------\n",
+        "Energy Shield: 83\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "{ Prefix Modifier \"Aqua\" (Tier: 4) — Mana }\n",
+        "+87(80-95) to maximum Mana\n",
+        "{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }\n",
+        "+142(140-159) to maximum Life\n",
+        "{ Prefix Modifier \"Cheetah's\" (Tier: 2) — Speed }\n",
+        "30% increased Movement Speed\n",
+        "{ Suffix Modifier \"of the Polar Bear\" (Tier: 3) — Cold, Resistance }\n",
+        "+34(31-35)% to Cold Resistance\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 6) — Life }\n",
+        "5.2 Life Regeneration per second\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 2) — Fire, Resistance }\n",
+        "+38(36-40)% to Fire Resistance\n",
+    );
+
+    let corruption_song_wand = concat!(
+        "Item Class: Wands\n",
+        "Rarity: Rare\n",
+        "Corruption Song\n",
+        "Attuned Wand\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Stormbound\" (Tier: 1) }\n",
+        "Gain 29(28-30)% of Damage as Extra Lightning Damage\n",
+        "{ Prefix Modifier \"Cataclysmic\" (Tier: 2) }\n",
+        "+3 to Level of all Chaos Spell Skills\n",
+        "{ Prefix Modifier \"Blue\" (Tier: 1) }\n",
+        "+155(150-164) to maximum Mana\n",
+        "{ Suffix Modifier \"of Ruin\" (Tier: 2) }\n",
+        "58(54-59)% increased Critical Hit Chance for Spells\n",
+    );
+
+    let replay_all = |eng: &mut CraftSolverEngine, tag: &str| {
+        // 1. Exceptional Skycrown Tiara (White)
+        let r1 = eng.solve_item(white_skycrown, 2, false).expect("white skycrown");
+        assert_eq!(r1.base_type, "Skycrown Tiara", "[{tag}]");
+        assert!(
+            r1.ranked_lines
+                .iter()
+                .all(|m| matches!(m.kind.as_str(), "STOP" | "TRANSMUTE" | "ALCHEMY")),
+            "[{tag}] white skycrown illegal actions: {:?}",
+            r1.ranked_lines.iter().map(|m| &m.kind).collect::<Vec<_>>()
+        );
+        assert_no_recombinator_in_report(&r1);
+
+        // 2. Skycrown Tiara of the Skilled (Magic 0P+1S)
+        let r2 = eng.solve_item(skilled_skycrown, 2, false).expect("skilled skycrown");
+        assert_eq!(r2.base_type, "Skycrown Tiara", "[{tag}]");
+        assert!(
+            r2.ranked_lines
+                .iter()
+                .all(|m| matches!(m.kind.as_str(), "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE")),
+            "[{tag}] skilled skycrown illegal actions"
+        );
+        let aug2 = r2
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "AUGMENT" && m.action.contains("Greater"))
+            .unwrap();
+        assert_eq!(aug2.target_slot_id, "P0", "[{tag}]");
+        assert_no_recombinator_in_report(&r2);
+
+        // 3. Hoarder's Skycrown Tiara of Expulsion (Magic 1P+1S Double-Rarity setup)
+        let r3 = eng.solve_item(hoarder_skycrown, 2, false).expect("hoarder skycrown");
+        assert_eq!(r3.base_type, "Skycrown Tiara", "[{tag}]");
+        assert_eq!(r3.visual_slots.prefixes.iter().filter(|s| !s.empty).count(), 1);
+        assert_eq!(r3.visual_slots.suffixes.iter().filter(|s| !s.empty).count(), 1);
+        assert!(
+            r3.ranked_lines
+                .iter()
+                .all(|m| matches!(m.kind.as_str(), "STOP" | "REGAL" | "G_ESSENCE")),
+            "[{tag}] 2-mod Magic must ONLY allow STOP/REGAL/G_ESSENCE, got {:?}",
+            r3.ranked_lines.iter().map(|m| &m.kind).collect::<Vec<_>>()
+        );
+        assert_no_recombinator_in_report(&r3);
+
+        // 4. Twilight Tiara of the Maelstrom (Magic + 18% rune -> base_es == 84, not 99!)
+        let parsed4 = eng.parse_item(twilight_maelstrom).expect("parse twilight");
+        assert_eq!(parsed4.base_type, "Twilight Tiara", "[{tag}]");
+        assert_eq!(parsed4.rune_es_inc, 18, "[{tag}]");
+        let (_, meta4) = state_from_parsed(&parsed4);
+        assert_eq!(meta4.base_es, 84, "[{tag}] Twilight Tiara base ES must stay 84");
+        let r4 = eng.solve_item(twilight_maelstrom, 2, false).expect("solve twilight");
+        assert!(
+            r4.ranked_lines
+                .iter()
+                .all(|m| matches!(m.kind.as_str(), "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE")),
+            "[{tag}] twilight magic illegal actions"
+        );
+        assert_no_recombinator_in_report(&r4);
+
+        // 5. Eagle Road Boots (i81 Rare -> NO CHAOS_LOOP, ELDRA targets S1 Life Regen, HIDE_35 targets P0 Mana)
+        let r5 = eng.solve_item(eagle_road_boots, 2, false).expect("eagle road");
+        assert_eq!(r5.ilvl, 81, "[{tag}]");
+        assert!(
+            !r5.ranked_lines.iter().any(|m| m.kind == "CHAOS_LOOP"),
+            "[{tag}] i81 Eagle Road must NEVER emit CHAOS_LOOP"
+        );
+        let eldra5 = r5
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "ELDRA")
+            .expect("ELDRA present on Eagle Road");
+        assert_eq!(eldra5.target_slot_id, "S1", "[{tag}]");
+        let hide5 = r5
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_35")
+            .expect("HIDE_35 present on Eagle Road");
+        assert_eq!(hide5.target_slot_id, "P0", "[{tag}]");
+        assert_no_recombinator_in_report(&r5);
+
+        // 6. Corruption Song Wand (Chaos-only anti-synergy -> sane valuation, valid Wand actions, no Horror/PE_Battle)
+        let r6 = eng.solve_item(corruption_song_wand, 2, false).expect("corruption song");
+        assert_eq!(r6.slot_key, "Wand", "[{tag}]");
+        assert!(
+            !r6.ranked_lines
+                .iter()
+                .any(|m| matches!(m.kind.as_str(), "HORROR" | "PE_BATTLE" | "SOV_ALLOY" | "CHAOS_LOOP")),
+            "[{tag}] Wand emitted illegal martial/armour action"
+        );
+        assert!(r6.current_value_d.is_finite() && r6.current_value_d >= 0.0);
+        if tag == "live" {
+            assert!(
+                r6.current_value_d < 3.0,
+                "[live] Corruption Song anti-synergy wand should be < 3.0d, got {:.2}d",
+                r6.current_value_d
+            );
+        }
+        assert_no_recombinator_in_report(&r6);
+    };
+
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::default(),
+    );
+    replay_all(&mut synth_eng, "synthetic");
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        replay_all(&mut live_eng, "live");
+    }
+}

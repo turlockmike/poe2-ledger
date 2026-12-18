@@ -4,10 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "poe2-crafting-bench"
+path = "src/main.rs"
+
 [dependencies]
 poe2-cv.workspace = true
 poe2-core.workspace = true
 poe2-craft-solver.workspace = true
+poe2-craft-sim.workspace = true
+poe2-merchant.workspace = true
 poe2-win.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

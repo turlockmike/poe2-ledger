@@ -1,10 +1,19 @@
-//! `merchant` subcommand: 12x12 ASCII visual stash grid per tab, actionable cuts table,
+//! `merchant` subcommand: 12x12 / 24x24 ASCII visual stash grid per tab, actionable cuts table,
 //! optional `morning_craft_playbook.json` GO/TRAP summary, and structured JSON output for agents.
+//!
+//! Thin CLI formatter backed by `poe2-merchant` (single source of truth for reprice sheets,
+//! atomic `reprice_done.json` sidecar state, craft playbooks, and league path resolution).
 
 use anyhow::{Context, Result, bail};
-use poe2_core::reprice::{RepriceItem, RepriceSheet, load_reprice_sheet, ordered_tabs, reprice_sheet_path};
-use poe2_core::state::league_state_dir;
-use serde::{Deserialize, Deserializer, Serialize};
+use poe2_merchant::paths::{
+    PLAYBOOK_FILENAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, league_dir_under,
+    resolve_app_data_root, resolve_league_dir, resolve_playbook_path,
+};
+use poe2_merchant::{
+    CraftPlaybook, DoneState, PlaybookFilter, PlaybookStrategy, RepriceAction, RepriceItem,
+    RepriceSheet, TabRepriceSummary, coord_label, item_cell_bounds, normalize_grid_dim,
+};
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -13,96 +22,19 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct MerchantArgs {
     pub league: String,
-    pub state_dir: PathBuf,
+    /// Explicit `--state-dir` override. When `None`, uses `poe2_merchant::paths::resolve_league_dir`.
+    pub state_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub tab: Option<String>,
     pub playbook: bool,
     pub json: bool,
 }
 
-/// Deserialize a field that may arrive as either a JSON string or a JSON number.
-fn deserialize_string_or_num<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum StringOrNum {
-        Str(String),
-        Float(f64),
-        Int(i64),
-        Null,
-    }
-    match Option::<StringOrNum>::deserialize(deserializer)? {
-        Some(StringOrNum::Str(s)) => Ok(s),
-        Some(StringOrNum::Float(f)) => Ok(format!("{f:.1}%")),
-        Some(StringOrNum::Int(i)) => Ok(format!("{i}%")),
-        Some(StringOrNum::Null) | None => Ok(String::new()),
-    }
-}
-
-/// One strategy entry from `morning_craft_playbook.json`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlaybookStrategy {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default, alias = "name")]
-    pub title: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub verdict: String,
-    #[serde(default)]
-    pub slot: String,
-    #[serde(default)]
-    pub odds_label: String,
-    #[serde(default)]
-    pub avg_attempts: String,
-    #[serde(default)]
-    pub cost_per_attempt: String,
-    #[serde(default)]
-    pub exit_summary: String,
-    #[serde(default)]
-    pub nocraft_baseline: String,
-    #[serde(default)]
-    pub ev_div: f64,
-    #[serde(default, deserialize_with = "deserialize_string_or_num")]
-    pub roi_pct: String,
-    #[serde(default)]
-    pub bankroll_rec: String,
-    #[serde(default)]
-    pub decision_tree: Vec<String>,
-    #[serde(default)]
-    pub salvage_rules: Vec<String>,
-    #[serde(default)]
-    pub pitfalls: String,
-    #[serde(default)]
-    pub updated_utc: String,
-}
-
-/// Top-level `morning_craft_playbook.json` payload.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CraftPlaybook {
-    #[serde(default)]
-    pub updated_utc: String,
-    #[serde(default)]
-    pub league: String,
-    #[serde(default)]
-    pub strategies: Vec<PlaybookStrategy>,
-}
-
-/// Per-tab summary emitted in `merchant --json`.
+/// Per-tab summary + sorted items emitted in `merchant --json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MerchantTabReport {
-    pub name: String,
-    pub grid: u32,
-    pub total: usize,
-    pub cut: usize,
-    pub raise: usize,
-    pub craft: usize,
-    pub hold: usize,
-    pub done: usize,
-    pub pending_actionable: usize,
+    #[serde(flatten)]
+    pub summary: TabRepriceSummary,
     pub items: Vec<RepriceItem>,
 }
 
@@ -130,21 +62,41 @@ pub struct MerchantReport {
     pub playbook: Option<PlaybookReport>,
 }
 
-/// Load `morning_craft_playbook.json` from `league_state_dir(&state_dir, &league)` (fallback `data_dir`).
-pub fn load_craft_playbook(state_dir: &Path, data_dir: &Path, league: &str) -> Option<CraftPlaybook> {
-    let league_path = league_state_dir(state_dir, league).join("morning_craft_playbook.json");
-    let path = if league_path.is_file() {
-        league_path
-    } else {
-        let fallback = data_dir.join("morning_craft_playbook.json");
-        if fallback.is_file() {
-            fallback
-        } else {
-            return None;
-        }
-    };
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CraftPlaybook>(&raw).ok()
+fn resolve_merchant_league_dir(state_dir: Option<&Path>, league: &str) -> PathBuf {
+    match state_dir {
+        Some(root) => league_dir_under(root, league),
+        None => resolve_league_dir(league),
+    }
+}
+
+/// Load `reprice_sheet.json` for `league` and merge any `reprice_done.json` sidecar IDs.
+pub fn load_merged_reprice_sheet(league_dir: &Path) -> Option<RepriceSheet> {
+    let sheet_path = league_dir.join(REPRICE_SHEET_FILENAME);
+    let mut sheet = RepriceSheet::load(&sheet_path).ok()?;
+    let done_path = league_dir.join(REPRICE_DONE_FILENAME);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
+    }
+    Some(sheet)
+}
+
+/// Load `morning_craft_playbook.json` using `poe2_merchant::paths::resolve_playbook_path`
+/// (checking the resolved league directory first, then the shared `data_dir` fallback).
+pub fn load_merchant_playbook(
+    state_dir: Option<&Path>,
+    league_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+) -> Option<CraftPlaybook> {
+    let direct = league_dir.join(PLAYBOOK_FILENAME);
+    if direct.is_file() {
+        return CraftPlaybook::load(&direct).ok();
+    }
+    let root = state_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(resolve_app_data_root);
+    let path = resolve_playbook_path(&root, Some(data_dir), league)?;
+    CraftPlaybook::load(&path).ok()
 }
 
 /// Build the structured `MerchantReport` from an optional `RepriceSheet` and optional `CraftPlaybook`.
@@ -166,111 +118,28 @@ pub fn build_merchant_report(
             Some(sh.at_utc.clone())
         };
         done_ids = sh.done_ids.clone();
-        let done_set: HashSet<&str> = sh.done_ids.iter().map(String::as_str).collect();
+        let done_set = sh.done_set();
 
-        let all_tabs = ordered_tabs(sh);
-        let selected_tabs: Vec<String> = match tab_filter {
-            Some(filter) => {
-                let exact: Vec<String> = all_tabs
-                    .iter()
-                    .filter(|t| t.as_str() == filter)
-                    .cloned()
-                    .collect();
-                if !exact.is_empty() {
-                    exact
-                } else {
-                    all_tabs
-                        .into_iter()
-                        .filter(|t| t.eq_ignore_ascii_case(filter))
-                        .collect()
-                }
-            }
-            None => all_tabs,
-        };
-
-        for tab_name in selected_tabs {
-            let grid = sh
-                .tabs
-                .get(&tab_name)
-                .map(|m| m.grid.max(12))
-                .unwrap_or(12);
-            let mut items: Vec<RepriceItem> = sh
-                .items
-                .iter()
-                .filter(|it| it.tab == tab_name)
+        for tab_name in sh.matching_tabs(tab_filter) {
+            let summary = sh.tab_summary(&tab_name);
+            let items: Vec<RepriceItem> = sh
+                .items_for_tab(&tab_name)
+                .into_iter()
                 .cloned()
                 .collect();
-            items.sort_by_key(|it| (it.y, it.x));
-
-            let mut cut = 0usize;
-            let mut raise = 0usize;
-            let mut craft = 0usize;
-            let mut hold = 0usize;
-            let mut done = 0usize;
-            let mut pending_actionable = 0usize;
 
             for it in &items {
-                let is_done = done_set.contains(it.id.as_str());
-                if is_done {
-                    done += 1;
-                }
-                match it.action.to_ascii_uppercase().as_str() {
-                    "CUT" => {
-                        cut += 1;
-                        if !is_done {
-                            pending_actionable += 1;
-                            actionable_items.push(it.clone());
-                        }
-                    }
-                    "RAISE" => {
-                        raise += 1;
-                        if !is_done {
-                            pending_actionable += 1;
-                            actionable_items.push(it.clone());
-                        }
-                    }
-                    "CRAFT" => {
-                        craft += 1;
-                        if !is_done {
-                            pending_actionable += 1;
-                            actionable_items.push(it.clone());
-                        }
-                    }
-                    _ => {
-                        hold += 1;
-                    }
+                if !done_set.contains(it.id.as_str()) && it.is_actionable() {
+                    actionable_items.push(it.clone());
                 }
             }
 
-            tabs_out.push(MerchantTabReport {
-                name: tab_name,
-                grid,
-                total: items.len(),
-                cut,
-                raise,
-                craft,
-                hold,
-                done,
-                pending_actionable,
-                items,
-            });
+            tabs_out.push(MerchantTabReport { summary, items });
         }
     }
 
     let playbook_report = playbook.map(|pb| {
-        let mut go_count = 0usize;
-        let mut watch_count = 0usize;
-        let mut trap_count = 0usize;
-        for s in &pb.strategies {
-            let v = s.verdict.to_ascii_uppercase();
-            if v == "TRAP" || s.category.eq_ignore_ascii_case("trap") {
-                trap_count += 1;
-            } else if v == "GO" {
-                go_count += 1;
-            } else {
-                watch_count += 1;
-            }
-        }
+        let counts = pb.counts();
         PlaybookReport {
             updated_utc: pb.updated_utc.clone(),
             league: if pb.league.is_empty() {
@@ -278,9 +147,9 @@ pub fn build_merchant_report(
             } else {
                 pb.league.clone()
             },
-            go_count,
-            watch_count,
-            trap_count,
+            go_count: counts.go,
+            watch_count: counts.watch_or_other(),
+            trap_count: counts.trap,
             strategies: pb.strategies.clone(),
         }
     });
@@ -306,64 +175,37 @@ fn format_grid_token(item: &RepriceItem, is_done: bool) -> String {
     if is_done {
         return "ok".to_string();
     }
-    let act = item.action.to_ascii_uppercase();
-    let price = match act.as_str() {
-        "HOLD" => item.current_price.trim(),
-        "CRAFT" => {
-            if !item.new_price.trim().is_empty() {
-                item.new_price.trim()
-            } else {
-                item.current_price.trim()
-            }
-        }
-        _ => {
-            if !item.new_price.trim().is_empty() {
-                item.new_price.trim()
-            } else {
-                item.current_price.trim()
-            }
-        }
-    };
-    let raw = match act.as_str() {
-        "HOLD" => format!("={price}"),
-        "CUT" => price.to_string(),
-        "CRAFT" => format!("*{price}"),
-        "RAISE" => format!("+{price}"),
-        _ => format!("={price}"),
+    let price = item.display_price(false);
+    let raw = match item.parsed_action() {
+        RepriceAction::Cut => price.to_string(),
+        RepriceAction::Raise => format!("+{price}"),
+        RepriceAction::Craft => format!("*{price}"),
+        RepriceAction::Hold => format!("={price}"),
     };
     raw.chars().take(6).collect()
 }
 
-/// Render a crisp 12x12 (or `grid x grid`) ASCII visual stash grid (`C01..C12` x `R01..R12`).
+/// Render a crisp 12x12 or 24x24 ASCII visual stash grid (`C01..C12/C24` x `R01..R12/R24`).
 pub fn render_ascii_stash_grid(
     items: &[RepriceItem],
     done_ids: &HashSet<&str>,
     grid_dim: u32,
 ) -> String {
-    let dim = grid_dim.clamp(1, 24) as usize;
+    let norm_dim = normalize_grid_dim(grid_dim);
+    let dim = norm_dim as usize;
     let mut cells: Vec<Vec<String>> = vec![vec![".".to_string(); dim]; dim];
 
     for it in items {
-        let x0 = it.x as usize;
-        let y0 = it.y as usize;
-        if x0 >= dim || y0 >= dim {
+        let Some(bounds) = item_cell_bounds(it, norm_dim) else {
             continue;
-        }
-        let w = it.w.max(1) as usize;
-        let h = it.h.max(1) as usize;
+        };
         let is_done = done_ids.contains(it.id.as_str());
         let token = format_grid_token(it, is_done);
 
-        for dy in 0..h {
-            let cy = y0 + dy;
-            if cy >= dim {
-                break;
-            }
-            for dx in 0..w {
-                let cx = x0 + dx;
-                if cx >= dim {
-                    break;
-                }
+        for dy in 0..(bounds.h as usize) {
+            let cy = bounds.y as usize + dy;
+            for dx in 0..(bounds.w as usize) {
+                let cx = bounds.x as usize + dx;
                 if dx == 0 && dy == 0 {
                     cells[cy][cx] = token.clone();
                 } else if cells[cy][cx] == "." {
@@ -376,7 +218,7 @@ pub fn render_ascii_stash_grid(
     const CELL_W: usize = 6;
     let mut out = String::new();
 
-    // Column headers: C01..C12
+    // Column headers: C01..C12 (or C24 for quad tabs)
     let _ = write!(out, "    |");
     for c in 1..=dim {
         let lbl = format!("C{c:02}");
@@ -391,7 +233,7 @@ pub fn render_ascii_stash_grid(
     }
     let _ = writeln!(out);
 
-    // Rows: R01..R12
+    // Rows: R01..R12 (or R24 for quad tabs)
     for (r_idx, row) in cells.iter().enumerate() {
         let r_lbl = format!("R{:02}", r_idx + 1);
         let _ = write!(out, "{r_lbl:<4}|");
@@ -412,6 +254,13 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
         format!("{trimmed}...")
     } else {
         head
+    }
+}
+
+fn format_ev_opt(ev: Option<f64>) -> String {
+    match ev {
+        Some(v) => format!("{v:+6.2}d"),
+        None => "   n/a ".to_string(),
     }
 }
 
@@ -441,32 +290,19 @@ pub fn format_merchant_terminal(report: &MerchantReport) -> String {
     }
 
     for tab in &report.tabs {
+        let s = &tab.summary;
         let _ = writeln!(out);
         let _ = writeln!(
             out,
             "--- Tab \"{}\" ({}x{}) | total={} | CUT={} | RAISE={} | CRAFT={} | HOLD={} | done={} ---",
-            tab.name,
-            tab.grid,
-            tab.grid,
-            tab.total,
-            tab.cut,
-            tab.raise,
-            tab.craft,
-            tab.hold,
-            tab.done,
+            s.name, s.grid, s.grid, s.total, s.cut, s.raise, s.craft, s.hold, s.done,
         );
-        out.push_str(&render_ascii_stash_grid(&tab.items, &done_set, tab.grid));
+        out.push_str(&render_ascii_stash_grid(&tab.items, &done_set, s.grid));
 
         let actionable: Vec<&RepriceItem> = tab
             .items
             .iter()
-            .filter(|it| {
-                !done_set.contains(it.id.as_str())
-                    && matches!(
-                        it.action.to_ascii_uppercase().as_str(),
-                        "CUT" | "RAISE" | "CRAFT"
-                    )
-            })
+            .filter(|it| !done_set.contains(it.id.as_str()) && it.is_actionable())
             .collect();
 
         if actionable.is_empty() {
@@ -480,20 +316,10 @@ pub fn format_merchant_terminal(report: &MerchantReport) -> String {
             );
             let _ = writeln!(out, "  {}", "-".repeat(92));
             for it in actionable {
-                let coord = format!(
-                    "C{:02},R{:02} ({}x{})",
-                    it.x + 1,
-                    it.y + 1,
-                    it.w.max(1),
-                    it.h.max(1)
-                );
-                let act = it.action.to_ascii_uppercase();
+                let coord = coord_label(it);
+                let act = it.parsed_action().as_str();
                 let price = format!("{} -> {}", it.current_price, it.new_price);
-                let label = if it.base.is_empty() || it.name.contains(&it.base) {
-                    it.name.clone()
-                } else {
-                    format!("{} ({})", it.name, it.base)
-                };
+                let label = it.display_label();
                 let age = if it.age_hours > 0.0 {
                     format!("{:.1}h", it.age_hours)
                 } else {
@@ -513,38 +339,35 @@ pub fn format_merchant_terminal(report: &MerchantReport) -> String {
         }
     }
 
-    if let Some(ref pb) = report.playbook {
+    if let Some(ref pb_rep) = report.playbook {
+        let pb = CraftPlaybook {
+            updated_utc: pb_rep.updated_utc.clone(),
+            league: pb_rep.league.clone(),
+            strategies: pb_rep.strategies.clone(),
+        };
         let _ = writeln!(out);
         let _ = writeln!(
             out,
             "=== Morning Craft Playbook ({}) | GO={} | WATCH={} | TRAP={} ===",
-            pb.league, pb.go_count, pb.watch_count, pb.trap_count
+            pb_rep.league, pb_rep.go_count, pb_rep.watch_count, pb_rep.trap_count
         );
 
-        let go_list: Vec<&PlaybookStrategy> = pb
-            .strategies
-            .iter()
-            .filter(|s| !s.verdict.eq_ignore_ascii_case("TRAP") && !s.category.eq_ignore_ascii_case("trap"))
-            .collect();
-        let trap_list: Vec<&PlaybookStrategy> = pb
-            .strategies
-            .iter()
-            .filter(|s| s.verdict.eq_ignore_ascii_case("TRAP") || s.category.eq_ignore_ascii_case("trap"))
-            .collect();
+        let go_list = pb.filter(PlaybookFilter::Actionable);
+        let trap_list = pb.filter(PlaybookFilter::Trap);
 
         if !go_list.is_empty() {
             let _ = writeln!(out, "GO / WATCH Strategies:");
             for s in go_list {
-                let verdict = if s.verdict.is_empty() {
-                    "GO".to_string()
+                let verdict = if s.verdict.trim().is_empty() {
+                    s.parsed_verdict().as_str().to_string()
                 } else {
-                    s.verdict.to_ascii_uppercase()
+                    s.verdict.trim().to_ascii_uppercase()
                 };
                 let _ = writeln!(
                     out,
-                    "  [{:<5}] {:+6.2}d | {:<14} | {}",
+                    "  [{:<5}] {} | {:<14} | {}",
                     verdict,
-                    s.ev_div,
+                    format_ev_opt(s.ev_div),
                     truncate_str(&s.slot, 14),
                     truncate_str(&s.title, 76)
                 );
@@ -566,15 +389,11 @@ pub fn format_merchant_terminal(report: &MerchantReport) -> String {
         if !trap_list.is_empty() {
             let _ = writeln!(out, "TRAP Strategies (DO NOT RUN):");
             for t in trap_list {
-                let note = if !t.pitfalls.is_empty() {
-                    &t.pitfalls
-                } else {
-                    &t.nocraft_baseline
-                };
+                let note = t.trap_note();
                 let _ = writeln!(
                     out,
-                    "  [TRAP ] {:+6.2}d | {:<14} | {}",
-                    t.ev_div,
+                    "  [TRAP ] {} | {:<14} | {}",
+                    format_ev_opt(t.ev_div),
                     truncate_str(&t.slot, 14),
                     truncate_str(&t.title, 76)
                 );
@@ -595,17 +414,23 @@ pub fn format_merchant_json(report: &MerchantReport) -> Result<String> {
 
 /// Execute `merchant` and return the formatted stdout string (JSON or ASCII terminal view).
 pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
-    let sheet = load_reprice_sheet(&args.state_dir, &args.league);
+    let league_dir = resolve_merchant_league_dir(args.state_dir.as_deref(), &args.league);
+    let sheet = load_merged_reprice_sheet(&league_dir);
     let playbook = if args.playbook {
-        load_craft_playbook(&args.state_dir, &args.data_dir, &args.league)
+        load_merchant_playbook(
+            args.state_dir.as_deref(),
+            &league_dir,
+            &args.data_dir,
+            &args.league,
+        )
     } else {
         None
     };
 
     if sheet.is_none() && playbook.is_none() {
-        let expected = reprice_sheet_path(&args.state_dir, &args.league);
+        let expected = league_dir.join(REPRICE_SHEET_FILENAME);
         bail!(
-            "No reprice_sheet.json found at {} (pass --state-dir / --league or generate a reprice sheet first)",
+            "No {REPRICE_SHEET_FILENAME} found at {} (pass --state-dir / --league or generate a reprice sheet first)",
             expected.display()
         );
     }
@@ -627,7 +452,7 @@ pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_core::reprice::RepriceTabMeta;
+    use poe2_merchant::RepriceTabMeta;
     use std::collections::HashMap;
 
     fn sample_sheet() -> RepriceSheet {
@@ -641,6 +466,7 @@ mod tests {
                 cut: 1,
                 hold: 1,
                 raise: 0,
+                craft: 1,
             },
         );
         RepriceSheet {
@@ -709,7 +535,7 @@ mod tests {
                     category: "jackpot_tree".into(),
                     verdict: "GO".into(),
                     slot: "Boots (INT)".into(),
-                    ev_div: 17.44,
+                    ev_div: Some(17.44),
                     cost_per_attempt: "5.88d avg".into(),
                     roi_pct: "+297% ROI".into(),
                     ..Default::default()
@@ -720,7 +546,7 @@ mod tests {
                     category: "trap".into(),
                     verdict: "TRAP".into(),
                     slot: "Helmet (INT)".into(),
-                    ev_div: -6.30,
+                    ev_div: Some(-6.30),
                     pitfalls: "White funnel strictly dominates Rare Chaos loop.".into(),
                     ..Default::default()
                 },
@@ -746,10 +572,56 @@ mod tests {
     }
 
     #[test]
+    fn ascii_24x24_quad_grid_renders_full_dimensions_and_done_token() {
+        let items = vec![
+            RepriceItem {
+                id: "q1".into(),
+                name: "Storm Bind".into(),
+                base: "Wide Belt".into(),
+                tab: "Quad".into(),
+                x: 22,
+                y: 23,
+                w: 2,
+                h: 1,
+                current_price: "4d".into(),
+                new_price: "3d".into(),
+                action: "CUT".into(),
+                reason: "Stale".into(),
+                age_hours: 18.0,
+            },
+            RepriceItem {
+                id: "q2".into(),
+                name: "Done Ring".into(),
+                base: "Gold Ring".into(),
+                tab: "Quad".into(),
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+                current_price: "2d".into(),
+                new_price: "1d".into(),
+                action: "CUT".into(),
+                reason: "Done".into(),
+                age_hours: 5.0,
+            },
+        ];
+        let done: HashSet<&str> = ["q2"].into_iter().collect();
+        let grid = render_ascii_stash_grid(&items, &done, 24);
+        let lines: Vec<&str> = grid.lines().collect();
+        // 1 header + 1 separator + 24 rows = 26 lines
+        assert_eq!(lines.len(), 26);
+        assert!(lines[0].contains("C01") && lines[0].contains("C24"));
+        assert!(lines[2].contains("  ok  |"));
+        assert!(lines[25].starts_with("R24"));
+        assert!(lines[25].contains("  3d  |  :   |"));
+    }
+
+    #[test]
     fn merchant_terminal_includes_cuts_table_and_playbook() {
         let sheet = sample_sheet();
         let pb = sample_playbook();
-        let report = build_merchant_report("Conquerors of Wraeclast", Some("boots"), Some(&sheet), Some(&pb));
+        let report =
+            build_merchant_report("Conquerors of Wraeclast", Some("boots"), Some(&sheet), Some(&pb));
         let text = format_merchant_terminal(&report);
         assert!(text.contains("Tab \"Boots\" (12x12)"));
         assert!(text.contains("C01,R01 (2x2)"));
@@ -763,13 +635,14 @@ mod tests {
     fn merchant_json_serializes_cleanly_for_agents() {
         let sheet = sample_sheet();
         let pb = sample_playbook();
-        let report = build_merchant_report("Conquerors of Wraeclast", None, Some(&sheet), Some(&pb));
+        let report =
+            build_merchant_report("Conquerors of Wraeclast", None, Some(&sheet), Some(&pb));
         let raw = format_merchant_json(&report).expect("serialize MerchantReport");
         let parsed: MerchantReport = serde_json::from_str(&raw).expect("deserialize MerchantReport");
         assert_eq!(parsed.tabs.len(), 1);
-        assert_eq!(parsed.tabs[0].cut, 1);
-        assert_eq!(parsed.tabs[0].craft, 1);
-        assert_eq!(parsed.tabs[0].hold, 1);
+        assert_eq!(parsed.tabs[0].summary.cut, 1);
+        assert_eq!(parsed.tabs[0].summary.craft, 1);
+        assert_eq!(parsed.tabs[0].summary.hold, 1);
         assert_eq!(parsed.actionable_items.len(), 2);
         let p = parsed.playbook.expect("playbook present");
         assert_eq!(p.go_count, 1);
@@ -777,19 +650,32 @@ mod tests {
     }
 
     #[test]
-    fn playbook_deserializes_numeric_or_string_roi_pct() {
-        let json = r#"{
-            "updated_utc": "2026-12-18T00:00:00Z",
-            "league": "Conquerors of Wraeclast",
-            "strategies": [
-                {"id": "a", "name": "Numeric ROI", "verdict": "GO", "slot": "Ring", "ev_div": 3.5, "roi_pct": 145.5},
-                {"id": "b", "title": "String ROI", "verdict": "TRAP", "slot": "Belt", "ev_div": -2.0, "roi_pct": "-40%"}
-            ]
-        }"#;
-        let pb: CraftPlaybook = serde_json::from_str(json).expect("parse playbook");
-        assert_eq!(pb.strategies.len(), 2);
-        assert_eq!(pb.strategies[0].title, "Numeric ROI");
-        assert_eq!(pb.strategies[0].roi_pct, "145.5%");
-        assert_eq!(pb.strategies[1].roi_pct, "-40%");
+    fn load_merged_reprice_sheet_applies_sidecar_done_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcb-merchant-sidecar-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let sheet = sample_sheet();
+        std::fs::write(
+            dir.join(REPRICE_SHEET_FILENAME),
+            serde_json::to_string_pretty(&sheet).unwrap(),
+        )
+        .unwrap();
+        let done = DoneState {
+            done_ids: vec!["i1".into()],
+        };
+        done.save_atomic(&dir.join(REPRICE_DONE_FILENAME)).unwrap();
+
+        let loaded = load_merged_reprice_sheet(&dir).expect("load merged sheet");
+        assert!(loaded.done_set().contains("i1"));
+        let report = build_merchant_report("Test", None, Some(&loaded), None);
+        assert_eq!(report.tabs[0].summary.done, 1);
+        assert_eq!(report.actionable_items.len(), 1);
+        assert_eq!(report.actionable_items[0].id, "i3");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

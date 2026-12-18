@@ -112,6 +112,7 @@ pub enum WebCmd {
     SolveCraftClipboard { depth: u8 },
     SolveCraftText { text: String, depth: u8 },
     MarkRepriceDone { id: String },
+    SetHudPob2Mode(bool),
     Quit,
 }
 
@@ -126,6 +127,7 @@ pub struct CompanionSnapshot {
     pub available_leagues: Vec<String>,
     pub hud_enabled: bool,
     pub hud_visible: bool,
+    pub hud_pob2_upgrade_enabled: bool,
     pub poe_attached: bool,
     pub current_zone: Option<String>,
     pub last_draw_ms: Option<u64>,
