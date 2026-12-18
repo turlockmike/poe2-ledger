@@ -1,0 +1,1023 @@
+//! Craft Stash (Wisdom Tabs) model, per-league configuration, atomic done persistence,
+//! orb-bucket classification, sweep filters, and mtime-cached [`CraftStashCache`].
+//!
+//! Stores per-league files under `<app_data_root>/leagues/<slug>/`:
+//! - `craft_stash_config.json`: `{ account, currency, prices, grid_override }`
+//! - `craft_stash_sheet.json`: evaluated items & tabs from Trade2 Wisdom-tab buyout scan
+//! - `craft_stash_done.json`: atomic sidecar tracking checked-off / vendored item IDs
+
+use crate::paths::{craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path};
+use crate::sheet::{
+    CellBounds, DEFAULT_GRID_DIM, DEFAULT_POLL_COOLDOWN, DoneState, GridRect, PixelRect,
+    QUAD_GRID_DIM, atomic_write_bytes, normalize_grid_dim,
+};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Current schema version written to `craft_stash_sheet.json`.
+pub const CRAFT_STASH_SCHEMA_VERSION: u32 = 1;
+
+/// Default Chaos-per-Divine fallback when a sheet has no recorded rate.
+pub const DEFAULT_CRAFT_STASH_CPD: f64 = 22.5;
+
+fn default_schema_version() -> u32 {
+    CRAFT_STASH_SCHEMA_VERSION
+}
+
+fn default_currency() -> String {
+    "wisdom".to_string()
+}
+
+fn default_prices() -> Vec<u32> {
+    vec![997, 998, 999]
+}
+
+fn default_grid_dim() -> u32 {
+    DEFAULT_GRID_DIM
+}
+
+fn default_span() -> u32 {
+    1
+}
+
+/// Per-league configuration for Wisdom-tab Trade2 scanning (`craft_stash_config.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftStashConfig {
+    #[serde(default)]
+    pub account: String,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default = "default_prices")]
+    pub prices: Vec<u32>,
+    #[serde(default)]
+    pub grid_override: HashMap<String, u32>,
+}
+
+impl Default for CraftStashConfig {
+    fn default() -> Self {
+        Self {
+            account: String::new(),
+            currency: default_currency(),
+            prices: default_prices(),
+            grid_override: HashMap::new(),
+        }
+    }
+}
+
+impl CraftStashConfig {
+    pub fn parse_json(raw: &str) -> Result<Self> {
+        let mut cfg = serde_json::from_str::<Self>(raw)
+            .context("invalid craft_stash_config.json")?;
+        if cfg.currency.trim().is_empty() {
+            cfg.currency = default_currency();
+        }
+        if cfg.prices.is_empty() {
+            cfg.prices = default_prices();
+        }
+        Ok(cfg)
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        Self::parse_json(&raw)
+    }
+
+    pub fn load_for_league(root: &Path, league: &str) -> Option<Self> {
+        let path = craft_stash_config_path(root, league);
+        Self::load(&path).ok()
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_string_pretty(self)
+            .context("failed to serialize CraftStashConfig")?;
+        atomic_write_bytes(path, json.as_bytes())
+    }
+
+    pub fn is_configured(&self) -> bool {
+        !self.account.trim().is_empty()
+    }
+
+    pub fn prices_summary(&self) -> String {
+        let nums: Vec<String> = self.prices.iter().map(u32::to_string).collect();
+        format!("{} {}", nums.join("/"), self.currency.trim())
+    }
+}
+
+/// Top-level triage verdict for a Craft Stash item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CraftVerdict {
+    Craft,
+    Sell,
+    Junk,
+}
+
+impl CraftVerdict {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "CRAFT" => Self::Craft,
+            "SELL" => Self::Sell,
+            _ => Self::Junk,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Craft => "CRAFT",
+            Self::Sell => "SELL",
+            Self::Junk => "JUNK",
+        }
+    }
+}
+
+impl fmt::Display for CraftVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Orb / workflow grouping so a player can filter a stash tab by one currency stack
+/// and batch-click every highlighted tile in a single pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbBucket {
+    TransmuteAug,
+    Essence,
+    ExaltOmen,
+    Desecrate,
+    AnnulChaos,
+    SellAsIs,
+    Junk,
+    Other,
+}
+
+impl OrbBucket {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TransmuteAug => "Transmute/Aug",
+            Self::Essence => "Essence",
+            Self::ExaltOmen => "Exalt/Omen",
+            Self::Desecrate => "Desecrate",
+            Self::AnnulChaos => "Annul/Chaos",
+            Self::SellAsIs => "Sell As-Is",
+            Self::Junk => "Junk",
+            Self::Other => "Other Craft",
+        }
+    }
+
+    /// Derive [`OrbBucket`] from solver verdict, `top_kind`, and `best_move` label.
+    pub fn classify(verdict: CraftVerdict, top_kind: &str, best_move: &str) -> Self {
+        match verdict {
+            CraftVerdict::Junk => return Self::Junk,
+            CraftVerdict::Sell => return Self::SellAsIs,
+            CraftVerdict::Craft => {}
+        }
+
+        let k = top_kind.trim().to_ascii_uppercase();
+        match k.as_str() {
+            "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => return Self::TransmuteAug,
+            "HORROR" | "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => return Self::Essence,
+            "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S"
+            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" => return Self::ExaltOmen,
+            "RIB_P" | "RIB_S" | "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "HIDE_S_50"
+            | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => {
+                return Self::Desecrate;
+            }
+            "ANNUL" | "CHAOS_LOOP" | "CHAOS_1C" | "WHITTLE_G" | "WHITTLE_P" | "ERASURE_P"
+            | "ERASURE_S" => return Self::AnnulChaos,
+            "STOP" => return Self::SellAsIs,
+            "VENDOR" => return Self::Junk,
+            _ => {}
+        }
+
+        let low = best_move.to_ascii_lowercase();
+        if low.contains("transmut")
+            || low.contains("augment")
+            || low.contains("regal")
+            || low.contains("alchemy")
+        {
+            Self::TransmuteAug
+        } else if low.contains("essence") || low.contains("horror") {
+            Self::Essence
+        } else if low.contains("desecrat")
+            || low.contains("unveil")
+            || low.contains("preserved rib")
+            || low.contains("collarbone")
+            || low.contains("jawbone")
+            || low.contains("incurable hide")
+            || low.contains("undying hide")
+            || low.contains("auric gold")
+            || low.contains("sanguine iron")
+            || low.contains("bloodstone")
+            || low.contains("eternal gold")
+            || low.contains("sovereign iron")
+        {
+            Self::Desecrate
+        } else if low.contains("annul")
+            || low.contains("chaos")
+            || low.contains("whittl")
+            || low.contains("erasure")
+        {
+            Self::AnnulChaos
+        } else if low.contains("exalt")
+            || low.contains("eldra")
+            || low.contains("bloodvial")
+            || low.contains("omen")
+            || low.contains("fractur")
+        {
+            Self::ExaltOmen
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Produce a crisp 3–6 character tile & Direct2D overlay badge for an evaluated item:
+/// `JUNK`, `SELL`, `P.TRN`, `G.AUG`, `ESS`, `HORROR`, `EXALT`, `ELDRA`, `DESEC`, `ANNUL`, `CHAOS`, `CRAFT`.
+pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str) -> String {
+    match verdict {
+        CraftVerdict::Junk => return "JUNK".to_string(),
+        CraftVerdict::Sell => return "SELL".to_string(),
+        CraftVerdict::Craft => {}
+    }
+
+    let k = top_kind.trim().to_ascii_uppercase();
+    let low = best_move.to_ascii_lowercase();
+
+    match k.as_str() {
+        "TRANSMUTE" => {
+            if low.contains("perfect") {
+                "P.TRN"
+            } else if low.contains("greater") {
+                "G.TRN"
+            } else {
+                "TRNS"
+            }
+        }
+        "AUGMENT" => {
+            if low.contains("perfect") {
+                "P.AUG"
+            } else if low.contains("greater") {
+                "G.AUG"
+            } else {
+                "AUG"
+            }
+        }
+        "REGAL" => "REGAL",
+        "ALCHEMY" => "ALCH",
+        "HORROR" => "HORROR",
+        "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => "ESS",
+        "ELDRA" => {
+            if low.contains("rithva") {
+                "RITHVA"
+            } else if low.contains("sevira") {
+                "SEVIRA"
+            } else if low.contains("komaki") {
+                "KOMAKI"
+            } else {
+                "ELDRA"
+            }
+        }
+        "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S" => "EXALT",
+        "RIB_P" | "RIB_S" | "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "HIDE_S_50" | "UNVEIL_NO_ECHO"
+        | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => "DESEC",
+        "ANNUL" => "ANNUL",
+        "CHAOS_LOOP" | "CHAOS_1C" => "CHAOS",
+        "WHITTLE_G" | "WHITTLE_P" => "WHTTL",
+        "ERASURE_P" | "ERASURE_S" => "ERASE",
+        "OMEN_LIGHT" => "LIGHT",
+        "FRACTURE" => "FRAC",
+        "SOV_ALLOY" => "ALLOY",
+        _ => {
+            if low.contains("horror") {
+                "HORROR"
+            } else if low.contains("essence") {
+                "ESS"
+            } else if low.contains("perfect transmute") {
+                "P.TRN"
+            } else if low.contains("greater augment") {
+                "G.AUG"
+            } else if low.contains("eldra") || low.contains("bloodvial") {
+                "ELDRA"
+            } else if low.contains("exalt") {
+                "EXALT"
+            } else if low.contains("desecrat") || low.contains("unveil") || low.contains("hide") {
+                "DESEC"
+            } else if low.contains("annul") {
+                "ANNUL"
+            } else if low.contains("chaos") {
+                "CHAOS"
+            } else {
+                "CRAFT"
+            }
+        }
+    }
+    .to_string()
+}
+
+/// Fast-sweep filter chips for the Craft Stash visual grid & CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CraftStashSweepFilter {
+    #[default]
+    All,
+    JunkSweep,
+    Craft,
+    TransmuteAug,
+    Essence,
+    ExaltOmen,
+    Desecrate,
+    AnnulChaos,
+    SellAsIs,
+}
+
+impl CraftStashSweepFilter {
+    pub fn matches(self, item: &CraftStashItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::JunkSweep => item.verdict == CraftVerdict::Junk,
+            Self::Craft => item.verdict == CraftVerdict::Craft,
+            Self::TransmuteAug => item.orb_bucket == OrbBucket::TransmuteAug,
+            Self::Essence => item.orb_bucket == OrbBucket::Essence,
+            Self::ExaltOmen => item.orb_bucket == OrbBucket::ExaltOmen,
+            Self::Desecrate => item.orb_bucket == OrbBucket::Desecrate,
+            Self::AnnulChaos => item.orb_bucket == OrbBucket::AnnulChaos,
+            Self::SellAsIs => item.verdict == CraftVerdict::Sell,
+        }
+    }
+
+    pub fn is_filtered(self) -> bool {
+        self != Self::All
+    }
+}
+
+/// Per-tab metadata stored in `craft_stash_sheet.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftStashTabMeta {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_grid_dim")]
+    pub grid: u32,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub craft: usize,
+    #[serde(default)]
+    pub sell: usize,
+    #[serde(default)]
+    pub junk: usize,
+}
+
+/// Live computed summary counts for one Craft Stash tab (accounting for `done_ids`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftTabSummary {
+    pub name: String,
+    pub grid: u32,
+    pub total: usize,
+    pub craft: usize,
+    pub sell: usize,
+    pub junk: usize,
+    pub done: usize,
+    pub pending_craft: usize,
+    pub pending_sell: usize,
+    pub pending_junk: usize,
+}
+
+/// One evaluated item from a Wisdom buyout stash tab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CraftStashItem {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub rarity: String,
+    #[serde(default)]
+    pub ilvl: u8,
+    #[serde(default)]
+    pub slot: String,
+    pub tab: String,
+    pub x: u32,
+    pub y: u32,
+    #[serde(default = "default_span")]
+    pub w: u32,
+    #[serde(default = "default_span")]
+    pub h: u32,
+    #[serde(default)]
+    pub price_tag: String,
+    pub verdict: CraftVerdict,
+    pub orb_bucket: OrbBucket,
+    #[serde(default)]
+    pub short_tag: String,
+    #[serde(default)]
+    pub as_is_d: f64,
+    #[serde(default)]
+    pub opt_ev_d: f64,
+    #[serde(default)]
+    pub net_gain_d: f64,
+    #[serde(default)]
+    pub step_cost_d: f64,
+    #[serde(default)]
+    pub best_move: String,
+    #[serde(default)]
+    pub top_kind: String,
+    #[serde(default)]
+    pub summary_line: String,
+    #[serde(default)]
+    pub item_text: String,
+}
+
+impl CraftStashItem {
+    /// Human-readable item title without duplicating the base name.
+    pub fn display_label(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.base.clone()
+        } else if self.base.trim().is_empty() || self.name.contains(&self.base) {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.base)
+        }
+    }
+
+    /// 1-based coordinate string with dimensions, e.g. `"C04,R02 (2x2)"`.
+    pub fn coord_label(&self) -> String {
+        format!(
+            "C{:02},R{:02} ({}x{})",
+            self.x + 1,
+            self.y + 1,
+            self.w.max(1),
+            self.h.max(1)
+        )
+    }
+
+    /// Compact 1-based coordinate string, e.g. `"C04R02"`.
+    pub fn coord_compact(&self) -> String {
+        format!("C{:02}R{:02}", self.x + 1, self.y + 1)
+    }
+
+    /// Validate and clamp `(x, y, w, h)` cell coordinates against `grid_dim`.
+    pub fn cell_bounds(&self, grid_dim: u32) -> Option<CellBounds> {
+        let dim = normalize_grid_dim(grid_dim);
+        if self.x >= dim || self.y >= dim {
+            return None;
+        }
+        let w = self.w.max(1).min(dim - self.x);
+        let h = self.h.max(1).min(dim - self.y);
+        Some(CellBounds {
+            x: self.x,
+            y: self.y,
+            w,
+            h,
+        })
+    }
+
+    /// Returns `true` if `(x, y)` lies inside `[0, normalize_grid_dim(grid_dim))`.
+    pub fn in_bounds(&self, grid_dim: u32) -> bool {
+        let dim = normalize_grid_dim(grid_dim);
+        self.x < dim && self.y < dim
+    }
+
+    /// Map `(x, y, w, h)` onto an arbitrary [`GridRect`] (e.g. 1440p PoE2 overlay grid).
+    pub fn tile_rect_in_grid(&self, grid_rect: GridRect, grid_dim: u32) -> PixelRect {
+        let dim = normalize_grid_dim(grid_dim) as f64;
+        let cell_w = grid_rect.width / dim;
+        let cell_h = grid_rect.height / dim;
+        let x0 = grid_rect.x + self.x as f64 * cell_w;
+        let y0 = grid_rect.y + self.y as f64 * cell_h;
+        let x1 = grid_rect.x + (self.x + self.w.max(1)) as f64 * cell_w;
+        let y1 = grid_rect.y + (self.y + self.h.max(1)) as f64 * cell_h;
+        PixelRect {
+            x: x0,
+            y: y0,
+            width: (x1 - x0).max(0.0),
+            height: (y1 - y0).max(0.0),
+        }
+    }
+
+    /// Map `(x, y, w, h)` onto a square UI canvas of `canvas_px × canvas_px` pixels.
+    pub fn tile_rect_in_canvas(
+        &self,
+        canvas_px: f32,
+        grid_dim: u32,
+        padding_px: f32,
+        min_px: f32,
+    ) -> (f32, f32, f32, f32) {
+        let dim = normalize_grid_dim(grid_dim) as f32;
+        let cell_px = canvas_px / dim;
+        let max_origin = (canvas_px - cell_px).max(0.0);
+        let tile_x = (self.x as f32 * cell_px + padding_px).min(max_origin);
+        let tile_y = (self.y as f32 * cell_px + padding_px).min(max_origin);
+        let tile_w = (self.w.max(1) as f32 * cell_px - 2.0 * padding_px).max(min_px);
+        let tile_h = (self.h.max(1) as f32 * cell_px - 2.0 * padding_px).max(min_px);
+        (tile_x, tile_y, tile_w, tile_h)
+    }
+}
+
+/// Top-level per-league `craft_stash_sheet.json` payload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CraftStashSheet {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub at_utc: String,
+    #[serde(default)]
+    pub league: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub chaos_per_div: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_rect: Option<GridRect>,
+    #[serde(default)]
+    pub tabs: HashMap<String, CraftStashTabMeta>,
+    #[serde(default)]
+    pub items: Vec<CraftStashItem>,
+    #[serde(default)]
+    pub done_ids: HashSet<String>,
+}
+
+impl CraftStashSheet {
+    pub fn parse_json(raw: &str) -> Result<Self> {
+        serde_json::from_str::<Self>(raw).context("invalid craft_stash_sheet.json")
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read craft stash sheet at {}", path.display()))?;
+        Self::parse_json(&raw)
+    }
+
+    pub fn load_for_league(root: &Path, league: &str) -> Option<Self> {
+        let path = craft_stash_sheet_path(root, league);
+        Self::load(&path).ok()
+    }
+
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_string_pretty(self)
+            .context("failed to serialize CraftStashSheet")?;
+        atomic_write_bytes(path, json.as_bytes())
+    }
+
+    pub fn effective_cpd(&self) -> f64 {
+        if self.chaos_per_div.is_finite() && self.chaos_per_div > 0.0 {
+            self.chaos_per_div
+        } else {
+            DEFAULT_CRAFT_STASH_CPD
+        }
+    }
+
+    pub fn merge_done_state(&mut self, done: &DoneState) {
+        for id in &done.done_ids {
+            self.done_ids.insert(id.clone());
+        }
+    }
+
+    /// Detect `12` vs `24` grid dimension for `tab` from tab metadata or item bounds.
+    pub fn grid_dim_for_tab(&self, tab: &str) -> u32 {
+        if let Some(meta) = self.tabs.get(tab)
+            && meta.grid > 0
+        {
+            return normalize_grid_dim(meta.grid);
+        }
+        let max_extent = self
+            .items
+            .iter()
+            .filter(|it| it.tab == tab)
+            .map(|it| (it.x + it.w.max(1)).max(it.y + it.h.max(1)))
+            .max()
+            .unwrap_or(DEFAULT_GRID_DIM);
+        if max_extent > DEFAULT_GRID_DIM {
+            QUAD_GRID_DIM
+        } else {
+            DEFAULT_GRID_DIM
+        }
+    }
+
+    /// Order tabs by undone `CRAFT` count descending, then undone `JUNK` descending,
+    /// then total items descending, then tab name ascending.
+    pub fn ordered_tabs(&self) -> Vec<String> {
+        let mut counts: HashMap<&str, (usize, usize, usize)> = HashMap::new();
+        for it in &self.items {
+            let entry = counts.entry(it.tab.as_str()).or_insert((0, 0, 0));
+            entry.2 += 1;
+            if !self.done_ids.contains(it.id.as_str()) {
+                match it.verdict {
+                    CraftVerdict::Craft => entry.0 += 1,
+                    CraftVerdict::Junk => entry.1 += 1,
+                    CraftVerdict::Sell => {}
+                }
+            }
+        }
+        let mut tabs: Vec<(&str, usize, usize, usize)> = counts
+            .into_iter()
+            .map(|(name, (craft, junk, total))| (name, craft, junk, total))
+            .collect();
+        tabs.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        tabs.into_iter().map(|(n, _, _, _)| n.to_string()).collect()
+    }
+
+    /// Resolve an optional tab filter (exact match first, then ASCII case-insensitive).
+    pub fn matching_tabs(&self, tab_filter: Option<&str>) -> Vec<String> {
+        let all = self.ordered_tabs();
+        let Some(filter) = tab_filter else {
+            return all;
+        };
+        let exact: Vec<String> = all.iter().filter(|t| t.as_str() == filter).cloned().collect();
+        if !exact.is_empty() {
+            exact
+        } else {
+            all.into_iter()
+                .filter(|t| t.eq_ignore_ascii_case(filter))
+                .collect()
+        }
+    }
+
+    /// Live summary counts for one tab.
+    pub fn tab_summary(&self, tab: &str) -> CraftTabSummary {
+        let grid = self.grid_dim_for_tab(tab);
+        let mut total = 0usize;
+        let mut craft = 0usize;
+        let mut sell = 0usize;
+        let mut junk = 0usize;
+        let mut done = 0usize;
+        let mut pending_craft = 0usize;
+        let mut pending_sell = 0usize;
+        let mut pending_junk = 0usize;
+
+        for it in self.items.iter().filter(|i| i.tab == tab) {
+            total += 1;
+            let is_done = self.done_ids.contains(&it.id);
+            if is_done {
+                done += 1;
+            }
+            match it.verdict {
+                CraftVerdict::Craft => {
+                    craft += 1;
+                    if !is_done {
+                        pending_craft += 1;
+                    }
+                }
+                CraftVerdict::Sell => {
+                    sell += 1;
+                    if !is_done {
+                        pending_sell += 1;
+                    }
+                }
+                CraftVerdict::Junk => {
+                    junk += 1;
+                    if !is_done {
+                        pending_junk += 1;
+                    }
+                }
+            }
+        }
+
+        CraftTabSummary {
+            name: tab.to_string(),
+            grid,
+            total,
+            craft,
+            sell,
+            junk,
+            done,
+            pending_craft,
+            pending_sell,
+            pending_junk,
+        }
+    }
+
+    /// Return all items belonging to `tab` in reading order `(y, x)`.
+    pub fn items_for_tab(&self, tab: &str) -> Vec<&CraftStashItem> {
+        let mut out: Vec<&CraftStashItem> =
+            self.items.iter().filter(|it| it.tab == tab).collect();
+        out.sort_by_key(|it| (it.y, it.x));
+        out
+    }
+
+    /// Undone items across all tabs (for sub-tab badge count).
+    pub fn pending_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|it| !self.done_ids.contains(&it.id))
+            .count()
+    }
+
+    /// Return all undone `JUNK` item IDs in `tab` (for 1-click "Mark All Junk Done").
+    pub fn undone_junk_ids_for_tab(&self, tab: &str) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|it| {
+                it.tab == tab
+                    && it.verdict == CraftVerdict::Junk
+                    && !self.done_ids.contains(&it.id)
+            })
+            .map(|it| it.id.clone())
+            .collect()
+    }
+
+    /// Select default inspector item for a tab: keep `current_id` if present in `tab`,
+    /// else pick the highest-net-gain undone `CRAFT` item, else first undone item, else first item.
+    pub fn select_default_item<'a>(
+        &'a self,
+        tab: &str,
+        current_id: Option<&str>,
+    ) -> Option<&'a CraftStashItem> {
+        let tab_items: Vec<&CraftStashItem> = self.items.iter().filter(|it| it.tab == tab).collect();
+        if let Some(id) = current_id
+            && let Some(found) = tab_items.iter().copied().find(|it| it.id == id)
+        {
+            return Some(found);
+        }
+        tab_items
+            .iter()
+            .copied()
+            .filter(|it| it.verdict == CraftVerdict::Craft && !self.done_ids.contains(&it.id))
+            .max_by(|a, b| a.net_gain_d.total_cmp(&b.net_gain_d))
+            .or_else(|| {
+                tab_items
+                    .iter()
+                    .copied()
+                    .find(|it| !self.done_ids.contains(&it.id))
+            })
+            .or_else(|| tab_items.first().copied())
+    }
+
+    /// Toggle `id` in `self.done_ids` in memory. Returns `true` if now done.
+    pub fn toggle_done_local(&mut self, id: &str) -> bool {
+        if self.done_ids.remove(id) {
+            false
+        } else {
+            self.done_ids.insert(id.to_string());
+            true
+        }
+    }
+
+    /// Mark all `ids` done in memory. Returns count newly inserted.
+    pub fn mark_batch_done_local(&mut self, ids: &[String]) -> usize {
+        let mut added = 0usize;
+        for id in ids {
+            if self.done_ids.insert(id.clone()) {
+                added += 1;
+            }
+        }
+        added
+    }
+}
+
+/// Toggle `id` in per-league `craft_stash_done.json` atomically.
+/// Returns `true` if `id` is now marked done, `false` if undone.
+pub fn toggle_craft_stash_done_atomic(root: &Path, league: &str, id: &str) -> Result<bool> {
+    let path = craft_stash_done_path(root, league);
+    DoneState::toggle_and_save(&path, id)
+}
+
+/// Mark a batch of item IDs done in per-league `craft_stash_done.json` atomically
+/// (e.g. 1-click "Mark All Junk Done" per tab). Returns the number of newly added IDs.
+pub fn mark_craft_stash_batch_done_atomic(
+    root: &Path,
+    league: &str,
+    ids: &[String],
+) -> Result<usize> {
+    let path = craft_stash_done_path(root, league);
+    let mut state = DoneState::load(&path)?;
+    let mut added = 0usize;
+    for id in ids {
+        if state.insert(id.clone()) {
+            added += 1;
+        }
+    }
+    if added > 0 || !path.exists() {
+        state.save_atomic(&path)?;
+    }
+    Ok(added)
+}
+
+/// Status returned by [`CraftStashCache::ensure_loaded`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CraftStashLoadStatus {
+    pub league_changed: bool,
+    pub config_reloaded: bool,
+    pub sheet_reloaded: bool,
+    pub done_reloaded: bool,
+}
+
+impl CraftStashLoadStatus {
+    pub fn any_changed(self) -> bool {
+        self.league_changed || self.config_reloaded || self.sheet_reloaded || self.done_reloaded
+    }
+}
+
+/// Mtime-cached loader combining `craft_stash_config.json`, `craft_stash_sheet.json`,
+/// and `craft_stash_done.json` for zero-I/O idle GPUI rendering.
+#[derive(Debug)]
+pub struct CraftStashCache {
+    poll_cooldown: Duration,
+    cached_league: String,
+    last_stat_check: Option<Instant>,
+    config_cache_key: Option<(PathBuf, Option<SystemTime>)>,
+    config: Option<CraftStashConfig>,
+    sheet_cache_key: Option<(PathBuf, Option<SystemTime>)>,
+    raw_sheet: Option<CraftStashSheet>,
+    done_cache_key: Option<(PathBuf, Option<SystemTime>)>,
+    done_state: DoneState,
+    merged_sheet: Option<CraftStashSheet>,
+}
+
+impl Default for CraftStashCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CraftStashCache {
+    pub fn new() -> Self {
+        Self::with_cooldown(DEFAULT_POLL_COOLDOWN)
+    }
+
+    pub fn with_cooldown(poll_cooldown: Duration) -> Self {
+        Self {
+            poll_cooldown,
+            cached_league: String::new(),
+            last_stat_check: None,
+            config_cache_key: None,
+            config: None,
+            sheet_cache_key: None,
+            raw_sheet: None,
+            done_cache_key: None,
+            done_state: DoneState::default(),
+            merged_sheet: None,
+        }
+    }
+
+    pub fn ensure_loaded(&mut self, root: &Path, league: &str, force: bool) -> CraftStashLoadStatus {
+        let league_changed = self.cached_league != league;
+        if !force
+            && !league_changed
+            && self
+                .last_stat_check
+                .is_some_and(|t| t.elapsed() < self.poll_cooldown)
+        {
+            return CraftStashLoadStatus::default();
+        }
+        self.cached_league = league.to_string();
+        self.last_stat_check = Some(Instant::now());
+
+        let mut status = CraftStashLoadStatus {
+            league_changed,
+            ..CraftStashLoadStatus::default()
+        };
+
+        // 1) craft_stash_config.json
+        let c_path = craft_stash_config_path(root, league);
+        let c_mtime = std::fs::metadata(&c_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let c_key = (c_path.clone(), c_mtime);
+        if force || self.config_cache_key.as_ref() != Some(&c_key) {
+            self.config_cache_key = Some(c_key);
+            self.config = if c_mtime.is_some() {
+                CraftStashConfig::load(&c_path).ok()
+            } else {
+                None
+            };
+            status.config_reloaded = true;
+        }
+
+        // 2) craft_stash_sheet.json
+        let s_path = craft_stash_sheet_path(root, league);
+        let s_mtime = std::fs::metadata(&s_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let s_key = (s_path.clone(), s_mtime);
+        if force || self.sheet_cache_key.as_ref() != Some(&s_key) {
+            self.sheet_cache_key = Some(s_key);
+            self.raw_sheet = if s_mtime.is_some() {
+                CraftStashSheet::load(&s_path).ok()
+            } else {
+                None
+            };
+            status.sheet_reloaded = true;
+        }
+
+        // 3) craft_stash_done.json
+        let d_path = craft_stash_done_path(root, league);
+        let d_mtime = std::fs::metadata(&d_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let d_key = (d_path.clone(), d_mtime);
+        if force || self.done_cache_key.as_ref() != Some(&d_key) {
+            self.done_cache_key = Some(d_key);
+            self.done_state = if d_mtime.is_some() {
+                DoneState::load(&d_path).unwrap_or_default()
+            } else {
+                DoneState::default()
+            };
+            status.done_reloaded = true;
+        }
+
+        if status.sheet_reloaded || status.done_reloaded {
+            self.rebuild_merged_sheet();
+        }
+
+        status
+    }
+
+    fn rebuild_merged_sheet(&mut self) {
+        self.merged_sheet = self.raw_sheet.clone().map(|mut sheet| {
+            sheet.merge_done_state(&self.done_state);
+            sheet
+        });
+    }
+
+    pub fn invalidate(&mut self) {
+        self.last_stat_check = None;
+        self.config_cache_key = None;
+        self.sheet_cache_key = None;
+        self.done_cache_key = None;
+    }
+
+    pub fn config(&self) -> Option<&CraftStashConfig> {
+        self.config.as_ref()
+    }
+
+    pub fn sheet(&self) -> Option<&CraftStashSheet> {
+        self.merged_sheet.as_ref()
+    }
+
+    pub fn done_state(&self) -> &DoneState {
+        &self.done_state
+    }
+
+    /// Optimistically toggle `id` in memory for 0ms UI responsiveness.
+    pub fn toggle_done_local(&mut self, id: &str) -> bool {
+        if let Some(ref mut sheet) = self.merged_sheet {
+            let added = sheet.toggle_done_local(id);
+            if added {
+                self.done_state.insert(id.to_string());
+            } else {
+                self.done_state.remove(id);
+            }
+            added
+        } else {
+            self.done_state.toggle(id)
+        }
+    }
+
+    /// Optimistically mark a batch of item IDs done in memory.
+    pub fn mark_batch_done_local(&mut self, ids: &[String]) -> usize {
+        let mut added = 0usize;
+        for id in ids {
+            if self.done_state.insert(id.clone()) {
+                added += 1;
+            }
+        }
+        if let Some(ref mut sheet) = self.merged_sheet {
+            sheet.mark_batch_done_local(ids);
+        }
+        added
+    }
+
+    /// Toggle `id` in memory AND atomically persist `craft_stash_done.json`.
+    pub fn toggle_done_and_persist(
+        &mut self,
+        root: &Path,
+        league: &str,
+        id: &str,
+    ) -> Result<bool> {
+        let now_done = self.toggle_done_local(id);
+        let d_path = craft_stash_done_path(root, league);
+        self.done_state.save_atomic(&d_path)?;
+        let d_mtime = std::fs::metadata(&d_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        self.done_cache_key = Some((d_path, d_mtime));
+        Ok(now_done)
+    }
+
+    /// Mark `ids` done in memory AND atomically persist `craft_stash_done.json`.
+    pub fn mark_batch_done_and_persist(
+        &mut self,
+        root: &Path,
+        league: &str,
+        ids: &[String],
+    ) -> Result<usize> {
+        let added = self.mark_batch_done_local(ids);
+        let d_path = craft_stash_done_path(root, league);
+        self.done_state.save_atomic(&d_path)?;
+        let d_mtime = std::fs::metadata(&d_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        self.done_cache_key = Some((d_path, d_mtime));
+        Ok(added)
+    }
+}

@@ -11,6 +11,7 @@ use crate::state::HudTheme;
 use poe2_merchant::{DoneState, RepriceAction, reprice_done_path, tile_rect_in_grid};
 use std::path::Path;
 
+pub use crate::craft_stash::{build_craft_stash_overlay_frame, load_craft_stash_sheet};
 pub use poe2_merchant::{
     DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y, GridRect, RepriceItem,
     RepriceSheet, RepriceTabMeta, ordered_tabs, reprice_sheet_path,
@@ -110,7 +111,7 @@ pub fn build_reprice_scene(
     }
 
     let summary_line = format!(
-        "REPRICE · Tab \"{tab_name}\" ({}/{}) · {cut_cnt} CUT · {raise_cnt} RAISE · {hold_cnt} HOLD · Alt+R next · Esc clear",
+        "REPRICE · Tab \"{tab_name}\" ({}/{}) · {cut_cnt} CUT · {raise_cnt} RAISE · {hold_cnt} HOLD · F6 next · Esc clear",
         tab_idx + 1,
         tab_count.max(1)
     );

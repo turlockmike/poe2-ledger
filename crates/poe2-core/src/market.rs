@@ -659,6 +659,24 @@ pub struct TradeQuote {
     pub sampled_prices: Vec<f64>,
 }
 
+/// One item fetched from a public account buyout stash search on Trade2
+/// (e.g. Wisdom-priced Craft Stash tabs at `997`/`998`/`999 wisdom`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeStashEntry {
+    pub id: String,
+    pub tab: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub price_tag: String,
+    pub name: String,
+    pub base_type: String,
+    pub rarity: String,
+    pub ilvl: u8,
+    pub item_text: String,
+}
+
 pub struct TradeClient {
     agent: ureq::Agent,
     state: Mutex<TradeState>,
@@ -913,6 +931,216 @@ impl TradeClient {
         Ok(Some(quote))
     }
 
+    /// Fetch all items listed by `account` in `league` at exact buyout prices in `prices`
+    /// for `currency` (e.g. `currency = "wisdom"`, `prices = &[997, 998, 999]`).
+    ///
+    /// Deduplicates by item ID across price queries, respects `x-rate-limit-ip` /
+    /// `x-rate-limit-ip-state` / `retry-after`, and fetches full item JSONs in batches of 10.
+    pub fn fetch_account_buyout_stash(
+        &self,
+        league: &str,
+        account: &str,
+        currency: &str,
+        prices: &[u32],
+    ) -> anyhow::Result<Vec<TradeStashEntry>> {
+        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
+        const MIN_FETCH_PACE: Duration = Duration::from_millis(650);
+
+        let acct = account.trim();
+        if acct.is_empty() {
+            anyhow::bail!("Trade2 buyout stash scan requires a non-empty account name");
+        }
+        let curr = if currency.trim().is_empty() {
+            "wisdom"
+        } else {
+            currency.trim()
+        };
+        if prices.is_empty() {
+            anyhow::bail!("Trade2 buyout stash scan requires at least one buyout price");
+        }
+
+        let search_url = format!(
+            "{}/api/trade2/search/poe2/{}",
+            Self::BASE,
+            url_encode(league)
+        );
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out: Vec<TradeStashEntry> = Vec::new();
+
+        for &price in prices {
+            let query_body = serde_json::json!({
+                "query": {
+                    "status": { "option": "any" },
+                    "filters": {
+                        "trade_filters": {
+                            "filters": {
+                                "account": { "input": acct },
+                                "price": {
+                                    "option": curr,
+                                    "min": price,
+                                    "max": price
+                                }
+                            }
+                        }
+                    }
+                },
+                "sort": { "price": "asc" }
+            });
+
+            let sjson = self.post_search_with_backoff(&search_url, &query_body, BATCH_MAX_WAIT)?;
+            let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let fresh_ids: Vec<String> = sjson
+                .get("result")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|id| seen_ids.insert((*id).to_string()))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            for chunk in fresh_ids.chunks(10) {
+                let fetch_url = format!(
+                    "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
+                    Self::BASE,
+                    chunk.join(",")
+                );
+                let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
+                if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
+                    for entry in res {
+                        if let Some(parsed) = parse_trade2_stash_entry(entry) {
+                            out.push(parsed);
+                        }
+                    }
+                }
+                std::thread::sleep(MIN_FETCH_PACE);
+            }
+        }
+
+        Ok(out)
+    }
+
+    fn post_search_with_backoff(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        max_wait: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        for attempt in 0..2 {
+            let wait = self.state.lock().unwrap().search_limit.wait_needed();
+            if wait > max_wait {
+                anyhow::bail!("trade search rate limit wait {:?} exceeds max", wait);
+            }
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            self.state.lock().unwrap().search_limit.record_hit();
+            let mut resp = self
+                .agent
+                .post(url)
+                .header("Accept", "application/json")
+                .send_json(body)?;
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(hdr) = resp
+                    .headers()
+                    .get("x-rate-limit-ip")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    st.search_limit.update_from_header(hdr);
+                }
+                if let Some(shdr) = resp
+                    .headers()
+                    .get("x-rate-limit-ip-state")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    st.search_limit.update_from_state_header(shdr);
+                }
+            }
+            let status = resp.status().as_u16();
+            if status == 429 {
+                let retry_s = parse_retry_after_secs(
+                    resp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
+                )
+                .unwrap_or(10);
+                let dur = Duration::from_secs(retry_s);
+                self.state.lock().unwrap().search_limit.block_for(dur);
+                if attempt == 0 && dur <= max_wait {
+                    std::thread::sleep(dur + Duration::from_millis(250));
+                    continue;
+                }
+                anyhow::bail!("trade search rate limited (429), retry after {retry_s}s");
+            }
+            if !(200..300).contains(&status) {
+                anyhow::bail!("trade search HTTP {status}");
+            }
+            return Ok(resp.body_mut().read_json()?);
+        }
+        anyhow::bail!("trade search failed after retry")
+    }
+
+    fn get_fetch_with_backoff(
+        &self,
+        url: &str,
+        max_wait: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
+        for attempt in 0..2 {
+            let wait = self.state.lock().unwrap().fetch_limit.wait_needed();
+            if wait > max_wait {
+                anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", wait);
+            }
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            self.state.lock().unwrap().fetch_limit.record_hit();
+            let mut resp = self
+                .agent
+                .get(url)
+                .header("Accept", "application/json")
+                .call()?;
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(hdr) = resp
+                    .headers()
+                    .get("x-rate-limit-ip")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    st.fetch_limit.update_from_header(hdr);
+                }
+                if let Some(shdr) = resp
+                    .headers()
+                    .get("x-rate-limit-ip-state")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    st.fetch_limit.update_from_state_header(shdr);
+                }
+            }
+            let status = resp.status().as_u16();
+            if status == 429 {
+                let retry_s = parse_retry_after_secs(
+                    resp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
+                )
+                .unwrap_or(10);
+                let dur = Duration::from_secs(retry_s);
+                self.state.lock().unwrap().fetch_limit.block_for(dur);
+                if attempt == 0 && dur <= max_wait {
+                    std::thread::sleep(dur + Duration::from_millis(250));
+                    continue;
+                }
+                anyhow::bail!("trade fetch rate limited (429), retry after {retry_s}s");
+            }
+            if !(200..300).contains(&status) {
+                anyhow::bail!("trade fetch HTTP {status}");
+            }
+            return Ok(resp.body_mut().read_json()?);
+        }
+        anyhow::bail!("trade fetch failed after retry")
+    }
+
     fn ensure_static_currencies(&self) {
         if !self.state.lock().unwrap().static_currencies.is_empty() {
             return;
@@ -1015,6 +1243,405 @@ pub fn url_encode(s: &str) -> String {
     out
 }
 
+/// Strip GGG Trade2 inline bracket markup (`[Term]` -> `Term`, `[Key|Display]` -> `Display`)
+/// and `<<set:...>>` localization tags.
+pub fn clean_poe2_trade_markup(raw: &str) -> String {
+    // Strip leading <<...>> tags if present
+    let mut s = raw.trim();
+    while let Some(rest) = s.strip_prefix("<<") {
+        if let Some(end) = rest.find(">>") {
+            s = rest[end + 2..].trim_start();
+        } else {
+            break;
+        }
+    }
+
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '['
+            && let Some(close_rel) = chars[i + 1..].iter().position(|&c| c == ']')
+        {
+            let inner: String = chars[i + 1..i + 1 + close_rel].iter().collect();
+            if let Some((_, display)) = inner.rsplit_once('|') {
+                out.push_str(display);
+            } else {
+                out.push_str(&inner);
+            }
+            i += close_rel + 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn infer_item_class_from_trade2(item: &serde_json::Value, base_type: &str) -> Option<String> {
+    if let Some(ext) = item.get("extended") {
+        let cat = ext.get("category").and_then(|v| v.as_str()).unwrap_or("");
+        let sub = ext
+            .get("subcategories")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let mapped = match (cat, sub) {
+            ("armour", "boots") => Some("Boots"),
+            ("armour", "gloves") => Some("Gloves"),
+            ("armour", "helmet") => Some("Helmets"),
+            ("armour", "chest") => Some("Body Armours"),
+            ("armour", "shield") => Some("Shields"),
+            ("armour", "buckler") => Some("Bucklers"),
+            ("armour", "focus") => Some("Foci"),
+            ("armour", "quiver") => Some("Quivers"),
+            ("accessories", "ring") => Some("Rings"),
+            ("accessories", "amulet") => Some("Amulets"),
+            ("accessories", "belt") => Some("Belts"),
+            ("jewels", _) => Some("Jewels"),
+            ("weapons", "wand") => Some("Wands"),
+            ("weapons", "sceptre") => Some("Sceptres"),
+            ("weapons", "staff") => Some("Staves"),
+            ("weapons", "warstaff") | ("weapons", "quarterstaff") => Some("Quarterstaves"),
+            ("weapons", "bow") => Some("Bows"),
+            ("weapons", "crossbow") => Some("Crossbows"),
+            ("weapons", "spear") => Some("Spears"),
+            ("weapons", "onemace") => Some("One Hand Maces"),
+            ("weapons", "twomace") => Some("Two Hand Maces"),
+            ("weapons", "onesword") => Some("One Hand Swords"),
+            ("weapons", "twosword") => Some("Two Hand Swords"),
+            ("weapons", "oneaxe") => Some("One Hand Axes"),
+            ("weapons", "twoaxe") => Some("Two Hand Axes"),
+            ("weapons", "dagger") => Some("Daggers"),
+            ("weapons", "claw") => Some("Claws"),
+            ("weapons", "flail") => Some("Flails"),
+            ("weapons", "talisman") => Some("Talismans"),
+            _ => None,
+        };
+        if let Some(cls) = mapped {
+            return Some(cls.to_string());
+        }
+    }
+
+    // Check first empty-values property (e.g., "Quarterstaff", "Bow", "Wand", "Crossbow")
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array())
+        && let Some(first) = props.first()
+        && first
+            .get("values")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.is_empty())
+        && let Some(raw_name) = first.get("name").and_then(|v| v.as_str())
+    {
+        let cleaned = clean_poe2_trade_markup(raw_name);
+        let mapped = match cleaned.to_ascii_lowercase().as_str() {
+            "wand" | "wands" => Some("Wands"),
+            "sceptre" | "sceptres" => Some("Sceptres"),
+            "staff" | "staves" => Some("Staves"),
+            "quarterstaff" | "quarterstaves" => Some("Quarterstaves"),
+            "bow" | "bows" => Some("Bows"),
+            "crossbow" | "crossbows" => Some("Crossbows"),
+            "spear" | "spears" => Some("Spears"),
+            "one hand mace" | "one-hand mace" | "one hand maces" => Some("One Hand Maces"),
+            "two hand mace" | "two-hand mace" | "two hand maces" => Some("Two Hand Maces"),
+            "one hand sword" | "one-hand sword" | "one hand swords" => Some("One Hand Swords"),
+            "two hand sword" | "two-hand sword" | "two hand swords" => Some("Two Hand Swords"),
+            "one hand axe" | "one-hand axe" | "one hand axes" => Some("One Hand Axes"),
+            "two hand axe" | "two-hand axe" | "two hand axes" => Some("Two Hand Axes"),
+            "dagger" | "daggers" => Some("Daggers"),
+            "claw" | "claws" => Some("Claws"),
+            "flail" | "flails" => Some("Flails"),
+            "talisman" | "talismans" => Some("Talismans"),
+            _ => None,
+        };
+        if let Some(cls) = mapped {
+            return Some(cls.to_string());
+        }
+    }
+
+    // Fallback to embedded PoE2 1.0 base items database
+    if let Some(spec) = poe2_craft_solver::lookup_base(base_type)
+        && !spec.item_class.trim().is_empty()
+    {
+        return Some(spec.item_class.clone());
+    }
+
+    None
+}
+
+fn trade2_rarity_str(item: &serde_json::Value) -> String {
+    if let Some(r) = item.get("rarity").and_then(|v| v.as_str())
+        && !r.trim().is_empty()
+    {
+        return r.trim().to_string();
+    }
+    match item.get("frameType").and_then(|v| v.as_u64()) {
+        Some(0) => "Normal".to_string(),
+        Some(1) => "Magic".to_string(),
+        Some(2) => "Rare".to_string(),
+        Some(3) => "Unique".to_string(),
+        _ => "Rare".to_string(),
+    }
+}
+
+fn format_trade2_property(prop: &serde_json::Value) -> Option<String> {
+    let raw_name = prop.get("name").and_then(|v| v.as_str())?;
+    let name = clean_poe2_trade_markup(raw_name);
+    let values = prop.get("values").and_then(|v| v.as_array())?;
+    if values.is_empty() {
+        return None;
+    }
+
+    let mut formatted_vals = Vec::with_capacity(values.len());
+    for entry in values {
+        let Some(arr) = entry.as_array() else {
+            continue;
+        };
+        let Some(val_str) = arr.first().and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let aug = arr.get(1).and_then(|v| v.as_u64()).unwrap_or(0) != 0;
+        if aug && !val_str.contains("(augmented)") {
+            formatted_vals.push(format!("{val_str} (augmented)"));
+        } else {
+            formatted_vals.push(val_str.to_string());
+        }
+    }
+    if formatted_vals.is_empty() {
+        return None;
+    }
+
+    if name.contains("{0}") {
+        let mut rendered = name;
+        for (idx, v) in formatted_vals.iter().enumerate() {
+            rendered = rendered.replace(&format!("{{{idx}}}"), v);
+        }
+        Some(rendered)
+    } else {
+        let clean_label = name.trim_end_matches(':');
+        Some(format!("{clean_label}: {}", formatted_vals.join(", ")))
+    }
+}
+
+fn append_mod_lines(
+    sections: &mut Vec<Vec<String>>,
+    item: &serde_json::Value,
+    key: &str,
+    suffix: Option<&str>,
+) {
+    let Some(arr) = item.get(key).and_then(|v| v.as_array()) else {
+        return;
+    };
+    let mut lines = Vec::new();
+    for m in arr {
+        let Some(raw) = m.as_str() else {
+            continue;
+        };
+        for sub in raw.lines() {
+            let cleaned = clean_poe2_trade_markup(sub);
+            if cleaned.is_empty() {
+                continue;
+            }
+            if let Some(tag) = suffix {
+                if cleaned.ends_with(tag) {
+                    lines.push(cleaned);
+                } else {
+                    lines.push(format!("{cleaned} {tag}"));
+                }
+            } else {
+                lines.push(cleaned);
+            }
+        }
+    }
+    if !lines.is_empty() {
+        sections.push(lines);
+    }
+}
+
+/// Convert a GGG Trade2 `result[i].item` JSON object into canonical PoE2 item text
+/// compatible with `poe2_craft_solver::parse_poe2_item` and the Craft Lab UI.
+pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
+    let rarity = trade2_rarity_str(item);
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .unwrap_or_default();
+    let type_line = item
+        .get("typeLine")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .unwrap_or_default();
+    let base_type = item
+        .get("baseType")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| type_line.clone());
+
+    let mut sections: Vec<Vec<String>> = Vec::new();
+
+    // 1) Header section
+    let mut header = Vec::new();
+    if let Some(cls) = infer_item_class_from_trade2(item, &base_type) {
+        header.push(format!("Item Class: {cls}"));
+    }
+    header.push(format!("Rarity: {rarity}"));
+    if !name.is_empty() {
+        header.push(name);
+        if !base_type.is_empty() {
+            header.push(base_type);
+        }
+    } else if !type_line.is_empty() {
+        header.push(type_line);
+    } else if !base_type.is_empty() {
+        header.push(base_type);
+    }
+    sections.push(header);
+
+    // 2) Properties (Quality, Defences, Weapon DPS, Spirit, Block)
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        let mut prop_lines = Vec::new();
+        for prop in props {
+            if let Some(line) = format_trade2_property(prop) {
+                prop_lines.push(line);
+            }
+        }
+        if !prop_lines.is_empty() {
+            sections.push(prop_lines);
+        }
+    }
+
+    // 3) Sockets
+    if let Some(sockets) = item.get("sockets").and_then(|v| v.as_array())
+        && !sockets.is_empty()
+    {
+        let s_str = vec!["S"; sockets.len()].join(" ");
+        sections.push(vec![format!("Sockets: {s_str}")]);
+    }
+
+    // 4) Item Level
+    if let Some(ilvl) = item.get("ilvl").and_then(|v| v.as_u64())
+        && ilvl > 0
+    {
+        sections.push(vec![format!("Item Level: {ilvl}")]);
+    }
+
+    // 5) Mod sections in canonical PoE2 order
+    append_mod_lines(&mut sections, item, "implicitMods", Some("(implicit)"));
+    append_mod_lines(&mut sections, item, "runeMods", Some("(rune)"));
+    append_mod_lines(&mut sections, item, "fracturedMods", Some("(fractured)"));
+    append_mod_lines(&mut sections, item, "desecratedMods", Some("(desecrated)"));
+    append_mod_lines(&mut sections, item, "craftedMods", Some("(crafted)"));
+    append_mod_lines(&mut sections, item, "explicitMods", None);
+
+    // 6) Footer flags
+    let mut footer = Vec::new();
+    if item
+        .get("fractured")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        footer.push("Fractured Item".to_string());
+    }
+    if item
+        .get("corrupted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        footer.push("Corrupted".to_string());
+    }
+    if !footer.is_empty() {
+        sections.push(footer);
+    }
+
+    sections
+        .into_iter()
+        .map(|lines| lines.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n--------\n")
+}
+
+/// Parse one element of a Trade2 `/api/trade2/fetch` `result` array into a [`TradeStashEntry`].
+pub fn parse_trade2_stash_entry(entry: &serde_json::Value) -> Option<TradeStashEntry> {
+    let id = entry.get("id").and_then(|v| v.as_str())?.to_string();
+    let item = entry.get("item")?;
+    let listing = entry.get("listing");
+    let stash = listing.and_then(|l| l.get("stash"));
+
+    let tab = stash
+        .and_then(|s| s.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Stash")
+        .to_string();
+    let x = stash
+        .and_then(|s| s.get("x"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let y = stash
+        .and_then(|s| s.get("y"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let w = item
+        .get("w")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+    let h = item
+        .get("h")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+
+    let price_tag = listing
+        .and_then(|l| l.get("price"))
+        .and_then(|p| {
+            let amt = p.get("amount")?.as_f64()?;
+            let cur = p.get("currency")?.as_str()?;
+            if (amt - amt.round()).abs() < 1e-6 {
+                Some(format!("{} {cur}", amt.round() as i64))
+            } else {
+                Some(format!("{amt} {cur}"))
+            }
+        })
+        .unwrap_or_default();
+
+    let rarity = trade2_rarity_str(item);
+    let name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .unwrap_or_default();
+    let type_line = item
+        .get("typeLine")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .unwrap_or_default();
+    let base_type = item
+        .get("baseType")
+        .and_then(|v| v.as_str())
+        .map(clean_poe2_trade_markup)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(type_line);
+    let ilvl = item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+    let item_text = format_trade2_item_text(item);
+
+    Some(TradeStashEntry {
+        id,
+        tab,
+        x,
+        y,
+        w,
+        h,
+        price_tag,
+        name,
+        base_type,
+        rarity,
+        ilvl,
+        item_text,
+    })
+}
+
 #[cfg(test)]
 mod rate_state_tests {
     use super::*;
@@ -1032,5 +1659,94 @@ mod rate_state_tests {
         b2.update_from_header("5:10:60");
         b2.update_from_state_header("5:10:30");
         assert!(b2.wait_needed() >= Duration::from_secs(30));
+    }
+
+    #[test]
+    fn trade2_json_converts_to_canonical_poe2_item_text_and_parses() {
+        let entry = serde_json::json!({
+            "id": "abc123",
+            "listing": {
+                "stash": { "name": "WisdomCraft", "x": 4, "y": 2 },
+                "price": { "amount": 999, "currency": "wisdom" }
+            },
+            "item": {
+                "w": 2,
+                "h": 2,
+                "ilvl": 82,
+                "frameType": 2,
+                "rarity": "Rare",
+                "name": "Ghoul Stride",
+                "typeLine": "Sekhema Sandals",
+                "baseType": "Sekhema Sandals",
+                "corrupted": false,
+                "fractured": true,
+                "sockets": [{ "group": 0 }, { "group": 1 }],
+                "properties": [
+                    { "name": "Quality", "values": [["+20%", 1]] },
+                    { "name": "[Energy Shield]", "values": [["245", 1]] }
+                ],
+                "implicitMods": ["+10 to [Intelligence]"],
+                "runeMods": ["20% increased [Energy Shield]"],
+                "fracturedMods": ["35% increased Movement Speed"],
+                "desecratedMods": ["+42% to Fire [Resistance|Resistance]"],
+                "craftedMods": ["+18 to Intelligence"],
+                "explicitMods": ["+48 to maximum [Energy Shield]"],
+                "extended": {
+                    "category": "armour",
+                    "subcategories": ["boots"]
+                }
+            }
+        });
+
+        let parsed_entry = parse_trade2_stash_entry(&entry).expect("parse stash entry");
+        assert_eq!(parsed_entry.id, "abc123");
+        assert_eq!(parsed_entry.tab, "WisdomCraft");
+        assert_eq!((parsed_entry.x, parsed_entry.y, parsed_entry.w, parsed_entry.h), (4, 2, 2, 2));
+        assert_eq!(parsed_entry.price_tag, "999 wisdom");
+        assert_eq!(parsed_entry.ilvl, 82);
+
+        let txt = &parsed_entry.item_text;
+        assert!(txt.contains("Item Class: Boots"), "txt:\n{txt}");
+        assert!(txt.contains("Rarity: Rare"), "txt:\n{txt}");
+        assert!(txt.contains("Ghoul Stride\nSekhema Sandals"), "txt:\n{txt}");
+        assert!(txt.contains("Quality: +20% (augmented)"), "txt:\n{txt}");
+        assert!(txt.contains("Energy Shield: 245 (augmented)"), "txt:\n{txt}");
+        assert!(txt.contains("Sockets: S S"), "txt:\n{txt}");
+        assert!(txt.contains("Item Level: 82"), "txt:\n{txt}");
+        assert!(txt.contains("+10 to Intelligence (implicit)"), "txt:\n{txt}");
+        assert!(txt.contains("20% increased Energy Shield (rune)"), "txt:\n{txt}");
+        assert!(txt.contains("35% increased Movement Speed (fractured)"), "txt:\n{txt}");
+        assert!(txt.contains("+42% to Fire Resistance (desecrated)"), "txt:\n{txt}");
+        assert!(txt.contains("+18 to Intelligence (crafted)"), "txt:\n{txt}");
+        assert!(txt.contains("+48 to maximum Energy Shield"), "txt:\n{txt}");
+        assert!(txt.contains("Fractured Item"), "txt:\n{txt}");
+
+        // Round-trip through poe2-craft-solver parser to verify 100% compatibility
+        let item = poe2_craft_solver::parse_poe2_item(txt, &poe2_craft_solver::Poe2Db::empty())
+            .expect("solver parses Trade2 formatted text");
+        assert_eq!(item.slot_key, "Boots (INT)");
+        assert_eq!(item.ilvl, 82);
+        assert_eq!(item.quality, 20);
+        assert_eq!(item.sockets, 2);
+        assert!(item.fractured_item);
+        assert!(!item.corrupted);
+    }
+
+    #[test]
+    fn trade2_magic_and_corrupted_items_preserve_type_line_and_flags() {
+        let item_json = serde_json::json!({
+            "ilvl": 81,
+            "frameType": 1,
+            "name": "",
+            "typeLine": "Cheetah's Sekhema Sandals of the Fox",
+            "baseType": "Sekhema Sandals",
+            "corrupted": true,
+            "explicitMods": ["30% increased Movement Speed", "+22 to Dexterity"],
+            "extended": { "category": "armour", "subcategories": ["boots"] }
+        });
+        let txt = format_trade2_item_text(&item_json);
+        assert!(txt.contains("Rarity: Magic"));
+        assert!(txt.contains("Cheetah's Sekhema Sandals of the Fox"));
+        assert!(txt.contains("Corrupted"));
     }
 }

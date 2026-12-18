@@ -5,6 +5,7 @@
 
 mod craft_sim;
 mod craft_solve;
+mod craft_stash;
 mod featurize;
 mod history;
 mod merchant;
@@ -16,6 +17,7 @@ use craft_sim::{
     run_sweetspot,
 };
 use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
+use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
 use merchant::{MerchantArgs, run_merchant};
@@ -144,6 +146,8 @@ enum Cmd {
     Funnel(FunnelArgs),
     /// Inspect persisted Craft Lab solve history (`craft_history.jsonl`) for a league.
     History(HistoryArgs),
+    /// Inspect Craft Stash (Wisdom-priced tabs): 12x12/24x24 ASCII map (C/S/J) + ranked craft triage.
+    CraftStash(CraftStashArgs),
     /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
     Featurize(FeaturizeArgs),
 }
@@ -501,6 +505,11 @@ fn main() -> Result<()> {
         Cmd::History(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_history(&args, &lg, explicit_state_dir.as_deref())?;
+            print_output(&out);
+        }
+        Cmd::CraftStash(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_craft_stash(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
         Cmd::Featurize(args) => {
@@ -906,6 +915,42 @@ mod tests {
             Cmd::Featurize(args) => {
                 assert_eq!(args.mode, featurize::FeaturizeModeArg::Projected);
                 assert_eq!(args.league.as_deref(), Some("conquerors_of_wraeclast"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_craft_stash_args_flags() {
+        let cli = Cli::try_parse_from([
+            "pcb",
+            "craft-stash",
+            "--refresh",
+            "--account",
+            "TestExile#1234",
+            "--currency",
+            "wisdom",
+            "--prices",
+            "997,998,999",
+            "--tab",
+            "Wisdom1",
+            "--filter",
+            "craft",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb craft-stash");
+        match cli.cmd {
+            Cmd::CraftStash(args) => {
+                assert!(args.refresh);
+                assert_eq!(args.account.as_deref(), Some("TestExile#1234"));
+                assert_eq!(args.currency.as_deref(), Some("wisdom"));
+                assert_eq!(args.prices.as_deref(), Some("997,998,999"));
+                assert_eq!(args.tab.as_deref(), Some("Wisdom1"));
+                assert_eq!(args.filter, craft_stash::CraftStashFilterArg::Craft);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }

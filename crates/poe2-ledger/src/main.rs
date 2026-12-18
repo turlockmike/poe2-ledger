@@ -22,6 +22,8 @@ mod gpui_charts;
 #[cfg(windows)]
 mod gpui_craft_lab;
 #[cfg(windows)]
+mod gpui_craft_stash;
+#[cfg(windows)]
 mod gpui_ledger;
 #[cfg(windows)]
 mod gpui_maps;
@@ -667,6 +669,7 @@ fn run_hud_worker(
 
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::new(ScanKey::parse(&engine.settings.scan_key));
+    keys.enable_global_hotkeys(false);
     let mut win_tracker = WindowTracker::new();
     let mut capturer = GdiCapturer::new();
     let mut hud: Option<CompositionHud> = None;
@@ -689,6 +692,9 @@ fn run_hud_worker(
     let mut poe2db_cache: Option<(PathBuf, std::time::SystemTime, Poe2Db)> = None;
     let mut reprice_tab_idx: Option<usize> = None;
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
+    let mut craft_stash_tab_idx: Option<usize> = None;
+    let mut craft_stash_panel_rect: Option<poe2_core::models::PixelBox> = None;
+    let craft_stash_scan_in_flight = Arc::new(AtomicBool::new(false));
     let settings_path = state_dir.join("settings.json");
 
     tracing::info!(
@@ -960,6 +966,116 @@ fn run_hud_worker(
                         tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");
                     }
                 }
+                WebCmd::ScanCraftStash => {
+                    if craft_stash_scan_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.craft_stash_scanning = true;
+                            snap.craft_stash_status = Some("Scanning Wisdom tabs...".into());
+                        }
+                        let trade_bg = Arc::clone(&trade);
+                        let snap_bg = Arc::clone(&web_snap);
+                        let flag_bg = Arc::clone(&craft_stash_scan_in_flight);
+                        let opts = poe2_core::craft_stash::CraftStashScanOptions {
+                            league: league.clone(),
+                            state_dir: state_dir.clone(),
+                            data_dir: data_dir.clone(),
+                            account_override: None,
+                            currency_override: None,
+                            prices_override: None,
+                        };
+                        let spawn_res = std::thread::Builder::new()
+                            .name("poe2-craft-stash-scan".into())
+                            .spawn(move || {
+                                let _guard = AtomicFlagGuard {
+                                    flag: flag_bg,
+                                    value_on_drop: false,
+                                };
+                                let result = poe2_core::craft_stash::run_craft_stash_scan(
+                                    &opts,
+                                    Some(&trade_bg),
+                                );
+                                if let Ok(mut snap) = snap_bg.lock() {
+                                    snap.craft_stash_scanning = false;
+                                    snap.craft_stash_seq = snap.craft_stash_seq.wrapping_add(1);
+                                    match result {
+                                        Ok(sheet) => {
+                                            let c = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| {
+                                                    i.verdict == poe2_merchant::CraftVerdict::Craft
+                                                })
+                                                .count();
+                                            let s = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| {
+                                                    i.verdict == poe2_merchant::CraftVerdict::Sell
+                                                })
+                                                .count();
+                                            let j = sheet
+                                                .items
+                                                .iter()
+                                                .filter(|i| {
+                                                    i.verdict == poe2_merchant::CraftVerdict::Junk
+                                                })
+                                                .count();
+                                            let msg = format!(
+                                                "Scanned {} items ({c} CRAFT · {s} SELL · {j} JUNK)",
+                                                sheet.items.len()
+                                            );
+                                            tracing::info!(
+                                                items = sheet.items.len(),
+                                                craft = c,
+                                                sell = s,
+                                                junk = j,
+                                                "Wisdom Craft Stash scan completed"
+                                            );
+                                            snap.craft_stash_status = Some(msg);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "Wisdom Craft Stash scan failed"
+                                            );
+                                            snap.craft_stash_status =
+                                                Some(format!("Scan failed: {e}"));
+                                        }
+                                    }
+                                }
+                            });
+                        if let Err(e) = spawn_res {
+                            tracing::warn!(error = %e, "failed to spawn craft stash scan thread");
+                            craft_stash_scan_in_flight.store(false, Ordering::Release);
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.craft_stash_scanning = false;
+                                snap.craft_stash_status =
+                                    Some(format!("Scan thread error: {e}"));
+                            }
+                        }
+                    }
+                }
+                WebCmd::ToggleCraftStashDone { id } => {
+                    if let Err(e) =
+                        poe2_merchant::toggle_craft_stash_done_atomic(&state_dir, &league, &id)
+                    {
+                        tracing::warn!(error = %e, id = %id, "failed to save craft_stash_done.json");
+                    }
+                }
+                WebCmd::MarkCraftStashBatchDone { ids } => {
+                    if let Err(e) = poe2_merchant::mark_craft_stash_batch_done_atomic(
+                        &state_dir, &league, &ids,
+                    ) {
+                        tracing::warn!(
+                            error = %e,
+                            count = ids.len(),
+                            "failed to batch-save craft_stash_done.json"
+                        );
+                    }
+                }
                 WebCmd::SetHudPob2Mode(on) => {
                     hud_pob2_upgrade_enabled = on;
                     tracing::info!(
@@ -985,6 +1101,7 @@ fn run_hud_worker(
         let current_win = win_tracker.poll();
         let poe_attached = current_win.is_some();
         let poe_in_front = current_win.as_ref().is_some_and(|w| w.in_front);
+        keys.sync_global_hotkeys(poe_in_front && enabled);
 
         if let Some(ref win) = current_win {
             if !last_seen_win {
@@ -1123,6 +1240,8 @@ fn run_hud_worker(
                 HotkeyAction::CycleRepriceOverlay
                     if poe_in_front && enabled =>
                 {
+                    craft_stash_tab_idx = None;
+                    craft_stash_panel_rect = None;
                     if let Some(ref win) = current_win
                         && win.visible_unobstructed
                         && let Some(sheet) =
@@ -1185,12 +1304,90 @@ fn run_hud_worker(
                                         tracing::info!(
                                             tab = %tab_name,
                                             labels = scene.labels.len(),
-                                            "drew Merchant Reprice HUD overlay (Alt+R)"
+                                            "drew Merchant Reprice HUD overlay (F6)"
                                         );
                                     }
                                 }
                             } else {
                                 clear_reason = Some("reprice_cycle_off");
+                            }
+                        }
+                    }
+                }
+                HotkeyAction::CycleCraftStashOverlay
+                    if poe_in_front && enabled =>
+                {
+                    reprice_tab_idx = None;
+                    reprice_panel_rect = None;
+                    if let Some(ref win) = current_win
+                        && win.visible_unobstructed
+                        && let Some(sheet) =
+                            poe2_core::craft_stash::load_craft_stash_sheet(&state_dir, &league)
+                    {
+                        let tabs = sheet.ordered_tabs();
+                        if tabs.is_empty() {
+                            clear_reason = Some("craft_stash_empty");
+                        } else {
+                            let next_idx = match craft_stash_tab_idx {
+                                None => Some(0),
+                                Some(i) if i + 1 < tabs.len() => Some(i + 1),
+                                Some(_) => None,
+                            };
+                            if let Some(idx) = next_idx {
+                                let tab_name = &tabs[idx];
+                                let (scene, panel_rect) =
+                                    poe2_core::craft_stash::build_craft_stash_overlay_frame(
+                                        &sheet,
+                                        tab_name,
+                                        idx,
+                                        tabs.len(),
+                                        win.client_box,
+                                        &engine.settings.theme,
+                                    );
+                                if hud.is_none()
+                                    && hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                {
+                                    match CompositionHud::create(
+                                        win.client_box,
+                                        div_icon_path.as_deref(),
+                                    ) {
+                                        Ok(created) => {
+                                            hud = Some(created);
+                                            hud_retry_after = None;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "HUD create failed for craft stash overlay");
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
+                                    }
+                                }
+                                if let Some(h) = &mut hud {
+                                    if let Err(e) = h.draw(&scene) {
+                                        tracing::warn!(error = %e, "HUD draw failed for craft stash overlay");
+                                        hud = None;
+                                        hud_visible = false;
+                                        craft_stash_tab_idx = None;
+                                        craft_stash_panel_rect = None;
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                    } else {
+                                        hud_visible = true;
+                                        craft_stash_tab_idx = Some(idx);
+                                        craft_stash_panel_rect = Some(panel_rect);
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        tracing::info!(
+                                            tab = %tab_name,
+                                            labels = scene.labels.len(),
+                                            "drew Craft Stash HUD overlay (F7)"
+                                        );
+                                    }
+                                }
+                            } else {
+                                clear_reason = Some("craft_stash_cycle_off");
                             }
                         }
                     }
@@ -1239,7 +1436,8 @@ fn run_hud_worker(
                     if poe_in_front
                         && (hud_visible || engine.has_active_scene())
                         && !engine.point_in_active_panels(x, y)
-                        && !reprice_panel_rect.is_some_and(|r| r.holds(x, y)) =>
+                        && !reprice_panel_rect.is_some_and(|r| r.holds(x, y))
+                        && !craft_stash_panel_rect.is_some_and(|r| r.holds(x, y)) =>
                 {
                     clear_reason = Some("click_outside");
                 }
@@ -1277,6 +1475,8 @@ fn run_hud_worker(
             engine.clear_active_stash();
             reprice_tab_idx = None;
             reprice_panel_rect = None;
+            craft_stash_tab_idx = None;
+            craft_stash_panel_rect = None;
         }
 
         // Fire delayed single clipboard read after manual Ctrl+C in PoE2 (strictly 1 read/press)

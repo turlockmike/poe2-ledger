@@ -112,6 +112,9 @@ pub enum WebCmd {
     SolveCraftClipboard { depth: u8 },
     SolveCraftText { text: String, depth: u8 },
     MarkRepriceDone { id: String },
+    ScanCraftStash,
+    ToggleCraftStashDone { id: String },
+    MarkCraftStashBatchDone { ids: Vec<String> },
     SetHudPob2Mode(bool),
     Quit,
 }
@@ -149,6 +152,9 @@ pub struct CompanionSnapshot {
     pub oauth_characters: Vec<GggCharacterEntry>,
     pub oauth_busy: bool,
     pub craft_lab: Option<crate::craft_lab_worker::CraftLabSnapshot>,
+    pub craft_stash_scanning: bool,
+    pub craft_stash_status: Option<String>,
+    pub craft_stash_seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

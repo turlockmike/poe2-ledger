@@ -3,6 +3,7 @@
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod client_log;
+pub mod craft_stash;
 pub mod engine;
 pub mod market;
 pub mod models;

@@ -686,7 +686,7 @@ pub fn coord_compact(item: &RepriceItem) -> String {
 }
 
 /// Write `bytes` to `path` atomically via a same-directory temp file + rename.
-fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {

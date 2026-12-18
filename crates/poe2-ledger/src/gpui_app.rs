@@ -116,6 +116,9 @@ struct SnapshotFingerprint {
     oauth_chars_len: usize,
     craft_lab_seq: u64,
     hud_pob2_upgrade_enabled: bool,
+    craft_stash_scanning: bool,
+    craft_stash_status: Option<String>,
+    craft_stash_seq: u64,
 }
 
 impl SnapshotFingerprint {
@@ -155,6 +158,9 @@ impl SnapshotFingerprint {
             oauth_chars_len: s.oauth_characters.len(),
             craft_lab_seq: s.craft_lab.as_ref().map(|c| c.seq).unwrap_or(0),
             hud_pob2_upgrade_enabled: s.hud_pob2_upgrade_enabled,
+            craft_stash_scanning: s.craft_stash_scanning,
+            craft_stash_status: s.craft_stash_status.clone(),
+            craft_stash_seq: s.craft_stash_seq,
         }
     }
 }

@@ -51,6 +51,7 @@ pub enum MerchantSubTab {
     #[default]
     RepriceMap,
     CraftPlaybook,
+    CraftStash,
 }
 
 #[derive(Debug, Default)]
@@ -60,6 +61,7 @@ pub struct MerchantUiState {
     pub selected_item_id: Option<String>,
     pub playbook_filter: PlaybookFilter,
     pub expanded_strategy_id: Option<String>,
+    pub craft_stash: crate::gpui_craft_stash::CraftStashUiState,
     cache: MerchantCache,
 }
 
@@ -96,7 +98,11 @@ impl MerchantUiState {
 pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
     let state_dir = app.state_dir.clone();
     let league = app.snap.league.clone();
+    let scan_seq = app.snap.craft_stash_seq;
     app.merchant_ui.ensure_loaded(&state_dir, &league, false);
+    app.merchant_ui
+        .craft_stash
+        .ensure_loaded(&state_dir, &league, scan_seq, false);
 
     let sub_tab = app.merchant_ui.sub_tab;
     let reprice_count = app
@@ -105,6 +111,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
         .map(RepriceSheet::pending_price_changes)
         .unwrap_or(0);
     let playbook_count = app.merchant_ui.strategies().len();
+    let craft_stash_count = app.merchant_ui.craft_stash.pending_count();
 
     let header_bar = poe_card()
         .py(px(12.0))
@@ -135,6 +142,17 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.merchant_ui.sub_tab = MerchantSubTab::CraftPlaybook;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    seg_btn(
+                        "merch-sub-craft-stash",
+                        &format!("Craft Stash (Wisdom) · {craft_stash_count}"),
+                        sub_tab == MerchantSubTab::CraftStash,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.merchant_ui.sub_tab = MerchantSubTab::CraftStash;
                         cx.notify();
                     })),
                 ),
@@ -177,14 +195,35 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                         ))
                     },
                 )
+                .when(
+                    sub_tab == MerchantSubTab::CraftStash
+                        && app
+                            .merchant_ui
+                            .craft_stash
+                            .sheet()
+                            .is_some_and(|s| !s.at_utc.is_empty()),
+                    |d| {
+                        let ts = app
+                            .merchant_ui
+                            .craft_stash
+                            .sheet()
+                            .map(|s| s.at_utc.chars().take(19).collect::<String>())
+                            .unwrap_or_default();
+                        d.child(status_pill(&format!("Scanned: {ts}"), MUTED, 0x171410, 0x2e251a))
+                    },
+                )
                 .child(
                     poe_btn("merch-reload")
                         .child("Reload Files")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let sd = this.state_dir.clone();
                             let lg = this.snap.league.clone();
+                            let seq = this.snap.craft_stash_seq;
                             this.merchant_ui.ensure_loaded(&sd, &lg, true);
-                            this.show_toast("Reloaded merchant files", GOLD);
+                            this.merchant_ui
+                                .craft_stash
+                                .ensure_loaded(&sd, &lg, seq, true);
+                            this.show_toast("Reloaded merchant & craft stash files", GOLD);
                             cx.notify();
                         })),
                 ),
@@ -193,6 +232,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
     let body = match sub_tab {
         MerchantSubTab::RepriceMap => render_reprice_view(app, cx),
         MerchantSubTab::CraftPlaybook => render_playbook_view(app, cx),
+        MerchantSubTab::CraftStash => crate::gpui_craft_stash::render_craft_stash_view(app, cx),
     };
 
     div()
@@ -225,7 +265,7 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
                     .max_w(px(600.0))
                     .text_size(px(12.5))
                     .text_color(rgb(MUTED))
-                    .child("Place a per-league reprice_sheet.json inside your active league state directory to visualize 12×12 Merchant Tabs, copy new prices with one click, and track completed reprices. In PoE2, press Alt+R to cycle the live in-game reprice overlay."),
+                    .child("Place a per-league reprice_sheet.json inside your active league state directory to visualize 12×12 Merchant Tabs, copy new prices with one click, and track completed reprices. In PoE2, press F6 to cycle the live in-game reprice overlay (and F7 for Craft Stash)."),
             );
     };
 
@@ -562,7 +602,7 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
                                 div()
                                     .text_size(px(11.5))
                                     .text_color(rgb(MUTED))
-                                    .child(format!("{} items · Alt+R HUD overlay", tab_items.len())),
+                                    .child(format!("{} items · F6 HUD overlay", tab_items.len())),
                             ),
                     )
                     .child(grid_canvas),

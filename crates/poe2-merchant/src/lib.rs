@@ -6,21 +6,31 @@
 
 #![forbid(unsafe_code)]
 
+pub mod craft_stash;
 pub mod history;
 pub mod paths;
 pub mod playbook;
 pub mod sheet;
+
+pub use craft_stash::{
+    CRAFT_STASH_SCHEMA_VERSION, CraftStashCache, CraftStashConfig, CraftStashItem,
+    CraftStashLoadStatus, CraftStashSheet, CraftStashSweepFilter, CraftStashTabMeta,
+    CraftTabSummary, CraftVerdict, DEFAULT_CRAFT_STASH_CPD, OrbBucket,
+    mark_craft_stash_batch_done_atomic, short_tag_for_move, toggle_craft_stash_done_atomic,
+};
 
 pub use history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
     read_history_tail,
 };
 pub use paths::{
-    CRAFT_HISTORY_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
+    CRAFT_HISTORY_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
+    CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
     PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
-    craft_history_path, league_dir_under, league_slug, playbook_path, reprice_done_path,
-    reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
-    resolve_league_dir_with, resolve_playbook_path,
+    craft_history_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
+    league_dir_under, league_slug, playbook_path, reprice_done_path, reprice_sheet_path,
+    resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
+    resolve_playbook_path,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
@@ -39,7 +49,7 @@ pub use sheet::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -650,5 +660,277 @@ mod tests {
         assert_eq!(pb_v3.schema_version, Some(3));
         let pb_warn = pb_v3.schema_warning().expect("v3 playbook warning");
         assert!(pb_warn.contains("schema_version 3"));
+    }
+
+    #[test]
+    fn craft_stash_config_sheet_done_roundtrip_and_batch_mark_junk() {
+        let tmp = TempDir::new("craft-stash-roundtrip");
+        let league = "Conquerors of Wraeclast";
+
+        // 1) Config roundtrip + default fallbacks
+        let mut grid_override = HashMap::new();
+        grid_override.insert("QuadBases".to_string(), 24);
+        let cfg = CraftStashConfig {
+            account: "TestExile#1234".into(),
+            currency: "wisdom".into(),
+            prices: vec![997, 998, 999],
+            grid_override,
+        };
+        let cfg_path = craft_stash_config_path(&tmp.path, league);
+        cfg.save_atomic(&cfg_path).expect("save config");
+        let loaded_cfg = CraftStashConfig::load_for_league(&tmp.path, league).expect("load config");
+        assert_eq!(loaded_cfg, cfg);
+        assert!(loaded_cfg.is_configured());
+        assert_eq!(loaded_cfg.prices_summary(), "997/998/999 wisdom");
+
+        let partial = CraftStashConfig::parse_json(r#"{"account":"PlayerOne"}"#).expect("partial");
+        assert_eq!(partial.currency, "wisdom");
+        assert_eq!(partial.prices, vec![997, 998, 999]);
+
+        // 2) Sheet roundtrip + auto 12/24 grid detection + cache merge
+        let mut tabs = HashMap::new();
+        tabs.insert(
+            "CraftBases".into(),
+            CraftStashTabMeta {
+                name: "CraftBases".into(),
+                grid: 12,
+                total: 4,
+                craft: 1,
+                sell: 1,
+                junk: 2,
+            },
+        );
+        let sheet = CraftStashSheet {
+            schema_version: CRAFT_STASH_SCHEMA_VERSION,
+            at_utc: "2026-12-18T12:00:00Z".into(),
+            league: league.into(),
+            account: "TestExile#1234".into(),
+            chaos_per_div: 25.0,
+            grid_rect: None,
+            tabs,
+            items: vec![
+                CraftStashItem {
+                    id: "c1".into(),
+                    name: "Ghoul Tread".into(),
+                    base: "Sekhema Sandals".into(),
+                    rarity: "Rare".into(),
+                    ilvl: 82,
+                    slot: "Boots (INT)".into(),
+                    tab: "CraftBases".into(),
+                    x: 0,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                    price_tag: "999 wisdom".into(),
+                    verdict: CraftVerdict::Craft,
+                    orb_bucket: OrbBucket::Essence,
+                    short_tag: "HORROR".into(),
+                    as_is_d: 2.0,
+                    opt_ev_d: 5.5,
+                    net_gain_d: 3.5,
+                    step_cost_d: 0.8,
+                    best_move: "Essence of Horror (+Dextral)".into(),
+                    top_kind: "HORROR".into(),
+                    summary_line: "Roll Horror for 35% MS + ES".into(),
+                    item_text: "Item Class: Boots\nRarity: Rare".into(),
+                },
+                CraftStashItem {
+                    id: "s1".into(),
+                    name: "Storm Ring".into(),
+                    base: "Sapphire Ring".into(),
+                    rarity: "Rare".into(),
+                    ilvl: 81,
+                    slot: "Ring".into(),
+                    tab: "CraftBases".into(),
+                    x: 2,
+                    y: 0,
+                    w: 1,
+                    h: 1,
+                    price_tag: "998 wisdom".into(),
+                    verdict: CraftVerdict::Sell,
+                    orb_bucket: OrbBucket::SellAsIs,
+                    short_tag: "SELL".into(),
+                    as_is_d: 1.4,
+                    opt_ev_d: 1.4,
+                    net_gain_d: 0.0,
+                    step_cost_d: 0.0,
+                    best_move: "Sell As-Is".into(),
+                    top_kind: "STOP".into(),
+                    summary_line: "Ready to list".into(),
+                    item_text: "Item Class: Rings\nRarity: Rare".into(),
+                },
+                CraftStashItem {
+                    id: "j1".into(),
+                    name: "Brick Boots".into(),
+                    base: "Wrapped Sandals".into(),
+                    rarity: "Rare".into(),
+                    ilvl: 65,
+                    slot: "Boots (INT)".into(),
+                    tab: "CraftBases".into(),
+                    x: 4,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                    price_tag: "997 wisdom".into(),
+                    verdict: CraftVerdict::Junk,
+                    orb_bucket: OrbBucket::Junk,
+                    short_tag: "JUNK".into(),
+                    as_is_d: 0.02,
+                    opt_ev_d: 0.02,
+                    net_gain_d: 0.0,
+                    step_cost_d: 0.0,
+                    best_move: "Vendor for Gold".into(),
+                    top_kind: "STOP".into(),
+                    summary_line: "Below 2c".into(),
+                    item_text: String::new(),
+                },
+                CraftStashItem {
+                    id: "j2".into(),
+                    name: "Brick Gloves".into(),
+                    base: "Suede Bracers".into(),
+                    rarity: "Rare".into(),
+                    ilvl: 68,
+                    slot: "Gloves (DEX)".into(),
+                    tab: "CraftBases".into(),
+                    x: 6,
+                    y: 0,
+                    w: 2,
+                    h: 2,
+                    price_tag: "997 wisdom".into(),
+                    verdict: CraftVerdict::Junk,
+                    orb_bucket: OrbBucket::Junk,
+                    short_tag: "JUNK".into(),
+                    as_is_d: 0.01,
+                    opt_ev_d: 0.01,
+                    net_gain_d: 0.0,
+                    step_cost_d: 0.0,
+                    best_move: "Vendor for Gold".into(),
+                    top_kind: "STOP".into(),
+                    summary_line: "Below 2c".into(),
+                    item_text: String::new(),
+                },
+                CraftStashItem {
+                    id: "q1".into(),
+                    name: "Quad Base".into(),
+                    base: "Sekhema Sandals".into(),
+                    rarity: "Normal".into(),
+                    ilvl: 82,
+                    slot: "Boots (INT)".into(),
+                    tab: "QuadDump".into(),
+                    x: 20,
+                    y: 22,
+                    w: 2,
+                    h: 2,
+                    price_tag: "999 wisdom".into(),
+                    verdict: CraftVerdict::Craft,
+                    orb_bucket: OrbBucket::TransmuteAug,
+                    short_tag: "P.TRN".into(),
+                    as_is_d: 0.1,
+                    opt_ev_d: 0.6,
+                    net_gain_d: 0.5,
+                    step_cost_d: 0.05,
+                    best_move: "Perfect Transmute".into(),
+                    top_kind: "TRANSMUTE".into(),
+                    summary_line: "Roll P.Transmute".into(),
+                    item_text: String::new(),
+                },
+            ],
+            done_ids: HashSet::new(),
+        };
+        let sheet_path = craft_stash_sheet_path(&tmp.path, league);
+        sheet.save_atomic(&sheet_path).expect("save sheet");
+
+        // Auto-detects 24x24 quad grid when tab metadata is absent
+        assert_eq!(sheet.grid_dim_for_tab("CraftBases"), 12);
+        assert_eq!(sheet.grid_dim_for_tab("QuadDump"), 24);
+        assert!(!sheet.items[4].in_bounds(12));
+        assert!(sheet.items[4].in_bounds(24));
+        assert_eq!(
+            sheet.items[4].cell_bounds(24),
+            Some(CellBounds { x: 20, y: 22, w: 2, h: 2 })
+        );
+        assert_eq!(sheet.items[0].coord_label(), "C01,R01 (2x2)");
+        assert_eq!(sheet.items[0].coord_compact(), "C01R01");
+
+        // 3) Cache loads config + sheet + done, and idle second call does zero I/O
+        let mut cache = CraftStashCache::with_cooldown(Duration::from_secs(60));
+        let st1 = cache.ensure_loaded(&tmp.path, league, false);
+        assert!(st1.league_changed && st1.config_reloaded && st1.sheet_reloaded);
+        assert_eq!(cache.sheet().unwrap().pending_count(), 5);
+
+        let st2 = cache.ensure_loaded(&tmp.path, league, false);
+        assert!(!st2.any_changed());
+
+        // 4) Batch mark all junk done in CraftBases atomically
+        let junk_ids = cache.sheet().unwrap().undone_junk_ids_for_tab("CraftBases");
+        assert_eq!(junk_ids.len(), 2);
+        let marked = mark_craft_stash_batch_done_atomic(&tmp.path, league, &junk_ids)
+            .expect("batch mark junk");
+        assert_eq!(marked, 2);
+        // Re-running batch mark is idempotent
+        assert_eq!(
+            mark_craft_stash_batch_done_atomic(&tmp.path, league, &junk_ids).unwrap(),
+            0
+        );
+
+        // 5) Toggle single item done atomically
+        assert!(toggle_craft_stash_done_atomic(&tmp.path, league, "c1").unwrap());
+        let mut cache2 = CraftStashCache::new();
+        cache2.ensure_loaded(&tmp.path, league, true);
+        let merged = cache2.sheet().unwrap();
+        let sum = merged.tab_summary("CraftBases");
+        assert_eq!(sum.done, 3); // j1, j2, c1
+        assert_eq!(sum.pending_junk, 0);
+        assert_eq!(sum.pending_craft, 0);
+        assert_eq!(sum.pending_sell, 1);
+
+        // Toggle c1 back off
+        assert!(!toggle_craft_stash_done_atomic(&tmp.path, league, "c1").unwrap());
+    }
+
+    #[test]
+    fn orb_bucket_classification_and_short_tags_cover_all_moves() {
+        assert_eq!(
+            OrbBucket::classify(CraftVerdict::Junk, "STOP", "Vendor for Gold"),
+            OrbBucket::Junk
+        );
+        assert_eq!(
+            short_tag_for_move(CraftVerdict::Junk, "STOP", "Vendor for Gold"),
+            "JUNK"
+        );
+        assert_eq!(
+            OrbBucket::classify(CraftVerdict::Sell, "STOP", "Sell As-Is"),
+            OrbBucket::SellAsIs
+        );
+        assert_eq!(
+            short_tag_for_move(CraftVerdict::Sell, "STOP", "Sell As-Is"),
+            "SELL"
+        );
+
+        let cases = [
+            ("TRANSMUTE", "Perfect Transmute", OrbBucket::TransmuteAug, "P.TRN"),
+            ("AUGMENT", "Greater Augment", OrbBucket::TransmuteAug, "G.AUG"),
+            ("HORROR", "Essence of Horror", OrbBucket::Essence, "HORROR"),
+            ("G_ESSENCE", "Greater Essence of Haste", OrbBucket::Essence, "ESS"),
+            ("EXALT_P", "Greater Exalt Prefix", OrbBucket::ExaltOmen, "EXALT"),
+            ("ELDRA", "Bloodvial of Eldra", OrbBucket::ExaltOmen, "ELDRA"),
+            ("HIDE_35", "Incurable Hide", OrbBucket::Desecrate, "DESEC"),
+            ("RIB_P", "Preserved Rib", OrbBucket::Desecrate, "DESEC"),
+            ("ANNUL", "Orb of Annulment", OrbBucket::AnnulChaos, "ANNUL"),
+            ("CHAOS_LOOP", "Chaos Loop", OrbBucket::AnnulChaos, "CHAOS"),
+            ("UNKNOWN_KIND", "Mystery Move", OrbBucket::Other, "CRAFT"),
+        ];
+        for (kind, mv, expected_bucket, expected_tag) in cases {
+            assert_eq!(
+                OrbBucket::classify(CraftVerdict::Craft, kind, mv),
+                expected_bucket,
+                "kind={kind} mv={mv}"
+            );
+            assert_eq!(
+                short_tag_for_move(CraftVerdict::Craft, kind, mv),
+                expected_tag,
+                "kind={kind} mv={mv}"
+            );
+        }
     }
 }

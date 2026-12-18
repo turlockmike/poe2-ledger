@@ -1,0 +1,778 @@
+//! Shared Craft Stash (Wisdom Tabs) Trade2 scanner, `poe2-craft-solver` batch evaluator,
+//! and Direct2D 1440p `HudScene` overlay builder (`F7`).
+//!
+//! Callable from BOTH the `pcb craft-stash` CLI and the native GPUI **"Scan Wisdom Tabs"** button.
+
+use crate::market::{NinjaClient, PriceBook, TradeClient, TradeStashEntry};
+use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
+use crate::state::{HudTheme, league_state_dir};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
+use poe2_merchant::{
+    CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
+    CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
+    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, normalize_grid_dim,
+    short_tag_for_move,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Minimum net EV gain (in Divines) over stopping required to recommend crafting (`~1c`).
+pub const MIN_CRAFT_NET_GAIN_D: f64 = 0.05;
+
+/// Parameters for running a live Craft Stash (Wisdom Tabs) Trade2 scan + solve.
+#[derive(Debug, Clone)]
+pub struct CraftStashScanOptions {
+    pub league: String,
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub account_override: Option<String>,
+    pub currency_override: Option<String>,
+    pub prices_override: Option<Vec<u32>>,
+}
+
+/// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
+/// `league_state_dir(&state_dir, &league)` first, falling back to `data_dir`.
+pub fn resolve_solver_artifact(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    filename: &str,
+) -> Option<PathBuf> {
+    let league_path = league_state_dir(state_dir, league).join(filename);
+    if league_path.is_file() {
+        return Some(league_path);
+    }
+    let data_path = data_dir.join(filename);
+    if data_path.is_file() {
+        return Some(data_path);
+    }
+    None
+}
+
+/// Build live [`SolverPrices`] from a cached `poe.ninja` [`PriceBook`].
+pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
+    let defaults = SolverPrices::default();
+    let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
+        book.chaos_per_div
+    } else {
+        defaults.cpd
+    };
+    let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
+        book.ex_per_div
+    } else {
+        defaults.ex_per_div
+    };
+    SolverPrices::from_lookup(cpd, epd, |name| {
+        let p = book.find(name)?;
+        if p.chaos.is_finite() && p.chaos > 0.0 {
+            Some(p.chaos)
+        } else if p.divine.is_finite() && p.divine > 0.0 {
+            Some(p.divine * cpd)
+        } else if p.exalted.is_finite() && p.exalted > 0.0 && epd > 0.0 {
+            Some((p.exalted / epd) * cpd)
+        } else {
+            None
+        }
+    })
+}
+
+/// Format a Divine value compactly for tiles/HUD (`1.4d`, `18c`, `1.2c`).
+pub fn format_compact_val(div: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    if div.abs() < 0.85 {
+        let c = div * eff_cpd;
+        if c.abs() < 10.0 {
+            format!("{c:.1}c")
+        } else {
+            format!("{c:.0}c")
+        }
+    } else if div.abs() >= 10.0 {
+        format!("{div:.1}d")
+    } else {
+        format!("{div:.2}d")
+    }
+}
+
+/// Format a signed Divine delta compactly (`+1.8d`, `+12c`).
+pub fn format_compact_signed(div: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
+        cpd
+    } else {
+        22.5
+    };
+    let sign = if div >= 0.0 { "+" } else { "-" };
+    let abs_d = div.abs();
+    if abs_d < 0.85 {
+        let c = abs_d * eff_cpd;
+        if c < 10.0 {
+            format!("{sign}{c:.1}c")
+        } else {
+            format!("{sign}{c:.0}c")
+        }
+    } else if abs_d >= 10.0 {
+        format!("{sign}{abs_d:.1}d")
+    } else {
+        format!("{sign}{abs_d:.2}d")
+    }
+}
+
+/// Classify a solved [`TradeStashEntry`] into a [`CraftStashItem`] with verdict, orb bucket,
+/// short badge tag, and human-readable summary line.
+pub fn classify_solved_item(entry: &TradeStashEntry, report: &SolveReport) -> CraftStashItem {
+    let cpd = if report.chaos_per_div.is_finite() && report.chaos_per_div > 0.0 {
+        report.chaos_per_div
+    } else {
+        22.5
+    };
+    let junk_floor_d = 2.0 / cpd;
+    let as_is_d = report.current_value_d.max(0.0);
+
+    let top = report.ranked_lines.first();
+    let top_kind = top.map(|m| m.kind.as_str()).unwrap_or("STOP");
+    let mut opt_ev_d = top.map(|m| m.ev_d).unwrap_or(as_is_d);
+    let step_cost_d = top.map(|m| m.cost_d).unwrap_or(0.0);
+    let mut net_gain_d = top.map(|m| m.gain_d).unwrap_or(opt_ev_d - as_is_d);
+
+    if let Some(ref mdp) = report.mdp
+        && !top_kind.eq_ignore_ascii_case("STOP")
+        && mdp.optimal_ev_d > opt_ev_d
+    {
+        opt_ev_d = mdp.optimal_ev_d;
+        net_gain_d = opt_ev_d - as_is_d;
+    }
+
+    let is_stop = top_kind.eq_ignore_ascii_case("STOP");
+    let is_vendor_kind = top_kind.eq_ignore_ascii_case("VENDOR");
+
+    let verdict = if report.vendor_for_gold
+        || opt_ev_d < junk_floor_d
+        || is_vendor_kind
+        || (is_stop && as_is_d < junk_floor_d)
+    {
+        CraftVerdict::Junk
+    } else if !is_stop && net_gain_d >= MIN_CRAFT_NET_GAIN_D {
+        CraftVerdict::Craft
+    } else if as_is_d >= junk_floor_d {
+        CraftVerdict::Sell
+    } else {
+        CraftVerdict::Junk
+    };
+
+    let best_move = match verdict {
+        CraftVerdict::Junk => "Vendor for Gold".to_string(),
+        CraftVerdict::Sell => "Sell As-Is".to_string(),
+        CraftVerdict::Craft => match top {
+            Some(mv) if !mv.target_mod_text.is_empty() && mv.target_mode != "none" => {
+                format!("{} -> {}", mv.short_name, mv.target_mod_text)
+            }
+            Some(mv) => mv.short_name.clone(),
+            None => "Craft".to_string(),
+        },
+    };
+
+    let orb_bucket = OrbBucket::classify(verdict, top_kind, &best_move);
+    let short_tag = short_tag_for_move(verdict, top_kind, &best_move);
+
+    let summary_line = match verdict {
+        CraftVerdict::Junk => {
+            format!(
+                "Vendor for Gold (<2c; est {})",
+                format_compact_val(opt_ev_d, cpd)
+            )
+        }
+        CraftVerdict::Sell => {
+            format!("Sell As-Is ~{}", format_compact_val(as_is_d, cpd))
+        }
+        CraftVerdict::Craft => {
+            format!(
+                "{} | EV {} ({} net, cost {})",
+                best_move,
+                format_compact_val(opt_ev_d, cpd),
+                format_compact_signed(net_gain_d, cpd),
+                format_compact_val(step_cost_d, cpd),
+            )
+        }
+    };
+
+    let display_name = if !entry.name.trim().is_empty() {
+        entry.name.clone()
+    } else if !report.item_name.trim().is_empty() {
+        report.item_name.clone()
+    } else {
+        entry.base_type.clone()
+    };
+
+    let base = if !entry.base_type.trim().is_empty() {
+        entry.base_type.clone()
+    } else {
+        report.base_type.clone()
+    };
+
+    CraftStashItem {
+        id: entry.id.clone(),
+        name: display_name,
+        base,
+        rarity: entry.rarity.clone(),
+        ilvl: if entry.ilvl > 0 {
+            entry.ilvl
+        } else {
+            report.ilvl
+        },
+        slot: report.slot_key.clone(),
+        tab: entry.tab.clone(),
+        x: entry.x,
+        y: entry.y,
+        w: entry.w.max(1),
+        h: entry.h.max(1),
+        price_tag: entry.price_tag.clone(),
+        verdict,
+        orb_bucket,
+        short_tag,
+        as_is_d,
+        opt_ev_d,
+        net_gain_d,
+        step_cost_d,
+        best_move,
+        top_kind: top_kind.to_string(),
+        summary_line,
+        item_text: entry.item_text.clone(),
+    }
+}
+
+/// Evaluate a list of fetched [`TradeStashEntry`] items with `engine`, auto-detecting
+/// `12` vs `24` quad grid dimensions per tab and assembling a complete [`CraftStashSheet`].
+pub fn evaluate_trade_stash_entries(
+    entries: Vec<TradeStashEntry>,
+    league: &str,
+    account: &str,
+    grid_override: &HashMap<String, u32>,
+    engine: &mut CraftSolverEngine,
+) -> CraftStashSheet {
+    let cpd = engine.prices().cpd;
+    let mut items = Vec::with_capacity(entries.len());
+
+    for entry in &entries {
+        let is_normal = entry.rarity.eq_ignore_ascii_case("normal");
+        let depth = if is_normal { 2 } else { 3 };
+        let include_mdp = is_normal;
+
+        let item = match engine.solve_item(&entry.item_text, depth, include_mdp) {
+            Ok(report) => classify_solved_item(entry, &report),
+            Err(err) => CraftStashItem {
+                id: entry.id.clone(),
+                name: if entry.name.is_empty() {
+                    entry.base_type.clone()
+                } else {
+                    entry.name.clone()
+                },
+                base: entry.base_type.clone(),
+                rarity: entry.rarity.clone(),
+                ilvl: entry.ilvl,
+                slot: "Unknown".to_string(),
+                tab: entry.tab.clone(),
+                x: entry.x,
+                y: entry.y,
+                w: entry.w.max(1),
+                h: entry.h.max(1),
+                price_tag: entry.price_tag.clone(),
+                verdict: CraftVerdict::Sell,
+                orb_bucket: OrbBucket::Other,
+                short_tag: "CHECK".to_string(),
+                as_is_d: 0.0,
+                opt_ev_d: 0.0,
+                net_gain_d: 0.0,
+                step_cost_d: 0.0,
+                best_move: "Inspect manually".to_string(),
+                top_kind: "STOP".to_string(),
+                summary_line: format!("Solver skipped: {err}"),
+                item_text: entry.item_text.clone(),
+            },
+        };
+        items.push(item);
+    }
+
+    // Build per-tab metadata with auto-detected 12 vs 24 quad grid (honoring grid_override)
+    let mut tabs: HashMap<String, CraftStashTabMeta> = HashMap::new();
+    let mut max_extents: HashMap<String, u32> = HashMap::new();
+    for it in &items {
+        let ext = (it.x + it.w.max(1)).max(it.y + it.h.max(1));
+        max_extents
+            .entry(it.tab.clone())
+            .and_modify(|m| *m = (*m).max(ext))
+            .or_insert(ext);
+
+        let meta = tabs.entry(it.tab.clone()).or_insert_with(|| CraftStashTabMeta {
+            name: it.tab.clone(),
+            grid: DEFAULT_GRID_DIM,
+            total: 0,
+            craft: 0,
+            sell: 0,
+            junk: 0,
+        });
+        meta.total += 1;
+        match it.verdict {
+            CraftVerdict::Craft => meta.craft += 1,
+            CraftVerdict::Sell => meta.sell += 1,
+            CraftVerdict::Junk => meta.junk += 1,
+        }
+    }
+
+    for (tab_name, meta) in &mut tabs {
+        if let Some(&ov) = grid_override.get(tab_name) {
+            meta.grid = normalize_grid_dim(ov);
+        } else if max_extents.get(tab_name).copied().unwrap_or(0) > DEFAULT_GRID_DIM {
+            meta.grid = QUAD_GRID_DIM;
+        } else {
+            meta.grid = DEFAULT_GRID_DIM;
+        }
+    }
+
+    CraftStashSheet {
+        schema_version: CRAFT_STASH_SCHEMA_VERSION,
+        at_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        league: league.to_string(),
+        account: account.to_string(),
+        chaos_per_div: cpd,
+        grid_rect: None,
+        tabs,
+        items,
+        done_ids: HashSet::new(),
+    }
+}
+
+/// Shared end-to-end runner for BOTH `pcb craft-stash --refresh` and the GPUI **"Scan Wisdom Tabs"** button:
+/// 1. Loads `craft_stash_config.json` (applying any CLI overrides).
+/// 2. Queries Trade2 public buyout listings for the configured account + Wisdom prices (`997/998/999`).
+/// 3. Loads `eval_trees_1_0.bin`, `poe2db_1_0.json`, and cached `poe.ninja` currency rates.
+/// 4. Runs `poe2-craft-solver` on every fetched item and classifies `CRAFT` / `SELL` / `JUNK`.
+/// 5. Atomically persists `craft_stash_sheet.json` and merges any existing `craft_stash_done.json`.
+pub fn run_craft_stash_scan(
+    opts: &CraftStashScanOptions,
+    trade: Option<&TradeClient>,
+) -> Result<CraftStashSheet> {
+    let cfg_path = craft_stash_config_path(&opts.state_dir, &opts.league);
+    let mut cfg = CraftStashConfig::load(&cfg_path).unwrap_or_default();
+
+    if let Some(ref acct) = opts.account_override
+        && !acct.trim().is_empty()
+    {
+        cfg.account = acct.trim().to_string();
+    }
+    if let Some(ref cur) = opts.currency_override
+        && !cur.trim().is_empty()
+    {
+        cfg.currency = cur.trim().to_string();
+    }
+    if let Some(ref prices) = opts.prices_override
+        && !prices.is_empty()
+    {
+        cfg.prices = prices.clone();
+    }
+
+    if !cfg.is_configured() {
+        bail!(
+            "Craft Stash account is not configured. Create {} with {{\"account\":\"YourName#1234\",\"currency\":\"wisdom\",\"prices\":[997,998,999]}} or pass --account.",
+            cfg_path.display()
+        );
+    }
+
+    let owned_trade;
+    let client = match trade {
+        Some(t) => t,
+        None => {
+            owned_trade = TradeClient::new();
+            &owned_trade
+        }
+    };
+
+    let entries = client
+        .fetch_account_buyout_stash(&opts.league, &cfg.account, &cfg.currency, &cfg.prices)
+        .context("Trade2 Wisdom-tab buyout scan failed")?;
+
+    let gbdt_path = resolve_solver_artifact(
+        &opts.state_dir,
+        &opts.data_dir,
+        &opts.league,
+        "eval_trees_1_0.bin",
+    );
+    let poe2db_path = resolve_solver_artifact(
+        &opts.state_dir,
+        &opts.data_dir,
+        &opts.league,
+        "poe2db_1_0.json",
+    );
+    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+
+    let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
+    let book = ninja.load_cached_book(&opts.league);
+    engine.set_prices(solver_prices_from_book(&book));
+
+    let mut sheet = evaluate_trade_stash_entries(
+        entries,
+        &opts.league,
+        &cfg.account,
+        &cfg.grid_override,
+        &mut engine,
+    );
+
+    let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
+    sheet
+        .save_atomic(&sheet_path)
+        .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+
+    let done_path = craft_stash_done_path(&opts.state_dir, &opts.league);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
+    }
+
+    Ok(sheet)
+}
+
+/// Load `craft_stash_sheet.json` for `league` and merge `craft_stash_done.json` sidecar IDs.
+pub fn load_craft_stash_sheet(state_dir: &Path, league: &str) -> Option<CraftStashSheet> {
+    let mut sheet = CraftStashSheet::load_for_league(state_dir, league)?;
+    let done_path = craft_stash_done_path(state_dir, league);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
+    }
+    Some(sheet)
+}
+
+/// Build a Direct2D `HudScene` overlaying a single Craft Stash (Wisdom) tab directly on PoE2's
+/// stash grid (`F7`), plus the screen-space panel bounding box so clicks inside the stash do not
+/// dismiss the overlay.
+pub fn build_craft_stash_overlay_frame(
+    sheet: &CraftStashSheet,
+    tab_name: &str,
+    tab_idx: usize,
+    tab_count: usize,
+    screen: PixelBox,
+    theme: &HudTheme,
+) -> (HudScene, PixelBox) {
+    let view = GameView::new(screen.width, screen.height);
+    let grid_rect = sheet.grid_rect.unwrap_or_default();
+    let grid_dim_u32 = sheet.grid_dim_for_tab(tab_name);
+    let grid_dim = grid_dim_u32 as f64;
+    let cpd = sheet.effective_cpd();
+
+    let mut labels = Vec::new();
+    let mut craft_cnt = 0usize;
+    let mut sell_cnt = 0usize;
+    let mut junk_cnt = 0usize;
+
+    for it in sheet.items.iter().filter(|i| i.tab == tab_name) {
+        if sheet.done_ids.contains(&it.id) {
+            continue;
+        }
+        let rect = it.tile_rect_in_grid(grid_rect, grid_dim_u32);
+        let x0 = rect.x.round() as i32;
+        let y0 = rect.y.round() as i32;
+        let x1 = (rect.x + rect.width).round() as i32;
+        let y1 = (rect.y + rect.height).round() as i32;
+        let bounds = PixelBox::new(x0, y0, (x1 - x0).max(16), (y1 - y0).max(16));
+
+        let base_font = if grid_dim > 12.0 { 11.5 } else { 15.5 };
+
+        match it.verdict {
+            CraftVerdict::Junk => {
+                junk_cnt += 1;
+                labels.push(HudLabel {
+                    bounds,
+                    text: "JUNK".to_string(),
+                    tier: PriceTier::Divine,
+                    mark: Some("JUNK".into()),
+                    caption: Some(it.name.clone()),
+                    highlight: true,
+                    unit_hint: None,
+                    show_div_icon: false,
+                    color: Some("#FF5E57".into()),
+                    font_size: Some(base_font),
+                    dim: false,
+                });
+            }
+            CraftVerdict::Craft => {
+                craft_cnt += 1;
+                let tag = if it.short_tag.trim().is_empty() {
+                    "CRAFT".to_string()
+                } else {
+                    it.short_tag.clone()
+                };
+                let gain_hint = format_compact_signed(it.net_gain_d, cpd);
+                let hex = if it.net_gain_d >= 1.0 {
+                    "#4DF273"
+                } else {
+                    "#F0C850"
+                };
+                labels.push(HudLabel {
+                    bounds,
+                    text: tag,
+                    tier: PriceTier::High,
+                    mark: Some("CRAFT".into()),
+                    caption: Some(it.best_move.clone()),
+                    highlight: true,
+                    unit_hint: Some(gain_hint),
+                    show_div_icon: false,
+                    color: Some(hex.into()),
+                    font_size: Some(base_font),
+                    dim: false,
+                });
+            }
+            CraftVerdict::Sell => {
+                sell_cnt += 1;
+                let price = format_compact_val(it.as_is_d, cpd);
+                labels.push(HudLabel {
+                    bounds,
+                    text: price,
+                    tier: PriceTier::Normal,
+                    mark: Some("SELL".into()),
+                    caption: Some(it.name.clone()),
+                    highlight: true,
+                    unit_hint: Some("SELL".into()),
+                    show_div_icon: false,
+                    color: Some("#66B8FF".into()),
+                    font_size: Some(if grid_dim > 12.0 { 11.0 } else { 14.5 }),
+                    dim: false,
+                });
+            }
+        }
+    }
+
+    let summary_line = format!(
+        "CRAFT STASH · Tab \"{tab_name}\" ({}/{}) · {craft_cnt} CRAFT · {sell_cnt} SELL · {junk_cnt} JUNK · F7 next · Esc clear",
+        tab_idx + 1,
+        tab_count.max(1)
+    );
+    let summary_anchor = PixelBox::new(
+        grid_rect.x.round() as i32,
+        (grid_rect.y - 44.0).max(8.0).round() as i32,
+        grid_rect.width.round() as i32,
+        36,
+    );
+
+    let panel_x =
+        ((grid_rect.x - 16.0).max(0.0) * view.scale).round() as i32 + view.crop_left + screen.x;
+    let panel_y = ((grid_rect.y - 120.0).max(0.0) * view.scale).round() as i32 + screen.y;
+    let panel_w = ((grid_rect.width + 64.0) * view.scale).round() as i32;
+    let panel_h = ((grid_rect.height + 240.0) * view.scale).round() as i32;
+    let panel_screen_rect = PixelBox::new(panel_x, panel_y, panel_w, panel_h);
+
+    let scene = HudScene {
+        screen,
+        scale: view.scale,
+        crop_left: view.crop_left,
+        labels,
+        summary_lines: vec![summary_line],
+        summary_anchor: Some(summary_anchor),
+        cutouts: Vec::new(),
+        upgrade_card: None,
+        theme: theme.clone(),
+    };
+    (scene, panel_screen_rect)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_craft_solver::{RankedMove, VisualSlots};
+
+    fn sample_entry(id: &str, tab: &str, x: u32, y: u32) -> TradeStashEntry {
+        TradeStashEntry {
+            id: id.into(),
+            tab: tab.into(),
+            x,
+            y,
+            w: 2,
+            h: 2,
+            price_tag: "999 wisdom".into(),
+            name: "Storm Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            item_text: "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals".into(),
+        }
+    }
+
+    fn make_report(
+        as_is_d: f64,
+        kind: &str,
+        short_name: &str,
+        ev_d: f64,
+        cost_d: f64,
+        vendor: bool,
+    ) -> SolveReport {
+        SolveReport {
+            engine: "test".into(),
+            item: "Storm Stride".into(),
+            item_name: "Storm Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            slots: String::new(),
+            visual_slots: VisualSlots {
+                prefixes: Vec::new(),
+                suffixes: Vec::new(),
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 20.0,
+            vendor_for_gold: vendor,
+            projected_es_greater: 0,
+            projected_es_perfect: 0,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: as_is_d,
+            current_floor_q30_d: as_is_d,
+            current_median_q50_d: as_is_d,
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 10,
+            elapsed_ms: 1.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![RankedMove {
+                action: short_name.into(),
+                kind: kind.into(),
+                short_name: short_name.into(),
+                badge: String::new(),
+                cost_d,
+                ev_d,
+                floor_ev_d: None,
+                gain_d: ev_d - as_is_d,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: String::new(),
+                target_mod_text: String::new(),
+                target_mode: if vendor { "vendor" } else { "none" }.into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            }],
+            mdp: None,
+        }
+    }
+
+    #[test]
+    fn classify_solved_item_distinguishes_junk_sell_and_craft() {
+        let entry = sample_entry("e1", "Craft", 0, 0);
+
+        // < 2c (0.10d at 20c/d) -> JUNK
+        let r_junk = make_report(0.03, "STOP", "Vendor for Gold", 0.03, 0.0, true);
+        let junk = classify_solved_item(&entry, &r_junk);
+        assert_eq!(junk.verdict, CraftVerdict::Junk);
+        assert_eq!(junk.orb_bucket, OrbBucket::Junk);
+        assert_eq!(junk.short_tag, "JUNK");
+
+        // STOP with >= 2c -> SELL
+        let r_sell = make_report(1.40, "STOP", "Sell As-Is", 1.40, 0.0, false);
+        let sell = classify_solved_item(&entry, &r_sell);
+        assert_eq!(sell.verdict, CraftVerdict::Sell);
+        assert_eq!(sell.orb_bucket, OrbBucket::SellAsIs);
+        assert_eq!(sell.short_tag, "SELL");
+
+        // Positive net gain >= 0.05d -> CRAFT with matching orb bucket & short tag
+        let r_craft = make_report(1.20, "HORROR", "Essence of Horror", 3.40, 0.80, false);
+        let craft = classify_solved_item(&entry, &r_craft);
+        assert_eq!(craft.verdict, CraftVerdict::Craft);
+        assert_eq!(craft.orb_bucket, OrbBucket::Essence);
+        assert_eq!(craft.short_tag, "HORROR");
+        assert!((craft.net_gain_d - 2.20).abs() < 1e-6);
+
+        // Tiny net gain (< 0.05d) on sellable item -> SELL instead of churning clicks
+        let r_tiny = make_report(1.20, "EXALT_P", "Greater Exalt", 1.22, 0.05, false);
+        let tiny = classify_solved_item(&entry, &r_tiny);
+        assert_eq!(tiny.verdict, CraftVerdict::Sell);
+    }
+
+    #[test]
+    fn build_craft_stash_overlay_frame_renders_all_verdicts_and_f7_banner() {
+        let mut tabs = HashMap::new();
+        tabs.insert(
+            "Wisdom1".into(),
+            CraftStashTabMeta {
+                name: "Wisdom1".into(),
+                grid: 12,
+                total: 3,
+                craft: 1,
+                sell: 1,
+                junk: 1,
+            },
+        );
+        let sheet = CraftStashSheet {
+            schema_version: CRAFT_STASH_SCHEMA_VERSION,
+            at_utc: "2026-12-18T12:00:00Z".into(),
+            league: "Conquerors of Wraeclast".into(),
+            account: "TestExile#1234".into(),
+            chaos_per_div: 25.0,
+            grid_rect: None,
+            tabs,
+            items: vec![
+                classify_solved_item(
+                    &sample_entry("c1", "Wisdom1", 0, 0),
+                    &make_report(1.0, "ELDRA", "Bloodvial of Eldra", 2.8, 0.4, false),
+                ),
+                classify_solved_item(
+                    &sample_entry("s1", "Wisdom1", 2, 0),
+                    &make_report(1.4, "STOP", "Sell As-Is", 1.4, 0.0, false),
+                ),
+                classify_solved_item(
+                    &sample_entry("j1", "Wisdom1", 4, 0),
+                    &make_report(0.02, "STOP", "Vendor for Gold", 0.02, 0.0, true),
+                ),
+            ],
+            done_ids: HashSet::new(),
+        };
+
+        let screen = PixelBox::new(0, 0, 2560, 1440);
+        let (scene, panel) = build_craft_stash_overlay_frame(
+            &sheet,
+            "Wisdom1",
+            0,
+            3,
+            screen,
+            &HudTheme::default(),
+        );
+        assert_eq!(scene.labels.len(), 3);
+        let craft_lbl = scene
+            .labels
+            .iter()
+            .find(|l| l.text == "ELDRA")
+            .expect("CRAFT ELDRA label");
+        assert!(craft_lbl.highlight);
+        assert_eq!(craft_lbl.unit_hint.as_deref(), Some("+1.80d"));
+        assert_eq!(craft_lbl.bounds.x, 22);
+        assert_eq!(craft_lbl.bounds.y, 168);
+
+        let junk_lbl = scene
+            .labels
+            .iter()
+            .find(|l| l.text == "JUNK")
+            .expect("JUNK label");
+        assert_eq!(junk_lbl.color.as_deref(), Some("#FF5E57"));
+
+        let sell_lbl = scene
+            .labels
+            .iter()
+            .find(|l| l.unit_hint.as_deref() == Some("SELL"))
+            .expect("SELL label");
+        assert_eq!(sell_lbl.text, "1.40d");
+        assert_eq!(sell_lbl.color.as_deref(), Some("#66B8FF"));
+
+        let banner = &scene.summary_lines[0];
+        assert!(banner.contains("CRAFT STASH · Tab \"Wisdom1\" (1/3)"));
+        assert!(banner.contains("1 CRAFT · 1 SELL · 1 JUNK"));
+        assert!(banner.contains("F7 next · Esc clear"));
+        assert!(panel.holds(400, 500));
+        assert!(!panel.holds(1600, 500));
+    }
+}

@@ -35,6 +35,15 @@ pub const PLAYBOOK_FILENAME: &str = "morning_craft_playbook.json";
 /// Canonical filename for per-league append-only Craft Lab solve history.
 pub const CRAFT_HISTORY_FILENAME: &str = "craft_history.jsonl";
 
+/// Canonical filename for per-league Craft Stash (Wisdom tabs) configuration.
+pub const CRAFT_STASH_CONFIG_FILENAME: &str = "craft_stash_config.json";
+
+/// Canonical filename for per-league Craft Stash (Wisdom tabs) evaluated sheet.
+pub const CRAFT_STASH_SHEET_FILENAME: &str = "craft_stash_sheet.json";
+
+/// Canonical filename for the atomic per-league Craft Stash completed-item sidecar.
+pub const CRAFT_STASH_DONE_FILENAME: &str = "craft_stash_done.json";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -89,6 +98,21 @@ pub fn playbook_path(root: &Path, league: &str) -> PathBuf {
 /// Path to `craft_history.jsonl` inside a resolved per-league directory.
 pub fn craft_history_path(league_dir: &Path) -> PathBuf {
     league_dir.join(CRAFT_HISTORY_FILENAME)
+}
+
+/// Path to `craft_stash_config.json` under an explicit application data root.
+pub fn craft_stash_config_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(CRAFT_STASH_CONFIG_FILENAME)
+}
+
+/// Path to `craft_stash_sheet.json` under an explicit application data root.
+pub fn craft_stash_sheet_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(CRAFT_STASH_SHEET_FILENAME)
+}
+
+/// Path to `craft_stash_done.json` under an explicit application data root.
+pub fn craft_stash_done_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(CRAFT_STASH_DONE_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

@@ -80,8 +80,10 @@ pub enum HotkeyAction {
     ExactPrice,
     /// Read clipboard once for rare valuation / PoB2 upgrade check (`Alt+C`).
     CheckRareClipboard,
-    /// Cycle Merchant Tab Reprice Overlay across tabs with cuts (`Alt+R`).
+    /// Cycle Merchant Tab Reprice Overlay across tabs with cuts (`F6`).
     CycleRepriceOverlay,
+    /// Cycle Craft Stash (Wisdom Tabs) Overlay across scanned tabs (`F7`).
+    CycleCraftStashOverlay,
     /// Manual `Ctrl+C` in PoE2 — triggers 1 clipboard read after short settle for instant `pob2-core` upgrade sim.
     CopyItemObserved { x: i32, y: i32 },
     /// Manual `Ctrl+V` in PoE2 — 1 clipboard read; if clipboard holds a valid PoE2 gear item, equips it into active build.
@@ -104,7 +106,8 @@ pub struct KeyPollSnapshot {
     pub d: bool,
     pub c: bool,
     pub v: bool,
-    pub r: bool,
+    pub f6: bool,
+    pub f7: bool,
     pub esc: bool,
     pub move_w: bool,
     pub move_a: bool,
@@ -127,10 +130,13 @@ pub struct KeyEdgeTracker {
     prev_d: bool,
     prev_c: bool,
     prev_v: bool,
-    prev_r: bool,
+    prev_f6: bool,
+    prev_f7: bool,
     prev_esc: bool,
     prev_move: [bool; 9],
     prev_lbutton: bool,
+    #[cfg(windows)]
+    global_hotkeys: Option<std::sync::Arc<win::GlobalHotkeyHandle>>,
 }
 
 impl Default for KeyEdgeTracker {
@@ -148,10 +154,13 @@ impl KeyEdgeTracker {
             prev_d: false,
             prev_c: false,
             prev_v: false,
-            prev_r: false,
+            prev_f6: false,
+            prev_f7: false,
             prev_esc: false,
             prev_move: [false; 9],
             prev_lbutton: false,
+            #[cfg(windows)]
+            global_hotkeys: None,
         }
     }
 
@@ -196,8 +205,11 @@ impl KeyEdgeTracker {
         if snap.c && !self.prev_c && snap.alt && !snap.shift && !snap.ctrl {
             out.push(HotkeyAction::CheckRareClipboard);
         }
-        if snap.r && !self.prev_r && snap.alt && !snap.shift && !snap.ctrl {
+        if snap.f6 && !self.prev_f6 && !snap.ctrl && !snap.alt && !snap.shift {
             out.push(HotkeyAction::CycleRepriceOverlay);
+        }
+        if snap.f7 && !self.prev_f7 && !snap.ctrl && !snap.alt && !snap.shift {
+            out.push(HotkeyAction::CycleCraftStashOverlay);
         }
         if snap.c && !self.prev_c && snap.ctrl && !snap.shift {
             out.push(HotkeyAction::CopyItemObserved {
@@ -246,7 +258,8 @@ impl KeyEdgeTracker {
         self.prev_d = snap.d;
         self.prev_c = snap.c;
         self.prev_v = snap.v;
-        self.prev_r = snap.r;
+        self.prev_f6 = snap.f6;
+        self.prev_f7 = snap.f7;
         self.prev_esc = snap.esc;
         self.prev_move = cur_move;
         self.prev_lbutton = snap.lbutton;
@@ -279,13 +292,209 @@ impl KeyEdgeTracker {
 pub mod win {
     pub use super::{KeyEdgeTracker, KeyPollSnapshot, ScanKey};
     use super::HotkeyAction;
-    use windows::Win32::Foundation::POINT;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread::JoinHandle;
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_A, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2,
-        VK_F3, VK_F4, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_R, VK_RIGHT, VK_S, VK_SHIFT,
-        VK_SPACE, VK_UP, VK_V, VK_W,
+        GetAsyncKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_A, VK_C, VK_CONTROL,
+        VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_LBUTTON,
+        VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_UP, VK_V, VK_W,
     };
-    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP,
+        WM_HOTKEY, WM_QUIT,
+    };
+
+    const HOTKEY_ID_F6: i32 = 0x50E2;
+    const HOTKEY_ID_F7: i32 = 0x50E3;
+    const WM_SYNC_HOTKEYS: u32 = WM_APP + 1;
+
+    struct HotkeyCounters {
+        f6_hits: AtomicU32,
+        f7_hits: AtomicU32,
+        f6_registered: AtomicBool,
+        f7_registered: AtomicBool,
+    }
+
+    /// Dedicated Win32 `RegisterHotKey` listener thread for `F6` (Reprice Overlay) and `F7`
+    /// (Craft Stash Overlay). Intercepting these keys at the OS level prevents PoE2 from ever
+    /// receiving them or closing open stash/merchant panels.
+    pub struct GlobalHotkeyHandle {
+        tid: u32,
+        counters: Arc<HotkeyCounters>,
+        last_active: AtomicBool,
+        join: Mutex<Option<JoinHandle<()>>>,
+    }
+
+    impl std::fmt::Debug for GlobalHotkeyHandle {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("GlobalHotkeyHandle")
+                .field("tid", &self.tid)
+                .field("f6_registered", &self.counters.f6_registered.load(Ordering::Relaxed))
+                .field("f7_registered", &self.counters.f7_registered.load(Ordering::Relaxed))
+                .finish()
+        }
+    }
+
+    impl GlobalHotkeyHandle {
+        pub fn spawn(initial_active: bool) -> Option<Self> {
+            let counters = Arc::new(HotkeyCounters {
+                f6_hits: AtomicU32::new(0),
+                f7_hits: AtomicU32::new(0),
+                f6_registered: AtomicBool::new(false),
+                f7_registered: AtomicBool::new(false),
+            });
+            let bg_counters = Arc::clone(&counters);
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
+
+            let join = std::thread::Builder::new()
+                .name("poe2-global-hotkeys".into())
+                .spawn(move || unsafe {
+                    // Force Windows to allocate a message queue on this thread before publishing tid.
+                    let mut init_msg = MSG::default();
+                    let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
+                    let tid = GetCurrentThreadId();
+                    let _ = ready_tx.send(tid);
+
+                    let mut reg_f6 = false;
+                    let mut reg_f7 = false;
+
+                    let sync_registrations = |want: bool, r6: &mut bool, r7: &mut bool| {
+                        if want {
+                            if !*r6 {
+                                match RegisterHotKey(
+                                    None,
+                                    HOTKEY_ID_F6,
+                                    MOD_NOREPEAT,
+                                    VK_F6.0 as u32,
+                                ) {
+                                    Ok(()) => {
+                                        *r6 = true;
+                                        bg_counters.f6_registered.store(true, Ordering::Release);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "RegisterHotKey(F6) failed; falling back to passive poll"
+                                        );
+                                        bg_counters.f6_registered.store(false, Ordering::Release);
+                                    }
+                                }
+                            }
+                            if !*r7 {
+                                match RegisterHotKey(
+                                    None,
+                                    HOTKEY_ID_F7,
+                                    MOD_NOREPEAT,
+                                    VK_F7.0 as u32,
+                                ) {
+                                    Ok(()) => {
+                                        *r7 = true;
+                                        bg_counters.f7_registered.store(true, Ordering::Release);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "RegisterHotKey(F7) failed; falling back to passive poll"
+                                        );
+                                        bg_counters.f7_registered.store(false, Ordering::Release);
+                                    }
+                                }
+                            }
+                        } else {
+                            if *r6 {
+                                let _ = UnregisterHotKey(None, HOTKEY_ID_F6);
+                                *r6 = false;
+                                bg_counters.f6_registered.store(false, Ordering::Release);
+                            }
+                            if *r7 {
+                                let _ = UnregisterHotKey(None, HOTKEY_ID_F7);
+                                *r7 = false;
+                                bg_counters.f7_registered.store(false, Ordering::Release);
+                            }
+                        }
+                    };
+
+                    if initial_active {
+                        sync_registrations(true, &mut reg_f6, &mut reg_f7);
+                    }
+
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        match msg.message {
+                            WM_HOTKEY => {
+                                let id = msg.wParam.0 as i32;
+                                if id == HOTKEY_ID_F6 {
+                                    bg_counters.f6_hits.fetch_add(1, Ordering::AcqRel);
+                                } else if id == HOTKEY_ID_F7 {
+                                    bg_counters.f7_hits.fetch_add(1, Ordering::AcqRel);
+                                }
+                            }
+                            WM_SYNC_HOTKEYS => {
+                                sync_registrations(msg.wParam.0 != 0, &mut reg_f6, &mut reg_f7);
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    sync_registrations(false, &mut reg_f6, &mut reg_f7);
+                })
+                .ok()?;
+
+            let tid = ready_rx.recv().ok()?;
+            Some(Self {
+                tid,
+                counters,
+                last_active: AtomicBool::new(initial_active),
+                join: Mutex::new(Some(join)),
+            })
+        }
+
+        pub fn set_active(&self, active: bool) {
+            let prev = self.last_active.swap(active, Ordering::AcqRel);
+            if prev != active {
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        self.tid,
+                        WM_SYNC_HOTKEYS,
+                        WPARAM(usize::from(active)),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+
+        pub fn f6_registered(&self) -> bool {
+            self.counters.f6_registered.load(Ordering::Acquire)
+        }
+
+        pub fn f7_registered(&self) -> bool {
+            self.counters.f7_registered.load(Ordering::Acquire)
+        }
+
+        pub fn take_f6_hits(&self) -> u32 {
+            self.counters.f6_hits.swap(0, Ordering::AcqRel)
+        }
+
+        pub fn take_f7_hits(&self) -> u32 {
+            self.counters.f7_hits.swap(0, Ordering::AcqRel)
+        }
+    }
+
+    impl Drop for GlobalHotkeyHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+            if let Ok(mut guard) = self.join.lock()
+                && let Some(h) = guard.take()
+            {
+                let _ = h.join();
+            }
+        }
+    }
 
     #[inline]
     unsafe fn is_down(vk: u16) -> bool {
@@ -315,10 +524,43 @@ pub mod win {
     }
 
     impl KeyEdgeTracker {
-        /// Non-invasive rising-edge key poll (never intercepts or injects input).
+        /// Spawn the dedicated Win32 `RegisterHotKey` listener thread for `F6` and `F7`.
+        /// Call [`Self::sync_global_hotkeys`] with `poe_in_front && enabled` so `F6`/`F7`
+        /// are intercepted while PoE2 is focused (preventing in-game panel dismissal) and
+        /// released cleanly whenever the user switches to another application.
+        pub fn enable_global_hotkeys(&mut self, initial_active: bool) {
+            if self.global_hotkeys.is_none() {
+                self.global_hotkeys = GlobalHotkeyHandle::spawn(initial_active).map(Arc::new);
+            }
+        }
+
+        /// Dynamically enable or suspend `RegisterHotKey` interception for `F6` and `F7`.
+        pub fn sync_global_hotkeys(&self, active: bool) {
+            if let Some(ref hk) = self.global_hotkeys {
+                hk.set_active(active);
+            }
+        }
+
+        /// Rising-edge key poll combining `RegisterHotKey` interception (`F6`/`F7`) with
+        /// passive `GetAsyncKeyState` polling for movement/dismiss and fallback keys.
         pub fn poll(&mut self) -> Vec<HotkeyAction> {
             let scan_vk = scan_key_vk(self.scan_key);
-            unsafe {
+            let mut intercepted = Vec::new();
+            let (f6_intercepted, f7_intercepted) = if let Some(ref hk) = self.global_hotkeys {
+                let f6_reg = hk.f6_registered();
+                let f7_reg = hk.f7_registered();
+                for _ in 0..hk.take_f6_hits().min(4) {
+                    intercepted.push(HotkeyAction::CycleRepriceOverlay);
+                }
+                for _ in 0..hk.take_f7_hits().min(4) {
+                    intercepted.push(HotkeyAction::CycleCraftStashOverlay);
+                }
+                (f6_reg, f7_reg)
+            } else {
+                (false, false)
+            };
+
+            let mut out = unsafe {
                 let snap = KeyPollSnapshot {
                     ctrl: is_down(VK_CONTROL.0),
                     alt: is_down(VK_MENU.0),
@@ -328,7 +570,8 @@ pub mod win {
                     d: is_down(VK_D.0),
                     c: is_down(VK_C.0),
                     v: is_down(VK_V.0),
-                    r: is_down(VK_R.0),
+                    f6: if f6_intercepted { false } else { is_down(VK_F6.0) },
+                    f7: if f7_intercepted { false } else { is_down(VK_F7.0) },
                     esc: is_down(VK_ESCAPE.0),
                     move_w: is_down(VK_W.0),
                     move_a: is_down(VK_A.0),
@@ -343,7 +586,9 @@ pub mod win {
                     cursor_pos: query_cursor_pos(),
                 };
                 self.step_snapshot(snap)
-            }
+            };
+            out.extend(intercepted);
+            out
         }
     }
 }
@@ -606,21 +851,52 @@ mod tests {
     }
 
     #[test]
-    fn alt_r_cycles_reprice_overlay_once_per_press() {
+    fn f6_and_f7_cycle_overlays_once_per_press_and_ignore_modifiers() {
         let mut tracker = KeyEdgeTracker::new(ScanKey::Tilde);
+        // Plain F6 -> CycleRepriceOverlay once
         assert_eq!(
             tracker.step_snapshot(KeyPollSnapshot {
-                alt: true,
-                r: true,
+                f6: true,
                 ..Default::default()
             }),
             vec![HotkeyAction::CycleRepriceOverlay]
         );
+        // Holding F6 -> no repeat
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    f6: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+
+        // Plain F7 -> CycleCraftStashOverlay once
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                f7: true,
+                ..Default::default()
+            }),
+            vec![HotkeyAction::CycleCraftStashOverlay]
+        );
+        // Holding F7 -> no repeat
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    f7: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+
+        // Modified F6 / F7 must NOT trigger overlays
         assert!(
             tracker
                 .step_snapshot(KeyPollSnapshot {
                     alt: true,
-                    r: true,
+                    f6: true,
                     ..Default::default()
                 })
                 .is_empty()
@@ -629,7 +905,18 @@ mod tests {
         assert!(
             tracker
                 .step_snapshot(KeyPollSnapshot {
-                    r: true,
+                    ctrl: true,
+                    f7: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    shift: true,
+                    f7: true,
                     ..Default::default()
                 })
                 .is_empty()
