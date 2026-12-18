@@ -245,22 +245,33 @@ impl CraftSolverEngine {
         }
         let (pools, unk_weights) = self.pool_cache.get(&cache_key).unwrap();
 
-        let exp = run_expectimax(root, meta, self.prices, pools, self.bank.as_ref(), depth);
+        // Normal items don't decrement depth on TRANSMUTE/AUGMENT, so depth=3 expands depth-5 (760k+ states, ~15s).
+        // Cap Normal expectimax at depth=2 (effectively 4-ply through Magic->Rare) while MDP runs infinite horizon in <0.2s.
+        let eff_depth = if root.is_normal() { depth.min(2) } else { depth };
+        let exp = run_expectimax(root, meta, self.prices, pools, self.bank.as_ref(), eff_depth);
 
-        let mdp = if include_mdp {
+        let mut mdp = if include_mdp {
             Some(run_mdp(
                 root,
                 meta,
                 self.prices,
                 pools,
                 self.bank.as_ref(),
-                5000,
+                8000,
                 25,
                 3000,
             ))
         } else {
             None
         };
+        if let Some(ref mut mdp_s) = mdp {
+            let eff_cpd = self.prices.cpd.max(1.0);
+            for m in &mut mdp_s.ranked_lines {
+                if m.kind == "STOP" && m.ev_d * eff_cpd < self.vendor_min_c {
+                    m.action = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
+                }
+            }
+        }
 
         let (visual_slots, ranked_lines) = build_visual_plan(
             &parsed,

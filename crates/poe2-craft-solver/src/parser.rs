@@ -977,6 +977,9 @@ pub fn classify_universal_mod(
             return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
         }
         if is_bow_proj_minion_dmg_line(low) {
+            if slot_id == SLOT_RING && low.contains("minions deal") {
+                return ("BowProjDmg", (((val as f64) * 0.35).round() as u16).max(1));
+            }
             return ("BowProjDmg", val);
         }
         if is_minion_util_line(low) {
@@ -1010,16 +1013,19 @@ pub fn classify_universal_mod(
         return ("MeleeSkills", val.max(1));
     }
     if low.contains("minions have ") && low.contains("increased attack and cast speed") {
-        return ("AttackSpeed", val);
+        let mult = if slot_id == SLOT_RING { 0.2 } else { 1.0 };
+        return ("AttackSpeed", (((val as f64) * mult).round() as u16).max(1));
     }
     if low.contains("minions have ")
         && (low.contains("increased critical hit chance")
             || low.contains("increased critical strike chance"))
     {
-        return ("CritChance", (((val as f64) * 0.7).round() as u16).max(1));
+        let mult = if slot_id == SLOT_RING { 0.2 } else { 0.7 };
+        return ("CritChance", (((val as f64) * mult).round() as u16).max(1));
     }
     if low.contains("minions have ") && low.contains("increased critical damage bonus") {
-        return ("CritMulti", (((val as f64) * 0.8).round() as u16).max(1));
+        let mult = if slot_id == SLOT_RING { 0.2 } else { 0.8 };
+        return ("CritMulti", (((val as f64) * mult).round() as u16).max(1));
     }
     if low.contains("increased mana cost efficiency of spells") {
         return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
@@ -1290,6 +1296,8 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
             "corrupted blood",
             "reservation efficiency",
             "light radius",
+            "deflection rating",
+            "grants skill:",
         ],
     ) {
         "suffix"
@@ -1334,7 +1342,9 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || low.contains("(implicit)")
         || low.contains("(enchant)")
         || low.contains("(rune)")
-        || low.starts_with("grants skill:")
+        || low.starts_with("grants skill: level ")
+        || low == "grants skill: raise shield"
+        || low == "grants skill: parry"
 }
 
 fn is_dual_side_plain_mod(low: &str) -> bool {
@@ -1370,6 +1380,114 @@ fn is_dual_side_plain_mod(low: &str) -> bool {
             "to level of all",
         ],
     )
+}
+
+fn is_plain_hybrid_pair(a: &str, b: &str) -> bool {
+    let al = a.to_ascii_lowercase();
+    let bl = b.to_ascii_lowercase();
+    let pair = |p1: fn(&str) -> bool, p2: fn(&str) -> bool| (p1(&al) && p2(&bl)) || (p1(&bl) && p2(&al));
+
+    let is_pct_def = |s: &str| {
+        s.contains("% increased energy shield")
+            || s.contains("% increased evasion")
+            || s.contains("% increased armour")
+    };
+    let is_flat_def = |s: &str| {
+        s.contains("to maximum energy shield")
+            || s.contains("to evasion rating")
+            || s.contains("to armour")
+    };
+    let is_life_mana_stun = |s: &str| {
+        s.contains("to maximum life")
+            || s.contains("to maximum mana")
+            || s.contains("to stun threshold")
+    };
+    let is_pct_phys = |s: &str| s.contains("% increased physical damage");
+    let is_acc = |s: &str| s.contains("to accuracy rating");
+    let is_flat_life = |s: &str| s.contains("to maximum life");
+    let is_stun = |s: &str| s.contains("to stun threshold");
+
+    pair(is_pct_def, is_flat_def)
+        || pair(is_pct_def, is_life_mana_stun)
+        || pair(is_pct_phys, is_acc)
+        || pair(is_flat_life, is_stun)
+        || (al.contains("to armour") && (bl.contains("to maximum energy shield") || bl.contains("to evasion rating")))
+        || (bl.contains("to armour") && (al.contains("to maximum energy shield") || al.contains("to evasion rating")))
+        || (al.contains("to evasion rating") && bl.contains("to maximum energy shield"))
+        || (bl.contains("to evasion rating") && al.contains("to maximum energy shield"))
+}
+
+fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) {
+    let target_cap = if it.rarity.eq_ignore_ascii_case("magic") {
+        let stripped = crate::base_items::strip_base_prefixes(raw_header);
+        let hdr_low = stripped.to_ascii_lowercase();
+        let bt_low = it.base_type.to_ascii_lowercase();
+        let (before_base, after_base) = if !bt_low.is_empty()
+            && let Some(pos) = hdr_low.find(&bt_low)
+        {
+            (stripped[..pos].trim(), stripped[pos + bt_low.len()..].trim())
+        } else {
+            ("", "")
+        };
+        let has_p = !before_base.is_empty();
+        let has_s = after_base.to_ascii_lowercase().starts_with("of ");
+        if has_p && has_s {
+            2usize
+        } else if has_p || has_s {
+            1usize
+        } else {
+            2usize
+        }
+    } else if it.rarity.eq_ignore_ascii_case("rare") {
+        let (max_p, max_s) = slot_max_ps(slot_key_to_id(&it.slot_key));
+        (max_p + max_s) as usize
+    } else {
+        return;
+    };
+
+    while it.mods.len() > target_cap {
+        // First try to find a known 2-line hybrid mod pair (prefer adjacent pairs)
+        let mut found: Option<(usize, usize)> = None;
+        for i in 0..it.mods.len().saturating_sub(1) {
+            if is_plain_hybrid_pair(&it.mods[i].text, &it.mods[i + 1].text) {
+                found = Some((i, i + 1));
+                break;
+            }
+        }
+        if found.is_none() {
+            'outer: for i in 0..it.mods.len() {
+                for j in (i + 1)..it.mods.len() {
+                    if is_plain_hybrid_pair(&it.mods[i].text, &it.mods[j].text) {
+                        found = Some((i, j));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        // For 1-mod Magic items with multi-line single affixes (e.g. hybrid/compound mod), merge lines 0 & 1
+        if found.is_none() && target_cap == 1 && it.mods.len() >= 2 {
+            found = Some((0, 1));
+        }
+        let Some((i, j)) = found else {
+            break;
+        };
+        let b = it.mods.remove(j);
+        let a = &mut it.mods[i];
+        a.text = format!("{} + {}", a.text, b.text);
+        a.fractured |= b.fractured;
+        a.desecrated |= b.desecrated;
+        a.crafted |= b.crafted;
+        // Prefer prefix side for hybrid defence/phys/life mods
+        if a.side != "prefix" && b.side == "prefix" {
+            a.side = "prefix".to_string();
+        }
+        let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &a.side, "", &a.text);
+        if !fam.is_empty() {
+            a.family = fam;
+            a.ilvl = ilvl;
+        }
+        a.is_good = a.is_good || b.is_good || is_good_parsed_mod(&a.side, &a.text, a.tier);
+    }
 }
 
 fn resolve_magic_plain_sides(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) {
@@ -1678,6 +1796,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 is_good,
             });
         }
+        merge_plain_hybrid_mods(&mut it, &raw_magic_header, pdb);
         resolve_magic_plain_sides(&mut it, &raw_magic_header, pdb);
     }
 
@@ -1782,6 +1901,8 @@ pub fn parsed_mod_to_token(
         }
     } else if low.contains("grants skill: decompose") {
         ("Eldra_Decomp".to_string(), 65)
+    } else if low.contains("grants skill: withering presence") {
+        ("Eldra_S".to_string(), 65)
     } else if contains_any(
         &low,
         &[
@@ -1841,7 +1962,7 @@ pub fn parsed_mod_to_token(
     if m.fractured {
         flags |= FLG_FRAC;
     }
-    if m.crafted {
+    if m.crafted || (fam_id == FAM_HORROR && (val >= 50 || low.contains("melee splash"))) {
         flags |= FLG_CRAFTED;
     }
     if m.desecrated || veiled {
@@ -2631,13 +2752,21 @@ pub fn build_visual_plan(
                     short_nm = "Vendor for Gold".to_string();
                     badge = "< 2c".to_string();
                     t_mode = "vendor".to_string();
-                    t_txt = format!("Worth ~{val_c:.1}c — sell to NPC for Gold");
+                    t_txt = format!("Worth ~{val_c:.1}c — sell to NPC for Gold (no Q20/Runes)");
                 } else {
                     t_mode = "none".to_string();
+                    let uses_iron = ln.action.contains("Greater Iron");
                     t_txt = if ln.ev_d < 0.85 {
-                        format!("List ~{val_c:.0}c")
+                        if uses_iron {
+                            format!("List ~{val_c:.0}c (Q20 + cheap Greater Iron <1c)")
+                        } else {
+                            format!("List ~{val_c:.0}c as-is")
+                        }
+                    } else if uses_iron {
+                        "List after Q20 + cheap Greater Iron (<1c; skip Perfect unless warned)"
+                            .to_string()
                     } else {
-                        "Ready to list".to_string()
+                        "Ready to list as-is".to_string()
                     };
                 }
             }
@@ -2674,8 +2803,12 @@ pub fn build_visual_plan(
             String::new()
         };
 
+        let mut action_str = ln.action.clone();
+        if k == "STOP" && t_mode == "vendor" {
+            action_str = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
+        }
         enriched.push(RankedMove {
-            action: ln.action.clone(),
+            action: action_str,
             kind: ln.kind.clone(),
             short_name: short_nm,
             badge,
@@ -2773,7 +2906,7 @@ pub fn build_item_warnings(
         }
     }
     if has_fm_veiled {
-        warnings.push("Pending Forgemark/Bloodmark veil — item is STILL unfractured (can stack more veils or Desecrate before unveiling!).".into());
+        warnings.push("Pending Forgemark/Bloodmark veil — NOT fractured yet! Annul, Chaos, Essence, or 6-mod Desecrate CAN delete it; unveil at Reforging Bench first unless stacking another Forgemark.".into());
     }
     if unk_weights > 0 {
         warnings.push(format!(

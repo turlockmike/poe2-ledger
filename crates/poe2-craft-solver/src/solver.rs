@@ -1185,7 +1185,15 @@ pub fn action_label_with_pools(
     let cat = slot_category(meta.slot_id);
     let caps = resolve_caps(meta, pools);
     match act.kind {
-        ACT_STOP => "STOP & SELL AS-IS (Q20 + Optimal Runes)".into(),
+        ACT_STOP => {
+            if meta.corrupted {
+                "STOP & SELL AS-IS (Corrupted — list directly)".into()
+            } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL) {
+                "STOP & SELL AS-IS (list directly — no Q20/Iron Runes)".into()
+            } else {
+                "STOP & SELL AS-IS (Q20 + cheap Greater Iron Runes <1c; skip Perfect Iron unless warned)".into()
+            }
+        }
         ACT_UNVEIL_NO_ECHO => "Unveil Desecration (NO Echoes)".into(),
         ACT_UNVEIL_ECHO => format!("Omen of Abyssal Echoes ({:.1}c) + Unveil", pr.echoes),
         ACT_UNVEIL_FM => {
@@ -1284,7 +1292,7 @@ pub fn action_label_with_pools(
             let mut lo_side = 0u8;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0
+                if (mod_flags(m) & FLG_FRAC) == 0
                     && mod_ilvl(m) > 0
                     && mod_ilvl(m) < lo_i
                 {
@@ -1660,7 +1668,7 @@ pub fn legal_actions_with_pools(
         if allow_horror_base {
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac_s += 1;
                 }
             }
@@ -1686,7 +1694,7 @@ pub fn legal_actions_with_pools(
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             if mod_side(m) == 1 {
-                if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac_s += 1;
                 }
                 let f = mod_fam(m);
@@ -1723,7 +1731,7 @@ pub fn legal_actions_with_pools(
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             if mod_side(m) == 0 {
-                if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac_p += 1;
                 }
                 if mod_fam(m) == FAM_SPELL_LVL {
@@ -1872,7 +1880,7 @@ pub fn legal_actions_with_pools(
         let mut can_replace_p = false;
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
-            if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+            if (mod_flags(m) & FLG_FRAC) == 0 {
                 if mod_side(m) == 1 {
                     can_replace_s = true;
                 } else {
@@ -1905,7 +1913,7 @@ pub fn legal_actions_with_pools(
     let mut lo_i = 255u8;
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
-        if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_ilvl(m) > 0 && mod_ilvl(m) < lo_i
+        if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) > 0 && mod_ilvl(m) < lo_i
         {
             lo_i = mod_ilvl(m);
         }
@@ -1915,7 +1923,7 @@ pub fn legal_actions_with_pools(
         let mut all_good = true;
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
-            if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_ilvl(m) == lo_i {
+            if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) == lo_i {
                 if mod_fam(m) == FAM_HORROR {
                     hits_horror = true;
                 }
@@ -1994,10 +2002,10 @@ pub fn legal_actions_with_pools(
         });
     }
 
-    // 8. Orb of Annulment
+    // 8. Orb of Annulment (unrevealed Bloodmarks/Forgemarks ARE removable — only FLG_FRAC is immune!)
     let mut unfrac_cnt = 0u8;
     for i in 0..(st.len as usize) {
-        if (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+        if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
             unfrac_cnt += 1;
         }
     }
@@ -2179,7 +2187,9 @@ pub fn transitions(
             let mut unfrac = [0usize; 6];
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
-                if (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                // PoE2 1.0: only already-fractured mods (FLG_FRAC) are immune to Annulment;
+                // unrevealed Bloodmarks/Forgemarks (FLG_FM_VEILED) CAN be deleted!
+                if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2218,7 +2228,7 @@ pub fn transitions(
             let mut unfrac = [0usize; 6];
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
-                if (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2317,7 +2327,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2445,7 +2455,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 0 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2472,7 +2482,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2514,7 +2524,7 @@ pub fn transitions(
             let mut lo_i = 255u8;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0
+                if (mod_flags(m) & FLG_FRAC) == 0
                     && mod_ilvl(m) > 0
                     && mod_ilvl(m) < lo_i
                 {
@@ -2528,7 +2538,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 && mod_ilvl(m) == lo_i {
+                if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) == lo_i {
                     lo_idxs[cnt] = i;
                     cnt += 1;
                 }
@@ -2580,7 +2590,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == target_side && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == target_side && (mod_flags(m) & FLG_FRAC) == 0 {
                     idxs[cnt] = i;
                     cnt += 1;
                 }
@@ -2628,7 +2638,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2650,7 +2660,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2764,7 +2774,7 @@ pub fn transitions(
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if mod_side(m) == 0 && (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+                if mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2980,7 +2990,7 @@ fn mdp_transitions(
         let mut unfrac = [0usize; 6];
         let mut cnt = 0usize;
         for i in 0..(st.len as usize) {
-            if (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_FM_VEILED)) == 0 {
+            if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
                 unfrac[cnt] = i;
                 cnt += 1;
             }
@@ -3627,6 +3637,8 @@ pub fn run_mdp(
     states.push(r0);
     let mut depth_of: Vec<u8> = Vec::with_capacity(max_states);
     depth_of.push(0);
+    let mut mass_of: Vec<u64> = Vec::with_capacity(max_states);
+    mass_of.push(1_000_000_000u64);
     let mut idx_of: FastMap<CraftState, usize> =
         FastMap::with_capacity(max_states, CraftState::empty(), 0);
     idx_of.insert(r0, r0.fx_hash(), 0, |k| k.fx_hash());
@@ -3656,10 +3668,11 @@ pub fn run_mdp(
             continue;
         }
         let st = states[sid];
-        let child_depth = depth_of[sid].saturating_add(1);
         mdp_legal_actions(&st, &meta, &pr, pools, sid == 0, &mut acts);
         acts.sort_by_key(|a| match a.kind {
             ACT_STOP
+            | ACT_TRANSMUTE
+            | ACT_AUGMENT
             | ACT_G_ESSENCE
             | ACT_UPGRADE_FM
             | ACT_ANNUL
@@ -3684,6 +3697,14 @@ pub fn run_mdp(
                 acts_out.push((act, Vec::new()));
                 continue;
             }
+            // On a 1-mod Magic root (sid == 0), do not penalize AUGMENT with an extra Rare-crafting
+            // depth hop so AUGMENT->REGAL/G_ESSENCE competes at the exact same BFS tier (depth 1)
+            // as direct REGAL/G_ESSENCE without blowing up Normal->Transmute->Augment fan-out!
+            let edge_depth = if sid == 0 && act.kind == ACT_AUGMENT {
+                0
+            } else {
+                depth_of[sid].saturating_add(1)
+            };
             mdp_transitions(&st, &act, &meta, pools, &mut scratch, &mut trans);
             if trans.is_empty() {
                 continue;
@@ -3702,14 +3723,17 @@ pub fn run_mdp(
                     let id = states.len();
                     idx_of.insert(ns, nh, id, |k| k.fx_hash());
                     states.push(ns);
-                    depth_of.push(child_depth);
+                    depth_of.push(edge_depth);
                     let child_tier = if ns.is_normal() || ns.is_magic() {
-                        u8::MAX.saturating_sub(child_depth.min(2))
+                        u8::MAX.saturating_sub(edge_depth.min(2))
                     } else {
-                        u8::MAX.saturating_sub(child_depth.saturating_add(1).min(3))
+                        u8::MAX.saturating_sub(edge_depth.saturating_add(1).min(3))
                     };
-                    let cm = ((mass_f * p * 0.90) * 1e9).round() as u64;
-                    heap.push((child_tier, cm.max(1), id));
+                    let p_prio = if depth_of[sid] <= 1 { p.sqrt() } else { p };
+                    let cm = ((mass_f * p_prio * 0.90) * 1e9).round() as u64;
+                    let cm_clamped = cm.max(1);
+                    mass_of.push(cm_clamped);
+                    heap.push((child_tier, cm_clamped, id));
                     id
                 };
                 edges.push((p, nid));
@@ -3778,16 +3802,23 @@ pub fn run_mdp(
             nodes_left: 20_000,
         };
         let mut frontier: Vec<usize> = (1..n).filter(|&s| truncated[s]).collect();
-        frontier.sort_unstable_by_key(|&s| (depth_of[s], states[s].len));
+        // Evaluate highest-probability shallow frontier states FIRST so budget never runs out
+        // on low-mass tail states while starving AUGMENT -> G_ESSENCE / REGAL branches!
+        frontier.sort_unstable_by(|&a, &b| {
+            depth_of[a]
+                .cmp(&depth_of[b])
+                .then_with(|| mass_of[b].cmp(&mass_of[a]))
+                .then_with(|| states[a].len.cmp(&states[b].len))
+        });
         for s in frontier {
             if f_eng.nodes_left == 0 {
                 break;
             }
             let st_s = states[s];
-            // Normal/Magic and depth-1 root children get d=2; deeper Rare frontier
-            // states get fast 1-step greedy lookahead (d=1) under a hard node budget so
-            // MDP never stalls on high-branching items.
-            let fallback_d = if depth_of[s] <= 1 || st_s.is_normal() || st_s.is_magic() {
+            // Normal/Magic states and shallow Rare states (depth <= 1, len <= 3) get d=2;
+            // deeper/larger Rare frontier states get fast 1-step lookahead (d=1) so the 20k
+            // budget covers hundreds of high-mass branches instead of burning out on 50 tail states.
+            let fallback_d = if st_s.is_normal() || st_s.is_magic() || (depth_of[s] <= 1 && st_s.len <= 3) {
                 2u8
             } else {
                 1u8
@@ -4283,14 +4314,28 @@ mod tests {
         legal_actions(&belt_dead_s, &belt_meta75, &pr, &mut acts);
         assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira legal at ilvl 75");
 
-        // P0-8: FLG_FM_VEILED protected from Horror; PE_BATTLE +2/+3 i72; PE_SORCERY +2/+3 i72; SOV_ALLOY val=25 i65
+        // PoE2 1.0 Invariant: unrevealed FLG_FM_VEILED is NOT fractured yet, so ACT_ANNUL & ACT_HORROR
+        // CAN remove/overwrite it; once unveiled (FLG_FRAC), it IS strictly immune!
         let fm_only_s = CraftState::from_slice(&[
             pack_mod(0, FAM_MS, 1, 82, 35, 0),
             pack_mod(1, FAM_ELDRA_VEIL, 0, 65, 0, FLG_FM_VEILED),
         ]);
         let boot_meta = ItemMeta { slot_id: SLOT_BOOTS, ilvl: 82, sockets: 2, base_es: 83, ..ItemMeta::default() };
         legal_actions(&fm_only_s, &boot_meta, &pr, &mut acts);
-        assert!(!acts.iter().any(|a| a.kind == ACT_HORROR), "Horror must NOT replace FLG_FM_VEILED!");
+        assert!(acts.iter().any(|a| a.kind == ACT_HORROR), "Horror CAN overwrite unrevealed FLG_FM_VEILED (not fractured yet!)");
+        let annul_act = Action { kind: ACT_ANNUL, grade_perfect: false, target_idx: -1, cost_d: 0.25 };
+        let boot_pools = ModPools { caps: SlotCapabilities::fallback(SLOT_BOOTS, Some("Boots (INT)")), ..ModPools::default() };
+        transitions(&fm_only_s, &annul_act, &boot_meta, &boot_pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 2, "Annul on 1 normal + 1 unrevealed Bloodmark must have 2 equal outcomes (50% deletes Bloodmark!)");
+
+        let frac_only_s = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC),
+        ]);
+        legal_actions(&frac_only_s, &boot_meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_HORROR), "Horror must NOT replace unveiled FLG_FRAC!");
+        transitions(&frac_only_s, &annul_act, &boot_meta, &boot_pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1, "Annul must NOT delete unveiled FLG_FRAC (only 1 non-fractured mod removable)");
 
         let wand_st = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)]);
         let wand_meta = ItemMeta { slot_id: SLOT_WAND, ilvl: 82, ..ItemMeta::default() };

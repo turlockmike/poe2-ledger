@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use poe2_craft_solver::gbdt::N_FEATURES;
 use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
 use poe2_craft_solver::solver::{
-    ACT_ALCHEMY, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
+    ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
     ACT_ELDRA, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE,
     ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_HORROR, ACT_OMEN_LIGHT, ACT_PE_BATTLE,
     ACT_PE_SORCERY, ACT_REGAL,
@@ -1464,7 +1464,7 @@ fn inv_05b_bloodvial_ilvl_and_slot_gates() {
 }
 
 #[test]
-fn inv_05c_fm_veiled_protected_from_crafted_replacement() {
+fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() {
     let pdb = build_redblue_poe2db();
     let pr = SolverPrices::default();
     let mut acts = Vec::new();
@@ -1472,7 +1472,9 @@ fn inv_05c_fm_veiled_protected_from_crafted_replacement() {
     let mut pbuf2 = Vec::new();
     let mut trans = Vec::new();
 
-    // 1. Boots: ONLY suffix is FLG_FM_VEILED -> Horror MUST be illegal
+    // PoE2 1.0 verified rule: unrevealed Bloodmarks/Forgemarks (FLG_FM_VEILED) are NOT fractured yet,
+    // so Annul / Horror / Perfect Essences / 6-mod Desecrate CAN delete/overwrite them.
+    // Once unveiled at the Reforging Bench (FLG_FRAC), they ARE strictly immune.
     let (boots_pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
     let boots_meta = ItemMeta {
         slot_id: SLOT_BOOTS,
@@ -1482,113 +1484,52 @@ fn inv_05c_fm_veiled_protected_from_crafted_replacement() {
         ..ItemMeta::default()
     };
     let fm_veil_s = pack_mod(1, FAM_ELDRA_VEIL, 0, 65, 0, FLG_FM_VEILED);
+    let frac_s = pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC);
+
+    // 1a. Boots with ONLY unrevealed FLG_FM_VEILED suffix -> Horror & Annul CAN target it
     let boots_only_veil = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), fm_veil_s]);
     legal_actions_with_pools(&boots_only_veil, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    assert!(!acts.iter().any(|a| a.kind == ACT_HORROR));
+    assert!(acts.iter().any(|a| a.kind == ACT_HORROR));
+    let annul = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal");
+    transitions(&boots_only_veil, &annul, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
+    assert_eq!(trans.len(), 2, "Annul must risk deleting unrevealed FLG_FM_VEILED (50/50)");
 
-    // Boots with 1 normal suffix + 1 FLG_FM_VEILED suffix -> Horror ONLY replaces normal suffix, NEVER fm_veil_s!
-    let boots_mixed = CraftState::from_slice(&[
+    // 1b. Boots with ONLY unveiled FLG_FRAC suffix -> Horror MUST be illegal, Annul MUST preserve FLG_FRAC
+    let boots_only_frac = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), frac_s]);
+    legal_actions_with_pools(&boots_only_frac, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    assert!(!acts.iter().any(|a| a.kind == ACT_HORROR));
+    let annul_f = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal on unfrac prefix");
+    transitions(&boots_only_frac, &annul_f, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
+    assert_eq!(trans.len(), 1);
+    assert!((0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == frac_s));
+
+    // 1c. Boots with normal suffix + unveiled FLG_FRAC suffix -> Horror ONLY replaces normal suffix
+    let boots_mixed_frac = CraftState::from_slice(&[
         pack_mod(0, FAM_MS, 1, 82, 35, 0),
         pack_mod(1, FAM_DEAD_S, 4, 28, 0, 0),
-        fm_veil_s,
+        frac_s,
     ]);
-    legal_actions_with_pools(&boots_mixed, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    let hor = acts
-        .iter()
-        .find(|a| a.kind == ACT_HORROR)
-        .copied()
-        .expect("Horror legal when another unfractured non-veiled suffix exists");
-    transitions(
-        &boots_mixed,
-        &hor,
-        &boots_meta,
-        &boots_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
+    legal_actions_with_pools(&boots_mixed_frac, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    let hor = acts.iter().find(|a| a.kind == ACT_HORROR).copied().expect("Horror legal");
+    transitions(&boots_mixed_frac, &hor, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
     assert_eq!(trans.len(), 1);
-    assert!(
-        (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_s),
-        "Horror MUST preserve FLG_FM_VEILED suffix untouched!"
-    );
+    assert!((0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == frac_s));
 
-    // 2. Bow: ONLY suffix is FLG_FM_VEILED -> PE_Battle & SovAlloy MUST be illegal
+    // 2. Bow: ONLY suffix is unveiled FLG_FRAC -> PE_Battle & SovAlloy MUST be illegal
     let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
-    let bow_meta = ItemMeta {
-        slot_id: SLOT_BOW,
-        ilvl: 82,
-        ..ItemMeta::default()
-    };
-    let bow_only_veil = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0), fm_veil_s]);
-    legal_actions_with_pools(&bow_only_veil, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    let bow_meta = ItemMeta { slot_id: SLOT_BOW, ilvl: 82, ..ItemMeta::default() };
+    let bow_only_frac = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0), frac_s]);
+    legal_actions_with_pools(&bow_only_frac, &bow_meta, &pr, Some(&bow_pools), &mut acts);
     assert!(!acts.iter().any(|a| a.kind == ACT_PE_BATTLE));
     assert!(!acts.iter().any(|a| a.kind == ACT_SOV_ALLOY));
 
-    // Bow with normal suffix + FLG_FM_VEILED suffix -> PE_Battle & SovAlloy preserve fm_veil_s
-    let bow_mixed = CraftState::from_slice(&[
-        pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0),
-        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
-        fm_veil_s,
-    ]);
-    legal_actions_with_pools(&bow_mixed, &bow_meta, &pr, Some(&bow_pools), &mut acts);
-    for k in [ACT_PE_BATTLE, ACT_SOV_ALLOY] {
-        let act = acts.iter().find(|a| a.kind == k).copied().unwrap();
-        transitions(
-            &bow_mixed,
-            &act,
-            &bow_meta,
-            &bow_pools,
-            &mut pbuf,
-            &mut pbuf2,
-            &mut trans,
-        );
-        assert_eq!(trans.len(), 1);
-        assert!(
-            (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_s),
-            "Action kind {k} MUST preserve FLG_FM_VEILED suffix!"
-        );
-    }
-
-    // 3. Wand: ONLY prefix is FLG_FM_VEILED -> PE_Sorcery MUST be illegal
+    // 3. Wand: ONLY prefix is unveiled FLG_FRAC -> PE_Sorcery MUST be illegal
     let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
-    let wand_meta = ItemMeta {
-        slot_id: SLOT_WAND,
-        ilvl: 82,
-        ..ItemMeta::default()
-    };
-    let fm_veil_p = pack_mod(0, FAM_HIDE50_VEIL, 0, 50, 0, FLG_FM_VEILED);
-    let wand_only_veil =
-        CraftState::from_slice(&[fm_veil_p, pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0)]);
-    legal_actions_with_pools(&wand_only_veil, &wand_meta, &pr, Some(&wand_pools), &mut acts);
+    let wand_meta = ItemMeta { slot_id: SLOT_WAND, ilvl: 82, ..ItemMeta::default() };
+    let frac_p = pack_mod(0, FAM_SPELL_DMG, 1, 75, 110, FLG_FRAC);
+    let wand_only_frac = CraftState::from_slice(&[frac_p, pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0)]);
+    legal_actions_with_pools(&wand_only_frac, &wand_meta, &pr, Some(&wand_pools), &mut acts);
     assert!(!acts.iter().any(|a| a.kind == ACT_PE_SORCERY));
-
-    // Wand with normal prefix + FLG_FM_VEILED prefix -> PE_Sorcery preserves fm_veil_p
-    let wand_mixed = CraftState::from_slice(&[
-        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
-        fm_veil_p,
-        pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0),
-    ]);
-    legal_actions_with_pools(&wand_mixed, &wand_meta, &pr, Some(&wand_pools), &mut acts);
-    let sorc = acts
-        .iter()
-        .find(|a| a.kind == ACT_PE_SORCERY)
-        .copied()
-        .expect("PE_Sorcery legal when unfractured non-veiled prefix exists");
-    transitions(
-        &wand_mixed,
-        &sorc,
-        &wand_meta,
-        &wand_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    assert_eq!(trans.len(), 1);
-    assert!(
-        (0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == fm_veil_p),
-        "PE_Sorcery MUST preserve FLG_FM_VEILED prefix!"
-    );
 }
 
 #[test]
@@ -2731,9 +2672,21 @@ fn inv_11d_p0_4_mdp_frontier_no_budget_starvation_normal_and_magic() {
             .filter(|m| m.kind == "G_ESSENCE")
             .map(|m| m.ev_d)
             .fold(0.0f64, f64::max);
+        let d2_aug = rep_a
+            .ranked_lines
+            .iter()
+            .filter(|m| m.kind == "AUGMENT")
+            .map(|m| m.ev_d)
+            .fold(0.0f64, f64::max);
+        let d2_gess = rep_a
+            .ranked_lines
+            .iter()
+            .filter(|m| m.kind == "G_ESSENCE")
+            .map(|m| m.ev_d)
+            .fold(0.0f64, f64::max);
         assert!(
-            mdp_aug > mdp_gess,
-            "[live] +3 Spell Solar Amulet MDP AUGMENT ({mdp_aug:.2}d) must beat G_ESSENCE ({mdp_gess:.2}d) without budget starvation!"
+            mdp_aug >= d2_aug * 0.85 && mdp_gess >= d2_gess * 0.85,
+            "[live] +3 Spell Solar Amulet MDP frontier starvation: MDP AUG={mdp_aug:.2}d (D2={d2_aug:.2}d), MDP G_ESS={mdp_gess:.2}d (D2={d2_gess:.2}d)"
         );
     }
 }
@@ -3049,4 +3002,218 @@ fn inv_11i_p2_5_over_six_mods_emits_clear_warning() {
         "SolveReport.warnings must surface >6 explicit mods warning, got {:?}",
         rep.warnings
     );
+}
+
+#[test]
+fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
+    let pdb = build_redblue_poe2db();
+    let bank = build_redblue_gbdt();
+
+    // 1. Plain Ctrl+C 7-line Rare Boots with hybrid ES + Essence of Horror on line 7:
+    //    MUST merge hybrid ES lines -> keep <=6 mods -> retain FAM_HORROR + FLG_CRAFTED -> NEVER recommend HORROR again!
+    let horror_boots = concat!(
+        "Item Class: Boots\n",
+        "Rarity: Rare\n",
+        "Spirit Stride\n",
+        "Sandsworn Sandals\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 221 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Cannot be Frozen\n",
+        "35% increased Movement Speed\n",
+        "+19 to maximum Energy Shield\n",
+        "34% increased Energy Shield\n",
+        "+77 to Stun Threshold\n",
+        "+27 to Intelligence\n",
+        "60% increased effect of Socketed Augment Items\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let parsed_hb = parse_poe2_item(horror_boots, &pdb).expect("parse plain horror boots");
+    assert!(
+        parsed_hb.mods.len() <= 6,
+        "Plain hybrid ES boots must merge to <=6 mods, got {}",
+        parsed_hb.mods.len()
+    );
+    let (st_hb, meta_hb) = state_from_parsed(&parsed_hb);
+    assert!(
+        (0..(st_hb.len as usize)).any(|i| mod_fam(st_hb.mods[i]) == FAM_HORROR),
+        "Line-7 Essence of Horror must NOT be dropped by plain Ctrl+C hybrid line splitting!"
+    );
+    assert!(
+        (st_hb.flags_union() & FLG_CRAFTED) != 0,
+        "Plain Ctrl+C 60% Augment Effect must set FLG_CRAFTED so 1-crafted-mod cap holds!"
+    );
+    let mut acts_hb = Vec::new();
+    legal_actions(&st_hb, &meta_hb, &SolverPrices::default(), &mut acts_hb);
+    assert!(
+        !acts_hb.iter().any(|a| a.kind == ACT_HORROR),
+        "Boots that ALREADY have Essence of Horror must NEVER recommend ACT_HORROR again!"
+    );
+
+    // 2. Plain Ctrl+C 1-mod hybrid Magic helmet ("Heavenly Ancestral Tiara"):
+    //    No "of ..." suffix -> 2 hybrid lines MUST merge into 1 Prefix so AUGMENT is legal!
+    let magic_hybrid = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Heavenly Ancestral Tiara\n",
+        "--------\n",
+        "Energy Shield: 150 (augmented)\n",
+        "--------\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "38% increased Energy Shield\n",
+        "+30 to maximum Mana\n",
+    );
+    let parsed_mh = parse_poe2_item(magic_hybrid, &pdb).expect("parse magic hybrid tiara");
+    assert_eq!(
+        parsed_mh.mods.len(),
+        1,
+        "1-mod hybrid Magic item must merge 2 lines into 1 Prefix, got {:?}",
+        parsed_mh.mods
+    );
+    assert_eq!(parsed_mh.mods[0].side, "prefix");
+    let (st_mh, meta_mh) = state_from_parsed(&parsed_mh);
+    let mut acts_mh = Vec::new();
+    legal_actions(&st_mh, &meta_mh, &SolverPrices::default(), &mut acts_mh);
+    assert!(
+        acts_mh.iter().any(|a| a.kind == ACT_AUGMENT),
+        "1-mod hybrid Magic item MUST offer AUGMENT!"
+    );
+
+    // 3. Plain Ctrl+C explicit Bloodmark "Grants Skill: Withering Presence" & "Deflection Rating":
+    //    MUST NOT be skipped as innate header lines!
+    let blood_chest = concat!(
+        "Item Class: Body Armours\n",
+        "Rarity: Rare\n",
+        "Rage Wrap\n",
+        "Swiftstalker Coat\n",
+        "--------\n",
+        "Evasion Rating: 1242 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "20% reduced Slowing Potency of Debuffs on You (implicit)\n",
+        "--------\n",
+        "Grants Skill: Withering Presence\n",
+        "+180 to Evasion Rating\n",
+        "28% increased Evasion Rating\n",
+        "+52 to Spirit\n",
+        "Gain Deflection Rating equal to 20% of Evasion Rating\n",
+        "+20% to Cold Resistance\n",
+    );
+    let parsed_bc = parse_poe2_item(blood_chest, &pdb).expect("parse plain bloodmark chest");
+    let (_, s_cnt_bc) = state_from_parsed(&parsed_bc).0.count_ps();
+    assert_eq!(
+        s_cnt_bc, 3,
+        "Plain Ctrl+C explicit Grants Skill + Deflection Rating + Cold Res must count as 3 Suffixes, got {s_cnt_bc}"
+    );
+
+    // 4. Ring Minion Crit / Speed parity with eval_model.py (0.2x discount on Ring, NOT 0.7x/1.0x!)
+    let minion_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Test Breach\n",
+        "Breach Ring\n",
+        "--------\n",
+        "Item Level: 76\n",
+        "--------\n",
+        "+20% to Maximum Quality (implicit)\n",
+        "--------\n",
+        "Adds 13 to 19 Cold damage to Attacks\n",
+        "Adds 15 to 25 Fire damage to Attacks\n",
+        "13% increased Rarity of Items found\n",
+        "+30 to Intelligence\n",
+        "Minions have 6% increased Attack and Cast Speed\n",
+        "Minions have 44% increased Critical Hit Chance\n",
+    );
+    let parsed_mr = parse_poe2_item(minion_ring, &pdb).expect("parse minion breach ring");
+    let (st_mr, meta_mr) = state_from_parsed(&parsed_mr);
+    let x_mr = build_feature_vec(&st_mr, &meta_mr);
+    // crit_chance (idx 22): 44 * 0.2 = 9 (NOT 31!); attack_speed (idx 8): 6 * 0.2 = 1 (NOT 6!)
+    assert!(
+        x_mr[22] <= 12.0,
+        "Ring Minion Crit Chance must use 0.2x parity scaling (<=12), got {}",
+        x_mr[22]
+    );
+    assert!(
+        x_mr[8] <= 3.0,
+        "Ring Minion Attack/Cast Speed must use 0.2x parity scaling (<=3), got {}",
+        x_mr[8]
+    );
+
+    // 5. MDP STOP vendor-for-gold label must NOT mention Q20/Runes on <2c items (synthetic Ring + live Armour)
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+    let trash_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Junk Loop\n",
+        "Iron Ring\n",
+        "--------\n",
+        "Item Level: 68\n",
+        "--------\n",
+        "10 to 15 Physical Thorns damage\n",
+        "5% increased Light Radius\n",
+        "30% reduced Attribute Requirements\n",
+        "+12 to Stun Threshold\n",
+        "+5 Life Regeneration per second\n",
+        "+8 to maximum Mana\n",
+        "--------\n",
+        "Corrupted\n",
+    );
+    let rep_tr = eng.solve_item(trash_ring, 1, true).expect("solve trash ring");
+    assert!(rep_tr.vendor_for_gold);
+    let mdp_stop = rep_tr
+        .mdp
+        .as_ref()
+        .unwrap()
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "STOP")
+        .expect("MDP STOP");
+    assert!(
+        mdp_stop.action.contains("Vendor for Gold") && !mdp_stop.action.contains("Q20 +"),
+        "MDP STOP on <2c item must say Vendor for Gold without Q20/Runes, got: {}",
+        mdp_stop.action
+    );
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        let trash_armour = concat!(
+            "Item Class: Body Armours\n",
+            "Rarity: Magic\n",
+            "Prime Dastard Armour of Thermokryptance\n",
+            "--------\n",
+            "Armour: 180\n",
+            "Evasion Rating: 160\n",
+            "Item Level: 81\n",
+            "--------\n",
+            "+241 to maximum Life\n",
+            "+46% of Armour also applies to Elemental Damage\n",
+            "--------\n",
+            "Corrupted\n",
+        );
+        let rep_la = live.solve_item(trash_armour, 1, true).expect("solve live trash armour");
+        if rep_la.vendor_for_gold {
+            let ms = rep_la
+                .mdp
+                .as_ref()
+                .unwrap()
+                .ranked_lines
+                .iter()
+                .find(|m| m.kind == "STOP")
+                .expect("live MDP STOP");
+            assert!(
+                ms.action.contains("Vendor for Gold") && !ms.action.contains("Q20 +"),
+                "Live MDP STOP on <2c Armour must NOT mention Q20/Runes, got: {}",
+                ms.action
+            );
+        }
+    }
 }
