@@ -12,6 +12,7 @@ mod featurize;
 mod history;
 mod market_cmd;
 mod merchant;
+mod sales;
 mod trades;
 mod train;
 mod unveil;
@@ -33,6 +34,7 @@ use brief::{BriefArgs, run_brief};
 use history::{HistoryArgs, run_history};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
+use sales::{LoginArgs, SalesArgs, run_login, run_sales};
 use trades::{TradesArgs, run_trades};
 use train::{TrainArgs, run_train};
 use unveil::{UnveilArgs, run_unveil};
@@ -218,6 +220,10 @@ enum Cmd {
     Market(MarketArgs),
     /// Inspect per-league Trade Tracker P&L (`trades.jsonl`), scan `Client.txt`, or export CSV.
     Trades(TradesArgs),
+    /// Inspect live Ange Merchant completed sales (Today / 24h / By Slot / Recent Sales).
+    Sales(SalesArgs),
+    /// Sign in to PoE via an isolated browser popup and save verified `POESESSID` into Windows Credential Manager.
+    Login(LoginArgs),
     /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
     Featurize(FeaturizeArgs),
     /// Train the 20-slot strictly-monotonic Histogram GBDT (`POE2TR02`) natively in Rust.
@@ -608,6 +614,16 @@ fn main() -> Result<()> {
         Cmd::Trades(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_trades(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
+            print_output(&out);
+        }
+        Cmd::Sales(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_sales(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
+            print_output(&out);
+        }
+        Cmd::Login(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_login(&args, &lg)?;
             print_output(&out);
         }
         Cmd::Featurize(args) => {
@@ -1285,6 +1301,57 @@ mod tests {
                 assert_eq!(args.search.as_deref(), Some("ring"));
                 assert_eq!(args.scan_log, Some(PathBuf::from("Client.txt")));
                 assert_eq!(args.export_csv, Some(PathBuf::from("out.csv")));
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_sales_and_login_flags() {
+        let sales_def = Cli::try_parse_from(["pcb", "sales"]).expect("parse pcb sales defaults");
+        match sales_def.cmd {
+            Cmd::Sales(args) => {
+                assert!(!args.refresh);
+                assert_eq!(args.limit, 25);
+                assert!(args.league.is_none());
+                assert!(!args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let sales_full = Cli::try_parse_from([
+            "pcb",
+            "sales",
+            "--refresh",
+            "--limit",
+            "10",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb sales full");
+        match sales_full.cmd {
+            Cmd::Sales(args) => {
+                assert!(args.refresh);
+                assert_eq!(args.limit, 10);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let login = Cli::try_parse_from([
+            "pcb",
+            "login",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb login");
+        match login.cmd {
+            Cmd::Login(args) => {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
             }

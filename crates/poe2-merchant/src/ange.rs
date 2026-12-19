@@ -1,0 +1,956 @@
+//! Live Ange Merchant Sales fetcher, 5-minute TTL atomic disk cache (`ange_sales.json`),
+//! summary rollups (Today / 24h / Total / By Slot), and mtime-cached [`AngeSalesCache`].
+//!
+//! Fetches `GET https://www.pathofexile.com/api/trade2/history/{league}` using the user's
+//! `POESESSID` cookie while cooperating with the shared cross-process `trade2_rate_limit.json`
+//! pacing file.
+
+#![forbid(unsafe_code)]
+
+use crate::live_comps::{
+    convert_price_to_div, format_price_label, load_trade2_rate_limit, parse_rate_limit_headers,
+    record_rate_limit_pace, strip_poe2_markup, url_encode_segment,
+};
+use crate::paths::{ange_sales_path_under, trade2_rate_limit_path};
+use crate::sheet::atomic_write_bytes;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Current schema version for `ange_sales.json`.
+pub const ANGE_SALES_SCHEMA_VERSION: u32 = 1;
+
+/// Default disk-cache TTL in seconds (5 minutes).
+pub const ANGE_SALES_CACHE_TTL_SECS: u64 = 300;
+
+/// Default cooldown between filesystem `stat` checks in [`AngeSalesCache`].
+pub const DEFAULT_ANGE_POLL_COOLDOWN: Duration = Duration::from_secs(2);
+
+const ANGE_USER_AGENT: &str = "poe2-crafting-bench/2.0 (ange-sales)";
+const ANGE_REFERER: &str = "https://www.pathofexile.com/trade2/history";
+
+fn default_schema_version() -> u32 {
+    ANGE_SALES_SCHEMA_VERSION
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Structured error type cleanly separating expired auth (`401`/`403`) from network/rate-limit errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AngeError {
+    /// Session cookie was rejected (`401 Unauthorized` or `403 Forbidden`).
+    AuthExpired(u16),
+    /// GGG Trade2 rate-limit cooldown (`429 Too Many Requests`).
+    RateLimited(u64),
+    /// Other non-2xx HTTP response status.
+    HttpStatus(u16, String),
+    /// Transport / DNS / TLS / timeout failure.
+    Network(String),
+    /// Invalid or unexpected JSON payload.
+    Parse(String),
+    /// Disk cache write failure.
+    Io(String),
+}
+
+impl AngeError {
+    /// Returns `true` if the failure is due to an expired or invalid `POESESSID`.
+    pub fn is_auth_expired(&self) -> bool {
+        matches!(self, Self::AuthExpired(_))
+    }
+}
+
+impl fmt::Display for AngeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AuthExpired(code) => {
+                write!(f, "PoE session expired or unauthorized (HTTP {code})")
+            }
+            Self::RateLimited(secs) => write!(f, "Trade2 rate limit cooldown ({secs}s remaining)"),
+            Self::HttpStatus(code, body) => write!(f, "Trade2 history HTTP {code}: {body}"),
+            Self::Network(msg) => write!(f, "Trade2 network error: {msg}"),
+            Self::Parse(msg) => write!(f, "Trade2 history JSON parse error: {msg}"),
+            Self::Io(msg) => write!(f, "Ange cache I/O error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AngeError {}
+
+/// One completed Ange Merchant sale from `/api/trade2/history/{league}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AngeSale {
+    pub id: String,
+    pub time_utc: String,
+    pub item_name: String,
+    pub base_type: String,
+    pub slot_label: String,
+    pub ilvl: u8,
+    pub price_amount: f64,
+    pub price_currency: String,
+    pub price_label: String,
+    pub price_div: f64,
+    #[serde(default)]
+    pub mods: Vec<String>,
+}
+
+impl AngeSale {
+    /// Parse `time_utc` as a UTC `DateTime`.
+    pub fn parsed_time(&self) -> Option<DateTime<Utc>> {
+        DateTime::parse_from_rfc3339(self.time_utc.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc))
+    }
+
+    /// Display title combining rare/unique `item_name` and `base_type`.
+    pub fn display_title(&self) -> String {
+        let name = self.item_name.trim();
+        let base = self.base_type.trim();
+        if !name.is_empty() && !base.is_empty() && !name.eq_ignore_ascii_case(base) {
+            format!("{name} ({base})")
+        } else if !name.is_empty() {
+            name.to_string()
+        } else {
+            base.to_string()
+        }
+    }
+}
+
+/// On-disk `ange_sales.json` snapshot for a league.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AngeSalesSnapshot {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub fetched_at_utc: String,
+    #[serde(default)]
+    pub fetched_at_epoch_s: u64,
+    pub league: String,
+    pub chaos_per_div: f64,
+    pub ex_per_div: f64,
+    #[serde(default)]
+    pub sales: Vec<AngeSale>,
+}
+
+impl AngeSalesSnapshot {
+    /// Summarize Today / Last 24h / Total / By-Slot totals relative to `now_utc`.
+    pub fn summarize(&self, now_utc: DateTime<Utc>) -> AngeSalesSummary {
+        summarize_ange_sales(&self.sales, now_utc)
+    }
+}
+
+/// Aggregated Ange sales KPIs and per-slot revenue breakdown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AngeSalesSummary {
+    pub today_div: f64,
+    pub today_count: usize,
+    pub h24_div: f64,
+    pub h24_count: usize,
+    pub total_div: f64,
+    pub total_count: usize,
+    /// `(slot_label, sale_count, total_div)` sorted by `total_div` descending.
+    pub by_slot: Vec<(String, usize, f64)>,
+}
+
+impl AngeSalesSummary {
+    /// Highest-revenue slot `(slot_label, count, total_div)` if any sales exist.
+    pub fn top_slot(&self) -> Option<&(String, usize, f64)> {
+        self.by_slot.first()
+    }
+}
+
+/// Summarize a slice of [`AngeSale`] entries into Today / Last 24h / Total / By-Slot rollups.
+pub fn summarize_ange_sales(sales: &[AngeSale], now_utc: DateTime<Utc>) -> AngeSalesSummary {
+    let today_date = now_utc.date_naive();
+    let cutoff_24h = now_utc - ChronoDuration::hours(24);
+
+    let mut today_div = 0.0;
+    let mut today_count = 0usize;
+    let mut h24_div = 0.0;
+    let mut h24_count = 0usize;
+    let mut total_div = 0.0;
+    let mut slot_map: HashMap<String, (usize, f64)> = HashMap::new();
+
+    for sale in sales {
+        let div = if sale.price_div.is_finite() && sale.price_div > 0.0 {
+            sale.price_div
+        } else {
+            0.0
+        };
+        total_div += div;
+
+        if let Some(dt) = sale.parsed_time() {
+            if dt.date_naive() == today_date {
+                today_div += div;
+                today_count += 1;
+            }
+            if dt >= cutoff_24h {
+                h24_div += div;
+                h24_count += 1;
+            }
+        }
+
+        let slot = if sale.slot_label.trim().is_empty() {
+            "Other".to_string()
+        } else {
+            sale.slot_label.trim().to_string()
+        };
+        let entry = slot_map.entry(slot).or_insert((0, 0.0));
+        entry.0 += 1;
+        entry.1 += div;
+    }
+
+    let mut by_slot: Vec<(String, usize, f64)> = slot_map
+        .into_iter()
+        .map(|(k, (cnt, d))| (k, cnt, round4(d)))
+        .collect();
+    by_slot.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    AngeSalesSummary {
+        today_div: round4(today_div),
+        today_count,
+        h24_div: round4(h24_div),
+        h24_count,
+        total_div: round4(total_div),
+        total_count: sales.len(),
+        by_slot,
+    }
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() * 0.0001
+}
+
+fn parse_time_field(val: Option<&serde_json::Value>) -> String {
+    let Some(v) = val else {
+        return String::new();
+    };
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+            return dt.with_timezone(&Utc).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        }
+        return trimmed.to_string();
+    }
+    if let Some(ts) = v.as_i64()
+        && let Some(dt) = DateTime::<Utc>::from_timestamp(ts, 0)
+    {
+        return dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    }
+    String::new()
+}
+
+/// Infer a clean human-readable equipment/item slot label from a GGG Trade2 item JSON object.
+pub fn infer_slot_label(item: &serde_json::Value) -> String {
+    if let Some(ext) = item.get("extended") {
+        let cat = ext
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let sub = ext
+            .get("subcategories")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let from_sub = match sub.as_str() {
+            "boots" => Some("Boots"),
+            "gloves" => Some("Gloves"),
+            "helmet" => Some("Helmet"),
+            "chest" => Some("Body Armour"),
+            "focus" => Some("Focus"),
+            "shield" | "towershield" | "crestshield" | "targe" | "buckler" => Some("Shield"),
+            "quiver" => Some("Quiver"),
+            "ring" => Some("Ring"),
+            "amulet" => Some("Amulet"),
+            "belt" => Some("Belt"),
+            "wand" => Some("Wand"),
+            "sceptre" => Some("Sceptre"),
+            "warstaff" => Some("Quarterstaff"),
+            "staff" => Some("Staff"),
+            "bow" => Some("Bow"),
+            "crossbow" => Some("Crossbow"),
+            "spear" => Some("Spear"),
+            "dagger" => Some("Dagger"),
+            "claw" => Some("Claw"),
+            "flail" => Some("Flail"),
+            "talisman" => Some("Talisman"),
+            "onesword" | "twosword" => Some("Sword"),
+            "oneaxe" | "twoaxe" => Some("Axe"),
+            "onemace" | "twomace" => Some("Mace"),
+            "charm" => Some("Charm"),
+            "life" | "mana" => Some("Flask"),
+            _ => None,
+        };
+        if let Some(lbl) = from_sub {
+            return lbl.to_string();
+        }
+        let from_cat = match cat.as_str() {
+            "jewels" | "jewel" => Some("Jewel"),
+            "currency" => Some("Currency"),
+            "maps" | "map" => Some("Waystone"),
+            "flasks" | "flask" => Some("Flask"),
+            "gems" | "gem" => Some("Gem"),
+            "armour" => Some("Armour"),
+            "weapons" | "weapon" => Some("Weapon"),
+            "accessories" | "accessory" => Some("Accessory"),
+            _ => None,
+        };
+        if let Some(lbl) = from_cat {
+            return lbl.to_string();
+        }
+    }
+
+    let base = item
+        .get("baseType")
+        .or_else(|| item.get("typeLine"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if base.contains("sandal")
+        || base.contains("boot")
+        || base.contains("greave")
+        || base.contains("slipper")
+        || base.contains("shoe")
+        || base.contains("legging")
+    {
+        "Boots".to_string()
+    } else if base.contains("glove")
+        || base.contains("mitt")
+        || base.contains("gauntlet")
+        || base.contains("bracer")
+        || base.contains("wrap")
+        || base.contains("cuff")
+    {
+        "Gloves".to_string()
+    } else if base.contains("tiara")
+        || base.contains("circlet")
+        || base.contains("crown")
+        || base.contains("mask")
+        || base.contains("helm")
+        || base.contains("hood")
+        || base.contains("cap")
+        || base.contains("visage")
+    {
+        "Helmet".to_string()
+    } else if base.contains("focus") {
+        "Focus".to_string()
+    } else if base.contains("shield") || base.contains("buckler") || base.contains("targe") {
+        "Shield".to_string()
+    } else if base.contains("quiver") {
+        "Quiver".to_string()
+    } else if base.contains("ring") {
+        "Ring".to_string()
+    } else if base.contains("amulet") {
+        "Amulet".to_string()
+    } else if base.contains("belt") || base.contains("sash") {
+        "Belt".to_string()
+    } else if base.contains("wand") {
+        "Wand".to_string()
+    } else if base.contains("sceptre") {
+        "Sceptre".to_string()
+    } else if base.contains("quarterstaff") {
+        "Quarterstaff".to_string()
+    } else if base.contains("staff") {
+        "Staff".to_string()
+    } else if base.contains("crossbow") {
+        "Crossbow".to_string()
+    } else if base.contains("bow") {
+        "Bow".to_string()
+    } else if base.contains("spear") {
+        "Spear".to_string()
+    } else if base.contains("jewel") {
+        "Jewel".to_string()
+    } else if base.contains("waystone") {
+        "Waystone".to_string()
+    } else if base.contains("tablet") {
+        "Tablet".to_string()
+    } else if base.contains("robe")
+        || base.contains("vestment")
+        || base.contains("armour")
+        || base.contains("garb")
+        || base.contains("coat")
+        || base.contains("plate")
+        || base.contains("cuirass")
+        || base.contains("raiment")
+        || base.contains("jacket")
+        || base.contains("mantle")
+        || base.contains("regalia")
+    {
+        "Body Armour".to_string()
+    } else {
+        "Other".to_string()
+    }
+}
+
+fn extract_item_mods(item: &serde_json::Value) -> Vec<String> {
+    let mut mods = Vec::new();
+    for (field, tag) in [
+        ("desecratedMods", Some("desec")),
+        ("fracturedMods", Some("frac")),
+        ("craftedMods", Some("craft")),
+        ("explicitMods", None),
+        ("implicitMods", Some("imp")),
+    ] {
+        if let Some(arr) = item.get(field).and_then(|v| v.as_array()) {
+            for mv in arr {
+                let raw_opt = mv
+                    .as_str()
+                    .or_else(|| mv.get("description").and_then(|d| d.as_str()));
+                if let Some(raw) = raw_opt {
+                    let clean = strip_poe2_markup(raw).replace('\n', " / ");
+                    let trimmed = clean.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let line = match tag {
+                        Some(t) => format!("{trimmed} ({t})"),
+                        None => trimmed.to_string(),
+                    };
+                    mods.push(line);
+                }
+            }
+        }
+    }
+    mods
+}
+
+/// Parse a raw `/api/trade2/history/{league}` JSON payload into an [`AngeSalesSnapshot`].
+pub fn parse_ange_history_json(
+    raw: &serde_json::Value,
+    league: &str,
+    ex_per_div: f64,
+    chaos_per_div: f64,
+    now_utc: DateTime<Utc>,
+) -> AngeSalesSnapshot {
+    let eff_cpd = if chaos_per_div.is_finite() && chaos_per_div > 0.0 {
+        chaos_per_div
+    } else {
+        25.0
+    };
+    let eff_epd = if ex_per_div.is_finite() && ex_per_div > 0.0 {
+        ex_per_div
+    } else {
+        100.0
+    };
+
+    let mut sales = Vec::new();
+    if let Some(rows) = raw.get("result").and_then(|v| v.as_array()) {
+        for (idx, row) in rows.iter().enumerate() {
+            let item = row.get("item").unwrap_or(&serde_json::Value::Null);
+            let price = row.get("price").unwrap_or(&serde_json::Value::Null);
+
+            let amount = price.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let currency = price
+                .get("currency")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let price_div = if amount.is_finite() && amount > 0.0 && !currency.is_empty() {
+                round4(convert_price_to_div(amount, &currency, eff_cpd, eff_epd))
+            } else {
+                0.0
+            };
+            let price_label = if amount.is_finite() && amount > 0.0 && !currency.is_empty() {
+                format_price_label(amount, &currency)
+            } else {
+                "—".to_string()
+            };
+
+            let time_utc = parse_time_field(row.get("time"));
+            let item_name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let base_type = item
+                .get("baseType")
+                .or_else(|| item.get("typeLine"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let id = row
+                .get("item_id")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("{time_utc}:{item_name}:{base_type}:{idx}"));
+            let ilvl = item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            let slot_label = infer_slot_label(item);
+            let mods = extract_item_mods(item);
+
+            sales.push(AngeSale {
+                id,
+                time_utc,
+                item_name,
+                base_type,
+                slot_label,
+                ilvl,
+                price_amount: amount,
+                price_currency: currency,
+                price_label,
+                price_div,
+                mods,
+            });
+        }
+    }
+
+    // Newest first (RFC3339 UTC sorts lexicographically).
+    sales.sort_by(|a, b| b.time_utc.cmp(&a.time_utc));
+
+    AngeSalesSnapshot {
+        schema_version: ANGE_SALES_SCHEMA_VERSION,
+        fetched_at_utc: now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        fetched_at_epoch_s: now_utc.timestamp().max(0) as u64,
+        league: league.to_string(),
+        chaos_per_div: eff_cpd,
+        ex_per_div: eff_epd,
+        sales,
+    }
+}
+
+/// Load a previously saved [`AngeSalesSnapshot`] from `cache_path`.
+pub fn load_ange_sales_cache(cache_path: &Path) -> Option<AngeSalesSnapshot> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Atomically persist an [`AngeSalesSnapshot`] to `cache_path`.
+pub fn save_ange_sales_cache_atomic(
+    cache_path: &Path,
+    snapshot: &AngeSalesSnapshot,
+) -> Result<(), AngeError> {
+    let bytes = serde_json::to_vec_pretty(snapshot)
+        .map_err(|e| AngeError::Io(format!("serialize ange_sales.json: {e}")))?;
+    atomic_write_bytes(cache_path, &bytes)
+        .map_err(|e| AngeError::Io(format!("write {}: {e}", cache_path.display())))
+}
+
+/// Check whether a cached [`AngeSalesSnapshot`] matches `league` and is still within `ttl_secs`.
+pub fn is_ange_cache_fresh(
+    snap: &AngeSalesSnapshot,
+    league: &str,
+    now_epoch_s: u64,
+    ttl_secs: u64,
+) -> bool {
+    if !snap.league.eq_ignore_ascii_case(league.trim()) {
+        return false;
+    }
+    let ts = if snap.fetched_at_epoch_s > 0 {
+        snap.fetched_at_epoch_s
+    } else {
+        DateTime::parse_from_rfc3339(snap.fetched_at_utc.trim())
+            .ok()
+            .map(|dt| dt.timestamp().max(0) as u64)
+            .unwrap_or(0)
+    };
+    ts > 0 && now_epoch_s.saturating_sub(ts) <= ttl_secs
+}
+
+fn check_rate_limit_before_history(rl_path: &Path) -> Result<(), AngeError> {
+    let rl = load_trade2_rate_limit(rl_path);
+    let now_ms = now_epoch_millis();
+    if rl.retry_after_epoch_ms > now_ms {
+        let rem_ms = rl.retry_after_epoch_ms - now_ms;
+        if rem_ms > 5_000 {
+            return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
+        }
+        std::thread::sleep(Duration::from_millis(rem_ms));
+    } else if rl.next_allowed_epoch_ms > now_ms {
+        let wait_ms = (rl.next_allowed_epoch_ms - now_ms).min(5_000);
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+    Ok(())
+}
+
+/// Fetch live Ange Merchant sales for `league`, honoring a 5-minute TTL disk cache at `cache_path`.
+pub fn fetch_ange_sales(
+    league: &str,
+    poe_sid: &str,
+    ex_per_div: f64,
+    chaos_per_div: f64,
+    cache_path: &Path,
+) -> Result<AngeSalesSnapshot, AngeError> {
+    fetch_ange_sales_with_options(league, poe_sid, ex_per_div, chaos_per_div, cache_path, false)
+}
+
+/// Fetch live Ange Merchant sales for `league` with optional `force` bypass of the 5-minute cache.
+pub fn fetch_ange_sales_with_options(
+    league: &str,
+    poe_sid: &str,
+    ex_per_div: f64,
+    chaos_per_div: f64,
+    cache_path: &Path,
+    force: bool,
+) -> Result<AngeSalesSnapshot, AngeError> {
+    let eff_league = if league.trim().is_empty() {
+        "Standard"
+    } else {
+        league.trim()
+    };
+    let sid = poe_sid.trim();
+    if sid.is_empty() {
+        return Err(AngeError::AuthExpired(401));
+    }
+
+    if !force
+        && let Some(cached) = load_ange_sales_cache(cache_path)
+        && is_ange_cache_fresh(&cached, eff_league, now_epoch_secs(), ANGE_SALES_CACHE_TTL_SECS)
+    {
+        return Ok(cached);
+    }
+
+    let rl_path = cache_path
+        .parent()
+        .map(trade2_rate_limit_path)
+        .unwrap_or_else(|| PathBuf::from("trade2_rate_limit.json"));
+    check_rate_limit_before_history(&rl_path)?;
+
+    let league_enc = url_encode_segment(eff_league);
+    let url = format!("https://www.pathofexile.com/api/trade2/history/{league_enc}");
+    let cookie_hdr = format!("POESESSID={sid}");
+
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+
+    let mut resp = agent
+        .get(&url)
+        .header("Cookie", &cookie_hdr)
+        .header("Referer", ANGE_REFERER)
+        .header("Accept", "application/json")
+        .header("User-Agent", ANGE_USER_AGENT)
+        .call()
+        .map_err(|e| AngeError::Network(e.to_string()))?;
+
+    let status = resp.status().as_u16();
+    let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+    if status == 429 {
+        let ra_secs = ra_opt.unwrap_or(15).max(1);
+        record_rate_limit_pace(&rl_path, pace_ms, Some(ra_secs));
+        return Err(AngeError::RateLimited(ra_secs));
+    }
+    record_rate_limit_pace(&rl_path, pace_ms, None);
+
+    if status == 401 || status == 403 {
+        return Err(AngeError::AuthExpired(status));
+    }
+    if status >= 400 {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let snippet: String = body.chars().take(200).collect();
+        return Err(AngeError::HttpStatus(status, snippet));
+    }
+
+    let raw_json: serde_json::Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| AngeError::Parse(e.to_string()))?;
+
+    let snapshot = parse_ange_history_json(
+        &raw_json,
+        eff_league,
+        ex_per_div,
+        chaos_per_div,
+        Utc::now(),
+    );
+    save_ange_sales_cache_atomic(cache_path, &snapshot)?;
+    Ok(snapshot)
+}
+
+/// Lightweight live verification check for a candidate `POESESSID` against
+/// `GET https://www.pathofexile.com/api/trade2/history/{league}`.
+///
+/// Returns `true` strictly when GGG responds with HTTP `200` and a JSON object containing
+/// a `"result"` array.
+pub fn verify_ange_session(league: &str, poe_sid: &str) -> bool {
+    let sid = poe_sid.trim();
+    if sid.is_empty() {
+        return false;
+    }
+    let eff_league = if league.trim().is_empty() {
+        "Standard"
+    } else {
+        league.trim()
+    };
+    let league_enc = url_encode_segment(eff_league);
+    let url = format!("https://www.pathofexile.com/api/trade2/history/{league_enc}");
+    let cookie_hdr = format!("POESESSID={sid}");
+
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(12)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+
+    let Ok(mut resp) = agent
+        .get(&url)
+        .header("Cookie", &cookie_hdr)
+        .header("Referer", ANGE_REFERER)
+        .header("Accept", "application/json")
+        .header("User-Agent", ANGE_USER_AGENT)
+        .call()
+    else {
+        return false;
+    };
+
+    if resp.status().as_u16() != 200 {
+        return false;
+    }
+    resp.body_mut()
+        .read_json::<serde_json::Value>()
+        .ok()
+        .is_some_and(|v| v.get("result").and_then(|r| r.as_array()).is_some())
+}
+
+/// Mtime-cached loader for per-league `ange_sales.json` so idle UI frames perform zero disk I/O.
+#[derive(Debug)]
+pub struct AngeSalesCache {
+    league: String,
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    last_check: Option<Instant>,
+    cooldown: Duration,
+    snapshot: Option<AngeSalesSnapshot>,
+}
+
+impl Default for AngeSalesCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AngeSalesCache {
+    pub fn new() -> Self {
+        Self {
+            league: String::new(),
+            path: None,
+            mtime: None,
+            last_check: None,
+            cooldown: DEFAULT_ANGE_POLL_COOLDOWN,
+            snapshot: None,
+        }
+    }
+
+    pub fn ensure_loaded(&mut self, state_dir: &Path, league: &str, force: bool) -> bool {
+        let league_changed = self.league != league;
+        if !force
+            && !league_changed
+            && let Some(prev) = self.last_check
+            && prev.elapsed() < self.cooldown
+        {
+            return false;
+        }
+        self.last_check = Some(Instant::now());
+        if league_changed {
+            self.league = league.to_string();
+            self.mtime = None;
+            self.snapshot = None;
+        }
+
+        let target = ange_sales_path_under(state_dir, league);
+        self.path = Some(target.clone());
+        let cur_mtime = fs::metadata(&target).ok().and_then(|m| m.modified().ok());
+        if !force && cur_mtime == self.mtime && !league_changed {
+            return false;
+        }
+        self.mtime = cur_mtime;
+        self.snapshot = cur_mtime.and_then(|_| load_ange_sales_cache(&target));
+        true
+    }
+
+    pub fn snapshot(&self) -> Option<&AngeSalesSnapshot> {
+        self.snapshot.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    const SAMPLE_ANGE_HISTORY_JSON: &str = r#"{
+        "result": [
+            {
+                "item_id": "sale-1",
+                "time": "2026-12-19T14:30:00Z",
+                "price": { "amount": 12, "currency": "divine" },
+                "item": {
+                    "id": "it-1",
+                    "name": "Ghoul Road",
+                    "baseType": "Sekhema Sandals",
+                    "ilvl": 82,
+                    "extended": { "category": "armour", "subcategories": ["boots"] },
+                    "explicitMods": [
+                        "35% increased [MovementSpeed|Movement Speed]",
+                        "+42% to Fire Resistance"
+                    ],
+                    "desecratedMods": [
+                        "+24% to Chaos Resistance"
+                    ]
+                }
+            },
+            {
+                "item_id": "sale-2",
+                "time": "2026-12-19T02:15:00Z",
+                "price": { "amount": 50, "currency": "chaos" },
+                "item": {
+                    "id": "it-2",
+                    "name": "Bramble Song",
+                    "baseType": "Tasalian Focus",
+                    "ilvl": 81,
+                    "extended": { "category": "armour", "subcategories": ["focus"] },
+                    "explicitMods": [
+                        "+2 to Level of all Spell Skills",
+                        "80% increased Spell Damage"
+                    ]
+                }
+            },
+            {
+                "item_id": "sale-3",
+                "time": "2026-12-18T20:00:00Z",
+                "price": { "amount": 250, "currency": "exalted" },
+                "item": {
+                    "id": "it-3",
+                    "name": "Storm Tread",
+                    "baseType": "Bound Sandals",
+                    "ilvl": 82,
+                    "explicitMods": ["30% increased Movement Speed"]
+                }
+            },
+            {
+                "item_id": "sale-4",
+                "time": 1797400000,
+                "price": { "amount": 5, "currency": "divine" },
+                "item": {
+                    "id": "it-4",
+                    "name": "Dread Loop",
+                    "baseType": "Amethyst Ring",
+                    "ilvl": 80,
+                    "extended": { "category": "accessories", "subcategories": ["ring"] },
+                    "explicitMods": ["+35 to Spirit"]
+                }
+            }
+        ]
+    }"#;
+
+    #[test]
+    fn parses_real_trade2_history_and_summarizes_rollups() {
+        let raw: serde_json::Value =
+            serde_json::from_str(SAMPLE_ANGE_HISTORY_JSON).expect("parse sample json");
+        let now = Utc.with_ymd_and_hms(2026, 12, 19, 16, 0, 0).unwrap();
+
+        // 1 div = 25 chaos, 1 div = 100 exalted
+        let snap = parse_ange_history_json(&raw, "Conquerors of Wraeclast", 100.0, 25.0, now);
+        assert_eq!(snap.league, "Conquerors of Wraeclast");
+        assert_eq!(snap.sales.len(), 4);
+
+        // Newest first
+        assert_eq!(snap.sales[0].id, "sale-1");
+        assert_eq!(snap.sales[0].slot_label, "Boots");
+        assert!((snap.sales[0].price_div - 12.0).abs() < 1e-6);
+        assert_eq!(snap.sales[0].price_label, "12d");
+        // Bracket markup stripped + desecrated tagged
+        assert!(snap.sales[0].mods.iter().any(|m| m == "35% increased Movement Speed"));
+        assert!(snap.sales[0].mods.iter().any(|m| m == "+24% to Chaos Resistance (desec)"));
+
+        // Chaos conversion: 50c / 25 = 2.0d
+        assert_eq!(snap.sales[1].id, "sale-2");
+        assert_eq!(snap.sales[1].slot_label, "Focus");
+        assert!((snap.sales[1].price_div - 2.0).abs() < 1e-6);
+        assert_eq!(snap.sales[1].price_label, "50c");
+
+        // Exalt conversion + baseType fallback slot inference: 250ex / 100 = 2.5d
+        assert_eq!(snap.sales[2].id, "sale-3");
+        assert_eq!(snap.sales[2].slot_label, "Boots");
+        assert!((snap.sales[2].price_div - 2.5).abs() < 1e-6);
+        assert_eq!(snap.sales[2].price_label, "250ex");
+
+        // Numeric unix epoch timestamp parsed cleanly
+        assert_eq!(snap.sales[3].id, "sale-4");
+        assert_eq!(snap.sales[3].slot_label, "Ring");
+        assert!(!snap.sales[3].time_utc.is_empty());
+
+        let summary = snap.summarize(now);
+        // Today (2026-12-19): sale-1 (12d) + sale-2 (2d) = 14d (2 sales)
+        assert_eq!(summary.today_count, 2);
+        assert!((summary.today_div - 14.0).abs() < 1e-6);
+        // Last 24h (since 2026-12-18T16:00:00Z): sale-1 (12d) + sale-2 (2d) + sale-3 (2.5d) = 16.5d
+        assert_eq!(summary.h24_count, 3);
+        assert!((summary.h24_div - 16.5).abs() < 1e-6);
+        // Total: 12 + 2 + 2.5 + 5 = 21.5d
+        assert_eq!(summary.total_count, 4);
+        assert!((summary.total_div - 21.5).abs() < 1e-6);
+        // By slot sorted descending: Boots (2, 14.5d), Ring (1, 5.0d), Focus (1, 2.0d)
+        assert_eq!(summary.by_slot.len(), 3);
+        assert_eq!(summary.by_slot[0], ("Boots".to_string(), 2, 14.5));
+        assert_eq!(summary.by_slot[1], ("Ring".to_string(), 1, 5.0));
+        assert_eq!(summary.by_slot[2], ("Focus".to_string(), 1, 2.0));
+    }
+
+    #[test]
+    fn atomic_cache_roundtrip_and_ttl_freshness() {
+        let dir = std::env::temp_dir().join(format!("poe2-ange-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("ange_sales.json");
+
+        let raw: serde_json::Value = serde_json::from_str(SAMPLE_ANGE_HISTORY_JSON).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 19, 16, 0, 0).unwrap();
+        let snap = parse_ange_history_json(&raw, "Conquerors of Wraeclast", 100.0, 25.0, now);
+
+        save_ange_sales_cache_atomic(&cache_path, &snap).expect("save atomic cache");
+        let loaded = load_ange_sales_cache(&cache_path).expect("load cache");
+        assert_eq!(loaded, snap);
+
+        let now_s = now.timestamp() as u64;
+        assert!(is_ange_cache_fresh(
+            &loaded,
+            "Conquerors of Wraeclast",
+            now_s + 120,
+            ANGE_SALES_CACHE_TTL_SECS
+        ));
+        assert!(!is_ange_cache_fresh(
+            &loaded,
+            "Conquerors of Wraeclast",
+            now_s + ANGE_SALES_CACHE_TTL_SECS + 1,
+            ANGE_SALES_CACHE_TTL_SECS
+        ));
+        assert!(!is_ange_cache_fresh(
+            &loaded,
+            "Standard",
+            now_s + 10,
+            ANGE_SALES_CACHE_TTL_SECS
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

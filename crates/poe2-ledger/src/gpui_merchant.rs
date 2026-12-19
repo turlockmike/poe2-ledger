@@ -16,13 +16,14 @@
 
 use crate::gpui_app::LedgerApp;
 use crate::web::WebCmd;
+use chrono::{DateTime, Local, Utc};
 use gpui::{
     BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
     linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
 };
 use poe2_merchant::{
-    MerchantCache, PlaybookFilter, PlaybookStrategy, RepriceAction, RepriceItem, RepriceSheet,
-    StrategyVerdict, coord_compact, tile_rect_in_canvas,
+    AngeSale, AngeSalesCache, AngeSalesSnapshot, MerchantCache, PlaybookFilter, PlaybookStrategy,
+    RepriceAction, RepriceItem, RepriceSheet, StrategyVerdict, coord_compact, tile_rect_in_canvas,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -50,6 +51,7 @@ const GRID_CANVAS_PX: f32 = 552.0;
 pub enum MerchantSubTab {
     #[default]
     RepriceMap,
+    AngeSales,
     CraftPlaybook,
     CraftStash,
 }
@@ -63,7 +65,9 @@ pub struct MerchantUiState {
     pub expanded_strategy_id: Option<String>,
     pub craft_stash: crate::gpui_craft_stash::CraftStashUiState,
     last_seen_refresh_seq: u64,
+    last_seen_ange_seq: u64,
     cache: MerchantCache,
+    ange_cache: AngeSalesCache,
 }
 
 impl MerchantUiState {
@@ -86,6 +90,26 @@ impl MerchantUiState {
             self.selected_tab = None;
             self.selected_item_id = None;
         }
+    }
+
+    /// Mtime-cached loader for per-league `ange_sales.json` (zero idle disk I/O).
+    pub fn ensure_ange_loaded(
+        &mut self,
+        state_dir: &Path,
+        league: &str,
+        ange_seq: u64,
+        force: bool,
+    ) {
+        let seq_changed = ange_seq != self.last_seen_ange_seq;
+        if seq_changed {
+            self.last_seen_ange_seq = ange_seq;
+        }
+        self.ange_cache
+            .ensure_loaded(state_dir, league, force || seq_changed);
+    }
+
+    pub fn ange_snapshot(&self) -> Option<&AngeSalesSnapshot> {
+        self.ange_cache.snapshot()
     }
 
     pub fn sheet(&self) -> Option<&RepriceSheet> {
@@ -113,8 +137,15 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
     let merch_seq = app.snap.merchant_seq;
     let merch_refreshing = app.snap.merchant_refreshing;
     let merch_status = app.snap.merchant_status.clone();
+    let ange_seq = app.snap.ange_seq;
+    let ange_connected = app.snap.ange_connected;
+    let ange_logging_in = app.snap.ange_logging_in;
+    let ange_refreshing = app.snap.ange_refreshing;
+    let ange_status = app.snap.ange_status.clone();
     app.merchant_ui
         .ensure_loaded(&state_dir, &league, merch_seq, false);
+    app.merchant_ui
+        .ensure_ange_loaded(&state_dir, &league, ange_seq, false);
     app.merchant_ui
         .craft_stash
         .ensure_loaded(&state_dir, &league, scan_seq, false);
@@ -125,169 +156,320 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
         .sheet()
         .map(RepriceSheet::pending_price_changes)
         .unwrap_or(0);
+    let ange_count = app
+        .merchant_ui
+        .ange_snapshot()
+        .map(|s| s.sales.len())
+        .unwrap_or(0);
     let playbook_count = app.merchant_ui.strategies().len();
     let craft_stash_count = app.merchant_ui.craft_stash.pending_count();
+
+    let mut auth_bar = div().flex().flex_wrap().items_center().gap(px(8.0));
+    if ange_connected {
+        auth_bar = auth_bar
+            .child(status_pill("Ange Connected", GREEN, 0x132417, 0x2c663a))
+            .child(
+                poe_btn("ange-refresh-sales-btn")
+                    .child(if ange_refreshing {
+                        "Refreshing..."
+                    } else {
+                        "Refresh Sales"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.snap.ange_refreshing {
+                            return;
+                        }
+                        let _ = this
+                            .cmd_tx
+                            .send(WebCmd::RefreshAngeSales { force: true });
+                        this.show_toast("Refreshing live Ange Merchant sales...", GOLD);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("ange-signout-btn")
+                    .px(px(8.0))
+                    .py(px(4.5))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .hover(|s| s.border_color(rgb(RED_BRIGHT)).text_color(rgb(RED_BRIGHT)))
+                    .child("Sign Out")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.cmd_tx.send(WebCmd::AngeLogout);
+                        this.show_toast("Signed out of PoE (cleared Windows Credential)", MUTED);
+                        cx.notify();
+                    })),
+            );
+    } else if ange_logging_in {
+        auth_bar = auth_bar.child(status_pill(
+            "Waiting for sign-in...",
+            AMBER,
+            0x241d10,
+            0x664e22,
+        ));
+    } else {
+        auth_bar = auth_bar.child(
+            poe_primary_btn("ange-signin-btn", "Sign in to PoE").on_click(cx.listener(
+                |this, _, _, cx| {
+                    if this.snap.ange_logging_in {
+                        return;
+                    }
+                    let _ = this.cmd_tx.send(WebCmd::AngeLogin);
+                    this.show_toast(
+                        "Opening isolated PoE sign-in window (never touches personal browser profile)...",
+                        GOLD,
+                    );
+                    cx.notify();
+                },
+            )),
+        );
+    }
+
+    if let Some(ref st) = ange_status
+        && !(ange_logging_in && st.eq_ignore_ascii_case("Waiting for sign-in..."))
+    {
+        let low = st.to_ascii_lowercase();
+        let (fg, bg, bdr) = if low.contains("expired")
+            || low.contains("failed")
+            || low.contains("error")
+            || low.contains("closed")
+            || low.contains("timed out")
+        {
+            (RED_BRIGHT, 0x261414, 0x6e2a28)
+        } else if ange_refreshing || ange_logging_in || low.contains("loading") {
+            (AMBER, 0x241d10, 0x664e22)
+        } else {
+            (MUTED, 0x171410, 0x2e251a)
+        };
+        auth_bar = auth_bar.child(status_pill(st, fg, bg, bdr));
+    }
 
     let header_bar = poe_card()
         .py(px(12.0))
         .px(px(16.0))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
+        .flex_col()
         .gap(px(10.0))
         .child(
-            poe_seg()
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
                 .child(
-                    seg_btn(
-                        "merch-sub-reprice",
-                        &format!("Reprice Map (12×12) · {reprice_count}"),
-                        sub_tab == MerchantSubTab::RepriceMap,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.merchant_ui.sub_tab = MerchantSubTab::RepriceMap;
-                        cx.notify();
-                    })),
+                    poe_seg()
+                        .child(
+                            seg_btn(
+                                "merch-sub-reprice",
+                                &format!("Reprice Map (12×12) · {reprice_count}"),
+                                sub_tab == MerchantSubTab::RepriceMap,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merchant_ui.sub_tab = MerchantSubTab::RepriceMap;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            seg_btn(
+                                "merch-sub-ange-sales",
+                                &format!("Ange Sales · {ange_count}"),
+                                sub_tab == MerchantSubTab::AngeSales,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merchant_ui.sub_tab = MerchantSubTab::AngeSales;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            seg_btn(
+                                "merch-sub-playbook",
+                                &format!("Craft Playbook · {playbook_count}"),
+                                sub_tab == MerchantSubTab::CraftPlaybook,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merchant_ui.sub_tab = MerchantSubTab::CraftPlaybook;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            seg_btn(
+                                "merch-sub-craft-stash",
+                                &format!("Craft Stash (Wisdom) · {craft_stash_count}"),
+                                sub_tab == MerchantSubTab::CraftStash,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merchant_ui.sub_tab = MerchantSubTab::CraftStash;
+                                cx.notify();
+                            })),
+                        ),
                 )
-                .child(
-                    seg_btn(
-                        "merch-sub-playbook",
-                        &format!("Craft Playbook · {playbook_count}"),
-                        sub_tab == MerchantSubTab::CraftPlaybook,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.merchant_ui.sub_tab = MerchantSubTab::CraftPlaybook;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    seg_btn(
-                        "merch-sub-craft-stash",
-                        &format!("Craft Stash (Wisdom) · {craft_stash_count}"),
-                        sub_tab == MerchantSubTab::CraftStash,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.merchant_ui.sub_tab = MerchantSubTab::CraftStash;
-                        cx.notify();
-                    })),
-                ),
+                .child(auth_bar),
         )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
+                .justify_between()
                 .gap(px(8.0))
-                .when(sub_tab == MerchantSubTab::RepriceMap, |d| {
-                    let btn_lbl = if merch_refreshing {
-                        "Refreshing..."
-                    } else {
-                        "Refresh Merchant"
-                    };
-                    let mut row = d
-                        .child(
-                            poe_primary_btn("merch-refresh-btn", btn_lbl).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if this.snap.merchant_refreshing {
-                                        return;
-                                    }
-                                    let _ = this
-                                        .cmd_tx
-                                        .send(WebCmd::RefreshMerchantSheet { force: false });
-                                    this.show_toast(
-                                        "Refreshing Merchant tabs via Trade2 + Craft Solver...",
-                                        GOLD,
-                                    );
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            poe_btn("merch-force-rescan-btn")
-                                .child(if merch_refreshing {
-                                    "Rescanning..."
+                .pt(px(6.0))
+                .border_t_1()
+                .border_color(rgba(0x32291e88))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when(sub_tab == MerchantSubTab::RepriceMap, |d| {
+                            let btn_lbl = if merch_refreshing {
+                                "Refreshing..."
+                            } else {
+                                "Refresh Merchant"
+                            };
+                            let mut row = d
+                                .child(
+                                    poe_primary_btn("merch-refresh-btn", btn_lbl).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            if this.snap.merchant_refreshing {
+                                                return;
+                                            }
+                                            let _ = this.cmd_tx.send(
+                                                WebCmd::RefreshMerchantSheet { force: false },
+                                            );
+                                            this.show_toast(
+                                                "Refreshing Merchant tabs via Trade2 + Craft Solver...",
+                                                GOLD,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    poe_btn("merch-force-rescan-btn")
+                                        .child(if merch_refreshing {
+                                            "Rescanning..."
+                                        } else {
+                                            "Force Rescan"
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.snap.merchant_refreshing {
+                                                return;
+                                            }
+                                            let _ = this.cmd_tx.send(
+                                                WebCmd::RefreshMerchantSheet { force: true },
+                                            );
+                                            this.show_toast(
+                                                "Force rescanning Merchant tabs (bypassing listing cache)...",
+                                                AMBER,
+                                            );
+                                            cx.notify();
+                                        })),
+                                );
+                            if let Some(ref st) = merch_status {
+                                let low = st.to_ascii_lowercase();
+                                let (fg, bg, bdr) = if low.contains("failed")
+                                    || low.contains("error")
+                                    || low.contains("not configured")
+                                {
+                                    (RED_BRIGHT, 0x261414, 0x6e2a28)
+                                } else if merch_refreshing {
+                                    (AMBER, 0x241d10, 0x664e22)
                                 } else {
-                                    "Force Rescan"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.snap.merchant_refreshing {
-                                        return;
-                                    }
-                                    let _ = this
-                                        .cmd_tx
-                                        .send(WebCmd::RefreshMerchantSheet { force: true });
-                                    this.show_toast(
-                                        "Force rescanning Merchant tabs (bypassing listing cache)...",
-                                        AMBER,
-                                    );
-                                    cx.notify();
-                                })),
-                        );
-                    if let Some(ref st) = merch_status {
-                        let low = st.to_ascii_lowercase();
-                        let (fg, bg, bdr) = if low.contains("failed")
-                            || low.contains("error")
-                            || low.contains("not configured")
-                        {
-                            (RED_BRIGHT, 0x261414, 0x6e2a28)
-                        } else if merch_refreshing {
-                            (AMBER, 0x241d10, 0x664e22)
-                        } else {
-                            (GREEN, 0x132417, 0x2c663a)
-                        };
-                        row = row.child(status_pill(st, fg, bg, bdr));
-                    }
-                    row
-                })
-                .when(
-                    sub_tab == MerchantSubTab::RepriceMap
-                        && app
-                            .merchant_ui
-                            .sheet()
-                            .is_some_and(|s| !s.at_utc.is_empty()),
-                    |d| {
-                        let ts = app
-                            .merchant_ui
-                            .sheet()
-                            .map(|s| s.at_utc.chars().take(19).collect::<String>())
-                            .unwrap_or_default();
-                        d.child(status_pill(&format!("Sheet: {ts}"), MUTED, 0x171410, 0x2e251a))
-                    },
-                )
-                .when(
-                    sub_tab == MerchantSubTab::CraftPlaybook
-                        && !app.merchant_ui.playbook_updated_utc().is_empty(),
-                    |d| {
-                        let ts: String = app
-                            .merchant_ui
-                            .playbook_updated_utc()
-                            .chars()
-                            .take(19)
-                            .collect();
-                        d.child(status_pill(
-                            &format!("Updated: {ts}"),
-                            MUTED,
-                            0x171410,
-                            0x2e251a,
-                        ))
-                    },
-                )
-                .when(
-                    sub_tab == MerchantSubTab::CraftStash
-                        && app
-                            .merchant_ui
-                            .craft_stash
-                            .sheet()
-                            .is_some_and(|s| !s.at_utc.is_empty()),
-                    |d| {
-                        let ts = app
-                            .merchant_ui
-                            .craft_stash
-                            .sheet()
-                            .map(|s| s.at_utc.chars().take(19).collect::<String>())
-                            .unwrap_or_default();
-                        d.child(status_pill(&format!("Scanned: {ts}"), MUTED, 0x171410, 0x2e251a))
-                    },
+                                    (GREEN, 0x132417, 0x2c663a)
+                                };
+                                row = row.child(status_pill(st, fg, bg, bdr));
+                            }
+                            row
+                        })
+                        .when(
+                            sub_tab == MerchantSubTab::RepriceMap
+                                && app
+                                    .merchant_ui
+                                    .sheet()
+                                    .is_some_and(|s| !s.at_utc.is_empty()),
+                            |d| {
+                                let ts = app
+                                    .merchant_ui
+                                    .sheet()
+                                    .map(|s| s.at_utc.chars().take(19).collect::<String>())
+                                    .unwrap_or_default();
+                                d.child(status_pill(
+                                    &format!("Sheet: {ts}"),
+                                    MUTED,
+                                    0x171410,
+                                    0x2e251a,
+                                ))
+                            },
+                        )
+                        .when(
+                            sub_tab == MerchantSubTab::AngeSales
+                                && app
+                                    .merchant_ui
+                                    .ange_snapshot()
+                                    .is_some_and(|s| !s.fetched_at_utc.is_empty()),
+                            |d| {
+                                let ts = app
+                                    .merchant_ui
+                                    .ange_snapshot()
+                                    .map(|s| {
+                                        s.fetched_at_utc.chars().take(19).collect::<String>()
+                                    })
+                                    .unwrap_or_default();
+                                d.child(status_pill(
+                                    &format!("Synced: {ts}"),
+                                    MUTED,
+                                    0x171410,
+                                    0x2e251a,
+                                ))
+                            },
+                        )
+                        .when(
+                            sub_tab == MerchantSubTab::CraftPlaybook
+                                && !app.merchant_ui.playbook_updated_utc().is_empty(),
+                            |d| {
+                                let ts: String = app
+                                    .merchant_ui
+                                    .playbook_updated_utc()
+                                    .chars()
+                                    .take(19)
+                                    .collect();
+                                d.child(status_pill(
+                                    &format!("Updated: {ts}"),
+                                    MUTED,
+                                    0x171410,
+                                    0x2e251a,
+                                ))
+                            },
+                        )
+                        .when(
+                            sub_tab == MerchantSubTab::CraftStash
+                                && app
+                                    .merchant_ui
+                                    .craft_stash
+                                    .sheet()
+                                    .is_some_and(|s| !s.at_utc.is_empty()),
+                            |d| {
+                                let ts = app
+                                    .merchant_ui
+                                    .craft_stash
+                                    .sheet()
+                                    .map(|s| s.at_utc.chars().take(19).collect::<String>())
+                                    .unwrap_or_default();
+                                d.child(status_pill(
+                                    &format!("Scanned: {ts}"),
+                                    MUTED,
+                                    0x171410,
+                                    0x2e251a,
+                                ))
+                            },
+                        ),
                 )
                 .child(
                     poe_btn("merch-reload")
@@ -297,11 +479,13 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                             let lg = this.snap.league.clone();
                             let seq = this.snap.craft_stash_seq;
                             let mseq = this.snap.merchant_seq;
+                            let aseq = this.snap.ange_seq;
                             this.merchant_ui.ensure_loaded(&sd, &lg, mseq, true);
+                            this.merchant_ui.ensure_ange_loaded(&sd, &lg, aseq, true);
                             this.merchant_ui
                                 .craft_stash
                                 .ensure_loaded(&sd, &lg, seq, true);
-                            this.show_toast("Reloaded merchant & craft stash files", GOLD);
+                            this.show_toast("Reloaded merchant, Ange sales & craft stash files", GOLD);
                             cx.notify();
                         })),
                 ),
@@ -309,6 +493,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
 
     let body = match sub_tab {
         MerchantSubTab::RepriceMap => render_reprice_view(app, cx),
+        MerchantSubTab::AngeSales => render_ange_sales_view(app, cx),
         MerchantSubTab::CraftPlaybook => render_playbook_view(app, cx),
         MerchantSubTab::CraftStash => crate::gpui_craft_stash::render_craft_stash_view(app, cx),
     };
@@ -1405,6 +1590,446 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
         .child(cards)
 }
 
+// ----------------------------------------------------------------------------- Ange Sales View
+
+fn fmt_ange_div(v: f64) -> String {
+    if !v.is_finite() || v <= 0.0 {
+        "0d".to_string()
+    } else if v >= 100.0 {
+        format!("{v:.0}d")
+    } else if (v - v.round()).abs() < 0.05 {
+        format!("{:.0}d", v.round())
+    } else {
+        format!("{v:.1}d")
+    }
+}
+
+fn format_ange_sale_time(ts_utc: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(ts_utc.trim()) {
+        dt.with_timezone(&Local).format("%b %d %I:%M %p").to_string()
+    } else {
+        ts_utc.chars().take(16).collect()
+    }
+}
+
+fn ange_kpi_card(title: &str, headline: &str, sub: &str, accent: u32) -> Div {
+    poe_card()
+        .flex_1()
+        .min_w(px(180.0))
+        .py(px(12.0))
+        .px(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child(title.to_string()),
+        )
+        .child(
+            div()
+                .font_family("Georgia")
+                .text_size(px(21.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(accent))
+                .truncate()
+                .child(headline.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(TEXT_SOFT))
+                .truncate()
+                .child(sub.to_string()),
+        )
+}
+
+fn render_ange_sales_row(idx: usize, sale: &AngeSale) -> Div {
+    let time_str = format_ange_sale_time(&sale.time_utc);
+    let title = if !sale.item_name.trim().is_empty() {
+        sale.item_name.clone()
+    } else {
+        sale.base_type.clone()
+    };
+    let sub_base = if !sale.item_name.trim().is_empty()
+        && !sale.base_type.trim().is_empty()
+        && !sale.item_name.eq_ignore_ascii_case(&sale.base_type)
+    {
+        if sale.ilvl > 0 {
+            format!("{} · i{}", sale.base_type, sale.ilvl)
+        } else {
+            sale.base_type.clone()
+        }
+    } else if sale.ilvl > 0 {
+        format!("i{}", sale.ilvl)
+    } else {
+        String::new()
+    };
+
+    let price_col = if sale.price_div >= 5.0 {
+        GOLD_HI
+    } else if sale.price_div >= 1.0 {
+        GREEN
+    } else {
+        TEXT_SOFT
+    };
+    let price_sub = if sale.price_currency.eq_ignore_ascii_case("divine") || sale.price_div <= 0.0 {
+        String::new()
+    } else {
+        format!("({:.2}d)", sale.price_div)
+    };
+
+    let mods_line = if sale.mods.is_empty() {
+        "—".to_string()
+    } else {
+        sale.mods
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+
+    let row_bg = if idx.is_multiple_of(2) {
+        0x14110d
+    } else {
+        0x110e0b
+    };
+
+    div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(rgb(row_bg))
+        .border_b_1()
+        .border_color(rgba(0x32291e66))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .w(px(116.0))
+                .flex_shrink_0()
+                .font_family("Consolas")
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(time_str),
+        )
+        .child(
+            div()
+                .w(px(230.0))
+                .flex_shrink_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .font_family("Georgia")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(GOLD_HI))
+                        .truncate()
+                        .child(title),
+                )
+                .when(!sub_base.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(MUTED))
+                            .truncate()
+                            .child(sub_base),
+                    )
+                }),
+        )
+        .child(
+            div().w(px(98.0)).flex_shrink_0().child(status_pill(
+                &sale.slot_label,
+                BLUE,
+                0x131c24,
+                0x29445c,
+            )),
+        )
+        .child(
+            div()
+                .w(px(92.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(price_col))
+                        .child(sale.price_label.clone()),
+                )
+                .when(!price_sub.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(10.0))
+                            .text_color(rgb(DIM))
+                            .child(price_sub),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(11.5))
+                .text_color(rgb(TEXT_SOFT))
+                .truncate()
+                .child(mods_line),
+        )
+}
+
+fn render_ange_sales_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
+    let ange_connected = app.snap.ange_connected;
+    let ange_logging_in = app.snap.ange_logging_in;
+    let ange_refreshing = app.snap.ange_refreshing;
+    let snapshot = app.merchant_ui.ange_snapshot().cloned();
+
+    let Some(snap) = snapshot else {
+        let mut empty = poe_card()
+            .py(px(34.0))
+            .px(px(28.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .font_family("Georgia")
+                    .text_size(px(18.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(GOLD_HI))
+                    .child(if ange_connected {
+                        "No Ange Sales Loaded Yet"
+                    } else {
+                        "Connect PoE to View Live Ange Merchant Sales"
+                    }),
+            )
+            .child(
+                div()
+                    .max_w(px(620.0))
+                    .text_size(px(12.5))
+                    .text_color(rgb(MUTED))
+                    .child(if ange_connected {
+                        "Click \"Refresh Sales\" to fetch your completed instant-buyout Merchant sales from pathofexile.com/api/trade2/history (cached for 5 minutes)."
+                    } else {
+                        "Click \"Sign in to PoE\" to open a dedicated, isolated browser popup (never touches your personal browser profile) and save your verified session into Windows Credential Manager."
+                    }),
+            );
+
+        if ange_connected {
+            empty = empty.child(
+                poe_primary_btn(
+                    "ange-empty-refresh",
+                    if ange_refreshing {
+                        "Refreshing..."
+                    } else {
+                        "Refresh Sales"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.snap.ange_refreshing {
+                        return;
+                    }
+                    let _ = this
+                        .cmd_tx
+                        .send(WebCmd::RefreshAngeSales { force: true });
+                    this.show_toast("Refreshing live Ange Merchant sales...", GOLD);
+                    cx.notify();
+                })),
+            );
+        } else if ange_logging_in {
+            empty = empty.child(status_pill(
+                "Waiting for sign-in...",
+                AMBER,
+                0x241d10,
+                0x664e22,
+            ));
+        } else {
+            empty = empty.child(
+                poe_primary_btn("ange-empty-signin", "Sign in to PoE").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if this.snap.ange_logging_in {
+                            return;
+                        }
+                        let _ = this.cmd_tx.send(WebCmd::AngeLogin);
+                        this.show_toast("Opening isolated PoE sign-in window...", GOLD);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        return empty;
+    };
+
+    let summary = snap.summarize(Utc::now());
+    let top_slot_title = summary
+        .top_slot()
+        .map(|(s, _, _)| s.clone())
+        .unwrap_or_else(|| "—".to_string());
+    let top_slot_sub = summary
+        .top_slot()
+        .map(|(_, cnt, div_val)| format!("{} · {} sale{}", fmt_ange_div(*div_val), cnt, if *cnt == 1 { "" } else { "s" }))
+        .unwrap_or_else(|| "No sales yet".to_string());
+
+    let kpi_strip = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(12.0))
+        .child(ange_kpi_card(
+            "Today",
+            &fmt_ange_div(summary.today_div),
+            &format!(
+                "{} sale{}",
+                summary.today_count,
+                if summary.today_count == 1 { "" } else { "s" }
+            ),
+            GREEN,
+        ))
+        .child(ange_kpi_card(
+            "Last 24h",
+            &fmt_ange_div(summary.h24_div),
+            &format!(
+                "{} sale{}",
+                summary.h24_count,
+                if summary.h24_count == 1 { "" } else { "s" }
+            ),
+            GOLD_HI,
+        ))
+        .child(ange_kpi_card(
+            "Total Loaded",
+            &fmt_ange_div(summary.total_div),
+            &format!(
+                "{} sale{}",
+                summary.total_count,
+                if summary.total_count == 1 { "" } else { "s" }
+            ),
+            GOLD,
+        ))
+        .child(ange_kpi_card(
+            "Top Slot",
+            &top_slot_title,
+            &top_slot_sub,
+            BLUE,
+        ));
+
+    let mut root = div().flex().flex_col().gap(px(14.0)).child(kpi_strip);
+
+    if !summary.by_slot.is_empty() {
+        let mut slot_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+        for (slot, cnt, div_val) in summary.by_slot.iter().take(10) {
+            slot_chips = slot_chips.child(status_pill(
+                &format!("{slot} · {} ({cnt})", fmt_ange_div(*div_val)),
+                TEXT_SOFT,
+                0x171410,
+                0x362b1f,
+            ));
+        }
+        root = root.child(
+            poe_card()
+                .py(px(10.0))
+                .px(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(card_heading("Revenue by Slot"))
+                .child(slot_chips),
+        );
+    }
+
+    let table_header = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(rgb(RECESS_BG))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(GOLD))
+        .child(div().w(px(116.0)).flex_shrink_0().child("TIME"))
+        .child(div().w(px(230.0)).flex_shrink_0().child("ITEM NAME + BASE"))
+        .child(div().w(px(98.0)).flex_shrink_0().child("SLOT"))
+        .child(
+            div()
+                .w(px(92.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .child("PRICE"),
+        )
+        .child(div().flex_1().child("KEY MODS"));
+
+    let mut rows_col = div().flex().flex_col();
+    if snap.sales.is_empty() {
+        rows_col = rows_col.child(
+            div()
+                .py(px(24.0))
+                .px(px(16.0))
+                .text_size(px(12.5))
+                .text_color(rgb(MUTED))
+                .child("No completed Ange Merchant sales returned for this league yet."),
+        );
+    } else {
+        for (idx, sale) in snap.sales.iter().enumerate() {
+            rows_col = rows_col.child(render_ange_sales_row(idx, sale));
+        }
+    }
+
+    let table_card = poe_card()
+        .p(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(card_heading(&format!(
+                    "Completed Ange Merchant Sales ({})",
+                    snap.sales.len()
+                )))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "{} · 1d = {:.0}ex / {:.1}c",
+                            snap.league, snap.ex_per_div, snap.chaos_per_div
+                        )),
+                ),
+        )
+        .child(table_header)
+        .child(
+            div()
+                .id("ange-sales-scroll")
+                .max_h(px(540.0))
+                .overflow_y_scroll()
+                .child(rows_col),
+        );
+
+    root.child(table_card)
+}
+
 // ----------------------------------------------------------------------------- Local UI Helpers
 
 fn kv_inline(label: &str, value: &str, value_col: u32) -> Div {
@@ -1683,6 +2308,36 @@ mod tests {
         std::fs::write(lg_dir.join("reprice_sheet.json"), updated.to_string()).unwrap();
         ui.ensure_loaded(&tmp, "Test League", 1, false);
         assert_eq!(ui.sheet().unwrap().items[0].id, "item-2");
+
+        // AngeSalesCache reloads immediately when ange_seq bumps
+        let ange_snap = AngeSalesSnapshot {
+            schema_version: poe2_merchant::ANGE_SALES_SCHEMA_VERSION,
+            fetched_at_utc: "2026-12-19T12:00:00Z".into(),
+            fetched_at_epoch_s: 1_797_681_600,
+            league: "Test League".into(),
+            chaos_per_div: 25.0,
+            ex_per_div: 100.0,
+            sales: vec![AngeSale {
+                id: "s1".into(),
+                time_utc: "2026-12-19T11:30:00Z".into(),
+                item_name: "Ghoul Road".into(),
+                base_type: "Sekhema Sandals".into(),
+                slot_label: "Boots".into(),
+                ilvl: 82,
+                price_amount: 12.0,
+                price_currency: "divine".into(),
+                price_label: "12d".into(),
+                price_div: 12.0,
+                mods: vec!["35% increased Movement Speed".into()],
+            }],
+        };
+        poe2_merchant::save_ange_sales_cache_atomic(
+            &poe2_merchant::ange_sales_path(&lg_dir),
+            &ange_snap,
+        )
+        .expect("save ange cache");
+        ui.ensure_ange_loaded(&tmp, "Test League", 1, false);
+        assert_eq!(ui.ange_snapshot().expect("ange loaded").sales.len(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

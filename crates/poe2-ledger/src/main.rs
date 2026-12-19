@@ -429,6 +429,7 @@ fn run_windows_app(
             .collect(),
     );
 
+    let ange_connected_init = poe2_win::credential::read_poe_session().is_some();
     let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
         league: league.clone(),
         prices_refreshing: true,
@@ -439,6 +440,7 @@ fn run_windows_app(
         settings: engine.settings.clone(),
         state: engine.state.clone(),
         history: engine.stash_history.clone(),
+        ange_connected: ange_connected_init,
         ..Default::default()
     }));
 
@@ -701,8 +703,106 @@ fn run_hud_worker(
     let mut craft_stash_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let craft_stash_scan_in_flight = Arc::new(AtomicBool::new(false));
     let merchant_refresh_in_flight = Arc::new(AtomicBool::new(false));
+    let ange_login_in_flight = Arc::new(AtomicBool::new(false));
+    let ange_refresh_in_flight = Arc::new(AtomicBool::new(false));
     let trades_scan_in_flight = Arc::new(AtomicBool::new(false));
     let settings_path = state_dir.join("settings.json");
+
+    let spawn_ange_refresh = |target_league: String,
+                              ex_per_div: f64,
+                              chaos_per_div: f64,
+                              force: bool| {
+        let Some(sid) = poe2_win::credential::read_poe_session() else {
+            if let Ok(mut snap) = web_snap.lock() {
+                snap.ange_connected = false;
+                snap.ange_refreshing = false;
+                snap.ange_status = Some("Not signed in — click Sign in to PoE".into());
+                snap.ange_seq = snap.ange_seq.wrapping_add(1);
+            }
+            return;
+        };
+        if ange_refresh_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        if let Ok(mut snap) = web_snap.lock() {
+            snap.ange_connected = true;
+            snap.ange_refreshing = true;
+            if force {
+                snap.ange_status = Some("Refreshing Ange sales...".into());
+            }
+        }
+        let flag_bg = Arc::clone(&ange_refresh_in_flight);
+        let snap_bg = Arc::clone(&web_snap);
+        let cache_path = poe2_merchant::ange_sales_path_under(&state_dir, &target_league);
+        let spawn_res = std::thread::Builder::new()
+            .name("poe2-ange-sales".into())
+            .spawn(move || {
+                let _guard = AtomicFlagGuard {
+                    flag: flag_bg,
+                    value_on_drop: false,
+                };
+                let res = poe2_merchant::fetch_ange_sales_with_options(
+                    &target_league,
+                    &sid,
+                    ex_per_div,
+                    chaos_per_div,
+                    &cache_path,
+                    force,
+                );
+                if let Ok(mut snap) = snap_bg.lock() {
+                    snap.ange_refreshing = false;
+                    snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                    match res {
+                        Ok(sales_snap) => {
+                            let summary = sales_snap.summarize(chrono::Utc::now());
+                            snap.ange_connected = true;
+                            snap.ange_status = Some(format!(
+                                "Loaded {} sales ({:.1}d total)",
+                                summary.total_count, summary.total_div
+                            ));
+                            tracing::info!(
+                                count = summary.total_count,
+                                total_div = summary.total_div,
+                                "Ange sales refresh completed"
+                            );
+                        }
+                        Err(poe2_merchant::AngeError::AuthExpired(code)) => {
+                            snap.ange_connected = false;
+                            snap.ange_status = Some(format!(
+                                "Session expired (HTTP {code}) — click Sign in to PoE"
+                            ));
+                            tracing::warn!(code, "Ange session expired");
+                        }
+                        Err(e) => {
+                            snap.ange_status = Some(format!("Ange refresh failed: {e}"));
+                            tracing::warn!(error = %e, "Ange sales refresh failed");
+                        }
+                    }
+                }
+            });
+        if let Err(e) = spawn_res {
+            tracing::warn!(error = %e, "failed to spawn Ange sales refresh thread");
+            ange_refresh_in_flight.store(false, Ordering::Release);
+            if let Ok(mut snap) = web_snap.lock() {
+                snap.ange_refreshing = false;
+                snap.ange_status = Some(format!("Ange thread error: {e}"));
+            }
+        }
+    };
+
+    // Automatic startup Ange sales sync when a session is already stored in Windows Credential
+    // Manager (respects the 5-minute disk cache TTL so startup stays instant and zero-lag).
+    if poe2_win::credential::read_poe_session().is_some() {
+        spawn_ange_refresh(
+            league.clone(),
+            engine.price_book.ex_per_div,
+            engine.price_book.chaos_per_div,
+            false,
+        );
+    }
 
     tracing::info!(
         %league,
@@ -1068,6 +1168,119 @@ fn run_hud_worker(
                             }
                         }
                     }
+                }
+                WebCmd::AngeLogin => {
+                    if ange_login_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.ange_logging_in = true;
+                            snap.ange_status = Some("Waiting for sign-in...".into());
+                        }
+                        let flag_bg = Arc::clone(&ange_login_in_flight);
+                        let snap_bg = Arc::clone(&web_snap);
+                        let league_bg = league.clone();
+                        let state_dir_bg = state_dir.clone();
+                        let epd = engine.price_book.ex_per_div;
+                        let cpd = engine.price_book.chaos_per_div;
+                        let spawn_res = std::thread::Builder::new()
+                            .name("poe2-ange-login".into())
+                            .spawn(move || {
+                                let _guard = AtomicFlagGuard {
+                                    flag: flag_bg,
+                                    value_on_drop: false,
+                                };
+                                let verify_lg = league_bg.clone();
+                                let login_res = poe2_win::poe_login::run_poe_login(move |sid| {
+                                    poe2_merchant::verify_ange_session(&verify_lg, sid)
+                                });
+                                match login_res {
+                                    Ok(sid) => {
+                                        tracing::info!(
+                                            league = %league_bg,
+                                            "isolated PoE sign-in succeeded; fetching Ange sales"
+                                        );
+                                        if let Ok(mut snap) = snap_bg.lock() {
+                                            snap.ange_logging_in = false;
+                                            snap.ange_connected = true;
+                                            snap.ange_refreshing = true;
+                                            snap.ange_status =
+                                                Some("Signed in — loading Ange sales...".into());
+                                            snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                                        }
+                                        let cache_path = poe2_merchant::ange_sales_path_under(
+                                            &state_dir_bg,
+                                            &league_bg,
+                                        );
+                                        let sales_res =
+                                            poe2_merchant::fetch_ange_sales_with_options(
+                                                &league_bg,
+                                                &sid,
+                                                epd,
+                                                cpd,
+                                                &cache_path,
+                                                true,
+                                            );
+                                        if let Ok(mut snap) = snap_bg.lock() {
+                                            snap.ange_refreshing = false;
+                                            snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                                            match sales_res {
+                                                Ok(sales_snap) => {
+                                                    let summary =
+                                                        sales_snap.summarize(chrono::Utc::now());
+                                                    snap.ange_status = Some(format!(
+                                                        "Signed in · {} sales ({:.1}d)",
+                                                        summary.total_count, summary.total_div
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    snap.ange_status = Some(format!(
+                                                        "Signed in, sales fetch failed: {e}"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::info!(error = %e, "isolated PoE sign-in ended");
+                                        if let Ok(mut snap) = snap_bg.lock() {
+                                            snap.ange_logging_in = false;
+                                            snap.ange_status = Some(format!("{e}"));
+                                            snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                                        }
+                                    }
+                                }
+                            });
+                        if let Err(e) = spawn_res {
+                            tracing::warn!(error = %e, "failed to spawn Ange login thread");
+                            ange_login_in_flight.store(false, Ordering::Release);
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.ange_logging_in = false;
+                                snap.ange_status = Some(format!("Login thread error: {e}"));
+                            }
+                        }
+                    }
+                }
+                WebCmd::AngeLogout => {
+                    if let Err(e) = poe2_win::credential::clear_poe_session() {
+                        tracing::warn!(error = %e, "failed to clear Windows Credential entry");
+                    }
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.ange_connected = false;
+                        snap.ange_logging_in = false;
+                        snap.ange_refreshing = false;
+                        snap.ange_status = Some("Signed out".into());
+                        snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                    }
+                }
+                WebCmd::RefreshAngeSales { force } => {
+                    spawn_ange_refresh(
+                        league.clone(),
+                        engine.price_book.ex_per_div,
+                        engine.price_book.chaos_per_div,
+                        force,
+                    );
                 }
                 WebCmd::ScanCraftStash { force } => {
                     if craft_stash_scan_in_flight

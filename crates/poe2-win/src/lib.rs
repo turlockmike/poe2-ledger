@@ -3,6 +3,8 @@
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod capture;
+pub mod credential;
 pub mod input;
 pub mod ocr;
 pub mod overlay;
+pub mod poe_login;

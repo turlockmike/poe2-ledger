@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ange;
 pub mod brief;
 pub mod craft_stash;
 pub mod history;
@@ -17,6 +18,13 @@ pub mod poe2price;
 pub mod sheet;
 pub mod trades;
 
+pub use ange::{
+    ANGE_SALES_CACHE_TTL_SECS, ANGE_SALES_SCHEMA_VERSION, AngeError, AngeSale, AngeSalesCache,
+    AngeSalesSnapshot, AngeSalesSummary, DEFAULT_ANGE_POLL_COOLDOWN, fetch_ange_sales,
+    fetch_ange_sales_with_options, infer_slot_label, is_ange_cache_fresh, load_ange_sales_cache,
+    parse_ange_history_json, save_ange_sales_cache_atomic, summarize_ange_sales,
+    verify_ange_session,
+};
 pub use brief::{
     BriefCompListing, BriefCompSummary, BriefItemFlags, BriefItemState, BriefLegalMove,
     BriefModLine, BriefPlaybookHit, BriefRecentSale, CRAFT_BRIEF_SCHEMA_VERSION, CraftBrief,
@@ -53,14 +61,14 @@ pub use live_surface::{
     warm_slot_surface,
 };
 pub use paths::{
-    CRAFT_HISTORY_FILENAME, CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME,
+    ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME, CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME,
     CRAFT_STASH_DONE_FILENAME, CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR,
     ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME, LIVE_COMPS_CACHE_FILENAME,
     LIVE_COMPS_INGESTED_FILENAME, LIVE_SURFACE_BOOTS_INT_FILENAME, LIVE_SURFACE_FOCUS_FILENAME,
     LIVE_SURFACE_GLOVES_INT_FILENAME, MERCHANT_SALES_FILENAME,
     PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME,
     REPRICE_SHEET_FILENAME, TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME,
-    TRADES_FILENAME, craft_history_path, craft_lessons_path, craft_stash_config_path,
+    TRADES_FILENAME, ange_sales_path, ange_sales_path_under, craft_history_path, craft_lessons_path, craft_stash_config_path,
     craft_stash_done_path, craft_stash_sheet_path, league_dir_under, league_slug,
     live_comps_cache_path, live_comps_ingested_path, live_surface_filename, live_surface_path,
     merchant_sales_path, playbook_path, poe2price_cache_path, reprice_done_path,

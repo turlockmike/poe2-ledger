@@ -1451,7 +1451,7 @@ pub fn append_ingested_live_comps(
     Ok(to_write.len())
 }
 
-fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 {
+pub(crate) fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 {
     let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
     let eff_epd = if epd.is_finite() && epd > 0.0 { epd } else { 250.0 };
     match currency.trim().to_ascii_lowercase().as_str() {
@@ -1464,7 +1464,7 @@ fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 
     }
 }
 
-fn format_price_label(amount: f64, currency: &str) -> String {
+pub(crate) fn format_price_label(amount: f64, currency: &str) -> String {
     let cur_low = currency.trim().to_ascii_lowercase();
     let short_cur = match cur_low.as_str() {
         "divine" => "d",
@@ -1479,7 +1479,7 @@ fn format_price_label(amount: f64, currency: &str) -> String {
     }
 }
 
-fn url_encode_segment(s: &str) -> String {
+pub(crate) fn url_encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -1493,7 +1493,7 @@ fn url_encode_segment(s: &str) -> String {
 
 /// Parse GGG `Retry-After` (seconds) and `X-Rate-Limit-Ip-State` / `X-Rate-Limit-Ip` headers
 /// into `(retry_after_secs, recommended_pace_ms)` WITHOUT sleeping unconditionally.
-fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
+pub(crate) fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
     let retry_after = headers
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
@@ -1552,7 +1552,7 @@ fn check_cross_process_rate_limit(
     Ok(None)
 }
 
-fn record_rate_limit_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
+pub(crate) fn record_rate_limit_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
     let now_ms = now_epoch_millis();
     let mut rl = load_trade2_rate_limit(rl_path);
     rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(now_ms.saturating_add(pace_ms));
