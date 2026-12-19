@@ -65,15 +65,6 @@ pub const TRADE2_RATE_LIMIT_FILENAME: &str = "trade2_rate_limit.json";
 /// Canonical filename for per-league slot-scoped craft lessons (`craft_lessons.json`).
 pub const CRAFT_LESSONS_FILENAME: &str = "craft_lessons.json";
 
-/// Canonical filename for per-league 20-minute TTL Neon Judge verdict cache (`neon_verdict_cache.json`).
-pub const NEON_VERDICT_CACHE_FILENAME: &str = "neon_verdict_cache.json";
-
-/// Canonical filename for per-league durable Neon Judge decision journal (`neon_decisions.jsonl`).
-pub const NEON_DECISIONS_FILENAME: &str = "neon_decisions.jsonl";
-
-/// Canonical filename for per-league flagged Neon Judge eval cases (`judge_eval.jsonl`).
-pub const JUDGE_EVAL_FILENAME: &str = "judge_eval.jsonl";
-
 /// Canonical filename for per-league 20-minute TTL `poe2price -m` estimate cache (`poe2price_cache.json`).
 pub const POE2PRICE_CACHE_FILENAME: &str = "poe2price_cache.json";
 
@@ -186,21 +177,6 @@ pub fn trade2_rate_limit_path(league_dir: &Path) -> PathBuf {
 /// Path to `craft_lessons.json` inside a resolved per-league directory.
 pub fn craft_lessons_path(league_dir: &Path) -> PathBuf {
     league_dir.join(CRAFT_LESSONS_FILENAME)
-}
-
-/// Path to `neon_verdict_cache.json` inside a resolved per-league directory.
-pub fn neon_verdict_cache_path(league_dir: &Path) -> PathBuf {
-    league_dir.join(NEON_VERDICT_CACHE_FILENAME)
-}
-
-/// Path to `neon_decisions.jsonl` inside a resolved per-league directory.
-pub fn neon_decisions_path(league_dir: &Path) -> PathBuf {
-    league_dir.join(NEON_DECISIONS_FILENAME)
-}
-
-/// Path to `judge_eval.jsonl` inside a resolved per-league directory.
-pub fn judge_eval_path(league_dir: &Path) -> PathBuf {
-    league_dir.join(JUDGE_EVAL_FILENAME)
 }
 
 /// Path to `poe2price_cache.json` inside a resolved per-league directory.

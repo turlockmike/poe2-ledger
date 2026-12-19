@@ -3,12 +3,12 @@
 //! 12x12 & 24x24 merchant repricer + craft playbook desk, poe.ninja price fetcher,
 //! Trade2 `status: securable` price checker, offline stash-screenshot analyzer, and run ledger.
 
+mod brief;
 mod craft_sim;
 mod craft_solve;
 mod craft_stash;
 mod featurize;
 mod history;
-mod judge;
 mod market_cmd;
 mod merchant;
 mod trades;
@@ -27,8 +27,8 @@ use craft_solve::{
 };
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
+use brief::{BriefArgs, run_brief};
 use history::{HistoryArgs, run_history};
-use judge::{BriefArgs, JudgeArgs, run_brief, run_judge};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
 use trades::{TradesArgs, run_trades};
@@ -222,10 +222,8 @@ enum Cmd {
     Train(TrainArgs),
     /// Rank 2–3 Well of Souls unveil choices against a PoE2 item in <1ms.
     Unveil(UnveilArgs),
-    /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, slot memory) or recalibration digest.
+    /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, poe2price, slot memory).
     Brief(BriefArgs),
-    /// Judge a PoE2 item via `agy` Gemini Neon (20m disk cache + durable recalibration journal).
-    Judge(JudgeArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -623,11 +621,6 @@ fn main() -> Result<()> {
         Cmd::Brief(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_brief(&args, &lg, &state_dir, &cli.data_dir)?;
-            print_output(&out);
-        }
-        Cmd::Judge(args) => {
-            let lg = resolve_league(args.league.clone(), &state_dir);
-            let out = run_judge(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
         Cmd::LegalMoves {

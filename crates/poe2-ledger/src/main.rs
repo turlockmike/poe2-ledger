@@ -667,7 +667,6 @@ fn run_hud_worker(
     let (craft_evt_tx, craft_evt_rx) = mpsc::channel::<craft_lab_worker::CraftLabEvt>();
     let craft_req_tx = craft_lab_worker::spawn_craft_lab_worker(
         state_dir.clone(),
-        data_dir.clone(),
         league.clone(),
         engine.price_book.clone(),
         craft_evt_tx,
@@ -690,7 +689,6 @@ fn run_hud_worker(
     let mut diag_seq: u64 = 0;
     let mut pending_ctrl_c: Option<(Instant, i32, i32)> = None;
     let mut pending_craft_hud: Option<(String, i32, i32)> = None;
-    let mut active_craft_hud: Option<(String, i32, i32, bool)> = None;
     let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
@@ -975,18 +973,6 @@ fn run_hud_worker(
                     let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::FetchLiveComps {
                         no_cache,
                     });
-                }
-                WebCmd::SetNeonAuto(on) => {
-                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetNeonAuto(on));
-                }
-                WebCmd::SetNeonModel(model) => {
-                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetNeonModel(model));
-                }
-                WebCmd::AskNeonJudge { no_cache } => {
-                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::AskNeon { no_cache });
-                }
-                WebCmd::FlagNeonVerdict { note } => {
-                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::FlagNeon { note });
                 }
                 WebCmd::MarkRepriceDone { id } => {
                     if let Err(e) = toggle_reprice_done_atomic(&state_dir, &league, &id) {
@@ -1696,7 +1682,6 @@ fn run_hud_worker(
             reprice_panel_rect = None;
             craft_stash_tab_idx = None;
             craft_stash_panel_rect = None;
-            active_craft_hud = None;
         }
 
         // Fire delayed single clipboard read after manual Ctrl+C in PoE2 (strictly 1 read/press)
@@ -2003,33 +1988,24 @@ fn run_hud_worker(
             }
         }
 
-        // Drain Craft Lab solver snapshots into companion state + draw live Ctrl+C Craft Solver / Neon HUD card
+        // Drain Craft Lab solver snapshots into companion state + draw live Ctrl+C Craft Solver HUD card
         while let Ok(craft_lab_worker::CraftLabEvt::Snapshot(craft_snap)) =
             craft_evt_rx.try_recv()
         {
-            let cpd = if craft_snap.chaos_per_div > 0.0 {
-                craft_snap.chaos_per_div
-            } else if engine.price_book.chaos_per_div > 0.0 {
-                engine.price_book.chaos_per_div
-            } else {
-                22.5
-            };
-
             let craft_card_to_draw = if !craft_snap.solving
                 && let Some((raw_txt, cx, cy)) = pending_craft_hud.take()
             {
+                let cpd = if craft_snap.chaos_per_div > 0.0 {
+                    craft_snap.chaos_per_div
+                } else if engine.price_book.chaos_per_div > 0.0 {
+                    engine.price_book.chaos_per_div
+                } else {
+                    22.5
+                };
                 if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
                     && let Some(ref report) = craft_snap.report
                 {
-                    let has_neon = craft_snap.neon_verdict.is_some();
-                    let card = build_craft_solver_hud_card_with_neon(
-                        report,
-                        craft_snap.neon_verdict.as_ref(),
-                        cpd,
-                        cx,
-                        cy,
-                    );
-                    active_craft_hud = Some((raw_txt.clone(), cx, cy, has_neon));
+                    let card = build_craft_solver_hud_card(report, cpd, cx, cy);
                     let parsed = parse_clipboard_item(&raw_txt);
                     let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
                         card: card.clone(),
@@ -2045,7 +2021,6 @@ fn run_hud_worker(
                     };
                     Some((card, outcome))
                 } else if let Some(item) = parse_clipboard_item(&raw_txt) {
-                    active_craft_hud = None;
                     let craft_book =
                         load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
                     let comp_book = load_market_comps_cached(
@@ -2075,39 +2050,8 @@ fn run_hud_worker(
                         (card, outcome)
                     })
                 } else {
-                    active_craft_hud = None;
                     None
                 }
-            } else if hud_visible
-                && !craft_snap.neon_loading
-                && let Some(ref neon_res) = craft_snap.neon_verdict
-                && let Some((ref active_raw, cx, cy, ref mut drew_neon)) = active_craft_hud
-                && !*drew_neon
-                && craft_snap.last_raw_text.as_deref() == Some(active_raw.as_str())
-                && let Some(ref report) = craft_snap.report
-            {
-                *drew_neon = true;
-                let card = build_craft_solver_hud_card_with_neon(
-                    report,
-                    Some(neon_res),
-                    cpd,
-                    cx,
-                    cy,
-                );
-                let parsed = parse_clipboard_item(active_raw);
-                let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
-                    card: card.clone(),
-                    raw_item_text: active_raw.clone(),
-                    item_class: parsed
-                        .as_ref()
-                        .map(|p| p.item_class.clone())
-                        .unwrap_or_else(|| report.item_class.clone()),
-                    rarity: parsed
-                        .as_ref()
-                        .map(|p| p.rarity.clone())
-                        .unwrap_or_else(|| "Rare".to_string()),
-                };
-                Some((card, outcome))
             } else {
                 None
             };
@@ -2608,19 +2552,8 @@ fn fmt_hud_craft_delta(delta_d: f64, cpd: f64) -> String {
     format!("{sign}{}", fmt_hud_craft_val(delta_d.abs(), cpd))
 }
 
-#[allow(dead_code)]
 fn build_craft_solver_hud_card(
     report: &SolveReport,
-    cpd: f64,
-    anchor_x: i32,
-    anchor_y: i32,
-) -> poe2_core::models::HudUpgradeCard {
-    build_craft_solver_hud_card_with_neon(report, None, cpd, anchor_x, anchor_y)
-}
-
-fn build_craft_solver_hud_card_with_neon(
-    report: &SolveReport,
-    neon: Option<&poe2_merchant::NeonJudgeResult>,
     cpd: f64,
     anchor_x: i32,
     anchor_y: i32,
@@ -2793,7 +2726,7 @@ fn build_craft_solver_hud_card_with_neon(
             (None, None, None, false)
         };
 
-    let mut craft_hud = poe2_core::models::HudCraftCard {
+    let craft_hud = poe2_core::models::HudCraftCard {
         item_name: item_title.clone(),
         base_type: report.base_type.clone(),
         slot_key: report.slot_key.clone(),
@@ -2823,61 +2756,13 @@ fn build_craft_solver_hud_card_with_neon(
         runner_up_icon_name,
         runner_up_net,
         runner_up_is_div,
-        is_neon_verdict: false,
-        neon_verdict_tag: None,
-        neon_exit_price: None,
-        neon_reason: None,
     };
-
-    let mut eff_slot_hdr = slot_hdr;
-    let mut eff_headline = headline;
-    let mut eff_detail = detail;
-    let mut eff_elapsed = report.elapsed_ms.round().max(0.0) as u64;
-
-    if let Some(nr) = neon {
-        let nv = &nr.verdict;
-        let (fallback_omen, fallback_curr) = poe2_core::icons::resolve_move_icon_names(
-            &nv.recommended_move,
-            &nv.recommended_move,
-            if nv.is_craft_action() { "craft" } else { "stop" },
-        );
-        craft_hud.is_neon_verdict = true;
-        craft_hud.neon_verdict_tag = Some(nv.verdict.clone());
-        craft_hud.neon_exit_price = nv.target_exit.clone();
-        craft_hud.neon_reason = Some(if !nv.reason.is_empty() {
-            nv.reason.clone()
-        } else {
-            nv.live_comps_summary.clone()
-        });
-        craft_hud.comp_confidence = nv.confidence.clone();
-        craft_hud.omen_icon_name = nv.omen.clone().or(fallback_omen);
-        craft_hud.currency_icon_name = nv
-            .currency
-            .clone()
-            .or(fallback_curr)
-            .or_else(|| {
-                Some(if nv.list_price.ends_with('d') {
-                    "Divine Orb".to_string()
-                } else {
-                    "Chaos Orb".to_string()
-                })
-            });
-        craft_hud.move_name = nv.recommended_move.clone();
-        craft_hud.list_price = nv.list_price.clone();
-        craft_hud.list_is_div = nv.list_price.ends_with('d');
-        craft_hud.is_stop = !nv.is_craft_action();
-        craft_hud.vendor_for_gold = nv.is_vendor();
-        eff_slot_hdr = format!("{} · NEON {}", report.slot_key, nv.verdict);
-        eff_headline = format!("NEON {}: {} ({})", nv.verdict, nv.recommended_move, nv.list_price);
-        eff_detail = nv.reason.clone();
-        eff_elapsed = nr.latency_ms;
-    }
 
     poe2_core::models::HudUpgradeCard {
         anchor_x,
         anchor_y,
         verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
-        slot: eff_slot_hdr,
+        slot: slot_hdr,
         item_title,
         build_name: subtitle_rhs,
         dps_pct: 0.0,
@@ -2886,9 +2771,9 @@ fn build_craft_solver_hud_card_with_neon(
         es_delta: 0.0,
         spirit_delta: 0.0,
         red_flags: extra_lines,
-        elapsed_ms: eff_elapsed,
-        price_headline: Some(eff_headline),
-        price_detail: Some(eff_detail),
+        elapsed_ms: report.elapsed_ms.round().max(0.0) as u64,
+        price_headline: Some(headline),
+        price_detail: Some(detail),
         craft_hud: Some(craft_hud),
     }
 }

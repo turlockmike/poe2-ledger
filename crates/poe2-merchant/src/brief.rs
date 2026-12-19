@@ -3,8 +3,8 @@
 //! Combines deterministic `poe2-craft-solver` item state + legal moves + blocked categories,
 //! disk-cached live Trade2 comps (As-Is AND optional top deterministic Rare Essence/Alloy
 //! post-craft outcome), and plain-file Invariant #9 In-Context Memory (`trades.jsonl`,
-//! `craft_lessons.json`, `morning_craft_playbook.json`) into a crisp ~35–60 line prompt
-//! ready to pipe directly into `agy` Gemini Neon.
+//! `craft_lessons.json`, `morning_craft_playbook.json`) into a crisp ~35–60 line brief
+//! ready for terminal review or AI crafting chat.
 //!
 //! Zero GBDT guesswork, zero UI/OS coupling, `#![forbid(unsafe_code)]`.
 
@@ -305,7 +305,7 @@ pub struct BriefPlaybookHit {
     pub note: String,
 }
 
-/// Complete deterministic PoE2 1.0 Craft Brief ready for `pcb brief` and `agy` Gemini Neon.
+/// Complete deterministic PoE2 1.0 Craft Brief produced by `pcb brief`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CraftBrief {
     #[serde(default = "default_schema_version")]
@@ -702,7 +702,7 @@ fn is_whittle_dead_mod(m: &poe2_craft_solver::ParsedMod) -> bool {
 const MAX_WHITTLE_OUTCOME_TRIES: usize = 3;
 
 /// Annotate an `Omen of Whittling` move name with the second-lowest unfractured mod `ilvl`
-/// (e.g. `targets S i11; next-lowest i65 -> any <i65 miss stays re-whittleable!`) so Neon knows
+/// (e.g. `targets S i11; next-lowest i65 -> any <i65 miss stays re-whittleable!`) so the reader knows
 /// immediately when a Whittle miss remains safely re-whittleable.
 pub fn annotate_whittle_rewhittle_note(
     mods: &[poe2_craft_solver::ParsedMod],
@@ -1435,8 +1435,7 @@ pub fn build_craft_brief(
 }
 
 impl CraftBrief {
-    /// Render a compact, zero-bloat deterministic context pack (~35–60 lines) ready to pipe
-    /// directly into `agy` Gemini Neon.
+    /// Render a compact, zero-bloat deterministic context pack (~35–60 lines) for `pcb brief`.
     pub fn to_compact_prompt(&self) -> String {
         let mut out = String::with_capacity(2048);
         let cpd = if self.chaos_per_div > 0.0 {

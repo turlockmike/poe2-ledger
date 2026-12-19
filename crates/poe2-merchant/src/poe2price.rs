@@ -5,7 +5,7 @@
 //! - Binary resolution: `POE2PRICE_BIN` env var -> `PATH` (`poe2price` / `poe2price.exe`) ->
 //!   sibling `poe2price[.exe]` next to `std::env::current_exe()`.
 //! - Missing binary, timeout (>5s), or parse failure gracefully returns `Ok(None)` so it
-//!   never blocks or breaks `pcb brief` or `pcb judge`.
+//!   never blocks or breaks `pcb brief`.
 
 #![forbid(unsafe_code)]
 
@@ -666,7 +666,7 @@ fn invoke_poe2price_process(
 /// - Checks disk cache first (unless `no_cache == true`), returning in `0ms` on hit (even when `offline == true`).
 /// - When `offline == true` and cache misses, returns `Ok(None)` with zero subprocess/network calls.
 /// - When `poe2price` binary is absent, times out, or fails, gracefully returns `Ok(None)` so it
-///   never fails `pcb brief` or `pcb judge`.
+///   never fails `pcb brief`.
 pub fn fetch_poe2price_estimate(
     item_text: &str,
     league: &str,

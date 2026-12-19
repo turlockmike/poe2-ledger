@@ -1356,12 +1356,11 @@ pub mod win {
             screen: PixelBox,
             s: f32,
         ) {
-            let has_band3 = ch.neon_reason.as_deref().is_some_and(|s| !s.is_empty())
-                || ch.runner_up_name.is_some();
+            let has_runner_up = ch.runner_up_name.is_some();
             let card_w = 388.0 * s;
             let band1_h = 34.0 * s;
             let band2_h = 74.0 * s;
-            let band3_h = if has_band3 { 30.0 * s } else { 0.0 };
+            let band3_h = if has_runner_up { 30.0 * s } else { 0.0 };
             let card_h = band1_h + band2_h + band3_h;
 
             let local_x = (anchor_x - screen.x) as f32;
@@ -1565,23 +1564,16 @@ pub mod win {
                     cur_x,
                 );
 
-                // Comp confidence dot + count (or NEON verdict badge when Neon Judge is active)
+                // Comp confidence dot + count
                 let conf_col = match ch.comp_confidence.as_str() {
                     "HIGH" => "#34d399",
                     "MED" | "MEDIUM" => "#f0b94a",
                     _ => "#ff6b6b",
                 };
                 let dot_sz = 6.5 * s;
-                let dot_x = if ch.is_neon_verdict {
-                    (cur_x + 4.0 * s).min(rect.right - 56.0 * s)
-                } else {
-                    (cur_x + 8.0 * s).min(rect.right - 46.0 * s)
-                };
+                let dot_x = (cur_x + 8.0 * s).min(rect.right - 46.0 * s);
                 let dot_y = rect.top + (band1_h - dot_sz) * 0.5;
-                self.dynamic_brush.SetColor(&parse_hex_color(
-                    if ch.is_neon_verdict { "#6be4ff" } else { conf_col },
-                    1.0,
-                ));
+                self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 1.0));
                 self.d2d_ctx.FillRectangle(
                     &D2D_RECT_F {
                         left: dot_x,
@@ -1591,9 +1583,7 @@ pub mod win {
                     },
                     &self.dynamic_brush,
                 );
-                let comp_lbl = if ch.is_neon_verdict {
-                    "NEON".to_string()
-                } else if ch.local_k_comps > 0 {
+                let comp_lbl = if ch.local_k_comps > 0 {
                     format!("{}", ch.local_k_comps)
                 } else {
                     ch.comp_confidence.clone()
@@ -1706,31 +1696,15 @@ pub mod win {
                 }
                 let text_left = sx + sock_sz + 10.0 * s;
 
-                // Top-right KPI: Neon Verdict + LIST/EXIT (when Neon active) OR solver move + NET
-                let hero_col = if ch.is_neon_verdict {
-                    match ch.neon_verdict_tag.as_deref() {
-                        Some("CRAFT") | Some("WHITTLE") => "#5ce8ab",
-                        Some("VENDOR") => "#f0b94a",
-                        Some("HOLD") => "#6be4ff",
-                        _ => "#f0d394",
-                    }
-                } else if ch.is_stop {
+                // Top-right KPI: Move + NET or STOP + LIST (with inline Divine/Chaos icon)
+                let hero_col = if ch.is_stop {
                     if ch.vendor_for_gold { "#f0b94a" } else { "#f0d394" }
                 } else if ch.net_positive {
                     "#5ce8ab"
                 } else {
                     "#ff7b7b"
                 };
-                let hero_lbl = if ch.is_neon_verdict {
-                    let tag = ch.neon_verdict_tag.as_deref().unwrap_or("LIST");
-                    if ch.is_stop {
-                        format!("{tag}  {}", ch.list_price)
-                    } else if let Some(ref exit_p) = ch.neon_exit_price {
-                        format!("{tag}  {} -> {exit_p}", ch.list_price)
-                    } else {
-                        format!("{tag}  {}", ch.list_price)
-                    }
-                } else if ch.is_stop {
+                let hero_lbl = if ch.is_stop {
                     if ch.vendor_for_gold {
                         format!("VENDOR  {}", ch.list_price)
                     } else {
@@ -1739,13 +1713,7 @@ pub mod win {
                 } else {
                     format!("{}  {}", ch.move_name, ch.net_str)
                 };
-                let hero_orb = if ch.is_neon_verdict {
-                    if ch.neon_exit_price.as_deref().unwrap_or(&ch.list_price).ends_with('d') {
-                        div_bmp.as_ref()
-                    } else {
-                        chaos_bmp.as_ref()
-                    }
-                } else if (ch.is_stop && ch.list_is_div) || (!ch.is_stop && ch.net_is_div) {
+                let hero_orb = if (ch.is_stop && ch.list_is_div) || (!ch.is_stop && ch.net_is_div) {
                     div_bmp.as_ref()
                 } else {
                     chaos_bmp.as_ref()
@@ -1788,11 +1756,8 @@ pub mod win {
                     );
                 }
 
-                // Sub-row: Neon move name + LIST/CONF OR solver EV · COST · LIST
-                let sub_txt = if ch.is_neon_verdict {
-                    let short_mv: String = ch.move_name.chars().take(28).collect();
-                    format!("{short_mv}  ·  {}", ch.comp_confidence)
-                } else if ch.is_stop {
+                // Sub-row: EV · COST · LIST (concise, zero prose, zero repeated EV!)
+                let sub_txt = if ch.is_stop {
                     format!("EV {}  ·  LIST {}", ch.ev_str, ch.list_price)
                 } else {
                     format!("EV {}  ·  -{}  ·  LIST {}", ch.ev_str, ch.cost_str, ch.list_price)
@@ -1813,48 +1778,8 @@ pub mod win {
                     Default::default(),
                 );
 
-                // BAND 3: Neon 1-line reason OR Compact #2 Runner-Up Row
-                if let Some(ref reason) = ch.neon_reason
-                    && !reason.is_empty()
-                {
-                    let b3_top = b2_top + band2_h;
-                    self.dynamic_brush.SetColor(&parse_hex_color("#0c0d14", 0.96));
-                    self.d2d_ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.left + 1.0 * s,
-                            top: b3_top,
-                            right: rect.right - 1.0 * s,
-                            bottom: rect.bottom - 1.0 * s,
-                        },
-                        &self.dynamic_brush,
-                    );
-                    self.dynamic_brush.SetColor(&parse_hex_color("#2e5d6b", 0.85));
-                    self.d2d_ctx.FillRectangle(
-                        &D2D_RECT_F {
-                            left: rect.left + 6.0 * s,
-                            top: b3_top,
-                            right: rect.right - 6.0 * s,
-                            bottom: b3_top + 1.0 * s,
-                        },
-                        &self.dynamic_brush,
-                    );
-                    let short_r: String = reason.chars().take(60).collect();
-                    let rw: Vec<u16> = short_r.encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color("#bfe8f5", 0.96));
-                    self.d2d_ctx.DrawText(
-                        &rw,
-                        &self.fmt_card_note,
-                        &D2D_RECT_F {
-                            left: rect.left + 12.0 * s,
-                            top: b3_top + 2.0 * s,
-                            right: rect.right - 12.0 * s,
-                            bottom: rect.bottom - 2.0 * s,
-                        },
-                        &self.dynamic_brush,
-                        Default::default(),
-                        Default::default(),
-                    );
-                } else if let Some(ref r2_name) = ch.runner_up_name {
+                // BAND 3: Compact #2 Runner-Up Row
+                if let Some(ref r2_name) = ch.runner_up_name {
                     let b3_top = b2_top + band2_h;
                     self.dynamic_brush.SetColor(&parse_hex_color("#0c0b10", 0.96));
                     self.d2d_ctx.FillRectangle(
