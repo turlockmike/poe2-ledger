@@ -542,6 +542,7 @@ mod tests {
             minion_skills,
             spell_skills: 0,
             melee_skills: 0,
+            proj_skills: 0,
             cast_speed: 0.0,
             atk_speed: 0.0,
             es_recharge,

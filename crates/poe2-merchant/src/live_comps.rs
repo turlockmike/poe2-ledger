@@ -289,30 +289,28 @@ pub fn extract_listing_key_stats(item: &serde_json::Value, ilvl: u8) -> String {
     let mut got_dps = false;
 
     if let Some(ext) = item.get("extended") {
-        if let Some(es) = ext.get("es").and_then(|v| v.as_f64())
-            && es > 0.0
-        {
-            stat_bits.push(format!("{} ES", es.round() as i64));
-            got_es = true;
-        }
-        if let Some(ev) = ext.get("ev").and_then(|v| v.as_f64())
-            && ev > 0.0
-        {
-            stat_bits.push(format!("{} EV", ev.round() as i64));
-            got_ev = true;
-        }
-        if let Some(ar) = ext.get("ar").and_then(|v| v.as_f64())
-            && ar > 0.0
-        {
-            stat_bits.push(format!("{} AR", ar.round() as i64));
-            got_ar = true;
+        for (key, abbr, flag) in [
+            ("es", "ES", &mut got_es),
+            ("ev", "EV", &mut got_ev),
+            ("ar", "AR", &mut got_ar),
+        ] {
+            if let Some(v) = ext.get(key).and_then(|v| v.as_f64())
+                && v > 0.0
+            {
+                stat_bits.push(format!("{} {abbr}", v.round() as i64));
+                *flag = true;
+            }
         }
         if let Some(dps) = ext.get("dps").and_then(|v| v.as_f64())
             && dps > 0.0
         {
             let pdps = ext.get("pdps").and_then(|v| v.as_f64()).unwrap_or(0.0);
             if pdps > 0.0 && (dps - pdps).abs() > 1.0 {
-                stat_bits.push(format!("{} DPS ({} pDPS)", dps.round() as i64, pdps.round() as i64));
+                stat_bits.push(format!(
+                    "{} DPS ({} pDPS)",
+                    dps.round() as i64,
+                    pdps.round() as i64
+                ));
             } else {
                 stat_bits.push(format!("{} DPS", dps.round() as i64));
             }
@@ -632,8 +630,9 @@ pub fn split_mod_clauses(raw: &str) -> Vec<&str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
 enum StatFamily {
-    MinionLvl,
+    MinionLvl = 0,
     MeleeLvl,
     SpellLvl,
     LightSpellLvl,
@@ -658,6 +657,172 @@ enum StatFamily {
     ChaosRes,
     EleRes,
     Attrs,
+}
+
+const STAT_FAMILY_COUNT: usize = 25;
+
+#[derive(Clone, Copy)]
+struct StatFilterSpec {
+    family: StatFamily,
+    base_priority: f64,
+    threshold: f64,
+    scale: f64,
+    min_floor: u64,
+    stat_id: &'static str,
+    prefix: &'static str,
+    suffix: &'static str,
+}
+
+/// Ordered baseline Trade2 stat filter candidates (Tier 1: +Gem Skills, Tier 2: chase/speed/minion,
+/// Tier 3: core Life / Resists / Attributes). Exact order breaks ties when `mod_factors` is empty.
+const STAT_FILTER_SPECS: &[StatFilterSpec] = &[
+    StatFilterSpec { family: StatFamily::MinionLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_MINION_LVL_EXP, prefix: "+", suffix: " Minion" },
+    StatFilterSpec { family: StatFamily::MeleeLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_MELEE_LVL_EXP, prefix: "+", suffix: " Melee" },
+    StatFilterSpec { family: StatFamily::SpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_SPELL_LVL_EXP, prefix: "+", suffix: " Spell" },
+    StatFilterSpec { family: StatFamily::LightSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_LIGHTNING_SPELL_LVL_EXP, prefix: "+", suffix: " LightSpell" },
+    StatFilterSpec { family: StatFamily::FireSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_FIRE_SPELL_LVL_EXP, prefix: "+", suffix: " FireSpell" },
+    StatFilterSpec { family: StatFamily::ColdSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_COLD_SPELL_LVL_EXP, prefix: "+", suffix: " ColdSpell" },
+    StatFilterSpec { family: StatFamily::ChaosSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_CHAOS_SPELL_LVL_EXP, prefix: "+", suffix: " ChaosSpell" },
+    StatFilterSpec { family: StatFamily::PhysSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_PHYS_SPELL_LVL_EXP, prefix: "+", suffix: " PhysSpell" },
+    StatFilterSpec { family: StatFamily::ProjLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_PROJ_LVL_EXP, prefix: "+", suffix: " Proj" },
+    StatFilterSpec { family: StatFamily::AttackLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_ATTACK_LVL_EXP, prefix: "+", suffix: " Attack" },
+    StatFilterSpec { family: StatFamily::MoveSpeed, base_priority: 65.0, threshold: 20.0, scale: 1.0, min_floor: 0, stat_id: STAT_MOVEMENT_SPEED, prefix: "", suffix: "% MS" },
+    StatFilterSpec { family: StatFamily::Spirit, base_priority: 65.0, threshold: 30.0, scale: 0.85, min_floor: 0, stat_id: STAT_SPIRIT_EXP, prefix: "Spirit>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::MinionLife, base_priority: 65.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_LIFE_EXP, prefix: "MinionLife>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::MinionSpeed, base_priority: 65.0, threshold: 6.0, scale: 0.80, min_floor: 1, stat_id: STAT_MINION_SPEED_EXP, prefix: "MinionSpd>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::MinionCritChance, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_CRIT_CHANCE_EXP, prefix: "MinionCrit>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::MinionCritDmg, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_CRIT_DMG_EXP, prefix: "MinionCritDmg>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::MinionAllRes, base_priority: 65.0, threshold: 10.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_ALL_RES_EXP, prefix: "MinionRes>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::CastSpeed, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_CAST_SPEED_EXP, prefix: "CastSpd>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::ManaEff, base_priority: 65.0, threshold: 10.0, scale: 0.85, min_floor: 0, stat_id: STAT_MANA_EFF_EXP, prefix: "ManaEff>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::MoreSpellDmg, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: "", prefix: "MoreSpell>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::Rarity, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_RARITY_EXP, prefix: "Rarity>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::Life, base_priority: 45.0, threshold: 70.0, scale: 0.80, min_floor: 0, stat_id: STAT_LIFE, prefix: "Life>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::ChaosRes, base_priority: 45.0, threshold: 15.0, scale: 0.80, min_floor: 0, stat_id: STAT_CHAOS_RES, prefix: "ChaosRes>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::EleRes, base_priority: 45.0, threshold: 25.0, scale: 0.80, min_floor: 0, stat_id: STAT_ELE_RES, prefix: "EleRes>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::Attrs, base_priority: 45.0, threshold: 20.0, scale: 0.80, min_floor: 0, stat_id: STAT_ATTRS, prefix: "Attr>=", suffix: "" },
+];
+
+const SKILL_LEVEL_RULES: &[(&str, StatFamily)] = &[
+    ("level of all minion skills", StatFamily::MinionLvl),
+    ("level of all melee skills", StatFamily::MeleeLvl),
+    ("level of all spell skills", StatFamily::SpellLvl),
+    ("level of all projectile skills", StatFamily::ProjLvl),
+    ("level of all attack skills", StatFamily::AttackLvl),
+    ("level of all lightning spell skills", StatFamily::LightSpellLvl),
+    ("level of all fire spell skills", StatFamily::FireSpellLvl),
+    ("level of all cold spell skills", StatFamily::ColdSpellLvl),
+    ("level of all chaos spell skills", StatFamily::ChaosSpellLvl),
+    ("level of all physical spell skills", StatFamily::PhysSpellLvl),
+];
+
+const MINION_MOD_RULES: &[(&str, StatFamily)] = &[
+    ("increased maximum life", StatFamily::MinionLife),
+    ("critical hit chance", StatFamily::MinionCritChance),
+    ("critical damage bonus", StatFamily::MinionCritDmg),
+    ("attack and cast speed", StatFamily::MinionSpeed),
+    ("to all elemental resistances", StatFamily::MinionAllRes),
+];
+
+fn json_option(option: &str) -> serde_json::Value {
+    serde_json::json!({ "option": option })
+}
+
+fn json_min(min: u64) -> serde_json::Value {
+    serde_json::json!({ "min": min })
+}
+
+fn json_stat_min(id: &str, min_v: u64) -> serde_json::Value {
+    serde_json::json!({ "id": id, "value": { "min": min_v } })
+}
+
+fn insert_filter_section(
+    filters_obj: &mut serde_json::Map<String, serde_json::Value>,
+    section_key: &str,
+    section: serde_json::Map<String, serde_json::Value>,
+) {
+    if !section.is_empty() {
+        filters_obj.insert(
+            section_key.to_string(),
+            serde_json::json!({ "filters": section }),
+        );
+    }
+}
+
+/// Extract stat totals per [`StatFamily`] and whether Minion Skills are desecrated.
+fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ([f64; STAT_FAMILY_COUNT], bool) {
+    let mut totals = [0.0f64; STAT_FAMILY_COUNT];
+    let mut minion_desec = false;
+    let is_focus = input.slot_key.to_ascii_lowercase().starts_with("focus");
+
+    for raw_mod in &input.mods {
+        let raw_has_desec = raw_mod.to_ascii_lowercase().contains("(desecrated)");
+        for clause in split_mod_clauses(raw_mod) {
+            let low = clause.to_ascii_lowercase();
+            let val = first_number_in_mod(&low).unwrap_or(0.0);
+            if val <= 0.0 {
+                continue;
+            }
+            if let Some(&(_, fam)) = SKILL_LEVEL_RULES
+                .iter()
+                .find(|&&(needle, _)| low.contains(needle))
+            {
+                let slot = &mut totals[fam as usize];
+                *slot = slot.max(val);
+                if fam == StatFamily::MinionLvl
+                    && (raw_has_desec || low.contains("(desecrated)") || is_focus)
+                {
+                    minion_desec = true;
+                }
+            } else if low.contains("minions have")
+                && let Some(&(_, fam)) = MINION_MOD_RULES
+                    .iter()
+                    .find(|&&(needle, _)| low.contains(needle))
+            {
+                totals[fam as usize] += val;
+            } else if low.contains("increased cast speed") && !low.contains("minions") {
+                totals[StatFamily::CastSpeed as usize] += val;
+            } else if low.contains("increased mana cost efficiency")
+                && !low.contains("curses")
+                && !low.contains("totems")
+            {
+                totals[StatFamily::ManaEff as usize] += val;
+            } else if low.contains("more spell damage")
+                && !low.contains("cost life")
+                && !low.contains("parried")
+            {
+                totals[StatFamily::MoreSpellDmg as usize] += val;
+            } else if low.contains("increased movement speed") && !low.contains("minions") {
+                let slot = &mut totals[StatFamily::MoveSpeed as usize];
+                *slot = slot.max(val);
+            } else if low.contains("to spirit") && !low.contains("increased") {
+                totals[StatFamily::Spirit as usize] += val;
+            } else if low.contains("increased rarity of items found") {
+                totals[StatFamily::Rarity as usize] += val;
+            } else if low.contains("to maximum life") && !low.contains("minions") {
+                totals[StatFamily::Life as usize] += val;
+            } else if low.contains("to all elemental resistances") && !low.contains("minions") {
+                totals[StatFamily::EleRes as usize] += val * 3.0;
+            } else if (low.contains("to fire resistance")
+                || low.contains("to cold resistance")
+                || low.contains("to lightning resistance"))
+                && !low.contains("minions")
+            {
+                totals[StatFamily::EleRes as usize] += val;
+            } else if low.contains("to chaos resistance") && !low.contains("minions") {
+                totals[StatFamily::ChaosRes as usize] += val;
+            } else if low.contains("to all attributes") {
+                totals[StatFamily::Attrs as usize] += val * 3.0;
+            } else if low.contains("to strength")
+                || low.contains("to dexterity")
+                || low.contains("to intelligence")
+            {
+                totals[StatFamily::Attrs as usize] += val;
+            }
+        }
+    }
+
+    (totals, minion_desec)
 }
 
 fn stat_family_matches_factor(family: StatFamily, factor_text: &str) -> bool {
@@ -787,79 +952,57 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
 
     // 1) Type filters (category + nonunique)
     let mut type_f = serde_json::Map::new();
-    type_f.insert(
-        "rarity".to_string(),
-        serde_json::json!({ "option": "nonunique" }),
-    );
+    type_f.insert("rarity".to_string(), json_option("nonunique"));
     if let Some(cat) = slot_key_to_trade2_category(&input.slot_key) {
-        type_f.insert("category".to_string(), serde_json::json!({ "option": cat }));
+        type_f.insert("category".to_string(), json_option(cat));
         filter_summary.push(cat.to_string());
     }
-    filters_obj.insert(
-        "type_filters".to_string(),
-        serde_json::json!({ "filters": type_f }),
-    );
+    insert_filter_section(&mut filters_obj, "type_filters", type_f);
 
     // 2) Equipment filters (0.95x on 400+ ES cliff, 0.90x on 350+ ES / 600+ DPS, 0.85x below)
     let mut equip_f = serde_json::Map::new();
-    if input.es >= 80.0 {
-        let mult = if input.es >= 400.0 {
-            0.95
-        } else if input.es >= 350.0 {
-            0.90
-        } else {
-            0.85
-        };
-        let min_es = (input.es * mult).floor() as u64;
-        equip_f.insert("es".to_string(), serde_json::json!({ "min": min_es }));
-        filter_summary.push(format!("ES>={min_es}"));
-    }
-    if input.ev >= 120.0 {
-        let min_ev = (input.ev * 0.85).floor() as u64;
-        equip_f.insert("ev".to_string(), serde_json::json!({ "min": min_ev }));
-        filter_summary.push(format!("EV>={min_ev}"));
-    }
-    if input.ar >= 120.0 {
-        let min_ar = (input.ar * 0.85).floor() as u64;
-        equip_f.insert("ar".to_string(), serde_json::json!({ "min": min_ar }));
-        filter_summary.push(format!("AR>={min_ar}"));
-    }
-    if input.total_dps >= 150.0 {
-        let mult = if input.total_dps >= 600.0 { 0.90 } else { 0.85 };
-        let min_dps = (input.total_dps * mult).floor() as u64;
-        equip_f.insert("dps".to_string(), serde_json::json!({ "min": min_dps }));
-        filter_summary.push(format!("DPS>={min_dps}"));
-    }
-    if !equip_f.is_empty() {
-        filters_obj.insert(
-            "equipment_filters".to_string(),
-            serde_json::json!({ "filters": equip_f }),
-        );
-    }
+    let mut push_equip_min = |key: &str, label: &str, val: f64, thresh: f64, mult: f64| {
+        if val >= thresh {
+            let min_v = (val * mult).floor() as u64;
+            equip_f.insert(key.to_string(), json_min(min_v));
+            filter_summary.push(format!("{label}>={min_v}"));
+        }
+    };
+    let es_mult = if input.es >= 400.0 {
+        0.95
+    } else if input.es >= 350.0 {
+        0.90
+    } else {
+        0.85
+    };
+    let dps_mult = if input.total_dps >= 600.0 { 0.90 } else { 0.85 };
+    push_equip_min("es", "ES", input.es, 80.0, es_mult);
+    push_equip_min("ev", "EV", input.ev, 120.0, 0.85);
+    push_equip_min("ar", "AR", input.ar, 120.0, 0.85);
+    push_equip_min("dps", "DPS", input.total_dps, 150.0, dps_mult);
+    insert_filter_section(&mut filters_obj, "equipment_filters", equip_f);
 
     // 3) Misc filters (corrupted flag + ilvl floor for high-tier craft bases)
     let mut misc_f = serde_json::Map::new();
     misc_f.insert(
         "corrupted".to_string(),
-        serde_json::json!({ "option": if input.corrupted { "true" } else { "false" } }),
+        json_option(if input.corrupted { "true" } else { "false" }),
     );
     if input.corrupted {
         filter_summary.push("corrupted".to_string());
     }
-    if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
-        misc_f.insert("ilvl".to_string(), serde_json::json!({ "min": 82 }));
-        filter_summary.push("ilvl>=82".to_string());
+    let min_ilvl = if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
+        Some(82u8)
     } else if input.ilvl >= 80 {
-        let min_ilvl = input.ilvl.saturating_sub(2);
-        misc_f.insert("ilvl".to_string(), serde_json::json!({ "min": min_ilvl }));
+        Some(input.ilvl.saturating_sub(2))
+    } else {
+        None
+    };
+    if let Some(min_ilvl) = min_ilvl {
+        misc_f.insert("ilvl".to_string(), json_min(min_ilvl as u64));
         filter_summary.push(format!("ilvl>={min_ilvl}"));
     }
-    if !misc_f.is_empty() {
-        filters_obj.insert(
-            "misc_filters".to_string(),
-            serde_json::json!({ "filters": misc_f }),
-        );
-    }
+    insert_filter_section(&mut filters_obj, "misc_filters", misc_f);
 
     // Chase implicit base filtering (`query.type`) for high-value implicit bases
     let chase_base = CHASE_IMPLICIT_BASES
@@ -871,370 +1014,42 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     }
 
     // 4) Extract high-signal stat filters (strictly <= MAX_UNAUTH_STAT_FILTERS = 4 across all groups)
-    let mut minion_lvl = 0.0f64;
-    let mut minion_desec = false;
-    let mut melee_lvl = 0.0f64;
-    let mut spell_lvl = 0.0f64;
-    let mut proj_lvl = 0.0f64;
-    let mut attack_lvl = 0.0f64;
-    let mut lightning_spell_lvl = 0.0f64;
-    let mut fire_spell_lvl = 0.0f64;
-    let mut cold_spell_lvl = 0.0f64;
-    let mut chaos_spell_lvl = 0.0f64;
-    let mut phys_spell_lvl = 0.0f64;
-    let mut minion_life = 0.0f64;
-    let mut minion_crit_chance = 0.0f64;
-    let mut minion_crit_dmg = 0.0f64;
-    let mut minion_speed = 0.0f64;
-    let mut minion_all_res = 0.0f64;
-    let mut cast_speed = 0.0f64;
-    let mut mana_eff = 0.0f64;
-    let mut more_spell_dmg = 0.0f64;
-    let mut move_speed = 0.0f64;
-    let mut spirit = 0.0f64;
-    let mut rarity = 0.0f64;
-    let mut life = 0.0f64;
-    let mut ele_res = 0.0f64;
-    let mut chaos_res = 0.0f64;
-    let mut attrs = 0.0f64;
-
-    for raw_mod in &input.mods {
-        let raw_has_desec = raw_mod.to_ascii_lowercase().contains("(desecrated)");
-        for clause in split_mod_clauses(raw_mod) {
-            let low = clause.to_ascii_lowercase();
-            let val = first_number_in_mod(&low).unwrap_or(0.0);
-            if val <= 0.0 {
-                continue;
-            }
-            if low.contains("level of all minion skills") {
-                minion_lvl = minion_lvl.max(val);
-                if raw_has_desec
-                    || low.contains("(desecrated)")
-                    || input.slot_key.to_ascii_lowercase().starts_with("focus")
-                {
-                    minion_desec = true;
-                }
-            } else if low.contains("level of all melee skills") {
-                melee_lvl = melee_lvl.max(val);
-            } else if low.contains("level of all spell skills") {
-                spell_lvl = spell_lvl.max(val);
-            } else if low.contains("level of all projectile skills") {
-                proj_lvl = proj_lvl.max(val);
-            } else if low.contains("level of all attack skills") {
-                attack_lvl = attack_lvl.max(val);
-            } else if low.contains("level of all lightning spell skills") {
-                lightning_spell_lvl = lightning_spell_lvl.max(val);
-            } else if low.contains("level of all fire spell skills") {
-                fire_spell_lvl = fire_spell_lvl.max(val);
-            } else if low.contains("level of all cold spell skills") {
-                cold_spell_lvl = cold_spell_lvl.max(val);
-            } else if low.contains("level of all chaos spell skills") {
-                chaos_spell_lvl = chaos_spell_lvl.max(val);
-            } else if low.contains("level of all physical spell skills") {
-                phys_spell_lvl = phys_spell_lvl.max(val);
-            } else if low.contains("minions have") && low.contains("increased maximum life") {
-                minion_life += val;
-            } else if low.contains("minions have") && low.contains("critical hit chance") {
-                minion_crit_chance += val;
-            } else if low.contains("minions have") && low.contains("critical damage bonus") {
-                minion_crit_dmg += val;
-            } else if low.contains("minions have") && low.contains("attack and cast speed") {
-                minion_speed += val;
-            } else if low.contains("minions have") && low.contains("to all elemental resistances") {
-                minion_all_res += val;
-            } else if low.contains("increased cast speed") && !low.contains("minions") {
-                cast_speed += val;
-            } else if low.contains("increased mana cost efficiency")
-                && !low.contains("curses")
-                && !low.contains("totems")
-            {
-                mana_eff += val;
-            } else if low.contains("more spell damage")
-                && !low.contains("cost life")
-                && !low.contains("parried")
-            {
-                more_spell_dmg += val;
-            } else if low.contains("increased movement speed") && !low.contains("minions") {
-                move_speed = move_speed.max(val);
-            } else if low.contains("to spirit") && !low.contains("increased") {
-                spirit += val;
-            } else if low.contains("increased rarity of items found") {
-                rarity += val;
-            } else if low.contains("to maximum life") && !low.contains("minions") {
-                life += val;
-            } else if low.contains("to all elemental resistances") && !low.contains("minions") {
-                ele_res += val * 3.0;
-            } else if (low.contains("to fire resistance")
-                || low.contains("to cold resistance")
-                || low.contains("to lightning resistance"))
-                && !low.contains("minions")
-            {
-                ele_res += val;
-            } else if low.contains("to chaos resistance") && !low.contains("minions") {
-                chaos_res += val;
-            } else if low.contains("to all attributes") {
-                attrs += val * 3.0;
-            } else if low.contains("to strength")
-                || low.contains("to dexterity")
-                || low.contains("to intelligence")
-            {
-                attrs += val;
-            }
-        }
-    }
+    let (totals, minion_desec) = extract_stat_family_totals(input);
 
     // Priority-ordered candidate stat filters (boosted by `poe2price -m` mod multipliers when present;
     // strictly capped at MAX_UNAUTH_STAT_FILTERS = 4 across `and` + optional `count` group).
     let mut candidates: Vec<CandidateStatFilter> = Vec::new();
-    let mut push_cand = |family: StatFamily,
-                         base_priority: f64,
-                         id: &'static str,
-                         min_v: u64,
-                         label: String| {
-        if min_v > 0 {
-            let order = candidates.len();
-            let score = base_priority + poe2price_priority_delta(family, &input.mod_factors);
-            let (cost, kind) = if family == StatFamily::MoreSpellDmg {
-                (
-                    STAT_MORE_SPELL_DMG_IDS.len(),
-                    CandidateStatKind::MoreSpellCount { min_v },
-                )
-            } else {
-                (1, CandidateStatKind::Single { id, min_v })
-            };
-            candidates.push(CandidateStatFilter {
-                order,
-                score,
-                cost,
-                label,
-                kind,
-            });
+    for spec in STAT_FILTER_SPECS {
+        let val = totals[spec.family as usize];
+        if val < spec.threshold {
+            continue;
         }
-    };
-
-    // Tier 1 (base 100): +Gem Level skills (highest baseline pricing leverage)
-    if minion_lvl >= 1.0 {
-        let stat_id = if minion_desec {
+        let min_v = ((val * spec.scale).floor() as u64).max(spec.min_floor);
+        if min_v == 0 {
+            continue;
+        }
+        let id = if spec.family == StatFamily::MinionLvl && minion_desec {
             STAT_MINION_LVL_DES
         } else {
-            STAT_MINION_LVL_EXP
+            spec.stat_id
         };
-        let min_v = minion_lvl.floor() as u64;
-        push_cand(StatFamily::MinionLvl, 100.0, stat_id, min_v, format!("+{min_v} Minion"));
-    }
-    if melee_lvl >= 1.0 {
-        let min_v = melee_lvl.floor() as u64;
-        push_cand(StatFamily::MeleeLvl, 100.0, STAT_MELEE_LVL_EXP, min_v, format!("+{min_v} Melee"));
-    }
-    if spell_lvl >= 1.0 {
-        let min_v = spell_lvl.floor() as u64;
-        push_cand(StatFamily::SpellLvl, 100.0, STAT_SPELL_LVL_EXP, min_v, format!("+{min_v} Spell"));
-    }
-    if lightning_spell_lvl >= 1.0 {
-        let min_v = lightning_spell_lvl.floor() as u64;
-        push_cand(
-            StatFamily::LightSpellLvl,
-            100.0,
-            STAT_LIGHTNING_SPELL_LVL_EXP,
-            min_v,
-            format!("+{min_v} LightSpell"),
-        );
-    }
-    if fire_spell_lvl >= 1.0 {
-        let min_v = fire_spell_lvl.floor() as u64;
-        push_cand(
-            StatFamily::FireSpellLvl,
-            100.0,
-            STAT_FIRE_SPELL_LVL_EXP,
-            min_v,
-            format!("+{min_v} FireSpell"),
-        );
-    }
-    if cold_spell_lvl >= 1.0 {
-        let min_v = cold_spell_lvl.floor() as u64;
-        push_cand(
-            StatFamily::ColdSpellLvl,
-            100.0,
-            STAT_COLD_SPELL_LVL_EXP,
-            min_v,
-            format!("+{min_v} ColdSpell"),
-        );
-    }
-    if chaos_spell_lvl >= 1.0 {
-        let min_v = chaos_spell_lvl.floor() as u64;
-        push_cand(
-            StatFamily::ChaosSpellLvl,
-            100.0,
-            STAT_CHAOS_SPELL_LVL_EXP,
-            min_v,
-            format!("+{min_v} ChaosSpell"),
-        );
-    }
-    if phys_spell_lvl >= 1.0 {
-        let min_v = phys_spell_lvl.floor() as u64;
-        push_cand(
-            StatFamily::PhysSpellLvl,
-            100.0,
-            STAT_PHYS_SPELL_LVL_EXP,
-            min_v,
-            format!("+{min_v} PhysSpell"),
-        );
-    }
-    if proj_lvl >= 1.0 {
-        let min_v = proj_lvl.floor() as u64;
-        push_cand(StatFamily::ProjLvl, 100.0, STAT_PROJ_LVL_EXP, min_v, format!("+{min_v} Proj"));
-    }
-    if attack_lvl >= 1.0 {
-        let min_v = attack_lvl.floor() as u64;
-        push_cand(
-            StatFamily::AttackLvl,
-            100.0,
-            STAT_ATTACK_LVL_EXP,
-            min_v,
-            format!("+{min_v} Attack"),
-        );
-    }
-
-    // Tier 2 (base 65): Minion affixes, MS, Spirit, Cast Speed, Mana Efficiency, More Spell Damage, Rarity
-    if move_speed >= 20.0 {
-        let min_v = move_speed.floor() as u64;
-        push_cand(
-            StatFamily::MoveSpeed,
-            65.0,
-            STAT_MOVEMENT_SPEED,
-            min_v,
-            format!("{min_v}% MS"),
-        );
-    }
-    if spirit >= 30.0 {
-        let min_v = (spirit * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::Spirit,
-            65.0,
-            STAT_SPIRIT_EXP,
-            min_v,
-            format!("Spirit>={min_v}"),
-        );
-    }
-    if minion_life >= 20.0 {
-        let min_v = (minion_life * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::MinionLife,
-            65.0,
-            STAT_MINION_LIFE_EXP,
-            min_v,
-            format!("MinionLife>={min_v}%"),
-        );
-    }
-    if minion_speed >= 6.0 {
-        let min_v = (minion_speed * 0.80).floor().max(1.0) as u64;
-        push_cand(
-            StatFamily::MinionSpeed,
-            65.0,
-            STAT_MINION_SPEED_EXP,
-            min_v,
-            format!("MinionSpd>={min_v}%"),
-        );
-    }
-    if minion_crit_chance >= 15.0 {
-        let min_v = (minion_crit_chance * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::MinionCritChance,
-            65.0,
-            STAT_MINION_CRIT_CHANCE_EXP,
-            min_v,
-            format!("MinionCrit>={min_v}%"),
-        );
-    }
-    if minion_crit_dmg >= 15.0 {
-        let min_v = (minion_crit_dmg * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::MinionCritDmg,
-            65.0,
-            STAT_MINION_CRIT_DMG_EXP,
-            min_v,
-            format!("MinionCritDmg>={min_v}%"),
-        );
-    }
-    if minion_all_res >= 10.0 {
-        let min_v = (minion_all_res * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::MinionAllRes,
-            65.0,
-            STAT_MINION_ALL_RES_EXP,
-            min_v,
-            format!("MinionRes>={min_v}%"),
-        );
-    }
-    if cast_speed >= 15.0 {
-        let min_v = (cast_speed * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::CastSpeed,
-            65.0,
-            STAT_CAST_SPEED_EXP,
-            min_v,
-            format!("CastSpd>={min_v}%"),
-        );
-    }
-    if mana_eff >= 10.0 {
-        let min_v = (mana_eff * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::ManaEff,
-            65.0,
-            STAT_MANA_EFF_EXP,
-            min_v,
-            format!("ManaEff>={min_v}%"),
-        );
-    }
-    if more_spell_dmg >= 15.0 {
-        let min_v = (more_spell_dmg * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::MoreSpellDmg,
-            65.0,
-            "",
-            min_v,
-            format!("MoreSpell>={min_v}%"),
-        );
-    }
-    if rarity >= 15.0 {
-        let min_v = (rarity * 0.85).floor() as u64;
-        push_cand(
-            StatFamily::Rarity,
-            65.0,
-            STAT_RARITY_EXP,
-            min_v,
-            format!("Rarity>={min_v}%"),
-        );
-    }
-
-    // Tier 3 (base 45): Core life, resists (EleRes >= 25%), and attributes (>= 20)
-    if life >= 70.0 {
-        let min_v = (life * 0.80).floor() as u64;
-        push_cand(StatFamily::Life, 45.0, STAT_LIFE, min_v, format!("Life>={min_v}"));
-    }
-    if chaos_res >= 15.0 {
-        let min_v = (chaos_res * 0.80).floor() as u64;
-        push_cand(
-            StatFamily::ChaosRes,
-            45.0,
-            STAT_CHAOS_RES,
-            min_v,
-            format!("ChaosRes>={min_v}%"),
-        );
-    }
-    if ele_res >= 25.0 {
-        let min_v = (ele_res * 0.80).floor() as u64;
-        push_cand(
-            StatFamily::EleRes,
-            45.0,
-            STAT_ELE_RES,
-            min_v,
-            format!("EleRes>={min_v}%"),
-        );
-    }
-    if attrs >= 20.0 {
-        let min_v = (attrs * 0.80).floor() as u64;
-        push_cand(StatFamily::Attrs, 45.0, STAT_ATTRS, min_v, format!("Attr>={min_v}"));
+        let order = candidates.len();
+        let score = spec.base_priority + poe2price_priority_delta(spec.family, &input.mod_factors);
+        let (cost, kind) = if spec.family == StatFamily::MoreSpellDmg {
+            (
+                STAT_MORE_SPELL_DMG_IDS.len(),
+                CandidateStatKind::MoreSpellCount { min_v },
+            )
+        } else {
+            (1, CandidateStatKind::Single { id, min_v })
+        };
+        candidates.push(CandidateStatFilter {
+            order,
+            score,
+            cost,
+            label: format!("{}{min_v}{}", spec.prefix, spec.suffix),
+            kind,
+        });
     }
 
     // Rank highest priority score first; exact baseline order breaks ties when `mod_factors` is empty
@@ -1255,17 +1070,13 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
         }
         match cand.kind {
             CandidateStatKind::Single { id, min_v } => {
-                stat_filters.push(serde_json::json!({
-                    "id": id,
-                    "value": { "min": min_v }
-                }));
+                stat_filters.push(json_stat_min(id, min_v));
                 filter_summary.push(cand.label);
-                used_stat_slots += cand.cost;
             }
             CandidateStatKind::MoreSpellCount { min_v } => {
                 let count_filters: Vec<serde_json::Value> = STAT_MORE_SPELL_DMG_IDS
                     .iter()
-                    .map(|id| serde_json::json!({ "id": id, "value": { "min": min_v } }))
+                    .map(|id| json_stat_min(id, min_v))
                     .collect();
                 extra_stat_groups.push(serde_json::json!({
                     "type": "count",
@@ -1273,9 +1084,9 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
                     "filters": count_filters
                 }));
                 extra_summary_labels.push(cand.label);
-                used_stat_slots += cand.cost;
             }
         }
+        used_stat_slots += cand.cost;
     }
     filter_summary.extend(extra_summary_labels);
 
@@ -1286,10 +1097,7 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     stat_groups.extend(extra_stat_groups);
 
     let mut query_inner = serde_json::Map::new();
-    query_inner.insert(
-        "status".to_string(),
-        serde_json::json!({ "option": "securable" }),
-    );
+    query_inner.insert("status".to_string(), json_option("securable"));
     if let Some(base) = chase_base {
         query_inner.insert("type".to_string(), serde_json::json!(base));
     }
@@ -1311,6 +1119,27 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     }
 }
 
+fn lookup_cached_entry(
+    cache_path: &Path,
+    query_hash: &str,
+    ttl_check: Option<(u64, u64)>,
+) -> Option<LiveCompsResult> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let cache: LiveCompsCacheFile = serde_json::from_str(&raw).ok()?;
+    let entry = cache.entries.get(query_hash)?;
+    if let Some((now_epoch_s, ttl_secs)) = ttl_check
+        && now_epoch_s.saturating_sub(entry.fetched_at_epoch_s) > ttl_secs
+    {
+        return None;
+    }
+    let mut hit = entry.clone();
+    hit.from_cache = true;
+    hit.stale = ttl_check.is_none();
+    hit.elapsed_ms = 0.0;
+    hit.ingested_new = 0;
+    Some(hit)
+}
+
 /// Look up a cached [`LiveCompsResult`] by `query_hash` if within `ttl_secs`.
 /// Returns `None` on miss, stale TTL, or missing/corrupt cache file.
 pub fn lookup_cached_live_comps(
@@ -1319,33 +1148,13 @@ pub fn lookup_cached_live_comps(
     now_epoch_s: u64,
     ttl_secs: u64,
 ) -> Option<LiveCompsResult> {
-    let raw = fs::read_to_string(cache_path).ok()?;
-    let cache: LiveCompsCacheFile = serde_json::from_str(&raw).ok()?;
-    let entry = cache.entries.get(query_hash)?;
-    if now_epoch_s.saturating_sub(entry.fetched_at_epoch_s) <= ttl_secs {
-        let mut hit = entry.clone();
-        hit.from_cache = true;
-        hit.stale = false;
-        hit.elapsed_ms = 0.0;
-        hit.ingested_new = 0;
-        Some(hit)
-    } else {
-        None
-    }
+    lookup_cached_entry(cache_path, query_hash, Some((now_epoch_s, ttl_secs)))
 }
 
 /// Look up any cached [`LiveCompsResult`] by `query_hash` regardless of TTL expiry (for graceful
 /// stale fallback when GGG Trade2 returns HTTP 429).
 pub fn lookup_stale_cached_live_comps(cache_path: &Path, query_hash: &str) -> Option<LiveCompsResult> {
-    let raw = fs::read_to_string(cache_path).ok()?;
-    let cache: LiveCompsCacheFile = serde_json::from_str(&raw).ok()?;
-    let entry = cache.entries.get(query_hash)?;
-    let mut hit = entry.clone();
-    hit.from_cache = true;
-    hit.stale = true;
-    hit.elapsed_ms = 0.0;
-    hit.ingested_new = 0;
-    Some(hit)
+    lookup_cached_entry(cache_path, query_hash, None)
 }
 
 /// Load cross-process Trade2 rate-limit state from `trade2_rate_limit.json`.
@@ -1467,9 +1276,9 @@ pub(crate) fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f
 pub(crate) fn format_price_label(amount: f64, currency: &str) -> String {
     let cur_low = currency.trim().to_ascii_lowercase();
     let short_cur = match cur_low.as_str() {
-        "divine" => "d",
-        "chaos" => "c",
-        "exalted" => "ex",
+        "divine" | "div" | "d" => "d",
+        "chaos" | "c" => "c",
+        "exalted" | "ex" => "ex",
         other => other,
     };
     if (amount - amount.round()).abs() < 1e-6 {
@@ -1564,6 +1373,61 @@ pub(crate) fn record_rate_limit_pace(rl_path: &Path, pace_ms: u64, retry_after_s
     save_trade2_rate_limit(rl_path, &rl);
 }
 
+enum Trade2JsonOutcome {
+    Json(serde_json::Value),
+    Stale(Box<LiveCompsResult>),
+}
+
+/// Execute a Trade2 JSON request with 1 short HTTP 429 retry, cross-process rate-limit pacing,
+/// stale-cache fallback on prolonged 429, and HTTP >= 400 error reporting.
+fn trade2_json_with_retry<F>(
+    label: &str,
+    rl_path: &Path,
+    cache_path: &Path,
+    query_hash: &str,
+    mut send: F,
+) -> Result<Trade2JsonOutcome>
+where
+    F: FnMut() -> Result<ureq::http::Response<ureq::Body>>,
+{
+    let mut resp_opt = None;
+    for attempt in 0..2u8 {
+        let resp = send()?;
+        let status = resp.status().as_u16();
+        let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+        if status == 429 {
+            let ra_secs = ra_opt.unwrap_or(10).max(1);
+            if ra_secs <= 5 && attempt == 0 {
+                record_rate_limit_pace(rl_path, ra_secs * 1000, None);
+                std::thread::sleep(Duration::from_secs(ra_secs));
+                continue;
+            }
+            record_rate_limit_pace(rl_path, pace_ms, Some(ra_secs));
+            if let Some(stale) = lookup_stale_cached_live_comps(cache_path, query_hash) {
+                return Ok(Trade2JsonOutcome::Stale(Box::new(stale)));
+            }
+            bail!("HTTP 429 cooldown ({ra_secs}s remaining)");
+        }
+        record_rate_limit_pace(rl_path, pace_ms, None);
+        resp_opt = Some(resp);
+        break;
+    }
+    let mut resp = resp_opt.expect("trade2 response set");
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        bail!(
+            "Trade2 {label} HTTP {status}: {}",
+            body.chars().take(240).collect::<String>()
+        );
+    }
+    let parsed: serde_json::Value = resp
+        .body_mut()
+        .read_json()
+        .with_context(|| format!("invalid JSON from Trade2 {label}"))?;
+    Ok(Trade2JsonOutcome::Json(parsed))
+}
+
 /// Fetch live Trade2 comps for `input` with 15-minute disk cache (`live_comps_cache.json`),
 /// cross-process pacing (`trade2_rate_limit.json`), graceful stale fallback on HTTP 429,
 /// and durable raw JSONL auto-ingest (`live_comps_ingested.jsonl`).
@@ -1609,45 +1473,23 @@ pub fn fetch_live_comps(
         .build()
         .new_agent();
 
-    let mut search_resp = None;
-    for attempt in 0..2u8 {
-        let resp = agent
-            .post(&search_url)
-            .header("User-Agent", TRADE2_USER_AGENT)
-            .header("Accept", "application/json")
-            .send_json(&built.query_body)
-            .context("Trade2 search POST failed")?;
-        let status = resp.status().as_u16();
-        let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
-        if status == 429 {
-            let ra_secs = ra_opt.unwrap_or(10).max(1);
-            if ra_secs <= 5 && attempt == 0 {
-                record_rate_limit_pace(&rl_path, ra_secs * 1000, None);
-                std::thread::sleep(Duration::from_secs(ra_secs));
-                continue;
-            }
-            record_rate_limit_pace(&rl_path, pace_ms, Some(ra_secs));
-            if let Some(stale) = lookup_stale_cached_live_comps(&cache_path, &built.query_hash) {
-                return Ok(stale);
-            }
-            bail!("HTTP 429 cooldown ({ra_secs}s remaining)");
-        }
-        record_rate_limit_pace(&rl_path, pace_ms, None);
-        search_resp = Some(resp);
-        break;
-    }
-    let mut search_resp = search_resp.expect("search_resp set");
-
-    let status = search_resp.status().as_u16();
-    if status >= 400 {
-        let body = search_resp.body_mut().read_to_string().unwrap_or_default();
-        bail!("Trade2 search HTTP {status}: {}", body.chars().take(240).collect::<String>());
-    }
-
-    let search_json: serde_json::Value = search_resp
-        .body_mut()
-        .read_json()
-        .context("invalid JSON from Trade2 search")?;
+    let search_json = match trade2_json_with_retry(
+        "search",
+        &rl_path,
+        &cache_path,
+        &built.query_hash,
+        || {
+            agent
+                .post(&search_url)
+                .header("User-Agent", TRADE2_USER_AGENT)
+                .header("Accept", "application/json")
+                .send_json(&built.query_body)
+                .context("Trade2 search POST failed")
+        },
+    )? {
+        Trade2JsonOutcome::Json(v) => v,
+        Trade2JsonOutcome::Stale(stale) => return Ok(*stale),
+    };
 
     let search_id = search_json
         .get("id")
@@ -1686,45 +1528,23 @@ pub fn fetch_live_comps(
             "https://www.pathofexile.com/api/trade2/fetch/{}?query={search_id}&realm=poe2",
             ids.join(",")
         );
-        let mut fetch_resp = None;
-        for attempt in 0..2u8 {
-            let resp = agent
-                .get(&fetch_url)
-                .header("User-Agent", TRADE2_USER_AGENT)
-                .header("Accept", "application/json")
-                .call()
-                .context("Trade2 fetch GET failed")?;
-            let f_status = resp.status().as_u16();
-            let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
-            if f_status == 429 {
-                let ra_secs = ra_opt.unwrap_or(10).max(1);
-                if ra_secs <= 5 && attempt == 0 {
-                    record_rate_limit_pace(&rl_path, ra_secs * 1000, None);
-                    std::thread::sleep(Duration::from_secs(ra_secs));
-                    continue;
-                }
-                record_rate_limit_pace(&rl_path, pace_ms, Some(ra_secs));
-                if let Some(stale) = lookup_stale_cached_live_comps(&cache_path, &built.query_hash) {
-                    return Ok(stale);
-                }
-                bail!("HTTP 429 cooldown ({ra_secs}s remaining)");
-            }
-            record_rate_limit_pace(&rl_path, pace_ms, None);
-            fetch_resp = Some(resp);
-            break;
-        }
-        let mut fetch_resp = fetch_resp.expect("fetch_resp set");
-
-        let f_status = fetch_resp.status().as_u16();
-        if f_status >= 400 {
-            let body = fetch_resp.body_mut().read_to_string().unwrap_or_default();
-            bail!("Trade2 fetch HTTP {f_status}: {}", body.chars().take(240).collect::<String>());
-        }
-
-        let fetch_json: serde_json::Value = fetch_resp
-            .body_mut()
-            .read_json()
-            .context("invalid JSON from Trade2 fetch")?;
+        let fetch_json = match trade2_json_with_retry(
+            "fetch",
+            &rl_path,
+            &cache_path,
+            &built.query_hash,
+            || {
+                agent
+                    .get(&fetch_url)
+                    .header("User-Agent", TRADE2_USER_AGENT)
+                    .header("Accept", "application/json")
+                    .call()
+                    .context("Trade2 fetch GET failed")
+            },
+        )? {
+            Trade2JsonOutcome::Json(v) => v,
+            Trade2JsonOutcome::Stale(stale) => return Ok(*stale),
+        };
 
         if let Some(arr) = fetch_json.get("result").and_then(|v| v.as_array()) {
             for entry in arr {

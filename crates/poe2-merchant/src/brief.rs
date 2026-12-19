@@ -13,6 +13,7 @@
 use crate::history::hash_item_text;
 use crate::live_comps::{
     LiveCompQueryInput, LiveCompsResult, build_live_comp_search_query, fetch_live_comps,
+    format_price_label,
 };
 use crate::paths::{craft_lessons_path, playbook_path, trades_path_in_league_dir};
 use crate::playbook::{CraftPlaybook, PlaybookStrategy, StrategyVerdict};
@@ -120,17 +121,26 @@ pub struct BriefModLine {
     pub desecrated: bool,
 }
 
+fn side_letter(side: &str) -> &'static str {
+    if side.eq_ignore_ascii_case("prefix") {
+        "P"
+    } else if side.eq_ignore_ascii_case("suffix") {
+        "S"
+    } else {
+        "M"
+    }
+}
+
+fn extract_delimited_tag<'a>(text: &'a str, prefix: &str, close: char) -> Option<&'a str> {
+    let start = text.find(prefix)?;
+    let rel_end = text[start..].find(close)?;
+    Some(&text[start..=start + rel_end])
+}
+
 impl BriefModLine {
     /// Compact single-line representation (`[P T2 i64] 85% increased Energy Shield (desecrated)`).
     pub fn compact_label(&self) -> String {
-        let side_c = if self.side.eq_ignore_ascii_case("prefix") {
-            "P"
-        } else if self.side.eq_ignore_ascii_case("suffix") {
-            "S"
-        } else {
-            "M"
-        };
-        let mut head = String::from(side_c);
+        let mut head = String::from(side_letter(&self.side));
         if self.tier > 0 {
             let _ = write!(head, " T{}", self.tier);
         }
@@ -231,6 +241,68 @@ pub struct BriefLegalMove {
     pub step_cost_d: f64,
     #[serde(default)]
     pub step_cost_c: f64,
+}
+
+impl BriefLegalMove {
+    /// Crisp, deterministic compact label synced with PoE2 1.0 `short_action_name`
+    /// (`WHITTLE_ERASURE_P/S`, `LORD_DESEC`, `VOID_FLUX`, `ANNUL_P/S`, Regular/Greater/Perfect
+    /// Chaos, etc.) while preserving tactical target/snipe notes and forcing/warning tags.
+    pub fn compact_label(&self) -> String {
+        let raw = self.name.trim();
+        let k = self.kind.trim().to_ascii_uppercase();
+        if k.is_empty() {
+            return raw.to_string();
+        }
+        let (mut label, _) = poe2_craft_solver::parser::short_action_name(&k, raw);
+        if label.is_empty() {
+            return raw.to_string();
+        }
+
+        match k.as_str() {
+            "LORD_DESEC" => {
+                let low = raw.to_ascii_lowercase();
+                let lord = if low.contains("sovereign") || low.contains("ulaman") {
+                    Some("Ulaman")
+                } else if low.contains("liege") || low.contains("amanamu") {
+                    Some("Amanamu")
+                } else if low.contains("blackblooded") || low.contains("kurgal") {
+                    Some("Kurgal")
+                } else {
+                    None
+                };
+                if let Some(lord) = lord
+                    && !label.contains(lord)
+                {
+                    let _ = write!(label, " ({lord})");
+                }
+            }
+            "ANNUL_P" => label.push_str(" (Prefix)"),
+            "ANNUL_S" => label.push_str(" (Suffix)"),
+            "CATALYSE_P" | "CATALYSE_S" => {
+                if let Some(pos) = raw.find("20x ")
+                    && let Some(end) = raw[pos..].find(" + ")
+                {
+                    let cat_nm = raw[pos + 4..pos + end].trim();
+                    if !cat_nm.is_empty() {
+                        let _ = write!(label, " ({cat_nm})");
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(target_note) = extract_delimited_tag(raw, "(targets ", ')')
+            .or_else(|| extract_delimited_tag(raw, "(snipes ", ')'))
+        {
+            let _ = write!(label, " {target_note}");
+        }
+        for prefix in ["[100% forced ", "[WARN:", "[NO Omen"] {
+            if let Some(tag) = extract_delimited_tag(raw, prefix, ']') {
+                let _ = write!(label, " {tag}");
+            }
+        }
+        label
+    }
 }
 
 /// One compact live Trade2 comp listing included in [`BriefCompSummary`].
@@ -427,25 +499,11 @@ pub fn load_recent_slot_sales(
     matched
         .into_iter()
         .take(MAX_BRIEF_RECENT_SALES)
-        .map(|r| {
-            let amt = if (r.price_amount - r.price_amount.round()).abs() < 1e-6 {
-                format!("{}", r.price_amount.round() as i64)
-            } else {
-                format!("{:.1}", r.price_amount)
-            };
-            let cur_low = r.price_currency.trim().to_ascii_lowercase();
-            let cur = match cur_low.as_str() {
-                "divine" | "div" | "d" => "d",
-                "chaos" | "c" => "c",
-                "exalted" | "ex" => "ex",
-                other => other,
-            };
-            BriefRecentSale {
-                ts_utc: r.ts_utc.clone(),
-                item_name: r.item_name.clone(),
-                price_label: format!("{amt}{cur}"),
-                div_value: (r.div_value * 100.0).round() * 0.01,
-            }
+        .map(|r| BriefRecentSale {
+            ts_utc: r.ts_utc.clone(),
+            item_name: r.item_name.clone(),
+            price_label: format_price_label(r.price_amount, &r.price_currency),
+            div_value: (r.div_value * 100.0).round() * 0.01,
         })
         .collect()
 }
@@ -701,16 +759,18 @@ fn is_whittle_dead_mod(m: &poe2_craft_solver::ParsedMod) -> bool {
 /// Maximum distinct Whittle replacement queries tried when the first returns thin comps (`n < 3`).
 const MAX_WHITTLE_OUTCOME_TRIES: usize = 3;
 
-/// Annotate an `Omen of Whittling` move name with the second-lowest unfractured mod `ilvl`
-/// (e.g. `targets S i11; next-lowest i65 -> any <i65 miss stays re-whittleable!`) so the reader knows
-/// immediately when a Whittle miss remains safely re-whittleable.
-pub fn annotate_whittle_rewhittle_note(
+fn annotate_whittle_for_side(
     mods: &[poe2_craft_solver::ParsedMod],
     move_name: &str,
+    side_filter: Option<&str>,
 ) -> String {
     let mut unfrac: Vec<&poe2_craft_solver::ParsedMod> = mods
         .iter()
-        .filter(|m| !m.fractured && m.ilvl > 0)
+        .filter(|m| {
+            !m.fractured
+                && m.ilvl > 0
+                && side_filter.is_none_or(|s| m.side.eq_ignore_ascii_case(s))
+        })
         .collect();
     if unfrac.len() < 2 {
         return move_name.to_string();
@@ -718,30 +778,44 @@ pub fn annotate_whittle_rewhittle_note(
     unfrac.sort_by_key(|m| m.ilvl);
     let lo = unfrac[0];
     let next = unfrac[1];
-    let side_ch = if lo.side.eq_ignore_ascii_case("prefix") {
-        "P"
+    let side_ch = side_letter(&lo.side);
+    let verb = if side_filter.is_some() { "snipes" } else { "targets" };
+    let scope = if side_filter.is_some() {
+        format!(" {side_ch}")
     } else {
-        "S"
+        String::new()
     };
     let note = if next.ilvl > lo.ilvl {
         format!(
-            "targets {side_ch} i{}; next-lowest i{} -> any <i{} miss stays re-whittleable!",
+            "{verb} {side_ch} i{}; next-lowest{scope} i{} -> any <i{}{scope} miss stays re-whittleable!",
             lo.ilvl, next.ilvl, next.ilvl
         )
     } else {
         format!(
-            "targets {side_ch} i{}; tied with another i{} mod (50/50 target!)",
+            "{verb} {side_ch} i{}; tied with another{scope} i{} mod (50/50 target!)",
             lo.ilvl, next.ilvl
         )
     };
 
-    if let Some(start) = move_name.find("(targets ")
-        && let Some(rel_end) = move_name[start..].find(')')
-    {
-        let end = start + rel_end;
-        return format!("{}({note}){}", &move_name[..start], &move_name[end + 1..]);
+    for marker in ["(targets ", "(snipes "] {
+        if let Some(start) = move_name.find(marker)
+            && let Some(rel_end) = move_name[start..].find(')')
+        {
+            let end = start + rel_end;
+            return format!("{}({note}){}", &move_name[..start], &move_name[end + 1..]);
+        }
     }
     format!("{move_name} ({note})")
+}
+
+/// Annotate an `Omen of Whittling` move name with the second-lowest unfractured mod `ilvl`
+/// (e.g. `targets S i11; next-lowest i65 -> any <i65 miss stays re-whittleable!`) so the reader knows
+/// immediately when a Whittle miss remains safely re-whittleable.
+pub fn annotate_whittle_rewhittle_note(
+    mods: &[poe2_craft_solver::ParsedMod],
+    move_name: &str,
+) -> String {
+    annotate_whittle_for_side(mods, move_name, None)
 }
 
 /// Build ordered outcome comp candidates for `Omen of Whittling` when it targets a dead/low-ilvl mod
@@ -797,7 +871,7 @@ fn select_whittle_outcome_candidates(
         }
     }
 
-    let mut base_mods: Vec<String> = as_is_input
+    let base_mods: Vec<String> = as_is_input
         .mods
         .iter()
         .filter(|m| !m.eq_ignore_ascii_case(&target.text))
@@ -816,10 +890,26 @@ fn select_whittle_outcome_candidates(
     let mut seen_hashes = std::collections::HashSet::new();
     seen_hashes.insert(as_is_query_hash.to_string());
 
+    let mut push_mod_replacements = |reps: &[(&str, &str)]| {
+        for &(rep_mod, rep_lbl) in reps {
+            let mut sim = as_is_input.clone();
+            let mut sim_mods = base_mods.clone();
+            sim_mods.push(rep_mod.to_string());
+            sim.mods = sim_mods;
+            let mut sim_factors = base_factors.clone();
+            sim_factors.push((rep_mod.to_string(), 3.0));
+            sim.mod_factors = sim_factors;
+            let built = build_live_comp_search_query(&sim);
+            if seen_hashes.insert(built.query_hash) {
+                out.push((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
+            }
+        }
+    };
+
     if is_atk_wep {
         // Attack weapons CANNOT roll ChaosRes, EleRes, Life, Rarity, Cast Speed, or More Spell Dmg.
         // Simulate realistic weapon-legal Suffix (+Skills / Attack Speed DPS bump) or Prefix DPS hits.
-        if target_is_suffix {
+        let (dps_mult, dps_lbl) = if target_is_suffix {
             let is_ranged = matches!(
                 legal_report.slot_id,
                 poe2_craft_solver::state::SLOT_BOW | poe2_craft_solver::state::SLOT_CROSSBOW
@@ -833,43 +923,19 @@ fn select_whittle_outcome_candidates(
             if !all_low.contains("attack skills") {
                 wep_reps.push(("+3 to Level of all Attack Skills", "+3 Attack"));
             }
-            for (rep_mod, rep_lbl) in wep_reps {
-                let mut sim = as_is_input.clone();
-                base_mods.push(rep_mod.to_string());
-                sim.mods = base_mods.clone();
-                base_mods.pop();
-                let mut sim_factors = base_factors.clone();
-                sim_factors.push((rep_mod.to_string(), 3.0));
-                sim.mod_factors = sim_factors;
-                let built = build_live_comp_search_query(&sim);
-                if seen_hashes.insert(built.query_hash) {
-                    out.push((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
-                }
-            }
-            if as_is_input.total_dps >= 150.0 {
-                let mut sim = as_is_input.clone();
-                sim.mods = base_mods.clone();
-                sim.mod_factors = base_factors.clone();
-                sim.total_dps = (as_is_input.total_dps * 1.18).round();
-                let built = build_live_comp_search_query(&sim);
-                if seen_hashes.insert(built.query_hash) {
-                    out.push((
-                        format!("{} -> hit Attack Speed (~+18% DPS)", whittle_mv.name),
-                        sim,
-                    ));
-                }
-            }
-        } else if as_is_input.total_dps >= 150.0 {
+            push_mod_replacements(&wep_reps);
+            (1.18, "Attack Speed (~+18% DPS)")
+        } else {
+            (1.25, "Phys/Ele Prefix (~+25% DPS)")
+        };
+        if as_is_input.total_dps >= 150.0 {
             let mut sim = as_is_input.clone();
             sim.mods = base_mods;
             sim.mod_factors = base_factors;
-            sim.total_dps = (as_is_input.total_dps * 1.25).round();
+            sim.total_dps = (as_is_input.total_dps * dps_mult).round();
             let built = build_live_comp_search_query(&sim);
             if seen_hashes.insert(built.query_hash) {
-                out.push((
-                    format!("{} -> hit Phys/Ele Prefix (~+25% DPS)", whittle_mv.name),
-                    sim,
-                ));
+                out.push((format!("{} -> hit {dps_lbl}", whittle_mv.name), sim));
             }
         }
         return out;
@@ -922,19 +988,7 @@ fn select_whittle_outcome_candidates(
         r
     };
 
-    for (rep_mod, rep_lbl) in replacements {
-        let mut sim = as_is_input.clone();
-        base_mods.push(rep_mod.to_string());
-        sim.mods = base_mods.clone();
-        base_mods.pop();
-        let mut sim_factors = base_factors.clone();
-        sim_factors.push((rep_mod.to_string(), 3.0));
-        sim.mod_factors = sim_factors;
-        let built = build_live_comp_search_query(&sim);
-        if seen_hashes.insert(built.query_hash) {
-            out.push((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
-        }
-    }
+    push_mod_replacements(&replacements);
     out
 }
 
@@ -1161,12 +1215,12 @@ fn format_finishing_summary(fc: &poe2_craft_solver::FinishingCost, cpd: f64) -> 
     }
 }
 
+fn effective_cpd(cpd: f64) -> f64 {
+    if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 }
+}
+
 fn fmt_cost(val_d: f64, cpd: f64) -> String {
-    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
-        cpd
-    } else {
-        22.5
-    };
+    let eff_cpd = effective_cpd(cpd);
     if !val_d.is_finite() || val_d <= 1e-6 {
         return "0c".to_string();
     }
@@ -1180,6 +1234,10 @@ fn fmt_cost(val_d: f64, cpd: f64) -> String {
     } else {
         format!("{val_d:.2}d")
     }
+}
+
+fn fmt_opt_cost(opt: Option<f64>, cpd: f64) -> String {
+    opt.map_or_else(|| "none".to_string(), |d| fmt_cost(d, cpd))
 }
 
 /// Build a complete, deterministic [`CraftBrief`] for a raw PoE2 item (`Ctrl+C` / `Ctrl+Alt+C`).
@@ -1205,12 +1263,26 @@ pub fn build_craft_brief(
         250.0
     };
 
+    let (max_p, max_s) = meta.max_ps();
     let (proj_a, proj_b, proj_c) = projected_defences(&root, &meta, false);
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-    let (proj_es, proj_ev, proj_ar, proj_dps) = if is_atk_weapon {
-        (0, 0, 0, proj_a)
+    let (cur_es, cur_ev, cur_ar, proj_es, proj_ev, proj_ar, proj_dps) = if is_atk_weapon {
+        let p_dps = if parsed.corrupted {
+            parsed.total_dps.round() as i32
+        } else {
+            proj_a.max(parsed.total_dps.round() as i32)
+        };
+        (0, 0, 0, 0, 0, 0, p_dps)
     } else {
-        (proj_a, proj_b, proj_c, 0)
+        (
+            parsed.energy_shield,
+            parsed.evasion,
+            parsed.armour,
+            proj_a,
+            proj_b,
+            proj_c,
+            0,
+        )
     };
 
     let fc = &legal_report.finishing_cost;
@@ -1241,9 +1313,9 @@ pub fn build_craft_brief(
         quality: parsed.quality,
         sockets: parsed.sockets,
         prefixes: legal_report.prefixes,
-        max_prefixes: legal_report.max_prefixes,
+        max_prefixes: max_p,
         suffixes: legal_report.suffixes,
-        max_suffixes: legal_report.max_suffixes,
+        max_suffixes: max_s,
         flags: BriefItemFlags {
             crafted: legal_report.has_crafted,
             fractured: legal_report.has_fractured,
@@ -1251,9 +1323,9 @@ pub fn build_craft_brief(
             corrupted: legal_report.corrupted,
             crafted_mod_cap: meta.crafted_mod_cap.max(1),
         },
-        current_es: parsed.energy_shield,
-        current_ev: parsed.evasion,
-        current_ar: parsed.armour,
+        current_es: cur_es,
+        current_ev: cur_ev,
+        current_ar: cur_ar,
         projected_es_q20_iron: proj_es,
         projected_ev_q20_iron: proj_ev,
         projected_ar_q20_iron: proj_ar,
@@ -1274,10 +1346,15 @@ pub fn build_craft_brief(
         .legal_moves
         .iter()
         .map(|m| {
-            let name = if matches!(m.kind.as_str(), "WHITTLE_P" | "WHITTLE_G") {
-                annotate_whittle_rewhittle_note(&parsed.mods, &m.name)
-            } else {
-                m.name.clone()
+            let name = match m.kind.as_str() {
+                "WHITTLE_P" | "WHITTLE_G" => annotate_whittle_rewhittle_note(&parsed.mods, &m.name),
+                "WHITTLE_ERASURE_P" => {
+                    annotate_whittle_for_side(&parsed.mods, &m.name, Some("prefix"))
+                }
+                "WHITTLE_ERASURE_S" => {
+                    annotate_whittle_for_side(&parsed.mods, &m.name, Some("suffix"))
+                }
+                _ => m.name.clone(),
             };
             BriefLegalMove {
                 kind: m.kind.clone(),
@@ -1340,64 +1417,43 @@ pub fn build_craft_brief(
                     &legal_report,
                     res.total_matches,
                 );
-                if let Some((_, is_essence, _)) = candidates.first() {
-                    if *is_essence {
-                        if let Some((mv_name, _, sim_input)) = candidates.into_iter().next()
-                            && let Ok(out_res) = fetch_live_comps(
-                                &sim_input,
-                                &opts.league_dir,
-                                cpd,
-                                epd,
-                                opts.no_cache_comps,
-                            )
-                            && out_res.total_matches > 2
-                        {
-                            outcome_comps = Some(summarize_live_comps(
-                                "Post-Craft Outcome",
-                                Some(mv_name),
-                                &out_res,
-                                now,
-                            ));
-                        }
-                    } else {
-                        // Whittle outcome: if first replacement query returns thin n < 3, try broader
-                        // replacement candidates (up to MAX_WHITTLE_OUTCOME_TRIES) until n >= 3.
-                        let mut best: Option<(String, LiveCompsResult)> = None;
-                        for (mv_name, _, sim_input) in
-                            candidates.into_iter().take(MAX_WHITTLE_OUTCOME_TRIES)
-                        {
-                            match fetch_live_comps(
-                                &sim_input,
-                                &opts.league_dir,
-                                cpd,
-                                epd,
-                                opts.no_cache_comps,
-                            ) {
-                                Ok(out_res) => {
-                                    let matches = out_res.total_matches;
-                                    let is_better = match &best {
-                                        None => true,
-                                        Some((_, prev)) => matches > prev.total_matches,
-                                    };
-                                    if is_better {
-                                        best = Some((mv_name, out_res));
-                                    }
-                                    if matches >= 3 {
-                                        break;
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        if let Some((mv_name, out_res)) = best {
-                            outcome_comps = Some(summarize_live_comps(
-                                "Post-Craft Outcome",
-                                Some(mv_name),
-                                &out_res,
-                                now,
-                            ));
-                        }
+                let mut best_outcome: Option<(String, LiveCompsResult)> = None;
+                let (max_tries, require_liquid) = match candidates.first() {
+                    Some((_, true, _)) => (1usize, true),
+                    Some((_, false, _)) => (MAX_WHITTLE_OUTCOME_TRIES, false),
+                    None => (0, false),
+                };
+                for (mv_name, _, sim_input) in candidates.into_iter().take(max_tries) {
+                    let Ok(out_res) = fetch_live_comps(
+                        &sim_input,
+                        &opts.league_dir,
+                        cpd,
+                        epd,
+                        opts.no_cache_comps,
+                    ) else {
+                        break;
+                    };
+                    let matches = out_res.total_matches;
+                    if require_liquid && matches <= 2 {
+                        break;
                     }
+                    if best_outcome
+                        .as_ref()
+                        .is_none_or(|(_, prev)| matches > prev.total_matches)
+                    {
+                        best_outcome = Some((mv_name, out_res));
+                    }
+                    if matches >= 3 {
+                        break;
+                    }
+                }
+                if let Some((mv_name, out_res)) = best_outcome {
+                    outcome_comps = Some(summarize_live_comps(
+                        "Post-Craft Outcome",
+                        Some(mv_name),
+                        &out_res,
+                        now,
+                    ));
                 }
             }
             Err(err) => {
@@ -1438,11 +1494,7 @@ impl CraftBrief {
     /// Render a compact, zero-bloat deterministic context pack (~35–60 lines) for `pcb brief`.
     pub fn to_compact_prompt(&self) -> String {
         let mut out = String::with_capacity(2048);
-        let cpd = if self.chaos_per_div > 0.0 {
-            self.chaos_per_div
-        } else {
-            22.5
-        };
+        let cpd = effective_cpd(self.chaos_per_div);
         let it = &self.item;
         let title = if it.name.is_empty() {
             it.base_type.clone()
@@ -1457,7 +1509,7 @@ impl CraftBrief {
         );
         let _ = writeln!(
             out,
-            "ITEM: {} | {} | Slot: {} | iLvl {} | Q{}% | {}S | P:{}/{} S:{}/{}",
+            "ITEM: {} | {} | Slot: {} | iLvl {} | Q{}% | {}S | P={}/{} S={}/{}",
             title,
             it.rarity,
             it.slot_key,
@@ -1479,30 +1531,40 @@ impl CraftBrief {
             it.flags.corrupted
         );
 
+        let is_atk_weapon = is_attack_weapon_slot(poe2_craft_solver::slot_key_to_id(&it.slot_key));
         let mut stat_bits = Vec::new();
-        if it.current_es > 0 || it.projected_es_q20_iron > 0 {
-            stat_bits.push(format!(
-                "ES {} (Q20+Iron proj {})",
-                it.current_es, it.projected_es_q20_iron
-            ));
-        }
-        if it.current_ev > 0 || it.projected_ev_q20_iron > 0 {
-            stat_bits.push(format!(
-                "EV {} (proj {})",
-                it.current_ev, it.projected_ev_q20_iron
-            ));
-        }
-        if it.current_ar > 0 || it.projected_ar_q20_iron > 0 {
-            stat_bits.push(format!(
-                "AR {} (proj {})",
-                it.current_ar, it.projected_ar_q20_iron
-            ));
-        }
-        if it.total_dps > 0.0 {
-            stat_bits.push(format!(
-                "DPS {:.0} (phys {:.0} / ele {:.0}, Q20+Iron proj {})",
-                it.total_dps, it.phys_dps, it.ele_dps, it.projected_dps_q20_iron
-            ));
+        if is_atk_weapon {
+            if it.total_dps > 0.0 || it.projected_dps_q20_iron > 0 {
+                stat_bits.push(format!(
+                    "DPS {:.0} (phys {:.0} / ele {:.0}, Q20+Iron proj {})",
+                    it.total_dps, it.phys_dps, it.ele_dps, it.projected_dps_q20_iron
+                ));
+            }
+        } else {
+            if it.current_es > 0 || it.projected_es_q20_iron > 0 {
+                stat_bits.push(format!(
+                    "ES {} (Q20+Iron proj {})",
+                    it.current_es, it.projected_es_q20_iron
+                ));
+            }
+            if it.current_ev > 0 || it.projected_ev_q20_iron > 0 {
+                stat_bits.push(format!(
+                    "EV {} (proj {})",
+                    it.current_ev, it.projected_ev_q20_iron
+                ));
+            }
+            if it.current_ar > 0 || it.projected_ar_q20_iron > 0 {
+                stat_bits.push(format!(
+                    "AR {} (proj {})",
+                    it.current_ar, it.projected_ar_q20_iron
+                ));
+            }
+            if it.total_dps > 0.0 {
+                stat_bits.push(format!(
+                    "DPS {:.0} (phys {:.0} / ele {:.0}, Q20+Iron proj {})",
+                    it.total_dps, it.phys_dps, it.ele_dps, it.projected_dps_q20_iron
+                ));
+            }
         }
         stat_bits.push(format!("Finish: {}", it.finishing_summary));
         let _ = writeln!(out, "STATS: {}", stat_bits.join(" | "));
@@ -1553,7 +1615,7 @@ impl CraftBrief {
             let _ = writeln!(
                 out,
                 "  - {} | Cost {}{} -> {}",
-                mv.name,
+                mv.compact_label(),
                 fmt_cost(mv.step_cost_d, cpd),
                 omen_part,
                 mv.outcome_summary
@@ -1611,12 +1673,24 @@ impl CraftBrief {
 fn move_action_family(kind: &str) -> &'static str {
     match kind {
         "STOP" => "STOP",
-        "WHITTLE_P" | "WHITTLE_G" => "WHITTLE",
-        "RIB_P" | "RIB_S" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "OMEN_LIGHT" => "DESEC",
+        "WHITTLE" | "WHITTLE_P" | "WHITTLE_G" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {
+            "WHITTLE"
+        }
+        "CHAOS_1C" | "CHAOS_LOOP" | "ERASURE_P" | "ERASURE_S" => "CHAOS",
+        "ANNUL" | "ANNUL_P" | "ANNUL_S" => "ANNUL",
+        "VOID_FLUX" | "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX" => "FLUX",
+        "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P"
+        | "GNAWED_RIB_S" | "LORD_DESEC" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "OMEN_LIGHT" => {
+            "DESEC"
+        }
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S" => "EXALT",
-        "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "ELDRA" | "UPGRADE_FM" | "UNVEIL_FM" => "FORGEMARK",
+        "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" | "ELDRA"
+        | "UPGRADE_FM" | "UNVEIL_FM" => "FORGEMARK",
         "FRACTURE" => "FRACTURE",
-        "ESSENCE_RARE" | "G_ESSENCE" => "ESSENCE",
+        "ESSENCE_RARE" | "G_ESSENCE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
+            "ESSENCE"
+        }
+        "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => "UPGRADE",
         _ => "OTHER",
     }
 }
@@ -1624,9 +1698,10 @@ fn move_action_family(kind: &str) -> &'static str {
 /// Select up to [`MAX_PROMPT_LEGAL_MOVES`] legal moves while:
 /// 1. Collapsing repeated `Omen of Catalysing Exaltation` (`CATALYSE_P`/`CATALYSE_S`) variants
 ///    to at most 1 per side so they never flood the prompt.
-/// 2. Guaranteeing at least 1 representative from every distinct action family present
-///    (`STOP`, `WHITTLE`, `DESEC`, `EXALT`, `FORGEMARK`, `FRACTURE`, `ESSENCE`) before
-///    filling remaining slots by ascending step cost.
+/// 2. Guaranteeing representation from every distinct PoE2 1.0 action family present
+///    (`STOP`, `WHITTLE` incl. `WHITTLE_ERASURE_P/S`, `CHAOS` incl. Greater/Perfect Chaos,
+///    `FLUX`, `DESEC` incl. `LORD_DESEC`, `ANNUL`, `EXALT`, `FORGEMARK`, `FRACTURE`, `ESSENCE`,
+///    `UPGRADE`) before filling remaining slots by ascending step cost.
 fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>, usize) {
     let mut filtered: Vec<&BriefLegalMove> = Vec::with_capacity(moves.len());
     let mut seen_cat_p = false;
@@ -1656,44 +1731,43 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
 
     let mut picked_idx: Vec<usize> = Vec::with_capacity(MAX_PROMPT_LEGAL_MOVES);
     let mut picked_flags = vec![false; filtered.len()];
-
-    // Pass 1: guarantee reserved slots for core action families (including BOTH WHITTLE_P & WHITTLE_G)
-    // BEFORE multiple ESSENCE_RARE variants can fill the 14 slots!
-    for fam in [
-        "STOP",
-        "WHITTLE",
-        "DESEC",
-        "EXALT",
-        "FORGEMARK",
-        "FRACTURE",
-        "ESSENCE",
-    ] {
+    let mut pick_first = |pred: &dyn Fn(&BriefLegalMove) -> bool| -> bool {
         if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
-            break;
+            return false;
         }
-        if fam == "WHITTLE" {
-            // Reserve both Perfect Chaos and Greater Chaos Whittling when present
-            for kind in ["WHITTLE_P", "WHITTLE_G"] {
-                if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
-                    break;
-                }
-                if let Some((idx, _)) = filtered
-                    .iter()
-                    .enumerate()
-                    .find(|&(i, m)| !picked_flags[i] && m.kind == kind)
-                {
-                    picked_flags[idx] = true;
-                    picked_idx.push(idx);
-                }
-            }
-        } else if let Some((idx, _)) = filtered
+        if let Some((idx, _)) = filtered
             .iter()
             .enumerate()
-            .find(|&(i, m)| !picked_flags[i] && move_action_family(&m.kind) == fam)
+            .find(|&(i, m)| !picked_flags[i] && pred(m))
         {
             picked_flags[idx] = true;
             picked_idx.push(idx);
+            true
+        } else {
+            false
         }
+    };
+
+    // Pass 1: reserve core 1.0 action families (incl. WHITTLE_P/G/ERASURE_P/S, Greater/Perfect
+    // Chaos, Void Flux, Abyssal Lord Desecration, Annul) BEFORE multiple Essences fill the 14 slots!
+    pick_first(&|m| m.kind == "STOP");
+    for kind in [
+        "WHITTLE_P",
+        "WHITTLE_G",
+        "WHITTLE_ERASURE_P",
+        "WHITTLE_ERASURE_S",
+    ] {
+        pick_first(&|m| m.kind == kind);
+    }
+    pick_first(&|m| m.kind == "CHAOS_1C" && m.name.to_ascii_lowercase().contains("greater"));
+    pick_first(&|m| m.kind == "CHAOS_1C" && m.name.to_ascii_lowercase().contains("perfect"));
+    pick_first(&|m| move_action_family(&m.kind) == "CHAOS");
+    if !pick_first(&|m| m.kind == "VOID_FLUX") {
+        pick_first(&|m| move_action_family(&m.kind) == "FLUX");
+    }
+    pick_first(&|m| m.kind == "LORD_DESEC");
+    for fam in ["DESEC", "ANNUL", "EXALT", "FORGEMARK", "FRACTURE", "ESSENCE", "UPGRADE"] {
+        pick_first(&|m| move_action_family(&m.kind) == fam);
     }
 
     // Pass 2a: fill non-Essence moves first (and at most 3 total ESSENCE_RARE moves) so high-leverage
@@ -1741,14 +1815,8 @@ fn write_comp_block(out: &mut String, c: &BriefCompSummary, cpd: f64) {
         Some(mv) => format!("{} ({mv})", c.label),
         None => c.label.clone(),
     };
-    let floor_s = c
-        .floor_div
-        .map(|d| fmt_cost(d, cpd))
-        .unwrap_or_else(|| "none".to_string());
-    let med_s = c
-        .median_div
-        .map(|d| fmt_cost(d, cpd))
-        .unwrap_or_else(|| "none".to_string());
+    let floor_s = fmt_opt_cost(c.floor_div, cpd);
+    let med_s = fmt_opt_cost(c.median_div, cpd);
     let cache_tag = if c.stale {
         "stale-cached"
     } else if c.from_cache {
@@ -1756,32 +1824,22 @@ fn write_comp_block(out: &mut String, c: &BriefCompSummary, cpd: f64) {
     } else {
         "live"
     };
+    let filters = if c.query_summary.is_empty() {
+        "base".to_string()
+    } else {
+        c.query_summary.join(", ")
+    };
     let _ = writeln!(
         out,
-        "  {head}: n={} ({} fetched, {cache_tag}) | Floor {floor_s} | Med {med_s} | Filters: {}",
-        c.total_matches,
-        c.comp_count,
-        if c.query_summary.is_empty() {
-            "base".to_string()
-        } else {
-            c.query_summary.join(", ")
-        }
+        "  {head}: n={} ({} fetched, {cache_tag}) | Floor {floor_s} | Med {med_s} | Filters: {filters}",
+        c.total_matches, c.comp_count
     );
     for (idx, l) in c.listings.iter().take(MAX_PROMPT_COMP_LISTINGS).enumerate() {
-        let age = if l.age_label.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", l.age_label)
-        };
-        let _ = writeln!(
-            out,
-            "    #{}: {}{} | {} | {}",
-            idx + 1,
-            l.price_label,
-            age,
-            l.base_type,
-            l.key_stats
-        );
+        let _ = write!(out, "    #{}: {}", idx + 1, l.price_label);
+        if !l.age_label.is_empty() {
+            let _ = write!(out, " ({})", l.age_label);
+        }
+        let _ = writeln!(out, " | {} | {}", l.base_type, l.key_stats);
     }
     if !c.trade_url.is_empty() {
         let _ = writeln!(out, "    URL: {}", c.trade_url);
@@ -2574,5 +2632,247 @@ Item Level: 82
         assert!(!is_ess2);
         assert!(mv2.contains("Preserved Jawbone"), "expected Preserved Jawbone fallback, got {mv2}");
         assert!(sim2.total_dps > as_is.total_dps, "Jawbone outcome should project higher weapon DPS");
+    }
+
+    #[test]
+    fn poe2_1_0_compact_labels_and_prompt_selection_preserve_whittle_erasure_and_greater_chaos() {
+        let mk_mv = |kind: &str, name: &str, omen: &str, cost_d: f64| BriefLegalMove {
+            kind: kind.into(),
+            name: name.into(),
+            omen: omen.into(),
+            outcome_summary: format!("Outcome for {kind}"),
+            step_cost_d: cost_d,
+            step_cost_c: cost_d * 22.5,
+        };
+
+        // 1) Crisp compact_label() formatting across all Pass 1-2 PoE2 1.0 action kinds
+        let we_s = mk_mv(
+            "WHITTLE_ERASURE_S",
+            "Omen of Whittling + Dextral Erasure + Greater Chaos (snipes lowest S i11) [100% forced S]",
+            "Omen of Whittling + Omen of Dextral Erasure",
+            7.5,
+        );
+        assert_eq!(
+            we_s.compact_label(),
+            "Whittling + Dextral Erasure + Greater Chaos (snipes lowest S i11) [100% forced S]"
+        );
+
+        let we_p = mk_mv(
+            "WHITTLE_ERASURE_P",
+            "Omen of Whittling + Sinistral Erasure + Perfect Chaos (snipes lowest P i14) [WARN: S open!]",
+            "Omen of Whittling + Omen of Sinistral Erasure",
+            11.0,
+        );
+        assert_eq!(
+            we_p.compact_label(),
+            "Whittling + Sinistral Erasure + Perfect Chaos (snipes lowest P i14) [WARN: S open!]"
+        );
+
+        let greater_chaos = mk_mv(
+            "CHAOS_1C",
+            "Greater Chaos Orb (i35+, preserves 2-mod count)",
+            "NONE",
+            0.35,
+        );
+        assert_eq!(greater_chaos.compact_label(), "Greater Chaos (i35+)");
+
+        let perfect_chaos = mk_mv(
+            "CHAOS_1C",
+            "Perfect Chaos Orb (i50+, preserves 2-mod count)",
+            "NONE",
+            2.2,
+        );
+        assert_eq!(perfect_chaos.compact_label(), "Perfect Chaos (i50+)");
+
+        let regular_chaos = mk_mv(
+            "CHAOS_1C",
+            "Regular 1c Chaos Orb (preserves 2-mod count)",
+            "NONE",
+            0.04,
+        );
+        assert_eq!(regular_chaos.compact_label(), "Chaos Orb (1c)");
+
+        let lord_desec = mk_mv(
+            "LORD_DESEC",
+            "Omen of the Sovereign (Ulaman) + Preserved Collarbone",
+            "Omen of the Sovereign",
+            1.8,
+        );
+        assert_eq!(lord_desec.compact_label(), "Omen of the Sovereign (Ulaman)");
+
+        let void_flux = mk_mv(
+            "VOID_FLUX",
+            "Void Flux (converts 1 explicit Ele Res -> Chaos Res at same tier)",
+            "NONE",
+            1.2,
+        );
+        assert_eq!(void_flux.compact_label(), "Void Flux");
+
+        let annul_p = mk_mv(
+            "ANNUL_P",
+            "Omen of Sinistral Annulment + Orb of Annulment (35.0c — removes 1 random Prefix)",
+            "Omen of Sinistral Annulment",
+            1.5,
+        );
+        assert_eq!(annul_p.compact_label(), "Sinistral Annul (Prefix)");
+
+        let annul_s = mk_mv(
+            "ANNUL_S",
+            "Omen of Dextral Annulment + Orb of Annulment (35.0c — removes 1 random Suffix)",
+            "Omen of Dextral Annulment",
+            1.5,
+        );
+        assert_eq!(annul_s.compact_label(), "Dextral Annul (Suffix)");
+
+        // 2) Prompt selection keeps WHITTLE_ERASURE_S, Greater/Perfect Chaos, VOID_FLUX, LORD_DESEC,
+        //    and ANNUL_S even when 14 ESSENCE_RARE moves are cheaper!
+        let mut moves = vec![mk_mv("STOP", "STOP & SELL AS-IS", "NONE", 0.0)];
+        for i in 0..14 {
+            moves.push(mk_mv(
+                "ESSENCE_RARE",
+                &format!("[NO Omen — 3/3 S full] Perfect Essence #{i}"),
+                "NONE (3/3 Suffixes full)",
+                0.10 + i as f64 * 0.01,
+            ));
+        }
+        moves.push(greater_chaos);
+        moves.push(perfect_chaos);
+        moves.push(void_flux);
+        moves.push(annul_s);
+        moves.push(lord_desec);
+        moves.push(we_s);
+
+        let (selected, _) = select_prompt_legal_moves(&moves);
+        assert!(
+            selected.iter().any(|m| m.kind == "WHITTLE_ERASURE_S"),
+            "WHITTLE_ERASURE_S must be preserved in prompt selection"
+        );
+        assert!(
+            selected
+                .iter()
+                .any(|m| m.kind == "CHAOS_1C" && m.compact_label() == "Greater Chaos (i35+)"),
+            "Greater Chaos must be preserved in prompt selection"
+        );
+        assert!(
+            selected.iter().any(|m| m.kind == "VOID_FLUX"),
+            "VOID_FLUX must be preserved in prompt selection"
+        );
+        assert!(
+            selected.iter().any(|m| m.kind == "LORD_DESEC"),
+            "LORD_DESEC must be preserved in prompt selection"
+        );
+        assert!(
+            selected.iter().any(|m| m.kind == "ANNUL_S"),
+            "ANNUL_S must be preserved in prompt selection"
+        );
+
+        let brief = CraftBrief {
+            chaos_per_div: 22.5,
+            ex_per_div: 250.0,
+            legal_moves: moves,
+            ..Default::default()
+        };
+        let prompt = brief.to_compact_prompt();
+        assert!(
+            prompt.contains("Whittling + Dextral Erasure + Greater Chaos (snipes lowest S i11) [100% forced S]"),
+            "prompt must render WHITTLE_ERASURE_S compact label:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("Greater Chaos (i35+)"),
+            "prompt must render Greater Chaos compact label:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("Omen of the Sovereign (Ulaman)"),
+            "prompt must render LORD_DESEC compact label:\n{prompt}"
+        );
+        assert!(
+            prompt.contains("Dextral Annul (Suffix)"),
+            "prompt must render ANNUL_S compact label:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn lament_amulet_brief_header_honors_max_ps_2_of_2() {
+        let tmp = TestDir::new("lament-amulet");
+        let lament_txt = "\
+Item Class: Amulets
+Rarity: Rare
+Blight Pendant
+Lament Amulet
+--------
+Requires: Level 48
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+-1 Prefix Modifier allowed
+--------
+{ Prefix Modifier \"Marchioness'\" (Tier: 2) }
++43(43-46) to Spirit
+{ Prefix Modifier \"Hopeful\" (Tier: 3) — Life }
+3(3-4)% increased maximum Life
+{ Fractured Suffix Modifier \"of Battle\" (Tier: 1) — Attack }
++3 to Level of all Melee Skills
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++32(31-35)% to Fire Resistance
+--------
+Fractured Item";
+
+        let mut engine = CraftSolverEngine::load_optional(None, None);
+        let opts = CraftBriefOptions::offline("Conquerors of Wraeclast", tmp.0.clone());
+        let brief = build_craft_brief(lament_txt, &mut engine, &opts).expect("build Lament brief");
+
+        assert_eq!(brief.item.prefixes, 2);
+        assert_eq!(brief.item.max_prefixes, 2, "Lament Amulet must cap max_prefixes at 2");
+        assert_eq!(brief.item.suffixes, 2);
+        assert_eq!(brief.item.max_suffixes, 3);
+
+        let prompt = brief.to_compact_prompt();
+        assert!(
+            prompt.contains("P=2/2 S=2/3"),
+            "Lament Amulet brief header must show P=2/2 S=2/3:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("P=2/3"),
+            "Lament Amulet brief header must NOT show P=2/3:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn attack_weapon_brief_shows_dps_instead_of_es() {
+        let tmp = TestDir::new("attack-weapon");
+        let sword_txt = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Gale Song
+Holy Longsword
+--------
+Physical Damage: 185-315 (augmented)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.35
+--------
+Item Level: 81
+--------
+61% increased Physical Damage + +140 to Accuracy Rating
+111% increased Physical Damage
++26 to Dexterity";
+
+        let mut engine = CraftSolverEngine::load_optional(None, None);
+        let opts = CraftBriefOptions::offline("Conquerors of Wraeclast", tmp.0.clone());
+        let brief = build_craft_brief(sword_txt, &mut engine, &opts).expect("build sword brief");
+
+        assert!(brief.item.total_dps > 300.0, "expected sword DPS > 300, got {}", brief.item.total_dps);
+        assert_eq!(brief.item.current_es, 0);
+        assert_eq!(brief.item.projected_es_q20_iron, 0);
+
+        let prompt = brief.to_compact_prompt();
+        assert!(
+            prompt.contains("STATS: DPS "),
+            "Attack weapon brief must show DPS on STATS line:\n{prompt}"
+        );
+        assert!(
+            !prompt.contains("STATS: ES "),
+            "Attack weapon brief must NEVER show bogus ES on STATS line:\n{prompt}"
+        );
     }
 }

@@ -1024,6 +1024,7 @@ Item Level: 82
             minion_skills: 1,
             spell_skills: 0,
             melee_skills: 0,
+            proj_skills: 0,
             cast_speed: 0.0,
             atk_speed: 0.0,
             es_recharge: 25.0,

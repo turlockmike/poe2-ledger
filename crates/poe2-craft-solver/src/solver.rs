@@ -674,68 +674,116 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
 impl ModPools {
     #[inline]
     pub(crate) fn prefix_slice(&self, min_i: u8) -> &[PoolEntry] {
-        let s: &[PoolEntry] = match min_i {
-            0 => &self.p0,
-            1..=35 => &self.p35,
-            36..=40 => &self.p40,
-            41..=44 => &self.p44,
-            45..=50 => &self.p50,
-            _ => &self.p70,
-        };
-        if !s.is_empty() {
-            s
-        } else if !self.p50.is_empty() && min_i >= 44 {
-            &self.p50
-        } else if !self.p35.is_empty() && min_i > 0 {
-            &self.p35
-        } else {
-            &self.p0
-        }
+        Self::select_tier_slice(&self.p0, &self.p35, &self.p40, &self.p44, &self.p50, &self.p70, min_i)
     }
 
     #[inline]
     pub(crate) fn suffix_slice(&self, min_i: u8) -> &[PoolEntry] {
+        Self::select_tier_slice(&self.s0, &self.s35, &self.s40, &self.s44, &self.s50, &self.s70, min_i)
+    }
+
+    #[inline]
+    fn select_tier_slice<'a>(
+        t0: &'a [PoolEntry],
+        t35: &'a [PoolEntry],
+        t40: &'a [PoolEntry],
+        t44: &'a [PoolEntry],
+        t50: &'a [PoolEntry],
+        t70: &'a [PoolEntry],
+        min_i: u8,
+    ) -> &'a [PoolEntry] {
         let s: &[PoolEntry] = match min_i {
-            0 => &self.s0,
-            1..=35 => &self.s35,
-            36..=40 => &self.s40,
-            41..=44 => &self.s44,
-            45..=50 => &self.s50,
-            _ => &self.s70,
+            0 => t0,
+            1..=35 => t35,
+            36..=40 => t40,
+            41..=44 => t44,
+            45..=50 => t50,
+            _ => t70,
         };
         if !s.is_empty() {
             s
-        } else if !self.s50.is_empty() && min_i >= 44 {
-            &self.s50
-        } else if !self.s35.is_empty() && min_i > 0 {
-            &self.s35
+        } else if !t50.is_empty() && min_i >= 44 {
+            t50
+        } else if !t35.is_empty() && min_i > 0 {
+            t35
         } else {
-            &self.s0
+            t0
         }
+    }
+
+    #[inline]
+    fn unblocked_side_weight(&self, side: u8, min_i: u8, blocked_mask: u64) -> f64 {
+        let (src, dead_fam) = if side == 0 {
+            (self.prefix_slice(min_i), FAM_DEAD_P)
+        } else {
+            (self.suffix_slice(min_i), FAM_DEAD_S)
+        };
+        let mut tot = 0.0f64;
+        for e in src {
+            let fam = mod_fam(e.mod_u64);
+            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                tot += e.weight;
+            }
+        }
+        tot
     }
 
     #[inline]
     pub(crate) fn unblocked_prefix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
-        let mut tot = 0.0f64;
-        for e in self.prefix_slice(min_i) {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_P || (blocked_mask & (1u64 << fam)) == 0 {
-                tot += e.weight;
-            }
-        }
-        tot
+        self.unblocked_side_weight(0, min_i, blocked_mask)
     }
 
     #[inline]
     pub(crate) fn unblocked_suffix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
+        self.unblocked_side_weight(1, min_i, blocked_mask)
+    }
+
+    #[inline]
+    fn side_outcomes(
+        &self,
+        side: u8,
+        min_i: u8,
+        blocked_mask: u64,
+        fractured: bool,
+        cat_bit: u16,
+        out: &mut Vec<(f64, u64)>,
+    ) {
+        out.clear();
+        let (src, dead_fam) = if side == 0 {
+            (self.prefix_slice(min_i), FAM_DEAD_P)
+        } else {
+            (self.suffix_slice(min_i), FAM_DEAD_S)
+        };
+        if src.is_empty() && side != 0 {
+            let fbit = if fractured { FLG_FRAC } else { 0 };
+            out.push((1.0, pack_mod(1, FAM_DEAD_S, 4, min_i.max(50), 0, fbit)));
+            return;
+        }
+        let weight_of = |e: &PoolEntry| -> f64 {
+            if cat_bit != 0 && (e.catalyst_mask & cat_bit) != 0 {
+                e.weight * CATALYST_20Q_WEIGHT_MULT
+            } else {
+                e.weight
+            }
+        };
         let mut tot = 0.0f64;
-        for e in self.suffix_slice(min_i) {
+        for e in src {
             let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_S || (blocked_mask & (1u64 << fam)) == 0 {
-                tot += e.weight;
+            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                tot += weight_of(e);
             }
         }
-        tot
+        if tot <= 0.0 {
+            return;
+        }
+        let inv = 1.0 / tot;
+        let fbit = if fractured { FLG_FRAC as u64 } else { 0u64 };
+        for e in src {
+            let fam = mod_fam(e.mod_u64);
+            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                out.push((weight_of(e) * inv, e.mod_u64 | fbit));
+            }
+        }
     }
 
     #[inline]
@@ -746,26 +794,7 @@ impl ModPools {
         fractured: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
-        out.clear();
-        let src = self.prefix_slice(min_i);
-        let mut tot = 0.0f64;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_P || (blocked_mask & (1u64 << fam)) == 0 {
-                tot += e.weight;
-            }
-        }
-        if tot <= 0.0 {
-            return;
-        }
-        let inv = 1.0 / tot;
-        let fbit = if fractured { FLG_FRAC as u64 } else { 0u64 };
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_P || (blocked_mask & (1u64 << fam)) == 0 {
-                out.push((e.weight * inv, e.mod_u64 | fbit));
-            }
-        }
+        self.side_outcomes(0, min_i, blocked_mask, fractured, 0, out);
     }
 
     #[inline]
@@ -776,31 +805,7 @@ impl ModPools {
         fractured: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
-        out.clear();
-        let src = self.suffix_slice(min_i);
-        if src.is_empty() {
-            let fbit = if fractured { FLG_FRAC } else { 0 };
-            out.push((1.0, pack_mod(1, FAM_DEAD_S, 4, min_i.max(50), 0, fbit)));
-            return;
-        }
-        let mut tot = 0.0f64;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_S || (blocked_mask & (1u64 << fam)) == 0 {
-                tot += e.weight;
-            }
-        }
-        if tot <= 0.0 {
-            return;
-        }
-        let inv = 1.0 / tot;
-        let fbit = if fractured { FLG_FRAC as u64 } else { 0u64 };
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_S || (blocked_mask & (1u64 << fam)) == 0 {
-                out.push((e.weight * inv, e.mod_u64 | fbit));
-            }
-        }
+        self.side_outcomes(1, min_i, blocked_mask, fractured, 0, out);
     }
 
     /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
@@ -812,35 +817,7 @@ impl ModPools {
         cat_bit: u16,
         out: &mut Vec<(f64, u64)>,
     ) {
-        out.clear();
-        let src = self.prefix_slice(min_i);
-        let mut tot = 0.0f64;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_P || (blocked_mask & (1u64 << fam)) == 0 {
-                let mult = if cat_bit != 0 && (e.catalyst_mask & cat_bit) != 0 {
-                    CATALYST_20Q_WEIGHT_MULT
-                } else {
-                    1.0
-                };
-                tot += e.weight * mult;
-            }
-        }
-        if tot <= 0.0 {
-            return;
-        }
-        let inv = 1.0 / tot;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_P || (blocked_mask & (1u64 << fam)) == 0 {
-                let mult = if cat_bit != 0 && (e.catalyst_mask & cat_bit) != 0 {
-                    CATALYST_20Q_WEIGHT_MULT
-                } else {
-                    1.0
-                };
-                out.push((e.weight * mult * inv, e.mod_u64));
-            }
-        }
+        self.side_outcomes(0, min_i, blocked_mask, false, cat_bit, out);
     }
 
     /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
@@ -852,39 +829,7 @@ impl ModPools {
         cat_bit: u16,
         out: &mut Vec<(f64, u64)>,
     ) {
-        out.clear();
-        let src = self.suffix_slice(min_i);
-        if src.is_empty() {
-            out.push((1.0, pack_mod(1, FAM_DEAD_S, 4, min_i.max(50), 0, 0)));
-            return;
-        }
-        let mut tot = 0.0f64;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_S || (blocked_mask & (1u64 << fam)) == 0 {
-                let mult = if cat_bit != 0 && (e.catalyst_mask & cat_bit) != 0 {
-                    CATALYST_20Q_WEIGHT_MULT
-                } else {
-                    1.0
-                };
-                tot += e.weight * mult;
-            }
-        }
-        if tot <= 0.0 {
-            return;
-        }
-        let inv = 1.0 / tot;
-        for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == FAM_DEAD_S || (blocked_mask & (1u64 << fam)) == 0 {
-                let mult = if cat_bit != 0 && (e.catalyst_mask & cat_bit) != 0 {
-                    CATALYST_20Q_WEIGHT_MULT
-                } else {
-                    1.0
-                };
-                out.push((e.weight * mult * inv, e.mod_u64));
-            }
-        }
+        self.side_outcomes(1, min_i, blocked_mask, false, cat_bit, out);
     }
 
     /// Return true if at least one unblocked mod in `prefix_slice(min_i)` / `suffix_slice(min_i)`
@@ -1788,6 +1733,46 @@ struct RawOutcomeEntry {
     added: Vec<u64>,
 }
 
+#[inline]
+fn add_weighted_key<K: PartialEq>(weights: &mut Vec<(K, f64)>, key: K, w: f64) {
+    if let Some(entry) = weights.iter_mut().find(|(k, _)| *k == key) {
+        entry.1 += w;
+    } else {
+        weights.push((key, w));
+    }
+}
+
+#[inline]
+fn stop_ranked_line(
+    label: String,
+    st: &CraftState,
+    meta: &ItemMeta,
+    cur_val: f64,
+    cur_floor: f64,
+    include_mdp_stats: bool,
+) -> RawRankedLine {
+    RawRankedLine {
+        action: label,
+        kind: "STOP".into(),
+        cost_d: 0.0,
+        ev_d: cur_val,
+        floor_ev_d: Some(cur_floor),
+        gain_d: 0.0,
+        exp_total_spend_d: include_mdp_stats.then_some(0.0),
+        std_d: include_mdp_stats.then_some(0.0),
+        outcomes: vec![ActionOutcome {
+            prob: 1.0,
+            label: "Sell As-Is".into(),
+            es_proj: projected_es(st, meta, false),
+            ev_from_here_d: cur_val,
+            next_best: "STOP".into(),
+            next_steps: Vec::new(),
+            removed_mod: None,
+            added_mod: None,
+        }],
+    }
+}
+
 fn summarize_raw_outcomes(
     act: &Action,
     cur_val: f64,
@@ -1806,16 +1791,6 @@ fn summarize_raw_outcomes(
             .into_iter()
             .map(|r| {
                 let label = describe_single_transition(act, &r.removed, &r.added, meta);
-                let removed_mod = if r.removed.len() == 1 {
-                    Some(r.removed[0])
-                } else {
-                    None
-                };
-                let added_mod = if r.added.len() == 1 {
-                    Some(r.added[0])
-                } else {
-                    None
-                };
                 ActionOutcome {
                     prob: (r.prob * 10000.0).round() * 0.0001,
                     label,
@@ -1823,8 +1798,8 @@ fn summarize_raw_outcomes(
                     ev_from_here_d: (r.ev_from_here_d * 100.0).round() * 0.01,
                     next_best: r.next_best,
                     next_steps: r.next_steps,
-                    removed_mod,
-                    added_mod,
+                    removed_mod: (r.removed.len() == 1).then(|| r.removed[0]),
+                    added_mod: (r.added.len() == 1).then(|| r.added[0]),
                 }
             })
             .collect();
@@ -1851,32 +1826,26 @@ fn summarize_raw_outcomes(
     }
 
     let mut buckets: Vec<Bucket> = Vec::new();
-    let mean_ev: f64 = {
-        let p_tot: f64 = raw.iter().map(|r| r.prob).sum();
-        if p_tot > 0.0 {
-            raw.iter().map(|r| r.prob * r.ev_from_here_d).sum::<f64>() / p_tot
-        } else {
-            cur_val
-        }
+    let p_tot: f64 = raw.iter().map(|r| r.prob).sum();
+    let mean_ev = if p_tot > 0.0 {
+        raw.iter().map(|r| r.prob * r.ev_from_here_d).sum::<f64>() / p_tot
+    } else {
+        cur_val
     };
-    let ev_spread = raw[0].ev_from_here_d - raw.last().map_or(raw[0].ev_from_here_d, |r| r.ev_from_here_d);
-    let unique_primary_nexts = {
-        let mut seen: Vec<&str> = Vec::new();
-        for r in &raw {
-            let p_next = r.next_steps.first().map_or("Sell As-Is", String::as_str);
-            if !seen.contains(&p_next) {
-                seen.push(p_next);
-            }
-        }
-        seen.len()
-    };
+    let ev_spread =
+        raw[0].ev_from_here_d - raw.last().map_or(raw[0].ev_from_here_d, |r| r.ev_from_here_d);
+    let first_pnext = raw[0].next_steps.first().map_or("Sell As-Is", String::as_str);
+    let single_primary_next = raw
+        .iter()
+        .all(|r| r.next_steps.first().map_or("Sell As-Is", String::as_str) == first_pnext);
+    let first_hit = raw[0].ev_from_here_d >= cur_val - 0.05;
     let all_same_hit_flag = raw
         .iter()
-        .all(|r| (r.ev_from_here_d >= cur_val - 0.05) == (raw[0].ev_from_here_d >= cur_val - 0.05));
+        .all(|r| (r.ev_from_here_d >= cur_val - 0.05) == first_hit);
     // If every transition shares the same `(is_hit, primary_next)` (e.g. an Exalt where every roll
     // stops and sells as-is), split by value/quality tier so random multi-outcome steps never
     // collapse into a single "100% deterministic" bucket!
-    let split_by_tier = unique_primary_nexts == 1 && all_same_hit_flag && ev_spread > 0.25;
+    let split_by_tier = single_primary_next && all_same_hit_flag && ev_spread > 0.25;
 
     for r in &raw {
         let has_dead_add = !r.added.is_empty()
@@ -1902,38 +1871,28 @@ fn summarize_raw_outcomes(
                 .cloned()
                 .unwrap_or_else(|| "Sell As-Is".to_string())
         };
-        let b_idx = if let Some(pos) = buckets
+        let b_idx = buckets
             .iter()
             .position(|b| b.is_hit == is_hit && b.primary_next == primary_next)
-        {
-            pos
-        } else {
-            buckets.push(Bucket {
-                is_hit,
-                primary_next: primary_next.clone(),
-                prob: 0.0,
-                ev_wsum: 0.0,
-                es_wsum: 0.0,
-                best_next_prob: -1.0,
-                next_best: r.next_best.clone(),
-                next_steps: r.next_steps.clone(),
-                fam_weights: Vec::new(),
-                member_count: 0,
-                single_removed: if r.removed.len() == 1 {
-                    Some(r.removed[0])
-                } else {
-                    None
-                },
-                same_removed: r.removed.len() == 1,
-                single_added: if r.added.len() == 1 {
-                    Some(r.added[0])
-                } else {
-                    None
-                },
-                single_label: None,
+            .unwrap_or_else(|| {
+                buckets.push(Bucket {
+                    is_hit,
+                    primary_next: primary_next.clone(),
+                    prob: 0.0,
+                    ev_wsum: 0.0,
+                    es_wsum: 0.0,
+                    best_next_prob: -1.0,
+                    next_best: r.next_best.clone(),
+                    next_steps: r.next_steps.clone(),
+                    fam_weights: Vec::new(),
+                    member_count: 0,
+                    single_removed: (r.removed.len() == 1).then(|| r.removed[0]),
+                    same_removed: r.removed.len() == 1,
+                    single_added: (r.added.len() == 1).then(|| r.added[0]),
+                    single_label: None,
+                });
+                buckets.len() - 1
             });
-            buckets.len() - 1
-        };
 
         let b = &mut buckets[b_idx];
         b.prob += r.prob;
@@ -1957,11 +1916,7 @@ fn summarize_raw_outcomes(
         }
         for &m in &r.added {
             if let Some(gn) = mod_group_name(m, meta.slot_id) {
-                if let Some(entry) = b.fam_weights.iter_mut().find(|(nm, _)| *nm == gn) {
-                    entry.1 += r.prob;
-                } else {
-                    b.fam_weights.push((gn, r.prob));
-                }
+                add_weighted_key(&mut b.fam_weights, gn, r.prob);
             }
         }
     }
@@ -1988,11 +1943,7 @@ fn summarize_raw_outcomes(
                 last.single_removed = None;
             }
             for (gn, w) in tail.fam_weights {
-                if let Some(entry) = last.fam_weights.iter_mut().find(|(nm, _)| *nm == gn) {
-                    entry.1 += w;
-                } else {
-                    last.fam_weights.push((gn, w));
-                }
+                add_weighted_key(&mut last.fam_weights, gn, w);
             }
         }
     }
@@ -2014,9 +1965,7 @@ fn summarize_raw_outcomes(
         .map(|mut b| {
             let ev_avg = b.ev_wsum / b.prob;
             let es_avg = (b.es_wsum / b.prob).round() as i32;
-            let label = if let Some(lbl) = b.single_label {
-                lbl
-            } else {
+            let label = b.single_label.unwrap_or_else(|| {
                 b.fam_weights.sort_by(|x, y| y.1.total_cmp(&x.1));
                 let top_fams: Vec<&str> = b
                     .fam_weights
@@ -2025,44 +1974,25 @@ fn summarize_raw_outcomes(
                     .take(3)
                     .map(|(nm, _)| *nm)
                     .collect();
-                let rem_prefix = if b.same_removed {
-                    b.single_removed
-                        .map(|tok| format!("Rerolls {} -> ", describe_mod_token(tok, meta.slot_id)))
-                } else {
-                    None
-                };
-                if let Some(rp) = rem_prefix {
-                    if !b.is_hit && top_fams.is_empty() {
-                        format!("{rp}low-tier brick")
-                    } else if top_fams.is_empty() {
-                        format!("{rp}off-stat roll")
-                    } else if !b.is_hit {
-                        format!("{rp}{} (low tier)", top_fams.join(" / "))
-                    } else {
-                        format!("{rp}{}", top_fams.join(" / "))
+                let rem_prefix = b.same_removed.then_some(b.single_removed).flatten().map(
+                    |tok| format!("Rerolls {} -> ", describe_mod_token(tok, meta.slot_id)),
+                );
+                match (rem_prefix, b.is_hit, top_fams.is_empty()) {
+                    (Some(rp), false, true) => format!("{rp}low-tier brick"),
+                    (Some(rp), true, true) => format!("{rp}off-stat roll"),
+                    (Some(rp), false, false) => format!("{rp}{} (low tier)", top_fams.join(" / ")),
+                    (Some(rp), true, false) => format!("{rp}{}", top_fams.join(" / ")),
+                    (None, false, true) if is_reroll => "Hits low-tier brick reroll".into(),
+                    (None, false, true) => "Hits low-tier / off-stat".into(),
+                    (None, false, false) => format!("Hits low-tier ({})", top_fams.join(" / ")),
+                    (None, true, true) if is_reroll => "Rerolls into off-stat mod".into(),
+                    (None, true, true) => "Hits off-stat mod".into(),
+                    (None, true, false) if is_reroll => {
+                        format!("Rerolls into {}", top_fams.join(" / "))
                     }
-                } else if !b.is_hit {
-                    if top_fams.is_empty() {
-                        if is_reroll {
-                            "Hits low-tier brick reroll".into()
-                        } else {
-                            "Hits low-tier / off-stat".into()
-                        }
-                    } else {
-                        format!("Hits low-tier ({})", top_fams.join(" / "))
-                    }
-                } else if top_fams.is_empty() {
-                    if is_reroll {
-                        "Rerolls into off-stat mod".into()
-                    } else {
-                        "Hits off-stat mod".into()
-                    }
-                } else if is_reroll {
-                    format!("Rerolls into {}", top_fams.join(" / "))
-                } else {
-                    format!("Hits {}", top_fams.join(" / "))
+                    (None, true, false) => format!("Hits {}", top_fams.join(" / ")),
                 }
-            };
+            });
             ActionOutcome {
                 prob: (b.prob * 10000.0).round() * 0.0001,
                 label,
@@ -2070,7 +2000,7 @@ fn summarize_raw_outcomes(
                 ev_from_here_d: (ev_avg * 100.0).round() * 0.01,
                 next_best: b.next_best,
                 next_steps: b.next_steps,
-                removed_mod: if b.same_removed { b.single_removed } else { None },
+                removed_mod: b.same_removed.then_some(b.single_removed).flatten(),
                 added_mod: b.single_added,
             }
         })
@@ -2218,20 +2148,119 @@ pub(crate) fn add_trans(out: &mut Vec<(f64, CraftState)>, p: f64, ns: CraftState
     out.push((p, ns));
 }
 
+/// Priority tier for chase-preserving transition pruning (`0` = regular, `1` = T1 primary /
+/// lower-tier chase family, `2` = rare high-tier jackpot such as `+3` skills, `30%+` MS, Horror,
+/// Eldra, or `+Charm`). Excludes `FLG_FRAC` mods so a fractured anchor never marks every outcome
+/// as chase.
+#[inline]
+fn state_chase_priority(st: &CraftState) -> u8 {
+    let mut best = 0u8;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        if (mod_flags(m) & FLG_FRAC) != 0 {
+            continue;
+        }
+        let fam = mod_fam(m);
+        let tier = mod_tier(m);
+        let prio = if crate::state::is_chase_family(fam) {
+            let is_top_jackpot = match fam {
+                FAM_HORROR | FAM_ELDRA_S | FAM_CHARM_SLOTS => true,
+                FAM_MS => mod_val(m) >= 30 || tier <= 2,
+                FAM_MINION | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL => {
+                    mod_val(m) >= 3 || tier == 1
+                }
+                _ => tier == 1,
+            };
+            if is_top_jackpot { 2 } else { 1 }
+        } else if tier == 1
+            && matches!(
+                fam,
+                FAM_FLAT_ES
+                    | FAM_PCT_ES
+                    | FAM_HYB_ES_FLAT
+                    | FAM_GOOD_SPIRIT
+                    | FAM_PHYS_PCT
+                    | FAM_FLAT_ATK
+                    | FAM_GOOD_CHAOS_RES
+                    | FAM_GOOD_RARITY
+            )
+        {
+            1
+        } else {
+            0
+        };
+        if prio > best {
+            best = prio;
+            if best == 2 {
+                return 2;
+            }
+        }
+    }
+    best
+}
+
+/// Chase-preserving top-K state pruner:
+/// - Reserves up to `max_k / 2` slots for top-priority chase / jackpot states while keeping their
+///   EXACT original probability `p` untouched (never inflating rare hit odds!).
+/// - Fills remaining slots with top-probability non-chase states and redistributes ONLY the
+///   dropped tail mass proportionally across the kept non-chase states (falling back to standard
+///   renormalization only when all kept states are chase) so total probability sums to `1.0`.
 #[inline]
 pub(crate) fn prune_states_top_k(states: &mut Vec<(f64, CraftState)>, max_k: usize) {
     if states.len() <= max_k {
         return;
     }
-    states.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
-    states.truncate(max_k);
-    let tot: f64 = states.iter().map(|&(p, _)| p).sum();
-    if tot > 0.0 {
-        let inv = 1.0 / tot;
-        for item in states.iter_mut() {
-            item.0 *= inv;
+    if max_k == 0 {
+        states.clear();
+        return;
+    }
+
+    let mut chase: Vec<(u8, f64, CraftState)> = Vec::new();
+    let mut regular: Vec<(f64, CraftState)> = Vec::new();
+    for &(p, st) in states.iter() {
+        let prio = state_chase_priority(&st);
+        if prio > 0 {
+            chase.push((prio, p, st));
+        } else {
+            regular.push((p, st));
         }
     }
+
+    chase.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal))
+    });
+    regular.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+
+    let mut keep_chase = chase.len().min(max_k / 2);
+    let keep_regular = regular.len().min(max_k.saturating_sub(keep_chase));
+    if keep_chase + keep_regular < max_k {
+        keep_chase = chase.len().min(max_k.saturating_sub(keep_regular));
+    }
+
+    let kept_chase_sum: f64 = chase.iter().take(keep_chase).map(|&(_, p, _)| p).sum();
+    let kept_reg_sum: f64 = regular.iter().take(keep_regular).map(|&(p, _)| p).sum();
+
+    states.clear();
+    if keep_regular > 0 && kept_reg_sum > 0.0 && kept_chase_sum < 1.0 {
+        let reg_scale = (1.0 - kept_chase_sum) / kept_reg_sum;
+        for &(_, p, st) in chase.iter().take(keep_chase) {
+            states.push((p, st));
+        }
+        for &(p, st) in regular.iter().take(keep_regular) {
+            states.push((p * reg_scale, st));
+        }
+    } else {
+        let tot = kept_chase_sum + kept_reg_sum;
+        let inv = if tot > 0.0 { 1.0 / tot } else { 1.0 };
+        for &(_, p, st) in chase.iter().take(keep_chase) {
+            states.push((p * inv, st));
+        }
+        for &(p, st) in regular.iter().take(keep_regular) {
+            states.push((p * inv, st));
+        }
+    }
+    states.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
 }
 
 pub fn transitions(
@@ -2353,17 +2382,21 @@ fn mdp_legal_actions(
         if open_s >= 2 {
             out.retain(|a| a.kind != ACT_EXALT_S);
         }
-        // Keep MDP state graph compact: prune symmetric ele-to-ele Fluxes and low-tier duplicate bones/hides in inner nodes
+        // Keep MDP state graph compact: prune symmetric ele-to-ele Fluxes, extra Chaos grades, and low-tier duplicate bones in inner nodes
+        let has_reg_chaos = out
+            .iter()
+            .any(|a| a.kind == ACT_CHAOS_1C && a.target_idx <= 0);
         out.retain(|a| {
-            !matches!(
-                a.kind,
-                ACT_BLAZING_FLUX
-                    | ACT_CHILLING_FLUX
-                    | ACT_CRACKLING_FLUX
-                    | ACT_GNAWED_RIB_P
-                    | ACT_GNAWED_RIB_S
-                    | ACT_LORD_DESEC
-            )
+            !(has_reg_chaos && a.kind == ACT_CHAOS_1C && a.target_idx > 0)
+                && !matches!(
+                    a.kind,
+                    ACT_BLAZING_FLUX
+                        | ACT_CHILLING_FLUX
+                        | ACT_CRACKLING_FLUX
+                        | ACT_GNAWED_RIB_P
+                        | ACT_GNAWED_RIB_S
+                        | ACT_LORD_DESEC
+                )
         });
     }
 
@@ -2567,9 +2600,12 @@ impl<'a> ExpectimaxEngine<'a> {
         if os >= 2 {
             acts.retain(|a| a.kind != ACT_EXALT_S);
         }
-        // Keep deep branching fast: prune symmetric ele-to-ele Fluxes and duplicate low-tier inner actions
+        // Keep deep branching fast: prune symmetric ele-to-ele Fluxes, extra Chaos grades, and duplicate low-tier inner actions
         let has_rib_p = acts.iter().any(|a| a.kind == ACT_RIB_P);
         let has_rib_s = acts.iter().any(|a| a.kind == ACT_RIB_S);
+        let has_reg_chaos = acts
+            .iter()
+            .any(|a| a.kind == ACT_CHAOS_1C && a.target_idx <= 0);
         acts.retain(|a| {
             if matches!(
                 a.kind,
@@ -2581,6 +2617,10 @@ impl<'a> ExpectimaxEngine<'a> {
                 return false;
             }
             if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
+                return false;
+            }
+            // Greater / Perfect Chaos compete cleanly at root without tripling inner-node branching!
+            if has_reg_chaos && a.kind == ACT_CHAOS_1C && a.target_idx > 0 {
                 return false;
             }
             if a.kind == ACT_LORD_DESEC && d >= 2 {
@@ -2847,26 +2887,7 @@ pub fn run_expectimax_with_valuator(
         let lbl = action_label_with_pools(&root, &act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
         if act.kind == ACT_STOP {
-            ranked.push(RawRankedLine {
-                action: lbl,
-                kind: kstr,
-                cost_d: 0.0,
-                ev_d: cur_val,
-                floor_ev_d: Some(cur_q30),
-                gain_d: 0.0,
-                exp_total_spend_d: None,
-                std_d: None,
-                outcomes: vec![ActionOutcome {
-                    prob: 1.0,
-                    label: "Sell As-Is".into(),
-                    es_proj: projected_es(&root, &meta, false),
-                    ev_from_here_d: cur_val,
-                    next_best: "STOP".into(),
-                    next_steps: Vec::new(),
-                    removed_mod: None,
-                    added_mod: None,
-                }],
-            });
+            ranked.push(stop_ranked_line(lbl, &root, &meta, cur_val, cur_q30, false));
             continue;
         }
         transitions(
@@ -2951,12 +2972,11 @@ pub fn run_expectimax_with_valuator(
                         for &(p2, ns2) in &step2_trans {
                             let (_, sa2) = eng.solve(ns2, d2);
                             if sa2.kind != ACT_STOP {
-                                let lbl2 = concise_action_label(&ns2, &sa2, &meta, Some(pools));
-                                if let Some(e) = step2_weights.iter_mut().find(|(s, _)| *s == lbl2) {
-                                    e.1 += p2;
-                                } else {
-                                    step2_weights.push((lbl2, p2));
-                                }
+                                add_weighted_key(
+                                    &mut step2_weights,
+                                    concise_action_label(&ns2, &sa2, &meta, Some(pools)),
+                                    p2,
+                                );
                             }
                         }
                         step2_weights.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -3677,26 +3697,7 @@ pub fn run_mdp(
         let lbl = action_label_with_pools(&states[0], act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
         if act.kind == ACT_STOP || edges.is_empty() {
-            ranked.push(RawRankedLine {
-                action: lbl,
-                kind: "STOP".into(),
-                cost_d: 0.0,
-                ev_d: cur_val,
-                floor_ev_d: Some(cur_floor),
-                gain_d: 0.0,
-                exp_total_spend_d: Some(0.0),
-                std_d: Some(0.0),
-                outcomes: vec![ActionOutcome {
-                    prob: 1.0,
-                    label: "Sell As-Is".into(),
-                    es_proj: projected_es(&states[0], &meta, false),
-                    ev_from_here_d: cur_val,
-                    next_best: "STOP".into(),
-                    next_steps: Vec::new(),
-                    removed_mod: None,
-                    added_mod: None,
-                }],
-            });
+            ranked.push(stop_ranked_line(lbl, &states[0], &meta, cur_val, cur_floor, true));
             continue;
         }
         let mut q_ev = -act.cost_d;
@@ -3733,13 +3734,11 @@ pub fn run_mdp(
                 for &(p2, ns2) in nb_edges {
                     let nb_act2 = &adj[ns2][pol_idx[ns2]].0;
                     if nb_act2.kind != ACT_STOP {
-                        let lbl2 =
-                            concise_action_label(&states[ns2], nb_act2, &meta, Some(pools));
-                        if let Some(e) = step2_weights.iter_mut().find(|(s, _)| *s == lbl2) {
-                            e.1 += p2;
-                        } else {
-                            step2_weights.push((lbl2, p2));
-                        }
+                        add_weighted_key(
+                            &mut step2_weights,
+                            concise_action_label(&states[ns2], nb_act2, &meta, Some(pools)),
+                            p2,
+                        );
                     }
                 }
                 step2_weights.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -3864,21 +3863,6 @@ pub struct LegalMovesReport {
     pub illegal_reasons: Vec<IllegalMoveReason>,
 }
 
-fn required_omen_for_action(st: &CraftState, act: &Action, meta: &ItemMeta, pools: &ModPools) -> String {
-    let pr = SolverPrices::empty(22.5, 250.0);
-    crate::orbs::describe_orb_move(st, act, meta, &pr, Some(pools)).omen
-}
-
-fn outcome_summary_for_action(
-    st: &CraftState,
-    act: &Action,
-    meta: &ItemMeta,
-    pools: &ModPools,
-) -> String {
-    let pr = SolverPrices::empty(22.5, 250.0);
-    crate::orbs::describe_orb_move(st, act, meta, &pr, Some(pools)).outcome_summary
-}
-
 /// Deterministically enumerate EVERY legal crafting move (with Omen, exact `poe2db_1_0.json`
 /// outcome summary, live step cost, and 1-step EV / net gain) AND explain every blocked move
 /// category for an item.
@@ -3915,10 +3899,8 @@ pub fn compute_legal_moves(
     let mut legal_moves = Vec::with_capacity(acts.len());
 
     for act in &acts {
-        let name = action_label_with_pools(st, act, meta, pr, Some(pools));
+        let desc = crate::orbs::describe_orb_move(st, act, meta, pr, Some(pools));
         let kind = action_kind_str(act.kind).to_string();
-        let omen = required_omen_for_action(st, act, meta, pools);
-        let outcome_summary = outcome_summary_for_action(st, act, meta, pools);
         let step_cost_d = (act.cost_d * 1000.0).round() / 1000.0;
         let step_cost_c = (act.cost_d * cpd * 10.0).round() / 10.0;
 
@@ -3929,11 +3911,10 @@ pub fn compute_legal_moves(
             if trans.is_empty() {
                 sell_ev
             } else {
-                let mut sum_ev = 0.0;
-                for &(prob, ns) in &trans {
-                    let (_, q50) = eval_terminal_net(&ns, meta, bank, pr);
-                    sum_ev += prob * q50;
-                }
+                let sum_ev: f64 = trans
+                    .iter()
+                    .map(|&(prob, ns)| prob * eval_terminal_net(&ns, meta, bank, pr).1)
+                    .sum();
                 (sum_ev * 100.0).round() * 0.01
             }
         };
@@ -3945,9 +3926,9 @@ pub fn compute_legal_moves(
 
         legal_moves.push(LegalMoveInfo {
             kind,
-            name,
-            omen,
-            outcome_summary,
+            name: desc.label,
+            omen: desc.omen,
+            outcome_summary: desc.outcome_summary,
             step_cost_d,
             step_cost_c,
             ev_1step_d,
@@ -5179,10 +5160,10 @@ Corrupted Blood cannot be inflicted on you\n";
 
         // Also check ACT_UPGRADE_FM & ACT_UNVEIL_FM outcome summaries directly
         let upg_act = Action { kind: ACT_UPGRADE_FM, grade_perfect: false, target_idx: 0, cost_d: 0.01 };
-        let upg_sum = outcome_summary_for_action(&st_init, &upg_act, &meta_init, &pools);
+        let upg_sum = crate::orbs::describe_orb_move(&st_init, &upg_act, &meta_init, &pr, Some(&pools)).outcome_summary;
         assert!(upg_sum.contains("Choose target") && !upg_sum.to_ascii_lowercase().contains("random"));
         let unveil_act = Action { kind: ACT_UNVEIL_FM, grade_perfect: false, target_idx: -1, cost_d: 0.0 };
-        let unveil_sum = outcome_summary_for_action(&st_init, &unveil_act, &meta_init, &pools);
+        let unveil_sum = crate::orbs::describe_orb_move(&st_init, &unveil_act, &meta_init, &pr, Some(&pools)).outcome_summary;
         assert!(unveil_sum.contains("ALL pending") && unveil_sum.contains("Fractured"));
 
         // 2) Chain MULTIPLE Forgemarks (2 dead suffixes + 1 dead prefix) BEFORE clicking Reveal:
@@ -6407,5 +6388,287 @@ Fractured Item";
             assert!(has_spirit, "Whittling + Dextral Erasure must 100% preserve +47 Spirit (i54) Prefix!");
             assert!(has_fire, "Whittling + Dextral Erasure must 100% preserve +37% Fire Res (i71) Suffix!");
         }
+    }
+
+    #[test]
+    fn prune_states_top_k_preserves_rare_chase_jackpot_with_exact_probability() {
+        let frac_spirit = pack_mod(0, FAM_GOOD_SPIRIT, 1, 54, 50, FLG_FRAC);
+        let plus3_spell_st = CraftState::from_slice(&[
+            frac_spirit,
+            pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+        ]);
+        let t1_es_st = CraftState::from_slice(&[
+            frac_spirit,
+            pack_mod(0, FAM_FLAT_ES, 1, 80, 85, 0),
+        ]);
+
+        // 1 rare 0.4% +3 Spell jackpot + 1 T1 Flat ES chase (1.6%) + 18 higher-prob non-chase states (98.0%)
+        let mut states: Vec<(f64, CraftState)> = Vec::with_capacity(20);
+        states.push((0.004, plus3_spell_st));
+        states.push((0.016, t1_es_st));
+        let reg_probs = [
+            0.10, 0.09, 0.08, 0.075, 0.07, 0.065, 0.06, 0.055, 0.05, 0.048,
+            0.045, 0.042, 0.04, 0.038, 0.035, 0.032, 0.03, 0.025,
+        ];
+        let reg_sum: f64 = reg_probs.iter().sum();
+        assert!((reg_sum - 0.980).abs() < 1e-12);
+        for (idx, &rp) in reg_probs.iter().enumerate() {
+            let dead_tok = pack_mod(1, FAM_GOOD_RES, 3, 40 + (idx as u8), 20 + (idx as u16), 0);
+            states.push((rp, CraftState::from_slice(&[frac_spirit, dead_tok])));
+        }
+        let in_tot: f64 = states.iter().map(|&(p, _)| p).sum();
+        assert!((in_tot - 1.0).abs() < 1e-12);
+
+        prune_states_top_k(&mut states, 8);
+        assert_eq!(states.len(), 8);
+
+        let out_tot: f64 = states.iter().map(|&(p, _)| p).sum();
+        assert!(
+            (out_tot - 1.0).abs() < 1e-9,
+            "Pruned probabilities must sum to 1.0, got {out_tot}"
+        );
+
+        let spell_p = states
+            .iter()
+            .find(|&&(_, s)| s == plus3_spell_st)
+            .map(|&(p, _)| p)
+            .expect("0.4% +3 Spell chase jackpot must survive max_k=8 pruning");
+        assert!(
+            (spell_p - 0.004).abs() < 1e-9,
+            "+3 Spell jackpot probability must remain EXACTLY 0.004 (never inflated!), got {spell_p}"
+        );
+
+        let es_p = states
+            .iter()
+            .find(|&&(_, s)| s == t1_es_st)
+            .map(|&(p, _)| p)
+            .expect("T1 Flat ES chase state must survive max_k=8 pruning");
+        assert!(
+            (es_p - 0.016).abs() < 1e-9,
+            "T1 Flat ES probability must remain EXACTLY 0.016, got {es_p}"
+        );
+
+        // Kept non-chase states must absorb ONLY the dropped tail mass (summing to 0.980)
+        let kept_reg_tot: f64 = states
+            .iter()
+            .filter(|&&(_, s)| s != plus3_spell_st && s != t1_es_st)
+            .map(|&(p, _)| p)
+            .sum();
+        assert!(
+            (kept_reg_tot - 0.980).abs() < 1e-9,
+            "Kept non-chase states must sum to 0.980, got {kept_reg_tot}"
+        );
+
+        // Fallback check: when ALL states are chase, standard renormalization sums to 1.0 cleanly
+        let mut all_chase: Vec<(f64, CraftState)> = (0..10)
+            .map(|i| {
+                let tok = pack_mod(1, FAM_SPELL_LVL, 1, 70 + (i as u8), 3, 0);
+                (0.10, CraftState::from_slice(&[tok]))
+            })
+            .collect();
+        prune_states_top_k(&mut all_chase, 4);
+        assert_eq!(all_chase.len(), 4);
+        let all_chase_tot: f64 = all_chase.iter().map(|&(p, _)| p).sum();
+        assert!((all_chase_tot - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chaos_orb_on_fractured_spirit_amulet_preserves_plus3_skill_outcomes() {
+        let amulet_json = r#"{
+          "Amulet": {
+            "prefix": [
+              {"family": "IncreasedLife", "tiers": [
+                {"ilvl": 60, "weight": 3000, "weight_known": true, "str": "+(140—159) to maximum Life", "name": "Athlete's"},
+                {"ilvl": 30, "weight": 6000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Virile"}
+              ]},
+              {"family": "IncreasedMana", "tiers": [
+                {"ilvl": 82, "weight": 4000, "weight_known": true, "str": "+(180—189) to maximum Mana", "name": "Zaffre"},
+                {"ilvl": 30, "weight": 9000, "weight_known": true, "str": "+(80—99) to maximum Mana", "name": "Azure"}
+              ]},
+              {"family": "IncreasedEnergyShield", "tiers": [
+                {"ilvl": 80, "weight": 1000, "weight_known": true, "str": "+(80—89) to maximum Energy Shield", "name": "Resplendent"},
+                {"ilvl": 40, "weight": 5000, "weight_known": true, "str": "+(40—49) to maximum Energy Shield", "name": "Glittering"}
+              ]},
+              {"family": "EnergyShieldPercent", "tiers": [
+                {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(45—50)% increased maximum Energy Shield", "name": "Unfaltering"},
+                {"ilvl": 40, "weight": 5000, "weight_known": true, "str": "(25—30)% increased maximum Energy Shield", "name": "Dauntless"}
+              ]},
+              {"family": "IncreasedPhysicalDamageReductionRatingPercent", "tiers": [
+                {"ilvl": 75, "weight": 3500, "weight_known": true, "str": "(45—50)% increased Armour", "name": "Impenetrable"},
+                {"ilvl": 35, "weight": 3500, "weight_known": true, "str": "(25—30)% increased Armour", "name": "Sturdy"}
+              ]},
+              {"family": "EvasionRatingPercent", "tiers": [
+                {"ilvl": 77, "weight": 3500, "weight_known": true, "str": "(45—50)% increased Evasion Rating", "name": "Mirage's"},
+                {"ilvl": 35, "weight": 3500, "weight_known": true, "str": "(25—30)% increased Evasion Rating", "name": "Fleet"}
+              ]},
+              {"family": "IncreasedAccuracy", "tiers": [
+                {"ilvl": 67, "weight": 3000, "weight_known": true, "str": "+(347—450) to Accuracy Rating", "name": "Falcon's"},
+                {"ilvl": 30, "weight": 3000, "weight_known": true, "str": "+(120—180) to Accuracy Rating", "name": "Hawk's"}
+              ]},
+              {"family": "ItemFoundRarityIncreasePrefix", "tiers": [
+                {"ilvl": 47, "weight": 1000, "weight_known": true, "str": "(16—19)% increased Rarity of Items found", "name": "Dragon's"},
+                {"ilvl": 29, "weight": 2000, "weight_known": true, "str": "(12—15)% increased Rarity of Items found", "name": "Magpie's"}
+              ]},
+              {"family": "BaseSpirit", "tiers": [
+                {"ilvl": 54, "weight": 400, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Countess'"},
+                {"ilvl": 35, "weight": 2000, "weight_known": true, "str": "+(35—39) to Spirit", "name": "Baroness'"}
+              ]},
+              {"family": "SpellDamage", "tiers": [
+                {"ilvl": 75, "weight": 3000, "weight_known": true, "str": "(39—45)% increased Spell Damage", "name": "Runic"},
+                {"ilvl": 35, "weight": 3000, "weight_known": true, "str": "(20—26)% increased Spell Damage", "name": "Glyphic"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "Strength", "tiers": [
+                {"ilvl": 74, "weight": 4000, "weight_known": true, "str": "+(31—33) to Strength", "name": "of the Gods"},
+                {"ilvl": 30, "weight": 4000, "weight_known": true, "str": "+(15—20) to Strength", "name": "of the Brute"}
+              ]},
+              {"family": "Dexterity", "tiers": [
+                {"ilvl": 74, "weight": 4000, "weight_known": true, "str": "+(31—33) to Dexterity", "name": "of the Wind"},
+                {"ilvl": 30, "weight": 4000, "weight_known": true, "str": "+(15—20) to Dexterity", "name": "of the Lynx"}
+              ]},
+              {"family": "Intelligence", "tiers": [
+                {"ilvl": 74, "weight": 4000, "weight_known": true, "str": "+(31—33) to Intelligence", "name": "of the Genius"},
+                {"ilvl": 30, "weight": 4000, "weight_known": true, "str": "+(15—20) to Intelligence", "name": "of the Student"}
+              ]},
+              {"family": "AllAttributes", "tiers": [
+                {"ilvl": 82, "weight": 3600, "weight_known": true, "str": "+(23—24) to all Attributes", "name": "of the Heavens"},
+                {"ilvl": 35, "weight": 3600, "weight_known": true, "str": "+(10—14) to all Attributes", "name": "of the Comet"}
+              ]},
+              {"family": "FireResistance", "tiers": [
+                {"ilvl": 82, "weight": 4000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of the Volcano"},
+                {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "+(20—25)% to Fire Resistance", "name": "of the Furnace"}
+              ]},
+              {"family": "ColdResistance", "tiers": [
+                {"ilvl": 82, "weight": 4000, "weight_known": true, "str": "+(41—45)% to Cold Resistance", "name": "of the Yeti"},
+                {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "+(20—25)% to Cold Resistance", "name": "of the Seal"}
+              ]},
+              {"family": "LightningResistance", "tiers": [
+                {"ilvl": 82, "weight": 4000, "weight_known": true, "str": "+(41—45)% to Lightning Resistance", "name": "of the Tempest"},
+                {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "+(20—25)% to Lightning Resistance", "name": "of the Storm"}
+              ]},
+              {"family": "ChaosResistance", "tiers": [
+                {"ilvl": 81, "weight": 750, "weight_known": true, "str": "+(24—27)% to Chaos Resistance", "name": "of Bameth"},
+                {"ilvl": 44, "weight": 750, "weight_known": true, "str": "+(12—15)% to Chaos Resistance", "name": "of Exile"}
+              ]},
+              {"family": "LifeRegeneration", "tiers": [
+                {"ilvl": 75, "weight": 5000, "weight_known": true, "str": "(29.1—33) Life Regeneration per second", "name": "of the Troll"},
+                {"ilvl": 30, "weight": 5000, "weight_known": true, "str": "(9.1—13) Life Regeneration per second", "name": "of the Newt"}
+              ]},
+              {"family": "ManaRegeneration", "tiers": [
+                {"ilvl": 79, "weight": 3000, "weight_known": true, "str": "(60—69)% increased Mana Regeneration Rate", "name": "of Nirvana"},
+                {"ilvl": 30, "weight": 3000, "weight_known": true, "str": "(30—39)% increased Mana Regeneration Rate", "name": "of Excitement"}
+              ]},
+              {"family": "ItemFoundRarityIncrease", "tiers": [
+                {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"},
+                {"ilvl": 24, "weight": 2000, "weight_known": true, "str": "(11—14)% increased Rarity of Items found", "name": "of Archaeology"}
+              ]},
+              {"family": "IncreasedCastSpeed", "tiers": [
+                {"ilvl": 66, "weight": 2400, "weight_known": true, "str": "(21—24)% increased Cast Speed", "name": "of Finesse"},
+                {"ilvl": 35, "weight": 2400, "weight_known": true, "str": "(15—16)% increased Cast Speed", "name": "of Legerdemain"}
+              ]},
+              {"family": "IncreaseSocketedGemLevel", "tiers": [
+                {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Archmage"},
+                {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Necromancer"},
+                {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Melee Skills", "name": "of the Champion"},
+                {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Projectile Skills", "name": "of the Marksman"},
+                {"ilvl": 41, "weight": 250, "weight_known": true, "str": "+2 to Level of all Spell Skills", "name": "of the Mage"},
+                {"ilvl": 41, "weight": 250, "weight_known": true, "str": "+2 to Level of all Minion Skills", "name": "of the Summoner"},
+                {"ilvl": 41, "weight": 250, "weight_known": true, "str": "+2 to Level of all Melee Skills", "name": "of the Fighter"},
+                {"ilvl": 41, "weight": 250, "weight_known": true, "str": "+2 to Level of all Projectile Skills", "name": "of the Archer"},
+                {"ilvl": 10, "weight": 500, "weight_known": true, "str": "+1 to Level of all Spell Skills", "name": "of the Apprentice"},
+                {"ilvl": 5, "weight": 500, "weight_known": true, "str": "+1 to Level of all Minion Skills", "name": "of the Acolyte"},
+                {"ilvl": 5, "weight": 500, "weight_known": true, "str": "+1 to Level of all Melee Skills", "name": "of the Squire"},
+                {"ilvl": 5, "weight": 500, "weight_known": true, "str": "+1 to Level of all Projectile Skills", "name": "of the Scout"}
+              ]}
+            ]
+          }
+        }"#;
+        let pdb = crate::poe2db::Poe2Db::load_from_str(amulet_json).unwrap();
+        let (pools, _) = pdb.build_mod_pools("Amulet", 82);
+        let pr = SolverPrices::test_fixture();
+
+        let am_meta = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            fractured_item: true,
+            ..ItemMeta::default()
+        };
+        let am_st = CraftState::empty()
+            .with_added(pack_mod(0, FAM_GOOD_SPIRIT, 1, 54, 50, FLG_FRAC))
+            .with_added(pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0));
+
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+
+        for &(target_idx, min_i, label) in &[
+            (-1i8, 0u8, "Regular Chaos"),
+            (1i8, 35u8, "Greater Chaos"),
+            (2i8, 50u8, "Perfect Chaos"),
+        ] {
+            let act = Action {
+                kind: ACT_CHAOS_1C,
+                grade_perfect: target_idx == 2,
+                target_idx,
+                cost_d: 0.05,
+            };
+            transitions(&am_st, &act, &am_meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+            assert!(
+                !trans.is_empty() && trans.len() <= 28,
+                "{label}: expected 1..=28 outcomes, got {}",
+                trans.len()
+            );
+            let p_sum: f64 = trans.iter().map(|&(p, _)| p).sum();
+            assert!(
+                (p_sum - 1.0).abs() < 1e-9,
+                "{label}: probabilities must sum to 1.0, got {p_sum}"
+            );
+
+            // Compute exact analytical combined probability of rolling +3 Spell Skills on this 3-mod base
+            // (FAM_GOOD_SPIRIT is fractured so it stays blocked on both removal branches).
+            let p_blk = am_st.prefix_blocked_mask();
+            let s_blk = am_st.suffix_blocked_mask();
+            let p_w = pools.unblocked_prefix_weight(min_i, p_blk);
+            let s_w = pools.unblocked_suffix_weight(min_i, s_blk);
+            let exact_plus3_spell_p = 100.0 / (p_w + s_w);
+
+            for &(fam, nm) in &[
+                (FAM_SPELL_LVL, "+3 Spell"),
+                (FAM_MINION, "+3 Minion"),
+                (FAM_MELEE_LVL, "+3 Melee"),
+                (FAM_PROJ_LVL, "+3 Projectile"),
+            ] {
+                let fam_p: f64 = trans
+                    .iter()
+                    .filter(|&&(_, ns)| {
+                        (0..(ns.len as usize))
+                            .any(|i| mod_fam(ns.mods[i]) == fam && mod_val(ns.mods[i]) == 3)
+                    })
+                    .map(|&(p, _)| p)
+                    .sum();
+                assert!(
+                    fam_p > 0.0,
+                    "{label}: Fractured +50 Spirit Amulet MUST preserve {nm} outcome after pruning!"
+                );
+                assert!(
+                    (fam_p - exact_plus3_spell_p).abs() < 1e-9,
+                    "{label}: {nm} probability must stay exact ({exact_plus3_spell_p:.8}), got {fam_p:.8}"
+                );
+            }
+        }
+
+        // Verify Expectimax evaluates all 3 Chaos grades at root while staying fast via inner-node Chaos pruning
+        let exp = run_expectimax(am_st, am_meta, &pr, &pools, None, 2);
+        let root_chaos_cnt = exp
+            .ranked_lines
+            .iter()
+            .filter(|l| l.kind == "CHAOS_1C")
+            .count();
+        assert_eq!(
+            root_chaos_cnt, 3,
+            "Root Expectimax must evaluate Regular, Greater, and Perfect Chaos grades cleanly"
+        );
     }
 }

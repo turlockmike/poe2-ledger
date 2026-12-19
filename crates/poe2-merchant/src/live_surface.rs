@@ -21,10 +21,11 @@ use poe2_craft_solver::parser::extract_midpoint_int;
 use poe2_craft_solver::state::{
     CraftState, FAM_ATK_SPEED, FAM_CAST_SPEED, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DESEC_CB,
     FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE,
-    FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1,
-    FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED,
-    FLG_FRAC, ItemMeta, LeafValuator, SLOT_BODY, SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
-    mod_fam, mod_side, mod_val, projected_es, slot_key_to_id,
+    FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1,
+    FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PROJ_LVL, FAM_SPELL_DMG,
+    FAM_SPELL_LVL, FLG_CRAFTED, FLG_FRAC, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BODY,
+    SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, mod_fam, mod_side, mod_val, projected_es,
+    slot_key_to_id,
 };
 use poe2_craft_solver::lookup_base;
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,13 @@ const STAT_MOVEMENT_SPEED: &str = "pseudo.pseudo_increased_movement_speed";
 const STAT_HORROR_CRAFT: &str = "crafted.stat_2081918629";
 const STAT_MINION_LVL_EXP: &str = "explicit.stat_2162097452";
 const STAT_MINION_LVL_DES: &str = "desecrated.stat_2162097452";
+const STAT_MINION_LVL_FRAC: &str = "fractured.stat_2162097452";
 const STAT_SPELL_LVL_EXP: &str = "explicit.stat_124131830";
+const STAT_SPELL_LVL_FRAC: &str = "fractured.stat_124131830";
+const STAT_MELEE_LVL_EXP: &str = "explicit.stat_9187492";
+const STAT_MELEE_LVL_FRAC: &str = "fractured.stat_9187492";
+const STAT_PROJ_LVL_EXP: &str = "explicit.stat_1202301673";
+const STAT_PROJ_LVL_FRAC: &str = "fractured.stat_1202301673";
 const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
 const STAT_SPIRIT_DES: &str = "desecrated.stat_3981240776";
 const STAT_SPIRIT_FRAC: &str = "fractured.stat_3981240776";
@@ -59,12 +66,13 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
         "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
         "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
         "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
+        "amulet" | "amulets" => Some(("Amulet", SLOT_AMULET)),
         _ => None,
     }
 }
 
 /// True if `slot_key` has a configured Live Trade2 Slot Surface profile
-/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Helmet (INT)"`, `"Focus"`, `"Body Armour (INT)"`).
+/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Helmet (INT)"`, `"Focus"`, `"Body Armour (INT)"`, `"Amulet"`).
 pub fn is_live_surface_supported(slot_key: &str) -> bool {
     resolve_supported_surface_slot(slot_key).is_some()
 }
@@ -94,6 +102,8 @@ pub struct SurfaceListing {
     pub spell_skills: u8,
     #[serde(default)]
     pub melee_skills: u8,
+    #[serde(default)]
+    pub proj_skills: u8,
     #[serde(default)]
     pub cast_speed: f64,
     #[serde(default)]
@@ -372,6 +382,22 @@ impl SurfaceQueryBuilder {
         }
         stat_groups.extend(self.extra_groups);
 
+        let mut filters_obj = serde_json::Map::new();
+        filters_obj.insert(
+            "type_filters".into(),
+            serde_json::json!({ "filters": { "category": { "option": self.category }, "rarity": { "option": "nonunique" } } }),
+        );
+        if !equip_f.is_empty() {
+            filters_obj.insert(
+                "equipment_filters".into(),
+                serde_json::json!({ "filters": serde_json::Value::Object(equip_f) }),
+            );
+        }
+        filters_obj.insert(
+            "misc_filters".into(),
+            serde_json::json!({ "filters": serde_json::Value::Object(misc_f) }),
+        );
+
         SurfaceQuerySpec {
             tag,
             max_fetch,
@@ -379,11 +405,7 @@ impl SurfaceQueryBuilder {
                 "query": {
                     "status": { "option": "securable" },
                     "stats": stat_groups,
-                    "filters": {
-                        "type_filters": { "filters": { "category": { "option": self.category }, "rarity": { "option": "nonunique" } } },
-                        "equipment_filters": { "filters": serde_json::Value::Object(equip_f) },
-                        "misc_filters": { "filters": serde_json::Value::Object(misc_f) }
-                    }
+                    "filters": serde_json::Value::Object(filters_obj)
                 },
                 "sort": { "price": "asc" }
             }),
@@ -483,6 +505,53 @@ fn body_armour_int_query_specs() -> Vec<SurfaceQuerySpec> {
         b().min_es(800).group(spirit(45)).build("b_spirit45_es800", 20),
         b().min_es(860).group(spirit(45)).build("b_spirit45_es860", 20),
         b().min_es(185).sockets(3, None).min_quality(25).min_ilvl(79).build("b_3s_q25_base", 20),
+    ]
+}
+
+fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
+    let a = || SurfaceQueryBuilder::new("accessory.amulet");
+    let skill_count = |exp_id: &str, frac_id: &str, min_lvl: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": exp_id, "value": { "min": min_lvl } },
+                { "id": frac_id, "value": { "min": min_lvl } }
+            ]
+        })
+    };
+    // 2 Spirit filters (explicit + fractured) paired with 2 Spell filters = 4 total (GGG unauth cap).
+    let spirit_pair = |min_sp: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+            ]
+        })
+    };
+    let spirit_all = |min_sp: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_DES, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+            ]
+        })
+    };
+    vec![
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
+            .group(spirit_pair(35))
+            .build("a_spell3_spirit", 25),
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
+            .build("a_spell3", 25),
+        a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
+            .build("a_melee3", 25),
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
+            .build("a_minion3", 25),
+        a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
+            .build("a_proj3", 25),
+        a().group(spirit_all(45)).build("a_spirit45", 25),
     ]
 }
 
@@ -690,12 +759,14 @@ pub fn parse_trade2_surface_entry(
         || bt_low.contains("raiment")
         || bt_low.contains("mantle")
         || bt_low.contains("vestment");
+    let is_amulet = source_query.starts_with("a_") || bt_low.contains("amulet");
 
     // Collect explicit / desecrated / fractured / crafted mod lines (EXCLUDING runeMods so
     // socketed Resistance Runes do not inflate eff_res_score or distort projected ES!).
     // Note: GGG PoE2 1.0 Trade2 returns mod entries as either strings OR `{ "description": "..." }` objects.
     let mut flat_es = 0i32;
     let mut inc_es = 0i32;
+    let mut pct_max_es = 0.0f64;
     let mut ms = 0u8;
     let mut has_horror = false;
     let mut has_cbf = false;
@@ -708,6 +779,7 @@ pub fn parse_trade2_surface_entry(
     let mut minion_skills = 0u8;
     let mut spell_skills = 0u8;
     let mut melee_skills = 0u8;
+    let mut proj_skills = 0u8;
     let mut cast_speed = 0.0f64;
     let mut atk_speed = 0.0f64;
     let mut es_recharge = 0.0f64;
@@ -787,6 +859,10 @@ pub fn parse_trade2_surface_entry(
                     melee_skills = melee_skills.max((v.round() as u8).clamp(1, 5));
                     continue;
                 }
+                if low.contains("to level of all projectile skills") {
+                    proj_skills = proj_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
                 if low.contains("increased movement speed") && !low.contains("minion") {
                     ms = ms.max((v.round() as u8).min(60));
                     continue;
@@ -806,6 +882,13 @@ pub fn parse_trade2_surface_entry(
                     && !low.contains("minion")
                 {
                     flat_es += v.round() as i32;
+                    continue;
+                }
+                if low.contains("increased maximum energy shield")
+                    && !low.contains("recharge")
+                    && !low.contains("minion")
+                {
+                    pct_max_es += v;
                     continue;
                 }
                 if low.contains("increased energy shield")
@@ -882,6 +965,62 @@ pub fn parse_trade2_surface_entry(
         }
     }
 
+    // Amulet implicits (e.g. Solar Amulet +10..15 Spirit, Gold Amulet Rarity, Attribute/Res bases)
+    if is_amulet
+        && let Some(arr) = item.get("implicitMods").and_then(|v| v.as_array())
+    {
+        for mv in arr {
+            let Some(raw) = mv
+                .as_str()
+                .or_else(|| mv.get("description").and_then(|d| d.as_str()))
+            else {
+                continue;
+            };
+            let clean = strip_poe2_markup(raw);
+            for line in clean.split('\n') {
+                let low = line.trim().to_ascii_lowercase();
+                if low.is_empty() {
+                    continue;
+                }
+                let v = extract_midpoint_int(&low) as f64;
+                if low.contains("to spirit")
+                    && !low.contains("reservation")
+                    && !low.contains("minion")
+                {
+                    spirit += v;
+                } else if low.contains("increased maximum energy shield")
+                    && !low.contains("recharge")
+                    && !low.contains("minion")
+                {
+                    pct_max_es += v;
+                } else if low.contains("to maximum energy shield")
+                    && !low.contains("increased")
+                    && !low.contains("minion")
+                {
+                    flat_es += v.round() as i32;
+                } else if low.contains("to all elemental resistances") {
+                    ele_res += 3.0 * v;
+                } else if low.contains("to fire resistance")
+                    || low.contains("to cold resistance")
+                    || low.contains("to lightning resistance")
+                {
+                    ele_res += v;
+                } else if low.contains("to chaos resistance") {
+                    chaos_res += v;
+                } else if low.contains("to all attributes") {
+                    int_attr += 2.5 * v;
+                } else if low.contains("to intelligence")
+                    || low.contains("to strength")
+                    || low.contains("to dexterity")
+                {
+                    int_attr += v;
+                } else if low.contains("increased rarity of items found") {
+                    rarity += v;
+                }
+            }
+        }
+    }
+
     // Exact Q20 + sockets * Greater Iron Rune ES projection:
     // - 2S Boots/Gloves: +28% per socket w/ Horror (+56% total) vs +18% per socket w/o Horror (+36% total)
     // - Focus / Gloves / Helmet: uncorrupted 0S items project 1 Artificer socket (+18% Greater Iron)
@@ -907,7 +1046,9 @@ pub fn parse_trade2_surface_entry(
     let per_rune = if has_horror && !is_focus { 28 } else { 18 };
     let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
     let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
-    let proj_es = if let Some(spec) = lookup_base(&base_type).filter(|s| s.es > 0.0) {
+    let proj_es = if is_amulet {
+        spirit.round()
+    } else if let Some(spec) = lookup_base(&base_type).filter(|s| s.es > 0.0) {
         let base_es = spec.es.round() as i32;
         (((base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
             .round()
@@ -923,7 +1064,18 @@ pub fn parse_trade2_surface_entry(
         0.0
     };
 
-    let eff_res_score = if is_focus {
+    let eff_res_score = if is_amulet {
+        compute_amulet_suffix_score(
+            pct_max_es,
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            cast_speed,
+            crit_score,
+            flat_es as f64,
+        )
+    } else if is_focus {
         compute_focus_suffix_score(
             minion_skills,
             ele_res,
@@ -981,6 +1133,7 @@ pub fn parse_trade2_surface_entry(
         minion_skills,
         spell_skills,
         melee_skills,
+        proj_skills,
         cast_speed,
         atk_speed,
         es_recharge,
@@ -1104,6 +1257,39 @@ fn compute_body_suffix_score(
         + if has_cb_imm { 28.0 } else { 0.0 }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn compute_amulet_suffix_score(
+    pct_max_es: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    cast_speed: f64,
+    crit_score: f64,
+    flat_es: f64,
+) -> f64 {
+    1.45 * pct_max_es
+        + ele_res
+        + 1.75 * chaos_res
+        + int_attr
+        + 1.65 * rarity
+        + 2.20 * cast_speed
+        + 0.85 * crit_score
+        + 0.75 * flat_es
+}
+
+/// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Amulet"`.
+pub fn warm_amulet_surface(
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    force: bool,
+) -> Result<LiveSlotSurface> {
+    warm_slot_surface("Amulet", league, league_dir, chaos_per_div, ex_per_div, force)
+}
+
 /// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Body Armour (INT)"`.
 pub fn warm_body_armour_int_surface(
     league: &str,
@@ -1187,7 +1373,7 @@ pub fn warm_slot_surface(
 ) -> Result<LiveSlotSurface> {
     let Some((canon_key, slot_id)) = resolve_supported_surface_slot(slot_key) else {
         bail!(
-            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Helmet (INT), Focus, Body Armour (INT))"
+            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Helmet (INT), Focus, Body Armour (INT), Amulet)"
         );
     };
     let specs = match slot_id {
@@ -1196,6 +1382,7 @@ pub fn warm_slot_surface(
         SLOT_HELMET => helmet_int_query_specs(),
         SLOT_FOCUS => focus_query_specs(),
         SLOT_BODY => body_armour_int_query_specs(),
+        SLOT_AMULET => amulet_query_specs(),
         _ => unreachable!(),
     };
 
@@ -1495,6 +1682,8 @@ struct StratumKey {
     has_horror: bool,
     minion_skills: u8,
     spell_skills: u8,
+    melee_skills: u8,
+    proj_skills: u8,
     spirit_tier: u8,
 }
 
@@ -1505,6 +1694,8 @@ struct ExtractedStateStats {
     has_horror: bool,
     minion_skills: u8,
     spell_skills: u8,
+    melee_skills: u8,
+    proj_skills: u8,
     spirit_tier: u8,
     eff_res: f64,
     fractured: bool,
@@ -1744,18 +1935,33 @@ fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8) -> f64 {
             l.es_recharge,
             l.has_cb_imm,
         ),
+        SLOT_AMULET => l.eff_res_score.max(compute_amulet_suffix_score(
+            0.0,
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.cast_speed,
+            l.crit_score,
+            0.0,
+        )),
         _ => l.eff_res_score,
     }
 }
 
 fn listing_to_comp_match(l: &SurfaceListing, slot_id: u8) -> SurfaceCompMatch {
+    let proj_es = if slot_id == SLOT_AMULET {
+        l.spirit.max(l.proj_es)
+    } else {
+        l.proj_es
+    };
     SurfaceCompMatch {
         id: l.id.clone(),
         name: l.name.clone(),
         base_type: l.base_type.clone(),
         price_div: l.price_div,
         price_label: l.price_label.clone(),
-        proj_es: l.proj_es,
+        proj_es,
         listed_es: l.listed_es,
         ms: l.ms,
         has_horror: l.has_horror,
@@ -1897,6 +2103,23 @@ impl LiveSurfaceValuator {
                         });
                     }
                 }
+                SLOT_AMULET => {
+                    let key = StratumKey {
+                        minion_skills: l.minion_skills.min(3),
+                        spell_skills: l.spell_skills.min(3),
+                        melee_skills: l.melee_skills.min(3),
+                        proj_skills: l.proj_skills.min(3),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.spirit.max(l.proj_es),
+                        eff_res: listing_eff_score_for_slot(l, SLOT_AMULET),
+                        price_div: l.price_div,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
                 _ => {}
             }
         }
@@ -1916,16 +2139,18 @@ impl LiveSurfaceValuator {
                     SLOT_FOCUS => 160.0,
                     SLOT_HELMET => 220.0,
                     SLOT_BODY => 750.0,
+                    SLOT_AMULET => 0.0,
                     _ => 150.0,
                 };
                 stratum_min_es.insert(*key, pts[lo_idx].proj_es.max(floor_anchor));
             }
-            // Compute empirical log-price slope across ES from lower third vs upper third of stratum
-            let max_es_slope = match slot_id {
-                SLOT_FOCUS => 0.018,
-                SLOT_HELMET => 0.020,
-                SLOT_BODY => 0.024,
-                _ => 0.015,
+            // Compute empirical log-price slope across ES (or Spirit on Amulets) from lower third vs upper third
+            let (min_es_slope, max_es_slope, default_es_slope, min_d_es) = match slot_id {
+                SLOT_FOCUS => (0.002, 0.018, 0.006, 20.0),
+                SLOT_HELMET => (0.002, 0.020, 0.006, 20.0),
+                SLOT_BODY => (0.002, 0.024, 0.006, 20.0),
+                SLOT_AMULET => (0.008, 0.065, 0.028, 12.0),
+                _ => (0.002, 0.015, 0.006, 20.0),
             };
             if pts.len() >= 8 {
                 let third = pts.len() / 3;
@@ -1943,21 +2168,20 @@ impl LiveSurfaceValuator {
                     .collect();
                 let (_, lo_p) = robust_weighted_quantiles(&lo_pw);
                 let (_, hi_p) = robust_weighted_quantiles(&hi_pw);
-                let d_es = (hi_es - lo_es).max(20.0);
+                let d_es = (hi_es - lo_es).max(min_d_es);
                 if lo_p > 0.05 && hi_p > lo_p {
-                    let slope = ((hi_p / lo_p).ln() / d_es).clamp(0.002, max_es_slope);
+                    let slope = ((hi_p / lo_p).ln() / d_es).clamp(min_es_slope, max_es_slope);
                     stratum_es_slope.insert(*key, slope);
                 } else {
-                    stratum_es_slope.insert(*key, 0.006);
+                    stratum_es_slope.insert(*key, default_es_slope);
                 }
             } else {
-                stratum_es_slope.insert(*key, 0.006);
+                stratum_es_slope.insert(*key, default_es_slope);
             }
 
-            // For Focus, Helmet (INT), and Body Armour (INT), also compute empirical log-price slope
-            // across suffix quality (`eff_res`) inside the upper half of ES so finished 2-3 suffix
-            // items cleanly outprice 0-1 suffix items.
-            if matches!(slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET) {
+            // For Focus, Helmet (INT), Body Armour (INT), and Amulet, also compute empirical log-price slope
+            // across suffix/secondary quality (`eff_res`) inside the upper half so finished items outprice junk.
+            if matches!(slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET | SLOT_AMULET) {
                 if pts.len() >= 10 {
                     let mut hi_slice: Vec<CompactPoint> = pts[pts.len() / 2..].to_vec();
                     hi_slice.sort_by(|a, b| a.eff_res.total_cmp(&b.eff_res));
@@ -2175,6 +2399,7 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => meta.base_ar == 0 && meta.base_ev == 0,
             SLOT_FOCUS => true,
             SLOT_BODY => meta.base_ar == 0 && meta.base_ev == 0,
+            SLOT_AMULET => true,
             _ => false,
         }
     }
@@ -2186,6 +2411,9 @@ impl LiveSurfaceValuator {
             (
                 std::cmp::Reverse(k.minion_skills),
                 std::cmp::Reverse(k.spell_skills),
+                std::cmp::Reverse(k.melee_skills),
+                std::cmp::Reverse(k.proj_skills),
+                std::cmp::Reverse(k.spirit_tier),
                 std::cmp::Reverse(k.sockets),
                 std::cmp::Reverse(k.ms_tier),
                 std::cmp::Reverse(k.has_horror),
@@ -2223,6 +2451,26 @@ impl LiveSurfaceValuator {
                     1 => "Pure ES · 45-54 Spirit".into(),
                     _ => "Pure ES (No Spirit)".into(),
                 },
+                SLOT_AMULET => {
+                    let mut parts: Vec<String> = Vec::new();
+                    if k.minion_skills > 0 {
+                        parts.push(format!("+{} Minion", k.minion_skills));
+                    }
+                    if k.spell_skills > 0 {
+                        parts.push(format!("+{} Spell", k.spell_skills));
+                    }
+                    if k.melee_skills > 0 {
+                        parts.push(format!("+{} Melee", k.melee_skills));
+                    }
+                    if k.proj_skills > 0 {
+                        parts.push(format!("+{} Proj", k.proj_skills));
+                    }
+                    if parts.is_empty() {
+                        "0 Skill (Spirit)".into()
+                    } else {
+                        parts.join(" · ")
+                    }
+                }
                 _ => format!("{}S", k.sockets),
             };
             out.push(StratumSummary {
@@ -2240,7 +2488,6 @@ impl LiveSurfaceValuator {
     /// Extract normalized slot-aware stats from a solver `CraftState` + `ItemMeta`.
     #[inline]
     fn extract_state_stats(st: &CraftState, meta: &ItemMeta) -> ExtractedStateStats {
-        let proj_es = projected_es(st, meta, false) as f64;
         let has_horror = st.has_horror();
         let flg = st.flags_union();
         let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
@@ -2250,6 +2497,9 @@ impl LiveSurfaceValuator {
         let mut minion_skills = 0u8;
         let mut spell_skills = 0u8;
         let mut melee_skills = 0u8;
+        let mut proj_skills = 0u8;
+        let mut pct_max_es = 0.0f64;
+        let mut flat_es = 0.0f64;
         let mut ele_res = 0.0f64;
         let mut chaos_res = 0.0f64;
         let mut int_attr = 0.0f64;
@@ -2274,6 +2524,9 @@ impl LiveSurfaceValuator {
                 FAM_MINION => minion_skills = minion_skills.max((mod_val(m).min(5) as u8).max(1)),
                 FAM_SPELL_LVL => spell_skills = spell_skills.max((mod_val(m).min(5) as u8).max(1)),
                 FAM_MELEE_LVL => melee_skills = melee_skills.max((mod_val(m).min(5) as u8).max(1)),
+                FAM_PROJ_LVL => proj_skills = proj_skills.max((mod_val(m).min(5) as u8).max(1)),
+                FAM_PCT_ES => pct_max_es += v,
+                FAM_FLAT_ES => flat_es += v,
                 FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => ele_res += v,
                 FAM_GOOD_CHAOS_RES => chaos_res += v,
                 FAM_DESEC_S => {
@@ -2297,6 +2550,24 @@ impl LiveSurfaceValuator {
                 _ => {}
             }
         }
+
+        // On Amulets, include implicit bonuses (e.g. Solar Amulet +10..15 Spirit, Gold Amulet Rarity)
+        if meta.slot_id == SLOT_AMULET {
+            spirit += meta.extra_bonus[5].max(0.0);
+            ele_res += meta.extra_bonus[9].max(0.0);
+            chaos_res += meta.extra_bonus[10].max(0.0);
+            int_attr += meta.extra_bonus[11].max(0.0);
+            rarity += meta.extra_bonus[12].max(0.0);
+            cast_speed += meta.extra_bonus[7].max(0.0);
+            crit_score += meta.extra_bonus[22].max(0.0) + meta.extra_bonus[23].max(0.0);
+            pct_max_es += meta.extra_bonus[0].max(0.0);
+        }
+
+        let proj_es = if meta.slot_id == SLOT_AMULET {
+            spirit
+        } else {
+            projected_es(st, meta, false) as f64
+        };
 
         let eff_res = match meta.slot_id {
             SLOT_FOCUS => compute_focus_suffix_score(
@@ -2334,6 +2605,16 @@ impl LiveSurfaceValuator {
                 es_recharge,
                 has_cb,
             ),
+            SLOT_AMULET => compute_amulet_suffix_score(
+                pct_max_es,
+                ele_res,
+                chaos_res,
+                int_attr,
+                rarity,
+                cast_speed,
+                crit_score,
+                flat_es,
+            ),
             _ => compute_boots_suffix_score(
                 ele_res,
                 chaos_res,
@@ -2344,12 +2625,15 @@ impl LiveSurfaceValuator {
             ),
         };
 
+        let skill_cap = if meta.slot_id == SLOT_AMULET { 3 } else { 2 };
         ExtractedStateStats {
             proj_es,
             ms_tier: bucket_ms(ms),
             has_horror,
-            minion_skills: minion_skills.min(2),
-            spell_skills: spell_skills.min(2),
+            minion_skills: minion_skills.min(skill_cap),
+            spell_skills: spell_skills.min(skill_cap),
+            melee_skills: melee_skills.min(skill_cap),
+            proj_skills: proj_skills.min(skill_cap),
             spirit_tier: bucket_spirit(spirit),
             eff_res,
             fractured,
@@ -2369,6 +2653,7 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => 180.0,
             SLOT_HELMET => 260.0,
             SLOT_BODY => 800.0,
+            SLOT_AMULET => 0.0,
             _ => 170.0,
         };
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
@@ -2380,6 +2665,7 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => ((query_es * 0.09).max(26.0), (query_es * 0.18).max(52.0)),
             SLOT_HELMET => ((query_es * 0.08).max(32.0), (query_es * 0.16).max(65.0)),
             SLOT_BODY => ((query_es * 0.06).max(50.0), (query_es * 0.14).max(120.0)),
+            SLOT_AMULET => (14.0, 28.0),
             _ => ((query_es * 0.14).max(32.0), (query_es * 0.25).max(65.0)),
         };
 
@@ -2414,6 +2700,7 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => (26.0, 28.0, 0.95),
             SLOT_BODY => (32.0, 32.0, 0.90),
             SLOT_GLOVES => (34.0, 44.0, 0.50),
+            SLOT_AMULET => (10.0, 34.0, 0.75),
             _ => (28.0, 48.0, 0.45),
         };
 
@@ -2447,7 +2734,7 @@ impl LiveSurfaceValuator {
             }
             wn += 1;
         }
-        let w_floor = if self.slot_id == SLOT_FOCUS {
+        let w_floor = if matches!(self.slot_id, SLOT_FOCUS | SLOT_AMULET) {
             max_w * 0.05
         } else {
             0.0
@@ -2455,12 +2742,18 @@ impl LiveSurfaceValuator {
         let mut sum_w = 0.0f64;
         let mut mean_es = 0.0f64;
         let mut mean_res = 0.0f64;
+        let mut active = [(0.0f64, 0.0f64); 64];
+        let mut an = 0usize;
         for i in 0..wn {
             let w = weighted[i].1;
             if w >= w_floor {
                 sum_w += w;
                 mean_es += w * pts_es[i];
                 mean_res += w * pts_res[i];
+                if an < active.len() {
+                    active[an] = weighted[i];
+                    an += 1;
+                }
             }
         }
         if sum_w > 0.0 {
@@ -2470,28 +2763,40 @@ impl LiveSurfaceValuator {
 
         let (mut q_fast, mut q_fair) = if self.slot_id == SLOT_FOCUS {
             robust_weighted_quantiles_cfg(&weighted[..wn], true, 0.46)
+        } else if self.slot_id == SLOT_AMULET && an >= 1 {
+            robust_weighted_quantiles_cfg(&active[..an], false, 0.42)
         } else if self.slot_id == SLOT_BOOTS {
             robust_weighted_quantiles_cfg(&weighted[..wn], false, 0.50)
         } else {
             robust_weighted_quantiles(&weighted[..wn])
         };
 
-        // Smooth empirical ES extrapolation when query_es differs from neighbor centroid.
+        // Smooth empirical ES (or Spirit on Amulet) extrapolation when query_es differs from neighbor centroid.
         // Inside the observed slice `[slice_min_es..slice_max_es]`, the Gaussian ES kernel already
         // centers weights on `query_es`, so dampen residual negative centroid drift to avoid
         // double-discounting lower-boundary items (e.g. 184-198 ES Boots when listings start at 184 ES).
-        let slope = *self.stratum_es_slope.get(&key).unwrap_or(&0.006);
-        let es_delta = (query_es - mean_es).clamp(-80.0, 90.0);
-        let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
-        let eff_slope = if inside_slice && es_delta < 0.0 {
-            slope * 0.35
+        let default_slope = if self.slot_id == SLOT_AMULET { 0.028 } else { 0.006 };
+        let slope = *self.stratum_es_slope.get(&key).unwrap_or(&default_slope);
+        let (es_delta, es_mult) = if self.slot_id == SLOT_AMULET {
+            let d = (query_es - mean_es).clamp(-45.0, 45.0);
+            (d, (slope * d).exp().clamp(0.35, 2.50))
         } else {
-            slope
+            let d = (query_es - mean_es).clamp(-80.0, 90.0);
+            let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+            let eff_slope = if inside_slice && d < 0.0 {
+                slope * 0.35
+            } else {
+                slope
+            };
+            (d, (eff_slope * d).exp().clamp(0.55, 1.85))
         };
-        let es_mult = (eff_slope * es_delta).exp().clamp(0.55, 1.85);
+        let _ = es_delta;
 
-        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus/Helmet/Body empirical log-slope!)
-        let res_mult = if matches!(self.slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET) {
+        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus/Helmet/Body/Amulet empirical log-slope!)
+        let res_mult = if matches!(
+            self.slot_id,
+            SLOT_FOCUS | SLOT_BODY | SLOT_HELMET | SLOT_AMULET
+        ) {
             let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
             let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
             (r_slope * res_delta).exp().clamp(0.45, 2.20)
@@ -2500,10 +2805,22 @@ impl LiveSurfaceValuator {
             (1.0 + 0.0040 * res_delta).clamp(0.75, 1.35)
         };
 
-        // Smooth sub-min-ES decay when item lacks ES prefixes
+        // Smooth sub-min-ES (or sub-min-Spirit on Amulets) decay when item lacks primary prefix
         let low_es_mult = if proj_es < min_es_anchor && min_es_anchor > 1.0 {
-            let exp = if self.slot_id == SLOT_GLOVES { 2.0 } else { 2.5 };
-            (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp)
+            if self.slot_id == SLOT_AMULET {
+                let has_skill = key.minion_skills > 0
+                    || key.spell_skills > 0
+                    || key.melee_skills > 0
+                    || key.proj_skills > 0;
+                if has_skill {
+                    (proj_es / min_es_anchor).clamp(0.30, 1.0).powf(1.2)
+                } else {
+                    (proj_es / min_es_anchor).clamp(0.10, 1.0).powf(2.2)
+                }
+            } else {
+                let exp = if self.slot_id == SLOT_GLOVES { 2.0 } else { 2.5 };
+                (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp)
+            }
         } else {
             1.0
         };
@@ -2873,6 +3190,119 @@ impl LiveSurfaceValuator {
         (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
+    fn eval_amulet_state(&self, s: ExtractedStateStats) -> (f64, f64) {
+        let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
+            minion_skills: m,
+            spell_skills: sp,
+            melee_skills: me,
+            proj_skills: pr,
+            ..Default::default()
+        };
+        let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
+        let max_skill = s
+            .minion_skills
+            .max(s.spell_skills)
+            .max(s.melee_skills)
+            .max(s.proj_skills);
+
+        let eval_matching_plus3 = || -> Option<(f64, f64)> {
+            let mut best: Option<(f64, f64)> = None;
+            let candidates = [
+                (s.minion_skills > 0, mk(3, 0, 0, 0)),
+                (s.spell_skills > 0, mk(0, 3, 0, 0)),
+                (s.melee_skills > 0, mk(0, 0, 3, 0)),
+                (s.proj_skills > 0, mk(0, 0, 0, 3)),
+            ];
+            for (active, k3) in candidates {
+                if active && let Some(v) = self.eval_in_stratum(k3, s.proj_es, s.eff_res) {
+                    best = Some(match best {
+                        Some((bf, bm)) if bm >= v.1 => (bf, bm),
+                        _ => v,
+                    });
+                }
+            }
+            best
+        };
+
+        let (mut q_fast, mut q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                .unwrap_or((0.0, 0.0))
+        } else if max_skill >= 3 {
+            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                .or_else(eval_matching_plus3)
+                .or_else(|| {
+                    self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
+                        .map(|(f, m)| (f * 2.50, m * 2.50))
+                })
+                .unwrap_or((0.0, 0.0))
+        } else if max_skill == 2 {
+            let p3 = eval_matching_plus3();
+            let p0 = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res);
+            match (p3, p0) {
+                (Some((f3, m3)), Some((f0, m0))) => (
+                    (f3 * 0.35).max(f0 * 1.15).min(f3 * 0.65),
+                    (m3 * 0.35).max(m0 * 1.15).min(m3 * 0.65),
+                ),
+                (Some((f3, m3)), None) => (f3 * 0.35, m3 * 0.35),
+                (None, Some((f0, m0))) => (f0 * 1.35, m0 * 1.35),
+                (None, None) => (0.0, 0.0),
+            }
+        } else if max_skill == 1 {
+            let p3 = eval_matching_plus3();
+            let p0 = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res);
+            match (p3, p0) {
+                (Some((f3, m3)), Some((f0, m0))) => (
+                    (f3 * 0.15).max(f0 * 1.05).min(f3 * 0.35),
+                    (m3 * 0.15).max(m0 * 1.05).min(m3 * 0.35),
+                ),
+                (Some((f3, m3)), None) => (f3 * 0.15, m3 * 0.15),
+                (None, Some((f0, m0))) => (f0 * 1.08, m0 * 1.08),
+                (None, None) => (0.0, 0.0),
+            }
+        } else if let Some(v0) = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res) {
+            v0
+        } else {
+            let fallback = [mk(0, 3, 0, 0), mk(0, 0, 3, 0), mk(3, 0, 0, 0), mk(0, 0, 0, 3)]
+                .into_iter()
+                .filter_map(|k| self.eval_in_stratum(k, s.proj_es, s.eff_res))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match fallback {
+                Some((f, m)) => {
+                    let sp_frac = (s.proj_es / 50.0).clamp(0.05, 1.0);
+                    (f * 0.25 * sp_frac, m * 0.25 * sp_frac)
+                }
+                None => (0.0, 0.0),
+            }
+        };
+
+        // Monotonicity floor: +Skill + Spirit never drops below 0-skill Spirit-only floor
+        if max_skill >= 1
+            && let Some((f0, m0)) = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
+        {
+            let floor_mult = match max_skill {
+                3 => 1.20,
+                2 => 1.08,
+                _ => 1.02,
+            };
+            if q_fair < m0 * floor_mult {
+                q_fair = m0 * floor_mult;
+                q_fast = q_fast.max(f0 * floor_mult);
+            }
+        }
+
+        // Cap +2 strictly below matching +3 even when sparse +2 listings exist
+        if max_skill == 2
+            && let Some((f3, m3)) = eval_matching_plus3()
+            && q_fair > m3 * 0.65
+        {
+            let scale = (m3 * 0.65) / q_fair.max(1e-6);
+            q_fair = m3 * 0.65;
+            q_fast = (q_fast * scale).min(f3 * 0.65);
+        }
+
+        (round_surface_div(q_fast), round_surface_div(q_fair))
+    }
+
     /// Return the top `limit` closest live Trade2 listings matching `st`.
     pub fn matching_comps(
         &self,
@@ -2984,6 +3414,37 @@ impl LiveSurfaceValuator {
                     StratumKey::default()
                 }
             }
+            SLOT_AMULET => {
+                let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
+                    minion_skills: m,
+                    spell_skills: sp,
+                    melee_skills: me,
+                    proj_skills: pr,
+                    ..Default::default()
+                };
+                let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
+                if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
+                    direct
+                } else if s.minion_skills > 0
+                    && self.strata.get(&mk(3, 0, 0, 0)).is_some_and(|v| !v.is_empty())
+                {
+                    mk(3, 0, 0, 0)
+                } else if s.spell_skills > 0
+                    && self.strata.get(&mk(0, 3, 0, 0)).is_some_and(|v| !v.is_empty())
+                {
+                    mk(0, 3, 0, 0)
+                } else if s.melee_skills > 0
+                    && self.strata.get(&mk(0, 0, 3, 0)).is_some_and(|v| !v.is_empty())
+                {
+                    mk(0, 0, 3, 0)
+                } else if s.proj_skills > 0
+                    && self.strata.get(&mk(0, 0, 0, 3)).is_some_and(|v| !v.is_empty())
+                {
+                    mk(0, 0, 0, 3)
+                } else {
+                    mk(0, 0, 0, 0)
+                }
+            }
             _ => return Vec::new(),
         };
 
@@ -2994,6 +3455,7 @@ impl LiveSurfaceValuator {
         let (es_bw, res_bw, res_w) = match self.slot_id {
             SLOT_FOCUS => (26.0, 24.0, 0.90),
             SLOT_HELMET => (28.0, 30.0, 0.65),
+            SLOT_AMULET => (10.0, 34.0, 0.60),
             _ => (25.0, 45.0, 0.35),
         };
 
@@ -3039,6 +3501,7 @@ impl LeafValuator for LiveSurfaceValuator {
             SLOT_HELMET => self.eval_helmet_state(s, meta),
             SLOT_FOCUS => self.eval_focus_state(s),
             SLOT_BODY => self.eval_body_state(s, meta),
+            SLOT_AMULET => self.eval_amulet_state(s),
             _ => (0.0, 0.0),
         }
     }
@@ -3051,7 +3514,7 @@ impl LeafValuator for LiveSurfaceValuator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_craft_solver::state::{FAM_FLAT_ES, FAM_HORROR, FAM_PCT_ES, pack_mod};
+    use poe2_craft_solver::state::{FAM_HORROR, pack_mod};
 
     fn make_listing(
         id: &str,
@@ -3081,6 +3544,7 @@ mod tests {
             minion_skills: 0,
             spell_skills: 0,
             melee_skills: 0,
+            proj_skills: 0,
             cast_speed: 0.0,
             atk_speed: 0.0,
             es_recharge: 0.0,
@@ -3133,6 +3597,7 @@ mod tests {
             minion_skills: 0,
             spell_skills: 0,
             melee_skills: 0,
+            proj_skills: 0,
             cast_speed: 0.0,
             atk_speed: 0.0,
             es_recharge: 0.0,
@@ -3195,6 +3660,7 @@ mod tests {
             minion_skills,
             spell_skills,
             melee_skills: 0,
+            proj_skills: 0,
             cast_speed: 0.0,
             atk_speed: 0.0,
             es_recharge,
@@ -3696,6 +4162,7 @@ mod tests {
                 minion_skills: 0,
                 spell_skills: 0,
                 melee_skills: 0,
+                proj_skills: 0,
                 cast_speed: 0.0,
                 atk_speed: 0.0,
                 es_recharge: es_rech,
@@ -3898,6 +4365,7 @@ mod tests {
                 minion_skills: minion,
                 spell_skills: 0,
                 melee_skills: 0,
+                proj_skills: 0,
                 cast_speed: 0.0,
                 atk_speed: 0.0,
                 es_recharge: 0.0,
@@ -4048,6 +4516,409 @@ mod tests {
         assert!(
             pure_comps.iter().all(|c| c.minion_skills == 0),
             "all Pure ES matching_comps must carry minion_skills == 0"
+        );
+    }
+
+    #[test]
+    fn amulet_surface_stratifies_plus3_skills_and_spirit_monotonically() {
+        assert!(is_live_surface_supported("Amulet"));
+        assert!(is_live_surface_supported("amulet"));
+        assert!(is_live_surface_supported("amulets"));
+
+        // 1. Verify query specs: 6 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
+        let specs = amulet_query_specs();
+        assert_eq!(specs.len(), 6);
+        let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "a_spell3_spirit",
+                "a_spell3",
+                "a_melee3",
+                "a_minion3",
+                "a_proj3",
+                "a_spirit45",
+            ]
+        );
+        let allowed_ids: HashSet<&str> = [
+            "explicit.stat_124131830",
+            "fractured.stat_124131830",
+            "explicit.stat_9187492",
+            "fractured.stat_9187492",
+            "explicit.stat_2162097452",
+            "fractured.stat_2162097452",
+            "explicit.stat_1202301673",
+            "fractured.stat_1202301673",
+            "explicit.stat_3981240776",
+            "desecrated.stat_3981240776",
+            "fractured.stat_3981240776",
+        ]
+        .into_iter()
+        .collect();
+        for spec in &specs {
+            assert_eq!(spec.max_fetch, 25, "amulet query {} max_fetch", spec.tag);
+            assert_eq!(spec.body["query"]["status"]["option"], "securable");
+            assert_eq!(spec.body["sort"]["price"], "asc");
+            assert_eq!(
+                spec.body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+                "accessory.amulet"
+            );
+            let mut n_stat_filters = 0usize;
+            if let Some(groups) = spec.body["query"]["stats"].as_array() {
+                for g in groups {
+                    if let Some(fs) = g["filters"].as_array() {
+                        n_stat_filters += fs.len();
+                        for f in fs {
+                            let id = f["id"].as_str().unwrap_or("");
+                            assert!(
+                                allowed_ids.contains(id),
+                                "amulet query {} used unverified stat id '{}'",
+                                spec.tag,
+                                id
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                n_stat_filters > 0 && n_stat_filters <= 4,
+                "amulet query {} has {} stat filters (must be 1..=4)",
+                spec.tag,
+                n_stat_filters
+            );
+        }
+
+        // 2. Verify Trade2 JSON parsing on a Solar Amulet (+15 implicit Spirit + 35 explicit Spirit + +3 Spell + 58% max ES)
+        let solar_entry = serde_json::json!({
+            "id": "amu_solar_1",
+            "item": {
+                "name": "Brimstone Locket",
+                "baseType": "Solar Amulet",
+                "ilvl": 82,
+                "corrupted": false,
+                "implicitMods": [
+                    { "description": "+15 to [Spirit|Spirit]", "domain": "implicit" }
+                ],
+                "explicitMods": [
+                    { "description": "+35 to [Spirit|Spirit]", "domain": "explicit" },
+                    { "description": "58% increased maximum [EnergyShield|Energy Shield]", "domain": "explicit" },
+                    { "description": "+3 to Level of all Spell Skills", "domain": "fractured", "flags": { "fractured": true } },
+                    { "description": "+24% to [Resistances|Chaos Resistance]", "domain": "explicit" },
+                    { "description": "18% increased Cast Speed", "domain": "explicit" }
+                ]
+            },
+            "listing": { "indexed": "2026-12-19T16:00:00Z", "price": { "amount": 32.0, "currency": "divine" } }
+        });
+        let parsed_solar = parse_trade2_surface_entry(&solar_entry, 21.0, 286.0, "a_spell3_spirit")
+            .expect("should parse Solar Amulet");
+        assert_eq!(parsed_solar.spirit, 50.0, "15 implicit + 35 explicit = 50 Spirit");
+        assert_eq!(parsed_solar.proj_es, 50.0, "proj_es carries continuous Spirit axis");
+        assert_eq!(parsed_solar.spell_skills, 3);
+        assert!(parsed_solar.fractured);
+        assert_eq!(parsed_solar.chaos_res, 24.0);
+        assert_eq!(parsed_solar.cast_speed, 18.0);
+        assert!(
+            parsed_solar.eff_res_score > 160.0,
+            "58*1.45 + 24*1.75 + 18*2.20 = 165.7, got {}",
+            parsed_solar.eff_res_score
+        );
+
+        let proj_entry = serde_json::json!({
+            "id": "amu_proj_1",
+            "item": {
+                "name": "Gale Choker",
+                "baseType": "Stellar Amulet",
+                "ilvl": 80,
+                "corrupted": false,
+                "implicitMods": ["+7 to all Attributes"],
+                "explicitMods": [
+                    "+3 to Level of all Projectile Skills",
+                    "+48 to Spirit",
+                    "+42% to Cold Resistance"
+                ]
+            },
+            "listing": { "indexed": "2026-12-19T16:00:00Z", "price": { "amount": 19.0, "currency": "divine" } }
+        });
+        let parsed_proj = parse_trade2_surface_entry(&proj_entry, 21.0, 286.0, "a_proj3")
+            .expect("should parse +3 Projectile Skills Amulet");
+        assert_eq!(parsed_proj.proj_skills, 3);
+        assert_eq!(parsed_proj.spirit, 48.0);
+        assert_eq!(parsed_proj.proj_es, 48.0);
+        assert_eq!(parsed_proj.int_attr, 17.5);
+        assert_eq!(parsed_proj.ele_res, 42.0);
+
+        // 3. Build realistic in-memory Amulet surface covering +3 Spell, +3 Melee, +3 Minion, +3 Proj, and 0-skill Spirit
+        let mk_amu = |id: &str,
+                      minion: u8,
+                      spell: u8,
+                      melee: u8,
+                      proj: u8,
+                      spirit: f64,
+                      pct_max_es: f64,
+                      ele_res: f64,
+                      price: f64,
+                      src: &str| {
+            let eff = compute_amulet_suffix_score(pct_max_es, ele_res, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            SurfaceListing {
+                id: id.into(),
+                name: format!("Amulet {id}"),
+                base_type: if spirit >= 50.0 {
+                    "Solar Amulet".into()
+                } else {
+                    "Amber Amulet".into()
+                },
+                ilvl: 82,
+                sockets: 0,
+                ms: 0,
+                has_horror: false,
+                has_cbf: false,
+                has_chill_imm: false,
+                has_cb_imm: false,
+                listed_es: 0.0,
+                proj_es: spirit,
+                ele_res,
+                chaos_res: 0.0,
+                int_attr: 0.0,
+                rarity: 0.0,
+                minion_skills: minion,
+                spell_skills: spell,
+                melee_skills: melee,
+                proj_skills: proj,
+                cast_speed: 0.0,
+                atk_speed: 0.0,
+                es_recharge: 0.0,
+                crit_score: 0.0,
+                more_spell_dmg: 0.0,
+                flat_atk_dmg: 0.0,
+                spirit,
+                quality: 0,
+                eff_res_score: eff,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                corrupted: false,
+                price_amount: price,
+                price_currency: "divine".into(),
+                price_div: price,
+                price_label: format!("{price:.1}d"),
+                indexed_utc: String::new(),
+                key_stats: format!("+{spirit:.0} Spirit · +{spell}Sp +{melee}Me +{minion}Mn +{proj}Pr"),
+                source_query: src.into(),
+            }
+        };
+
+        let listings = vec![
+            // +3 Spell (0..12 Spirit -> 5..8d, 38..60 Spirit -> 22..48d + snipe & troll outliers)
+            mk_amu("sp_lo1", 0, 3, 0, 0, 0.0, 0.0, 35.0, 5.0, "a_spell3"),
+            mk_amu("sp_lo2", 0, 3, 0, 0, 0.0, 30.0, 40.0, 6.2, "a_spell3"),
+            mk_amu("sp_lo3", 0, 3, 0, 0, 0.0, 45.0, 40.0, 7.5, "a_spell3"),
+            mk_amu("sp_lo4", 0, 3, 0, 0, 12.0, 40.0, 42.0, 9.5, "a_spell3"),
+            mk_amu("sp_hi_snipe", 0, 3, 0, 0, 50.0, 50.0, 40.0, 1.0, "a_spell3_spirit"),
+            mk_amu("sp_hi1", 0, 3, 0, 0, 38.0, 20.0, 35.0, 18.0, "a_spell3_spirit"),
+            mk_amu("sp_hi2", 0, 3, 0, 0, 46.0, 30.0, 40.0, 24.0, "a_spell3_spirit"),
+            mk_amu("sp_hi3", 0, 3, 0, 0, 50.0, 35.0, 42.0, 29.0, "a_spell3_spirit"),
+            mk_amu("sp_hi4", 0, 3, 0, 0, 54.0, 58.0, 45.0, 40.0, "a_spell3_spirit"),
+            mk_amu("sp_hi5", 0, 3, 0, 0, 60.0, 62.0, 45.0, 52.0, "a_spell3_spirit"),
+            mk_amu("sp_hi_troll", 0, 3, 0, 0, 50.0, 50.0, 40.0, 400.0, "a_spell3_spirit"),
+            // +3 Melee
+            mk_amu("me1", 0, 0, 3, 0, 0.0, 0.0, 35.0, 4.0, "a_melee3"),
+            mk_amu("me2", 0, 0, 3, 0, 0.0, 30.0, 40.0, 5.2, "a_melee3"),
+            mk_amu("me3", 0, 0, 3, 0, 35.0, 30.0, 40.0, 13.0, "a_melee3"),
+            mk_amu("me4", 0, 0, 3, 0, 50.0, 40.0, 42.0, 20.0, "a_melee3"),
+            // +3 Minion
+            mk_amu("mn1", 3, 0, 0, 0, 0.0, 0.0, 35.0, 5.5, "a_minion3"),
+            mk_amu("mn2", 3, 0, 0, 0, 0.0, 35.0, 40.0, 7.0, "a_minion3"),
+            mk_amu("mn3", 3, 0, 0, 0, 45.0, 40.0, 40.0, 24.0, "a_minion3"),
+            mk_amu("mn4", 3, 0, 0, 0, 55.0, 50.0, 45.0, 34.0, "a_minion3"),
+            // +3 Proj
+            mk_amu("pr1", 0, 0, 0, 3, 0.0, 0.0, 35.0, 4.5, "a_proj3"),
+            mk_amu("pr2", 0, 0, 0, 3, 0.0, 35.0, 40.0, 6.0, "a_proj3"),
+            mk_amu("pr3", 0, 0, 0, 3, 45.0, 40.0, 40.0, 19.0, "a_proj3"),
+            mk_amu("pr4", 0, 0, 0, 3, 55.0, 50.0, 45.0, 27.0, "a_proj3"),
+            // 0-Skill Spirit 45..62 (fractured/Spirit bases -> 2.5..6.5d)
+            mk_amu("s0_1", 0, 0, 0, 0, 45.0, 0.0, 20.0, 2.5, "a_spirit45"),
+            mk_amu("s0_2", 0, 0, 0, 0, 48.0, 0.0, 30.0, 3.2, "a_spirit45"),
+            mk_amu("s0_3", 0, 0, 0, 0, 50.0, 0.0, 35.0, 3.8, "a_spirit45"),
+            mk_amu("s0_4", 0, 0, 0, 0, 55.0, 30.0, 40.0, 5.0, "a_spirit45"),
+            mk_amu("s0_5", 0, 0, 0, 0, 62.0, 45.0, 40.0, 6.5, "a_spirit45"),
+        ];
+
+        let val = LiveSurfaceValuator::from_listings("Amulet", listings);
+
+        // covers_item: true for all SLOT_AMULET, false for other slots
+        let meta_amu = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        let mut meta_solar = meta_amu;
+        meta_solar.extra_bonus[5] = 15.0; // Solar Amulet +15 Spirit implicit
+        assert!(val.covers_item(&meta_amu), "must cover standard Amulet");
+        assert!(val.covers_item(&meta_solar), "must cover Solar Amulet");
+        assert!(
+            !val.covers_item(&ItemMeta {
+                slot_id: SLOT_BOOTS,
+                sockets: 2,
+                ..ItemMeta::default()
+            }),
+            "must reject non-Amulet slot"
+        );
+
+        // strata_summaries lists all 5 strata cleanly
+        let summaries = val.strata_summaries();
+        let labels: Vec<&str> = summaries.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "+3 Minion",
+                "+3 Spell",
+                "+3 Melee",
+                "+3 Proj",
+                "0 Skill (Spirit)",
+            ]
+        );
+
+        // 4. Evaluate states & verify strict monotonicity:
+        //    +3 Spell + 50 Spirit > +3 Spell + 0 Spirit > 50 Spirit base > 0 Spirit junk
+        let st_spell3_sp50 = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 2, 75, 35, 0), // + 15 implicit Solar = 50 Spirit!
+            pack_mod(0, FAM_PCT_ES, 2, 70, 45, 0),
+            pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, FLG_FRAC),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]);
+        let st_spell3_sp50_no_es = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 2, 75, 35, 0),
+            pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, FLG_FRAC),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]);
+        let st_spell3_sp0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 70, 45, 0),
+            pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]);
+        let st_spell2_sp0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 70, 45, 0),
+            pack_mod(1, FAM_SPELL_LVL, 2, 55, 2, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]);
+        let st_spirit50_base = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 50, FLG_FRAC),
+            pack_mod(1, FAM_GOOD_RES, 3, 50, 32, 0),
+        ]);
+        let st_junk = CraftState::from_slice(&[
+            pack_mod(1, FAM_GOOD_RES, 4, 30, 20, 0),
+        ]);
+
+        let (_, v_sp3_50) = val.eval_state(&st_spell3_sp50, &meta_solar);
+        let (_, v_sp3_50_no_es) = val.eval_state(&st_spell3_sp50_no_es, &meta_solar);
+        let (_, v_sp3_0) = val.eval_state(&st_spell3_sp0, &meta_amu);
+        let (_, v_sp2_0) = val.eval_state(&st_spell2_sp0, &meta_amu);
+        let (_, v_spirit50) = val.eval_state(&st_spirit50_base, &meta_amu);
+        let (_, v_junk) = val.eval_state(&st_junk, &meta_amu);
+
+        assert!(
+            v_sp3_50 > v_sp3_0 + 15.0,
+            "+3 Spell + 50 Spirit ({v_sp3_50:.2}d) must strongly exceed +3 Spell + 0 Spirit ({v_sp3_0:.2}d)"
+        );
+        assert!(
+            v_sp3_50 > v_sp3_50_no_es + 2.0,
+            "+3 Spell + 50 Spirit + 45% Max ES ({v_sp3_50:.2}d) must exceed 0% ES ({v_sp3_50_no_es:.2}d)"
+        );
+        assert!(
+            v_sp3_0 > v_spirit50 + 1.5,
+            "+3 Spell + 0 Spirit ({v_sp3_0:.2}d) must exceed 50 Spirit 0-skill base ({v_spirit50:.2}d)"
+        );
+        assert!(
+            v_spirit50 > v_junk * 5.0 && v_spirit50 >= 2.5,
+            "50 Spirit fractured base ({v_spirit50:.2}d) must strongly exceed 0 Spirit junk ({v_junk:.2}d)"
+        );
+        assert!(
+            v_sp2_0 > v_junk && v_sp2_0 < v_sp3_0 * 0.66,
+            "sparse +2 Spell ({v_sp2_0:.2}d) must fall cleanly below +3 Spell ({v_sp3_0:.2}d) and above junk ({v_junk:.2}d)"
+        );
+
+        // Verify +3 Proj, +3 Melee, and +3 Minion also scale monotonically with Spirit
+        let st_proj3_0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 70, 40, 0),
+            pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let st_proj3_50 = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 70, 40, 0),
+            pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let st_proj3_50_bare = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 50, 0),
+            pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+        ]);
+        let (_, v_pr0) = val.eval_state(&st_proj3_0, &meta_amu);
+        let (_, v_pr50) = val.eval_state(&st_proj3_50, &meta_amu);
+        let (_, v_pr50_bare) = val.eval_state(&st_proj3_50_bare, &meta_amu);
+        assert!(
+            v_pr50 > v_pr0 + 10.0,
+            "+3 Proj + 50 Spirit ({v_pr50:.2}d) must exceed +3 Proj + 0 Spirit ({v_pr0:.2}d)"
+        );
+        assert!(
+            v_pr50 > v_pr50_bare + 5.0 && v_pr50_bare > v_pr0,
+            "finished +3 Proj + 50 Spirit ({v_pr50:.2}d) > bare +3 Proj + 50 Spirit ({v_pr50_bare:.2}d) > +3 Proj + 0 Spirit ({v_pr0:.2}d)"
+        );
+
+        let st_melee3_0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 70, 35, 0),
+            pack_mod(1, FAM_MELEE_LVL, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let st_melee3_50 = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 70, 35, 0),
+            pack_mod(1, FAM_MELEE_LVL, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let (_, v_me0) = val.eval_state(&st_melee3_0, &meta_amu);
+        let (_, v_me50) = val.eval_state(&st_melee3_50, &meta_amu);
+        assert!(
+            v_me50 > v_me0 + 8.0,
+            "+3 Melee + 50 Spirit ({v_me50:.2}d) must exceed +3 Melee + 0 Spirit ({v_me0:.2}d)"
+        );
+
+        let st_minion3_0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 70, 40, 0),
+            pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let st_minion3_50 = CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 70, 40, 0),
+            pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]);
+        let (_, v_mn0) = val.eval_state(&st_minion3_0, &meta_amu);
+        let (_, v_mn50) = val.eval_state(&st_minion3_50, &meta_amu);
+        assert!(
+            v_mn50 > v_mn0 + 10.0,
+            "+3 Minion + 50 Spirit ({v_mn50:.2}d) must exceed +3 Minion + 0 Spirit ({v_mn0:.2}d)"
+        );
+
+        // 5. Verify matching_comps returns stratum-appropriate listings
+        let spell_comps = val.matching_comps(&st_spell3_sp50, &meta_solar, 3);
+        assert!(!spell_comps.is_empty(), "must return +3 Spell comps");
+        assert!(
+            spell_comps.iter().all(|c| c.spell_skills == 3),
+            "all +3 Spell matching_comps must carry spell_skills == 3"
+        );
+        assert!(
+            spell_comps.iter().any(|c| c.proj_es >= 35.0),
+            "closest comps for +3 Spell + 50 Spirit must include high-Spirit comps"
+        );
+        let spirit_comps = val.matching_comps(&st_spirit50_base, &meta_amu, 3);
+        assert!(!spirit_comps.is_empty(), "must return 0-skill Spirit comps");
+        assert!(
+            spirit_comps
+                .iter()
+                .all(|c| c.spell_skills == 0 && c.minion_skills == 0 && c.proj_es >= 45.0),
+            "all 50 Spirit base comps must be 0-skill with >=45 Spirit"
         );
     }
 }
