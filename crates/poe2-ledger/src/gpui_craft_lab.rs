@@ -220,8 +220,9 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 )),
         );
 
-        // Compact secondary analytics row (Top Outcomes + MDP Risk + Attribution)
-        let has_outcomes = selected_move.is_some_and(|m| !m.outcomes.is_empty());
+        // Compact secondary analytics row (Outcomes + MDP Risk + Attribution)
+        let has_outcomes =
+            selected_move.is_some_and(|m| m.kind != "STOP" && !m.outcomes.is_empty());
         if has_outcomes || report.mdp.is_some() || !report.eval_attribution.is_empty() {
             root = root.child(render_compact_analytics(
                 app,
@@ -1338,62 +1339,92 @@ fn render_compact_analytics(
         .flex_wrap()
         .gap(px(12.0));
 
-    // Top Outcome Branches for selected move
-    if let Some(m) = selected_move
-        && !m.outcomes.is_empty()
-    {
-        let mut out_card = div()
-            .flex_1()
-            .min_w(px(280.0))
-            .p(px(12.0))
-            .rounded(px(6.0))
-            .bg(rgb(0x100e12))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(section_kicker("TOP OUTCOMES"));
+    // Top Outcome Branches for selected move (using shared `OutcomeBranch` builder)
+    if let Some(m) = selected_move {
+        let branches = poe2_merchant::build_outcome_branches(m, report.current_value_d);
+        if !branches.is_empty() {
+            let hdr_label = if branches.len() > 1 {
+                "OUTCOMES"
+            } else {
+                "TOP OUTCOMES"
+            };
+            let mut out_card = div()
+                .flex_1()
+                .min_w(px(320.0))
+                .p(px(12.0))
+                .rounded(px(6.0))
+                .bg(rgb(0x100e12))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(section_kicker(hdr_label));
 
-        for o in m.outcomes.iter().take(4) {
-            let p_pct = format!("{:.1}%", o.prob * 100.0);
-            let ev_s = fmt_craft_value(o.ev_from_here_d, cpd);
-            out_card = out_card.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .text_size(px(11.5))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(40.0))
-                                    .font_family("Consolas")
-                                    .text_color(rgb(GOLD))
-                                    .child(p_pct),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(rgb(TEXT_SOFT))
-                                    .child(o.label.clone()),
-                            ),
-                    )
-                    .child(value_with_orb(app, &ev_s, GREEN, 11.5, 13.0)),
-            );
+            for b in branches.iter().take(6) {
+                let p_pct = format!("{:>3.0}%", (b.prob * 100.0).min(100.0));
+                let ev_s = fmt_craft_value(b.ev_d, cpd);
+                let ev_col = if b.is_hit { GREEN } else { AMBER };
+                let next_str = if b.next_steps.is_empty() {
+                    "Sell As-Is".to_string()
+                } else {
+                    b.next_steps.join(" -> ")
+                };
+                out_card = out_card.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .text_size(px(11.5))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .w(px(36.0))
+                                                .font_family("Consolas")
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(GOLD))
+                                                .child(p_pct),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(rgb(TEXT))
+                                                .child(b.outcome.clone()),
+                                        ),
+                                )
+                                .child(value_with_orb(app, &ev_s, ev_col, 11.5, 13.0)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pl(px(42.0))
+                                .text_size(px(10.5))
+                                .text_color(rgb(CYAN))
+                                .child(format!("Next: {next_str}")),
+                        ),
+                );
+            }
+            row = row.child(out_card);
         }
-        row = row.child(out_card);
     }
 
     // MDP Risk Summary + Attribution Chips

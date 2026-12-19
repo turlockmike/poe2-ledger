@@ -16,10 +16,10 @@ use poe2_craft_solver::{
 };
 use poe2_merchant::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, LIVE_SURFACE_TTL_SECS,
-    LiveSurfaceValuator, StratumSummary, SurfaceCompMatch, append_history_record,
+    LiveSurfaceValuator, OutcomeBranch, StratumSummary, SurfaceCompMatch, append_history_record,
     craft_history_path, format_listable_price, hash_item_text, is_craftable_clipboard_item,
     is_live_surface_supported, live_surface_path, load_fresh_live_surface, load_live_surface,
-    warm_slot_surface,
+    summarize_move_outcomes, warm_slot_surface,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -131,6 +131,8 @@ pub struct AdviseReport {
     pub list_fast_div: f64,
     pub hit_summary: String,
     pub miss_summary: String,
+    #[serde(default)]
+    pub branches: Vec<OutcomeBranch>,
     pub live_comps: Vec<SurfaceCompMatch>,
     pub alternatives: Vec<AdviseAlternative>,
     pub engine: String,
@@ -367,92 +369,14 @@ fn summarize_hit_miss(
     sell_as_is_d: f64,
     cpd: f64,
     sockets: u8,
-) -> (Vec<String>, String, String) {
-    let mut plan_steps = vec![if mv.target_mod_text.is_empty() {
-        format!("{} [{}]", mv.short_name, mv.badge)
-    } else {
-        format!("{} -> {}", mv.short_name, mv.target_mod_text)
-    }];
-
-    if mv.kind == "STOP" || mv.outcomes.is_empty() {
-        return (plan_steps, String::new(), String::new());
-    }
-
-    let mut sorted = mv.outcomes.clone();
-    sorted.sort_by(|a, b| b.ev_from_here_d.total_cmp(&a.ev_from_here_d));
-
-    let best = &sorted[0];
-    if !best.next_best.is_empty() && best.next_best != "STOP" {
-        plan_steps.push(best.next_best.clone());
-    } else if !mv.next_step_short.is_empty() {
-        plan_steps.push(mv.next_step_short.clone());
-    }
-    if plan_steps.len() < 3 {
-        plan_steps.push(format!(
-            "STOP & LIST (Q20 + {}× Greater Iron)",
-            sockets.max(1)
-        ));
-    }
-
-    // Partition outcomes into HIT (ev >= max(sell_as_is_d, median_ev)) vs MISS
-    let threshold = mv.ev_d.max(sell_as_is_d);
-    let mut hit_p = 0.0f64;
-    let mut hit_ev_sum = 0.0f64;
-    let mut hit_es_max = 0i32;
-    let mut hit_next = String::new();
-
-    let mut miss_p = 0.0f64;
-    let mut miss_ev_sum = 0.0f64;
-    let mut miss_next = String::new();
-
-    for o in &sorted {
-        if o.ev_from_here_d >= threshold - 0.05 || hit_p == 0.0 {
-            hit_p += o.prob;
-            hit_ev_sum += o.prob * o.ev_from_here_d;
-            hit_es_max = hit_es_max.max(o.es_proj);
-            if hit_next.is_empty() {
-                hit_next = o.next_best.clone();
-            }
-        } else {
-            miss_p += o.prob;
-            miss_ev_sum += o.prob * o.ev_from_here_d;
-            if miss_next.is_empty() {
-                miss_next = o.next_best.clone();
-            }
-        }
-    }
-
-    let hit_summary = if hit_p > 0.0 {
-        let avg_hit = hit_ev_sum / hit_p;
-        let es_part = if hit_es_max > 0 {
-            format!(" (~{hit_es_max} ES)")
-        } else {
-            String::new()
-        };
-        format!(
-            "{:.0}% -> EV {}{} | next: {}",
-            (hit_p * 100.0).min(100.0),
-            fmt_val(avg_hit, cpd),
-            es_part,
-            if hit_next.is_empty() { "STOP" } else { &hit_next }
-        )
-    } else {
-        String::new()
-    };
-
-    let miss_summary = if miss_p > 0.005 {
-        let avg_miss = miss_ev_sum / miss_p;
-        format!(
-            "{:.0}% -> EV {} | next: {}",
-            (miss_p * 100.0).min(100.0),
-            fmt_val(avg_miss, cpd),
-            if miss_next.is_empty() { "STOP" } else { &miss_next }
-        )
-    } else {
-        "Deterministic / zero-brick step".into()
-    };
-
-    (plan_steps, hit_summary, miss_summary)
+) -> (Vec<String>, String, String, Vec<OutcomeBranch>) {
+    let summary = summarize_move_outcomes(mv, sell_as_is_d, cpd, sockets);
+    (
+        summary.plan_steps,
+        summary.hit_summary,
+        summary.miss_summary,
+        summary.branches,
+    )
 }
 
 /// Execute `pcb warm-surface`.
@@ -683,8 +607,9 @@ pub fn run_advise(
         net_d,
         hit_summary,
         miss_summary,
+        branches,
     ) = if let Some(mv) = top {
-        let (steps, hit_s, miss_s) =
+        let (steps, hit_s, miss_s, br) =
             summarize_hit_miss(mv, report.current_value_d, cpd, meta.sockets);
         (
             mv.kind.clone(),
@@ -700,6 +625,7 @@ pub fn run_advise(
             mv.gain_d,
             hit_s,
             miss_s,
+            br,
         )
     } else {
         (
@@ -716,6 +642,7 @@ pub fn run_advise(
             0.0,
             String::new(),
             String::new(),
+            Vec::new(),
         )
     };
 
@@ -877,6 +804,7 @@ pub fn run_advise(
         list_fast_div: report.current_floor_q30_d,
         hit_summary,
         miss_summary,
+        branches,
         live_comps,
         alternatives,
         engine: report.engine,
@@ -976,6 +904,32 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         }
         if !a.miss_summary.is_empty() {
             let _ = writeln!(out, "  MISS: {}", a.miss_summary);
+        }
+        if a.branches.len() > 1 {
+            let _ = writeln!(out, "  OUTCOMES:");
+            let max_w = a
+                .branches
+                .iter()
+                .map(|b| b.outcome.chars().count())
+                .max()
+                .unwrap_or(16)
+                .clamp(16, 40);
+            for b in &a.branches {
+                let next_str = if b.next_steps.is_empty() {
+                    "Sell As-Is".to_string()
+                } else {
+                    b.next_steps.join(" -> ")
+                };
+                let _ = writeln!(
+                    out,
+                    "    {:>3.0}%  {:<width$} -> EV {:>6} | Next: {}",
+                    (b.prob * 100.0).min(100.0),
+                    b.outcome,
+                    fmt_val(b.ev_d, cpd),
+                    next_str,
+                    width = max_w
+                );
+            }
         }
     }
 

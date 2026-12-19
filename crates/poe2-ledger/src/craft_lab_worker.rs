@@ -368,10 +368,19 @@ pub fn build_history_record_v2(
                 .outcomes
                 .iter()
                 .max_by(|a, b| a.ev_from_here_d.total_cmp(&b.ev_from_here_d))
-                && !best_o.next_best.is_empty()
-                && best_o.next_best != "STOP"
             {
-                plan_steps.push(best_o.next_best.clone());
+                if !best_o.next_steps.is_empty() {
+                    for s in &best_o.next_steps {
+                        if !s.is_empty()
+                            && !s.eq_ignore_ascii_case("STOP")
+                            && !s.eq_ignore_ascii_case("Sell As-Is")
+                        {
+                            plan_steps.push(s.clone());
+                        }
+                    }
+                } else if !best_o.next_best.is_empty() && best_o.next_best != "STOP" {
+                    plan_steps.push(best_o.next_best.clone());
+                }
             } else if !mv.next_step_short.is_empty() {
                 plan_steps.push(mv.next_step_short.clone());
             }

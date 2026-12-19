@@ -1424,6 +1424,15 @@ pub struct ActionOutcome {
     pub es_proj: i32,
     pub ev_from_here_d: f64,
     pub next_best: String,
+    /// Concise 1-to-2 step continuation plan for this branch (e.g. `["Greater Exalt", "Void Flux"]`).
+    #[serde(default)]
+    pub next_steps: Vec<String>,
+    /// Packed `ModToken` removed from the root item in this branch (when a single mod was removed/replaced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_mod: Option<u64>,
+    /// Packed `ModToken` added to the root item in this branch (when a single mod was added/replaced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_mod: Option<u64>,
 }
 
 /// Raw solver-ranked crafting move prior to visual slot annotation.
@@ -1947,6 +1956,742 @@ pub fn action_label_with_pools(
     }
 }
 
+/// Concise, human-scannable crafting step name preserving critical Omen requirements
+/// (used in per-branch `next_steps` continuations).
+pub fn concise_action_label(
+    st: &CraftState,
+    act: &Action,
+    meta: &ItemMeta,
+    pools: Option<&ModPools>,
+) -> String {
+    let (open_p, open_s) = st.open_ps(meta.slot_id);
+    let (fm35, fm50, bv_nm, bone_nm) = slot_forgemark_names(meta.slot_id);
+    let caps = resolve_caps(meta, pools);
+    match act.kind {
+        ACT_STOP => "Sell As-Is".into(),
+        ACT_UNVEIL_NO_ECHO => "Unveil Desecration".into(),
+        ACT_UNVEIL_ECHO => "Abyssal Echoes + Unveil".into(),
+        ACT_UNVEIL_FM => "Reveal Forgemark".into(),
+        ACT_EXALT_P2 => {
+            let tag = if open_s > 0 { "Sinistral + " } else { "" };
+            if act.grade_perfect {
+                format!("{tag}Greater Exaltation + Perfect Exalt")
+            } else {
+                format!("{tag}Greater Exaltation + Greater Exalt")
+            }
+        }
+        ACT_EXALT_P => {
+            let tag = if open_s > 0 { "Sinistral + " } else { "" };
+            if act.grade_perfect {
+                format!("{tag}Perfect Exalt")
+            } else {
+                format!("{tag}Greater Exalt")
+            }
+        }
+        ACT_EXALT_S2 => {
+            let tag = if open_p > 0 { "Dextral + " } else { "" };
+            if act.grade_perfect {
+                format!("{tag}Greater Exaltation + Perfect Exalt")
+            } else {
+                format!("{tag}Greater Exaltation + Greater Exalt")
+            }
+        }
+        ACT_EXALT_S => {
+            let tag = if open_p > 0 { "Dextral + " } else { "" };
+            if act.grade_perfect {
+                format!("{tag}Perfect Exalt")
+            } else {
+                format!("{tag}Greater Exalt")
+            }
+        }
+        ACT_ESSENCE_RARE => {
+            if let Some(e) = caps.essences.get(act.target_idx.max(0) as usize) {
+                if act.grade_perfect {
+                    if e.side == 0 {
+                        format!("Sinistral Crystallisation + {}", e.name)
+                    } else {
+                        format!("Dextral Crystallisation + {}", e.name)
+                    }
+                } else {
+                    e.name.clone()
+                }
+            } else {
+                "Essence / Alloy".into()
+            }
+        }
+        ACT_ELDRA => {
+            if meta.slot_id == SLOT_AMULET && act.grade_perfect {
+                "Bloodvial of Sevira".into()
+            } else {
+                bv_nm.into()
+            }
+        }
+        ACT_HIDE_1 | ACT_HIDE_S_1 => {
+            let nm = slot_scarlet_fm_name(meta.slot_id);
+            if act.target_idx >= 0 && (act.target_idx as usize) < (st.len as usize) {
+                format!(
+                    "{nm} ({})",
+                    describe_mod_token(st.mods[act.target_idx as usize], meta.slot_id)
+                )
+            } else {
+                nm.into()
+            }
+        }
+        ACT_HIDE_35 | ACT_HIDE_S_35 => {
+            if act.target_idx >= 0 && (act.target_idx as usize) < (st.len as usize) {
+                format!(
+                    "{fm35} ({})",
+                    describe_mod_token(st.mods[act.target_idx as usize], meta.slot_id)
+                )
+            } else {
+                fm35.into()
+            }
+        }
+        ACT_HIDE_50 | ACT_HIDE_S_50 => {
+            if act.target_idx >= 0 && (act.target_idx as usize) < (st.len as usize) {
+                format!(
+                    "{fm50} ({})",
+                    describe_mod_token(st.mods[act.target_idx as usize], meta.slot_id)
+                )
+            } else {
+                fm50.into()
+            }
+        }
+        ACT_RIB_S => {
+            if open_s > 0 && open_p == 0 {
+                bone_nm.into()
+            } else {
+                format!("Dextral Necromancy + {bone_nm}")
+            }
+        }
+        ACT_RIB_P => {
+            if open_p > 0 && open_s == 0 {
+                bone_nm.into()
+            } else {
+                format!("Sinistral Necromancy + {bone_nm}")
+            }
+        }
+        ACT_ANCIENT_RIB_S => {
+            let (_, anc_nm, _) = slot_bone_names(meta.slot_id);
+            if open_s > 0 && open_p == 0 {
+                anc_nm.into()
+            } else {
+                format!("Dextral Necromancy + {anc_nm}")
+            }
+        }
+        ACT_ANCIENT_RIB_P => {
+            let (_, anc_nm, _) = slot_bone_names(meta.slot_id);
+            if open_p > 0 && open_s == 0 {
+                anc_nm.into()
+            } else {
+                format!("Sinistral Necromancy + {anc_nm}")
+            }
+        }
+        ACT_GNAWED_RIB_S => {
+            let (_, _, gn_nm) = slot_bone_names(meta.slot_id);
+            if open_s > 0 && open_p == 0 {
+                gn_nm.into()
+            } else {
+                format!("Dextral Necromancy + {gn_nm}")
+            }
+        }
+        ACT_GNAWED_RIB_P => {
+            let (_, _, gn_nm) = slot_bone_names(meta.slot_id);
+            if open_p > 0 && open_s == 0 {
+                gn_nm.into()
+            } else {
+                format!("Sinistral Necromancy + {gn_nm}")
+            }
+        }
+        ACT_LORD_DESEC => {
+            let (omen_nm, _) = ABYSSAL_LORD_OMENS
+                .get(act.target_idx.max(0) as usize)
+                .copied()
+                .unwrap_or(("Omen of the Sovereign", "Ulaman"));
+            format!("{omen_nm} + {bone_nm}")
+        }
+        ACT_VOID_FLUX => "Void Flux".into(),
+        ACT_BLAZING_FLUX => "Blazing Flux".into(),
+        ACT_CHILLING_FLUX => "Chilling Flux".into(),
+        ACT_CRACKLING_FLUX => "Crackling Flux".into(),
+        ACT_ANNUL_P => "Sinistral Annul".into(),
+        ACT_ANNUL_S => "Dextral Annul".into(),
+        ACT_ANNUL => "Orb of Annulment".into(),
+        ACT_OMEN_LIGHT => "Omen of Light + Annul".into(),
+        ACT_WHITTLE_G => "Whittling + Greater Chaos".into(),
+        ACT_WHITTLE_P => "Whittling + Perfect Chaos".into(),
+        ACT_CHAOS_LOOP | ACT_CHAOS_1C => "Chaos Orb".into(),
+        ACT_FRACTURE => "Fracturing Orb".into(),
+        ACT_ERASURE_P => "Sinistral Erasure".into(),
+        ACT_ERASURE_S => "Dextral Erasure".into(),
+        ACT_UPGRADE_FM => slot_upgrade_fm_names(meta.slot_id).0.into(),
+        ACT_TRANSMUTE => {
+            if act.grade_perfect {
+                "Perfect Transmute".into()
+            } else {
+                "Greater Transmute".into()
+            }
+        }
+        ACT_ALCHEMY => "Orb of Alchemy".into(),
+        ACT_AUGMENT => {
+            if act.grade_perfect {
+                "Perfect Augment".into()
+            } else {
+                "Greater Augment".into()
+            }
+        }
+        ACT_REGAL => {
+            if act.grade_perfect {
+                "Perfect Regal".into()
+            } else {
+                "Greater Regal".into()
+            }
+        }
+        ACT_G_ESSENCE => caps
+            .essences
+            .get(act.target_idx.max(0) as usize)
+            .map_or_else(|| "Greater Essence".into(), |e| e.name.clone()),
+        ACT_CATALYSE_P => {
+            let tag = if open_s > 0 { "Sinistral + " } else { "" };
+            let cat_nm = CATALYST_SPECS
+                .get(act.target_idx.max(0) as usize)
+                .map_or("Catalyst", |&(_, n)| n);
+            format!("{tag}Catalysing Exalt ({cat_nm})")
+        }
+        ACT_CATALYSE_S => {
+            let tag = if open_p > 0 { "Dextral + " } else { "" };
+            let cat_nm = CATALYST_SPECS
+                .get(act.target_idx.max(0) as usize)
+                .map_or("Catalyst", |&(_, n)| n);
+            format!("{tag}Catalysing Exalt ({cat_nm})")
+        }
+        _ => "Sell As-Is".into(),
+    }
+}
+
+/// Human-readable description of a packed solver `ModToken` (including its rolled value when known).
+pub fn describe_mod_token(tok: u64, slot_id: u8) -> String {
+    let f = mod_fam(tok);
+    let v = mod_val(tok);
+    let side = mod_side(tok);
+    match f {
+        FAM_MS => if v > 0 { format!("{v}% Move Speed") } else { "Move Speed".into() },
+        FAM_FLAT_ES => if v > 0 { format!("+{v} Max ES") } else { "Flat ES".into() },
+        FAM_PCT_ES => if v > 0 { format!("{v}% ES") } else { "% ES".into() },
+        FAM_HYB_STUN => if v > 0 { format!("{v}% Hybrid ES/Stun") } else { "Hybrid ES/Stun".into() },
+        FAM_HYB_LIFE => if v > 0 { format!("+{v} Hybrid ES/Life") } else { "Hybrid ES/Life".into() },
+        FAM_HYB_MANA => if v > 0 { format!("+{v} Hybrid ES/Mana") } else { "Hybrid ES/Mana".into() },
+        FAM_MINION => if v > 0 { format!("+{v} Minion Skills") } else { "+Minion Skills".into() },
+        FAM_HORROR => "60% Socket Effect (Horror)".into(),
+        FAM_ELDRA_S => {
+            if slot_id == SLOT_BOOTS {
+                "Cannot be Frozen (Eldra)".into()
+            } else {
+                "Premium Bloodmark".into()
+            }
+        }
+        FAM_ELDRA_DECOMP => "Off-stat Bloodmark".into(),
+        FAM_DESEC_CB => "T1 Desecrated".into(),
+        FAM_DESEC_RES_T1 => if v > 0 { format!("+{v}% Desecrated Res") } else { "T1 Desecrated Res".into() },
+        FAM_DESEC_S => "Mid Desecrated".into(),
+        FAM_GOOD_RES_T1 => if v > 0 { format!("+{v}% Ele Res") } else { "T1 Ele Res".into() },
+        FAM_GOOD_RES => if v > 0 { format!("+{v}% Ele Res") } else { "Ele Res".into() },
+        FAM_GOOD_INT => if v > 0 { format!("+{v} Int") } else { "Int/Attr".into() },
+        FAM_DESEC_VEIL => "Veiled Desecrated Suffix".into(),
+        FAM_DESEC_VEIL_P => "Veiled Desecrated Prefix".into(),
+        FAM_DESEC_VEIL_ANC_S => "Ancient Desecrated Suffix".into(),
+        FAM_DESEC_VEIL_ANC_P => "Ancient Desecrated Prefix".into(),
+        FAM_ELDRA_VEIL => "Veiled Bloodmark".into(),
+        FAM_SEVIRA_VEIL => "Veiled Sevira Bloodmark".into(),
+        FAM_HIDE1_VEIL => "Veiled Forgemark (i1+)".into(),
+        FAM_HIDE35_VEIL => "Veiled Forgemark (i35+)".into(),
+        FAM_HIDE50_VEIL => "Veiled Forgemark (i50+)".into(),
+        FAM_LORD_ULAMAN_VEIL => "Ulaman Desecrated Veil".into(),
+        FAM_LORD_AMANAMU_VEIL => "Amanamu Desecrated Veil".into(),
+        FAM_LORD_KURGAL_VEIL => "Kurgal Desecrated Veil".into(),
+        FAM_FLAT_EV => if v > 0 { format!("+{v} Flat EV") } else { "Flat EV".into() },
+        FAM_PCT_EV => if v > 0 { format!("{v}% EV") } else { "% EV".into() },
+        FAM_FLAT_AR => if v > 0 { format!("+{v} Flat AR") } else { "Flat AR".into() },
+        FAM_PCT_AR => if v > 0 { format!("{v}% AR") } else { "% AR".into() },
+        FAM_GOOD_LIFE => if v > 0 { format!("+{v} Max Life") } else { "Max Life".into() },
+        FAM_GOOD_MANA => if v > 0 { format!("+{v} Max Mana") } else { "Max Mana".into() },
+        FAM_GOOD_SPIRIT => if v > 0 { format!("+{v} Spirit") } else { "Spirit".into() },
+        FAM_CHARM_SLOTS => if v > 0 { format!("+{v} Charm Slot") } else { "+Charm Slot".into() },
+        FAM_SPELL_LVL => if v > 0 { format!("+{v} Spell Skills") } else { "+Spell Skills".into() },
+        FAM_PROJ_LVL => if v > 0 { format!("+{v} Proj Skills") } else { "+Proj Skills".into() },
+        FAM_MELEE_LVL => if v > 0 { format!("+{v} Melee Skills") } else { "+Melee Skills".into() },
+        FAM_SPELL_DMG => if v > 0 { format!("{v}% Spell Dmg") } else { "Spell Dmg".into() },
+        FAM_PHYS_PCT => if v > 0 { format!("{v}% Phys Dmg") } else { "% Phys Dmg".into() },
+        FAM_FLAT_ATK => if v > 0 { format!("+{v} Flat Atk") } else { "Flat Attack".into() },
+        FAM_BOW_PROJ_DMG => if v > 0 { format!("{v}% Proj Dmg") } else { "Proj Dmg".into() },
+        FAM_ATK_SPEED => if v > 0 { format!("{v}% Attack Speed") } else { "Attack Speed".into() },
+        FAM_CAST_SPEED => if v > 0 { format!("{v}% Cast Speed") } else { "Cast Speed".into() },
+        FAM_CRIT_CHANCE => if v > 0 { format!("{v}% Crit Chance") } else { "Crit Chance".into() },
+        FAM_CRIT_MULTI => if v > 0 { format!("{v}% Crit Bonus") } else { "Crit Bonus".into() },
+        FAM_GOOD_CHAOS_RES => if v > 0 { format!("+{v}% Chaos Res") } else { "Chaos Res".into() },
+        FAM_GOOD_RARITY => if v > 0 { format!("{v}% Rarity") } else { "Rarity".into() },
+        FAM_FLAT_ELE => if v > 0 { format!("+{v} Flat Ele") } else { "Flat Ele Dmg".into() },
+        FAM_PCT_AR_ES => if v > 0 { format!("{v}% AR/ES") } else { "% AR/ES".into() },
+        FAM_PCT_EV_ES => if v > 0 { format!("{v}% EV/ES") } else { "% EV/ES".into() },
+        FAM_PCT_AR_EV => if v > 0 { format!("{v}% AR/EV") } else { "% AR/EV".into() },
+        FAM_PCT_AR_EV_ES => if v > 0 { format!("{v}% AR/EV/ES") } else { "% AR/EV/ES".into() },
+        FAM_ES_RECHARGE => if v > 0 { format!("{v}% ES Recharge") } else { "ES Recharge".into() },
+        FAM_DEAD_P => "Low-tier Prefix".into(),
+        FAM_DEAD_S => "Low-tier Suffix".into(),
+        _ => if side == 0 { "Off-stat Prefix".into() } else { "Off-stat Suffix".into() },
+    }
+}
+
+/// Family-level category name (without rolled numbers) for grouped stochastic outcome buckets.
+fn mod_group_name(tok: u64, slot_id: u8) -> Option<&'static str> {
+    match mod_fam(tok) {
+        FAM_MS => Some("Move Speed"),
+        FAM_FLAT_ES => Some("Flat ES"),
+        FAM_PCT_ES => Some("% ES"),
+        FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => Some("Hybrid ES"),
+        FAM_MINION => Some("+Minion"),
+        FAM_HORROR => Some("Horror"),
+        FAM_ELDRA_S => Some(if slot_id == SLOT_BOOTS { "Cannot be Frozen" } else { "Bloodmark" }),
+        FAM_DESEC_CB | FAM_DESEC_RES_T1 => Some("T1 Desecrated"),
+        FAM_DESEC_S => Some("Mid Desecrated"),
+        FAM_GOOD_RES_T1 | FAM_GOOD_RES => Some("Ele Res"),
+        FAM_GOOD_CHAOS_RES => Some("Chaos Res"),
+        FAM_GOOD_INT => Some("Int"),
+        FAM_FLAT_EV | FAM_PCT_EV => Some("Evasion"),
+        FAM_FLAT_AR | FAM_PCT_AR => Some("Armour"),
+        FAM_GOOD_LIFE => Some("Life"),
+        FAM_GOOD_MANA => Some("Mana"),
+        FAM_GOOD_SPIRIT => Some("Spirit"),
+        FAM_CHARM_SLOTS => Some("+Charm"),
+        FAM_SPELL_LVL => Some("+Spell"),
+        FAM_PROJ_LVL => Some("+Proj"),
+        FAM_MELEE_LVL => Some("+Melee"),
+        FAM_SPELL_DMG => Some("Spell Dmg"),
+        FAM_PHYS_PCT | FAM_FLAT_ATK => Some("Phys Dmg"),
+        FAM_BOW_PROJ_DMG => Some("Proj Dmg"),
+        FAM_ATK_SPEED => Some("Atk Speed"),
+        FAM_CAST_SPEED => Some("Cast Speed"),
+        FAM_CRIT_CHANCE | FAM_CRIT_MULTI => Some("Crit"),
+        FAM_GOOD_RARITY => Some("Rarity"),
+        FAM_FLAT_ELE => Some("Flat Ele"),
+        FAM_PCT_AR_ES | FAM_PCT_EV_ES | FAM_PCT_AR_EV | FAM_PCT_AR_EV_ES => Some("Hybrid Def"),
+        FAM_ES_RECHARGE => Some("ES Recharge"),
+        _ => None,
+    }
+}
+
+/// Multiset diff of packed mod tokens between `before` and `after`.
+fn diff_craft_states(before: &CraftState, after: &CraftState) -> (Vec<u64>, Vec<u64>) {
+    let mut matched_after = [false; 6];
+    let mut removed = Vec::new();
+    for i in 0..(before.len as usize) {
+        let bm = before.mods[i];
+        let mut found = false;
+        for (j, ma) in matched_after.iter_mut().enumerate().take(after.len as usize) {
+            if !*ma && after.mods[j] == bm {
+                *ma = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            removed.push(bm);
+        }
+    }
+    let mut added = Vec::new();
+    for (j, &ma) in matched_after.iter().enumerate().take(after.len as usize) {
+        if !ma {
+            added.push(after.mods[j]);
+        }
+    }
+    (removed, added)
+}
+
+fn describe_single_transition(
+    act: &Action,
+    removed: &[u64],
+    added: &[u64],
+    meta: &ItemMeta,
+) -> String {
+    match act.kind {
+        ACT_ANNUL | ACT_ANNUL_P | ACT_ANNUL_S | ACT_OMEN_LIGHT => {
+            if let Some(&rem) = removed.first() {
+                format!("Removes {}", describe_mod_token(rem, meta.slot_id))
+            } else {
+                "Removes 1 mod".into()
+            }
+        }
+        ACT_FRACTURE => {
+            if let Some(&tok) = added.first().or_else(|| removed.first()) {
+                format!("Fractures {}", describe_mod_token(tok, meta.slot_id))
+            } else {
+                "Fractures 1 mod".into()
+            }
+        }
+        ACT_VOID_FLUX | ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX => {
+            match (removed.first(), added.first()) {
+                (Some(&rem), Some(&add)) => format!(
+                    "Converts {} -> {}",
+                    describe_mod_token(rem, meta.slot_id),
+                    describe_mod_token(add, meta.slot_id)
+                ),
+                _ => "Converts Resistance".into(),
+            }
+        }
+        ACT_UPGRADE_FM => match (removed.first(), added.first()) {
+            (Some(&rem), Some(&add)) => format!(
+                "Upgrades {} -> {}",
+                describe_mod_token(rem, meta.slot_id),
+                describe_mod_token(add, meta.slot_id)
+            ),
+            _ => "Upgrades 1 mod +1 tier".into(),
+        },
+        ACT_ESSENCE_RARE => match (removed.first(), added.first()) {
+            (Some(&rem), Some(&add)) => format!(
+                "Removes {} -> Adds {}",
+                describe_mod_token(rem, meta.slot_id),
+                describe_mod_token(add, meta.slot_id)
+            ),
+            (None, Some(&add)) => format!("Adds {}", describe_mod_token(add, meta.slot_id)),
+            _ => "Applies Essence".into(),
+        },
+        ACT_RIB_P | ACT_RIB_S | ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_P
+        | ACT_GNAWED_RIB_S | ACT_LORD_DESEC => {
+            if let Some(&rem) = removed.first() {
+                format!(
+                    "Removes {} -> Veils Desecrated",
+                    describe_mod_token(rem, meta.slot_id)
+                )
+            } else if let Some(&add) = added.first() {
+                format!("Adds {}", describe_mod_token(add, meta.slot_id))
+            } else {
+                "Adds Desecrated Veil".into()
+            }
+        }
+        ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_1 | ACT_HIDE_S_35 | ACT_HIDE_S_50
+        | ACT_ELDRA => {
+            if let Some(&rem) = removed.first() {
+                format!("Veils {}", describe_mod_token(rem, meta.slot_id))
+            } else {
+                "Applies Forgemark Veil".into()
+            }
+        }
+        _ => {
+            if removed.is_empty() && !added.is_empty() {
+                let names: Vec<String> = added
+                    .iter()
+                    .take(2)
+                    .map(|&m| describe_mod_token(m, meta.slot_id))
+                    .collect();
+                format!("Hits {}", names.join(" + "))
+            } else if !removed.is_empty() && !added.is_empty() {
+                format!(
+                    "Rerolls {} -> {}",
+                    describe_mod_token(removed[0], meta.slot_id),
+                    describe_mod_token(added[0], meta.slot_id)
+                )
+            } else if !removed.is_empty() {
+                format!("Removes {}", describe_mod_token(removed[0], meta.slot_id))
+            } else {
+                "Unchanged".into()
+            }
+        }
+    }
+}
+
+struct RawOutcomeEntry {
+    prob: f64,
+    es_proj: i32,
+    ev_from_here_d: f64,
+    next_best: String,
+    next_steps: Vec<String>,
+    removed: Vec<u64>,
+    added: Vec<u64>,
+}
+
+fn summarize_raw_outcomes(
+    act: &Action,
+    cur_val: f64,
+    meta: &ItemMeta,
+    mut raw: Vec<RawOutcomeEntry>,
+) -> Vec<ActionOutcome> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_by(|a, b| b.ev_from_here_d.total_cmp(&a.ev_from_here_d));
+
+    // Small discrete branching (Annuls, Essences, Fractures, Flux, Bloodvials, Forgemarks):
+    // preserve every individual outcome branch verbatim!
+    if raw.len() <= 6 {
+        return raw
+            .into_iter()
+            .map(|r| {
+                let label = describe_single_transition(act, &r.removed, &r.added, meta);
+                let removed_mod = if r.removed.len() == 1 {
+                    Some(r.removed[0])
+                } else {
+                    None
+                };
+                let added_mod = if r.added.len() == 1 {
+                    Some(r.added[0])
+                } else {
+                    None
+                };
+                ActionOutcome {
+                    prob: (r.prob * 10000.0).round() * 0.0001,
+                    label,
+                    es_proj: r.es_proj,
+                    ev_from_here_d: (r.ev_from_here_d * 100.0).round() * 0.01,
+                    next_best: r.next_best,
+                    next_steps: r.next_steps,
+                    removed_mod,
+                    added_mod,
+                }
+            })
+            .collect();
+    }
+
+    // Large stochastic pool (Exalts, Chaos, Whittling, Erasure, Augment, Regal, Unveil):
+    // partition ALL transitions by `(is_hit_vs_baseline, primary_next_step)` so 100% of
+    // probability mass and exact weighted EV are preserved in 2–5 crisp buckets!
+    struct Bucket {
+        is_hit: bool,
+        primary_next: String,
+        prob: f64,
+        ev_wsum: f64,
+        es_wsum: f64,
+        best_next_prob: f64,
+        next_best: String,
+        next_steps: Vec<String>,
+        fam_weights: Vec<(&'static str, f64)>,
+        member_count: usize,
+        single_removed: Option<u64>,
+        same_removed: bool,
+        single_added: Option<u64>,
+        single_label: Option<String>,
+    }
+
+    let mut buckets: Vec<Bucket> = Vec::new();
+    let mean_ev: f64 = {
+        let p_tot: f64 = raw.iter().map(|r| r.prob).sum();
+        if p_tot > 0.0 {
+            raw.iter().map(|r| r.prob * r.ev_from_here_d).sum::<f64>() / p_tot
+        } else {
+            cur_val
+        }
+    };
+    let ev_spread = raw[0].ev_from_here_d - raw.last().map_or(raw[0].ev_from_here_d, |r| r.ev_from_here_d);
+    let unique_primary_nexts = {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &raw {
+            let p_next = r.next_steps.first().map_or("Sell As-Is", String::as_str);
+            if !seen.contains(&p_next) {
+                seen.push(p_next);
+            }
+        }
+        seen.len()
+    };
+    let all_same_hit_flag = raw
+        .iter()
+        .all(|r| (r.ev_from_here_d >= cur_val - 0.05) == (raw[0].ev_from_here_d >= cur_val - 0.05));
+    // If every transition shares the same `(is_hit, primary_next)` (e.g. an Exalt where every roll
+    // stops and sells as-is), split by value/quality tier so random multi-outcome steps never
+    // collapse into a single "100% deterministic" bucket!
+    let split_by_tier = unique_primary_nexts == 1 && all_same_hit_flag && ev_spread > 0.25;
+
+    for r in &raw {
+        let has_dead_add = !r.added.is_empty()
+            && r.added
+                .iter()
+                .all(|&m| mod_group_name(m, meta.slot_id).is_none());
+        let is_hit = if split_by_tier {
+            !has_dead_add && r.ev_from_here_d >= mean_ev - 0.05
+        } else {
+            r.ev_from_here_d >= cur_val - 0.05
+        };
+        let primary_next = if split_by_tier {
+            if has_dead_add {
+                "__tier_offstat".to_string()
+            } else if r.ev_from_here_d >= mean_ev - 0.05 {
+                "__tier_high".to_string()
+            } else {
+                "__tier_mid".to_string()
+            }
+        } else {
+            r.next_steps
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Sell As-Is".to_string())
+        };
+        let b_idx = if let Some(pos) = buckets
+            .iter()
+            .position(|b| b.is_hit == is_hit && b.primary_next == primary_next)
+        {
+            pos
+        } else {
+            buckets.push(Bucket {
+                is_hit,
+                primary_next: primary_next.clone(),
+                prob: 0.0,
+                ev_wsum: 0.0,
+                es_wsum: 0.0,
+                best_next_prob: -1.0,
+                next_best: r.next_best.clone(),
+                next_steps: r.next_steps.clone(),
+                fam_weights: Vec::new(),
+                member_count: 0,
+                single_removed: if r.removed.len() == 1 {
+                    Some(r.removed[0])
+                } else {
+                    None
+                },
+                same_removed: r.removed.len() == 1,
+                single_added: if r.added.len() == 1 {
+                    Some(r.added[0])
+                } else {
+                    None
+                },
+                single_label: None,
+            });
+            buckets.len() - 1
+        };
+
+        let b = &mut buckets[b_idx];
+        b.prob += r.prob;
+        b.ev_wsum += r.prob * r.ev_from_here_d;
+        b.es_wsum += r.prob * (r.es_proj as f64);
+        b.member_count += 1;
+        if b.member_count == 1 {
+            b.single_label = Some(describe_single_transition(act, &r.removed, &r.added, meta));
+        } else {
+            b.single_label = None;
+            b.single_added = None;
+            if !b.same_removed || r.removed.len() != 1 || b.single_removed != Some(r.removed[0]) {
+                b.same_removed = false;
+                b.single_removed = None;
+            }
+        }
+        if r.prob > b.best_next_prob {
+            b.best_next_prob = r.prob;
+            b.next_best = r.next_best.clone();
+            b.next_steps = r.next_steps.clone();
+        }
+        for &m in &r.added {
+            if let Some(gn) = mod_group_name(m, meta.slot_id) {
+                if let Some(entry) = b.fam_weights.iter_mut().find(|(nm, _)| *nm == gn) {
+                    entry.1 += r.prob;
+                } else {
+                    b.fam_weights.push((gn, r.prob));
+                }
+            }
+        }
+    }
+
+    buckets.sort_by(|a, b| {
+        let eva = if a.prob > 0.0 { a.ev_wsum / a.prob } else { 0.0 };
+        let evb = if b.prob > 0.0 { b.ev_wsum / b.prob } else { 0.0 };
+        evb.total_cmp(&eva)
+    });
+
+    // Cap at 5 crisp buckets by folding lowest-EV tail buckets together without losing prob/EV mass.
+    while buckets.len() > 5 {
+        let tail = buckets.pop().unwrap();
+        if let Some(last) = buckets.last_mut() {
+            last.prob += tail.prob;
+            last.ev_wsum += tail.ev_wsum;
+            last.es_wsum += tail.es_wsum;
+            last.member_count += tail.member_count;
+            last.single_label = None;
+            last.single_added = None;
+            if !last.same_removed || !tail.same_removed || last.single_removed != tail.single_removed
+            {
+                last.same_removed = false;
+                last.single_removed = None;
+            }
+            for (gn, w) in tail.fam_weights {
+                if let Some(entry) = last.fam_weights.iter_mut().find(|(nm, _)| *nm == gn) {
+                    entry.1 += w;
+                } else {
+                    last.fam_weights.push((gn, w));
+                }
+            }
+        }
+    }
+
+    let is_reroll = matches!(
+        act.kind,
+        ACT_WHITTLE_G | ACT_WHITTLE_P | ACT_ERASURE_P | ACT_ERASURE_S | ACT_CHAOS_1C
+    );
+
+    buckets
+        .into_iter()
+        .filter(|b| b.prob > 1e-6)
+        .map(|mut b| {
+            let ev_avg = b.ev_wsum / b.prob;
+            let es_avg = (b.es_wsum / b.prob).round() as i32;
+            let label = if let Some(lbl) = b.single_label {
+                lbl
+            } else {
+                b.fam_weights.sort_by(|x, y| y.1.total_cmp(&x.1));
+                let top_fams: Vec<&str> = b
+                    .fam_weights
+                    .iter()
+                    .filter(|(_, w)| *w >= b.prob * 0.12)
+                    .take(3)
+                    .map(|(nm, _)| *nm)
+                    .collect();
+                let rem_prefix = if b.same_removed {
+                    b.single_removed
+                        .map(|tok| format!("Rerolls {} -> ", describe_mod_token(tok, meta.slot_id)))
+                } else {
+                    None
+                };
+                if let Some(rp) = rem_prefix {
+                    if !b.is_hit && top_fams.is_empty() {
+                        format!("{rp}low-tier brick")
+                    } else if top_fams.is_empty() {
+                        format!("{rp}off-stat roll")
+                    } else if !b.is_hit {
+                        format!("{rp}{} (low tier)", top_fams.join(" / "))
+                    } else {
+                        format!("{rp}{}", top_fams.join(" / "))
+                    }
+                } else if !b.is_hit {
+                    if top_fams.is_empty() {
+                        if is_reroll {
+                            "Hits low-tier brick reroll".into()
+                        } else {
+                            "Hits low-tier / off-stat".into()
+                        }
+                    } else {
+                        format!("Hits low-tier ({})", top_fams.join(" / "))
+                    }
+                } else if top_fams.is_empty() {
+                    if is_reroll {
+                        "Rerolls into off-stat mod".into()
+                    } else {
+                        "Hits off-stat mod".into()
+                    }
+                } else if is_reroll {
+                    format!("Rerolls into {}", top_fams.join(" / "))
+                } else {
+                    format!("Hits {}", top_fams.join(" / "))
+                }
+            };
+            ActionOutcome {
+                prob: (b.prob * 10000.0).round() * 0.0001,
+                label,
+                es_proj: es_avg,
+                ev_from_here_d: (ev_avg * 100.0).round() * 0.01,
+                next_best: b.next_best,
+                next_steps: b.next_steps,
+                removed_mod: if b.same_removed { b.single_removed } else { None },
+                added_mod: b.single_added,
+            }
+        })
+        .collect()
+}
+
 pub fn legal_actions(st: &CraftState, meta: &ItemMeta, pr: &SolverPrices, out: &mut Vec<Action>) {
     legal_actions_with_pools(st, meta, pr, None, out);
 }
@@ -2387,9 +3132,13 @@ pub fn legal_actions_with_pools(
 
         let mut dead_s_idx: i8 = -1;
         let mut dead_s_key: (u8, u16, i16) = (u8::MAX, u16::MAX, i16::MAX);
+        let mut weak_s_idx: i8 = -1;
+        let mut weak_s_key: (i16, u16) = (i16::MAX, u16::MAX);
         let mut has_bv_veil = false;
         let mut dead_p_idx: i8 = -1;
         let mut dead_p_key: (u8, u16, i16) = (u8::MAX, u16::MAX, i16::MAX);
+        let mut weak_p_idx: i8 = -1;
+        let mut weak_p_key: (i16, u16) = (i16::MAX, u16::MAX);
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             let mf = mod_flags(m);
@@ -2401,6 +3150,34 @@ pub fn legal_actions_with_pools(
                 continue;
             }
             if mod_is_good_for_slot(m, meta.slot_id) {
+                // Priority 1 fallback (ONLY used when NO dead mod remains on that side):
+                // allow stacking a Forgemark onto weak T4/T5+ low-tier mods (e.g. T5 +23% Res),
+                // while strictly protecting chase/special families.
+                let mt = mod_tier(m);
+                if mt >= 4
+                    && !matches!(
+                        mfam,
+                        FAM_HORROR
+                            | FAM_MINION
+                            | FAM_MS
+                            | FAM_SPELL_LVL
+                            | FAM_PROJ_LVL
+                            | FAM_MELEE_LVL
+                            | FAM_ELDRA_S
+                            | FAM_CHARM_SLOTS
+                    )
+                {
+                    let wkey = (-(mt as i16), mod_val(m));
+                    if mod_side(m) == 1 {
+                        if weak_s_idx < 0 || wkey < weak_s_key {
+                            weak_s_idx = i as i8;
+                            weak_s_key = wkey;
+                        }
+                    } else if weak_p_idx < 0 || wkey < weak_p_key {
+                        weak_p_idx = i as i8;
+                        weak_p_key = wkey;
+                    }
+                }
                 continue;
             }
             let key = (
@@ -2417,6 +3194,12 @@ pub fn legal_actions_with_pools(
                 dead_p_idx = i as i8;
                 dead_p_key = key;
             }
+        }
+        if dead_s_idx < 0 {
+            dead_s_idx = weak_s_idx;
+        }
+        if dead_p_idx < 0 {
+            dead_p_idx = weak_p_idx;
         }
         if dead_p_idx >= 0 {
             // Scarlet Hide / Vermilion Gold / Crimson Iron (min_ilvl = 1, all ilvls)
@@ -4604,10 +5387,13 @@ pub fn run_expectimax_with_valuator(
                 std_d: None,
                 outcomes: vec![ActionOutcome {
                     prob: 1.0,
-                    label: "Outcome #1".into(),
+                    label: "Sell As-Is".into(),
                     es_proj: projected_es(&root, &meta, false),
                     ev_from_here_d: cur_val,
                     next_best: "STOP".into(),
+                    next_steps: Vec::new(),
+                    removed_mod: None,
+                    added_mod: None,
                 }],
             });
             continue;
@@ -4657,28 +5443,72 @@ pub fn run_expectimax_with_valuator(
         } else {
             Vec::new()
         };
-        let mut outs = Vec::with_capacity(trans.len().min(6));
+        let mut raw_outs: Vec<RawOutcomeEntry> = Vec::with_capacity(trans.len());
+        let mut step2_pbuf = Vec::with_capacity(28);
+        let mut step2_pbuf2 = Vec::with_capacity(28);
+        let mut step2_trans = Vec::with_capacity(32);
         for &(p, ns) in &trans {
             let (sv, sa) = eng.solve(ns, root_next_d);
             ev += p * sv;
             if act.kind == ACT_CHAOS_1C {
                 chaos_pvs.push((p, sv));
             }
-            if outs.len() < 6 {
-                let nb = if sa.kind == ACT_STOP {
-                    "STOP".to_string()
-                } else {
-                    action_label_with_pools(&ns, &sa, &meta, pr, Some(pools))
-                };
-                outs.push(ActionOutcome {
-                    prob: (p * 10000.0).round() * 0.0001,
-                    label: format!("Outcome #{}", outs.len() + 1),
-                    es_proj: projected_es(&ns, &meta, false),
-                    ev_from_here_d: (sv * 100.0).round() * 0.01,
-                    next_best: nb,
-                });
+            let nb = if sa.kind == ACT_STOP {
+                "STOP".to_string()
+            } else {
+                action_label_with_pools(&ns, &sa, &meta, pr, Some(pools))
+            };
+            let mut next_steps: Vec<String> = Vec::with_capacity(2);
+            if sa.kind == ACT_STOP {
+                next_steps.push("Sell As-Is".to_string());
+            } else {
+                next_steps.push(concise_action_label(&ns, &sa, &meta, Some(pools)));
+                // Look up dominant 2nd continuation step (already memoized in `eng.memo`!)
+                if root_next_d >= 1 && (trans.len() <= 8 || p >= 0.03) {
+                    transitions(
+                        &ns,
+                        &sa,
+                        &meta,
+                        pools,
+                        &mut step2_pbuf,
+                        &mut step2_pbuf2,
+                        &mut step2_trans,
+                    );
+                    if !step2_trans.is_empty() {
+                        let d2 = root_next_d.saturating_sub(1);
+                        let mut step2_weights: Vec<(String, f64)> = Vec::new();
+                        for &(p2, ns2) in &step2_trans {
+                            let (_, sa2) = eng.solve(ns2, d2);
+                            if sa2.kind != ACT_STOP {
+                                let lbl2 = concise_action_label(&ns2, &sa2, &meta, Some(pools));
+                                if let Some(e) = step2_weights.iter_mut().find(|(s, _)| *s == lbl2) {
+                                    e.1 += p2;
+                                } else {
+                                    step2_weights.push((lbl2, p2));
+                                }
+                            }
+                        }
+                        step2_weights.sort_by(|a, b| b.1.total_cmp(&a.1));
+                        if let Some((top2, p2_tot)) = step2_weights.first()
+                            && *p2_tot >= 0.20
+                        {
+                            next_steps.push(top2.clone());
+                        }
+                    }
+                }
             }
+            let (removed, added) = diff_craft_states(&root, &ns);
+            raw_outs.push(RawOutcomeEntry {
+                prob: p,
+                es_proj: projected_es(&ns, &meta, false),
+                ev_from_here_d: sv,
+                next_best: nb,
+                next_steps,
+                removed,
+                added,
+            });
         }
+        let outs = summarize_raw_outcomes(&act, cur_val, &meta, raw_outs);
         // D10 fix: On weak/brick clean unfractured, uncrafted, prefix-full 2S i82+ ES Boots (`proj_es < 180`),
         // 1c Chaos Spam is repeatable until hitting a keeper (misses remain equivalent brick bases) —
         // evaluate its exact discounted Bellman EV! (Never apply when high-tier ES prefixes would be lost on miss!)
@@ -5397,10 +6227,13 @@ pub fn run_mdp(
                 std_d: Some(0.0),
                 outcomes: vec![ActionOutcome {
                     prob: 1.0,
-                    label: "Outcome #1".into(),
+                    label: "Sell As-Is".into(),
                     es_proj: projected_es(&states[0], &meta, false),
                     ev_from_here_d: cur_val,
                     next_best: "STOP".into(),
+                    next_steps: Vec::new(),
+                    removed_mod: None,
+                    added_mod: None,
                 }],
             });
             continue;
@@ -5422,24 +6255,51 @@ pub fn run_mdp(
             .max(0.0)
             .sqrt();
 
-        let mut sorted_e = edges.clone();
-        sorted_e.sort_by(|a, b| v[b.1].partial_cmp(&v[a.1]).unwrap_or(Ordering::Equal));
-        let mut outs = Vec::with_capacity(6);
-        for &(p, ns) in sorted_e.iter().take(6) {
-            let nb_act = &adj[ns][pol_idx[ns]].0;
+        let mut raw_outs: Vec<RawOutcomeEntry> = Vec::with_capacity(edges.len());
+        for &(p, ns) in edges {
+            let (nb_act, nb_edges) = &adj[ns][pol_idx[ns]];
             let nb = if nb_act.kind == ACT_STOP {
                 "STOP".to_string()
             } else {
                 action_label_with_pools(&states[ns], nb_act, &meta, pr, Some(pools))
             };
-            outs.push(ActionOutcome {
-                prob: (p * 10000.0).round() * 0.0001,
-                label: format!("Outcome #{}", outs.len() + 1),
+            let mut next_steps: Vec<String> = Vec::with_capacity(2);
+            if nb_act.kind == ACT_STOP {
+                next_steps.push("Sell As-Is".to_string());
+            } else {
+                next_steps.push(concise_action_label(&states[ns], nb_act, &meta, Some(pools)));
+                let mut step2_weights: Vec<(String, f64)> = Vec::new();
+                for &(p2, ns2) in nb_edges {
+                    let nb_act2 = &adj[ns2][pol_idx[ns2]].0;
+                    if nb_act2.kind != ACT_STOP {
+                        let lbl2 =
+                            concise_action_label(&states[ns2], nb_act2, &meta, Some(pools));
+                        if let Some(e) = step2_weights.iter_mut().find(|(s, _)| *s == lbl2) {
+                            e.1 += p2;
+                        } else {
+                            step2_weights.push((lbl2, p2));
+                        }
+                    }
+                }
+                step2_weights.sort_by(|a, b| b.1.total_cmp(&a.1));
+                if let Some((top2, p2_tot)) = step2_weights.first()
+                    && *p2_tot >= 0.20
+                {
+                    next_steps.push(top2.clone());
+                }
+            }
+            let (removed, added) = diff_craft_states(&states[0], &states[ns]);
+            raw_outs.push(RawOutcomeEntry {
+                prob: p,
                 es_proj: projected_es(&states[ns], &meta, false),
-                ev_from_here_d: (v[ns] * 100.0).round() * 0.01,
+                ev_from_here_d: v[ns],
                 next_best: nb,
+                next_steps,
+                removed,
+                added,
             });
         }
+        let outs = summarize_raw_outcomes(act, cur_val, &meta, raw_outs);
         ranked.push(RawRankedLine {
             action: lbl,
             kind: kstr,
@@ -8066,5 +8926,105 @@ Corrupted Blood cannot be inflicted on you\n";
 
         let desec_3p3s = clean_3p3s.with_replaced(1, clean_3p3s.mods[1] | (FLG_DESEC as u64));
         assert_eq!(recommended_search_depth(&desec_3p3s, &bmeta, DEFAULT_SOLVE_DEPTH), 3);
+    }
+
+    #[test]
+    fn test_blood_anthem_stacks_second_incurable_hide_onto_t5_lightning_res() {
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let pr = SolverPrices::test_fixture();
+        let blood_anthem = concat!(
+            "Item Class: Foci\n",
+            "Rarity: Rare\n",
+            "Blood Anthem\n",
+            "Sacred Focus\n",
+            "--------\n",
+            "Quality: +20% (augmented)\n",
+            "Energy Shield: 392 (augmented)\n",
+            "--------\n",
+            "Sockets: S \n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "18% increased Armour, Evasion and Energy Shield (rune)\n",
+            "--------\n",
+            "{ Prefix Modifier \"Indomitable\" (Tier: 2) — Energy Shield }\n",
+            "90(80-91)% increased Energy Shield\n",
+            "{ Prefix Modifier \"Scintillating\" (Tier: 2) — Energy Shield }\n",
+            "+76(74-80) to maximum Energy Shield\n",
+            "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Minion, Gem }\n",
+            "+1 to Level of all Minion Skills\n",
+            "{ Suffix Modifier \"of the Thunderhead\" (Tier: 5) — Elemental, Lightning, Resistance }\n",
+            "+23(21-25)% to Lightning Resistance\n",
+            "{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }\n",
+            "24(24-27)% increased Energy Shield Recharge Rate\n",
+            "{ Suffix Modifier \"of the Skilled\" (Tier: 2) }\n",
+            "30% reduced Attribute Requirements\n",
+        );
+        let parsed = crate::parser::parse_poe2_item(blood_anthem, &pdb).unwrap();
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+
+        // Step 1 (Priority 0): 1st Incurable Hide MUST target dead suffix `30% reduced Attribute Requirements`
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
+        let hide1 = *acts
+            .iter()
+            .find(|a| a.kind == ACT_HIDE_S_35)
+            .expect("1st suffix Incurable Hide must be legal");
+        assert_eq!(
+            mod_fam(st.mods[hide1.target_idx as usize]),
+            FAM_DEAD_S,
+            "Priority 0: 1st Incurable Hide must target dead Attr Req, NEVER T5 Light Res!"
+        );
+
+        // Apply 1st Incurable Hide -> 1 pending Forgemark veil, NO dead suffix left
+        let mut pb1 = Vec::new();
+        let mut pb2 = Vec::new();
+        let mut tr = Vec::new();
+        transitions(&st, &hide1, &meta, &pools, &mut pb1, &mut pb2, &mut tr);
+        assert_eq!(tr.len(), 1);
+        let st1 = tr[0].1;
+
+        // Step 2 (Priority 1 fallback): with NO dead suffix left, 2nd Incurable Hide MUST be legal
+        // targeting weak T5 `+23% Lightning Res`, while T1 `24% ES Recharge` remains untouched!
+        legal_actions_with_pools(&st1, &meta, &pr, Some(&pools), &mut acts);
+        let hide2 = *acts
+            .iter()
+            .find(|a| a.kind == ACT_HIDE_S_35)
+            .expect("2nd stacked suffix Incurable Hide onto T5 Light Res must be legal before Reveal");
+        let tgt2 = st1.mods[hide2.target_idx as usize];
+        assert_eq!(
+            mod_fam(tgt2),
+            FAM_GOOD_RES,
+            "Priority 1 fallback: 2nd Incurable Hide must target T5 +23% Lightning Res"
+        );
+        assert!(mod_tier(tgt2) >= 4, "2nd Hide target must be weak T4/T5+");
+
+        // Apply 2nd Incurable Hide -> 2 pending veils; T1 ES Recharge MUST NOT be offered for a 3rd Hide!
+        transitions(&st1, &hide2, &meta, &pools, &mut pb1, &mut pb2, &mut tr);
+        assert_eq!(tr.len(), 1);
+        let st2 = tr[0].1;
+        legal_actions_with_pools(&st2, &meta, &pr, Some(&pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_HIDE_S_35),
+            "T1 24% ES Recharge must NEVER be eligible for a 3rd Incurable Hide"
+        );
+        let unveil = *acts
+            .iter()
+            .find(|a| a.kind == ACT_UNVEIL_FM)
+            .expect("ACT_UNVEIL_FM must be legal with 2 stacked Forgemark veils");
+        transitions(&st2, &unveil, &meta, &pools, &mut pb1, &mut pb2, &mut tr);
+        assert!(!tr.is_empty(), "Revealing 2 stacked Forgemark veils must produce outcomes");
+        for &(_, post_st) in &tr {
+            let frac_s = (0..(post_st.len as usize))
+                .filter(|&i| {
+                    mod_side(post_st.mods[i]) == 1 && (mod_flags(post_st.mods[i]) & FLG_FRAC) != 0
+                })
+                .count();
+            assert_eq!(
+                frac_s, 2,
+                "Revealing 2 stacked Forgemark veils must lock BOTH suffixes as Fractured"
+            );
+        }
     }
 }

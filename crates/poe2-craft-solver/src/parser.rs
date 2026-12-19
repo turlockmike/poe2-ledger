@@ -3397,8 +3397,16 @@ pub fn short_mod_text(text: &str) -> String {
         s = prefix.to_string();
     }
     let replacements = [
+        ("increased Energy Shield Recharge Rate", "ES Recharge"),
         ("to maximum Energy Shield", "Max ES"),
         ("increased Energy Shield", "ES"),
+        ("increased Cast Speed", "Cast Speed"),
+        ("increased Attack Speed", "Attack Speed"),
+        ("to Level of all Minion Skills", "Minion Skills"),
+        ("to Level of all Spell Skills", "Spell Skills"),
+        ("to Level of all Projectile Skills", "Proj Skills"),
+        ("to Level of all Melee Skills", "Melee Skills"),
+        ("to Level of all Attack Skills", "Attack Skills"),
         ("increased Armour", "Armour"),
         ("increased Evasion Rating", "Evasion"),
         ("increased Movement Speed", "Move Speed"),
@@ -3788,6 +3796,91 @@ pub fn build_visual_plan(
 
     let p_slots = build_side("P", parsed.prefixes(), max_p);
     let s_slots = build_side("S", parsed.suffixes(), max_s);
+
+    // Map each packed ModToken (matching `state_from_parsed` order) to the pasted item's real short text
+    // so outcome branches (Annuls, Essences, Fractures, Whittles, Flux) name the EXACT real mod!
+    let mut tok_extra_fams: HashMap<String, u8> = HashMap::new();
+    let tok_real_texts: Vec<(u64, String, String)> = parsed
+        .mods
+        .iter()
+        .take(6)
+        .map(|pm| {
+            let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut tok_extra_fams);
+            let packed = tok.pack();
+            (
+                packed,
+                short_mod_text(&pm.text),
+                crate::solver::describe_mod_token(packed, meta.slot_id),
+            )
+        })
+        .collect();
+
+    fn resolve_real_mod_text(tok: u64, tok_texts: &[(u64, String, String)]) -> Option<&str> {
+        if let Some((_, txt, _)) = tok_texts.iter().find(|(t, _, _)| *t == tok) {
+            return Some(txt.as_str());
+        }
+        let s = mod_side(tok);
+        let f = mod_fam(tok);
+        let v = mod_val(tok);
+        let flg = mod_flags(tok);
+        if let Some((_, txt, _)) = tok_texts.iter().find(|(t, _, _)| {
+            mod_side(*t) == s && mod_fam(*t) == f && mod_flags(*t) == flg && mod_val(*t) == v
+        }) {
+            return Some(txt.as_str());
+        }
+        tok_texts
+            .iter()
+            .find(|(t, _, _)| mod_side(*t) == s && mod_fam(*t) == f && mod_flags(*t) == flg)
+            .map(|(_, txt, _)| txt.as_str())
+    }
+
+    fn enrich_outcome_labels(
+        outcomes: &[ActionOutcome],
+        tok_texts: &[(u64, String, String)],
+    ) -> Vec<ActionOutcome> {
+        outcomes
+            .iter()
+            .map(|o| {
+                let mut out = o.clone();
+                if let Some(rem) = out.removed_mod
+                    && let Some(real_txt) = resolve_real_mod_text(rem, tok_texts)
+                {
+                    let prefixes = [
+                        "Removes ",
+                        "Fractures ",
+                        "Rerolls ",
+                        "Converts ",
+                        "Upgrades ",
+                        "Veils ",
+                    ];
+                    for verb in prefixes {
+                        if out.label.starts_with(verb) {
+                            if let Some(arrow_pos) = out.label.find(" -> ") {
+                                let rhs = &out.label[arrow_pos..];
+                                out.label = format!("{verb}{real_txt}{rhs}");
+                            } else {
+                                out.label = format!("{verb}{real_txt}");
+                            }
+                            break;
+                        }
+                    }
+                }
+                for step in &mut out.next_steps {
+                    if let (Some(open), Some(close)) = (step.rfind(" ("), step.rfind(')'))
+                        && close > open + 2
+                    {
+                        let inner = &step[(open + 2)..close];
+                        if let Some((_, real_txt, _)) =
+                            tok_texts.iter().find(|(_, _, desc)| desc == inner)
+                        {
+                            *step = format!("{} ({real_txt})", &step[..open]);
+                        }
+                    }
+                }
+                out
+            })
+            .collect()
+    }
     let all_filled: Vec<&VisualModSlot> = p_slots
         .iter()
         .chain(s_slots.iter())
@@ -3824,13 +3917,18 @@ pub fn build_visual_plan(
             .filter(|x| !x.empty && !x.fractured && !x.desecrated && !x.veiled)
             .collect();
         cands.sort_by_key(|x| {
-            (
-                u8::from(x.keep),
-                visual_dead_rank(x),
-                u8::from(x.crafted),
-                x.val,
-                -(parse_tier_num(&x.tier, 9) as i16),
-            )
+            let tier_neg = -(parse_tier_num(&x.tier, 1) as i16);
+            if x.keep {
+                (1u8, 10u8, u8::from(x.crafted), tier_neg, x.val)
+            } else {
+                (
+                    0u8,
+                    visual_dead_rank(x),
+                    u8::from(x.crafted),
+                    x.val as i16,
+                    parse_tier_num(&x.tier, 9) as u16,
+                )
+            }
         });
         cands.first().copied()
     }
@@ -4080,6 +4178,7 @@ pub fn build_visual_plan(
         if k == "STOP" && t_mode == "vendor" {
             action_str = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
         }
+        let enriched_outcomes = enrich_outcome_labels(&ln.outcomes, &tok_real_texts);
         enriched.push(RankedMove {
             action: action_str,
             kind: ln.kind.clone(),
@@ -4095,7 +4194,7 @@ pub fn build_visual_plan(
             target_mod_text: t_txt,
             target_mode: t_mode,
             next_step_short,
-            outcomes: ln.outcomes.clone(),
+            outcomes: enriched_outcomes,
         });
     }
 

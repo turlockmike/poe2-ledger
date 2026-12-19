@@ -12,6 +12,7 @@ pub mod craft_stash;
 pub mod history;
 pub mod live_comps;
 pub mod live_surface;
+pub mod outcomes;
 pub mod paths;
 pub mod playbook;
 pub mod poe2price;
@@ -59,6 +60,9 @@ pub use live_surface::{
     load_fresh_live_surface, load_live_surface, parse_trade2_surface_entry,
     save_live_surface_atomic, warm_boots_int_surface, warm_focus_surface, warm_gloves_int_surface,
     warm_slot_surface,
+};
+pub use outcomes::{
+    MoveOutcomeSummary, OutcomeBranch, build_outcome_branches, summarize_move_outcomes,
 };
 pub use paths::{
     ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME, CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME,
