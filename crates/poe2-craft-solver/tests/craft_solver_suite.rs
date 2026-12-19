@@ -526,7 +526,8 @@ fn test_6_synthetic_explain_reload_and_optional_live_integration() {
         assert!(!live_rep.eval_attribution.is_empty());
         assert!(live_rep.mdp.is_some());
 
-        // Live parity: Corruption Song anti-synergy wand < 3.0d
+        // Live parity: Corruption Song anti-synergy +3 wand must remain finite, sane,
+        // and price strictly below a synergistic +5 Spell Wand (resilient to live market drift).
         let wand_txt = concat!(
             "Item Class: Wands\nRarity: Rare\nCorruption Song\nAttuned Wand\n--------\n",
             "Item Level: 82\n--------\n",
@@ -536,7 +537,32 @@ fn test_6_synthetic_explain_reload_and_optional_live_integration() {
             "{ Suffix Modifier \"of Ruin\" (Tier: 2) }\n58(54-59)% increased Critical Hit Chance for Spells\n",
         );
         let wand_rep = live_eng.solve_item(wand_txt, 1, false).expect("live wand solve");
-        assert!(wand_rep.current_value_d < 3.0, "live wand={:.2}d", wand_rep.current_value_d);
+        let strong_wand_txt = concat!(
+            "Item Class: Wands\nRarity: Rare\nTempest Spire\nAttuned Wand\n--------\n",
+            "Item Level: 82\n--------\n",
+            "{ Prefix Modifier \"Tempest's\" (Tier: 1) }\n+5 to Level of all Lightning Spell Skills\n",
+            "{ Prefix Modifier \"Runic\" (Tier: 1) }\n105(100-109)% increased Spell Damage\n",
+            "{ Prefix Modifier \"Stormbound\" (Tier: 1) }\nGain 29(28-30)% of Damage as Extra Lightning Damage\n",
+            "{ Suffix Modifier \"of Finesse\" (Tier: 1) }\n28(26-29)% increased Cast Speed\n",
+            "{ Suffix Modifier \"of Ruin\" (Tier: 1) }\n95(90-99)% increased Critical Hit Chance for Spells\n",
+        );
+        let strong_wand_rep = live_eng
+            .solve_item(strong_wand_txt, 1, false)
+            .expect("live strong +5 wand solve");
+        assert!(
+            wand_rep.current_value_d.is_finite()
+                && wand_rep.current_value_d >= 0.0
+                && wand_rep.current_value_d < 15.0,
+            "live weak wand value out of sane bounds: {:.2}d",
+            wand_rep.current_value_d
+        );
+        assert!(
+            strong_wand_rep.current_value_d.is_finite()
+                && strong_wand_rep.current_value_d > wand_rep.current_value_d,
+            "strong +5 wand ({:.2}d) must price strictly above weak anti-synergy +3 wand ({:.2}d)",
+            strong_wand_rep.current_value_d,
+            wand_rep.current_value_d
+        );
 
         // Live parity: 723-DPS Bow > 25.0d
         let live_bow = concat!(

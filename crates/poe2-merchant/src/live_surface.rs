@@ -23,8 +23,8 @@ use poe2_craft_solver::state::{
     FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE,
     FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1,
     FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED,
-    FLG_FRAC, ItemMeta, LeafValuator, SLOT_BODY, SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, mod_fam,
-    mod_side, mod_val, projected_es, slot_key_to_id,
+    FLG_FRAC, ItemMeta, LeafValuator, SLOT_BODY, SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
+    mod_fam, mod_side, mod_val, projected_es, slot_key_to_id,
 };
 use poe2_craft_solver::lookup_base;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,7 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
     match slot_key.trim().to_ascii_lowercase().as_str() {
         "boots (int)" | "boots_int" => Some(("Boots (INT)", SLOT_BOOTS)),
         "gloves (int)" | "gloves_int" => Some(("Gloves (INT)", SLOT_GLOVES)),
+        "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
         "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
         "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
         _ => None,
@@ -63,7 +64,7 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
 }
 
 /// True if `slot_key` has a configured Live Trade2 Slot Surface profile
-/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Focus"`, `"Body Armour (INT)"`).
+/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Helmet (INT)"`, `"Focus"`, `"Body Armour (INT)"`).
 pub fn is_live_surface_supported(slot_key: &str) -> bool {
     resolve_supported_surface_slot(slot_key).is_some()
 }
@@ -440,6 +441,31 @@ fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
     ]
 }
 
+fn helmet_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let h = || SurfaceQueryBuilder::new("armour.helmet").pure_int();
+    let minion2 = || serde_json::json!({
+        "type": "count", "value": { "min": 1 },
+        "filters": [
+            { "id": STAT_MINION_LVL_EXP, "value": { "min": 2 } },
+            { "id": STAT_MINION_LVL_DES, "value": { "min": 2 } }
+        ]
+    });
+    let no_minion = || serde_json::json!({
+        "type": "not",
+        "filters": [
+            { "id": STAT_MINION_LVL_EXP },
+            { "id": STAT_MINION_LVL_DES }
+        ]
+    });
+    vec![
+        h().min_es(300).group(minion2()).build("h_m2_es300", 30),
+        h().min_es(450).group(minion2()).build("h_m2_es450", 20),
+        h().min_es(380).group(no_minion()).build("h_es380_noskill", 30),
+        h().min_es(500).group(no_minion()).build("h_es500_noskill", 20),
+        h().min_es(80).sockets(2, None).min_ilvl(80).unfractured().build("h_2s_i80_base", 20),
+    ]
+}
+
 fn body_armour_int_query_specs() -> Vec<SurfaceQuerySpec> {
     let b = || SurfaceQueryBuilder::new("armour.chest").pure_int();
     let spirit = |min_sp: u64| serde_json::json!({
@@ -639,6 +665,7 @@ pub fn parse_trade2_surface_entry(
     let is_pure_es_query = source_query.starts_with("s2_")
         || source_query.starts_with("g1_")
         || source_query.starts_with("g2_")
+        || source_query.starts_with("h_")
         || source_query.starts_with("f_")
         || source_query.starts_with("b_");
     if is_pure_es_query && (listed_ev > 0.0 || listed_ar > 0.0) {
@@ -651,6 +678,13 @@ pub fn parse_trade2_surface_entry(
     let is_gloves = source_query.starts_with("g1_")
         || source_query.starts_with("g2_")
         || bt_low.contains("glove");
+    let is_helmet = source_query.starts_with("h_")
+        || bt_low.contains("tiara")
+        || bt_low.contains("circlet")
+        || bt_low.contains("crown")
+        || bt_low.contains("diadem")
+        || bt_low.contains("veil")
+        || bt_low.contains("mask");
     let is_body = source_query.starts_with("b_")
         || bt_low.contains("robe")
         || bt_low.contains("raiment")
@@ -767,10 +801,6 @@ pub fn parse_trade2_surface_entry(
                     spirit += v;
                     continue;
                 }
-                if low.contains("increased energy shield recharge rate") {
-                    es_recharge += v;
-                    continue;
-                }
                 if low.contains("to maximum energy shield")
                     && !low.contains("increased")
                     && !low.contains("minion")
@@ -854,8 +884,8 @@ pub fn parse_trade2_surface_entry(
 
     // Exact Q20 + sockets * Greater Iron Rune ES projection:
     // - 2S Boots/Gloves: +28% per socket w/ Horror (+56% total) vs +18% per socket w/o Horror (+36% total)
-    // - Focus / 1S Gloves: uncorrupted 0S items project 1 Artificer socket (+18% Greater Iron)
-    let eff_sockets = if is_focus || is_gloves {
+    // - Focus / Gloves / Helmet: uncorrupted 0S items project 1 Artificer socket (+18% Greater Iron)
+    let eff_sockets = if is_focus || is_gloves || is_helmet {
         sockets.max(1)
     } else {
         sockets
@@ -904,6 +934,8 @@ pub fn parse_trade2_surface_entry(
             crit_score,
             more_spell_dmg,
         )
+    } else if is_helmet {
+        compute_helmet_suffix_score(ele_res, chaos_res, int_attr, rarity, es_recharge)
     } else if is_body {
         compute_body_suffix_score(ele_res, chaos_res, int_attr, es_recharge, has_cb_imm)
     } else if is_gloves {
@@ -1047,6 +1079,17 @@ fn compute_focus_suffix_score(
 }
 
 #[inline]
+fn compute_helmet_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    es_recharge: f64,
+) -> f64 {
+    ele_res + 1.80 * chaos_res + 0.95 * int_attr + 1.60 * rarity + 1.20 * es_recharge
+}
+
+#[inline]
 fn compute_body_suffix_score(
     ele_res: f64,
     chaos_res: f64,
@@ -1104,6 +1147,24 @@ pub fn warm_gloves_int_surface(
     warm_slot_surface("Gloves (INT)", league, league_dir, chaos_per_div, ex_per_div, force)
 }
 
+/// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Helmet (INT)"`.
+pub fn warm_helmet_int_surface(
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    force: bool,
+) -> Result<LiveSlotSurface> {
+    warm_slot_surface(
+        "Helmet (INT)",
+        league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        force,
+    )
+}
+
 /// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Focus"`.
 pub fn warm_focus_surface(
     league: &str,
@@ -1126,12 +1187,13 @@ pub fn warm_slot_surface(
 ) -> Result<LiveSlotSurface> {
     let Some((canon_key, slot_id)) = resolve_supported_surface_slot(slot_key) else {
         bail!(
-            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Focus, Body Armour (INT))"
+            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Helmet (INT), Focus, Body Armour (INT))"
         );
     };
     let specs = match slot_id {
         SLOT_BOOTS => boots_int_query_specs(),
         SLOT_GLOVES => gloves_int_query_specs(),
+        SLOT_HELMET => helmet_int_query_specs(),
         SLOT_FOCUS => focus_query_specs(),
         SLOT_BODY => body_armour_int_query_specs(),
         _ => unreachable!(),
@@ -1377,6 +1439,7 @@ pub fn warm_slot_surface(
             let keep = match slot_id {
                 SLOT_BOOTS => old.ms > 0 || old.source_query == "s2_i82_base_floor",
                 SLOT_GLOVES => old.proj_es >= 50.0 || old.source_query == "g2_i80_base_floor",
+                SLOT_HELMET => old.proj_es >= 150.0 || old.source_query == "h_2s_i80_base",
                 SLOT_FOCUS => old.proj_es >= 100.0,
                 _ => true,
             };
@@ -1626,6 +1689,16 @@ pub struct LiveSurfaceValuator {
     stratum_min_es: HashMap<StratumKey, f64>,
 }
 
+#[inline]
+fn round_surface_div(v: f64) -> f64 {
+    let clamped = v.max(0.0);
+    if clamped < 0.1 {
+        (clamped * 1000.0).round() * 0.001
+    } else {
+        (clamped * 100.0).round() * 0.01
+    }
+}
+
 fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8) -> f64 {
     match slot_id {
         SLOT_FOCUS => compute_focus_suffix_score(
@@ -1648,6 +1721,13 @@ fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8) -> f64 {
             l.crit_score,
             l.melee_skills,
             l.flat_atk_dmg,
+        ),
+        SLOT_HELMET => compute_helmet_suffix_score(
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.es_recharge,
         ),
         SLOT_BOOTS => compute_boots_suffix_score(
             l.ele_res,
@@ -1714,9 +1794,7 @@ impl LiveSurfaceValuator {
                             sockets: l.sockets.min(2),
                             ms_tier,
                             has_horror: l.has_horror,
-                            minion_skills: 0,
-                            spell_skills: 0,
-                            spirit_tier: 0,
+                            ..Default::default()
                         };
                         strata.entry(key).or_default().push(CompactPoint {
                             proj_es: l.proj_es,
@@ -1741,11 +1819,8 @@ impl LiveSurfaceValuator {
                     if l.proj_es >= 55.0 {
                         let key = StratumKey {
                             sockets: l.sockets.clamp(1, 2),
-                            ms_tier: 0,
                             has_horror: l.has_horror,
-                            minion_skills: 0,
-                            spell_skills: 0,
-                            spirit_tier: 0,
+                            ..Default::default()
                         };
                         strata.entry(key).or_default().push(CompactPoint {
                             proj_es: l.proj_es,
@@ -1757,14 +1832,35 @@ impl LiveSurfaceValuator {
                         });
                     }
                 }
+                SLOT_HELMET => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 80
+                        && l.sockets >= 2
+                        && (l.source_query == "h_2s_i80_base" || l.proj_es < 220.0)
+                    {
+                        base_prices.push((l.price_div, 1.0));
+                    }
+                    if l.proj_es >= 180.0 {
+                        let key = StratumKey {
+                            minion_skills: l.minion_skills.min(2),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res: listing_eff_score_for_slot(l, SLOT_HELMET),
+                            price_div: l.price_div,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
                 SLOT_FOCUS if l.proj_es >= 100.0 => {
                     let key = StratumKey {
-                        sockets: 0,
-                        ms_tier: 0,
-                        has_horror: false,
                         minion_skills: l.minion_skills.min(2),
                         spell_skills: l.spell_skills.min(2),
-                        spirit_tier: 0,
+                        ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
                         proj_es: l.proj_es,
@@ -1818,6 +1914,7 @@ impl LiveSurfaceValuator {
                 let floor_anchor = match slot_id {
                     SLOT_GLOVES => 75.0,
                     SLOT_FOCUS => 160.0,
+                    SLOT_HELMET => 220.0,
                     SLOT_BODY => 750.0,
                     _ => 150.0,
                 };
@@ -1826,6 +1923,7 @@ impl LiveSurfaceValuator {
             // Compute empirical log-price slope across ES from lower third vs upper third of stratum
             let max_es_slope = match slot_id {
                 SLOT_FOCUS => 0.018,
+                SLOT_HELMET => 0.020,
                 SLOT_BODY => 0.024,
                 _ => 0.015,
             };
@@ -1856,9 +1954,10 @@ impl LiveSurfaceValuator {
                 stratum_es_slope.insert(*key, 0.006);
             }
 
-            // For Focus & Body Armour (INT), also compute empirical log-price slope across suffix quality (`eff_res`)
-            // inside the upper half of ES so finished 2-3 suffix items cleanly outprice 0-1 suffix items.
-            if matches!(slot_id, SLOT_FOCUS | SLOT_BODY) {
+            // For Focus, Helmet (INT), and Body Armour (INT), also compute empirical log-price slope
+            // across suffix quality (`eff_res`) inside the upper half of ES so finished 2-3 suffix
+            // items cleanly outprice 0-1 suffix items.
+            if matches!(slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET) {
                 if pts.len() >= 10 {
                     let mut hi_slice: Vec<CompactPoint> = pts[pts.len() / 2..].to_vec();
                     hi_slice.sort_by(|a, b| a.eff_res.total_cmp(&b.eff_res));
@@ -1906,17 +2005,11 @@ impl LiveSurfaceValuator {
                     sockets: 2,
                     ms_tier: 35,
                     has_horror: true,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..Default::default()
                 };
                 let k_nh = StratumKey {
-                    sockets: 2,
-                    ms_tier: 35,
                     has_horror: false,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..k_h
                 };
                 match (strata.get(&k_h), strata.get(&k_nh)) {
                     (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
@@ -1952,19 +2045,12 @@ impl LiveSurfaceValuator {
             SLOT_GLOVES => {
                 let k_h = StratumKey {
                     sockets: 2,
-                    ms_tier: 0,
                     has_horror: true,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..Default::default()
                 };
                 let k_nh = StratumKey {
-                    sockets: 2,
-                    ms_tier: 0,
                     has_horror: false,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..k_h
                 };
                 match (strata.get(&k_h), strata.get(&k_nh)) {
                     (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
@@ -2004,19 +2090,11 @@ impl LiveSurfaceValuator {
         let one_socket_ratio = if slot_id == SLOT_GLOVES {
             let k2 = StratumKey {
                 sockets: 2,
-                ms_tier: 0,
-                has_horror: false,
-                minion_skills: 0,
-                spell_skills: 0,
-                spirit_tier: 0,
+                ..Default::default()
             };
             let k1 = StratumKey {
                 sockets: 1,
-                ms_tier: 0,
-                has_horror: false,
-                minion_skills: 0,
-                spell_skills: 0,
-                spirit_tier: 0,
+                ..Default::default()
             };
             match (strata.get(&k2), strata.get(&k1)) {
                 (Some(p2), Some(p1)) if p2.len() >= 4 && p1.len() >= 4 => {
@@ -2094,6 +2172,7 @@ impl LiveSurfaceValuator {
         match self.slot_id {
             SLOT_BOOTS => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 2,
             SLOT_GLOVES => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
+            SLOT_HELMET => meta.base_ar == 0 && meta.base_ev == 0,
             SLOT_FOCUS => true,
             SLOT_BODY => meta.base_ar == 0 && meta.base_ev == 0,
             _ => false,
@@ -2129,6 +2208,10 @@ impl LiveSurfaceValuator {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}", k.sockets, h_tag)
                 }
+                SLOT_HELMET => match k.minion_skills {
+                    m if m > 0 => format!("+{m} Minion"),
+                    _ => "Pure ES (0 Minion)".into(),
+                },
                 SLOT_FOCUS => match (k.minion_skills, k.spell_skills) {
                     (m, s) if m > 0 && s > 0 => format!("+{m} Minion · +{s} Spell"),
                     (m, 0) if m > 0 => format!("+{m} Minion"),
@@ -2237,6 +2320,13 @@ impl LiveSurfaceValuator {
                 melee_skills,
                 flat_atk_dmg,
             ),
+            SLOT_HELMET => compute_helmet_suffix_score(
+                ele_res,
+                chaos_res,
+                int_attr,
+                rarity,
+                es_recharge,
+            ),
             SLOT_BODY => compute_body_suffix_score(
                 ele_res,
                 chaos_res,
@@ -2277,6 +2367,7 @@ impl LiveSurfaceValuator {
         let default_anchor = match self.slot_id {
             SLOT_GLOVES => 90.0,
             SLOT_FOCUS => 180.0,
+            SLOT_HELMET => 260.0,
             SLOT_BODY => 800.0,
             _ => 170.0,
         };
@@ -2287,6 +2378,7 @@ impl LiveSurfaceValuator {
         let pos = pts.partition_point(|p| p.proj_es < query_es);
         let (half_band, wide_band) = match self.slot_id {
             SLOT_FOCUS => ((query_es * 0.09).max(26.0), (query_es * 0.18).max(52.0)),
+            SLOT_HELMET => ((query_es * 0.08).max(32.0), (query_es * 0.16).max(65.0)),
             SLOT_BODY => ((query_es * 0.06).max(50.0), (query_es * 0.14).max(120.0)),
             _ => ((query_es * 0.14).max(32.0), (query_es * 0.25).max(65.0)),
         };
@@ -2319,6 +2411,7 @@ impl LiveSurfaceValuator {
 
         let (es_bw, res_bw, res_w_scale) = match self.slot_id {
             SLOT_FOCUS => (22.0, 18.0, 1.45),
+            SLOT_HELMET => (26.0, 28.0, 0.95),
             SLOT_BODY => (32.0, 32.0, 0.90),
             SLOT_GLOVES => (34.0, 44.0, 0.50),
             _ => (28.0, 48.0, 0.45),
@@ -2397,8 +2490,8 @@ impl LiveSurfaceValuator {
         };
         let es_mult = (eff_slope * es_delta).exp().clamp(0.55, 1.85);
 
-        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus empirical log-slope!)
-        let res_mult = if matches!(self.slot_id, SLOT_FOCUS | SLOT_BODY) {
+        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus/Helmet/Body empirical log-slope!)
+        let res_mult = if matches!(self.slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET) {
             let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
             let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
             (r_slope * res_delta).exp().clamp(0.45, 2.20)
@@ -2419,15 +2512,7 @@ impl LiveSurfaceValuator {
         q_fast *= mult;
         q_fair *= mult;
 
-        let round_div = |v: f64| -> f64 {
-            let clamped = v.max(0.0);
-            if clamped < 0.1 {
-                (clamped * 1000.0).round() * 0.001
-            } else {
-                (clamped * 100.0).round() * 0.01
-            }
-        };
-        Some((round_div(q_fast), round_div(q_fair)))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     fn eval_boots_state(&self, s: ExtractedStateStats, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
@@ -2438,20 +2523,14 @@ impl LiveSurfaceValuator {
         if s.ms_tier == 0 {
             if is_clean_base && self.clean_base_floor_div > 0.0 {
                 let base_v = self.clean_base_floor_div;
-                return (
-                    (base_v * 0.85 * 100.0).round() * 0.01,
-                    (base_v * 100.0).round() * 0.01,
-                );
+                return (round_surface_div(base_v * 0.85), round_surface_div(base_v));
             }
             let salvage = if s.fractured {
                 self.clean_base_floor_div * 0.20
             } else {
                 self.clean_base_floor_div * 0.35
             };
-            return (
-                (salvage * 0.80 * 100.0).round() * 0.01,
-                (salvage * 100.0).round() * 0.01,
-            );
+            return (round_surface_div(salvage * 0.80), round_surface_div(salvage));
         }
 
         // 2. Direct stratum lookup for `(sockets, ms_tier, has_horror)`
@@ -2459,9 +2538,7 @@ impl LiveSurfaceValuator {
             sockets: socks,
             ms_tier: s.ms_tier,
             has_horror: s.has_horror,
-            minion_skills: 0,
-            spell_skills: 0,
-            spirit_tier: 0,
+            ..Default::default()
         };
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
         {
@@ -2469,12 +2546,8 @@ impl LiveSurfaceValuator {
                 .unwrap_or((0.0, 0.0))
         } else if !s.has_horror {
             let horror_key = StratumKey {
-                sockets: socks,
-                ms_tier: s.ms_tier,
                 has_horror: true,
-                minion_skills: 0,
-                spell_skills: 0,
-                spirit_tier: 0,
+                ..direct_key
             };
             let (hf, hm) = self
                 .eval_in_stratum(horror_key, s.proj_es, s.eff_res)
@@ -2490,9 +2563,7 @@ impl LiveSurfaceValuator {
                     sockets: socks,
                     ms_tier: mt,
                     has_horror: true,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..Default::default()
                 })
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
             match fallback_key {
@@ -2512,12 +2583,8 @@ impl LiveSurfaceValuator {
         // 4. Cap non-Horror value strictly below Horror value at the same item
         if !s.has_horror {
             let horror_key = StratumKey {
-                sockets: socks,
-                ms_tier: s.ms_tier,
                 has_horror: true,
-                minion_skills: 0,
-                spell_skills: 0,
-                spirit_tier: 0,
+                ..direct_key
             };
             if let Some((_, hm)) = self.eval_in_stratum(horror_key, s.proj_es, s.eff_res) {
                 let max_no_horror = hm * (self.horror_discount_ratio + 0.12).min(0.75);
@@ -2532,12 +2599,8 @@ impl LiveSurfaceValuator {
         // 4b. Cross-MS-tier dominance: sparse 25%/30% MS strata can never exceed 35% MS at the same ES & Res
         if s.ms_tier < 35 {
             let top_key = StratumKey {
-                sockets: socks,
                 ms_tier: 35,
-                has_horror: s.has_horror,
-                minion_skills: 0,
-                spell_skills: 0,
-                spirit_tier: 0,
+                ..direct_key
             };
             let ref_35 = self.eval_in_stratum(top_key, s.proj_es, s.eff_res).or_else(|| {
                 if !s.has_horror {
@@ -2577,12 +2640,8 @@ impl LiveSurfaceValuator {
             }
             if socks < 2 {
                 let nh_key = StratumKey {
-                    sockets: socks,
-                    ms_tier: s.ms_tier,
                     has_horror: false,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..direct_key
                 };
                 if let Some((_, nh_fair)) = self.eval_in_stratum(nh_key, s.proj_es, s.eff_res) {
                     let cap = nh_fair * 1.05;
@@ -2602,10 +2661,7 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (
-            (q_fast.max(0.0) * 100.0).round() * 0.01,
-            (q_fair.max(0.0) * 100.0).round() * 0.01,
-        )
+        (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
     fn eval_gloves_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
@@ -2614,27 +2670,17 @@ impl LiveSurfaceValuator {
 
         let direct_key = StratumKey {
             sockets: socks,
-            ms_tier: 0,
             has_horror: s.has_horror,
-            minion_skills: 0,
-            spell_skills: 0,
-            spirit_tier: 0,
+            ..Default::default()
         };
         let k2_h = StratumKey {
             sockets: 2,
-            ms_tier: 0,
             has_horror: true,
-            minion_skills: 0,
-            spell_skills: 0,
-            spirit_tier: 0,
+            ..Default::default()
         };
         let k2_nh = StratumKey {
             sockets: 2,
-            ms_tier: 0,
-            has_horror: false,
-            minion_skills: 0,
-            spell_skills: 0,
-            spirit_tier: 0,
+            ..Default::default()
         };
 
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
@@ -2703,20 +2749,56 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (
-            (q_fast.max(0.0) * 100.0).round() * 0.01,
-            (q_fair.max(0.0) * 100.0).round() * 0.01,
-        )
+        (round_surface_div(q_fast), round_surface_div(q_fair))
+    }
+
+    fn eval_helmet_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+        let is_clean_2s_base = !s.fractured && !s.crafted && meta.ilvl >= 80 && meta.sockets >= 2;
+        let mk = |m: u8| StratumKey {
+            minion_skills: m,
+            ..Default::default()
+        };
+        let direct = mk(s.minion_skills);
+        let (mut q_fast, mut q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                .unwrap_or((0.0, 0.0))
+        } else if s.minion_skills >= 2 {
+            self.eval_in_stratum(mk(2), s.proj_es, s.eff_res)
+                .or_else(|| {
+                    self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
+                        .map(|(f, m)| (f * 2.20, m * 2.20))
+                })
+                .unwrap_or((0.0, 0.0))
+        } else if s.minion_skills == 1 {
+            let p0 = self.eval_in_stratum(mk(0), s.proj_es, s.eff_res);
+            let p2 = self.eval_in_stratum(mk(2), s.proj_es, s.eff_res);
+            match (p0, p2) {
+                (Some((f0, m0)), Some((f2, m2))) => (
+                    (0.75 * f0 + 0.25 * f2).max(f0 * 1.15),
+                    (0.75 * m0 + 0.25 * m2).max(m0 * 1.15),
+                ),
+                (Some((f0, m0)), None) => (f0 * 1.20, m0 * 1.20),
+                (None, Some((f2, m2))) => (f2 * 0.35, m2 * 0.35),
+                (None, None) => (0.0, 0.0),
+            }
+        } else {
+            self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
+                .unwrap_or((0.0, 0.0))
+        };
+
+        if is_clean_2s_base && self.clean_base_floor_div > 0.0 {
+            q_fair = q_fair.max(self.clean_base_floor_div);
+            q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
+        }
+
+        (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
     fn eval_focus_state(&self, s: ExtractedStateStats) -> (f64, f64) {
         let mk = |m: u8, sp: u8| StratumKey {
-            sockets: 0,
-            ms_tier: 0,
-            has_horror: false,
             minion_skills: m,
             spell_skills: sp,
-            spirit_tier: 0,
+            ..Default::default()
         };
         let direct = mk(s.minion_skills, s.spell_skills);
         let (q_fast, q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 4) {
@@ -2749,15 +2831,7 @@ impl LiveSurfaceValuator {
                 .unwrap_or((0.0, 0.0))
         };
 
-        let round_div = |v: f64| -> f64 {
-            let clamped = v.max(0.0);
-            if clamped < 0.1 {
-                (clamped * 1000.0).round() * 0.001
-            } else {
-                (clamped * 100.0).round() * 0.01
-            }
-        };
-        (round_div(q_fast), round_div(q_fair))
+        (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
     fn eval_body_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
@@ -2796,15 +2870,7 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        let round_div = |v: f64| -> f64 {
-            let clamped = v.max(0.0);
-            if clamped < 0.1 {
-                (clamped * 1000.0).round() * 0.001
-            } else {
-                (clamped * 100.0).round() * 0.01
-            }
-        };
-        (round_div(q_fast), round_div(q_fair))
+        (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
     /// Return the top `limit` closest live Trade2 listings matching `st`.
@@ -2846,20 +2912,14 @@ impl LiveSurfaceValuator {
                     sockets: socks,
                     ms_tier: s.ms_tier,
                     has_horror: s.has_horror,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..Default::default()
                 };
                 if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
                     direct
                 } else {
                     StratumKey {
-                        sockets: socks,
-                        ms_tier: s.ms_tier,
                         has_horror: true,
-                        minion_skills: 0,
-                        spell_skills: 0,
-                        spirit_tier: 0,
+                        ..direct
                     }
                 }
             }
@@ -2867,33 +2927,40 @@ impl LiveSurfaceValuator {
                 let socks = meta.sockets.clamp(1, 2);
                 let direct = StratumKey {
                     sockets: socks,
-                    ms_tier: 0,
                     has_horror: s.has_horror,
-                    minion_skills: 0,
-                    spell_skills: 0,
-                    spirit_tier: 0,
+                    ..Default::default()
                 };
                 if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
                     direct
                 } else {
                     StratumKey {
                         sockets: 2,
-                        ms_tier: 0,
                         has_horror: true,
-                        minion_skills: 0,
-                        spell_skills: 0,
-                        spirit_tier: 0,
+                        ..Default::default()
                     }
+                }
+            }
+            SLOT_HELMET => {
+                let mk = |m: u8| StratumKey {
+                    minion_skills: m,
+                    ..Default::default()
+                };
+                let direct = mk(s.minion_skills);
+                if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
+                    direct
+                } else if s.minion_skills >= 1
+                    && self.strata.get(&mk(2)).is_some_and(|v| !v.is_empty())
+                {
+                    mk(2)
+                } else {
+                    mk(0)
                 }
             }
             SLOT_FOCUS => {
                 let mk = |m: u8, sp: u8| StratumKey {
-                    sockets: 0,
-                    ms_tier: 0,
-                    has_horror: false,
                     minion_skills: m,
                     spell_skills: sp,
-                    spirit_tier: 0,
+                    ..Default::default()
                 };
                 let direct = mk(s.minion_skills, s.spell_skills);
                 if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
@@ -2924,10 +2991,10 @@ impl LiveSurfaceValuator {
             return Vec::new();
         };
 
-        let (es_bw, res_bw, res_w) = if self.slot_id == SLOT_FOCUS {
-            (26.0, 24.0, 0.90)
-        } else {
-            (25.0, 45.0, 0.35)
+        let (es_bw, res_bw, res_w) = match self.slot_id {
+            SLOT_FOCUS => (26.0, 24.0, 0.90),
+            SLOT_HELMET => (28.0, 30.0, 0.65),
+            _ => (25.0, 45.0, 0.35),
         };
 
         // Rank by closeness in (proj_es, eff_res)
@@ -2969,6 +3036,7 @@ impl LeafValuator for LiveSurfaceValuator {
         match self.slot_id {
             SLOT_BOOTS => self.eval_boots_state(s, st, meta),
             SLOT_GLOVES => self.eval_gloves_state(s, meta),
+            SLOT_HELMET => self.eval_helmet_state(s, meta),
             SLOT_FOCUS => self.eval_focus_state(s),
             SLOT_BODY => self.eval_body_state(s, meta),
             _ => (0.0, 0.0),
@@ -3738,6 +3806,248 @@ mod tests {
         assert!(
             v_sp1 >= 55.0 && v_sp2 > v_sp1 + 5.0,
             "881 ES +47 Spirit chest must value high ({v_sp1:.1}d) and reward finished 2nd suffix ({v_sp2:.1}d)"
+        );
+    }
+
+    #[test]
+    fn helmet_int_surface_stratifies_minion_and_pure_es() {
+        assert!(is_live_surface_supported("Helmet (INT)"));
+        assert!(is_live_surface_supported("helmet (int)"));
+        assert!(is_live_surface_supported("helmet_int"));
+
+        // Verify query specs: 5 compact pure-INT queries, each <= 4 stat filters
+        let specs = helmet_int_query_specs();
+        assert_eq!(specs.len(), 5);
+        for spec in &specs {
+            let eq = &spec.body["query"]["filters"]["equipment_filters"]["filters"];
+            assert_eq!(eq["ar"]["max"], 0, "pure INT helmet query {} must set ar.max=0", spec.tag);
+            assert_eq!(eq["ev"]["max"], 0, "pure INT helmet query {} must set ev.max=0", spec.tag);
+            let n_stat_filters: usize = spec.body["query"]["stats"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                        .sum()
+                })
+                .unwrap_or(0);
+            assert!(
+                n_stat_filters <= 4,
+                "helmet query {} has {} stat filters (> 4 unauth cap)",
+                spec.tag,
+                n_stat_filters
+            );
+        }
+
+        // Verify parse_trade2_surface_entry on a PoE2 1.0 Skycrown Tiara JSON entry
+        let helm_entry = serde_json::json!({
+            "id": "h_parse_1",
+            "item": {
+                "name": "Mind Crown",
+                "baseType": "Skycrown Tiara",
+                "ilvl": 82,
+                "sockets": [{"group": 0, "type": "rune"}],
+                "corrupted": false,
+                "extended": { "es": 410 },
+                "explicitMods": [
+                    { "description": "+78 to maximum [EnergyShield|Energy Shield]", "domain": "explicit" },
+                    { "description": "95% increased [EnergyShield|Energy Shield]", "domain": "explicit" },
+                    { "description": "+2 to Level of all Minion Skills", "domain": "explicit" },
+                    { "description": "+24% to [Resistances|Chaos Resistance]", "domain": "explicit" },
+                    { "description": "17% increased Rarity of Items found", "domain": "explicit" }
+                ]
+            },
+            "listing": { "indexed": "2026-12-19T15:00:00Z", "price": { "amount": 25.0, "currency": "divine" } }
+        });
+        let parsed_hl = parse_trade2_surface_entry(&helm_entry, 21.0, 286.0, "h_m2_es300")
+            .expect("should parse Skycrown Tiara");
+        assert_eq!(parsed_hl.minion_skills, 2);
+        assert_eq!(parsed_hl.chaos_res, 24.0);
+        assert_eq!(parsed_hl.rarity, 17.0);
+        // (90 + 78) * (1 + 0.95 + 0.18) * 1.20 = 429.408 -> 429
+        assert_eq!(parsed_hl.proj_es, 429.0);
+        assert!(parsed_hl.eff_res_score > 70.0, "24*1.80 + 17*1.60 = 70.4");
+
+        let mk_helm = |id: &str,
+                       sockets: u8,
+                       es: f64,
+                       minion: u8,
+                       ele_res: f64,
+                       chaos_res: f64,
+                       rarity: f64,
+                       price: f64,
+                       src: &str| {
+            let eff = compute_helmet_suffix_score(ele_res, chaos_res, 0.0, rarity, 0.0);
+            SurfaceListing {
+                id: id.into(),
+                name: format!("Tiara {id}"),
+                base_type: "Skycrown Tiara".into(),
+                ilvl: 82,
+                sockets,
+                ms: 0,
+                has_horror: false,
+                has_cbf: false,
+                has_chill_imm: false,
+                has_cb_imm: false,
+                listed_es: es,
+                proj_es: es,
+                ele_res,
+                chaos_res,
+                int_attr: 0.0,
+                rarity,
+                minion_skills: minion,
+                spell_skills: 0,
+                melee_skills: 0,
+                cast_speed: 0.0,
+                atk_speed: 0.0,
+                es_recharge: 0.0,
+                crit_score: 0.0,
+                more_spell_dmg: 0.0,
+                flat_atk_dmg: 0.0,
+                spirit: 0.0,
+                quality: 20,
+                eff_res_score: eff,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                corrupted: false,
+                price_amount: price,
+                price_currency: "divine".into(),
+                price_div: price,
+                price_label: format!("{price:.1}d"),
+                indexed_utc: String::new(),
+                key_stats: format!("{es:.0} ES · +{minion} Minion"),
+                source_query: src.into(),
+            }
+        };
+
+        let listings = vec![
+            // Clean 2S i80+ base floor (~1.5d)
+            mk_helm("base1", 2, 145.0, 0, 0.0, 0.0, 0.0, 1.4, "h_2s_i80_base"),
+            mk_helm("base2", 2, 145.0, 0, 0.0, 0.0, 0.0, 1.5, "h_2s_i80_base"),
+            mk_helm("base3", 2, 145.0, 0, 0.0, 0.0, 0.0, 1.6, "h_2s_i80_base"),
+            mk_helm("base4", 2, 145.0, 0, 0.0, 0.0, 0.0, 1.8, "h_2s_i80_base"),
+            // +2 Minion stratum: 330 ES (~9d) -> 430 ES (~26d) -> 495 ES (~55d)
+            mk_helm("m_snipe", 1, 430.0, 2, 40.0, 22.0, 0.0, 1.0, "h_m2_es300"),
+            mk_helm("m1", 1, 330.0, 2, 40.0, 0.0, 0.0, 8.5, "h_m2_es300"),
+            mk_helm("m2", 1, 355.0, 2, 42.0, 0.0, 0.0, 11.0, "h_m2_es300"),
+            mk_helm("m3", 1, 395.0, 2, 42.0, 18.0, 0.0, 18.0, "h_m2_es300"),
+            mk_helm("m4", 1, 425.0, 2, 44.0, 22.0, 0.0, 25.0, "h_m2_es300"),
+            mk_helm("m5", 2, 465.0, 2, 44.0, 24.0, 16.0, 42.0, "h_m2_es450"),
+            mk_helm("m6", 2, 495.0, 2, 45.0, 25.0, 17.0, 56.0, "h_m2_es450"),
+            mk_helm("m_troll", 2, 430.0, 2, 40.0, 22.0, 0.0, 350.0, "h_m2_es450"),
+            // Pure ES (0 Minion) stratum: 390 ES (~2d) -> 450 ES (~5d) -> 530 ES (~16d)
+            mk_helm("e1", 1, 385.0, 0, 42.0, 0.0, 0.0, 1.8, "h_es380_noskill"),
+            mk_helm("e2", 1, 415.0, 0, 44.0, 0.0, 0.0, 2.8, "h_es380_noskill"),
+            mk_helm("e3", 1, 450.0, 0, 44.0, 20.0, 0.0, 5.2, "h_es380_noskill"),
+            mk_helm("e4", 2, 495.0, 0, 44.0, 22.0, 16.0, 10.5, "h_es500_noskill"),
+            mk_helm("e5", 2, 525.0, 0, 45.0, 24.0, 17.0, 16.0, "h_es500_noskill"),
+            mk_helm("e6", 2, 560.0, 0, 45.0, 25.0, 18.0, 24.0, "h_es500_noskill"),
+        ];
+
+        let val = LiveSurfaceValuator::from_listings("Helmet (INT)", listings);
+        assert!(val.clean_base_floor_div() >= 1.3, "clean 2S base floor should load from h_2s_i80_base");
+
+        // Verify strata_summaries lists +2 Minion before Pure ES (0 Minion)
+        let summaries = val.strata_summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].label, "+2 Minion");
+        assert_eq!(summaries[1].label, "Pure ES (0 Minion)");
+
+        let meta_int = ItemMeta {
+            slot_id: SLOT_HELMET,
+            base_es: 90,
+            ilvl: 82,
+            sockets: 1,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_int_2s = ItemMeta {
+            sockets: 2,
+            ..meta_int
+        };
+        let meta_hybrid = ItemMeta {
+            base_ar: 120,
+            ..meta_int
+        };
+        let meta_boots = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            sockets: 2,
+            ..meta_int
+        };
+        assert!(val.covers_item(&meta_int), "must cover pure-ES 1S Helmet (INT)");
+        assert!(val.covers_item(&meta_int_2s), "must cover pure-ES 2S Helmet (INT)");
+        assert!(!val.covers_item(&meta_hybrid), "must reject AR/ES hybrid helmet");
+        assert!(!val.covers_item(&meta_boots), "must reject non-Helmet slot");
+
+        // Same ~429 ES + 44% Ele Res + 22% Chaos Res: +2 Minion vs Pure ES (0 Minion)
+        let st_m2_429 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 78, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_MINION, 1, 41, 2, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 44, 0),
+            pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 22, 0),
+        ]);
+        let st_pure_429 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 78, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 44, 0),
+            pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 22, 0),
+        ]);
+        // Higher ES variants for monotonicity checks
+        let st_m2_340 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 3, 55, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 3, 54, 84, 0),
+            pack_mod(1, FAM_MINION, 1, 41, 2, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]);
+        let st_pure_530 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 86, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 115, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 45, 0),
+            pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 24, 0),
+            pack_mod(1, FAM_GOOD_RARITY, 1, 40, 17, 0),
+        ]);
+
+        let (_, v_m2_429) = val.eval_state(&st_m2_429, &meta_int);
+        let (_, v_pure_429) = val.eval_state(&st_pure_429, &meta_int);
+        let (_, v_m2_340) = val.eval_state(&st_m2_340, &meta_int);
+        let (_, v_pure_530) = val.eval_state(&st_pure_530, &meta_int_2s);
+
+        assert!(
+            v_m2_429 > v_pure_429 * 3.0,
+            "+2 Minion 429 ES ({v_m2_429}d) must strongly exceed Pure ES 429 ES ({v_pure_429}d)"
+        );
+        assert!(
+            v_m2_429 > v_m2_340 + 8.0,
+            "+2 Minion ES monotonicity: 429 ES ({v_m2_429}d) > 340 ES ({v_m2_340}d)"
+        );
+        assert!(
+            v_pure_530 > v_pure_429 + 6.0,
+            "Pure ES monotonicity: 530 ES ({v_pure_530}d) > 429 ES ({v_pure_429}d)"
+        );
+
+        // Clean 2S unfractured base floor respected even with 0 ES mods
+        let st_empty = CraftState::empty();
+        let (_, v_base) = val.eval_state(&st_empty, &meta_int_2s);
+        assert!(
+            v_base >= val.clean_base_floor_div() - 0.01,
+            "clean 2S i82 Helmet base ({v_base}d) must retain clean 2S base floor ({:.2}d)",
+            val.clean_base_floor_div()
+        );
+
+        // matching_comps returns stratum-appropriate listings
+        let m2_comps = val.matching_comps(&st_m2_429, &meta_int, 3);
+        assert!(!m2_comps.is_empty(), "must return +2 Minion comps");
+        assert!(
+            m2_comps.iter().all(|c| c.minion_skills == 2),
+            "all +2 Minion matching_comps must carry minion_skills == 2"
+        );
+        let pure_comps = val.matching_comps(&st_pure_429, &meta_int, 3);
+        assert!(!pure_comps.is_empty(), "must return Pure ES comps");
+        assert!(
+            pure_comps.iter().all(|c| c.minion_skills == 0),
+            "all Pure ES matching_comps must carry minion_skills == 0"
         );
     }
 }

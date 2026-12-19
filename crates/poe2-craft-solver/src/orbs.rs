@@ -24,15 +24,14 @@ use crate::solver::{
     resolve_caps,
 };
 use crate::state::{
-    CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_CHARM_SLOTS, FAM_DESEC_RES_T1,
-    FAM_DESEC_S, FAM_DESEC_VEIL, FAM_DESEC_VEIL_ANC_P, FAM_DESEC_VEIL_ANC_S, FAM_DESEC_VEIL_P,
-    FAM_ELDRA_DECOMP, FAM_ELDRA_S, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
-    FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_HORROR,
-    FAM_LORD_AMANAMU_VEIL, FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_MELEE_LVL, FAM_MINION,
-    FAM_MS, FAM_PROJ_LVL, FAM_SEVIRA_VEIL, FAM_SPELL_LVL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED,
-    FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_SHIELD, mod_dead_priority, mod_fam, mod_fams_collide, mod_flags, mod_ilvl,
-    mod_is_good_for_slot, mod_side, mod_tier, mod_val, pack_mod, slot_category,
+    CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DESEC_RES_T1, FAM_DESEC_S,
+    FAM_DESEC_VEIL, FAM_DESEC_VEIL_ANC_P, FAM_DESEC_VEIL_ANC_S, FAM_DESEC_VEIL_P,
+    FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES, FAM_GOOD_RES_T1,
+    FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL, FAM_LORD_KURGAL_VEIL,
+    FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC,
+    FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING, SLOT_SCEPTRE,
+    SLOT_SHIELD, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide, mod_flags,
+    mod_ilvl, mod_is_good_for_slot, mod_side, mod_tier, mod_val, pack_mod, slot_category,
 };
 
 pub const ABYSSAL_LORD_OMENS: &[(&str, &str)] = &[
@@ -50,6 +49,15 @@ pub enum SideFilter {
 }
 
 impl SideFilter {
+    #[inline]
+    pub const fn from_side(side: u8) -> Self {
+        if side == 0 {
+            Self::Prefix
+        } else {
+            Self::Suffix
+        }
+    }
+
     #[inline]
     pub const fn matches(self, side: u8) -> bool {
         match self {
@@ -280,117 +288,91 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
     } else {
         OrbGrade::Greater
     };
+    let idx = act.target_idx.max(0) as usize;
     match act.kind {
         ACT_STOP | ACT_CHAOS_LOOP => OrbOp::Stop,
         ACT_TRANSMUTE => OrbOp::Transmute { grade: gp },
         ACT_AUGMENT => OrbOp::Augment { grade: gp },
         ACT_REGAL => OrbOp::Regal { grade: gp },
         ACT_ALCHEMY => OrbOp::Alchemy,
-        ACT_EXALT_P => OrbOp::Exalt {
+        ACT_EXALT_P | ACT_EXALT_P2 | ACT_EXALT_S | ACT_EXALT_S2 => OrbOp::Exalt {
             grade: gp,
-            side: SideFilter::Prefix,
-            count: 1,
+            side: if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_P2) {
+                SideFilter::Prefix
+            } else {
+                SideFilter::Suffix
+            },
+            count: if matches!(act.kind, ACT_EXALT_P2 | ACT_EXALT_S2) {
+                2
+            } else {
+                1
+            },
             catalyst_idx: None,
         },
-        ACT_EXALT_P2 => OrbOp::Exalt {
-            grade: gp,
-            side: SideFilter::Prefix,
-            count: 2,
-            catalyst_idx: None,
-        },
-        ACT_EXALT_S => OrbOp::Exalt {
-            grade: gp,
-            side: SideFilter::Suffix,
-            count: 1,
-            catalyst_idx: None,
-        },
-        ACT_EXALT_S2 => OrbOp::Exalt {
-            grade: gp,
-            side: SideFilter::Suffix,
-            count: 2,
-            catalyst_idx: None,
-        },
-        ACT_CATALYSE_P => OrbOp::Exalt {
+        ACT_CATALYSE_P | ACT_CATALYSE_S => OrbOp::Exalt {
             grade: OrbGrade::Greater,
-            side: SideFilter::Prefix,
+            side: if act.kind == ACT_CATALYSE_P {
+                SideFilter::Prefix
+            } else {
+                SideFilter::Suffix
+            },
             count: 1,
-            catalyst_idx: Some(act.target_idx.max(0) as usize),
+            catalyst_idx: Some(idx),
         },
-        ACT_CATALYSE_S => OrbOp::Exalt {
-            grade: OrbGrade::Greater,
-            side: SideFilter::Suffix,
-            count: 1,
-            catalyst_idx: Some(act.target_idx.max(0) as usize),
-        },
-        ACT_CHAOS_1C => {
-            let grade = match act.target_idx {
+        ACT_CHAOS_1C => OrbOp::Chaos {
+            grade: match act.target_idx {
                 1 => OrbGrade::Greater,
                 2 => OrbGrade::Perfect,
                 _ => OrbGrade::Regular,
-            };
-            OrbOp::Chaos {
-                grade,
-                remove: RemoveSelector::AnyUnfrac(SideFilter::Any),
-            }
-        }
-        ACT_WHITTLE_G => OrbOp::Chaos {
-            grade: OrbGrade::Greater,
-            remove: RemoveSelector::LowestIlvl(SideFilter::Any),
-        },
-        ACT_WHITTLE_P => OrbOp::Chaos {
-            grade: OrbGrade::Perfect,
-            remove: RemoveSelector::LowestIlvl(SideFilter::Any),
-        },
-        ACT_ERASURE_P => OrbOp::Chaos {
-            grade: gp,
-            remove: RemoveSelector::AnyUnfrac(SideFilter::Prefix),
-        },
-        ACT_ERASURE_S => OrbOp::Chaos {
-            grade: gp,
-            remove: RemoveSelector::AnyUnfrac(SideFilter::Suffix),
-        },
-        ACT_WHITTLE_ERASURE_P => OrbOp::Chaos {
-            grade: gp,
-            remove: RemoveSelector::LowestIlvl(SideFilter::Prefix),
-        },
-        ACT_WHITTLE_ERASURE_S => OrbOp::Chaos {
-            grade: gp,
-            remove: RemoveSelector::LowestIlvl(SideFilter::Suffix),
-        },
-        ACT_ANNUL => OrbOp::Annul {
+            },
             remove: RemoveSelector::AnyUnfrac(SideFilter::Any),
         },
-        ACT_ANNUL_P => OrbOp::Annul {
-            remove: RemoveSelector::AnyUnfrac(SideFilter::Prefix),
+        ACT_WHITTLE_G | ACT_WHITTLE_P => OrbOp::Chaos {
+            grade: if act.kind == ACT_WHITTLE_P {
+                OrbGrade::Perfect
+            } else {
+                OrbGrade::Greater
+            },
+            remove: RemoveSelector::LowestIlvl(SideFilter::Any),
         },
-        ACT_ANNUL_S => OrbOp::Annul {
-            remove: RemoveSelector::AnyUnfrac(SideFilter::Suffix),
+        ACT_ERASURE_P | ACT_ERASURE_S => OrbOp::Chaos {
+            grade: gp,
+            remove: RemoveSelector::AnyUnfrac(if act.kind == ACT_ERASURE_P {
+                SideFilter::Prefix
+            } else {
+                SideFilter::Suffix
+            }),
         },
-        ACT_OMEN_LIGHT => OrbOp::Annul {
-            remove: RemoveSelector::Desecrated,
+        ACT_WHITTLE_ERASURE_P | ACT_WHITTLE_ERASURE_S => OrbOp::Chaos {
+            grade: gp,
+            remove: RemoveSelector::LowestIlvl(if act.kind == ACT_WHITTLE_ERASURE_P {
+                SideFilter::Prefix
+            } else {
+                SideFilter::Suffix
+            }),
         },
+        ACT_ANNUL => OrbOp::Annul { remove: RemoveSelector::AnyUnfrac(SideFilter::Any) },
+        ACT_ANNUL_P => OrbOp::Annul { remove: RemoveSelector::AnyUnfrac(SideFilter::Prefix) },
+        ACT_ANNUL_S => OrbOp::Annul { remove: RemoveSelector::AnyUnfrac(SideFilter::Suffix) },
+        ACT_OMEN_LIGHT => OrbOp::Annul { remove: RemoveSelector::Desecrated },
         ACT_G_ESSENCE => OrbOp::Essence {
-            idx: act.target_idx.max(0) as usize,
+            idx,
             is_magic_upgrade: true,
             use_side_omen: false,
         },
         ACT_ESSENCE_RARE => OrbOp::Essence {
-            idx: act.target_idx.max(0) as usize,
+            idx,
             is_magic_upgrade: false,
             use_side_omen: act.grade_perfect,
         },
-        ACT_HIDE_1 | ACT_HIDE_S_1 => OrbOp::Forgemark {
-            kind: ForgemarkKind::Tier1,
-            target_idx: act.target_idx,
-        },
-        ACT_HIDE_35 | ACT_HIDE_S_35 => OrbOp::Forgemark {
-            kind: ForgemarkKind::Tier35,
-            target_idx: act.target_idx,
-        },
-        ACT_HIDE_50 | ACT_HIDE_S_50 => OrbOp::Forgemark {
-            kind: ForgemarkKind::Tier50,
-            target_idx: act.target_idx,
-        },
+        ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_HIDE_35 | ACT_HIDE_S_35 | ACT_HIDE_50 | ACT_HIDE_S_50 => {
+            let kind = match act.kind {
+                ACT_HIDE_1 | ACT_HIDE_S_1 => ForgemarkKind::Tier1,
+                ACT_HIDE_50 | ACT_HIDE_S_50 => ForgemarkKind::Tier50,
+                _ => ForgemarkKind::Tier35,
+            };
+            OrbOp::Forgemark { kind, target_idx: act.target_idx }
+        }
         ACT_ELDRA => OrbOp::Forgemark {
             kind: ForgemarkKind::Bloodvial {
                 is_sevira: meta.slot_id == SLOT_AMULET && act.grade_perfect,
@@ -402,55 +384,28 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
             target_idx: act.target_idx,
         },
         ACT_UNVEIL_FM => OrbOp::RevealForgemarks,
-        ACT_RIB_P => OrbOp::Desecrate {
-            bone: BoneGrade::Preserved,
-            side: 0,
-            lord_idx: None,
-        },
-        ACT_RIB_S => OrbOp::Desecrate {
-            bone: BoneGrade::Preserved,
-            side: 1,
-            lord_idx: None,
-        },
-        ACT_ANCIENT_RIB_P => OrbOp::Desecrate {
-            bone: BoneGrade::Ancient,
-            side: 0,
-            lord_idx: None,
-        },
-        ACT_ANCIENT_RIB_S => OrbOp::Desecrate {
-            bone: BoneGrade::Ancient,
-            side: 1,
-            lord_idx: None,
-        },
-        ACT_GNAWED_RIB_P => OrbOp::Desecrate {
-            bone: BoneGrade::Gnawed,
-            side: 0,
-            lord_idx: None,
-        },
-        ACT_GNAWED_RIB_S => OrbOp::Desecrate {
-            bone: BoneGrade::Gnawed,
-            side: 1,
+        ACT_RIB_P | ACT_RIB_S | ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_P
+        | ACT_GNAWED_RIB_S => OrbOp::Desecrate {
+            bone: match act.kind {
+                ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S => BoneGrade::Ancient,
+                ACT_GNAWED_RIB_P | ACT_GNAWED_RIB_S => BoneGrade::Gnawed,
+                _ => BoneGrade::Preserved,
+            },
+            side: u8::from(matches!(act.kind, ACT_RIB_S | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_S)),
             lord_idx: None,
         },
         ACT_LORD_DESEC => OrbOp::Desecrate {
             bone: BoneGrade::Preserved,
             side: u8::from(act.grade_perfect),
-            lord_idx: Some(act.target_idx.max(0) as usize),
+            lord_idx: Some(idx),
         },
-        ACT_UNVEIL_NO_ECHO => OrbOp::Unveil { echo: false },
-        ACT_UNVEIL_ECHO => OrbOp::Unveil { echo: true },
-        ACT_VOID_FLUX => OrbOp::ResFlux {
-            flux: ResFluxKind::Void,
+        ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO => OrbOp::Unveil {
+            echo: act.kind == ACT_UNVEIL_ECHO,
         },
-        ACT_BLAZING_FLUX => OrbOp::ResFlux {
-            flux: ResFluxKind::Blazing,
-        },
-        ACT_CHILLING_FLUX => OrbOp::ResFlux {
-            flux: ResFluxKind::Chilling,
-        },
-        ACT_CRACKLING_FLUX => OrbOp::ResFlux {
-            flux: ResFluxKind::Crackling,
-        },
+        ACT_VOID_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Void },
+        ACT_BLAZING_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Blazing },
+        ACT_CHILLING_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Chilling },
+        ACT_CRACKLING_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Crackling },
         ACT_FRACTURE => OrbOp::Fracture,
         _ => OrbOp::Stop,
     }
@@ -859,11 +814,7 @@ pub fn apply_orb_op(
                 out.push((1.0, st.as_rare().with_added(tok)));
                 return;
             }
-            let side_f = if ess.side == 0 {
-                SideFilter::Prefix
-            } else {
-                SideFilter::Suffix
-            };
+            let side_f = SideFilter::from_side(ess.side);
             let (idxs, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(side_f));
             if cnt == 0 {
                 return;
@@ -946,11 +897,7 @@ pub fn apply_orb_op(
                 out.push((1.0, st.with_added(veil)));
                 return;
             }
-            let side_f = if side == 0 {
-                SideFilter::Prefix
-            } else {
-                SideFilter::Suffix
-            };
+            let side_f = SideFilter::from_side(side);
             let (idxs, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(side_f));
             if cnt == 0 {
                 return;
@@ -1210,6 +1157,23 @@ pub struct OrbMoveDesc {
     pub outcome_summary: String,
 }
 
+impl OrbMoveDesc {
+    #[inline]
+    fn new(
+        omen: impl Into<String>,
+        label: impl Into<String>,
+        concise: impl Into<String>,
+        outcome_summary: impl Into<String>,
+    ) -> Self {
+        Self {
+            omen: omen.into(),
+            label: label.into(),
+            concise: concise.into(),
+            outcome_summary: outcome_summary.into(),
+        }
+    }
+}
+
 pub fn describe_orb_move(
     st: &CraftState,
     act: &Action,
@@ -1230,68 +1194,78 @@ pub fn describe_orb_move(
         } else {
             format!("Roll 1c Chaos Loop from {}-mod", st.len)
         };
-        return OrbMoveDesc {
-            omen: "NONE".into(),
+        return OrbMoveDesc::new(
+            "NONE",
             label,
-            concise: "Chaos Orb".into(),
-            outcome_summary: "Remove 1 mod & roll replacement (ilvl>=35)".into(),
-        };
+            "Chaos Orb",
+            "Remove 1 mod & roll replacement (ilvl>=35)",
+        );
     }
+
+    let side_force_tag = |side: SideFilter| -> String {
+        let opp_open = if side == SideFilter::Prefix { open_s > 0 } else { open_p > 0 };
+        if !opp_open {
+            format!(" [100% forced {}]", side.short())
+        } else {
+            let opp_ch = if side == SideFilter::Prefix { 'S' } else { 'P' };
+            format!(" [WARN: {opp_ch} open!]")
+        }
+    };
 
     match decode_orb_op(act, meta) {
         OrbOp::Stop => {
             let label = if meta.corrupted {
-                "STOP & SELL AS-IS (Corrupted — list directly)".into()
+                "STOP & SELL AS-IS (Corrupted — list directly)"
             } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL) {
-                "STOP & SELL AS-IS (list directly — no Q20/Iron Runes)".into()
+                "STOP & SELL AS-IS (list directly — no Q20/Iron Runes)"
             } else {
-                "STOP & SELL AS-IS (Q20 + cheap Greater Iron Runes <1c; skip Perfect Iron unless warned)".into()
+                "STOP & SELL AS-IS (Q20 + cheap Greater Iron Runes <1c; skip Perfect Iron unless warned)"
             };
-            OrbMoveDesc {
-                omen: "NONE".into(),
+            OrbMoveDesc::new(
+                "NONE",
                 label,
-                concise: "Sell As-Is".into(),
-                outcome_summary: "Sell / list item as-is (net of Q20 + Iron Rune finishing cost)".into(),
-            }
+                "Sell As-Is",
+                "Sell / list item as-is (net of Q20 + Iron Rune finishing cost)",
+            )
         }
 
         OrbOp::Transmute { grade } => {
             let mi = grade.magic_min_ilvl();
-            OrbMoveDesc {
-                omen: "NONE".into(),
-                label: format!("{} Orb of Transmutation (Normal -> Magic + i{mi}+ mod)", grade.word()),
-                concise: format!("{} Transmute", grade.word()),
-                outcome_summary: format!("Normal -> Magic (1 mod from combined Prefix+Suffix pool, ilvl>={mi}, Family Retention)"),
-            }
+            OrbMoveDesc::new(
+                "NONE",
+                format!("{} Orb of Transmutation (Normal -> Magic + i{mi}+ mod)", grade.word()),
+                format!("{} Transmute", grade.word()),
+                format!("Normal -> Magic (1 mod from combined Prefix+Suffix pool, ilvl>={mi}, Family Retention)"),
+            )
         }
 
         OrbOp::Augment { grade } => {
             let mi = grade.magic_min_ilvl();
             let side = if p_cnt == 0 { "Prefix" } else { "Suffix" };
-            OrbMoveDesc {
-                omen: "NONE".into(),
-                label: format!("{} Orb of Augmentation (Magic -> adds i{mi}+ 2nd mod)", grade.word()),
-                concise: format!("{} Augment", grade.word()),
-                outcome_summary: format!("Add 1 {side} to 1-mod Magic item (ilvl>={mi}, Family Retention)"),
-            }
+            OrbMoveDesc::new(
+                "NONE",
+                format!("{} Orb of Augmentation (Magic -> adds i{mi}+ 2nd mod)", grade.word()),
+                format!("{} Augment", grade.word()),
+                format!("Add 1 {side} to 1-mod Magic item (ilvl>={mi}, Family Retention)"),
+            )
         }
 
         OrbOp::Regal { grade } => {
             let mi = grade.rare_min_ilvl();
-            OrbMoveDesc {
-                omen: "NONE".into(),
-                label: format!("{} Regal Orb (Magic -> Rare + 1x i{mi}+ mod)", grade.word()),
-                concise: format!("{} Regal", grade.word()),
-                outcome_summary: format!("Magic -> Rare (+1 mod from combined Prefix+Suffix pool, ilvl>={mi}, Family Retention)"),
-            }
+            OrbMoveDesc::new(
+                "NONE",
+                format!("{} Regal Orb (Magic -> Rare + 1x i{mi}+ mod)", grade.word()),
+                format!("{} Regal", grade.word()),
+                format!("Magic -> Rare (+1 mod from combined Prefix+Suffix pool, ilvl>={mi}, Family Retention)"),
+            )
         }
 
-        OrbOp::Alchemy => OrbMoveDesc {
-            omen: "NONE".into(),
-            label: "Orb of Alchemy (Normal/Magic -> 4-mod Rare)".into(),
-            concise: "Orb of Alchemy".into(),
-            outcome_summary: "Normal/Magic -> Rare (4 random mods from Prefix/Suffix pools)".into(),
-        },
+        OrbOp::Alchemy => OrbMoveDesc::new(
+            "NONE",
+            "Orb of Alchemy (Normal/Magic -> 4-mod Rare)",
+            "Orb of Alchemy",
+            "Normal/Magic -> Rare (4 random mods from Prefix/Suffix pools)",
+        ),
 
         OrbOp::Exalt {
             grade,
@@ -1329,16 +1303,12 @@ pub fn describe_orb_move(
             } else {
                 omens.join(" + ")
             };
-            let tag = if opp_open {
-                format!("{} + ", side.omen_prefix())
-            } else {
-                "[NO Omen] ".into()
-            };
             let ctag = if opp_open {
                 format!("{} + ", side.omen_prefix())
             } else {
                 String::new()
             };
+            let tag = if opp_open { ctag.as_str() } else { "[NO Omen] " };
             let (label, concise) = if let Some(ci) = catalyst_idx {
                 let cat_nm = CATALYST_SPECS.get(ci).map_or("Catalyst", |&(_, n)| n);
                 (
@@ -1362,12 +1332,12 @@ pub fn describe_orb_move(
                 SideFilter::Any => p.prefix_slice(mi).len() + p.suffix_slice(mi).len(),
             });
             let plural = if side == SideFilter::Prefix { "Prefix(es)" } else { "Suffix(es)" };
-            OrbMoveDesc {
+            OrbMoveDesc::new(
                 omen,
                 label,
                 concise,
-                outcome_summary: format!("Roll {count} {plural} from poe2db pool ({buckets} buckets, ilvl>={mi})"),
-            }
+                format!("Roll {count} {plural} from poe2db pool ({buckets} buckets, ilvl>={mi})"),
+            )
         }
 
         OrbOp::Chaos { grade, remove } => {
@@ -1377,23 +1347,23 @@ pub fn describe_orb_move(
                     let (label, concise) = match grade {
                         OrbGrade::Regular => (
                             format!("Regular 1c Chaos Orb (preserves {}-mod count)", st.len),
-                            "Chaos Orb".into(),
+                            "Chaos Orb",
                         ),
                         OrbGrade::Greater => (
                             format!("Greater Chaos Orb (i35+, preserves {}-mod count)", st.len),
-                            "Greater Chaos".into(),
+                            "Greater Chaos",
                         ),
                         OrbGrade::Perfect => (
                             format!("Perfect Chaos Orb (i50+, preserves {}-mod count)", st.len),
-                            "Perfect Chaos".into(),
+                            "Perfect Chaos",
                         ),
                     };
-                    OrbMoveDesc {
-                        omen: "NONE".into(),
+                    OrbMoveDesc::new(
+                        "NONE",
                         label,
                         concise,
-                        outcome_summary: format!("Remove 1 random unfractured mod & roll replacement (ilvl>={mi})"),
-                    }
+                        format!("Remove 1 random unfractured mod & roll replacement (ilvl>={mi})"),
+                    )
                 }
                 RemoveSelector::LowestIlvl(SideFilter::Any) => {
                     let (idxs, cnt, lo_i) = select_remove_indices(st, remove);
@@ -1401,91 +1371,68 @@ pub fn describe_orb_move(
                     let side_ch = if lo_side == 0 { 'P' } else { 'S' };
                     let opp_open = (lo_side == 0 && open_s > 0) || (lo_side == 1 && open_p > 0);
                     let warn = if opp_open { " [WARN: opp side open!]" } else { "" };
-                    OrbMoveDesc {
-                        omen: "Omen of Whittling".into(),
-                        label: format!("Omen of Whittling + {} (targets {side_ch} i{lo_i}){warn}", grade.chaos_short()),
-                        concise: format!("Whittling + {}", grade.chaos_short()),
-                        outcome_summary: format!("Remove lowest-ilvl mod & roll replacement (ilvl>={mi})"),
-                    }
+                    OrbMoveDesc::new(
+                        "Omen of Whittling",
+                        format!("Omen of Whittling + {} (targets {side_ch} i{lo_i}){warn}", grade.chaos_short()),
+                        format!("Whittling + {}", grade.chaos_short()),
+                        format!("Remove lowest-ilvl mod & roll replacement (ilvl>={mi})"),
+                    )
                 }
                 RemoveSelector::AnyUnfrac(side @ (SideFilter::Prefix | SideFilter::Suffix)) => {
-                    let opp_open = if side == SideFilter::Prefix { open_s > 0 } else { open_p > 0 };
-                    let tag = if !opp_open {
-                        format!(" [100% forced {}]", side.short())
-                    } else {
-                        let opp_ch = if side == SideFilter::Prefix { 'S' } else { 'P' };
-                        format!(" [WARN: {opp_ch} open!]")
-                    };
+                    let tag = side_force_tag(side);
                     let omen = format!("Omen of {} Erasure", side.omen_prefix());
                     let concise = if grade == OrbGrade::Perfect {
                         format!("{} Erasure + Perfect Chaos", side.omen_prefix())
                     } else {
                         format!("{} Erasure", side.omen_prefix())
                     };
-                    OrbMoveDesc {
-                        omen: omen.clone(),
-                        label: format!("{omen} + {} (rerolls 1 random {}, ignores ilvl){tag}", grade.chaos_short(), side.word()),
+                    OrbMoveDesc::new(
+                        omen.clone(),
+                        format!("{omen} + {} (rerolls 1 random {}, ignores ilvl){tag}", grade.chaos_short(), side.word()),
                         concise,
-                        outcome_summary: format!("Reroll 1 random {}", side.word()),
-                    }
+                        format!("Reroll 1 random {}", side.word()),
+                    )
                 }
                 RemoveSelector::LowestIlvl(side @ (SideFilter::Prefix | SideFilter::Suffix)) => {
                     let (_, _, lo_i) = select_remove_indices(st, remove);
-                    let opp_open = if side == SideFilter::Prefix { open_s > 0 } else { open_p > 0 };
-                    let tag = if !opp_open {
-                        format!(" [100% forced {}]", side.short())
-                    } else {
-                        let opp_ch = if side == SideFilter::Prefix { 'S' } else { 'P' };
-                        format!(" [WARN: {opp_ch} open!]")
-                    };
-                    let omen = format!("Omen of Whittling + Omen of {} Erasure", side.omen_prefix());
-                    OrbMoveDesc {
-                        omen,
-                        label: format!("Omen of Whittling + {} Erasure + {} (snipes lowest {} i{lo_i}){tag}", side.omen_prefix(), grade.chaos_short(), side.short()),
-                        concise: format!("Whittling + {} Erasure + {}", side.omen_prefix(), grade.chaos_short()),
-                        outcome_summary: format!("Snipe lowest-ilvl {} & roll replacement", side.word()),
-                    }
+                    let tag = side_force_tag(side);
+                    OrbMoveDesc::new(
+                        format!("Omen of Whittling + Omen of {} Erasure", side.omen_prefix()),
+                        format!("Omen of Whittling + {} Erasure + {} (snipes lowest {} i{lo_i}){tag}", side.omen_prefix(), grade.chaos_short(), side.short()),
+                        format!("Whittling + {} Erasure + {}", side.omen_prefix(), grade.chaos_short()),
+                        format!("Snipe lowest-ilvl {} & roll replacement", side.word()),
+                    )
                 }
-                _ => OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label: "Chaos Orb".into(),
-                    concise: "Chaos Orb".into(),
-                    outcome_summary: "Remove 1 mod & roll replacement".into(),
-                },
+                _ => OrbMoveDesc::new("NONE", "Chaos Orb", "Chaos Orb", "Remove 1 mod & roll replacement"),
             }
         }
 
         OrbOp::Annul { remove } => {
             let an_c = pr.price_chaos("Orb of Annulment").unwrap_or(0.0);
             match remove {
-                RemoveSelector::AnyUnfrac(SideFilter::Any) => OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label: format!("Orb of Annulment ({an_c:.1}c — removes 1 random mod -> {}-mod rare)", st.len.saturating_sub(1)),
-                    concise: "Orb of Annulment".into(),
-                    outcome_summary: "Remove 1 random unfractured modifier".into(),
-                },
+                RemoveSelector::AnyUnfrac(SideFilter::Any) => OrbMoveDesc::new(
+                    "NONE",
+                    format!("Orb of Annulment ({an_c:.1}c — removes 1 random mod -> {}-mod rare)", st.len.saturating_sub(1)),
+                    "Orb of Annulment",
+                    "Remove 1 random unfractured modifier",
+                ),
                 RemoveSelector::AnyUnfrac(side @ (SideFilter::Prefix | SideFilter::Suffix)) => {
                     let omen = format!("Omen of {} Annulment", side.omen_prefix());
                     let tot = pr.price_chaos(&omen).unwrap_or(0.0) + an_c;
-                    OrbMoveDesc {
-                        omen: omen.clone(),
-                        label: format!("{omen} + Orb of Annulment ({tot:.1}c — removes 1 random {})", side.word()),
-                        concise: format!("{} Annul", side.omen_prefix()),
-                        outcome_summary: format!("Remove 1 random unfractured {}", side.word()),
-                    }
+                    OrbMoveDesc::new(
+                        omen.clone(),
+                        format!("{omen} + Orb of Annulment ({tot:.1}c — removes 1 random {})", side.word()),
+                        format!("{} Annul", side.omen_prefix()),
+                        format!("Remove 1 random unfractured {}", side.word()),
+                    )
                 }
-                RemoveSelector::Desecrated => OrbMoveDesc {
-                    omen: "Omen of Light".into(),
-                    label: format!("Omen of Light ({:.1}c) + Annul (100% safely removes Desecrated mod!)", pr.price_chaos("Omen of Light").unwrap_or(0.0)),
-                    concise: "Omen of Light + Annul".into(),
-                    outcome_summary: "Remove 1 Desecrated modifier".into(),
-                },
-                _ => OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label: "Orb of Annulment".into(),
-                    concise: "Orb of Annulment".into(),
-                    outcome_summary: "Remove 1 modifier".into(),
-                },
+                RemoveSelector::Desecrated => OrbMoveDesc::new(
+                    "Omen of Light",
+                    format!("Omen of Light ({:.1}c) + Annul (100% safely removes Desecrated mod!)", pr.price_chaos("Omen of Light").unwrap_or(0.0)),
+                    "Omen of Light + Annul",
+                    "Remove 1 Desecrated modifier",
+                ),
+                _ => OrbMoveDesc::new("NONE", "Orb of Annulment", "Orb of Annulment", "Remove 1 modifier"),
             }
         }
 
@@ -1495,31 +1442,26 @@ pub fn describe_orb_move(
             use_side_omen,
         } => {
             let Some(e) = caps.essences.get(idx) else {
-                return OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label: if is_magic_upgrade { "Greater Essence (Magic -> Rare)".into() } else { "Essence / Alloy".into() },
-                    concise: if is_magic_upgrade { "Greater Essence".into() } else { "Essence / Alloy".into() },
-                    outcome_summary: "Guaranteed essence modifier".into(),
-                };
-            };
-            let side_word = if e.side == 0 { "Prefix" } else { "Suffix" };
-            let side_ch = if e.side == 0 { 'P' } else { 'S' };
-            let outcome_summary = format!("[{side_word}] {}", e.mod_text);
-            if is_magic_upgrade {
-                let label = if e.mod_text.is_empty() {
-                    format!("{} (Magic -> Rare + guaranteed mod)", e.name)
+                let (lbl, conc) = if is_magic_upgrade {
+                    ("Greater Essence (Magic -> Rare)", "Greater Essence")
                 } else {
-                    format!("{} (Magic -> Rare + {})", e.name, e.mod_text)
+                    ("Essence / Alloy", "Essence / Alloy")
                 };
-                return OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label,
-                    concise: e.name.clone(),
+                return OrbMoveDesc::new("NONE", lbl, conc, "Guaranteed essence modifier");
+            };
+            let sf = SideFilter::from_side(e.side);
+            let outcome_summary = format!("[{}] {}", sf.word(), e.mod_text);
+            if is_magic_upgrade {
+                let tail = if e.mod_text.is_empty() { "guaranteed mod" } else { &e.mod_text };
+                return OrbMoveDesc::new(
+                    "NONE",
+                    format!("{} (Magic -> Rare + {tail})", e.name),
+                    e.name.clone(),
                     outcome_summary,
-                };
+                );
             }
             let open_same = if e.side == 0 { open_p } else { open_s };
-            let omen_pref = if e.side == 0 { "Sinistral" } else { "Dextral" };
+            let omen_pref = sf.omen_prefix();
             let omen = if use_side_omen {
                 format!("Omen of {omen_pref} Crystallisation")
             } else if e.side == 0 && p_cnt >= max_p {
@@ -1532,55 +1474,44 @@ pub fn describe_orb_move(
             let tag = if use_side_omen {
                 format!("Omen of {omen_pref} Crystallisation + ")
             } else if open_same == 0 {
-                if e.side == 0 {
-                    format!("[NO Omen — {max_p}/{max_p} P full] ")
-                } else {
-                    format!("[NO Omen — {max_s}/{max_s} S full] ")
-                }
+                let cap_s = if e.side == 0 { max_p } else { max_s };
+                format!("[NO Omen — {cap_s}/{cap_s} {} full] ", sf.short())
             } else {
                 "[NO Omen] ".into()
             };
-            let label = if e.mod_text.is_empty() {
-                format!("{tag}{} ({side_ch})", e.name)
-            } else {
-                format!("{tag}{} ({})", e.name, e.mod_text)
-            };
+            let tail = if e.mod_text.is_empty() { sf.short() } else { &e.mod_text };
             let concise = if use_side_omen {
                 format!("{omen_pref} Crystallisation + {}", e.name)
             } else {
                 e.name.clone()
             };
-            OrbMoveDesc {
-                omen,
-                label,
-                concise,
-                outcome_summary,
-            }
+            OrbMoveDesc::new(omen, format!("{tag}{} ({tail})", e.name), concise, outcome_summary)
         }
 
         OrbOp::Forgemark { kind, target_idx } => {
             let target_tok = (target_idx >= 0 && (target_idx as usize) < (st.len as usize))
                 .then(|| st.mods[target_idx as usize]);
-            let target_side_word = target_tok.map_or("Prefix", |m| if mod_side(m) == 0 { "Prefix" } else { "Suffix" });
+            let target_side_word =
+                target_tok.map_or("Prefix", |m| SideFilter::from_side(mod_side(m)).word());
             match kind {
                 ForgemarkKind::Upgrade => {
                     let (unm, _) = slot_upgrade_fm_names(meta.slot_id);
-                    OrbMoveDesc {
-                        omen: "NONE".into(),
-                        label: format!("{unm} (i<=35 Upgrading Forgemark: +1 tier ignoring ilvl cap & Fractures!)"),
-                        concise: unm.into(),
-                        outcome_summary: "Choose target mod to upgrade +1 tier with Upgrading Forgemark (ilvl<=35 base; stackable before 1 Reveal)".into(),
-                    }
+                    OrbMoveDesc::new(
+                        "NONE",
+                        format!("{unm} (i<=35 Upgrading Forgemark: +1 tier ignoring ilvl cap & Fractures!)"),
+                        unm,
+                        "Choose target mod to upgrade +1 tier with Upgrading Forgemark (ilvl<=35 base; stackable before 1 Reveal)",
+                    )
                 }
                 ForgemarkKind::Bloodvial { is_sevira } => {
                     let nm = if is_sevira { "Bloodvial of Sevira" } else { bv_nm };
                     let cnt = if is_sevira { caps.sevira_bloodmark_count } else { caps.bloodmark_count };
-                    OrbMoveDesc {
-                        omen: "NONE".into(),
-                        label: format!("{nm} (choose dead Suffix — NOT fractured until unveiled!)"),
-                        concise: nm.into(),
-                        outcome_summary: format!("Choose target Suffix to veil with Bloodmark ({cnt} slot outcomes; stackable before 1 Reveal)"),
-                    }
+                    OrbMoveDesc::new(
+                        "NONE",
+                        format!("{nm} (choose dead Suffix — NOT fractured until unveiled!)"),
+                        nm,
+                        format!("Choose target Suffix to veil with Bloodmark ({cnt} slot outcomes; stackable before 1 Reveal)"),
+                    )
                 }
                 ForgemarkKind::Tier1 | ForgemarkKind::Tier35 | ForgemarkKind::Tier50 => {
                     let (nm, mi) = match kind {
@@ -1593,27 +1524,26 @@ pub fn describe_orb_move(
                     } else {
                         format!("{nm} (i{mi}+, veil dead {target_side_word} — NOT fractured until unveiled!)")
                     };
-                    let concise = if let Some(tok) = target_tok {
-                        format!("{nm} ({})", describe_mod_token(tok, meta.slot_id))
-                    } else {
-                        nm.into()
-                    };
-                    OrbMoveDesc {
-                        omen: "NONE".into(),
+                    let concise = target_tok.map_or_else(
+                        || nm.to_string(),
+                        |tok| format!("{nm} ({})", describe_mod_token(tok, meta.slot_id)),
+                    );
+                    OrbMoveDesc::new(
+                        "NONE",
                         label,
                         concise,
-                        outcome_summary: format!("Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={mi})"),
-                    }
+                        format!("Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={mi})"),
+                    )
                 }
             }
         }
 
-        OrbOp::RevealForgemarks => OrbMoveDesc {
-            omen: "NONE".into(),
-            label: "Unveil ALL pending Forgemark/Bloodvial veils (locks them as Fractured!)".into(),
-            concise: "Reveal Forgemark".into(),
-            outcome_summary: "Reveal & lock ALL pending Forgemark/Bloodmark veils as Fractured (1 Reveal per item)".into(),
-        },
+        OrbOp::RevealForgemarks => OrbMoveDesc::new(
+            "NONE",
+            "Unveil ALL pending Forgemark/Bloodvial veils (locks them as Fractured!)",
+            "Reveal Forgemark",
+            "Reveal & lock ALL pending Forgemark/Bloodmark veils as Fractured (1 Reveal per item)",
+        ),
 
         OrbOp::Desecrate {
             bone,
@@ -1631,9 +1561,10 @@ pub fn describe_orb_move(
             } else {
                 !(open_s > 0 && open_p == 0)
             };
-            let side_omen_short = if side == 0 { "Sinistral Necromancy" } else { "Dextral Necromancy" };
+            let sf = SideFilter::from_side(side);
+            let side_omen_short = format!("{} Necromancy", sf.omen_prefix());
             let side_omen_full = format!("Omen of {side_omen_short}");
-            let side_word = if side == 0 { "Prefix" } else { "Suffix" };
+            let side_word = sf.word();
 
             if let Some(li) = lord_idx {
                 let (lord_omen, lord_nm) = ABYSSAL_LORD_OMENS
@@ -1645,18 +1576,21 @@ pub fn describe_orb_move(
                 } else {
                     lord_omen.into()
                 };
-                return OrbMoveDesc {
+                return OrbMoveDesc::new(
                     omen,
-                    label: format!("{lord_omen} + {bone_nm} ({lord_nm} {side_word} Desecration)"),
-                    concise: format!("{lord_omen} + {bone_nm}"),
-                    outcome_summary: format!("Force {lord_nm} Abyssal Lord Desecrated {side_word} pool (Weapons, Quivers & Jewellery ONLY)"),
-                };
+                    format!("{lord_omen} + {bone_nm} ({lord_nm} {side_word} Desecration)"),
+                    format!("{lord_omen} + {bone_nm}"),
+                    format!("Force {lord_nm} Abyssal Lord Desecrated {side_word} pool (Weapons, Quivers & Jewellery ONLY)"),
+                );
             }
-            let omen = if need_side_omen { side_omen_full } else { "NONE".into() };
-            let tag = if need_side_omen {
-                format!("{side_omen_short} + ")
+            let (omen, tag, concise) = if need_side_omen {
+                (
+                    side_omen_full,
+                    format!("{side_omen_short} + "),
+                    format!("{side_omen_short} + {b_nm}"),
+                )
             } else {
-                "[NO Omen] ".into()
+                ("NONE".into(), "[NO Omen] ".into(), b_nm.into())
             };
             let (tier_lbl, tier_note) = match bone {
                 BoneGrade::Preserved => ("", ""),
@@ -1667,62 +1601,54 @@ pub fn describe_orb_move(
                 let blk = if side == 0 { st.prefix_blocked_mask() } else { st.suffix_blocked_mask() };
                 p.unveil_pool_counts(side, blk, meta.ilvl)
             });
-            OrbMoveDesc {
+            OrbMoveDesc::new(
                 omen,
-                label: format!("{tag}{b_nm} ({tier_lbl}Desecrate {side_word})"),
-                concise: if need_side_omen {
-                    format!("{side_omen_short} + {b_nm}")
-                } else {
-                    b_nm.into()
-                },
-                outcome_summary: format!("Add veiled Desecrated {side_word} ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices{tier_note})"),
-            }
+                format!("{tag}{b_nm} ({tier_lbl}Desecrate {side_word})"),
+                concise,
+                format!("Add veiled Desecrated {side_word} ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices{tier_note})"),
+            )
         }
 
         OrbOp::Unveil { echo } => {
             if echo {
-                OrbMoveDesc {
-                    omen: "Omen of Abyssal Echoes".into(),
-                    label: format!(
+                OrbMoveDesc::new(
+                    "Omen of Abyssal Echoes",
+                    format!(
                         "Omen of Abyssal Echoes ({:.1}c) + Unveil",
                         pr.price_chaos("Omen of Abyssal Echoes").unwrap_or(0.0)
                     ),
-                    concise: "Abyssal Echoes + Unveil".into(),
-                    outcome_summary: "Unveil Desecrated modifier (pick best of 3)".into(),
-                }
+                    "Abyssal Echoes + Unveil",
+                    "Unveil Desecrated modifier (pick best of 3)",
+                )
             } else {
-                OrbMoveDesc {
-                    omen: "NONE".into(),
-                    label: "Unveil Desecration (NO Echoes)".into(),
-                    concise: "Unveil Desecration".into(),
-                    outcome_summary: "Unveil Desecrated modifier (pick best of 3)".into(),
-                }
+                OrbMoveDesc::new(
+                    "NONE",
+                    "Unveil Desecration (NO Echoes)",
+                    "Unveil Desecration",
+                    "Unveil Desecrated modifier (pick best of 3)",
+                )
             }
         }
 
         OrbOp::ResFlux { flux } => {
             let nm = flux.name();
             let c = pr.price_chaos(nm).unwrap_or(0.0);
-            let desc_kind = if flux == ResFluxKind::Void {
-                "explicit Ele Res -> Chaos Res"
-            } else {
-                "other Ele Res"
-            };
             let label = if flux == ResFluxKind::Void {
-                format!("{nm} ({c:.1}c — converts 1 {desc_kind} at same tier)")
+                format!("{nm} ({c:.1}c — converts 1 explicit Ele Res -> Chaos Res at same tier)")
             } else {
                 format!("{nm} ({c:.1}c — converts 1 other Ele Res -> {} at same tier)", flux.target_label())
             };
-            OrbMoveDesc {
-                omen: "NONE".into(),
+            let src_desc = if flux == ResFluxKind::Void {
+                "explicit Elemental Resistance"
+            } else {
+                "explicit other Elemental Resistance"
+            };
+            OrbMoveDesc::new(
+                "NONE",
                 label,
-                concise: nm.into(),
-                outcome_summary: format!(
-                    "Replace 1 random unfractured {} with {} at the exact same tier",
-                    if flux == ResFluxKind::Void { "explicit Elemental Resistance" } else { "explicit other Elemental Resistance" },
-                    flux.target_label()
-                ),
-            }
+                nm,
+                format!("Replace 1 random unfractured {src_desc} with {} at the exact same tier", flux.target_label()),
+            )
         }
 
         OrbOp::Fracture => {
@@ -1730,15 +1656,15 @@ pub fn describe_orb_move(
                 .filter(|&i| (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0)
                 .count()
                 .max(1);
-            OrbMoveDesc {
-                omen: "NONE".into(),
-                label: format!(
+            OrbMoveDesc::new(
+                "NONE",
+                format!(
                     "Fracturing Orb ({:.1}c — locks 1 random mod of {frac_cnt} permanently)",
                     pr.price_chaos("Fracturing Orb").unwrap_or(0.0)
                 ),
-                concise: "Fracturing Orb".into(),
-                outcome_summary: format!("Fracture 1 random mod (1/{} chance per mod)", st.len.max(1)),
-            }
+                "Fracturing Orb",
+                format!("Fracture 1 random mod (1/{} chance per mod)", st.len.max(1)),
+            )
         }
     }
 }
@@ -2061,12 +1987,7 @@ fn emit_forgemarks(
         let s = (mod_side(m) as usize).min(1);
         if mod_is_good_for_slot(m, meta.slot_id) {
             let mt = mod_tier(m);
-            if mt >= 4
-                && !matches!(
-                    mfam,
-                    FAM_HORROR | FAM_MINION | FAM_MS | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL | FAM_ELDRA_S | FAM_CHARM_SLOTS
-                )
-            {
+            if mt >= 4 && !is_chase_family(mfam) {
                 let wkey = (-(mt as i16), mod_val(m));
                 if weak_idx[s] < 0 || wkey < weak_key[s] {
                     weak_idx[s] = i as i8;
@@ -2304,12 +2225,21 @@ fn emit_chaos_and_omens(
     let pc_opt = if meta.ilvl >= 50 { pr.price_chaos("Perfect Chaos Orb") } else { None };
     let wh_opt = pr.price_chaos("Omen of Whittling");
 
+    let push_chaos_grades = |out: &mut Vec<Action>, kind_g: u8, kind_p: u8, base_c: f64, idx_g: i8, idx_p: i8| {
+        if let Some(gc) = gc_opt {
+            out.push(Action { kind: kind_g, grade_perfect: false, target_idx: idx_g, cost_d: (base_c + gc) / cpd });
+        }
+        if let Some(pc) = pc_opt {
+            out.push(Action { kind: kind_p, grade_perfect: true, target_idx: idx_p, cost_d: (base_c + pc) / cpd });
+        }
+    };
+
     let is_upgradeable_whittle = |idxs: &[usize; 6], cnt: usize| -> bool {
         let mut hits_crafted_keeper = false;
         let mut any_upgradeable = false;
         for &i in idxs.iter().take(cnt) {
             let m = st.mods[i];
-            if (mod_flags(m) & FLG_CRAFTED) != 0 && mod_fam(m) == FAM_HORROR {
+            if (mod_flags(m) & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1 {
                 hits_crafted_keeper = true;
             }
             if !mod_is_good_for_slot(m, meta.slot_id) || (meta.ilvl >= 75 && mod_tier(m) >= 4) {
@@ -2325,12 +2255,7 @@ fn emit_chaos_and_omens(
         && let Some(wh_c) = wh_opt
         && is_upgradeable_whittle(&lo_idxs, lo_cnt)
     {
-        if let Some(gc) = gc_opt {
-            out.push(Action { kind: ACT_WHITTLE_G, grade_perfect: false, target_idx: -1, cost_d: (wh_c + gc) / cpd });
-        }
-        if let Some(pc) = pc_opt {
-            out.push(Action { kind: ACT_WHITTLE_P, grade_perfect: true, target_idx: -1, cost_d: (wh_c + pc) / cpd });
-        }
+        push_chaos_grades(out, ACT_WHITTLE_G, ACT_WHITTLE_P, wh_c, -1, -1);
     }
 
     // 2. Sinistral / Dextral Erasure AND stacked Whittling + Erasure
@@ -2353,12 +2278,7 @@ fn emit_chaos_and_omens(
                 if mod_is_good_for_slot(m, meta.slot_id) { s_good += 1; } else { s_dead += 1; }
             }
             if s_dead > 0 && s_good <= 2 {
-                if let Some(gc) = gc_opt {
-                    out.push(Action { kind: era_act, grade_perfect: false, target_idx: -1, cost_d: (er_c + gc) / cpd });
-                }
-                if let Some(pc) = pc_opt {
-                    out.push(Action { kind: era_act, grade_perfect: true, target_idx: -1, cost_d: (er_c + pc) / cpd });
-                }
+                push_chaos_grades(out, era_act, era_act, er_c, -1, -1);
             }
             // Stacked Whittling + Erasure: useful specifically when the opposite side has strictly lower ilvl
             // (otherwise plain Whittling already targets this side for less!)
@@ -2366,31 +2286,33 @@ fn emit_chaos_and_omens(
                 let (ls_idxs, ls_cnt, ls_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(side_f));
                 let (_, _, lo_opp_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(opp_f));
                 if ls_cnt > 0 && lo_opp_i < ls_i && lo_i < ls_i && is_upgradeable_whittle(&ls_idxs, ls_cnt) {
-                    if let Some(gc) = gc_opt {
-                        out.push(Action { kind: wh_era_act, grade_perfect: false, target_idx: -1, cost_d: (wh_c + er_c + gc) / cpd });
-                    }
-                    if let Some(pc) = pc_opt {
-                        out.push(Action { kind: wh_era_act, grade_perfect: true, target_idx: -1, cost_d: (wh_c + er_c + pc) / cpd });
-                    }
+                    push_chaos_grades(out, wh_era_act, wh_era_act, wh_c + er_c, -1, -1);
                 }
             }
         }
     }
 
     // 3. Un-omened Chaos Orb — 100% slot-agnostic renewal rule (ZERO Boots/ES hardcoding!):
-    //    Emit when `unfrac_cnt == 1` (exact 1-mod renewal on any Fractured or 1-mod Rare base)
-    //    OR when the item has ZERO strong (T1/T2 good) unfractured mods to protect!
+    //    Emit Regular 1c Chaos when `unfrac_cnt == 1` OR when there are ZERO strong (T1/T2 good) unfractured mods.
+    //    Also emit Greater (i35+, target_idx=1) and Perfect (i50+, target_idx=2) Chaos on repeatable
+    //    fractured / 1-unfrac bases.
     if !has_fm_veiled && st.len >= 1 {
         let (u_idxs, unfrac_cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Any));
-        let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
-            let m = st.mods[i];
-            (mod_flags(m) & FLG_FM_VEILED) == 0
-                && mod_is_good_for_slot(m, meta.slot_id)
-                && mod_tier(m) <= 2
-        });
-        let allow_chaos = unfrac_cnt == 1 || (!has_strong_unfrac && unfrac_cnt >= 1 && (st.len <= 2 || !fractured || unfrac_cnt <= 3));
-        if allow_chaos && let Some(ch_c) = pr.price_chaos("Chaos Orb") {
-            out.push(Action { kind: ACT_CHAOS_1C, grade_perfect: false, target_idx: -1, cost_d: ch_c / cpd });
+        if unfrac_cnt >= 1 {
+            let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
+                let m = st.mods[i];
+                (mod_flags(m) & FLG_FM_VEILED) == 0
+                    && mod_is_good_for_slot(m, meta.slot_id)
+                    && mod_tier(m) <= 2
+            });
+            let allow_chaos = unfrac_cnt == 1
+                || (!has_strong_unfrac && (st.len <= 2 || !fractured || unfrac_cnt <= 3));
+            if allow_chaos && let Some(ch_c) = pr.price_chaos("Chaos Orb") {
+                out.push(Action { kind: ACT_CHAOS_1C, grade_perfect: false, target_idx: -1, cost_d: ch_c / cpd });
+            }
+            if unfrac_cnt == 1 || (fractured && !has_strong_unfrac && unfrac_cnt <= 2) {
+                push_chaos_grades(out, ACT_CHAOS_1C, ACT_CHAOS_1C, 0.0, 1, 2);
+            }
         }
     }
 }
@@ -2481,9 +2403,12 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::{parse_poe2_item, state_from_parsed};
+    use crate::parser::{parse_poe2_item, short_action_name, state_from_parsed};
     use crate::poe2db::Poe2Db;
-    use crate::state::{FAM_DEAD_P, FAM_DEAD_S, FAM_FLAT_ES, FAM_GOOD_SPIRIT, FAM_PCT_ES, SLOT_AMULET, SLOT_BODY};
+    use crate::state::{
+        FAM_CAST_SPEED, FAM_DEAD_P, FAM_DEAD_S, FAM_FLAT_ES, FAM_GOOD_SPIRIT, FAM_HORROR,
+        FAM_PCT_ES, SLOT_AMULET, SLOT_BODY, SLOT_HELMET,
+    };
 
     #[test]
     fn lament_amulet_minus_one_prefix_enforces_2p_cap_and_free_suffix_exalt() {
@@ -2572,6 +2497,132 @@ Fractured Item";
         assert!(
             !is_repeatable_chaos_base(&body_st, &body_meta),
             "Must NOT treat unfractured T1 %ES + junk as a repeatable Chaos brick!"
+        );
+    }
+
+    #[test]
+    fn fractured_spirit_amulet_emits_regular_greater_and_perfect_chaos_grades() {
+        let pr = SolverPrices::test_fixture();
+        let am_st = CraftState::empty()
+            .with_added(pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 50, FLG_FRAC))
+            .with_added(pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0));
+
+        // ilvl 82: Regular (-1), Greater (1, i35+), and Perfect (2, i50+) all emitted & decoded cleanly
+        let am_i82 = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            fractured_item: true,
+            ..ItemMeta::default()
+        };
+        let mut acts = Vec::new();
+        generate_legal_actions(&am_st, &am_i82, &pr, None, &mut acts);
+        let chaos_acts: Vec<&Action> = acts.iter().filter(|a| a.kind == ACT_CHAOS_1C).collect();
+        let reg = chaos_acts
+            .iter()
+            .find(|a| a.target_idx == -1)
+            .expect("Regular 1c Chaos emitted");
+        let grt = chaos_acts
+            .iter()
+            .find(|a| a.target_idx == 1)
+            .expect("Greater Chaos (target_idx=1) emitted on Fractured +50 Spirit Amulet");
+        let prf = chaos_acts
+            .iter()
+            .find(|a| a.target_idx == 2)
+            .expect("Perfect Chaos (target_idx=2) emitted on Fractured +50 Spirit Amulet");
+
+        assert_eq!(
+            decode_orb_op(grt, &am_i82),
+            OrbOp::Chaos {
+                grade: OrbGrade::Greater,
+                remove: RemoveSelector::AnyUnfrac(SideFilter::Any),
+            }
+        );
+        assert_eq!(
+            decode_orb_op(prf, &am_i82),
+            OrbOp::Chaos {
+                grade: OrbGrade::Perfect,
+                remove: RemoveSelector::AnyUnfrac(SideFilter::Any),
+            }
+        );
+        let d_reg = describe_orb_move(&am_st, reg, &am_i82, &pr, None);
+        let d_grt = describe_orb_move(&am_st, grt, &am_i82, &pr, None);
+        let d_prf = describe_orb_move(&am_st, prf, &am_i82, &pr, None);
+        assert_eq!(
+            short_action_name("CHAOS_1C", &d_reg.label),
+            ("Chaos Orb (1c)".into(), "REROLL".into())
+        );
+        assert_eq!(
+            short_action_name("CHAOS_1C", &d_grt.label),
+            ("Greater Chaos (i35+)".into(), "REROLL".into())
+        );
+        assert_eq!(
+            short_action_name("CHAOS_1C", &d_prf.label),
+            ("Perfect Chaos (i50+)".into(), "REROLL".into())
+        );
+
+        // ilvl 40 gates out Perfect (i50+) while preserving Regular + Greater (i35+)
+        let am_i40 = ItemMeta { ilvl: 40, ..am_i82 };
+        generate_legal_actions(&am_st, &am_i40, &pr, None, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx == -1));
+        assert!(acts.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx == 1));
+        assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx == 2));
+
+        // 3 unfractured junk mods on fractured base: Regular allowed, Greater/Perfect skipped
+        let am_3junk = am_st.with_added(pack_mod(1, FAM_DEAD_S, 6, 15, 0, 0));
+        generate_legal_actions(&am_3junk, &am_i82, &pr, None, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx == -1));
+        assert!(!acts.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx >= 1));
+    }
+
+    #[test]
+    fn generic_whittling_protects_any_ilvl1_crafted_mod_not_only_horror() {
+        let pr = SolverPrices::test_fixture();
+        let meta = ItemMeta {
+            slot_id: SLOT_HELMET,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        let mut acts = Vec::new();
+
+        // 1. Non-Horror crafted/essence mod at ilvl 1 (even tied with an ilvl 1 dead mod or low-tier)
+        //    MUST block plain Omen of Whittling, while still allowing stacked Sinistral Erasure + Whittling
+        //    to snipe the opposite Prefix side (ilvl 20 dead Prefix).
+        let crafted_non_horror_i1 = CraftState::empty()
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 60, 68, 0))
+            .with_added(pack_mod(0, FAM_DEAD_P, 6, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_CAST_SPEED, 4, 1, 14, FLG_CRAFTED))
+            .with_added(pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0));
+        generate_legal_actions(&crafted_non_horror_i1, &meta, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_WHITTLE_G | ACT_WHITTLE_P)),
+            "Plain Whittling MUST protect ANY ilvl<=1 FLG_CRAFTED mod (not just FAM_HORROR)"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_WHITTLE_ERASURE_P),
+            "Stacked Whittling + Sinistral Erasure MUST remain legal to snipe Prefix i20 past Suffix i1"
+        );
+
+        // 2. Classic ilvl 1 Essence of Horror (FAM_HORROR + FLG_CRAFTED) remains protected.
+        let horror_i1 = CraftState::empty()
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 60, 68, 0))
+            .with_added(pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED))
+            .with_added(pack_mod(1, FAM_DEAD_S, 6, 1, 0, 0));
+        generate_legal_actions(&horror_i1, &meta, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_WHITTLE_G | ACT_WHITTLE_P)),
+            "ilvl 1 Essence of Horror tied with ilvl 1 dead mod MUST block plain Whittling"
+        );
+
+        // 3. A crafted mod with ilvl > 1 (e.g. ilvl 40 dead/upgradeable mod) IS eligible for Whittling.
+        let crafted_i40 = CraftState::empty()
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 60, 68, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 5, 40, 0, FLG_CRAFTED))
+            .with_added(pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0));
+        generate_legal_actions(&crafted_i40, &meta, &pr, None, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_WHITTLE_G),
+            "Crafted mod with ilvl > 1 that is dead/upgradeable MUST still allow Whittling"
         );
     }
 }

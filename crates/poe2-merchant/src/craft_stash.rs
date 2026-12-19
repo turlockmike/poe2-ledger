@@ -238,13 +238,17 @@ impl OrbBucket {
                 return Self::Essence;
             }
             "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S"
-            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" => return Self::ExaltOmen,
-            "RIB_P" | "RIB_S" | "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "HIDE_S_50"
-            | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => {
+            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" | "VOID_FLUX" | "BLAZING_FLUX"
+            | "CHILLING_FLUX" | "CRACKLING_FLUX" => return Self::ExaltOmen,
+            "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P"
+            | "GNAWED_RIB_S" | "LORD_DESEC" | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1"
+            | "HIDE_S_35" | "HIDE_S_50" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM"
+            | "UPGRADE_FM" => {
                 return Self::Desecrate;
             }
-            "ANNUL" | "CHAOS_LOOP" | "CHAOS_1C" | "WHITTLE_G" | "WHITTLE_P" | "ERASURE_P"
-            | "ERASURE_S" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => return Self::AnnulChaos,
+            "ANNUL" | "ANNUL_P" | "ANNUL_S" | "CHAOS_LOOP" | "CHAOS_1C" | "WHITTLE"
+            | "WHITTLE_G" | "WHITTLE_P" | "ERASURE_P" | "ERASURE_S" | "WHITTLE_ERASURE_P"
+            | "WHITTLE_ERASURE_S" => return Self::AnnulChaos,
             "STOP" => return Self::SellAsIs,
             "VENDOR" => return Self::Junk,
             _ => {}
@@ -262,15 +266,23 @@ impl OrbBucket {
         } else if low.contains("desecrat")
             || low.contains("unveil")
             || low.contains("preserved rib")
+            || low.contains("ancient rib")
+            || low.contains("gnawed rib")
             || low.contains("collarbone")
             || low.contains("jawbone")
+            || low.contains("scarlet hide")
             || low.contains("incurable hide")
             || low.contains("undying hide")
+            || low.contains("vermilion")
+            || low.contains("crimson")
             || low.contains("auric gold")
             || low.contains("sanguine iron")
             || low.contains("bloodstone")
             || low.contains("eternal gold")
             || low.contains("sovereign iron")
+            || low.contains("ulaman")
+            || low.contains("amanamu")
+            || low.contains("kurgal")
         {
             Self::Desecrate
         } else if low.contains("annul")
@@ -284,6 +296,7 @@ impl OrbBucket {
             || low.contains("bloodvial")
             || low.contains("omen")
             || low.contains("fractur")
+            || low.contains("flux")
         {
             Self::ExaltOmen
         } else {
@@ -348,11 +361,17 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
             }
         }
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S" => "EXALT",
-        "RIB_P" | "RIB_S" | "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "HIDE_S_50" | "UNVEIL_NO_ECHO"
-        | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => "DESEC",
-        "ANNUL" => "ANNUL",
+        "VOID_FLUX" => "V.FLUX",
+        "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX" => "FLUX",
+        "LORD_DESEC" => "LORD",
+        "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P" | "GNAWED_RIB_S"
+        | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
+        | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => "DESEC",
+        "ANNUL" | "ANNUL_P" | "ANNUL_S" => "ANNUL",
         "CHAOS_LOOP" | "CHAOS_1C" => "CHAOS",
-        "WHITTLE_G" | "WHITTLE_P" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => "WHTTL",
+        "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {
+            "WHTTL"
+        }
         "ERASURE_P" | "ERASURE_S" => "ERASE",
         "OMEN_LIGHT" => "LIGHT",
         "FRACTURE" => "FRAC",
@@ -368,8 +387,14 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
                 "G.AUG"
             } else if low.contains("eldra") || low.contains("bloodvial") {
                 "ELDRA"
+            } else if low.contains("void flux") {
+                "V.FLUX"
+            } else if low.contains("flux") {
+                "FLUX"
             } else if low.contains("exalt") {
                 "EXALT"
+            } else if low.contains("ulaman") || low.contains("amanamu") || low.contains("kurgal") {
+                "LORD"
             } else if low.contains("desecrat") || low.contains("unveil") || low.contains("hide") {
                 "DESEC"
             } else if low.contains("annul") {
@@ -1083,5 +1108,57 @@ impl CraftStashCache {
             .and_then(|m| m.modified().ok());
         self.done_cache_key = Some((d_path, d_mtime));
         Ok(added)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poe2_1_0_action_kinds_map_without_other_or_generic_craft_fallback() {
+        let cases: &[(&str, &str, OrbBucket, &str)] = &[
+            ("ANNUL_P", "Sinistral Annulment", OrbBucket::AnnulChaos, "ANNUL"),
+            ("ANNUL_S", "Dextral Annulment", OrbBucket::AnnulChaos, "ANNUL"),
+            ("VOID_FLUX", "Void Flux", OrbBucket::ExaltOmen, "V.FLUX"),
+            ("BLAZING_FLUX", "Blazing Flux", OrbBucket::ExaltOmen, "FLUX"),
+            ("CHILLING_FLUX", "Chilling Flux", OrbBucket::ExaltOmen, "FLUX"),
+            ("CRACKLING_FLUX", "Crackling Flux", OrbBucket::ExaltOmen, "FLUX"),
+            ("LORD_DESEC", "Omen of the Sovereign (Ulaman)", OrbBucket::Desecrate, "LORD"),
+            ("ANCIENT_RIB_P", "Ancient Rib Prefix", OrbBucket::Desecrate, "DESEC"),
+            ("ANCIENT_RIB_S", "Ancient Rib Suffix", OrbBucket::Desecrate, "DESEC"),
+            ("GNAWED_RIB_P", "Gnawed Rib Prefix", OrbBucket::Desecrate, "DESEC"),
+            ("GNAWED_RIB_S", "Gnawed Rib Suffix", OrbBucket::Desecrate, "DESEC"),
+            ("HIDE_1", "Scarlet Hide Prefix", OrbBucket::Desecrate, "DESEC"),
+            ("HIDE_S_1", "Scarlet Hide Suffix", OrbBucket::Desecrate, "DESEC"),
+            ("WHITTLE", "Omen of Whittling", OrbBucket::AnnulChaos, "WHTTL"),
+        ];
+
+        for &(kind, move_label, expected_bucket, expected_tag) in cases {
+            // Verify classification works even with empty best_move (purely from `top_kind` arm!)
+            let bucket_by_kind = OrbBucket::classify(CraftVerdict::Craft, kind, "");
+            assert_eq!(
+                bucket_by_kind, expected_bucket,
+                "kind {kind} must map explicitly to {expected_bucket:?} without relying on text fallback"
+            );
+            assert_ne!(bucket_by_kind, OrbBucket::Other);
+
+            let tag_by_kind = short_tag_for_move(CraftVerdict::Craft, kind, "");
+            assert_eq!(
+                tag_by_kind, expected_tag,
+                "kind {kind} must map explicitly to tag {expected_tag:?} without generic CRAFT fallback"
+            );
+            assert_ne!(tag_by_kind, "CRAFT");
+
+            // Also verify consistency when full best_move label is provided
+            assert_eq!(
+                OrbBucket::classify(CraftVerdict::Craft, kind, move_label),
+                expected_bucket
+            );
+            assert_eq!(
+                short_tag_for_move(CraftVerdict::Craft, kind, move_label),
+                expected_tag
+            );
+        }
     }
 }

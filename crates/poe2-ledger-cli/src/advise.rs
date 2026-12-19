@@ -308,7 +308,16 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
             }
         }
         "G_ESSENCE" => "greater_essence".into(),
-        "CHAOS_1C" | "CHAOS_LOOP" => "chaos_1c".into(),
+        "CHAOS_1C" | "CHAOS_LOOP" => {
+            let short_low = mv.short_name.to_ascii_lowercase();
+            if act_low.contains("perfect chaos") || short_low.contains("perfect chaos") {
+                "perfect_chaos".into()
+            } else if act_low.contains("greater chaos") || short_low.contains("greater chaos") {
+                "greater_chaos".into()
+            } else {
+                "chaos_1c".into()
+            }
+        }
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => "whittle".into(),
         "WHITTLE_ERASURE_P" => "whittle_sinistral_erasure".into(),
         "WHITTLE_ERASURE_S" => "whittle_dextral_erasure".into(),
@@ -320,11 +329,16 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
 
 fn build_es_hiding_warnings(
     parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
     proj_es: i32,
     proj_es_horror: Option<i32>,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    if parsed.corrupted || is_attack_weapon_slot(poe2_craft_solver::slot_key_to_id(&parsed.slot_key))
+    if parsed.corrupted
+        || meta.corrupted
+        || meta.base_es <= 0
+        || is_attack_weapon_slot(meta.slot_id)
+        || is_attack_weapon_slot(poe2_craft_solver::slot_key_to_id(&parsed.slot_key))
     {
         return out;
     }
@@ -602,7 +616,7 @@ pub fn run_advise(
         None
     };
 
-    let mut warnings = build_es_hiding_warnings(&parsed, proj_es, proj_es_with_horror);
+    let mut warnings = build_es_hiding_warnings(&parsed, &meta, proj_es, proj_es_with_horror);
     for w in &report.warnings {
         if !warnings.contains(w) {
             warnings.push(w.clone());
@@ -788,7 +802,7 @@ pub fn run_advise(
         let _ = append_history_record(&hist_path, &rec);
     }
 
-    let divine_tip = compute_divine_es_tip(&parsed, &meta, proj_es);
+    let divine_tip = compute_divine_tip(&parsed, &meta, proj_es);
     let advise = AdviseReport {
         league: league.to_string(),
         item_name: parsed.name,
@@ -842,25 +856,96 @@ pub fn run_advise(
     Ok(format_advise_terminal(&advise))
 }
 
-/// Parse `(lo-hi)` integer roll range from a PoE2 advanced mod line (e.g. `102(101-110)%` -> `(102, 101, 110)`).
-fn parse_roll_and_range(line: &str) -> Option<(i32, i32, i32)> {
+/// Parse all `cur(lo-hi)` integer roll ranges from a PoE2 advanced mod line
+/// (e.g. `Adds 25(22-30) to 48(45-56) Physical Damage` -> `[(25, 22, 30), (48, 45, 56)]`).
+fn parse_all_roll_ranges(line: &str) -> Vec<(i32, i32, i32)> {
+    let mut out = Vec::new();
     let bytes = line.as_bytes();
-    let open = line.find('(')?;
-    let close = line[open + 1..].find(')')? + open + 1;
-    let inner = &line[open + 1..close];
-    let sep = inner.find('-').or_else(|| inner.find('–'))?;
-    let sep_len = if inner[sep..].starts_with('–') { '–'.len_utf8() } else { 1 };
-    let lo: i32 = inner[..sep].trim().parse().ok()?;
-    let hi: i32 = inner[sep + sep_len..].trim().parse().ok()?;
-    if hi <= lo {
-        return None;
+    let mut cursor = 0usize;
+    while cursor < line.len() {
+        let Some(rel_open) = line[cursor..].find('(') else {
+            break;
+        };
+        let open = cursor + rel_open;
+        let Some(rel_close) = line[open + 1..].find(')') else {
+            break;
+        };
+        let close = open + 1 + rel_close;
+        let inner = &line[open + 1..close];
+        if let Some(sep) = inner.find('-').or_else(|| inner.find('–')) {
+            let sep_len = if inner[sep..].starts_with('–') {
+                '–'.len_utf8()
+            } else {
+                1
+            };
+            if let (Ok(lo), Ok(hi)) = (
+                inner[..sep].trim().parse::<i32>(),
+                inner[sep + sep_len..].trim().parse::<i32>(),
+            ) && hi >= lo
+            {
+                let mut end = open;
+                while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                    end -= 1;
+                }
+                let mut start = end;
+                while start > 0 && bytes[start - 1].is_ascii_digit() {
+                    start -= 1;
+                }
+                if start < end
+                    && let Ok(cur) = line[start..end].parse::<i32>()
+                {
+                    out.push((cur, lo, hi));
+                }
+            }
+        }
+        cursor = close + 1;
     }
-    let mut start = open;
-    while start > 0 && bytes[start - 1].is_ascii_digit() {
-        start -= 1;
+    out
+}
+
+/// Parse the first varying `(lo-hi)` integer roll range from a PoE2 advanced mod line
+/// (e.g. `102(101-110)%` -> `(102, 101, 110)`).
+fn parse_roll_and_range(line: &str) -> Option<(i32, i32, i32)> {
+    parse_all_roll_ranges(line)
+        .into_iter()
+        .find(|&(_, lo, hi)| hi > lo)
+}
+
+/// Exact PMF (unnormalized integer weights) for the sum of independent uniform integer ranges `[lo..=hi]`.
+/// Returns `(min_sum, counts)` where `counts[i]` is the number of ways to achieve `min_sum + i`.
+fn convolve_uniform_ranges(ranges: &[(i32, i32)]) -> Option<(i32, Vec<u128>)> {
+    let mut min_sum = 0i32;
+    let mut counts: Vec<u128> = vec![1];
+    for &(lo, hi) in ranges {
+        if hi < lo {
+            return None;
+        }
+        let span = (hi - lo) as usize;
+        let new_len = counts.len().checked_add(span)?;
+        if new_len > 20_000 {
+            return None;
+        }
+        let mut next = vec![0u128; new_len];
+        for (i, &w) in counts.iter().enumerate() {
+            if w == 0 {
+                continue;
+            }
+            for d in 0..=span {
+                next[i + d] = next[i + d].checked_add(w)?;
+            }
+        }
+        min_sum = min_sum.checked_add(lo)?;
+        counts = next;
     }
-    let cur: i32 = line[start..open].parse().ok()?;
-    Some((cur, lo, hi))
+    Some((min_sum, counts))
+}
+
+fn fmt_divine_pct(pct: f64) -> String {
+    if pct < 1.0 {
+        format!("{pct:.1}%")
+    } else {
+        format!("{pct:.0}%")
+    }
 }
 
 /// Exact uniform Divine Orb ES upside check when `Ctrl+Alt+C` roll ranges are present on unfractured ES prefixes.
@@ -869,7 +954,7 @@ fn compute_divine_es_tip(
     meta: &poe2_craft_solver::ItemMeta,
     proj_es: i32,
 ) -> Option<String> {
-    if meta.corrupted || meta.base_es <= 0 || proj_es <= 0 {
+    if meta.corrupted || is_attack_weapon_slot(meta.slot_id) || meta.base_es <= 0 || proj_es <= 0 {
         return None;
     }
     let mut fixed_flat = meta.base_es;
@@ -883,7 +968,7 @@ fn compute_divine_es_tip(
         if m.side != "prefix" {
             continue;
         }
-        for sub in m.text.split(" + ") {
+        for sub in m.text.split(" + ").flat_map(|s| s.lines()) {
             let sl = sub.to_ascii_lowercase();
             let is_flat = sl.contains("to maximum energy shield") && !sl.contains("increased");
             let is_pct = sl.contains("increased energy shield") && !sl.contains("recharge");
@@ -919,64 +1004,339 @@ fn compute_divine_es_tip(
         return None;
     }
     let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
-    let cur_es = (((fixed_flat + cur_flat) as f64) * (1.0 + ((fixed_pct + cur_pct) as f64) * 0.01) * q_mult)
+    let cur_es = (((fixed_flat + cur_flat) as f64)
+        * (1.0 + ((fixed_pct + cur_pct) as f64) * 0.01)
+        * q_mult)
         .round() as i32;
 
-    // Enumerate exact flat sums & pct sums (capped for safety)
-    let mut flat_sums = vec![fixed_flat];
-    for (lo, hi) in var_flat {
-        if flat_sums.len() * ((hi - lo + 1) as usize) > 4000 {
-            return None;
-        }
-        let mut next = Vec::with_capacity(flat_sums.len() * ((hi - lo + 1) as usize));
-        for &b in &flat_sums {
-            for v in lo..=hi {
-                next.push(b + v);
-            }
-        }
-        flat_sums = next;
-    }
-    let mut pct_sums = vec![fixed_pct];
-    for (lo, hi) in var_pct {
-        if pct_sums.len() * ((hi - lo + 1) as usize) > 4000 {
-            return None;
-        }
-        let mut next = Vec::with_capacity(pct_sums.len() * ((hi - lo + 1) as usize));
-        for &b in &pct_sums {
-            for v in lo..=hi {
-                next.push(b + v);
-            }
-        }
-        pct_sums = next;
-    }
-    let total = flat_sums.len() * pct_sums.len();
-    if total == 0 || total > 20_000 {
+    let (flat_min, flat_counts) = convolve_uniform_ranges(&var_flat)?;
+    let (pct_min, pct_counts) = convolve_uniform_ranges(&var_pct)?;
+    let total_flat: u128 = flat_counts.iter().copied().sum();
+    let total_pct: u128 = pct_counts.iter().copied().sum();
+    let total_ways = total_flat.checked_mul(total_pct)?;
+    if total_ways == 0 {
         return None;
     }
-    let mut outcomes = Vec::with_capacity(total);
-    for &f in &flat_sums {
-        for &p in &pct_sums {
-            outcomes.push(((f as f64) * (1.0 + (p as f64) * 0.01) * q_mult).round() as i32);
+
+    let mut outcomes: Vec<(i32, u128)> = Vec::with_capacity(flat_counts.len() * pct_counts.len());
+    for (df, &wf) in flat_counts.iter().enumerate() {
+        if wf == 0 {
+            continue;
+        }
+        let f = fixed_flat + flat_min + df as i32;
+        for (dp, &wp) in pct_counts.iter().enumerate() {
+            if wp == 0 {
+                continue;
+            }
+            let p = fixed_pct + pct_min + dp as i32;
+            let es = ((f as f64) * (1.0 + (p as f64) * 0.01) * q_mult).round() as i32;
+            outcomes.push((es, wf * wp));
         }
     }
-    outcomes.sort_unstable();
-    let min_es = outcomes[0];
-    let max_es = outcomes[total - 1];
-    let min_upside = if meta.slot_id == poe2_craft_solver::state::SLOT_BODY { 18 } else { 12 };
+    outcomes.sort_unstable_by_key(|&(es, _)| es);
+    let min_es = outcomes.first()?.0;
+    let max_es = outcomes.last()?.0;
+    let min_upside = if meta.slot_id == poe2_craft_solver::state::SLOT_BODY {
+        18
+    } else {
+        12
+    };
     if max_es - cur_es < min_upside {
         return None;
     }
-    // Target ~70th percentile (e.g. 1120 ES on Sorrow Jack [1087..1139])
-    let target = outcomes[(total * 65) / 100].max(cur_es + min_upside / 2);
-    let hits = outcomes.iter().filter(|&&e| e >= target).count();
+
+    // Exact 65th percentile over the weighted distribution
+    let rank_target = (total_ways * 65) / 100;
+    let mut cum = 0u128;
+    let mut p65_es = max_es;
+    for &(es, w) in &outcomes {
+        cum += w;
+        if cum > rank_target {
+            p65_es = es;
+            break;
+        }
+    }
+    let target = p65_es.max(cur_es + min_upside / 2);
+    let hits: u128 = outcomes
+        .iter()
+        .filter(|&&(e, _)| e >= target)
+        .map(|&(_, w)| w)
+        .sum();
     if hits == 0 {
         return None;
     }
-    let pct = (hits as f64) * 100.0 / (total as f64);
-    let avg_div = (total as f64) / (hits as f64);
+    let pct = (hits as f64) * 100.0 / (total_ways as f64);
+    let avg_div = (total_ways as f64) / (hits as f64);
     Some(format!(
-        "Roll {cur_es} ES is below ceiling [{min_es}..{max_es} ES] — {pct:.0}% per Divine Orb to hit >={target} ES (avg {avg_div:.1}d)!"
+        "Roll {cur_es} ES is below ceiling [{min_es}..{max_es} ES] — {} per Divine Orb to hit >={target} ES (avg {avg_div:.1}d)!",
+        fmt_divine_pct(pct)
     ))
+}
+
+/// Exact uniform Divine Orb `+Spirit` upside check on Body Armour, Amulet, and Sceptre.
+fn compute_divine_spirit_tip(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> Option<String> {
+    if meta.corrupted
+        || !matches!(
+            meta.slot_id,
+            poe2_craft_solver::state::SLOT_BODY
+                | poe2_craft_solver::state::SLOT_AMULET
+                | poe2_craft_solver::state::SLOT_SCEPTRE
+        )
+    {
+        return None;
+    }
+
+    for m in &parsed.mods {
+        if m.fractured {
+            continue;
+        }
+        for sub in m.text.split(" + ").flat_map(|s| s.lines()) {
+            let sl = sub.to_ascii_lowercase();
+            let is_flat_spirit =
+                sl.contains("to spirit") && !sl.contains("reservation") && !sl.contains("increased");
+            let is_pct_spirit = meta.slot_id == poe2_craft_solver::state::SLOT_SCEPTRE
+                && sl.contains("% increased spirit")
+                && !sl.contains("reservation");
+            if !is_flat_spirit && !is_pct_spirit {
+                continue;
+            }
+            let Some((cur, lo, hi)) = parse_roll_and_range(sub) else {
+                continue;
+            };
+            if cur >= hi {
+                continue;
+            }
+            let span = hi - lo + 1;
+            let target = if span <= 6 {
+                hi
+            } else {
+                let top_k = (span / 5).max(1);
+                (hi - top_k + 1).max(cur + 1).min(hi)
+            };
+            let hits = hi - target + 1;
+            if hits <= 0 {
+                continue;
+            }
+            let pct = (hits as f64) * 100.0 / (span as f64);
+            let avg_div = (span as f64) / (hits as f64);
+            if is_flat_spirit {
+                if target == hi {
+                    return Some(format!(
+                        "Spirit roll +{cur} is below max [+{lo}..+{hi}] — {} per Divine Orb to hit +{hi} Spirit (avg {avg_div:.1}d)!",
+                        fmt_divine_pct(pct)
+                    ));
+                }
+                return Some(format!(
+                    "Spirit roll +{cur} is below ceiling [+{lo}..+{hi}] — {} per Divine Orb to hit >=+{target} Spirit (avg {avg_div:.1}d)!",
+                    fmt_divine_pct(pct)
+                ));
+            }
+            if target == hi {
+                return Some(format!(
+                    "Spirit roll {cur}% is below max [{lo}%..{hi}%] — {} per Divine Orb to hit {hi}% Spirit (avg {avg_div:.1}d)!",
+                    fmt_divine_pct(pct)
+                ));
+            }
+            return Some(format!(
+                "Spirit roll {cur}% is below ceiling [{lo}%..{hi}%] — {} per Divine Orb to hit >={target}% Spirit (avg {avg_div:.1}d)!",
+                fmt_divine_pct(pct)
+            ));
+        }
+    }
+    None
+}
+
+/// Exact uniform Divine Orb Physical DPS upside check on Attack Weapons (`>= +5%` DPS).
+fn compute_divine_weapon_phys_tip(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> Option<String> {
+    if meta.corrupted || !is_attack_weapon_slot(meta.slot_id) {
+        return None;
+    }
+    let mut fixed_flat = 0.0f64;
+    let mut fixed_pct = meta.weapon_rune_phys_inc;
+    let mut fixed_ele = meta.base_ele_avg_dmg;
+    let mut fixed_atk_speed = 0i32;
+
+    let mut var_flat_twice: Vec<(i32, i32)> = Vec::new();
+    let mut var_pct: Vec<(i32, i32)> = Vec::new();
+    let mut cur_var_flat_twice = 0i32;
+    let mut cur_var_pct = 0i32;
+
+    for m in &parsed.mods {
+        for sub in m.text.split(" + ").flat_map(|s| s.lines()) {
+            let sl = sub.to_ascii_lowercase();
+            if sl.contains("% increased physical damage")
+                && !sl.contains("minion")
+                && !sl.contains("companion")
+            {
+                if !m.fractured
+                    && let Some((cur, lo, hi)) = parse_roll_and_range(sub)
+                {
+                    cur_var_pct += cur;
+                    var_pct.push((lo, hi));
+                } else {
+                    let v = parse_all_roll_ranges(sub)
+                        .first()
+                        .map(|&(c, _, _)| c)
+                        .unwrap_or_else(|| poe2_craft_solver::parser::extract_midpoint_int(sub) as i32);
+                    fixed_pct += v;
+                }
+            } else if sl.contains("adds") && sl.contains(" to ") && sl.contains("physical damage") {
+                let ranges = parse_all_roll_ranges(sub);
+                if !m.fractured
+                    && ranges.len() >= 2
+                    && (ranges[0].2 > ranges[0].1 || ranges[1].2 > ranges[1].1)
+                {
+                    cur_var_flat_twice += ranges[0].0 + ranges[1].0;
+                    var_flat_twice.push((ranges[0].1, ranges[0].2));
+                    var_flat_twice.push((ranges[1].1, ranges[1].2));
+                } else if !m.fractured && ranges.len() == 1 && ranges[0].2 > ranges[0].1 {
+                    cur_var_flat_twice += ranges[0].0 * 2;
+                    var_flat_twice.push((ranges[0].1 * 2, ranges[0].2 * 2));
+                } else {
+                    let mid = if ranges.len() >= 2 {
+                        0.5 * (ranges[0].0 + ranges[1].0) as f64
+                    } else {
+                        poe2_craft_solver::parser::extract_midpoint_int(sub) as f64
+                    };
+                    fixed_flat += mid;
+                }
+            } else if sl.contains("adds")
+                && sl.contains(" to ")
+                && (sl.contains("fire damage")
+                    || sl.contains("cold damage")
+                    || sl.contains("lightning damage")
+                    || sl.contains("chaos damage"))
+            {
+                let ranges = parse_all_roll_ranges(sub);
+                let mid = if ranges.len() >= 2 {
+                    0.5 * (ranges[0].0 + ranges[1].0) as f64
+                } else {
+                    poe2_craft_solver::parser::extract_midpoint_int(sub) as f64
+                };
+                fixed_ele += mid;
+            } else if sl.contains("% increased attack speed")
+                && !sl.contains("companion")
+                && !sl.contains("minion")
+            {
+                let v = parse_all_roll_ranges(sub)
+                    .first()
+                    .map(|&(c, _, _)| c)
+                    .unwrap_or_else(|| poe2_craft_solver::parser::extract_midpoint_int(sub) as i32);
+                fixed_atk_speed += v;
+            } else if sl.contains("% reduced attack speed") {
+                let v = parse_all_roll_ranges(sub)
+                    .first()
+                    .map(|&(c, _, _)| c)
+                    .unwrap_or_else(|| poe2_craft_solver::parser::extract_midpoint_int(sub) as i32);
+                fixed_atk_speed -= v;
+            }
+        }
+    }
+
+    if var_pct.is_empty() && var_flat_twice.is_empty() {
+        return None;
+    }
+    let base_phys = meta.base_phys_avg_dmg;
+    if base_phys <= 0.0 && fixed_flat + (cur_var_flat_twice as f64) * 0.5 <= 0.0 {
+        return None;
+    }
+    let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
+    let eff_aps = if meta.base_aps > 0.0 {
+        meta.base_aps * (1.0 + (fixed_atk_speed as f64) * 0.01)
+    } else if parsed.weapon_aps > 0.0 {
+        parsed.weapon_aps
+    } else {
+        1.0
+    };
+    let dps_for = |flat_twice: i32, pct: i32| -> f64 {
+        let phys_avg = (base_phys + fixed_flat + (flat_twice as f64) * 0.5)
+            * (1.0 + ((fixed_pct + pct) as f64) * 0.01)
+            * q_mult;
+        (phys_avg + fixed_ele) * eff_aps
+    };
+
+    let cur_dps = dps_for(cur_var_flat_twice, cur_var_pct);
+    if cur_dps <= 0.0 {
+        return None;
+    }
+
+    let (flat_min, flat_counts) = convolve_uniform_ranges(&var_flat_twice)?;
+    let (pct_min, pct_counts) = convolve_uniform_ranges(&var_pct)?;
+    let total_flat: u128 = flat_counts.iter().copied().sum();
+    let total_pct: u128 = pct_counts.iter().copied().sum();
+    let total_ways = total_flat.checked_mul(total_pct)?;
+    if total_ways == 0 {
+        return None;
+    }
+
+    let min_dps = dps_for(flat_min, pct_min);
+    let max_dps = dps_for(
+        flat_min + (flat_counts.len() - 1) as i32,
+        pct_min + (pct_counts.len() - 1) as i32,
+    );
+    let target_dps = cur_dps * 1.05;
+    if max_dps < target_dps - 1e-9 {
+        return None;
+    }
+
+    let mut hits = 0u128;
+    for (df, &wf) in flat_counts.iter().enumerate() {
+        if wf == 0 {
+            continue;
+        }
+        let ft = flat_min + df as i32;
+        for (dp, &wp) in pct_counts.iter().enumerate() {
+            if wp == 0 {
+                continue;
+            }
+            let p = pct_min + dp as i32;
+            if dps_for(ft, p) >= target_dps - 1e-9 {
+                hits += wf * wp;
+            }
+        }
+    }
+    if hits == 0 {
+        return None;
+    }
+    let pct = (hits as f64) * 100.0 / (total_ways as f64);
+    let avg_div = (total_ways as f64) / (hits as f64);
+    Some(format!(
+        "Phys roll {cur_dps:.0} DPS is below ceiling [{min_dps:.0}..{max_dps:.0} DPS] — {} per Divine Orb to hit >={target_dps:.0} DPS (+5%+, avg {avg_div:.1}d)!",
+        fmt_divine_pct(pct)
+    ))
+}
+
+/// Exact uniform Divine Orb upside check across ES bases, `+Spirit` (Body/Amulet/Sceptre),
+/// and Attack Weapon Physical DPS roll ranges (`Ctrl+Alt+C`).
+fn compute_divine_tip(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+    proj_es: i32,
+) -> Option<String> {
+    if meta.corrupted {
+        return None;
+    }
+    if is_attack_weapon_slot(meta.slot_id) {
+        return compute_divine_weapon_phys_tip(parsed, meta);
+    }
+    let mut tips: Vec<String> = Vec::new();
+    if let Some(es_tip) = compute_divine_es_tip(parsed, meta, proj_es) {
+        tips.push(es_tip);
+    }
+    if let Some(spirit_tip) = compute_divine_spirit_tip(parsed, meta) {
+        tips.push(spirit_tip);
+    }
+    if tips.is_empty() {
+        None
+    } else {
+        Some(tips.join(" | "))
+    }
 }
 
 /// Crisp, scannable, zero-fluff terminal output for `pcb advise`.
@@ -1181,4 +1541,317 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         a.elapsed_ms, a.states_evaluated, surf_tag
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_craft_solver::{Poe2Db, parse_poe2_item};
+
+    fn dummy_report() -> AdviseReport {
+        AdviseReport {
+            league: "Conquerors of Wraeclast".into(),
+            item_name: String::new(),
+            base_type: String::new(),
+            slot_key: String::new(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            prefixes: 3,
+            suffixes: 3,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            flags: AdviseFlags {
+                crafted: false,
+                fractured: false,
+                desecrated: false,
+                corrupted: false,
+            },
+            observed_es: 0,
+            projected_es: 0,
+            projected_dps: None,
+            projected_es_with_horror: None,
+            chaos_per_div: 25.0,
+            warnings: Vec::new(),
+            verdict_kind: "STOP".into(),
+            verdict_move_id: "sell_as_is".into(),
+            verdict_move: "Sell As-Is".into(),
+            verdict_action: "STOP & SELL AS-IS".into(),
+            verdict_badge: "DONE".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            plan_steps: vec!["STOP & LIST".into()],
+            cost_d: 0.0,
+            ev_d: 10.0,
+            net_d: 0.0,
+            sell_as_is_d: 10.0,
+            list_fair_div: 10.0,
+            list_fast_div: 9.0,
+            hit_summary: String::new(),
+            miss_summary: String::new(),
+            divine_tip: None,
+            branches: Vec::new(),
+            live_comps: Vec::new(),
+            alternatives: Vec::new(),
+            engine: "GBDT".into(),
+            surface_used: false,
+            surface_age_secs: None,
+            states_evaluated: 12,
+            elapsed_ms: 1.5,
+        }
+    }
+
+    #[test]
+    fn canonical_move_id_maps_composable_chaos_grades() {
+        let mk = |action: &str, short: &str| RankedMove {
+            action: action.into(),
+            kind: "CHAOS_1C".into(),
+            short_name: short.into(),
+            badge: "REROLL".into(),
+            cost_d: 0.1,
+            ev_d: 2.0,
+            floor_ev_d: Some(1.5),
+            gain_d: 0.5,
+            exp_total_spend_d: Some(0.1),
+            std_d: None,
+            target_slot_id: String::new(),
+            target_mod_text: String::new(),
+            target_mode: "random".into(),
+            next_step_short: String::new(),
+            outcomes: Vec::new(),
+        };
+        assert_eq!(
+            canonical_move_id(&mk("Greater Chaos Orb (i35+, preserves 3-mod count)", "Greater Chaos")),
+            "greater_chaos"
+        );
+        assert_eq!(
+            canonical_move_id(&mk("Perfect Chaos Orb (i50+, preserves 3-mod count)", "Perfect Chaos")),
+            "perfect_chaos"
+        );
+        assert_eq!(
+            canonical_move_id(&mk("Chaos Orb (1c)", "Chaos Orb")),
+            "chaos_1c"
+        );
+    }
+
+    #[test]
+    fn format_advise_terminal_attack_weapon_shows_dps_and_no_es_line() {
+        let mut rep = dummy_report();
+        rep.item_name = "Gale String".into();
+        rep.base_type = "Gemini Bow".into();
+        rep.slot_key = "Bow".into();
+        rep.projected_dps = Some(723.0);
+        rep.projected_es = 0;
+        rep.observed_es = 0;
+
+        let out = format_advise_terminal(&rep);
+        assert!(
+            out.contains("DPS:    723 DPS proj (Q20 + 2S runes)"),
+            "expected DPS line, got:\n{out}"
+        );
+        assert!(
+            !out.contains("\nES:"),
+            "attack weapon must NOT print an ES: line, got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn format_advise_terminal_lament_amulet_shows_p2_of_2_s2_of_3_header() {
+        let txt = "\
+Item Class: Amulets
+Rarity: Rare
+Empyrean Braid
+Lament Amulet
+--------
+Requires: Level 48
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+-1 Prefix Modifier allowed
+--------
+{ Prefix Modifier \"Marchioness'\" (Tier: 2) }
++43(43-46) to Spirit
+{ Prefix Modifier \"Hopeful\" (Tier: 3) — Life }
+3(3-4)% increased maximum Life
+{ Fractured Suffix Modifier \"of Battle\" (Tier: 1) — Attack }
++3 to Level of all Melee Skills
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++32(31-35)% to Fire Resistance
+--------
+Fractured Item";
+        let pdb = Poe2Db::empty();
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse Lament Amulet");
+        let (st, meta) = state_from_parsed(&parsed);
+        let (p_cnt, s_cnt) = st.count_ps();
+        let (max_p, max_s) = meta.max_ps();
+        assert_eq!((p_cnt, s_cnt), (2, 2));
+        assert_eq!((max_p, max_s), (2, 3));
+
+        let mut rep = dummy_report();
+        rep.item_name = parsed.name.clone();
+        rep.base_type = parsed.base_type.clone();
+        rep.slot_key = parsed.slot_key.clone();
+        rep.ilvl = meta.ilvl;
+        rep.sockets = meta.actual_sockets;
+        rep.prefixes = p_cnt;
+        rep.suffixes = s_cnt;
+        rep.max_prefixes = max_p;
+        rep.max_suffixes = max_s;
+        rep.flags.fractured = true;
+        rep.divine_tip = compute_divine_tip(&parsed, &meta, 0);
+
+        let out = format_advise_terminal(&rep);
+        assert!(
+            out.contains("P=2/2 S=2/3"),
+            "Lament Amulet header must render P=2/2 S=2/3, got:\n{out}"
+        );
+        assert!(
+            out.contains("DIVINE: Spirit roll +43 is below max [+43..+46] — 25% per Divine Orb to hit +46 Spirit (avg 4.0d)!"),
+            "Lament Amulet must surface exact +Spirit Divine Orb tip, got:\n{out}"
+        );
+        assert!(
+            !out.contains("\nES:"),
+            "Amulet must not emit an ES: line, got:\n{out}"
+        );
+    }
+
+    #[test]
+    fn compute_divine_tip_es_body_armour_and_spirit_ranges() {
+        let pdb = Poe2Db::empty();
+
+        // 1. ES Body Armour with low-rolled unfractured Flat ES + %ES prefixes
+        let body_txt = "\
+Item Class: Body Armours
+Rarity: Rare
+Sorrow Jack
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 774 (augmented)
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Defences }
++71(70-82) to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Defences }
+101(101-110)% increased Energy Shield
+{ Suffix Modifier \"of the Kiln\" (Tier: 2) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance";
+        let parsed_body = parse_poe2_item(body_txt, &pdb).expect("parse ES Body Armour");
+        let (st_body, meta_body) = state_from_parsed(&parsed_body);
+        let proj_es = projected_es(&st_body, &meta_body, false);
+        assert!(meta_body.base_es > 0 && proj_es > 0);
+
+        let tip_body = compute_divine_tip(&parsed_body, &meta_body, proj_es)
+            .expect("low-rolled ES Body Armour must emit Divine ES tip");
+        assert!(
+            tip_body.contains("ES is below ceiling") && tip_body.contains("per Divine Orb to hit >="),
+            "unexpected ES Divine tip: {tip_body}"
+        );
+
+        // 2. Amulet with unfractured +47(47-50) to Spirit -> exact 25% (1/4, avg 4.0d)
+        let amu_txt = "\
+Item Class: Amulets
+Rarity: Rare
+Soul Locket
+Solar Amulet
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Duchess'\" (Tier: 1) }
++47(47-50) to Spirit
+{ Suffix Modifier \"of the Volcano\" (Tier: 2) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance";
+        let parsed_amu = parse_poe2_item(amu_txt, &pdb).expect("parse Spirit Amulet");
+        let (_, meta_amu) = state_from_parsed(&parsed_amu);
+        let tip_amu = compute_divine_tip(&parsed_amu, &meta_amu, 0)
+            .expect("low-rolled +Spirit Amulet must emit exact Divine tip");
+        assert_eq!(
+            tip_amu,
+            "Spirit roll +47 is below max [+47..+50] — 25% per Divine Orb to hit +50 Spirit (avg 4.0d)!"
+        );
+
+        // Max-rolled or fractured +Spirit emits no Divine tip
+        let amu_max = amu_txt.replace("+47(47-50) to Spirit", "+50(47-50) to Spirit");
+        let parsed_max = parse_poe2_item(&amu_max, &pdb).expect("parse max Spirit Amulet");
+        let (_, meta_max) = state_from_parsed(&parsed_max);
+        assert!(compute_divine_tip(&parsed_max, &meta_max, 0).is_none());
+
+        let amu_frac = amu_txt.replace(
+            "{ Prefix Modifier \"Duchess'\" (Tier: 1) }",
+            "{ Fractured Prefix Modifier \"Duchess'\" (Tier: 1) }",
+        );
+        let parsed_frac = parse_poe2_item(&amu_frac, &pdb).expect("parse fractured Spirit Amulet");
+        let (_, meta_frac) = state_from_parsed(&parsed_frac);
+        assert!(compute_divine_tip(&parsed_frac, &meta_frac, 0).is_none());
+
+        // 3. Sceptre with unfractured +Spirit range
+        let scep_txt = "\
+Item Class: Sceptres
+Rarity: Rare
+Brimstone Gavel
+Rattling Sceptre
+--------
+Spirit: 100
+Item Level: 82
+--------
+{ Prefix Modifier \"Lordly\" (Tier: 1) }
++47(47-50) to Spirit";
+        let parsed_scep = parse_poe2_item(scep_txt, &pdb).expect("parse Sceptre");
+        let (_, meta_scep) = state_from_parsed(&parsed_scep);
+        let tip_scep = compute_divine_tip(&parsed_scep, &meta_scep, 0)
+            .expect("Sceptre +Spirit roll range must emit Divine tip");
+        assert!(tip_scep.contains("25% per Divine Orb to hit +50 Spirit"));
+    }
+
+    #[test]
+    fn compute_divine_tip_attack_weapon_phys_dps_and_no_es_warnings() {
+        let pdb = Poe2Db::empty();
+        let bow_txt = "\
+Item Class: Bows
+Rarity: Rare
+Gale String
+Gemini Bow
+--------
+Quality: +20% (augmented)
+Physical Damage: 190-350 (augmented)
+Attacks per Second: 1.50 (augmented)
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Tyrannical\" (Tier: 1) }
+155(155-169)% increased Physical Damage
+{ Prefix Modifier \"Flaring\" (Tier: 1) }
+Adds 21(21-29) to 41(41-54) Physical Damage
+{ Suffix Modifier \"of Celebration\" (Tier: 1) }
+20(20-25)% increased Attack Speed";
+        let parsed_bow = parse_poe2_item(bow_txt, &pdb).expect("parse Bow");
+        let (_, meta_bow) = state_from_parsed(&parsed_bow);
+        assert!(is_attack_weapon_slot(meta_bow.slot_id));
+
+        let tip_bow = compute_divine_tip(&parsed_bow, &meta_bow, 0)
+            .expect("low-rolled Phys Bow must emit Divine DPS tip");
+        assert!(
+            tip_bow.contains("Phys roll")
+                && tip_bow.contains("DPS is below ceiling")
+                && tip_bow.contains("+5%+"),
+            "unexpected Attack Weapon Divine tip: {tip_bow}"
+        );
+
+        // build_es_hiding_warnings must never fire on attack weapons or non-ES bases
+        let mut fake_parsed = parsed_bow.clone();
+        fake_parsed.energy_shield = 100;
+        fake_parsed.quality = 0;
+        assert!(build_es_hiding_warnings(&fake_parsed, &meta_bow, 400, None).is_empty());
+
+        let mut non_es_meta = meta_bow;
+        non_es_meta.slot_id = poe2_craft_solver::state::SLOT_RING;
+        non_es_meta.base_es = 0;
+        fake_parsed.slot_key = "Ring".into();
+        assert!(build_es_hiding_warnings(&fake_parsed, &non_es_meta, 400, None).is_empty());
+    }
 }

@@ -453,6 +453,23 @@ pub const fn mod_is_good(m: u64) -> bool {
     false
 }
 
+/// High-value chase modifier families that should never be treated as "weak" Forgemark targets
+/// even when their numeric tier is `>= 4`.
+#[inline]
+pub const fn is_chase_family(fam: u8) -> bool {
+    matches!(
+        fam,
+        FAM_HORROR
+            | FAM_MINION
+            | FAM_MS
+            | FAM_SPELL_LVL
+            | FAM_PROJ_LVL
+            | FAM_MELEE_LVL
+            | FAM_ELDRA_S
+            | FAM_CHARM_SLOTS
+    )
+}
+
 /// Slot-aware goodness check for crafting target selection and visual slot status.
 /// `+maximum Mana` / Mana Regen always feed `x[4]` for GBDT parity, while only counting as a
 /// "keep" crafting mod on mana-relevant slots (`Ring`, `Amulet`, `Focus`, `Helmet`, `Wand`, `Staff`, `Sceptre`).

@@ -815,6 +815,186 @@ fn is_quiver_ulaman_proj_speed_bow_dmg(low: &str) -> bool {
     low.contains("increases and reductions to projectile speed also apply to damage with bows")
 }
 
+/// `(needle, exclude_minion, canonical_family, feature_idx)` shared by Shield classification & extra-line accumulation.
+const SHIELD_PATTERNS: &[(&str, bool, &str, usize)] = &[
+    ("additional physical damage reduction", true, "PhysPct", 19),
+    ("of armour also applies to elemental damage", false, "SpellDmg", 18),
+    ("increased block", false, "BowProjDmg", 21),
+];
+
+const JEWEL_PHYS_AILMENT_NEEDLES: &[&str] = &[
+    "impale magnitude",
+    "ailment magnitude",
+    "bleed magnitude",
+    "poison magnitude",
+    "magnitude of ",
+    "armour break",
+    "global physical damage",
+    "damaging ailments deal damage",
+    "extract an additional impale",
+];
+
+const JEWEL_PHYS_AILMENT_GUARD: &[&str] = &[
+    "impale",
+    "ailment",
+    "bleed",
+    "poison",
+    "armour break",
+    "break ",
+    "global physical",
+];
+
+/// `(needles, canonical_family, feature_idx)` shared by Jewel classification & extra-line accumulation.
+const JEWEL_PATTERNS: &[(&[&str], &str, usize)] = &[
+    (
+        &[
+            "curse magnitude",
+            "curse duration",
+            "area of effect of curses",
+            "faster curse activation",
+        ],
+        "Good_ChaosRes",
+        10,
+    ),
+    (
+        &[
+            "shock duration",
+            "shock magnitude",
+            "magnitude of shock",
+            "chance to shock",
+            "chance to ignite",
+            "chance to inflict ailments",
+            "ignite duration",
+            "ignite magnitude",
+            "flammability",
+            "damage penetrates",
+        ],
+        "Good_Spirit",
+        5,
+    ),
+    (
+        &[
+            "faster start of energy shield recharge",
+            "increased energy shield recharge rate",
+            "of maximum energy shield to your stun",
+            "of maximum energy shield to your ailment",
+            "taken recouped as",
+            "taken from mana before life",
+            "increased life regeneration rate",
+        ],
+        "FlatEV",
+        1,
+    ),
+    (
+        &[
+            "increased projectile speed",
+            "chance to pierce",
+            "mark skills have",
+        ],
+        "ProjSkills",
+        16,
+    ),
+    (
+        &[
+            "totem life",
+            "totem damage",
+            "totem placement speed",
+            "totems have",
+            "totems deal",
+            "warcry",
+            "presence area of effect",
+            "from equipped shield",
+            "banner skills have",
+            "rage on melee hit",
+        ],
+        "FlatAR",
+        2,
+    ),
+    (
+        &["increased block", "increased global defences"],
+        "BaseLocalDefences",
+        0,
+    ),
+];
+
+const MAX_SINGLE_ELE_RES_NEEDLES: &[&str] = &[
+    "to maximum fire resistance",
+    "to maximum cold resistance",
+    "to maximum lightning resistance",
+];
+
+const SINGLE_ATTR_NEEDLES: &[&str] = &["to intelligence", "to strength", "to dexterity"];
+
+const CRIT_MULTI_NEEDLES: &[&str] = &[
+    "critical damage bonus",
+    "critical spell damage bonus",
+    "critical strike multiplier",
+];
+
+const INC_CRIT_CHANCE_NEEDLES: &[&str] = &[
+    "increased critical hit chance",
+    "increased critical strike chance",
+];
+
+fn is_jewel_generic_aoe(low: &str) -> bool {
+    low.contains("increased area of effect")
+        && !contains_any(low, &["curse", "presence", "warcry", "minion"])
+}
+
+fn is_jewel_phys_ailment_line(low: &str, include_inc_armour: bool) -> bool {
+    (contains_any(low, JEWEL_PHYS_AILMENT_NEEDLES)
+        || (include_inc_armour && low.contains("increased armour")))
+        && contains_any(low, JEWEL_PHYS_AILMENT_GUARD)
+}
+
+fn mana_regen_mult(slot_id: u8) -> f64 {
+    if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+        0.20
+    } else if slot_id == SLOT_RING {
+        0.35
+    } else {
+        1.0
+    }
+}
+
+fn classify_skill_level_mod(low: &str, val: u16, slot_id: u8) -> Option<(&'static str, u16)> {
+    if low.contains("to level of all minion skills")
+        || (low.contains("minion skills") && low.contains('+'))
+    {
+        return Some(("MinionSkills", val.max(1)));
+    }
+    if is_spell_skills_line(low) {
+        return Some(("SpellSkills", val.max(1)));
+    }
+    if low.contains("to level of all projectile skills") {
+        return Some(("ProjSkills", val.max(1)));
+    }
+    if low.contains("to level of all attack skills") {
+        let fam = if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
+            "ProjSkills"
+        } else {
+            "MeleeSkills"
+        };
+        return Some((fam, val.max(1)));
+    }
+    if low.contains("to level of all melee skills") {
+        return Some(("MeleeSkills", val.max(1)));
+    }
+    None
+}
+
+fn classify_spell_ele_dmg(low: &str, val: u16, slot_id: u8) -> (&'static str, u16) {
+    if low.contains("more ") {
+        if slot_id == SLOT_STAFF {
+            return ("PhysPct", val);
+        }
+        if slot_id == SLOT_WAND {
+            return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
+        }
+    }
+    ("SpellDmg", val)
+}
+
 /// Map ANY PoE2 1.0 mod text across all 54 slots to `(canonical_family_name, effective_val)`.
 pub fn classify_universal_mod(
     side: u8,
@@ -829,14 +1009,10 @@ pub fn classify_universal_mod(
 
     // Shield-native PoE2 1.0 defensive affixes (28-feature parity with eval_model.py)
     if slot_id == SLOT_SHIELD {
-        if low.contains("additional physical damage reduction") && !low.contains("minion") {
-            return ("PhysPct", val);
-        }
-        if low.contains("of armour also applies to elemental damage") {
-            return ("SpellDmg", val);
-        }
-        if low.contains("increased block") {
-            return ("BowProjDmg", val);
+        for &(needle, excl_minion, fam, _) in SHIELD_PATTERNS {
+            if low.contains(needle) && (!excl_minion || !low.contains("minion")) {
+                return (fam, val);
+            }
         }
     }
 
@@ -850,24 +1026,15 @@ pub fn classify_universal_mod(
     if !low.contains("minion") && low.contains("to all maximum elemental resistances") {
         return ("Good_Res_T1", val.saturating_mul(45));
     }
-    if !low.contains("minion")
-        && contains_any(
-            low,
-            &[
-                "to maximum fire resistance",
-                "to maximum cold resistance",
-                "to maximum lightning resistance",
-            ],
-        )
-    {
+    if !low.contains("minion") && contains_any(low, MAX_SINGLE_ELE_RES_NEEDLES) {
         return ("Good_Res_T1", val.saturating_mul(15));
     }
     if low.contains("recover ") && low.contains("on kill") {
-        if slot_id == SLOT_JEWEL {
-            return ("CharmSlots", val.max(1));
+        return if slot_id == SLOT_JEWEL {
+            ("CharmSlots", val.max(1))
         } else {
-            return ("Good_Life", val.saturating_mul(12));
-        }
+            ("Good_Life", val.saturating_mul(12))
+        };
     }
     if slot_id == SLOT_JEWEL {
         // Route jewel Minions Crit/AS/Dmg/Util mods strictly into MinionSkills (idx 14),
@@ -875,16 +1042,12 @@ pub fn classify_universal_mod(
         if low.contains("minions have ") && low.contains("increased attack and cast speed") {
             return ("MinionSkills", val.saturating_mul(3));
         }
-        if low.contains("minions have ")
-            && (low.contains("increased critical hit chance")
-                || low.contains("increased critical strike chance"))
+        if (low.contains("minions have ")
+            && (contains_any(low, INC_CRIT_CHANCE_NEEDLES)
+                || low.contains("increased critical damage bonus")))
+            || low.contains("minions deal")
+            || low.contains("increased minion damage")
         {
-            return ("MinionSkills", val);
-        }
-        if low.contains("minions have ") && low.contains("increased critical damage bonus") {
-            return ("MinionSkills", val);
-        }
-        if low.contains("minions deal") || low.contains("increased minion damage") {
             return ("MinionSkills", val);
         }
         if is_minion_util_line(low) {
@@ -893,109 +1056,16 @@ pub fn classify_universal_mod(
         if low.contains("increased movement speed") && !low.contains("minion") {
             return ("MovementVelocity", val.max(1));
         }
-        if low.contains("increased area of effect")
-            && !low.contains("curse")
-            && !low.contains("presence")
-            && !low.contains("warcry")
-            && !low.contains("minion")
-        {
+        if is_jewel_generic_aoe(low) {
             return ("SpellDmg", val);
         }
-        if contains_any(
-            low,
-            &[
-                "impale magnitude",
-                "ailment magnitude",
-                "bleed magnitude",
-                "poison magnitude",
-                "magnitude of ",
-                "armour break",
-                "global physical damage",
-                "increased armour",
-                "damaging ailments deal damage",
-                "extract an additional impale",
-            ],
-        ) && (low.contains("impale")
-            || low.contains("ailment")
-            || low.contains("bleed")
-            || low.contains("poison")
-            || low.contains("armour break")
-            || low.contains("break ")
-            || low.contains("global physical"))
-        {
+        if is_jewel_phys_ailment_line(low, true) {
             return ("PhysPct", val);
         }
-        if contains_any(
-            low,
-            &[
-                "curse magnitude",
-                "curse duration",
-                "area of effect of curses",
-                "faster curse activation",
-            ],
-        ) {
-            return ("Good_ChaosRes", val);
-        }
-        if contains_any(
-            low,
-            &[
-                "shock duration",
-                "shock magnitude",
-                "magnitude of shock",
-                "chance to shock",
-                "chance to ignite",
-                "chance to inflict ailments",
-                "ignite duration",
-                "ignite magnitude",
-                "flammability",
-                "damage penetrates",
-            ],
-        ) {
-            return ("Good_Spirit", val);
-        }
-        if contains_any(
-            low,
-            &[
-                "faster start of energy shield recharge",
-                "increased energy shield recharge rate",
-                "of maximum energy shield to your stun",
-                "of maximum energy shield to your ailment",
-                "taken recouped as",
-                "taken from mana before life",
-                "increased life regeneration rate",
-            ],
-        ) {
-            return ("FlatEV", val);
-        }
-        if contains_any(
-            low,
-            &[
-                "increased projectile speed",
-                "chance to pierce",
-                "mark skills have",
-            ],
-        ) {
-            return ("ProjSkills", val);
-        }
-        if contains_any(
-            low,
-            &[
-                "totem life",
-                "totem damage",
-                "totem placement speed",
-                "totems have",
-                "totems deal",
-                "warcry",
-                "presence area of effect",
-                "from equipped shield",
-                "banner skills have",
-                "rage on melee hit",
-            ],
-        ) {
-            return ("FlatAR", val);
-        }
-        if low.contains("increased block") || low.contains("increased global defences") {
-            return ("BaseLocalDefences", val);
+        for &(needles, fam, _) in JEWEL_PATTERNS {
+            if contains_any(low, needles) {
+                return (fam, val);
+            }
         }
     }
 
@@ -1028,67 +1098,41 @@ pub fn classify_universal_mod(
             };
             return ("MovementVelocity", v);
         }
-        if low.contains("to level of all minion skills")
-            || (low.contains("minion skills") && low.contains('+'))
-        {
-            return ("MinionSkills", val.max(1));
-        }
-        if is_spell_skills_line(low) {
-            return ("SpellSkills", val.max(1));
-        }
-        if low.contains("to level of all projectile skills") {
-            return ("ProjSkills", val.max(1));
-        }
-        if low.contains("to level of all attack skills") {
-            if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
-                return ("ProjSkills", val.max(1));
-            }
-            return ("MeleeSkills", val.max(1));
-        }
-        if low.contains("to level of all melee skills") {
-            return ("MeleeSkills", val.max(1));
+        if let Some(res) = classify_skill_level_mod(low, val, slot_id) {
+            return res;
         }
         if is_spell_ele_dmg_line(low) && (low.contains("energy shield") || low.contains("more ")) {
-            if low.contains("more ") {
-                if slot_id == SLOT_STAFF {
-                    return ("PhysPct", val);
-                }
-                if slot_id == SLOT_WAND {
-                    return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
-                }
-            }
-            return ("SpellDmg", val);
+            return classify_spell_ele_dmg(low, val, slot_id);
         }
         let primary = low.split(" + ").next().unwrap_or(low);
         if cat == CAT_ARMOUR
             && primary.contains("increased")
-            && !primary.contains("recharge")
-            && !primary.contains("spell damage")
-            && !primary.contains("damage while")
-            && !primary.contains("armour break")
-            && !primary.contains("applies to")
-            && !primary.contains("from equipped")
+            && !contains_any(
+                primary,
+                &[
+                    "recharge",
+                    "spell damage",
+                    "damage while",
+                    "armour break",
+                    "applies to",
+                    "from equipped",
+                ],
+            )
         {
-            let has_ar = primary.contains("armour");
-            let has_ev = primary.contains("evasion");
-            let has_es = primary.contains("energy shield");
-            if has_ar && has_ev && has_es {
-                return ("PctAREVES", val);
-            }
-            if has_ar && has_es {
-                return ("PctARES", val);
-            }
-            if has_ev && has_es {
-                return ("PctEVES", val);
-            }
-            if has_ar && has_ev {
-                return ("PctAREV", val);
+            match (
+                primary.contains("armour"),
+                primary.contains("evasion"),
+                primary.contains("energy shield"),
+            ) {
+                (true, true, true) => return ("PctAREVES", val),
+                (true, false, true) => return ("PctARES", val),
+                (false, true, true) => return ("PctEVES", val),
+                (true, true, false) => return ("PctAREV", val),
+                _ => {}
             }
         }
         if primary.contains("energy shield")
-            && !primary.contains("recharge")
-            && !primary.contains("spell damage")
-            && !primary.contains("damage while")
+            && !contains_any(primary, &["recharge", "spell damage", "damage while"])
         {
             if cat == CAT_ARMOUR {
                 if raw_fam == "BaseLocalDefencesAndDefencePercent"
@@ -1132,20 +1176,21 @@ pub fn classify_universal_mod(
         }
         if cat == CAT_ARMOUR
             && (primary.contains("to armour") || primary.contains("increased armour"))
-            && !primary.contains("armour break")
-            && !primary.contains("applies to")
-            && !primary.contains("from equipped")
+            && !contains_any(primary, &["armour break", "applies to", "from equipped"])
         {
-            if primary.contains("increased") {
-                return ("PctAR", val);
+            return if primary.contains("increased") {
+                ("PctAR", val)
+            } else {
+                ("FlatAR", val)
+            };
+        }
+        if !low.contains("reservation") {
+            if low.contains("increased spirit") {
+                return ("Good_Spirit", ((val as f64) * 1.2).round() as u16);
             }
-            return ("FlatAR", val);
-        }
-        if low.contains("increased spirit") && !low.contains("reservation") {
-            return ("Good_Spirit", ((val as f64) * 1.2).round() as u16);
-        }
-        if low.contains("to spirit") && !low.contains("reservation") {
-            return ("Good_Spirit", val);
+            if low.contains("to spirit") {
+                return ("Good_Spirit", val);
+            }
         }
         if low.contains("to maximum life")
             && !low.contains("regen")
@@ -1158,14 +1203,10 @@ pub fn classify_universal_mod(
             return ("Good_Mana", val);
         }
         if low.contains("increased mana regeneration rate") {
-            let mult = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
-                0.20
-            } else if slot_id == SLOT_RING {
-                0.35
-            } else {
-                1.0
-            };
-            return ("Good_Mana", ((val as f64) * mult).round() as u16);
+            return (
+                "Good_Mana",
+                ((val as f64) * mana_regen_mult(slot_id)).round() as u16,
+            );
         }
         if low.contains("increased physical damage") {
             return ("PhysPct", val);
@@ -1176,23 +1217,25 @@ pub fn classify_universal_mod(
             || (low.contains("allies in your presence deal") && low.contains("added"))
         {
             if is_attack_weapon_slot(slot_id)
-                && (low.contains("fire") || low.contains("cold") || low.contains("lightning"))
+                && contains_any(low, &["fire", "cold", "lightning"])
             {
                 return ("FlatEleDmg", val);
             }
             return ("FlatAtkDmg", val);
         }
         if low.contains("increased maximum mana") {
-            if slot_id == SLOT_RING {
-                return ("Desec_CB", val);
-            }
-            return ("Desec_CB", (val.saturating_mul(25)).max(1));
+            return if slot_id == SLOT_RING {
+                ("Desec_CB", val)
+            } else {
+                ("Desec_CB", (val.saturating_mul(25)).max(1))
+            };
         }
         if low.contains("mana cost efficiency") && !low.contains("reduced") {
-            if slot_id == SLOT_RING {
-                return ("Eldra_S", val);
-            }
-            return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
+            return if slot_id == SLOT_RING {
+                ("Eldra_S", val)
+            } else {
+                ("SpellDmg", ((val as f64) * 1.2).round() as u16)
+            };
         }
         if slot_id == SLOT_RING
             && low.contains("increased area of effect")
@@ -1225,46 +1268,30 @@ pub fn classify_universal_mod(
     }
 
     // Suffixes
-    if low.contains("to level of all minion skills")
-        || (low.contains("minion skills") && low.contains('+'))
-    {
-        return ("MinionSkills", val.max(1));
+    if let Some(res) = classify_skill_level_mod(low, val, slot_id) {
+        return res;
     }
-    if is_spell_skills_line(low) {
-        return ("SpellSkills", val.max(1));
-    }
-    if low.contains("to level of all projectile skills") {
-        return ("ProjSkills", val.max(1));
-    }
-    if low.contains("to level of all attack skills") {
-        if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
-            return ("ProjSkills", val.max(1));
+    if low.contains("minions have ") {
+        let is_ring = slot_id == SLOT_RING;
+        if low.contains("increased attack and cast speed") {
+            let mult = if is_ring { 0.2 } else { 1.0 };
+            return ("AttackSpeed", (((val as f64) * mult).round() as u16).max(1));
         }
-        return ("MeleeSkills", val.max(1));
-    }
-    if low.contains("to level of all melee skills") {
-        return ("MeleeSkills", val.max(1));
-    }
-    if low.contains("minions have ") && low.contains("increased attack and cast speed") {
-        let mult = if slot_id == SLOT_RING { 0.2 } else { 1.0 };
-        return ("AttackSpeed", (((val as f64) * mult).round() as u16).max(1));
-    }
-    if low.contains("minions have ")
-        && (low.contains("increased critical hit chance")
-            || low.contains("increased critical strike chance"))
-    {
-        let mult = if slot_id == SLOT_RING { 0.2 } else { 0.7 };
-        return ("CritChance", (((val as f64) * mult).round() as u16).max(1));
-    }
-    if low.contains("minions have ") && low.contains("increased critical damage bonus") {
-        let mult = if slot_id == SLOT_RING { 0.2 } else { 0.8 };
-        return ("CritMulti", (((val as f64) * mult).round() as u16).max(1));
+        if contains_any(low, INC_CRIT_CHANCE_NEEDLES) {
+            let mult = if is_ring { 0.2 } else { 0.7 };
+            return ("CritChance", (((val as f64) * mult).round() as u16).max(1));
+        }
+        if low.contains("increased critical damage bonus") {
+            let mult = if is_ring { 0.2 } else { 0.8 };
+            return ("CritMulti", (((val as f64) * mult).round() as u16).max(1));
+        }
     }
     if low.contains("mana cost efficiency") && !low.contains("reduced") {
-        if slot_id == SLOT_RING {
-            return ("Eldra_S", val);
-        }
-        return ("SpellDmg", ((val as f64) * 1.2).round() as u16);
+        return if slot_id == SLOT_RING {
+            ("Eldra_S", val)
+        } else {
+            ("SpellDmg", ((val as f64) * 1.2).round() as u16)
+        };
     }
     if slot_id == SLOT_RING
         && low.contains("increased area of effect")
@@ -1273,14 +1300,10 @@ pub fn classify_universal_mod(
         return ("SpellSkills", val);
     }
     if low.contains("increased mana regeneration rate") {
-        let mult = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
-            0.20
-        } else if slot_id == SLOT_RING {
-            0.35
-        } else {
-            1.0
-        };
-        return ("Good_Mana", ((val as f64) * mult).round() as u16);
+        return (
+            "Good_Mana",
+            ((val as f64) * mana_regen_mult(slot_id)).round() as u16,
+        );
     }
     if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
         return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
@@ -1295,19 +1318,15 @@ pub fn classify_universal_mod(
     if first_part.contains("increased attack speed") && !first_part.contains("companion") {
         return ("AttackSpeed", val);
     }
-    if !low.contains("minion")
-        && (low.contains("critical hit chance") || low.contains("critical strike chance"))
-    {
-        return ("CritChance", val);
+    if !low.contains("minion") {
+        if low.contains("critical hit chance") || low.contains("critical strike chance") {
+            return ("CritChance", val);
+        }
+        if contains_any(low, CRIT_MULTI_NEEDLES) {
+            return ("CritMulti", val);
+        }
     }
-    if !low.contains("minion")
-        && (low.contains("critical damage bonus")
-            || low.contains("critical spell damage bonus")
-            || low.contains("critical strike multiplier"))
-    {
-        return ("CritMulti", val);
-    }
-    if !low.contains("minion") && !low.contains("enemies") && !low.contains("penetrates") {
+    if !contains_any(low, &["minion", "enemies", "penetrates"]) {
         if contains_any(
             low,
             &[
@@ -1351,19 +1370,18 @@ pub fn classify_universal_mod(
         }
     }
     if low.contains("to all attributes") {
-        if tier <= 3 || val >= 12 {
-            return ("Good_Int", ((val as f64) * 2.5).round() as u16);
-        }
-        return ("Dead_S", 0);
+        return if tier <= 3 || val >= 12 {
+            ("Good_Int", ((val as f64) * 2.5).round() as u16)
+        } else {
+            ("Dead_S", 0)
+        };
     }
-    if contains_any(
-        low,
-        &["to intelligence", "to strength", "to dexterity"],
-    ) {
-        if tier <= 3 || val >= 22 {
-            return ("Good_Int", if val > 0 { val } else { 28 });
-        }
-        return ("Dead_S", 0);
+    if contains_any(low, SINGLE_ATTR_NEEDLES) {
+        return if tier <= 3 || val >= 22 {
+            ("Good_Int", if val > 0 { val } else { 28 })
+        } else {
+            ("Dead_S", 0)
+        };
     }
     if low.contains("increased rarity of items") && (tier <= 3 || val >= 15) {
         return ("Good_Rarity", val);
@@ -1374,15 +1392,7 @@ pub fn classify_universal_mod(
         return ("ESRecharge", val);
     }
     if is_spell_ele_dmg_line(low) {
-        if low.contains("more ") {
-            if slot_id == SLOT_STAFF {
-                return ("PhysPct", val);
-            }
-            if slot_id == SLOT_WAND {
-                return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
-            }
-        }
-        return ("SpellDmg", val);
+        return classify_spell_ele_dmg(low, val, slot_id);
     }
     if is_bow_proj_minion_dmg_line(low) {
         return ("BowProjDmg", val);
@@ -2463,6 +2473,22 @@ fn extract_stat_f64(text: &str) -> f64 {
     }
 }
 
+/// `(needle, excludes, feature_idx, mult)` for independent additive signals in [`accumulate_extra_line`].
+const EXTRA_SIMPLE_RULES: &[(&str, &[&str], usize, f64)] = &[
+    ("to level of all minion skills", &[], 14, 1.0),
+    ("to level of all projectile skills", &[], 16, 1.0),
+    ("to all attributes", &[], 11, 2.5),
+    ("to maximum life", &["regen", "leech"], 3, 1.0),
+    ("to maximum mana", &["regen", "leech"], 4, 1.0),
+    ("to spirit", &["reservation"], 5, 1.0),
+    ("increased spirit", &["reservation"], 5, 1.2),
+    ("increased rarity of items", &[], 12, 1.0),
+    ("increased cast speed", &[], 7, 1.0),
+    ("increased attack speed", &["companion"], 8, 1.0),
+    ("increased physical damage", &[], 19, 1.0),
+    ("increased maximum energy shield", &[], 0, 1.0),
+];
+
 /// Accumulate `eval_model.py`-identical 28-feature signals from a single raw mod line
 /// (implicits, non-Bonded runes, overflow >6 explicit mods, and merged 2-line hybrid secondaries).
 fn accumulate_extra_line(
@@ -2478,20 +2504,26 @@ fn accumulate_extra_line(
     }
     let v = extract_stat_f64(line);
 
-    if low.contains("effect of socketed augment")
-        || low.contains("melee splash")
-        || low.contains("to maximum quality")
-        || low.contains("maximum quality is 40%")
+    if contains_any(
+        &low,
+        &[
+            "effect of socketed augment",
+            "melee splash",
+            "to maximum quality",
+            "maximum quality is 40%",
+        ],
+    ) || (slot_id == SLOT_STAFF && low.contains("additional crafted modifier"))
     {
         extra[25] = 1.0;
     }
-    if slot_id == SLOT_STAFF && low.contains("additional crafted modifier") {
-        extra[25] = 1.0;
-    }
-    if (low.contains("cannot be frozen")
-        || low.contains("immune to chill")
-        || low.contains("skill reservation efficiency")
-        || (low.contains("grants skill:") && !low.starts_with("grants skill: level ")))
+    if (contains_any(
+        &low,
+        &[
+            "cannot be frozen",
+            "immune to chill",
+            "skill reservation efficiency",
+        ],
+    ) || (low.contains("grants skill:") && !low.starts_with("grants skill: level ")))
         && !low.contains("decompose")
     {
         extra[26] = 1.0;
@@ -2508,12 +2540,8 @@ fn accumulate_extra_line(
         extra[27] = 1.0;
     }
     if low.contains("increased maximum mana") {
-        if slot_id == SLOT_RING {
-            if v > 0.0 {
-                extra[13] += v;
-            } else {
-                extra[27] = 1.0;
-            }
+        if slot_id == SLOT_RING && v > 0.0 {
+            extra[13] += v;
         } else {
             extra[27] = 1.0;
         }
@@ -2529,21 +2557,10 @@ fn accumulate_extra_line(
         }
     }
     if low.contains("increased mana regeneration rate") && v > 0.0 {
-        let mr_w = if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
-            0.20
-        } else if slot_id == SLOT_RING {
-            0.35
-        } else {
-            1.0
-        };
-        extra[4] += mr_w * v;
+        extra[4] += mana_regen_mult(slot_id) * v;
     }
     if low.contains("spell skills have ") && low.contains("increased area of effect") && v > 0.0 {
-        if slot_id == SLOT_RING {
-            extra[15] += v;
-        } else {
-            extra[18] += v;
-        }
+        extra[if slot_id == SLOT_RING { 15 } else { 18 }] += v;
     } else if slot_id == SLOT_RING
         && !low.contains("minion")
         && low.contains("increased area of effect")
@@ -2552,140 +2569,181 @@ fn accumulate_extra_line(
         extra[15] += v;
     }
 
-    // Skill levels
-    if low.contains("to level of all minion skills") && v > 0.0 {
-        extra[14] += v;
-    }
-    if is_spell_skills_line(&low) && v > 0.0 {
-        let mut lv = v;
-        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
-            lv *= 0.5;
-        } else if slot_id == SLOT_STAFF && low.contains("to level of all spell skills") {
-            lv += 1.5;
+    if v > 0.0 {
+        for &(needle, excludes, feat_idx, mult) in EXTRA_SIMPLE_RULES {
+            if low.contains(needle) && !contains_any(&low, excludes) {
+                extra[feat_idx] += mult * v;
+            }
         }
-        extra[15] += lv;
-    }
-    if low.contains("to level of all projectile skills") && v > 0.0 {
-        extra[16] += v;
-    }
-    if (low.contains("to level of all melee skills") || low.contains("to level of all attack skills"))
-        && v > 0.0
-    {
-        if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) && low.contains("attack skills") {
-            extra[16] += v;
-        } else {
+        if contains_any(&low, SINGLE_ATTR_NEEDLES) {
+            extra[11] += v;
+        }
+        if is_spell_skills_line(&low) {
+            let mut lv = v;
+            if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
+                lv *= 0.5;
+            } else if slot_id == SLOT_STAFF && low.contains("to level of all spell skills") {
+                lv += 1.5;
+            }
+            extra[15] += lv;
+        }
+        if low.contains("to level of all melee skills")
+            || low.contains("to level of all attack skills")
+        {
+            let idx = if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW)
+                && low.contains("attack skills")
+            {
+                16
+            } else {
+                17
+            };
+            extra[idx] += v;
+        }
+
+        // Resistances (exclude minion-only resistances)
+        if !low.contains("minion") {
+            if low.contains("to all maximum elemental resistances") {
+                extra[9] += 45.0 * v;
+            } else if contains_any(&low, MAX_SINGLE_ELE_RES_NEEDLES) {
+                extra[9] += 15.0 * v;
+            } else if low.contains("to all elemental resistances") {
+                extra[9] += 3.0 * v;
+            } else if contains_any(
+                &low,
+                &[
+                    "to fire and chaos resistance",
+                    "to cold and chaos resistance",
+                    "to lightning and chaos resistance",
+                ],
+            ) {
+                extra[9] += v;
+                extra[10] += v;
+            } else if contains_any(
+                &low,
+                &[
+                    "to fire resistance",
+                    "to cold resistance",
+                    "to lightning resistance",
+                ],
+            ) {
+                extra[9] += v;
+            } else if low.contains("to chaos resistance") {
+                extra[10] += v;
+            }
+        }
+
+        // Charms & Movement Speed
+        if low.contains("has ") && low.contains("charm slot") {
+            let cv = (v.round() as u8).min(10);
+            if cv > *charm_base {
+                *charm_base = cv;
+            }
+        } else if low.contains("charm slot") && low.contains('+') {
+            extra[13] += v;
+        }
+        if low.contains("increased movement speed") && !low.contains("minion") && v > extra[6] {
+            extra[6] = v;
+        }
+
+        // Spell / Extra / Minion / Bow-Proj / Crit
+        if is_spell_ele_dmg_line(&low) && !(matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune) {
+            if slot_id == SLOT_STAFF && low.contains("more ") {
+                extra[19] += v;
+            } else if slot_id == SLOT_WAND && low.contains("more ") {
+                extra[18] += 1.5 * v;
+            } else {
+                extra[18] += v;
+            }
+        }
+        if low.contains("gain ")
+            && low.contains("damage as extra")
+            && !(slot_id == SLOT_STAFF && is_rune)
+        {
+            extra[18] += 1.5 * v;
+        }
+        if low.contains("minions have ") && low.contains("increased attack and cast speed") {
+            if slot_id == SLOT_JEWEL {
+                extra[14] += 3.0 * v;
+            } else {
+                extra[8] += if slot_id == SLOT_RING { 0.2 * v } else { v };
+            }
+        } else if low.contains("minions have ") && contains_any(&low, INC_CRIT_CHANCE_NEEDLES) {
+            if slot_id == SLOT_JEWEL {
+                extra[14] += v;
+            } else {
+                extra[22] += if slot_id == SLOT_RING { 0.2 * v } else { 0.7 * v };
+            }
+        } else if low.contains("minions have ") && low.contains("increased critical damage bonus") {
+            if slot_id == SLOT_JEWEL {
+                extra[14] += v;
+            } else {
+                extra[23] += if slot_id == SLOT_RING { 0.2 * v } else { 0.8 * v };
+            }
+        } else if low.contains("minions deal") && low.contains("increased damage") {
+            if slot_id == SLOT_JEWEL {
+                extra[14] += v;
+            } else {
+                extra[21] += if slot_id == SLOT_RING { 0.35 * v } else { v };
+            }
+        } else if is_minion_util_line(&low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
+            if slot_id == SLOT_JEWEL {
+                extra[14] += ((v as i32 / 2).max(1)) as f64;
+            } else {
+                extra[21] += 0.5 * v;
+            }
+        } else if !(low.contains("allies in your presence deal") && low.contains("added"))
+            && is_bow_proj_minion_dmg_line(&low)
+        {
+            extra[if slot_id == SLOT_JEWEL && low.contains("minion") { 14 } else { 21 }] += v;
+        }
+        if !low.contains("minion") {
+            if contains_any(&low, INC_CRIT_CHANCE_NEEDLES) {
+                extra[22] += v;
+            }
+            if contains_any(&low, CRIT_MULTI_NEEDLES) {
+                extra[23] += v;
+            }
+        }
+
+        // Cross-side / Shield / Jewel specials
+        if low.contains("increased effect of prefixes")
+            || low.contains("increased effect of suffixes")
+        {
+            extra[27] = 1.0;
+            extra[18] += 0.5 * v;
+        }
+        if slot_id == SLOT_JEWEL && low.contains("to maximum rage") {
             extra[17] += v;
         }
-    }
-
-    // Resistances (exclude minion-only resistances)
-    if !low.contains("minion") && v > 0.0 {
-        if low.contains("to all maximum elemental resistances") {
-            extra[9] += 45.0 * v;
-        } else if contains_any(
-            &low,
-            &[
-                "to maximum fire resistance",
-                "to maximum cold resistance",
-                "to maximum lightning resistance",
-            ],
-        ) {
-            extra[9] += 15.0 * v;
-        } else if low.contains("to all elemental resistances") {
-            extra[9] += 3.0 * v;
-        } else if contains_any(
-            &low,
-            &[
-                "to fire and chaos resistances",
-                "to cold and chaos resistances",
-                "to lightning and chaos resistances",
-                "to fire and chaos resistance",
-                "to cold and chaos resistance",
-                "to lightning and chaos resistance",
-            ],
-        ) {
-            extra[9] += v;
-            extra[10] += v;
-        } else if contains_any(
-            &low,
-            &[
-                "to fire resistance",
-                "to cold resistance",
-                "to lightning resistance",
-            ],
-        ) {
-            extra[9] += v;
-        } else if low.contains("to chaos resistance") {
-            extra[10] += v;
+        if low.contains("recover ") && low.contains("on kill") {
+            if slot_id == SLOT_JEWEL {
+                extra[13] += v;
+            } else {
+                extra[3] += 12.0 * v;
+            }
+        }
+        if slot_id == SLOT_SHIELD {
+            for &(needle, excl_minion, _, feat_idx) in SHIELD_PATTERNS {
+                if low.contains(needle) && (!excl_minion || !low.contains("minion")) {
+                    extra[feat_idx] += v;
+                }
+            }
+        }
+        if slot_id == SLOT_JEWEL {
+            if is_jewel_generic_aoe(&low) {
+                extra[18] += v;
+            }
+            if is_jewel_phys_ailment_line(&low, false) {
+                extra[19] += v;
+            }
+            for &(needles, _, feat_idx) in JEWEL_PATTERNS {
+                if contains_any(&low, needles) {
+                    extra[feat_idx] += v;
+                }
+            }
         }
     }
 
-    // Attributes, Life, Mana, Spirit, Rarity, Charms
-    if contains_any(&low, &["to intelligence", "to strength", "to dexterity"]) && v > 0.0 {
-        extra[11] += v;
-    }
-    if low.contains("to all attributes") && v > 0.0 {
-        extra[11] += 2.5 * v;
-    }
-    if low.contains("to maximum life") && !low.contains("regen") && !low.contains("leech") && v > 0.0
-    {
-        extra[3] += v;
-    }
-    if low.contains("to maximum mana") && !low.contains("regen") && !low.contains("leech") && v > 0.0
-    {
-        extra[4] += v;
-    }
-    if low.contains("to spirit") && !low.contains("reservation") && v > 0.0 {
-        extra[5] += v;
-    }
-    if low.contains("increased spirit") && !low.contains("reservation") && v > 0.0 {
-        extra[5] += 1.2 * v;
-    }
-    if low.contains("increased rarity of items") && v > 0.0 {
-        extra[12] += v;
-    }
-    if low.contains("has ") && low.contains("charm slot") && v > 0.0 {
-        let cv = (v.round() as u8).min(10);
-        if cv > *charm_base {
-            *charm_base = cv;
-        }
-    } else if low.contains("charm slot") && low.contains('+') && v > 0.0 {
-        extra[13] += v;
-    }
-
-    // Speed
-    if low.contains("increased movement speed") && !low.contains("minion") && v > extra[6] {
-        extra[6] = v;
-    }
-    if low.contains("increased cast speed") && v > 0.0 {
-        extra[7] += v;
-    }
-    if low.contains("increased attack speed") && !low.contains("companion") && v > 0.0 {
-        extra[8] += v;
-    }
-
-    // Spell / Phys / Flat Attack / Bow-Minion / Crit
-    if is_spell_ele_dmg_line(&low) && v > 0.0 {
-        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
-            // Ignored on wand/staff runes (matching eval_model.py#L792-L793)
-        } else if slot_id == SLOT_STAFF && low.contains("more ") {
-            extra[19] += v;
-        } else if slot_id == SLOT_WAND && low.contains("more ") {
-            extra[18] += 1.5 * v;
-        } else {
-            extra[18] += v;
-        }
-    }
-    if low.contains("gain ")
-        && low.contains("damage as extra")
-        && !(slot_id == SLOT_STAFF && is_rune)
-        && v > 0.0
-    {
-        extra[18] += 1.5 * v;
-    }
-    if low.contains("increased physical damage") && v > 0.0 {
-        extra[19] += v;
-    }
     if let Some(mid) = extract_added_range_midpoint_f64(&low)
         && ((low.contains("adds ")
             && contains_any(&low, &["physical", "fire", "cold", "lightning"])
@@ -2693,100 +2751,6 @@ fn accumulate_extra_line(
             || (low.contains("allies in your presence deal") && low.contains("added")))
     {
         extra[20] += mid;
-    }
-    if low.contains("increased maximum energy shield") && v > 0.0 {
-        extra[0] += v;
-    }
-    if low.contains("minions have ") && low.contains("increased attack and cast speed") && v > 0.0 {
-        if slot_id == SLOT_JEWEL {
-            extra[14] += 3.0 * v;
-        } else {
-            extra[8] += if slot_id == SLOT_RING { 0.2 * v } else { v };
-        }
-    } else if low.contains("minions have ")
-        && (low.contains("increased critical hit chance")
-            || low.contains("increased critical strike chance"))
-        && v > 0.0
-    {
-        if slot_id == SLOT_JEWEL {
-            extra[14] += v;
-        } else {
-            extra[22] += if slot_id == SLOT_RING { 0.2 * v } else { 0.7 * v };
-        }
-    } else if low.contains("minions have ")
-        && low.contains("increased critical damage bonus")
-        && v > 0.0
-    {
-        if slot_id == SLOT_JEWEL {
-            extra[14] += v;
-        } else {
-            extra[23] += if slot_id == SLOT_RING { 0.2 * v } else { 0.8 * v };
-        }
-    } else if low.contains("minions deal") && low.contains("increased damage") && v > 0.0 {
-        if slot_id == SLOT_JEWEL {
-            extra[14] += v;
-        } else {
-            extra[21] += if slot_id == SLOT_RING { 0.35 * v } else { v };
-        }
-    } else if is_minion_util_line(&low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) && v > 0.0 {
-        if slot_id == SLOT_JEWEL {
-            extra[14] += ((v as i32 / 2).max(1)) as f64;
-        } else {
-            extra[21] += 0.5 * v;
-        }
-    } else if !(low.contains("allies in your presence deal") && low.contains("added"))
-        && is_bow_proj_minion_dmg_line(&low)
-        && v > 0.0
-    {
-        if slot_id == SLOT_JEWEL && low.contains("minion") {
-            extra[14] += v;
-        } else {
-            extra[21] += v;
-        }
-    }
-    if !low.contains("minion")
-        && (low.contains("increased critical hit chance")
-            || low.contains("increased critical strike chance"))
-        && v > 0.0
-    {
-        extra[22] += v;
-    }
-    if !low.contains("minion")
-        && (low.contains("critical damage bonus")
-            || low.contains("critical spell damage bonus")
-            || low.contains("critical strike multiplier"))
-        && v > 0.0
-    {
-        extra[23] += v;
-    }
-
-    // Cross-side / Shield / Jewel specials
-    if (low.contains("increased effect of prefixes") || low.contains("increased effect of suffixes"))
-        && v > 0.0
-    {
-        extra[27] = 1.0;
-        extra[18] += 0.5 * v;
-    }
-    if slot_id == SLOT_JEWEL && low.contains("to maximum rage") && v > 0.0 {
-        extra[17] += v;
-    }
-    if low.contains("recover ") && low.contains("on kill") && v > 0.0 {
-        if slot_id == SLOT_JEWEL {
-            extra[13] += v;
-        } else {
-            extra[3] += 12.0 * v;
-        }
-    }
-    if slot_id == SLOT_SHIELD && v > 0.0 {
-        if low.contains("additional physical damage reduction") && !low.contains("minion") {
-            extra[19] += v;
-        }
-        if low.contains("of armour also applies to elemental damage") {
-            extra[18] += v;
-        }
-        if low.contains("increased block") {
-            extra[21] += v;
-        }
     }
     if slot_id == SLOT_QUIVER {
         if let Some(qv) = parse_quiver_proj_arrow_speed(&low, 0) {
@@ -2800,111 +2764,6 @@ fn accumulate_extra_line(
         }
         if is_quiver_ulaman_proj_speed_bow_dmg(&low) {
             extra[27] = 1.0;
-        }
-    }
-    if slot_id == SLOT_JEWEL && v > 0.0 {
-        if low.contains("increased area of effect")
-            && !low.contains("curse")
-            && !low.contains("presence")
-            && !low.contains("warcry")
-            && !low.contains("minion")
-        {
-            extra[18] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "impale magnitude",
-                "ailment magnitude",
-                "bleed magnitude",
-                "poison magnitude",
-                "magnitude of ",
-                "armour break",
-                "global physical damage",
-                "damaging ailments deal damage",
-                "extract an additional impale",
-            ],
-        ) && (low.contains("impale")
-            || low.contains("ailment")
-            || low.contains("bleed")
-            || low.contains("poison")
-            || low.contains("armour break")
-            || low.contains("break ")
-            || low.contains("global physical"))
-        {
-            extra[19] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "curse magnitude",
-                "curse duration",
-                "area of effect of curses",
-                "faster curse activation",
-            ],
-        ) {
-            extra[10] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "shock duration",
-                "shock magnitude",
-                "magnitude of shock",
-                "chance to shock",
-                "chance to ignite",
-                "chance to inflict ailments",
-                "ignite duration",
-                "ignite magnitude",
-                "flammability",
-                "damage penetrates",
-            ],
-        ) {
-            extra[5] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "faster start of energy shield recharge",
-                "increased energy shield recharge rate",
-                "of maximum energy shield to your stun",
-                "of maximum energy shield to your ailment",
-                "taken recouped as",
-                "taken from mana before life",
-                "increased life regeneration rate",
-            ],
-        ) {
-            extra[1] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "increased projectile speed",
-                "chance to pierce",
-                "mark skills have",
-            ],
-        ) {
-            extra[16] += v;
-        }
-        if contains_any(
-            &low,
-            &[
-                "totem life",
-                "totem damage",
-                "totem placement speed",
-                "totems have",
-                "totems deal",
-                "warcry",
-                "presence area of effect",
-                "from equipped shield",
-                "banner skills have",
-                "rage on melee hit",
-            ],
-        ) {
-            extra[2] += v;
-        }
-        if low.contains("increased block") || low.contains("increased global defences") {
-            extra[0] += v;
         }
     }
 }
@@ -3504,91 +3363,103 @@ pub fn short_mod_text(text: &str) -> String {
     }
 }
 
+fn pick_by_keyword<T: Copy>(low: &str, rules: &[(&str, T)], default: T) -> T {
+    rules
+        .iter()
+        .find(|&&(kw, _)| low.contains(kw))
+        .map_or(default, |&(_, val)| val)
+}
+
 pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
     let k = kind.to_ascii_uppercase();
     let low = raw_label.to_ascii_lowercase();
+    let is_perfect = low.contains("perfect");
     match k.as_str() {
         "STOP" => ("Sell As-Is".into(), "DONE".into()),
+        "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+2/+3 ATTACK".into()),
+        "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+2/+3 SPELL".into()),
+        "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
+        "VOID_FLUX" => ("Void Flux".into(), "→ CHAOS RES".into()),
+        "BLAZING_FLUX" => ("Blazing Flux".into(), "→ FIRE RES".into()),
+        "CHILLING_FLUX" => ("Chilling Flux".into(), "→ COLD RES".into()),
+        "CRACKLING_FLUX" => ("Crackling Flux".into(), "→ LIGHT RES".into()),
+        "ANNUL_P" => ("Sinistral Annul".into(), "PREFIX".into()),
+        "ANNUL_S" => ("Dextral Annul".into(), "SUFFIX".into()),
+        "OMEN_LIGHT" => ("Omen of Light + Annul".into(), "SAFE STRIP".into()),
+        "ANNUL" => ("Orb of Annulment".into(), "RANDOM".into()),
+        "FRACTURE" => ("Fracturing Orb".into(), "1/4 LOCK".into()),
+        "CHAOS_LOOP" => ("Chaos Spam (35% MS)".into(), "LOOP".into()),
+        "ALCHEMY" => ("Orb of Alchemy".into(), "TO RARE".into()),
         "ELDRA" => {
-            if low.contains("rithva") {
-                ("Bloodvial of Rithva".into(), "0% BRICK".into())
-            } else if low.contains("sevira") {
-                ("Bloodvial of Sevira".into(), "0% BRICK".into())
-            } else if low.contains("komaki") {
-                ("Bloodvial of Komaki".into(), "0% BRICK".into())
-            } else {
-                ("Bloodvial of Eldra".into(), "66.7% CBF".into())
-            }
+            let (nm, badge) = pick_by_keyword(
+                &low,
+                &[
+                    ("rithva", ("Bloodvial of Rithva", "0% BRICK")),
+                    ("sevira", ("Bloodvial of Sevira", "0% BRICK")),
+                    ("komaki", ("Bloodvial of Komaki", "0% BRICK")),
+                ],
+                ("Bloodvial of Eldra", "66.7% CBF"),
+            );
+            (nm.into(), badge.into())
         }
-        "HIDE_1" | "HIDE_S_1" => {
-            let nm = if low.contains("vermilion") {
-                "Vermilion Gold"
-            } else if low.contains("crimson") {
-                "Crimson Iron"
-            } else if low.contains("bloodstone") {
-                "Raw Bloodstone"
-            } else {
-                "Scarlet Hide"
-            };
-            (nm.into(), "VEIL i1".into())
-        }
-        "HIDE_35" | "HIDE_S_35" => {
-            let nm = if low.contains("auric") {
-                "Auric Gold"
-            } else if low.contains("sanguine") {
-                "Sanguine Iron"
-            } else if low.contains("bloodstone") {
-                "Raw Bloodstone"
-            } else {
-                "Incurable Hide"
-            };
-            (nm.into(), "VEIL".into())
-        }
-        "HIDE_50" | "HIDE_S_50" => {
-            let nm = if low.contains("eternal") {
-                "Eternal Gold"
-            } else if low.contains("sovereign") {
-                "Sovereign Iron"
-            } else {
-                "Undying Hide"
-            };
-            (nm.into(), "VEIL i50".into())
-        }
+        "HIDE_1" | "HIDE_S_1" => (
+            pick_by_keyword(
+                &low,
+                &[
+                    ("vermilion", "Vermilion Gold"),
+                    ("crimson", "Crimson Iron"),
+                    ("bloodstone", "Raw Bloodstone"),
+                ],
+                "Scarlet Hide",
+            )
+            .into(),
+            "VEIL i1".into(),
+        ),
+        "HIDE_35" | "HIDE_S_35" => (
+            pick_by_keyword(
+                &low,
+                &[
+                    ("auric", "Auric Gold"),
+                    ("sanguine", "Sanguine Iron"),
+                    ("bloodstone", "Raw Bloodstone"),
+                ],
+                "Incurable Hide",
+            )
+            .into(),
+            "VEIL".into(),
+        ),
+        "HIDE_50" | "HIDE_S_50" => (
+            pick_by_keyword(
+                &low,
+                &[("eternal", "Eternal Gold"), ("sovereign", "Sovereign Iron")],
+                "Undying Hide",
+            )
+            .into(),
+            "VEIL i50".into(),
+        ),
         "ESSENCE_RARE" => {
             let core = strip_bracket_tags(raw_label);
             let after_plus = core.rsplit(" + ").next().unwrap_or(&core);
             let name = after_plus.split('(').next().unwrap_or(after_plus).trim();
-            let badge = if low.contains("dextral crystallisation") {
-                "+DEXTRAL"
-            } else if low.contains("sinistral crystallisation") {
-                "+SINISTRAL"
-            } else if low.contains("no omen") {
-                "NO OMEN"
-            } else if low.contains("alloy") {
-                "ALLOY"
-            } else {
-                "ESSENCE"
-            };
+            let badge = pick_by_keyword(
+                &low,
+                &[
+                    ("dextral crystallisation", "+DEXTRAL"),
+                    ("sinistral crystallisation", "+SINISTRAL"),
+                    ("no omen", "NO OMEN"),
+                    ("alloy", "ALLOY"),
+                ],
+                "ESSENCE",
+            );
             (
-                if name.is_empty() {
-                    "Essence / Alloy".to_string()
-                } else {
-                    name.to_string()
-                },
+                if name.is_empty() { "Essence / Alloy" } else { name }.into(),
                 badge.into(),
             )
         }
         "HORROR" => (
             "Essence of Horror".into(),
-            if low.contains("no omen") {
-                "NO OMEN".into()
-            } else {
-                "+DEXTRAL".into()
-            },
+            if low.contains("no omen") { "NO OMEN" } else { "+DEXTRAL" }.into(),
         ),
-        "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+2/+3 ATTACK".into()),
-        "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+2/+3 SPELL".into()),
-        "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
         "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P" | "GNAWED_RIB_S" => {
             let tier = if k.starts_with("ANCIENT_") || low.contains("ancient") {
                 "Ancient"
@@ -3597,16 +3468,15 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             } else {
                 "Preserved"
             };
-            let bone_part = if low.contains("collarbone") {
-                "Collarbone"
-            } else if low.contains("jawbone") {
-                "Jawbone"
-            } else if low.contains("cranium") {
-                "Cranium"
-            } else {
-                "Rib"
-            };
-            let bone = format!("{tier} {bone_part}");
+            let bone_part = pick_by_keyword(
+                &low,
+                &[
+                    ("collarbone", "Collarbone"),
+                    ("jawbone", "Jawbone"),
+                    ("cranium", "Cranium"),
+                ],
+                "Rib",
+            );
             let badge = if low.contains("no omen") {
                 "NO OMEN"
             } else if k.ends_with("_P") {
@@ -3614,35 +3484,26 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             } else {
                 "DEXTRAL"
             };
-            (bone, badge.into())
+            (format!("{tier} {bone_part}"), badge.into())
         }
-        "LORD_DESEC" => {
-            let nm = if low.contains("sovereign") {
-                "Omen of the Sovereign"
-            } else if low.contains("liege") {
-                "Omen of the Liege"
-            } else {
-                "Omen of the Blackblooded"
-            };
-            (nm.into(), "ABYSS LORD".into())
-        }
-        "VOID_FLUX" => ("Void Flux".into(), "→ CHAOS RES".into()),
-        "BLAZING_FLUX" => ("Blazing Flux".into(), "→ FIRE RES".into()),
-        "CHILLING_FLUX" => ("Chilling Flux".into(), "→ COLD RES".into()),
-        "CRACKLING_FLUX" => ("Crackling Flux".into(), "→ LIGHT RES".into()),
-        "ANNUL_P" => ("Sinistral Annul".into(), "PREFIX".into()),
-        "ANNUL_S" => ("Dextral Annul".into(), "SUFFIX".into()),
+        "LORD_DESEC" => (
+            pick_by_keyword(
+                &low,
+                &[
+                    ("sovereign", "Omen of the Sovereign"),
+                    ("liege", "Omen of the Liege"),
+                ],
+                "Omen of the Blackblooded",
+            )
+            .into(),
+            "ABYSS LORD".into(),
+        ),
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" => {
+            let grade = if is_perfect { "Perfect" } else { "Greater" };
             let nm = if k.contains('2') {
-                if low.contains("perfect") {
-                    "2× Perfect Exalt"
-                } else {
-                    "2× Greater Exalt"
-                }
-            } else if low.contains("perfect") {
-                "Perfect Exalt"
+                format!("2× {grade} Exalt")
             } else {
-                "Greater Exalt"
+                format!("{grade} Exalt")
             };
             let badge = if low.contains("no omen") {
                 "NO OMEN"
@@ -3651,87 +3512,77 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             } else {
                 "+SUFFIX"
             };
-            (nm.into(), badge.into())
+            (nm, badge.into())
         }
         "CATALYSE_P" | "CATALYSE_S" => (
             "Catalysing Exalt".into(),
-            if k.contains('P') {
-                "+PREFIX".into()
-            } else {
-                "+SUFFIX".into()
-            },
+            if k.contains('P') { "+PREFIX" } else { "+SUFFIX" }.into(),
         ),
         "UNVEIL_FM" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" => (
-            if k == "UNVEIL_ECHO" {
-                "Unveil (+Echoes)".into()
-            } else {
-                "Unveil Now".into()
-            },
-            if k == "UNVEIL_FM" {
-                "LOCKS FRAC".into()
-            } else {
-                "CHOOSE 1/3".into()
-            },
+            if k == "UNVEIL_ECHO" { "Unveil (+Echoes)" } else { "Unveil Now" }.into(),
+            if k == "UNVEIL_FM" { "LOCKS FRAC" } else { "CHOOSE 1/3" }.into(),
         ),
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => (
             if k == "WHITTLE_P" {
-                "Whittling + Perfect Chaos".into()
+                "Whittling + Perfect Chaos"
             } else {
-                "Whittling + Greater Chaos".into()
-            },
+                "Whittling + Greater Chaos"
+            }
+            .into(),
             "LOWEST iLVL".into(),
         ),
-        "UPGRADE_FM" => {
-            let nm = if low.contains("oil") || low.contains("silver") {
-                "Sanguar Oil"
-            } else if low.contains("resin") || low.contains("copper") {
-                "Sanguar Resin"
+        "UPGRADE_FM" => (
+            pick_by_keyword(
+                &low,
+                &[
+                    ("oil", "Sanguar Oil"),
+                    ("silver", "Sanguar Oil"),
+                    ("resin", "Sanguar Resin"),
+                    ("copper", "Sanguar Resin"),
+                ],
+                "Sanguar Thread",
+            )
+            .into(),
+            "+1 TIER".into(),
+        ),
+        "ERASURE_P" | "ERASURE_S" => {
+            let dir = if k == "ERASURE_P" { "Sinistral" } else { "Dextral" };
+            let nm = if is_perfect {
+                format!("{dir} Erasure + Perfect Chaos")
             } else {
-                "Sanguar Thread"
+                format!("{dir} Erasure")
             };
-            (nm.into(), "+1 TIER".into())
+            (nm, "STRIP".into())
         }
-        "OMEN_LIGHT" => ("Omen of Light + Annul".into(), "SAFE STRIP".into()),
-        "ERASURE_P" | "ERASURE_S" => (
-            if k == "ERASURE_P" {
-                if low.contains("perfect") {
-                    "Sinistral Erasure + Perfect Chaos".into()
-                } else {
-                    "Sinistral Erasure".into()
-                }
-            } else if low.contains("perfect") {
-                "Dextral Erasure + Perfect Chaos".into()
+        "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {
+            let dir = if k == "WHITTLE_ERASURE_P" { "Sinistral" } else { "Dextral" };
+            let grade = if is_perfect { "Perfect" } else { "Greater" };
+            (format!("Whittling + {dir} Erasure + {grade} Chaos"), "SNIPE SIDE".into())
+        }
+        "CHAOS_1C" => (
+            if is_perfect {
+                "Perfect Chaos (i50+)"
+            } else if low.contains("greater") {
+                "Greater Chaos (i35+)"
             } else {
-                "Dextral Erasure".into()
-            },
-            "STRIP".into(),
+                "Chaos Orb (1c)"
+            }
+            .into(),
+            "REROLL".into(),
         ),
-        "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => (
-            if k == "WHITTLE_ERASURE_P" {
-                if low.contains("perfect") {
-                    "Whittling + Sinistral Erasure + Perfect Chaos".into()
-                } else {
-                    "Whittling + Sinistral Erasure + Greater Chaos".into()
-                }
-            } else if low.contains("perfect") {
-                "Whittling + Dextral Erasure + Perfect Chaos".into()
-            } else {
-                "Whittling + Dextral Erasure + Greater Chaos".into()
-            },
-            "SNIPE SIDE".into(),
-        ),
-        "ANNUL" => ("Orb of Annulment".into(), "RANDOM".into()),
-        "FRACTURE" => ("Fracturing Orb".into(), "1/4 LOCK".into()),
-        "CHAOS_LOOP" => ("Chaos Spam (35% MS)".into(), "LOOP".into()),
-        "CHAOS_1C" => ("Chaos Orb (1c)".into(), "REROLL".into()),
         "G_ESSENCE" => {
             let head = raw_label.split('(').next().unwrap_or(raw_label).trim();
-            let nm = if low.contains("opulence") {
-                "Greater Opulence".to_string()
-            } else if low.contains("haste") {
-                "Greater Haste".to_string()
-            } else if low.contains("alacrity") {
-                "Greater Alacrity".to_string()
+            let preset = pick_by_keyword(
+                &low,
+                &[
+                    ("opulence", "Greater Opulence"),
+                    ("haste", "Greater Haste"),
+                    ("alacrity", "Greater Alacrity"),
+                ],
+                "",
+            );
+            let nm = if !preset.is_empty() {
+                preset.to_string()
             } else if !head.is_empty() {
                 head.replace("Greater Essence of ", "Greater ")
             } else {
@@ -3739,43 +3590,18 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             };
             (nm, "UPGRADE".into())
         }
-        "TRANSMUTE" => (
-            if low.contains("perfect") {
-                "Perfect Transmute".into()
-            } else {
-                "Greater Transmute".into()
-            },
-            if low.contains("perfect") {
-                "i70+".into()
-            } else {
-                "i44+".into()
-            },
-        ),
-        "ALCHEMY" => ("Orb of Alchemy".into(), "TO RARE".into()),
-        "AUGMENT" => (
-            if low.contains("perfect") {
-                "Perfect Augment".into()
-            } else {
-                "Greater Augment".into()
-            },
-            if low.contains("perfect") {
-                "i70+".into()
-            } else {
-                "i44+".into()
-            },
-        ),
+        "TRANSMUTE" | "AUGMENT" => {
+            let (g, badge) = if is_perfect { ("Perfect", "i70+") } else { ("Greater", "i44+") };
+            let verb = if k == "TRANSMUTE" { "Transmute" } else { "Augment" };
+            (format!("{g} {verb}"), badge.into())
+        }
         "REGAL" => (
-            if low.contains("perfect") {
-                "Perfect Regal".into()
-            } else {
-                "Greater Regal".into()
-            },
+            if is_perfect { "Perfect Regal" } else { "Greater Regal" }.into(),
             "TO RARE".into(),
         ),
         _ => {
             let head = raw_label.split('(').next().unwrap_or(raw_label).trim();
-            let trunc: String = head.chars().take(32).collect();
-            (trunc, k)
+            (head.chars().take(32).collect(), k)
         }
     }
 }
