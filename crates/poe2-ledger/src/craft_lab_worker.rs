@@ -8,14 +8,15 @@
 use chrono::Utc;
 use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
+use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices, state_from_parsed};
 use poe2_merchant::brief::live_comp_input_from_parsed;
 use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
     read_history_tail,
 };
 use poe2_merchant::live_comps::{LiveCompsResult, fetch_live_comps};
-use poe2_merchant::paths::craft_history_path;
+use poe2_merchant::live_surface::{LiveSurfaceValuator, load_live_surface};
+use poe2_merchant::paths::{craft_history_path, live_surface_path};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -426,7 +427,24 @@ fn run_craft_lab_worker(
                 push_snapshot(&mut snap, &evt_tx);
 
                 let clamped_depth = depth.clamp(1, 4);
-                match engine.solve_item(trimmed, clamped_depth, include_mdp) {
+                let league_dir = league_state_dir(&state_dir, &league);
+                let solve_res = if let Ok(parsed) = engine.parse_item(trimmed) {
+                    let (_root, meta) = state_from_parsed(&parsed);
+                    let surf_path = live_surface_path(&league_dir, &parsed.slot_key);
+                    if let Some(surf) = load_live_surface(&surf_path) {
+                        let valuator = LiveSurfaceValuator::from_surface(surf);
+                        if valuator.covers_item(&meta) {
+                            engine.solve_item_with_valuator(trimmed, clamped_depth, &valuator)
+                        } else {
+                            engine.solve_item(trimmed, clamped_depth, include_mdp)
+                        }
+                    } else {
+                        engine.solve_item(trimmed, clamped_depth, include_mdp)
+                    }
+                } else {
+                    engine.solve_item(trimmed, clamped_depth, include_mdp)
+                };
+                match solve_res {
                     Ok(report) => {
                         record_history_entry(
                             &mut snap.history,
@@ -435,7 +453,6 @@ fn run_craft_lab_worker(
                             trimmed,
                             auto_triggered,
                         );
-                        let league_dir = league_state_dir(&state_dir, &league);
                         let hist_path = craft_history_path(&league_dir);
                         let rec = build_history_record(&league, &report, trimmed);
                         if let Err(err) = append_history_record(&hist_path, &rec) {
