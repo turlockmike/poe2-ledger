@@ -71,6 +71,12 @@ pub const POE2PRICE_CACHE_FILENAME: &str = "poe2price_cache.json";
 /// Canonical filename for per-league 30-minute TTL Live Trade2 Boots (INT) slot surface.
 pub const LIVE_SURFACE_BOOTS_INT_FILENAME: &str = "live_surface_boots_int.json";
 
+/// Canonical filename for per-league 30-minute TTL Live Trade2 Gloves (INT) slot surface.
+pub const LIVE_SURFACE_GLOVES_INT_FILENAME: &str = "live_surface_gloves_int.json";
+
+/// Canonical filename for per-league 30-minute TTL Live Trade2 Focus slot surface.
+pub const LIVE_SURFACE_FOCUS_FILENAME: &str = "live_surface_focus.json";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///

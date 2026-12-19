@@ -8,15 +8,15 @@ use anyhow::{Context, Result};
 use clap::Args;
 use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, pack_mod};
+use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, SLOT_BOOTS, pack_mod};
 use poe2_craft_solver::{
     CraftSolverEngine, ParsedItem, RankedMove, SolveReport, is_attack_weapon_slot, projected_es,
     state_from_parsed,
 };
 use poe2_merchant::{
     LIVE_SURFACE_TTL_SECS, LiveSurfaceValuator, StratumSummary, SurfaceCompMatch,
-    format_listable_price, live_surface_path, load_fresh_live_surface, load_live_surface,
-    warm_slot_surface,
+    format_listable_price, is_live_surface_supported, live_surface_path, load_fresh_live_surface,
+    load_live_surface, warm_slot_surface,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -288,19 +288,21 @@ fn build_es_hiding_warnings(
         })
         .collect();
     let missing_q = parsed.quality < 20;
+    let missing_runes = parsed.filled_rune_sockets < parsed.sockets.max(1);
     let delta_es = proj_es - parsed.energy_shield;
-    if (!non_es_runes.is_empty() || missing_q) && delta_es >= 25 {
+    if (!non_es_runes.is_empty() || missing_q || missing_runes) && delta_es >= 25 {
         let mut reasons: Vec<String> = Vec::new();
         if missing_q {
             reasons.push(format!("Q{}%", parsed.quality));
         }
         if !non_es_runes.is_empty() {
             reasons.push(format!("non-ES runes ({})", non_es_runes.join(", ")));
-        } else if parsed.filled_rune_sockets < parsed.sockets {
+        } else if missing_runes {
+            let eff_s = parsed.sockets.max(1);
             reasons.push(format!(
                 "{}/{} empty rune socket(s)",
-                parsed.sockets - parsed.filled_rune_sockets,
-                parsed.sockets
+                eff_s.saturating_sub(parsed.filled_rune_sockets),
+                eff_s
             ));
         }
         let horror_part = match proj_es_horror {
@@ -319,7 +321,12 @@ fn build_es_hiding_warnings(
     out
 }
 
-fn summarize_hit_miss(mv: &RankedMove, sell_as_is_d: f64, cpd: f64) -> (Vec<String>, String, String) {
+fn summarize_hit_miss(
+    mv: &RankedMove,
+    sell_as_is_d: f64,
+    cpd: f64,
+    sockets: u8,
+) -> (Vec<String>, String, String) {
     let mut plan_steps = vec![if mv.target_mod_text.is_empty() {
         format!("{} [{}]", mv.short_name, mv.badge)
     } else {
@@ -340,7 +347,10 @@ fn summarize_hit_miss(mv: &RankedMove, sell_as_is_d: f64, cpd: f64) -> (Vec<Stri
         plan_steps.push(mv.next_step_short.clone());
     }
     if plan_steps.len() < 3 {
-        plan_steps.push("STOP & LIST (Q20 + 2× Greater Iron)".into());
+        plan_steps.push(format!(
+            "STOP & LIST (Q20 + {}× Greater Iron)",
+            sockets.max(1)
+        ));
     }
 
     // Partition outcomes into HIT (ev >= max(sell_as_is_d, median_ev)) vs MISS
@@ -526,7 +536,10 @@ pub fn run_advise(
         .or_else(|| load_live_surface(&surf_path))
     } else if let Some(fresh) = load_fresh_live_surface(&surf_path, now_s, LIVE_SURFACE_TTL_SECS) {
         Some(fresh)
-    } else if !args.no_warm && parsed.slot_key.starts_with("Boots") && meta.sockets >= 2 {
+    } else if !args.no_warm
+        && is_live_surface_supported(&parsed.slot_key)
+        && (meta.slot_id != SLOT_BOOTS || meta.sockets >= 2)
+    {
         warm_slot_surface(
             &parsed.slot_key,
             league,
@@ -628,7 +641,8 @@ pub fn run_advise(
         hit_summary,
         miss_summary,
     ) = if let Some(mv) = top {
-        let (steps, hit_s, miss_s) = summarize_hit_miss(mv, report.current_value_d, cpd);
+        let (steps, hit_s, miss_s) =
+            summarize_hit_miss(mv, report.current_value_d, cpd, meta.sockets);
         (
             mv.kind.clone(),
             canonical_move_id(mv),
@@ -822,12 +836,39 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "LIVE COMPS (Trade2 Surface):");
         for c in &a.live_comps {
-            let h_tag = if c.has_horror { "Horror" } else { "NoHor" };
-            let _ = writeln!(
-                out,
-                "  {:>6} | {:>3.0} ES proj ({:.0} listed) | {}% MS | {:<6} | ResScore {:>4.0} | {}",
-                c.price_label, c.proj_es, c.listed_es, c.ms, h_tag, c.eff_res_score, c.key_stats
-            );
+            if a.slot_key.eq_ignore_ascii_case("Focus") {
+                let sk_tag = match (c.minion_skills, c.spell_skills) {
+                    (m, s) if m > 0 && s > 0 => format!("+{m}M/+{s}S"),
+                    (m, 0) if m > 0 => format!("+{m} Min"),
+                    (0, s) if s > 0 => format!("+{s} Spl"),
+                    _ => "0-Skl ".into(),
+                };
+                let _ = writeln!(
+                    out,
+                    "  {:>6} | {:>3.0} ES proj ({:.0} listed) | {:<6} | Score {:>4.0} | {}",
+                    c.price_label, c.proj_es, c.listed_es, sk_tag, c.eff_res_score, c.key_stats
+                );
+            } else if a.slot_key.starts_with("Gloves") {
+                let h_tag = if c.has_horror { "Horror" } else { "NoHor" };
+                let _ = writeln!(
+                    out,
+                    "  {:>6} | {:>3.0} ES proj ({:.0} listed) | {}S | {:<6} | Score {:>4.0} | {}",
+                    c.price_label,
+                    c.proj_es,
+                    c.listed_es,
+                    c.sockets.max(1),
+                    h_tag,
+                    c.eff_res_score,
+                    c.key_stats
+                );
+            } else {
+                let h_tag = if c.has_horror { "Horror" } else { "NoHor" };
+                let _ = writeln!(
+                    out,
+                    "  {:>6} | {:>3.0} ES proj ({:.0} listed) | {}% MS | {:<6} | ResScore {:>4.0} | {}",
+                    c.price_label, c.proj_es, c.listed_es, c.ms, h_tag, c.eff_res_score, c.key_stats
+                );
+            }
         }
     }
 

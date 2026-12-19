@@ -56,6 +56,7 @@ pub const FAM_PCT_AR_ES: u8 = 46;
 pub const FAM_PCT_EV_ES: u8 = 47;
 pub const FAM_PCT_AR_EV: u8 = 48;
 pub const FAM_PCT_AR_EV_ES: u8 = 49;
+pub const FAM_ES_RECHARGE: u8 = 50;
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -325,6 +326,7 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "PctEVES" => FAM_PCT_EV_ES,
         "PctAREV" => FAM_PCT_AR_EV,
         "PctAREVES" => FAM_PCT_AR_EV_ES,
+        "ESRecharge" => FAM_ES_RECHARGE,
         _ => return None,
     })
 }
@@ -424,6 +426,9 @@ pub const fn mod_is_good(m: u64) -> bool {
     }
     if f >= FAM_GOOD_LIFE && f <= FAM_GOOD_RARITY {
         return t <= 4;
+    }
+    if f == FAM_ES_RECHARGE {
+        return t <= 3 || mod_val(m) >= 18;
     }
     false
 }
@@ -813,6 +818,7 @@ impl CraftState {
                         | FAM_CRIT_MULTI
                         | FAM_GOOD_CHAOS_RES
                         | FAM_GOOD_RARITY
+                        | FAM_ES_RECHARGE
                 ) {
                     mask |= 1u64 << fam;
                 }

@@ -721,4 +721,153 @@ Item Level: 82
         assert_eq!(pr.price_chaos("Essence of Horror"), None);
         assert_eq!(pr.live_count(), 5);
     }
+
+    #[test]
+    fn worker_uses_cached_live_surface_for_gloves_and_focus() {
+        use poe2_merchant::live_surface::{
+            LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing, save_live_surface_atomic,
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-craft-lab-surface-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let league_dir = league_state_dir(&tmp, "Standard");
+        std::fs::create_dir_all(&league_dir).unwrap();
+
+        let mk_focus = |id: &str, es: f64, res: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Focus {id}"),
+            base_type: "Sacred Focus".into(),
+            ilvl: 82,
+            sockets: 1,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 1,
+            spell_skills: 0,
+            melee_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 25.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            eff_res_score: res + 31.25,
+            fractured: false,
+            crafted: false,
+            desecrated: true,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.0}d"),
+            indexed_utc: String::new(),
+            key_stats: String::new(),
+            source_query: "test".into(),
+        };
+        let focus_surf = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Standard".into(),
+            slot_key: "Focus".into(),
+            slot_id: poe2_craft_solver::state::SLOT_FOCUS,
+            fetched_at_utc: String::new(),
+            fetched_at_epoch_s: 0,
+            chaos_per_div: 22.5,
+            ex_per_div: 250.0,
+            queries: Vec::new(),
+            listings: vec![
+                mk_focus("f1", 415.0, 80.0, 44.0),
+                mk_focus("f2", 420.0, 82.0, 48.0),
+                mk_focus("f3", 425.0, 84.0, 50.0),
+                mk_focus("f4", 435.0, 85.0, 54.0),
+            ],
+        };
+        save_live_surface_atomic(&live_surface_path(&league_dir, "Focus"), &focus_surf).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let req_tx =
+            spawn_craft_lab_worker(tmp.clone(), "Standard".into(), PriceBook::new("Standard"), evt_tx)
+                .unwrap();
+        let _ = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("init");
+
+        let focus_txt = "\
+Item Class: Foci
+Rarity: Rare
+Eagle Weaver
+Sacred Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 420 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+93(92-100)% increased Energy Shield
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++85(81-90) to maximum Energy Shield
+{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Minion, Gem }
++1 to Level of all Minion Skills
+{ Suffix Modifier \"of Ephij\" (Tier: 1) — Elemental, Lightning, Resistance }
++45(41-45)% to Lightning Resistance
+{ Suffix Modifier \"of the Ice\" (Tier: 2) — Elemental, Cold, Resistance }
++37(36-40)% to Cold Resistance
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate";
+
+        req_tx
+            .send(CraftLabReq::SolveText {
+                item_text: focus_txt.into(),
+                depth: 2,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+
+        let mut solved_rep = None;
+        for _ in 0..4 {
+            let CraftLabEvt::Snapshot(s) = evt_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("solve");
+            if !s.solving && s.report.is_some() {
+                solved_rep = s.report;
+                break;
+            }
+        }
+        let rep = solved_rep.expect("focus report");
+        assert_eq!(rep.slot_key, "Focus");
+        assert!(
+            rep.engine.contains("Live Trade2 Surface"),
+            "worker should use cached LiveSurfaceValuator for Focus, got engine={}",
+            rep.engine
+        );
+        assert!(
+            (42.0..=56.0).contains(&rep.current_median_q50_d),
+            "expected Eagle Weaver in 42-56d, got {}",
+            rep.current_median_q50_d
+        );
+        assert_eq!(
+            rep.ranked_lines.first().map(|m| m.kind.as_str()),
+            Some("STOP"),
+            "finished Eagle Weaver must recommend STOP"
+        );
+
+        let _ = req_tx.send(CraftLabReq::Shutdown);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

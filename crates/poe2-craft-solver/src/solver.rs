@@ -612,6 +612,13 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
         }
         FAM_GOOD_RES => 5000 + v * 10,
         FAM_GOOD_INT => 4800 + v * 10,
+        FAM_ES_RECHARGE => {
+            if pure_es_armour || meta.slot_id == SLOT_FOCUS {
+                4700 + v * 15
+            } else {
+                2200 + v * 5
+            }
+        }
         FAM_GOOD_RARITY => 4600 + v * 10,
         FAM_GOOD_MANA => 4200 + v * 4,
         _ => 3000 + v * 5,
@@ -2163,7 +2170,9 @@ pub fn legal_actions_with_pools(
     }
 
     // 6. Abyssal Desecration (gated by poe2db desecrated tables + live bone/omen prices;
-    //    replacement ONLY when item is full!)
+    //    live PoE2 1.0 rule: Sinistral Necromancy + Rib replaces 1 random unfractured Prefix
+    //    whenever P==max_p even if S < max_s, and Dextral Necromancy + Rib replaces 1 random
+    //    unfractured Suffix whenever S==max_s even if P < max_p!)
     if !has_desecrated && cat != CAT_JEWEL {
         let (_, _, _, bone_nm) = slot_forgemark_names(meta.slot_id);
         if !bone_nm.is_empty()
@@ -2181,14 +2190,13 @@ pub fn legal_actions_with_pools(
                     }
                 }
             }
-            let is_full = open_p == 0 && open_s == 0;
             let allow_s = !caps.from_poe2db
                 || caps.has_desecrated_s
                 || pools.is_some_and(|p| !p.s0.is_empty());
             let allow_p = !caps.from_poe2db
                 || caps.has_desecrated_p
                 || pools.is_some_and(|p| !p.p0.is_empty());
-            if allow_s && (open_s > 0 || (is_full && can_replace_s)) {
+            if allow_s && (open_s > 0 || can_replace_s) {
                 let need_dex = !(open_s > 0 && open_p == 0);
                 let omen_c_opt = if need_dex {
                     pr.price_chaos("Omen of Dextral Necromancy")
@@ -2204,7 +2212,7 @@ pub fn legal_actions_with_pools(
                     });
                 }
             }
-            if allow_p && (open_p > 0 || (is_full && can_replace_p)) {
+            if allow_p && (open_p > 0 || can_replace_p) {
                 let need_sin = !(open_p > 0 && open_s == 0);
                 let omen_c_opt = if need_sin {
                     pr.price_chaos("Omen of Sinistral Necromancy")
@@ -2890,14 +2898,12 @@ pub fn transitions(
         }
         ACT_RIB_P => {
             let veil = pack_mod(0, FAM_DESEC_VEIL_P, 0, 65, 0, FLG_DESEC | FLG_VEILED);
-            let (open_p, open_s) = st.open_ps(meta.slot_id);
+            let (open_p, _open_s) = st.open_ps(meta.slot_id);
             if open_p > 0 {
                 out.push((1.0, st.with_added(veil)));
                 return;
             }
-            if open_s > 0 {
-                return;
-            }
+            // P==max_p (even if S < max_s): Omen of Sinistral Necromancy + Bone replaces 1 random unfractured Prefix
             let mut unfrac = [0usize; 6];
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
@@ -2917,14 +2923,12 @@ pub fn transitions(
         }
         ACT_RIB_S => {
             let veil = pack_mod(1, FAM_DESEC_VEIL, 0, 65, 0, FLG_DESEC | FLG_VEILED);
-            let (open_p, open_s) = st.open_ps(meta.slot_id);
+            let (_open_p, open_s) = st.open_ps(meta.slot_id);
             if open_s > 0 {
                 out.push((1.0, st.with_added(veil)));
                 return;
             }
-            if open_p > 0 {
-                return;
-            }
+            // S==max_s (even if P < max_p): Omen of Dextral Necromancy + Bone replaces 1 random unfractured Suffix
             let mut unfrac = [0usize; 6];
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
@@ -3224,6 +3228,7 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
         return pack_mod(0, FAM_DEAD_P, 4, il, 0, flg);
     }
     if f == FAM_MINION
+        || f == FAM_ES_RECHARGE
         || (FAM_HORROR..=FAM_GOOD_INT).contains(&f)
         || (FAM_GOOD_LIFE..=FAM_GOOD_RARITY).contains(&f)
     {
@@ -3573,6 +3578,91 @@ impl<'a> ExpectimaxEngine<'a> {
     }
 }
 
+/// Sort ranked lines descending by EV with deterministic, strictly transitive tie-breaking.
+///
+/// - Within `0.015d` of the best EV, breaks commutative ties in favor of higher-leverage /
+///   lower-commitment first steps (`Horror/Essence` > `Rib` [if unfractured & undesecrated] >
+///   `Hide Prefix` > `Exalt/Rib` > `Stop` > `Hide Suffix` > `Eldra`).
+/// - When `root_unfrac_undesec` is true (`Fractured=false && Desecrated=false`), if a
+///   Forgemark/Bloodvial (`HIDE_35` / `HIDE_50` / `HIDE_S_35` / `ELDRA`) sits at `#0` and a
+///   Desecration move (`RIB_P` / `RIB_S`) is within `0.055d` of the best EV, promote `RIB_P`/`RIB_S`
+///   ahead of Forgemark/Hide because Preserved Rib keeps `Fractured: No` open for stacking
+///   `Incurable Hide` (+ optional Horror re-slam) afterwards, whereas revealing Hide locks
+///   `Fractured` early.
+fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_undesec: bool) {
+    if ranked.len() <= 1 {
+        return;
+    }
+    let tie_prio = |kind: &str| -> u8 {
+        if root_unfrac_undesec {
+            match kind {
+                "ESSENCE_RARE" | "HORROR" => 0,
+                "RIB_P" | "RIB_S" => 1,
+                "HIDE_35" | "HIDE_50" => 2,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 3,
+                "STOP" => 4,
+                "HIDE_S_35" => 5,
+                "ELDRA" => 6,
+                _ => 7,
+            }
+        } else {
+            match kind {
+                "ESSENCE_RARE" | "HORROR" => 0,
+                "HIDE_35" | "HIDE_50" => 1,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
+                "STOP" => 3,
+                "HIDE_S_35" => 4,
+                "ELDRA" => 5,
+                _ => 6,
+            }
+        }
+    };
+
+    // 1. Strictly transitive primary sort: EV descending, then tie priority ascending.
+    ranked.sort_by(|a, b| {
+        b.ev_d
+            .partial_cmp(&a.ev_d)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| tie_prio(&a.kind).cmp(&tie_prio(&b.kind)))
+    });
+
+    // 2. Break tight top-band commutative ties (within 0.015d of best EV).
+    let best_ev = ranked[0].ev_d;
+    let mut best_idx = 0usize;
+    let mut best_prio = tie_prio(&ranked[0].kind);
+    for (i, line) in ranked.iter().enumerate().skip(1) {
+        if best_ev - line.ev_d > 0.015 {
+            break;
+        }
+        let p = tie_prio(&line.kind);
+        if p < best_prio {
+            best_prio = p;
+            best_idx = i;
+        }
+    }
+    if best_idx > 0 {
+        ranked[..=best_idx].rotate_right(1);
+    }
+
+    // 3. Doom Pace optionality rule: when Fractured=false && Desecrated=false, if #0 is a
+    // Forgemark/Bloodvial and RIB_P/RIB_S is within 0.055d of best_ev, prefer Rib first.
+    if root_unfrac_undesec
+        && matches!(
+            ranked[0].kind.as_str(),
+            "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "ELDRA"
+        )
+        && let Some(rib_idx) = ranked.iter().enumerate().skip(1).find_map(|(i, line)| {
+            if matches!(line.kind.as_str(), "RIB_P" | "RIB_S") && (best_ev - line.ev_d) <= 0.055 {
+                Some(i)
+            } else {
+                None
+            }
+        })
+    {
+        ranked[..=rib_idx].rotate_right(1);
+    }
+}
+
 pub fn run_expectimax_with_valuator(
     root: CraftState,
     meta: ItemMeta,
@@ -3681,28 +3771,8 @@ pub fn run_expectimax_with_valuator(
         });
     }
 
-    // Sort descending by EV; break commutative ties (e.g. Hide Prefix + Hide Suffix/Eldra before 1 Reveal)
-    // in favor of higher-leverage / lower-commitment first step (Horror > Hide Prefix > Exalt/Rib > Hide Suffix > Eldra).
-    let tie_prio = |kind: &str| -> u8 {
-        match kind {
-            "ESSENCE_RARE" | "HORROR" => 0,
-            "HIDE_35" | "HIDE_50" => 1,
-            "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
-            "STOP" => 3,
-            "HIDE_S_35" => 4,
-            "ELDRA" => 5,
-            _ => 6,
-        }
-    };
-    ranked.sort_by(|a, b| {
-        if (a.ev_d - b.ev_d).abs() < 0.015 {
-            tie_prio(&a.kind)
-                .cmp(&tie_prio(&b.kind))
-                .then_with(|| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal))
-        } else {
-            b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal)
-        }
-    });
+    let root_unfrac_undesec = (root.flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
+    sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() * 0.01;
 
     ExpectimaxOutput {
@@ -4443,28 +4513,9 @@ pub fn run_mdp(
             outcomes: outs,
         });
     }
-    // Sort descending by EV; break commutative ties (e.g. Hide Prefix + Hide Suffix/Eldra before 1 Reveal)
-    // in favor of higher-leverage / lower-commitment first step (Horror > Hide Prefix > Exalt/Rib > Hide Suffix > Eldra).
-    let tie_prio = |kind: &str| -> u8 {
-        match kind {
-            "ESSENCE_RARE" | "HORROR" => 0,
-            "HIDE_35" | "HIDE_50" => 1,
-            "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
-            "STOP" => 3,
-            "HIDE_S_35" => 4,
-            "ELDRA" => 5,
-            _ => 6,
-        }
-    };
-    ranked.sort_by(|a, b| {
-        if (a.ev_d - b.ev_d).abs() < 0.015 {
-            tie_prio(&a.kind)
-                .cmp(&tie_prio(&b.kind))
-                .then_with(|| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal))
-        } else {
-            b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal)
-        }
-    });
+    let root_unfrac_undesec =
+        (states[0].flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
+    sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
 
     let mut pareto_frontier: Vec<ParetoMove> = Vec::new();
     let mut min_std = f64::INFINITY;
@@ -4936,12 +4987,15 @@ pub fn compute_legal_moves(
             );
         }
         let has_explicit_chaos = (0..(st.len as usize)).any(|i| {
-            let f = mod_fam(st.mods[i]);
-            f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S
+            let m = st.mods[i];
+            let f = mod_fam(m);
+            (mod_flags(m) & FLG_CRAFTED) == 0 && (f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S)
         });
         let has_explicit_ele = (0..(st.len as usize)).any(|i| {
-            let f = mod_fam(st.mods[i]);
-            f == FAM_GOOD_RES || f == FAM_GOOD_RES_T1 || f == FAM_DESEC_RES_T1
+            let m = st.mods[i];
+            let f = mod_fam(m);
+            (mod_flags(m) & FLG_CRAFTED) == 0
+                && (f == FAM_GOOD_RES || f == FAM_GOOD_RES_T1 || f == FAM_DESEC_RES_T1)
         });
         if has_explicit_chaos {
             push_reason(
@@ -5162,7 +5216,8 @@ mod tests {
         let mut pbuf2 = Vec::new();
         let mut trans = Vec::new();
 
-        // P0-5: Quiver uses Jawbone; non-full 4-mod Rare (1P+3S) cannot replace suffix via ACT_RIB_S
+        // P0-5: Quiver uses Jawbone; 4-mod Rare (1P+3S) allows Dextral Necromancy + Jawbone (replaces 1 Suffix)
+        //       and [NO Omen] Preserved Jawbone (adds Desecrated Prefix into open P while S=3/3 full)
         let q_st = CraftState::from_slice(&[
             pack_mod(0, FAM_FLAT_ATK, 1, 60, 20, 0),
             pack_mod(1, FAM_DEAD_S, 4, 40, 0, 0),
@@ -5175,7 +5230,11 @@ mod tests {
             ..ModPools::default()
         };
         legal_actions_with_pools(&q_st, &q_meta, &pr, Some(&q_pools), &mut acts);
-        assert!(!acts.iter().any(|a| a.kind == ACT_RIB_S), "4-mod Rare with open P must NOT replace suffix via RIB_S");
+        let rib_s = acts
+            .iter()
+            .find(|a| a.kind == ACT_RIB_S)
+            .expect("3/3 S full allows Dextral Necromancy + Jawbone even with open P");
+        assert!(action_label(&q_st, rib_s, &q_meta, &pr).contains("Dextral Necromancy"));
         let rib_p = acts.iter().find(|a| a.kind == ACT_RIB_P).expect("open P allows RIB_P");
         assert!(action_label(&q_st, rib_p, &q_meta, &pr).contains("Preserved Jawbone"));
 
@@ -6258,6 +6317,214 @@ Corrupted Blood cannot be inflicted on you\n";
     }
 
     #[test]
+    fn test_poe2_1_0_full_ps_legality_matrix_and_spirit_stride_3p0s() {
+        let pr = SolverPrices::test_fixture();
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 64,
+            ilvl: 82,
+            sockets: 2,
+            quality: 0,
+            ..ItemMeta::default()
+        };
+        // Include both a Prefix Perfect Essence (Hysteria) and a Suffix Perfect Essence (Horror)
+        let mut caps = SlotCapabilities::fallback(SLOT_BOOTS, Some("Boots (INT)"));
+        caps.essences.push(EssenceEntry {
+            name: "Essence of Hysteria".into(),
+            side: 0,
+            fam: FAM_GOOD_LIFE,
+            tier: 1,
+            ilvl: 65,
+            val: 80,
+            is_greater: false,
+            is_perfect: true,
+            is_alloy: false,
+            mod_text: "+80 to maximum Life".into(),
+        });
+        let pools = ModPools {
+            caps,
+            ..ModPools::default()
+        };
+        let mut acts = Vec::new();
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+
+        // 1. 0P/0S empty Rare: no removal/essence/erasure/annul/whittle/fracture/forgemark; Exalt & Rib legal
+        let st_0p0s = CraftState::from_slice(&[]);
+        legal_actions_with_pools(&st_0p0s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| matches!(
+            a.kind,
+            ACT_ESSENCE_RARE
+                | ACT_ERASURE_P
+                | ACT_ERASURE_S
+                | ACT_ANNUL
+                | ACT_WHITTLE_G
+                | ACT_WHITTLE_P
+                | ACT_FRACTURE
+                | ACT_HIDE_35
+                | ACT_HIDE_50
+                | ACT_HIDE_S_35
+                | ACT_ELDRA
+                | ACT_CHAOS_1C
+        )));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_P2));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_S2));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_P));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_S));
+
+        // 2. 1P/0S Rare: NO Dextral removal/Crystallisation/Erasure_S; NO Fracturing Orb (<4 mods)
+        let st_1p0s = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0)]);
+        legal_actions_with_pools(&st_1p0s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_ERASURE_S));
+        assert!(!acts.iter().any(|a| a.kind == ACT_FRACTURE));
+        for a in acts.iter().filter(|a| a.kind == ACT_ESSENCE_RARE) {
+            let lbl = action_label_with_pools(&st_1p0s, a, &meta, &pr, Some(&pools));
+            assert!(
+                !lbl.contains("Dextral Crystallisation") && !lbl.contains("Essence of Horror"),
+                "1P/0S must never emit Dextral Crystallisation or Horror suffix removal: {lbl}"
+            );
+        }
+
+        // 3. Spirit Stride live case: 3P/0S (P=3/3 full, S=0/3 open)
+        let st_3p0s = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 65, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 65, 92, 0),
+            pack_mod(0, FAM_GOOD_MANA, 2, 60, 95, 0),
+        ]);
+        legal_actions_with_pools(&st_3p0s, &meta, &pr, Some(&pools), &mut acts);
+        // Sinistral Necromancy + Preserved Rib MUST be legal on 3P/0S!
+        let rib_p = *acts
+            .iter()
+            .find(|a| a.kind == ACT_RIB_P)
+            .expect("Sinistral Necromancy + Preserved Rib MUST be legal on 3P/0S");
+        let lbl_p = action_label_with_pools(&st_3p0s, &rib_p, &meta, &pr, Some(&pools));
+        assert!(
+            lbl_p.contains("Sinistral Necromancy") && lbl_p.contains("Preserved Rib"),
+            "3P/0S ACT_RIB_P must require Sinistral Necromancy + Preserved Rib, got: {lbl_p}"
+        );
+        transitions(&st_3p0s, &rib_p, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 3, "3P/0S Sinistral Rib replaces 1 of 3 prefixes");
+        for &(prob, ns) in &trans {
+            assert!((prob - 1.0 / 3.0).abs() < 1e-9);
+            assert_eq!(ns.count_ps(), (3, 0));
+            assert!((0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_DESEC_VEIL_P));
+        }
+        // Open Suffix Rib needs NO Omen on 3P/0S
+        let rib_s_3p0s = acts.iter().find(|a| a.kind == ACT_RIB_S).expect("3P/0S allows open S Rib");
+        assert!(action_label_with_pools(&st_3p0s, rib_s_3p0s, &meta, &pr, Some(&pools)).contains("[NO Omen]"));
+        // Prefix Exalt blocked; Suffix Exalt & Exalt2 legal; NO Dextral Crystallisation / Erasure_S; NO Fracture (<4 mods)
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_EXALT_P | ACT_EXALT_P2 | ACT_ERASURE_S | ACT_FRACTURE)));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_S2));
+        for a in acts.iter().filter(|a| a.kind == ACT_ESSENCE_RARE) {
+            let lbl = action_label_with_pools(&st_3p0s, a, &meta, &pr, Some(&pools));
+            assert!(
+                !lbl.contains("Dextral Crystallisation") && !lbl.contains("Essence of Horror"),
+                "3P/0S (S=0) must never emit Dextral Crystallisation or Horror: {lbl}"
+            );
+            if lbl.contains("Essence of Hysteria") {
+                assert!(lbl.contains("[NO Omen"), "3/3 P full Hysteria needs NO Omen: {lbl}");
+            }
+        }
+
+        // 4. Symmetric 0P/3S (P=0/3 open, S=3/3 full)
+        let st_0p3s = CraftState::from_slice(&[
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 65, 44, 0),
+            pack_mod(1, FAM_GOOD_RES, 3, 50, 33, 0),
+            pack_mod(1, FAM_DEAD_S, 4, 30, 0, 0),
+        ]);
+        legal_actions_with_pools(&st_0p3s, &meta, &pr, Some(&pools), &mut acts);
+        let rib_s = *acts
+            .iter()
+            .find(|a| a.kind == ACT_RIB_S)
+            .expect("Dextral Necromancy + Preserved Rib MUST be legal on 0P/3S");
+        let lbl_s = action_label_with_pools(&st_0p3s, &rib_s, &meta, &pr, Some(&pools));
+        assert!(lbl_s.contains("Dextral Necromancy") && lbl_s.contains("Preserved Rib"));
+        transitions(&st_0p3s, &rib_s, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 3, "0P/3S Dextral Rib replaces 1 of 3 suffixes");
+        for &(prob, ns) in &trans {
+            assert!((prob - 1.0 / 3.0).abs() < 1e-9);
+            assert_eq!(ns.count_ps(), (0, 3));
+            assert!((0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_DESEC_VEIL));
+        }
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_EXALT_S | ACT_EXALT_S2 | ACT_ERASURE_P | ACT_FRACTURE)));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_P2));
+        for a in acts.iter().filter(|a| a.kind == ACT_ESSENCE_RARE) {
+            let lbl = action_label_with_pools(&st_0p3s, a, &meta, &pr, Some(&pools));
+            assert!(
+                !lbl.contains("Sinistral Crystallisation") && !lbl.contains("Essence of Hysteria"),
+                "0P/3S (P=0) must never emit Sinistral Crystallisation or Hysteria: {lbl}"
+            );
+            if lbl.contains("Essence of Horror") {
+                assert!(lbl.contains("[NO Omen"), "3/3 S full Horror needs NO Omen: {lbl}");
+            }
+        }
+
+        // 5. 3P/2S and 2P/3S: Greater Exaltation (2x) MUST be blocked when only 1 open slot remains; Fracture IS legal (>=4 mods)
+        let st_3p2s = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 65, 50, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 65, 92, 0),
+            pack_mod(0, FAM_GOOD_MANA, 2, 60, 95, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 65, 44, 0),
+            pack_mod(1, FAM_DEAD_S, 4, 30, 0, 0),
+        ]);
+        legal_actions_with_pools(&st_3p2s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_EXALT_P | ACT_EXALT_P2 | ACT_EXALT_S2)));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_S));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_P));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_S));
+        assert!(acts.iter().any(|a| a.kind == ACT_FRACTURE));
+
+        let st_2p3s = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 65, 50, 0),
+            pack_mod(0, FAM_GOOD_MANA, 2, 60, 95, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 65, 44, 0),
+            pack_mod(1, FAM_GOOD_RES, 3, 50, 33, 0),
+            pack_mod(1, FAM_DEAD_S, 4, 30, 0, 0),
+        ]);
+        legal_actions_with_pools(&st_2p3s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_EXALT_S | ACT_EXALT_S2 | ACT_EXALT_P2)));
+        assert!(acts.iter().any(|a| a.kind == ACT_EXALT_P));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_P));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_S));
+        assert!(acts.iter().any(|a| a.kind == ACT_FRACTURE));
+
+        // 6. All-fractured prefix side (3P frac / 0S): ACT_RIB_P, Prefix Essences, Forgemarks, Bloodvials, Fracture all blocked!
+        let st_3pfrac_0s = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 65, 50, FLG_FRAC),
+            pack_mod(0, FAM_PCT_ES, 1, 65, 92, FLG_FRAC),
+            pack_mod(0, FAM_GOOD_MANA, 2, 60, 95, FLG_FRAC),
+        ]);
+        legal_actions_with_pools(&st_3pfrac_0s, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| matches!(
+            a.kind,
+            ACT_RIB_P | ACT_ESSENCE_RARE | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_ELDRA | ACT_FRACTURE | ACT_UPGRADE_FM
+        )));
+        assert!(acts.iter().any(|a| a.kind == ACT_RIB_S), "open S still allows Desecrate Suffix");
+
+        // 7. Crafted-cap-hit & Desecrated-hit on 3P/3S: blocks Essences and Desecration
+        let st_cap_desec = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 65, 50, FLG_DESEC),
+            pack_mod(0, FAM_PCT_ES, 1, 65, 92, 0),
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 65, 44, 0),
+            pack_mod(1, FAM_DEAD_S, 4, 30, 0, 0),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        ]);
+        legal_actions_with_pools(&st_cap_desec, &meta, &pr, Some(&pools), &mut acts);
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_RIB_P | ACT_RIB_S)));
+        // Forgemark must NEVER target FLG_DESEC prefix
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_HIDE_35 | ACT_HIDE_50)));
+
+        // 8. Corrupted item: ONLY STOP legal
+        let mut corr_meta = meta;
+        corr_meta.corrupted = true;
+        legal_actions_with_pools(&st_3p0s, &corr_meta, &pr, Some(&pools), &mut acts);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].kind, ACT_STOP);
+    }
+
+    #[test]
     fn test_preserved_rib_3choice_without_replacement_boots_prefix() {
         let json = r#"{
           "Boots (INT)": {
@@ -6336,5 +6603,40 @@ Corrupted Blood cannot be inflicted on you\n";
             FAM_DEAD_S,
             "Incurable Hide must target Life Regen (FAM_DEAD_S), never Fire Res!"
         );
+    }
+
+    #[test]
+    fn test_doom_pace_tie_breaker_prefers_rib_over_hide_when_unfrac_undesec() {
+        let mk = |kind: &str, ev_d: f64| RawRankedLine {
+            action: kind.to_string(),
+            kind: kind.to_string(),
+            cost_d: 0.05,
+            ev_d,
+            floor_ev_d: None,
+            gain_d: ev_d - 6.0,
+            exp_total_spend_d: None,
+            std_d: None,
+            outcomes: Vec::new(),
+        };
+
+        // Case 1: Exact tie (8.23d vs 8.23d) on Fractured=false, Desecrated=false -> RIB_S wins over HIDE_35.
+        let mut lines = vec![mk("HIDE_35", 8.23), mk("RIB_S", 8.23), mk("ELDRA", 7.87)];
+        sort_ranked_lines_with_tie_break(&mut lines, true);
+        assert_eq!(lines[0].kind, "RIB_S");
+
+        // Case 2: Within 0.05d (HIDE_35 = 8.25d, RIB_S = 8.21d) on unfrac+undesec -> RIB_S wins.
+        let mut lines = vec![mk("HIDE_35", 8.25), mk("RIB_S", 8.21), mk("HIDE_S_35", 8.24)];
+        sort_ranked_lines_with_tie_break(&mut lines, true);
+        assert_eq!(lines[0].kind, "RIB_S");
+
+        // Case 3: Gap > 0.055d (HIDE_35 = 8.30d, RIB_S = 8.20d) -> HIDE_35 keeps #1.
+        let mut lines = vec![mk("HIDE_35", 8.30), mk("RIB_S", 8.20)];
+        sort_ranked_lines_with_tie_break(&mut lines, true);
+        assert_eq!(lines[0].kind, "HIDE_35");
+
+        // Case 4: Already Fractured or Desecrated (root_unfrac_undesec = false) -> HIDE_35 beats RIB_S on exact tie.
+        let mut lines = vec![mk("RIB_S", 8.23), mk("HIDE_35", 8.23)];
+        sort_ranked_lines_with_tie_break(&mut lines, false);
+        assert_eq!(lines[0].kind, "HIDE_35");
     }
 }

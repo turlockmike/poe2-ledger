@@ -1325,7 +1325,9 @@ fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() 
         assert_eq!(has_cat_s, expect_cat, "{sk} CATALYSE_S legality mismatch");
     }
 
-    // Quiver uses Preserved Jawbone (NEVER Preserved Rib), and RIB_S replacement ILLEGAL on non-full 4-mod Rare (open_p > 0 && open_s == 0)
+    // Quiver uses Preserved Jawbone (NEVER Preserved Rib); on 1P/3S (open_p > 0 && open_s == 0):
+    // - ACT_RIB_S (Dextral Necromancy + Preserved Jawbone) IS legal and replaces 1 random unfractured Suffix
+    // - ACT_RIB_P ([NO Omen] Preserved Jawbone) IS legal and fills an open Prefix
     let (q_pools, _) = pdb.build_mod_pools("Quiver", 82);
     let q_meta = ItemMeta {
         slot_id: SLOT_QUIVER,
@@ -1340,9 +1342,14 @@ fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() 
     ]);
     assert_eq!(four_mod_1p3s.open_ps(SLOT_QUIVER), (2, 0));
     legal_actions_with_pools(&four_mod_1p3s, &q_meta, &pr, Some(&q_pools), &mut acts);
+    let rib_s_1p3s = acts
+        .iter()
+        .find(|a| a.kind == ACT_RIB_S)
+        .expect("Dextral Necromancy + Jawbone MUST be legal when S=3/3 full even with open_p > 0");
+    let rib_s_lbl = action_label_with_pools(&four_mod_1p3s, rib_s_1p3s, &q_meta, &pr, Some(&q_pools));
     assert!(
-        !acts.iter().any(|a| a.kind == ACT_RIB_S),
-        "RIB_S replacement MUST be illegal on non-full 4-mod Rare (open_p > 0 && open_s == 0)"
+        rib_s_lbl.contains("Dextral Necromancy") && rib_s_lbl.contains("Preserved Jawbone"),
+        "1P/3S RIB_S must require Dextral Necromancy + Preserved Jawbone, got: {rib_s_lbl}"
     );
     let rib_p = acts
         .iter()
@@ -1358,6 +1365,19 @@ fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() 
         "Quiver must NEVER mention Preserved Rib, got: {rib_lbl}"
     );
     assert_eq!(short_action_name("RIB_P", &rib_lbl).0, "Preserved Jawbone");
+
+    // If all 3 suffixes are fractured on 1P/3S, ACT_RIB_S must be blocked (no replaceable suffix)
+    let all_s_frac_1p3s = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ATK, 1, 60, 20, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, FLG_FRAC),
+        pack_mod(1, FAM_GOOD_RES, 3, 50, 30, FLG_FRAC),
+        pack_mod(1, FAM_GOOD_INT, 2, 50, 25, FLG_FRAC),
+    ]);
+    legal_actions_with_pools(&all_s_frac_1p3s, &q_meta, &pr, Some(&q_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_RIB_S),
+        "RIB_S must be illegal when all 3 suffixes are fractured"
+    );
 
     // Symmetrically: when 6/6 full (open_p == 0 && open_s == 0), RIB_S replacement IS legal
     let full_6mod = CraftState::from_slice(&[

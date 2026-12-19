@@ -1356,6 +1356,11 @@ pub fn classify_universal_mod(
     if low.contains("increased rarity of items") && (tier <= 3 || val >= 15) {
         return ("Good_Rarity", val);
     }
+    if low.contains("increased energy shield recharge rate")
+        || low.contains("faster start of energy shield recharge")
+    {
+        return ("ESRecharge", val);
+    }
     if is_spell_ele_dmg_line(low) {
         if low.contains("more ") {
             if slot_id == SLOT_STAFF {
@@ -2394,7 +2399,7 @@ pub fn parsed_mod_to_token(
         if let Some(&existing) = extra_fams.get(&fam_name) {
             existing
         } else {
-            let next_id = 50usize + extra_fams.len();
+            let next_id = 51usize + extra_fams.len();
             if next_id <= 63 {
                 let id = next_id as u8;
                 extra_fams.insert(fam_name, id);
