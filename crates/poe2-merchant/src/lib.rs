@@ -58,7 +58,8 @@ pub use live_surface::{
     LIVE_SURFACE_SCHEMA_VERSION, LIVE_SURFACE_TTL_SECS, LiveSlotSurface, LiveSurfaceValuator,
     StratumSummary, SurfaceCompMatch, SurfaceListing, SurfaceQueryMeta, is_live_surface_supported,
     load_fresh_live_surface, load_live_surface, parse_trade2_surface_entry,
-    save_live_surface_atomic, warm_boots_int_surface, warm_focus_surface, warm_gloves_int_surface,
+    save_live_surface_atomic, warm_body_armour_int_surface, warm_boots_int_surface,
+    warm_focus_surface, warm_gloves_int_surface,
     warm_slot_surface,
 };
 pub use outcomes::{

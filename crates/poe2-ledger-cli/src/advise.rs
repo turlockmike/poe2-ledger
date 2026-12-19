@@ -131,6 +131,8 @@ pub struct AdviseReport {
     pub list_fast_div: f64,
     pub hit_summary: String,
     pub miss_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divine_tip: Option<String>,
     #[serde(default)]
     pub branches: Vec<OutcomeBranch>,
     pub live_comps: Vec<SurfaceCompMatch>,
@@ -302,6 +304,8 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
         "G_ESSENCE" => "greater_essence".into(),
         "CHAOS_1C" | "CHAOS_LOOP" => "chaos_1c".into(),
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => "whittle".into(),
+        "WHITTLE_ERASURE_P" => "whittle_sinistral_erasure".into(),
+        "WHITTLE_ERASURE_S" => "whittle_dextral_erasure".into(),
         "ANNUL" => "annul".into(),
         "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM" => "unveil".into(),
         other => other.to_ascii_lowercase(),
@@ -771,6 +775,7 @@ pub fn run_advise(
         let _ = append_history_record(&hist_path, &rec);
     }
 
+    let divine_tip = compute_divine_es_tip(&parsed, &meta, proj_es);
     let advise = AdviseReport {
         league: league.to_string(),
         item_name: parsed.name,
@@ -804,6 +809,7 @@ pub fn run_advise(
         list_fast_div: report.current_floor_q30_d,
         hit_summary,
         miss_summary,
+        divine_tip,
         branches,
         live_comps,
         alternatives,
@@ -818,6 +824,143 @@ pub fn run_advise(
         return serde_json::to_string_pretty(&advise).context("Failed to serialize AdviseReport");
     }
     Ok(format_advise_terminal(&advise))
+}
+
+/// Parse `(lo-hi)` integer roll range from a PoE2 advanced mod line (e.g. `102(101-110)%` -> `(102, 101, 110)`).
+fn parse_roll_and_range(line: &str) -> Option<(i32, i32, i32)> {
+    let bytes = line.as_bytes();
+    let open = line.find('(')?;
+    let close = line[open + 1..].find(')')? + open + 1;
+    let inner = &line[open + 1..close];
+    let sep = inner.find('-').or_else(|| inner.find('–'))?;
+    let sep_len = if inner[sep..].starts_with('–') { '–'.len_utf8() } else { 1 };
+    let lo: i32 = inner[..sep].trim().parse().ok()?;
+    let hi: i32 = inner[sep + sep_len..].trim().parse().ok()?;
+    if hi <= lo {
+        return None;
+    }
+    let mut start = open;
+    while start > 0 && bytes[start - 1].is_ascii_digit() {
+        start -= 1;
+    }
+    let cur: i32 = line[start..open].parse().ok()?;
+    Some((cur, lo, hi))
+}
+
+/// Exact uniform Divine Orb ES upside check when `Ctrl+Alt+C` roll ranges are present on unfractured ES prefixes.
+fn compute_divine_es_tip(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+    proj_es: i32,
+) -> Option<String> {
+    if meta.corrupted || meta.base_es <= 0 || proj_es <= 0 {
+        return None;
+    }
+    let mut fixed_flat = meta.base_es;
+    let mut fixed_pct = meta.actual_rune_es_inc.max((meta.sockets as i32) * 18);
+    let mut var_flat: Vec<(i32, i32)> = Vec::new();
+    let mut var_pct: Vec<(i32, i32)> = Vec::new();
+    let mut cur_flat = 0i32;
+    let mut cur_pct = 0i32;
+
+    for m in &parsed.mods {
+        if m.side != "prefix" {
+            continue;
+        }
+        for sub in m.text.split(" + ") {
+            let sl = sub.to_ascii_lowercase();
+            let is_flat = sl.contains("to maximum energy shield") && !sl.contains("increased");
+            let is_pct = sl.contains("increased energy shield") && !sl.contains("recharge");
+            if !is_flat && !is_pct {
+                continue;
+            }
+            if let Some((cur, lo, hi)) = parse_roll_and_range(sub) {
+                if m.fractured {
+                    if is_flat {
+                        fixed_flat += cur;
+                    } else {
+                        fixed_pct += cur;
+                    }
+                } else if is_flat {
+                    cur_flat += cur;
+                    var_flat.push((lo, hi));
+                } else {
+                    cur_pct += cur;
+                    var_pct.push((lo, hi));
+                }
+            } else {
+                let v = poe2_craft_solver::parser::extract_midpoint_int(sub) as i32;
+                if is_flat {
+                    fixed_flat += v;
+                } else {
+                    fixed_pct += v;
+                }
+            }
+        }
+    }
+
+    if var_flat.is_empty() && var_pct.is_empty() {
+        return None;
+    }
+    let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
+    let cur_es = (((fixed_flat + cur_flat) as f64) * (1.0 + ((fixed_pct + cur_pct) as f64) * 0.01) * q_mult)
+        .round() as i32;
+
+    // Enumerate exact flat sums & pct sums (capped for safety)
+    let mut flat_sums = vec![fixed_flat];
+    for (lo, hi) in var_flat {
+        if flat_sums.len() * ((hi - lo + 1) as usize) > 4000 {
+            return None;
+        }
+        let mut next = Vec::with_capacity(flat_sums.len() * ((hi - lo + 1) as usize));
+        for &b in &flat_sums {
+            for v in lo..=hi {
+                next.push(b + v);
+            }
+        }
+        flat_sums = next;
+    }
+    let mut pct_sums = vec![fixed_pct];
+    for (lo, hi) in var_pct {
+        if pct_sums.len() * ((hi - lo + 1) as usize) > 4000 {
+            return None;
+        }
+        let mut next = Vec::with_capacity(pct_sums.len() * ((hi - lo + 1) as usize));
+        for &b in &pct_sums {
+            for v in lo..=hi {
+                next.push(b + v);
+            }
+        }
+        pct_sums = next;
+    }
+    let total = flat_sums.len() * pct_sums.len();
+    if total == 0 || total > 20_000 {
+        return None;
+    }
+    let mut outcomes = Vec::with_capacity(total);
+    for &f in &flat_sums {
+        for &p in &pct_sums {
+            outcomes.push(((f as f64) * (1.0 + (p as f64) * 0.01) * q_mult).round() as i32);
+        }
+    }
+    outcomes.sort_unstable();
+    let min_es = outcomes[0];
+    let max_es = outcomes[total - 1];
+    let min_upside = if meta.slot_id == poe2_craft_solver::state::SLOT_BODY { 18 } else { 12 };
+    if max_es - cur_es < min_upside {
+        return None;
+    }
+    // Target ~70th percentile (e.g. 1120 ES on Sorrow Jack [1087..1139])
+    let target = outcomes[(total * 65) / 100].max(cur_es + min_upside / 2);
+    let hits = outcomes.iter().filter(|&&e| e >= target).count();
+    if hits == 0 {
+        return None;
+    }
+    let pct = (hits as f64) * 100.0 / (total as f64);
+    let avg_div = (total as f64) / (hits as f64);
+    Some(format!(
+        "Roll {cur_es} ES is below ceiling [{min_es}..{max_es} ES] — {pct:.0}% per Divine Orb to hit >={target} ES (avg {avg_div:.1}d)!"
+    ))
 }
 
 /// Crisp, scannable, zero-fluff terminal output for `pcb advise`.
@@ -859,14 +1002,18 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             Some(he) => format!(" | w/ Horror: {he} ES"),
             None => String::new(),
         };
+        let q_lbl = a.quality.max(20);
         let _ = writeln!(
             out,
-            "ES:     {} observed -> {} ES proj (Q20 + {}× Greater Iron){}",
+            "ES:     {} observed -> {} ES proj (Q{q_lbl} + {}S runes){}",
             a.observed_es,
             a.projected_es,
             a.sockets.max(1),
             horror_str
         );
+    }
+    if let Some(tip) = &a.divine_tip {
+        let _ = writeln!(out, "DIVINE: {tip}");
     }
     for w in &a.warnings {
         let _ = writeln!(out, "WARN:   {w}");

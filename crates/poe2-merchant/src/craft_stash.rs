@@ -244,7 +244,7 @@ impl OrbBucket {
                 return Self::Desecrate;
             }
             "ANNUL" | "CHAOS_LOOP" | "CHAOS_1C" | "WHITTLE_G" | "WHITTLE_P" | "ERASURE_P"
-            | "ERASURE_S" => return Self::AnnulChaos,
+            | "ERASURE_S" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => return Self::AnnulChaos,
             "STOP" => return Self::SellAsIs,
             "VENDOR" => return Self::Junk,
             _ => {}
@@ -352,7 +352,7 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
         | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => "DESEC",
         "ANNUL" => "ANNUL",
         "CHAOS_LOOP" | "CHAOS_1C" => "CHAOS",
-        "WHITTLE_G" | "WHITTLE_P" => "WHTTL",
+        "WHITTLE_G" | "WHITTLE_P" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => "WHTTL",
         "ERASURE_P" | "ERASURE_S" => "ERASE",
         "OMEN_LIGHT" => "LIGHT",
         "FRACTURE" => "FRAC",

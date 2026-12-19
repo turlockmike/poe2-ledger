@@ -64,6 +64,7 @@ pub const FAM_SEVIRA_VEIL: u8 = 54; // Bloodvial of Sevira Veil (Amulet/Belt)
 pub const FAM_LORD_ULAMAN_VEIL: u8 = 55; // Omen of the Sovereign (Ulaman) Desecration Veil
 pub const FAM_LORD_AMANAMU_VEIL: u8 = 56; // Omen of the Liege (Amanamu) Desecration Veil
 pub const FAM_LORD_KURGAL_VEIL: u8 = 57; // Omen of the Blackblooded (Kurgal) Desecration Veil
+pub const FAM_HYB_ES_FLAT: u8 = 58; // BaseLocalDefencesAndDefencePercent (+Flat ES & +% increased ES on Body Armour)
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -289,6 +290,7 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "DefencesPercentAndStunThreshold" => FAM_HYB_STUN,
         "BaseLocalDefencesAndLife" => FAM_HYB_LIFE,
         "BaseLocalDefencesAndMana" => FAM_HYB_MANA,
+        "BaseLocalDefencesAndDefencePercent" => FAM_HYB_ES_FLAT,
         "MinionSkills" => FAM_MINION,
         "Dead_P" => FAM_DEAD_P,
         "Horror" | "EssenceOfHorror" => FAM_HORROR,
@@ -374,12 +376,23 @@ pub const fn mod_flags(m: u64) -> u8 {
 }
 
 #[inline]
+pub const fn hybrid_es_flat_from_pct(pct: u16) -> i32 {
+    if pct == 0 {
+        0
+    } else {
+        // Exact PoE2 1.0 Body Armour (INT) BaseLocalDefencesAndDefencePercent midpoint mapping:
+        // T1 41%->+28, T2 36%->+24, T3 30%->+20, T4 24%->+16, T5 17%->+11, T6 10%->+7
+        (((pct as u32) * 67 + 50) / 100) as i32
+    }
+}
+
+#[inline]
 pub const fn mod_is_es_prefix(m: u64) -> bool {
     if mod_side(m) != 0 {
         return false;
     }
     let f = mod_fam(m);
-    f >= FAM_FLAT_ES && f <= FAM_HYB_MANA
+    (f >= FAM_FLAT_ES && f <= FAM_HYB_MANA) || f == FAM_HYB_ES_FLAT
 }
 
 #[inline]
@@ -414,7 +427,7 @@ pub const fn mod_is_good(m: u64) -> bool {
         if f == FAM_MS && (t <= 3 || mod_val(m) >= 25) {
             return true;
         }
-        if f >= FAM_FLAT_ES && f <= FAM_HYB_MANA && t <= 4 {
+        if ((f >= FAM_FLAT_ES && f <= FAM_HYB_MANA) || f == FAM_HYB_ES_FLAT) && t <= 4 {
             return true;
         }
         if f == FAM_MINION || f == FAM_SPELL_LVL || f == FAM_PROJ_LVL || f == FAM_MELEE_LVL {
@@ -1023,6 +1036,10 @@ pub struct ItemMeta {
     /// bits `0..=2` = Fire/Cold/Lightning present; bits `4..=6` = Fire/Cold/Lightning unfractured.
     #[serde(default)]
     pub explicit_ele_mask: u8,
+    /// Observed socketed rune `% increased Energy Shield` from the item header (e.g. `60` for `3× Perfect Iron`).
+    /// Preserved by `projected_defences` so already-socketed Perfect Iron runes never downgrade to `54%`.
+    #[serde(default)]
+    pub actual_rune_es_inc: i32,
 }
 
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.
@@ -1171,6 +1188,10 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             match f {
                 FAM_FLAT_ES => flat_es += v,
                 FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => inc_es += v,
+                FAM_HYB_ES_FLAT => {
+                    inc_es += v;
+                    flat_es += hybrid_es_flat_from_pct(v as u16);
+                }
                 FAM_FLAT_EV => flat_ev += v,
                 FAM_PCT_EV => inc_ev += v,
                 FAM_FLAT_AR => flat_ar += v,
@@ -1212,7 +1233,11 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     } else {
         18
     };
-    let rune_inc = (meta.sockets as i32) * per_rune;
+    let rune_inc = if meta.corrupted {
+        0
+    } else {
+        ((meta.sockets as i32) * per_rune).max(meta.actual_rune_es_inc)
+    };
 
     let es = if meta.base_es > 0 {
         (((meta.base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)

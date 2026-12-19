@@ -1091,6 +1091,18 @@ pub fn classify_universal_mod(
             && !primary.contains("damage while")
         {
             if cat == CAT_ARMOUR {
+                if raw_fam == "BaseLocalDefencesAndDefencePercent"
+                    || (low.contains("to maximum energy shield")
+                        && low.contains("increased energy shield"))
+                {
+                    let pct_val = low
+                        .split(" + ")
+                        .find(|s| s.contains("increased energy shield"))
+                        .map(extract_midpoint_int)
+                        .filter(|&v| v > 0)
+                        .unwrap_or(val);
+                    return ("BaseLocalDefencesAndDefencePercent", pct_val);
+                }
                 if low.contains("stun threshold") {
                     return ("DefencesPercentAndStunThreshold", val);
                 }
@@ -2402,7 +2414,7 @@ pub fn parsed_mod_to_token(
         if let Some(&existing) = extra_fams.get(&fam_name) {
             existing
         } else {
-            let next_id = 51usize + extra_fams.len();
+            let next_id = 59usize + extra_fams.len();
             if next_id <= 63 {
                 let id = next_id as u8;
                 extra_fams.insert(fam_name, id);
@@ -2931,6 +2943,22 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                 FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
                     parsed_es_inc += tok.val as i32
                 }
+                FAM_HYB_ES_FLAT => {
+                    let obs_flat = m
+                        .text
+                        .split(" + ")
+                        .find(|s| {
+                            let sl = s.to_ascii_lowercase();
+                            sl.contains("to maximum energy shield") && !sl.contains("increased")
+                        })
+                        .map(extract_midpoint_int)
+                        .unwrap_or(0) as i32;
+                    let est_flat = hybrid_es_flat_from_pct(tok.val);
+                    parsed_es_inc += tok.val as i32;
+                    parsed_es_flat += obs_flat;
+                    // Keep observed flat ES exact while Expectimax adds/removes est_flat cleanly.
+                    extra_flat_es += obs_flat - est_flat;
+                }
                 FAM_FLAT_EV => parsed_ev_flat += tok.val as i32,
                 FAM_PCT_EV => parsed_ev_inc += tok.val as i32,
                 FAM_FLAT_AR => parsed_ar_flat += tok.val as i32,
@@ -3375,6 +3403,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         fractured_item: it.fractured_item,
         crafted_mod_cap,
         explicit_ele_mask,
+        actual_rune_es_inc: it.rune_es_inc,
     };
     (state, meta)
 }
@@ -3631,11 +3660,31 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         "OMEN_LIGHT" => ("Omen of Light + Annul".into(), "SAFE STRIP".into()),
         "ERASURE_P" | "ERASURE_S" => (
             if k == "ERASURE_P" {
-                "Sinistral Erasure".into()
+                if low.contains("perfect") {
+                    "Sinistral Erasure + Perfect Chaos".into()
+                } else {
+                    "Sinistral Erasure".into()
+                }
+            } else if low.contains("perfect") {
+                "Dextral Erasure + Perfect Chaos".into()
             } else {
                 "Dextral Erasure".into()
             },
             "STRIP".into(),
+        ),
+        "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => (
+            if k == "WHITTLE_ERASURE_P" {
+                if low.contains("perfect") {
+                    "Whittling + Sinistral Erasure + Perfect Chaos".into()
+                } else {
+                    "Whittling + Sinistral Erasure + Greater Chaos".into()
+                }
+            } else if low.contains("perfect") {
+                "Whittling + Dextral Erasure + Perfect Chaos".into()
+            } else {
+                "Whittling + Dextral Erasure + Greater Chaos".into()
+            },
+            "SNIPE SIDE".into(),
         ),
         "ANNUL" => ("Orb of Annulment".into(), "RANDOM".into()),
         "FRACTURE" => ("Fracturing Orb".into(), "1/4 LOCK".into()),
@@ -3996,6 +4045,18 @@ pub fn build_visual_plan(
                     t_txt = format!("{} (i{})", tgt.text, tgt.ilvl);
                 }
             }
+            "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {
+                let want_p = k == "WHITTLE_ERASURE_P";
+                let side_slice = if want_p { &p_slots } else { &s_slots };
+                if let Some(tgt) = side_slice
+                    .iter()
+                    .filter(|s| !s.empty && !s.fractured && s.ilvl > 0)
+                    .min_by_key(|s| s.ilvl)
+                {
+                    t_id = tgt.id.clone();
+                    t_txt = format!("{} (i{})", tgt.text, tgt.ilvl);
+                }
+            }
             "UPGRADE_FM" => {
                 if let Some(tgt) = pick_upgrade() {
                     t_id = tgt.id.clone();
@@ -4280,6 +4341,7 @@ pub fn build_item_warnings(
     }
     if matches!(cat, CAT_ARMOUR | CAT_WEAPON)
         && meta.sockets >= 2
+        && meta.actual_rune_es_inc < (meta.sockets as i32) * 20
         && let (Some(gir), Some(mwr), Some(pir)) = (
             prices.price_chaos("Greater Iron Rune"),
             prices.price_chaos("Masterwork Rune"),

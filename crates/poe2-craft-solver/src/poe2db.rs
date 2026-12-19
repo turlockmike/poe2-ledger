@@ -662,6 +662,9 @@ impl Poe2Db {
                 if low.contains("35%") { 82 } else { 65 },
             );
         }
+        if low.contains("to maximum energy shield") && low.contains("increased energy shield") {
+            return ("BaseLocalDefencesAndDefencePercent".to_string(), 78);
+        }
         if low.contains("to maximum energy shield") && !low.contains("increased") {
             return ("BaseLocalDefences".to_string(), 54);
         }
@@ -1250,6 +1253,19 @@ impl Poe2Db {
                     )
                 } else if is_es_armour && m.family == "DefencesPercent" {
                     (("DefencesPercent", t.min(4), gid), "DefencesPercent", mid_val)
+                } else if is_es_armour && m.family == "BaseLocalDefencesAndDefencePercent" {
+                    let pct_mid = m
+                        .text
+                        .split(" + ")
+                        .find(|s| s.to_ascii_lowercase().contains("increased energy shield"))
+                        .map(extract_midpoint_int)
+                        .filter(|&v| v > 0)
+                        .unwrap_or(mid_val);
+                    (
+                        ("BaseLocalDefencesAndDefencePercent", t.min(3), gid),
+                        "BaseLocalDefencesAndDefencePercent",
+                        pct_mid,
+                    )
                 } else if is_es_armour
                     && matches!(
                         m.family.as_str(),

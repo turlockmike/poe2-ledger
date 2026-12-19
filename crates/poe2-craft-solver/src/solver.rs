@@ -631,6 +631,7 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
         | FAM_HYB_STUN
         | FAM_HYB_LIFE
         | FAM_HYB_MANA
+        | FAM_HYB_ES_FLAT
         | FAM_PCT_AR_ES
         | FAM_PCT_EV_ES
         | FAM_PCT_AR_EV
@@ -1319,6 +1320,12 @@ pub const ACT_ANNUL_S: u8 = 47;
 /// Abyssal Lord Desecration Omen (`target_idx`: 0=Sovereign/Ulaman, 1=Liege/Amanamu, 2=Blackblooded/Kurgal;
 /// `grade_perfect`: false=Prefix, true=Suffix). Strictly Weapons, Quivers & Jewellery ONLY!
 pub const ACT_LORD_DESEC: u8 = 48;
+/// Stacked `Omen of Whittling` + `Omen of Sinistral Erasure` (`grade_perfect`: false=Greater Chaos i35, true=Perfect Chaos i50).
+/// Targets strictly the lowest-`ilvl` unfractured Prefix while ignoring lower-`ilvl` Suffixes (verified live 1.0).
+pub const ACT_WHITTLE_ERASURE_P: u8 = 49;
+/// Stacked `Omen of Whittling` + `Omen of Dextral Erasure` (`grade_perfect`: false=Greater Chaos i35, true=Perfect Chaos i50).
+/// Targets strictly the lowest-`ilvl` unfractured Suffix while ignoring lower-`ilvl` Prefixes (verified live 1.0).
+pub const ACT_WHITTLE_ERASURE_S: u8 = 50;
 
 /// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
 pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
@@ -1390,6 +1397,8 @@ pub fn action_kind_str(kind: u8) -> &'static str {
         ACT_OMEN_LIGHT => "OMEN_LIGHT",
         ACT_ERASURE_P => "ERASURE_P",
         ACT_ERASURE_S => "ERASURE_S",
+        ACT_WHITTLE_ERASURE_P => "WHITTLE_ERASURE_P",
+        ACT_WHITTLE_ERASURE_S => "WHITTLE_ERASURE_S",
         ACT_UPGRADE_FM => "UPGRADE_FM",
         ACT_AUGMENT => "AUGMENT",
         ACT_REGAL => "REGAL",
@@ -1883,7 +1892,8 @@ pub fn action_label_with_pools(
             } else {
                 " [WARN: S open!]"
             };
-            format!("Omen of Sinistral Erasure + Greater Chaos (rerolls 1 random Prefix, ignores ilvl){tag}")
+            let orb = if act.grade_perfect { "Perfect Chaos" } else { "Greater Chaos" };
+            format!("Omen of Sinistral Erasure + {orb} (rerolls 1 random Prefix, ignores ilvl){tag}")
         }
         ACT_ERASURE_S => {
             let tag = if open_p == 0 {
@@ -1891,7 +1901,30 @@ pub fn action_label_with_pools(
             } else {
                 " [WARN: P open!]"
             };
-            format!("Omen of Dextral Erasure + Greater Chaos (rerolls 1 random Suffix, ignores ilvl){tag}")
+            let orb = if act.grade_perfect { "Perfect Chaos" } else { "Greater Chaos" };
+            format!("Omen of Dextral Erasure + {orb} (rerolls 1 random Suffix, ignores ilvl){tag}")
+        }
+        ACT_WHITTLE_ERASURE_P | ACT_WHITTLE_ERASURE_S => {
+            let target_side = if act.kind == ACT_WHITTLE_ERASURE_P { 0u8 } else { 1u8 };
+            let mut lo_i = 255u8;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == target_side
+                    && (mod_flags(m) & FLG_FRAC) == 0
+                    && mod_ilvl(m) > 0
+                    && mod_ilvl(m) < lo_i
+                {
+                    lo_i = mod_ilvl(m);
+                }
+            }
+            let orb = if act.grade_perfect { "Perfect Chaos" } else { "Greater Chaos" };
+            if target_side == 0 {
+                let tag = if open_s == 0 { " [100% forced P]" } else { " [WARN: S open!]" };
+                format!("Omen of Whittling + Sinistral Erasure + {orb} (snipes lowest P i{lo_i}){tag}")
+            } else {
+                let tag = if open_p == 0 { " [100% forced S]" } else { " [WARN: P open!]" };
+                format!("Omen of Whittling + Dextral Erasure + {orb} (snipes lowest S i{lo_i}){tag}")
+            }
         }
         ACT_UPGRADE_FM => {
             let (unm, _) = slot_upgrade_fm_names(meta.slot_id);
@@ -2122,8 +2155,10 @@ pub fn concise_action_label(
         ACT_WHITTLE_P => "Whittling + Perfect Chaos".into(),
         ACT_CHAOS_LOOP | ACT_CHAOS_1C => "Chaos Orb".into(),
         ACT_FRACTURE => "Fracturing Orb".into(),
-        ACT_ERASURE_P => "Sinistral Erasure".into(),
-        ACT_ERASURE_S => "Dextral Erasure".into(),
+        ACT_ERASURE_P => if act.grade_perfect { "Sinistral Erasure + Perfect Chaos" } else { "Sinistral Erasure" }.into(),
+        ACT_ERASURE_S => if act.grade_perfect { "Dextral Erasure + Perfect Chaos" } else { "Dextral Erasure" }.into(),
+        ACT_WHITTLE_ERASURE_P => if act.grade_perfect { "Whittling + Sinistral Erasure + Perfect Chaos" } else { "Whittling + Sinistral Erasure + Greater Chaos" }.into(),
+        ACT_WHITTLE_ERASURE_S => if act.grade_perfect { "Whittling + Dextral Erasure + Perfect Chaos" } else { "Whittling + Dextral Erasure + Greater Chaos" }.into(),
         ACT_UPGRADE_FM => slot_upgrade_fm_names(meta.slot_id).0.into(),
         ACT_TRANSMUTE => {
             if act.grade_perfect {
@@ -2181,6 +2216,7 @@ pub fn describe_mod_token(tok: u64, slot_id: u8) -> String {
         FAM_HYB_STUN => if v > 0 { format!("{v}% Hybrid ES/Stun") } else { "Hybrid ES/Stun".into() },
         FAM_HYB_LIFE => if v > 0 { format!("+{v} Hybrid ES/Life") } else { "Hybrid ES/Life".into() },
         FAM_HYB_MANA => if v > 0 { format!("+{v} Hybrid ES/Mana") } else { "Hybrid ES/Mana".into() },
+        FAM_HYB_ES_FLAT => if v > 0 { format!("{v}% Hybrid ES") } else { "Hybrid ES".into() },
         FAM_MINION => if v > 0 { format!("+{v} Minion Skills") } else { "+Minion Skills".into() },
         FAM_HORROR => "60% Socket Effect (Horror)".into(),
         FAM_ELDRA_S => {
@@ -2248,7 +2284,7 @@ fn mod_group_name(tok: u64, slot_id: u8) -> Option<&'static str> {
         FAM_MS => Some("Move Speed"),
         FAM_FLAT_ES => Some("Flat ES"),
         FAM_PCT_ES => Some("% ES"),
-        FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => Some("Hybrid ES"),
+        FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA | FAM_HYB_ES_FLAT => Some("Hybrid ES"),
         FAM_MINION => Some("+Minion"),
         FAM_HORROR => Some("Horror"),
         FAM_ELDRA_S => Some(if slot_id == SLOT_BOOTS { "Cannot be Frozen" } else { "Bloodmark" }),
@@ -2620,7 +2656,13 @@ fn summarize_raw_outcomes(
 
     let is_reroll = matches!(
         act.kind,
-        ACT_WHITTLE_G | ACT_WHITTLE_P | ACT_ERASURE_P | ACT_ERASURE_S | ACT_CHAOS_1C
+        ACT_WHITTLE_G
+            | ACT_WHITTLE_P
+            | ACT_ERASURE_P
+            | ACT_ERASURE_S
+            | ACT_WHITTLE_ERASURE_P
+            | ACT_WHITTLE_ERASURE_S
+            | ACT_CHAOS_1C
     );
 
     buckets
@@ -3548,32 +3590,45 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 7. Omen of Whittling + Greater / Perfect Chaos (lowest-ilvl unfractured mod; hard ilvl >= 35 / >= 50)
+    // 7. Omen of Whittling + Greater / Perfect Chaos (lowest-ilvl unfractured mod — including Desecrated! — hard ilvl >= 35 / >= 50)
     let mut lo_i = 255u8;
+    let mut lo_p_i = 255u8;
+    let mut lo_s_i = 255u8;
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
-        if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) > 0 && mod_ilvl(m) < lo_i
-        {
-            lo_i = mod_ilvl(m);
+        if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) > 0 {
+            let mi = mod_ilvl(m);
+            if mi < lo_i {
+                lo_i = mi;
+            }
+            if mod_side(m) == 0 && mi < lo_p_i {
+                lo_p_i = mi;
+            } else if mod_side(m) == 1 && mi < lo_s_i {
+                lo_s_i = mi;
+            }
         }
     }
     if lo_i < 255
         && let Some(wh_c) = pr.price_chaos("Omen of Whittling")
     {
         let mut hits_horror = false;
-        let mut all_good = true;
+        let mut all_top_good = true;
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             if (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) == lo_i {
                 if mod_fam(m) == FAM_HORROR {
                     hits_horror = true;
                 }
-                if !mod_is_good_for_slot(m, meta.slot_id) {
-                    all_good = false;
+                // Allow upgrading tier >= 4 unfractured/desecrated mods on endgame i75+ bases
+                // (e.g. Desecrated P4 79% ES Dauntless ilvl 54 -> T1/T2 %ES for 2.74d vs 11.96d Omen of Light!).
+                if !mod_is_good_for_slot(m, meta.slot_id)
+                    || (meta.ilvl >= 75 && mod_tier(m) >= 4)
+                {
+                    all_top_good = false;
                 }
             }
         }
-        if !hits_horror && !all_good {
+        if !hits_horror && !all_top_good {
             if meta.ilvl >= 35
                 && let Some(gc) = pr.price_chaos("Greater Chaos Orb")
             {
@@ -3597,12 +3652,17 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 7b. Omen of Sinistral / Dextral Erasure + Greater Chaos (hard ilvl >= 35)
+    // 7b. Omen of Sinistral / Dextral Erasure (+ Greater / Perfect Chaos) AND stacked Whittling + Erasure
     if meta.ilvl >= 35
         && !has_fm_veiled
         && cat != CAT_JEWEL
-        && let Some(gc) = pr.price_chaos("Greater Chaos Orb")
     {
+        let gc_opt = pr.price_chaos("Greater Chaos Orb");
+        let pc_opt = if meta.ilvl >= 50 {
+            pr.price_chaos("Perfect Chaos Orb")
+        } else {
+            None
+        };
         let mut unfrac_p_dead = 0u8;
         let mut unfrac_p_good = 0u8;
         let mut unfrac_s_dead = 0u8;
@@ -3624,26 +3684,127 @@ pub fn legal_actions_with_pools(
             }
         }
         if unfrac_p_dead > 0
-            && unfrac_p_good <= 1
+            && unfrac_p_good <= 2
             && let Some(se) = pr.price_chaos("Omen of Sinistral Erasure")
         {
-            out.push(Action {
-                kind: ACT_ERASURE_P,
-                grade_perfect: false,
-                target_idx: -1,
-                cost_d: (se + gc) / cpd,
-            });
+            if let Some(gc) = gc_opt {
+                out.push(Action {
+                    kind: ACT_ERASURE_P,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (se + gc) / cpd,
+                });
+            }
+            if let Some(pc) = pc_opt {
+                out.push(Action {
+                    kind: ACT_ERASURE_P,
+                    grade_perfect: true,
+                    target_idx: -1,
+                    cost_d: (se + pc) / cpd,
+                });
+            }
         }
         if unfrac_s_dead > 0
-            && unfrac_s_good <= 1
+            && unfrac_s_good <= 2
             && let Some(de) = pr.price_chaos("Omen of Dextral Erasure")
         {
-            out.push(Action {
-                kind: ACT_ERASURE_S,
-                grade_perfect: false,
-                target_idx: -1,
-                cost_d: (de + gc) / cpd,
-            });
+            if let Some(gc) = gc_opt {
+                out.push(Action {
+                    kind: ACT_ERASURE_S,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (de + gc) / cpd,
+                });
+            }
+            if let Some(pc) = pc_opt {
+                out.push(Action {
+                    kind: ACT_ERASURE_S,
+                    grade_perfect: true,
+                    target_idx: -1,
+                    cost_d: (de + pc) / cpd,
+                });
+            }
+        }
+        // 7b2. Stacked Omen of Whittling + Sinistral/Dextral Erasure (verified live 1.0):
+        // Only emitted when the global lowest-ilvl mod is on the OPPOSITE side (so plain Whittling
+        // would hit the wrong side!), while the target side's lowest-ilvl mod is dead or tier >= 4.
+        if let Some(wh_c) = pr.price_chaos("Omen of Whittling") {
+            if lo_p_i < 255
+                && lo_s_i < lo_p_i
+                && let Some(se) = pr.price_chaos("Omen of Sinistral Erasure")
+            {
+                let mut hits_horror = false;
+                let mut target_upgradeable = false;
+                for i in 0..(st.len as usize) {
+                    let m = st.mods[i];
+                    if mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) == lo_p_i {
+                        if mod_fam(m) == FAM_HORROR {
+                            hits_horror = true;
+                        }
+                        if !mod_is_good_for_slot(m, meta.slot_id)
+                            || (meta.ilvl >= 75 && mod_tier(m) >= 4)
+                        {
+                            target_upgradeable = true;
+                        }
+                    }
+                }
+                if !hits_horror && target_upgradeable {
+                    if let Some(gc) = gc_opt {
+                        out.push(Action {
+                            kind: ACT_WHITTLE_ERASURE_P,
+                            grade_perfect: false,
+                            target_idx: -1,
+                            cost_d: (wh_c + se + gc) / cpd,
+                        });
+                    }
+                    if let Some(pc) = pc_opt {
+                        out.push(Action {
+                            kind: ACT_WHITTLE_ERASURE_P,
+                            grade_perfect: true,
+                            target_idx: -1,
+                            cost_d: (wh_c + se + pc) / cpd,
+                        });
+                    }
+                }
+            }
+            if lo_s_i < 255
+                && lo_p_i < lo_s_i
+                && let Some(de) = pr.price_chaos("Omen of Dextral Erasure")
+            {
+                let mut hits_horror = false;
+                let mut target_upgradeable = false;
+                for i in 0..(st.len as usize) {
+                    let m = st.mods[i];
+                    if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 && mod_ilvl(m) == lo_s_i {
+                        if mod_fam(m) == FAM_HORROR {
+                            hits_horror = true;
+                        }
+                        if !mod_is_good_for_slot(m, meta.slot_id)
+                            || (meta.ilvl >= 75 && mod_tier(m) >= 4)
+                        {
+                            target_upgradeable = true;
+                        }
+                    }
+                }
+                if !hits_horror && target_upgradeable {
+                    if let Some(gc) = gc_opt {
+                        out.push(Action {
+                            kind: ACT_WHITTLE_ERASURE_S,
+                            grade_perfect: false,
+                            target_idx: -1,
+                            cost_d: (wh_c + de + gc) / cpd,
+                        });
+                    }
+                    if let Some(pc) = pc_opt {
+                        out.push(Action {
+                            kind: ACT_WHITTLE_ERASURE_S,
+                            grade_perfect: true,
+                            target_idx: -1,
+                            cost_d: (wh_c + de + pc) / cpd,
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -4564,6 +4725,7 @@ pub fn transitions(
         }
         ACT_ERASURE_P | ACT_ERASURE_S => {
             let target_side = if act.kind == ACT_ERASURE_P { 0u8 } else { 1u8 };
+            let era_min_i = if act.grade_perfect { 50u8 } else { 35u8 };
             let mut idxs = [0usize; 6];
             let mut cnt = 0usize;
             for i in 0..(st.len as usize) {
@@ -4589,19 +4751,80 @@ pub fn transitions(
                 } else if !p_open {
                     0.0
                 } else {
-                    let p_w = pools.unblocked_prefix_weight(35, blk);
-                    let s_w = pools.unblocked_suffix_weight(35, sblk);
+                    let p_w = pools.unblocked_prefix_weight(era_min_i, blk);
+                    let s_w = pools.unblocked_suffix_weight(era_min_i, sblk);
                     let tot_w = p_w + s_w;
                     if tot_w > 0.0 { p_w / tot_w } else { 0.5 }
                 };
                 if p_share > 0.0 {
-                    pools.prefix_outcomes(35, blk, false, pbuf);
+                    pools.prefix_outcomes(era_min_i, blk, false, pbuf);
                     for &(pr, tok) in pbuf.iter() {
                         add_trans(out, p_rem * p_share * pr, tmp.with_added(tok));
                     }
                 }
                 if 1.0 - p_share > 0.0 {
-                    pools.suffix_outcomes(35, sblk, false, pbuf);
+                    pools.suffix_outcomes(era_min_i, sblk, false, pbuf);
+                    for &(pr, tok) in pbuf.iter() {
+                        add_trans(out, p_rem * (1.0 - p_share) * pr, tmp.with_added(tok));
+                    }
+                }
+            }
+        }
+        ACT_WHITTLE_ERASURE_P | ACT_WHITTLE_ERASURE_S => {
+            let target_side = if act.kind == ACT_WHITTLE_ERASURE_P { 0u8 } else { 1u8 };
+            let era_min_i = if act.grade_perfect { 50u8 } else { 35u8 };
+            let mut lo_i = 255u8;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == target_side
+                    && (mod_flags(m) & FLG_FRAC) == 0
+                    && mod_ilvl(m) > 0
+                    && mod_ilvl(m) < lo_i
+                {
+                    lo_i = mod_ilvl(m);
+                }
+            }
+            if lo_i == 255 {
+                return;
+            }
+            let mut lo_idxs = [0usize; 6];
+            let mut cnt = 0usize;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == target_side
+                    && (mod_flags(m) & FLG_FRAC) == 0
+                    && mod_ilvl(m) == lo_i
+                {
+                    lo_idxs[cnt] = i;
+                    cnt += 1;
+                }
+            }
+            let p_rem = 1.0 / (cnt as f64);
+            for &idx in lo_idxs.iter().take(cnt) {
+                let tmp = st.with_removed(idx);
+                let (op, os) = tmp.open_ps(meta.slot_id);
+                let p_open = op > 0;
+                let s_open = os > 0;
+                let blk = tmp.prefix_blocked_mask();
+                let sblk = tmp.suffix_blocked_mask();
+                let p_share = if p_open && !s_open {
+                    1.0
+                } else if !p_open {
+                    0.0
+                } else {
+                    let p_w = pools.unblocked_prefix_weight(era_min_i, blk);
+                    let s_w = pools.unblocked_suffix_weight(era_min_i, sblk);
+                    let tot_w = p_w + s_w;
+                    if tot_w > 0.0 { p_w / tot_w } else { 0.5 }
+                };
+                if p_share > 0.0 {
+                    pools.prefix_outcomes(era_min_i, blk, false, pbuf);
+                    for &(pr, tok) in pbuf.iter() {
+                        add_trans(out, p_rem * p_share * pr, tmp.with_added(tok));
+                    }
+                }
+                if 1.0 - p_share > 0.0 {
+                    pools.suffix_outcomes(era_min_i, sblk, false, pbuf);
                     for &(pr, tok) in pbuf.iter() {
                         add_trans(out, p_rem * (1.0 - p_share) * pr, tmp.with_added(tok));
                     }
@@ -5129,6 +5352,8 @@ impl<'a> ExpectimaxEngine<'a> {
                         | ACT_WHITTLE_P
                         | ACT_ERASURE_P
                         | ACT_ERASURE_S
+                        | ACT_WHITTLE_ERASURE_P
+                        | ACT_WHITTLE_ERASURE_S
                         | ACT_FRACTURE
                         | ACT_HIDE_50
                         | ACT_HIDE_S_50
@@ -6508,6 +6733,8 @@ fn required_omen_for_action(st: &CraftState, act: &Action, meta: &ItemMeta, pool
         ACT_OMEN_LIGHT => "Omen of Light".into(),
         ACT_ERASURE_P => "Omen of Sinistral Erasure".into(),
         ACT_ERASURE_S => "Omen of Dextral Erasure".into(),
+        ACT_WHITTLE_ERASURE_P => "Omen of Whittling + Omen of Sinistral Erasure".into(),
+        ACT_WHITTLE_ERASURE_S => "Omen of Whittling + Omen of Dextral Erasure".into(),
         ACT_ANNUL_P => "Omen of Sinistral Annulment".into(),
         ACT_ANNUL_S => "Omen of Dextral Annulment".into(),
         _ => "NONE".into(),
@@ -6655,6 +6882,8 @@ fn outcome_summary_for_action(
         ACT_ANNUL => "Remove 1 random unfractured modifier".into(),
         ACT_ERASURE_P => "Reroll 1 random Prefix".into(),
         ACT_ERASURE_S => "Reroll 1 random Suffix".into(),
+        ACT_WHITTLE_ERASURE_P => "Snipe lowest-ilvl Prefix & roll replacement".into(),
+        ACT_WHITTLE_ERASURE_S => "Snipe lowest-ilvl Suffix & roll replacement".into(),
         ACT_OMEN_LIGHT => "Remove 1 Desecrated modifier".into(),
         ACT_FRACTURE => format!(
             "Fracture 1 random mod (1/{} chance per mod)",
@@ -9025,6 +9254,172 @@ Corrupted Blood cannot be inflicted on you\n";
                 frac_s, 2,
                 "Revealing 2 stacked Forgemark veils must lock BOTH suffixes as Fractured"
             );
+        }
+    }
+
+    #[test]
+    fn sorrow_jack_hybrid_es_exact_and_whittling_erasure_stack() {
+        let mini_db = r#"{
+          "Body Armour (INT)": {
+            "prefix": [
+              {"family": "BaseLocalDefences", "tiers": [
+                {"name": "Resplendent", "ilvl": 79, "weight": 1000, "str": "+(91-96) to maximum Energy Shield"},
+                {"name": "Incandescent", "ilvl": 70, "weight": 1000, "str": "+(77-90) to maximum Energy Shield"}
+              ]},
+              {"family": "DefencesPercent", "tiers": [
+                {"name": "Unfaltering", "ilvl": 75, "weight": 1000, "str": "(101-110)% increased Energy Shield"},
+                {"name": "Unassailable", "ilvl": 65, "weight": 1000, "str": "(92-100)% increased Energy Shield"},
+                {"name": "Indomitable", "ilvl": 60, "weight": 1000, "str": "(80-91)% increased Energy Shield"},
+                {"name": "Dauntless", "ilvl": 54, "weight": 1000, "str": "(68-79)% increased Energy Shield"}
+              ]},
+              {"family": "BaseLocalDefencesAndDefencePercent", "tiers": [
+                {"name": "Divine", "ilvl": 78, "weight": 1000, "str": "+(26-30) to maximum Energy Shield + (39-42)% increased Energy Shield"},
+                {"name": "Archon's", "ilvl": 60, "weight": 1000, "str": "+(21-25) to maximum Energy Shield + (33-38)% increased Energy Shield"}
+              ]},
+              {"family": "BaseSpirit", "tiers": [
+                {"name": "Queen's", "ilvl": 78, "weight": 100, "str": "+(58-61) to Spirit"},
+                {"name": "Countess'", "ilvl": 54, "weight": 500, "str": "+(47-50) to Spirit"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [
+                {"name": "of Magma", "ilvl": 71, "weight": 1000, "str": "+(36-40)% to Fire Resistance"}
+              ]},
+              {"family": "ColdResistance", "tiers": [
+                {"name": "of the Polar Bear", "ilvl": 60, "weight": 1000, "str": "+(31-35)% to Cold Resistance"}
+              ]},
+              {"family": "LightningResistance", "tiers": [
+                {"name": "of the Lightning", "ilvl": 71, "weight": 1000, "str": "+(36-40)% to Lightning Resistance"}
+              ]},
+              {"family": "StunThreshold", "tiers": [
+                {"name": "of Obsidian Skin", "ilvl": 72, "weight": 800, "str": "+(254-304) to Stun Threshold"}
+              ]},
+              {"family": "ReducedAilmentDuration", "tiers": [
+                {"name": "of the Panacea", "ilvl": 64, "weight": 500, "str": "(55-51)% reduced Poison Duration on you"}
+              ]},
+              {"family": "LifeRegeneration", "tiers": [
+                {"name": "of the Troll", "ilvl": 35, "weight": 1000, "str": "(9.1-13) Life Regeneration per second"}
+              ]},
+              {"family": "EnergyShieldRegeneration", "tiers": [
+                {"name": "of Ardour", "ilvl": 66, "weight": 1000, "str": "(20-23)% increased Energy Shield Recharge Rate"}
+              ]}
+            ]
+          }
+        }"#;
+        let db = crate::poe2db::Poe2Db::load_from_str(mini_db).expect("mini poe2db parses cleanly");
+        let pr = SolverPrices::test_fixture();
+
+        // 1. Sorrow Jack START (3S Q+28% Vile Robe, 60% runes already in, Frac Archon's +22/38%,
+        //    Exp P1 +94 Flat, Desec P4 Dauntless 79% ES ilvl 54, Craft S3 Cold Res ilvl 60):
+        //    - Projected ES must preserve Q+28%, 60% runes, AND BOTH +22 flat & 38% ES -> EXACT 1018 ES!
+        //    - Omen of Whittling MUST be legal targeting Desecrated P4 79% ES (ilvl 54)!
+        //    - Masterwork Rune Arbitrage warning MUST NOT fire since 60% Perfect Iron runes are already socketed!
+        let sorrow_txt = "\
+Item Class: Body Armours
+Rarity: Rare
+Sorrow Jack
+Vile Robe
+--------
+Quality: +28% (augmented)
+Energy Shield: 1018 (augmented)
+--------
+Requires: Level 65, 121 Int
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+60% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Archon's\" (Tier: 2) — Energy Shield }
++22(21-25) to maximum Energy Shield
+38(33-38)% increased Energy Shield
+{ Prefix Modifier \"Resplendent\" (Tier: 1) — Energy Shield }
++94(91-96) to maximum Energy Shield
+{ Desecrated Prefix Modifier \"Dauntless\" (Tier: 4) — Energy Shield }
+79(68-79)% increased Energy Shield
+{ Fractured Suffix Modifier \"of the Troll\" (Tier: 6) — Life }
+12(9.1-13) Life Regeneration per second
+{ Suffix Modifier \"of the Lightning\" (Tier: 2) — Elemental, Lightning, Resistance }
++36(36-40)% to Lightning Resistance
+{ Crafted Suffix Modifier \"of the Polar Bear\" (Tier: 3) — Elemental, Cold, Resistance }
++32(31-35)% to Cold Resistance
+--------
+Fractured Item";
+        let parsed = crate::parser::parse_poe2_item(sorrow_txt, &db).unwrap();
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        assert_eq!(
+            projected_es(&st, &meta, false),
+            1018,
+            "Sorrow Jack projected ES must match observed 1018 ES (keeping Q28, 60% runes, AND Archon's 38% ES!)"
+        );
+        let (pools, _) = db.build_mod_pools("Body Armour (INT)", 80);
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_WHITTLE_G),
+            "Omen of Whittling must be offered to upgrade Desecrated P4 79% ES (ilvl 54) on Sorrow Jack!"
+        );
+        let warns = crate::parser::build_item_warnings("Body Armour (INT)", &st, &meta, 1018, 1018, &pr, 0);
+        assert!(
+            !warns.iter().any(|w| w.contains("MASTERWORK RUNE ARBITRAGE")),
+            "Masterwork warning must not fire when 3x Perfect Iron (60%) runes are already socketed!"
+        );
+
+        // 2. Apocalypse Wrap pre-Whittling+Dextral-Erasure:
+        //    Prefix Countess' Spirit (i54) is LOWER ilvl than ALL 3 Suffixes (Poison i64, Fire i71, Stun i72)!
+        //    Stacked `ACT_WHITTLE_ERASURE_S` (Whittling + Dextral Erasure + Perfect Chaos) MUST be legal
+        //    and MUST remove ONLY Poison Duration (i64) while 100% preserving Spirit (i54) and Fire Res (i71)!
+        let apoc_txt = "\
+Item Class: Body Armours
+Rarity: Rare
+Apocalypse Wrap
+Vile Robe
+--------
+Quality: +26% (augmented)
+Energy Shield: 881 (augmented)
+--------
+Requires: Level 65, 121 Int
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+60% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Resplendent\" (Tier: 1) — Energy Shield }
++91(91-96) to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+107(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Countess'\" (Tier: 4) }
++47(47-50) to Spirit
+{ Suffix Modifier \"of Obsidian Skin\" (Tier: 1) }
++278(254-304) to Stun Threshold
+{ Suffix Modifier \"of the Panacea\" (Tier: 2) — Chaos, Ailment }
+53(55-51)% reduced Poison Duration on you
+{ Suffix Modifier \"of Magma\" (Tier: 2) — Elemental, Fire, Resistance }
++37(36-40)% to Fire Resistance
+--------
+Fractured Item";
+        let ap_parsed = crate::parser::parse_poe2_item(apoc_txt, &db).unwrap();
+        let (ap_st, ap_meta) = crate::parser::state_from_parsed(&ap_parsed);
+        assert_eq!(projected_es(&ap_st, &ap_meta, false), 881);
+        legal_actions_with_pools(&ap_st, &ap_meta, &pr, Some(&pools), &mut acts);
+        let we_s = *acts
+            .iter()
+            .find(|a| a.kind == ACT_WHITTLE_ERASURE_S && a.grade_perfect)
+            .expect("Stacked Whittling + Dextral Erasure + Perfect Chaos must be legal when Spirit (i54) < Poison (i64)!");
+        let mut pb1 = Vec::new();
+        let mut pb2 = Vec::new();
+        let mut tr = Vec::new();
+        transitions(&ap_st, &we_s, &ap_meta, &pools, &mut pb1, &mut pb2, &mut tr);
+        assert!(!tr.is_empty(), "Whittling + Dextral Erasure must emit suffix replacement outcomes");
+        for &(_, post) in &tr {
+            let has_spirit = (0..(post.len as usize)).any(|i| mod_fam(post.mods[i]) == FAM_GOOD_SPIRIT);
+            let has_fire = (0..(post.len as usize))
+                .any(|i| matches!(mod_fam(post.mods[i]), FAM_GOOD_RES | FAM_GOOD_RES_T1));
+            assert!(has_spirit, "Whittling + Dextral Erasure must 100% preserve +47 Spirit (i54) Prefix!");
+            assert!(has_fire, "Whittling + Dextral Erasure must 100% preserve +37% Fire Res (i71) Suffix!");
         }
     }
 }

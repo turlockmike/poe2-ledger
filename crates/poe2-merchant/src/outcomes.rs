@@ -548,6 +548,8 @@ mod tests {
             crit_score: 0.0,
             more_spell_dmg: 0.0,
             flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
             eff_res_score,
             fractured: false,
             crafted: false,
