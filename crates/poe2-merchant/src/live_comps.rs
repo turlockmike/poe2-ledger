@@ -95,6 +95,10 @@ pub struct LiveCompQueryInput {
     pub ar: f64,
     pub total_dps: f64,
     pub mods: Vec<String>,
+    /// Optional `(mod_text, multiplier)` pairs from `poe2price -m` used to dynamically boost
+    /// high-leverage stat filters into GGG's 4-filter unauthenticated cap.
+    #[serde(default)]
+    pub mod_factors: Vec<(String, f64)>,
 }
 
 /// Built Trade2 search payload + deterministic hash & trade URL.
@@ -528,6 +532,154 @@ pub fn split_mod_clauses(raw: &str) -> Vec<&str> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatFamily {
+    MinionLvl,
+    MeleeLvl,
+    SpellLvl,
+    LightSpellLvl,
+    FireSpellLvl,
+    ColdSpellLvl,
+    ChaosSpellLvl,
+    PhysSpellLvl,
+    ProjLvl,
+    AttackLvl,
+    MoveSpeed,
+    Spirit,
+    MinionLife,
+    MinionSpeed,
+    MinionCritChance,
+    MinionCritDmg,
+    MinionAllRes,
+    CastSpeed,
+    ManaEff,
+    MoreSpellDmg,
+    Rarity,
+    Life,
+    ChaosRes,
+    EleRes,
+    Attrs,
+}
+
+fn stat_family_matches_factor(family: StatFamily, factor_text: &str) -> bool {
+    let low = factor_text.trim().to_ascii_lowercase();
+    match family {
+        StatFamily::MinionLvl => low.contains("level of all minion skills"),
+        StatFamily::MeleeLvl => low.contains("level of all melee skills"),
+        StatFamily::SpellLvl => low.contains("level of all spell skills"),
+        StatFamily::LightSpellLvl => low.contains("level of all lightning spell skills"),
+        StatFamily::FireSpellLvl => low.contains("level of all fire spell skills"),
+        StatFamily::ColdSpellLvl => low.contains("level of all cold spell skills"),
+        StatFamily::ChaosSpellLvl => low.contains("level of all chaos spell skills"),
+        StatFamily::PhysSpellLvl => low.contains("level of all physical spell skills"),
+        StatFamily::ProjLvl => low.contains("level of all projectile skills"),
+        StatFamily::AttackLvl => low.contains("level of all attack skills"),
+        StatFamily::MoveSpeed => {
+            (low.contains("increased movement speed") && !low.contains("minions"))
+                || low.contains("pseudo_increased_movement_speed")
+        }
+        StatFamily::Spirit => {
+            (low.contains("to spirit") && !low.contains("increased"))
+                || low.contains("pseudo_total_spirit")
+        }
+        StatFamily::MinionLife => {
+            low.contains("minions have") && low.contains("maximum life")
+        }
+        StatFamily::MinionSpeed => {
+            low.contains("minions have") && low.contains("attack and cast speed")
+        }
+        StatFamily::MinionCritChance => {
+            low.contains("minions have") && low.contains("critical hit chance")
+        }
+        StatFamily::MinionCritDmg => {
+            low.contains("minions have") && low.contains("critical damage bonus")
+        }
+        StatFamily::MinionAllRes => {
+            low.contains("minions have") && low.contains("all elemental resistances")
+        }
+        StatFamily::CastSpeed => low.contains("increased cast speed") && !low.contains("minions"),
+        StatFamily::ManaEff => {
+            low.contains("increased mana cost efficiency")
+                && !low.contains("curses")
+                && !low.contains("totems")
+        }
+        StatFamily::MoreSpellDmg => {
+            low.contains("more spell damage")
+                && !low.contains("cost life")
+                && !low.contains("parried")
+        }
+        StatFamily::Rarity => low.contains("rarity of items found"),
+        StatFamily::Life => {
+            (low.contains("to maximum life") && !low.contains("minions"))
+                || low.contains("pseudo_total_life")
+        }
+        StatFamily::ChaosRes => {
+            (low.contains("chaos resistance") && !low.contains("minions"))
+                || low.contains("pseudo_total_chaos_resistance")
+        }
+        StatFamily::EleRes => {
+            ((low.contains("all elemental resistances")
+                || low.contains("to fire resistance")
+                || low.contains("to cold resistance")
+                || low.contains("to lightning resistance"))
+                && !low.contains("minions"))
+                || low.contains("pseudo_total_elemental_resistance")
+                || low.contains("pseudo_total_fire_resistance")
+                || low.contains("pseudo_total_cold_resistance")
+                || low.contains("pseudo_total_lightning_resistance")
+        }
+        StatFamily::Attrs => {
+            low.contains("to all attributes")
+                || low.contains("to strength")
+                || low.contains("to dexterity")
+                || low.contains("to intelligence")
+                || low.contains("pseudo_total_attributes")
+                || low.contains("pseudo_total_strength")
+                || low.contains("pseudo_total_dexterity")
+                || low.contains("pseudo_total_intelligence")
+        }
+    }
+}
+
+/// Compute a log-proportional priority delta from `poe2price -m` mod multipliers matching `family`.
+/// - `factor >= 1.25`: boosts priority proportionally (`45.0 * ln(factor)`), so e.g.
+///   `x21.26` (`+137.6`), `x3.31` (`+53.9`), `x2.24` (`+36.3`), `x1.70` (`+23.9`) cleanly win
+///   top Trade2 filter slots over lower-impact affixes across any slot/patch.
+/// - `0 < factor < 0.90`: slight penalty (`25.0 * ln(factor)`) so dead/drag stats fall behind.
+/// - No matching factor (or empty `mod_factors`): `0.0` (exact deterministic baseline order).
+fn poe2price_priority_delta(family: StatFamily, mod_factors: &[(String, f64)]) -> f64 {
+    let mut best_factor: Option<f64> = None;
+    for (txt, factor) in mod_factors {
+        if !factor.is_finite() || *factor <= 0.0 {
+            continue;
+        }
+        if stat_family_matches_factor(family, txt) {
+            best_factor = Some(match best_factor {
+                Some(prev) => prev.max(*factor),
+                None => *factor,
+            });
+        }
+    }
+    match best_factor {
+        Some(f) if f >= 1.25 => 45.0 * f.ln(),
+        Some(f) if f < 0.90 => 25.0 * f.ln(),
+        _ => 0.0,
+    }
+}
+
+enum CandidateStatKind {
+    Single { id: &'static str, min_v: u64 },
+    MoreSpellCount { min_v: u64 },
+}
+
+struct CandidateStatFilter {
+    order: usize,
+    score: f64,
+    cost: usize,
+    label: String,
+    kind: CandidateStatKind,
+}
+
 /// Build a clean, rate-limit-safe PoE2 Trade2 search query (max 4 stat filters, `securable`,
 /// `sort: price asc`) from a parsed item summary.
 pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
@@ -732,24 +884,36 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
         }
     }
 
-    // Priority-ordered stat filters (capped strictly at 4 total across `and` + optional `count` group)
-    let mut stat_filters: Vec<serde_json::Value> = Vec::new();
-    let mut extra_stat_groups: Vec<serde_json::Value> = Vec::new();
-    let mut extra_summary_labels: Vec<String> = Vec::new();
-    let mut used_stat_slots: usize = 0;
-
-    let mut push_stat = |id: &str, min_v: u64, label: String, used: &mut usize| {
-        if *used < MAX_UNAUTH_STAT_FILTERS && min_v > 0 {
-            stat_filters.push(serde_json::json!({
-                "id": id,
-                "value": { "min": min_v }
-            }));
-            filter_summary.push(label);
-            *used += 1;
+    // Priority-ordered candidate stat filters (boosted by `poe2price -m` mod multipliers when present;
+    // strictly capped at MAX_UNAUTH_STAT_FILTERS = 4 across `and` + optional `count` group).
+    let mut candidates: Vec<CandidateStatFilter> = Vec::new();
+    let mut push_cand = |family: StatFamily,
+                         base_priority: f64,
+                         id: &'static str,
+                         min_v: u64,
+                         label: String| {
+        if min_v > 0 {
+            let order = candidates.len();
+            let score = base_priority + poe2price_priority_delta(family, &input.mod_factors);
+            let (cost, kind) = if family == StatFamily::MoreSpellDmg {
+                (
+                    STAT_MORE_SPELL_DMG_IDS.len(),
+                    CandidateStatKind::MoreSpellCount { min_v },
+                )
+            } else {
+                (1, CandidateStatKind::Single { id, min_v })
+            };
+            candidates.push(CandidateStatFilter {
+                order,
+                score,
+                cost,
+                label,
+                kind,
+            });
         }
     };
 
-    // Tier 1: +Gem Level skills (highest pricing leverage)
+    // Tier 1 (base 100): +Gem Level skills (highest baseline pricing leverage)
     if minion_lvl >= 1.0 {
         let stat_id = if minion_desec {
             STAT_MINION_LVL_DES
@@ -757,189 +921,262 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
             STAT_MINION_LVL_EXP
         };
         let min_v = minion_lvl.floor() as u64;
-        push_stat(stat_id, min_v, format!("+{min_v} Minion"), &mut used_stat_slots);
+        push_cand(StatFamily::MinionLvl, 100.0, stat_id, min_v, format!("+{min_v} Minion"));
     }
     if melee_lvl >= 1.0 {
         let min_v = melee_lvl.floor() as u64;
-        push_stat(STAT_MELEE_LVL_EXP, min_v, format!("+{min_v} Melee"), &mut used_stat_slots);
+        push_cand(StatFamily::MeleeLvl, 100.0, STAT_MELEE_LVL_EXP, min_v, format!("+{min_v} Melee"));
     }
     if spell_lvl >= 1.0 {
         let min_v = spell_lvl.floor() as u64;
-        push_stat(STAT_SPELL_LVL_EXP, min_v, format!("+{min_v} Spell"), &mut used_stat_slots);
+        push_cand(StatFamily::SpellLvl, 100.0, STAT_SPELL_LVL_EXP, min_v, format!("+{min_v} Spell"));
     }
     if lightning_spell_lvl >= 1.0 {
         let min_v = lightning_spell_lvl.floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::LightSpellLvl,
+            100.0,
             STAT_LIGHTNING_SPELL_LVL_EXP,
             min_v,
             format!("+{min_v} LightSpell"),
-            &mut used_stat_slots,
         );
     }
     if fire_spell_lvl >= 1.0 {
         let min_v = fire_spell_lvl.floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::FireSpellLvl,
+            100.0,
             STAT_FIRE_SPELL_LVL_EXP,
             min_v,
             format!("+{min_v} FireSpell"),
-            &mut used_stat_slots,
         );
     }
     if cold_spell_lvl >= 1.0 {
         let min_v = cold_spell_lvl.floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::ColdSpellLvl,
+            100.0,
             STAT_COLD_SPELL_LVL_EXP,
             min_v,
             format!("+{min_v} ColdSpell"),
-            &mut used_stat_slots,
         );
     }
     if chaos_spell_lvl >= 1.0 {
         let min_v = chaos_spell_lvl.floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::ChaosSpellLvl,
+            100.0,
             STAT_CHAOS_SPELL_LVL_EXP,
             min_v,
             format!("+{min_v} ChaosSpell"),
-            &mut used_stat_slots,
         );
     }
     if phys_spell_lvl >= 1.0 {
         let min_v = phys_spell_lvl.floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::PhysSpellLvl,
+            100.0,
             STAT_PHYS_SPELL_LVL_EXP,
             min_v,
             format!("+{min_v} PhysSpell"),
-            &mut used_stat_slots,
         );
     }
     if proj_lvl >= 1.0 {
         let min_v = proj_lvl.floor() as u64;
-        push_stat(STAT_PROJ_LVL_EXP, min_v, format!("+{min_v} Proj"), &mut used_stat_slots);
+        push_cand(StatFamily::ProjLvl, 100.0, STAT_PROJ_LVL_EXP, min_v, format!("+{min_v} Proj"));
     }
     if attack_lvl >= 1.0 {
         let min_v = attack_lvl.floor() as u64;
-        push_stat(STAT_ATTACK_LVL_EXP, min_v, format!("+{min_v} Attack"), &mut used_stat_slots);
+        push_cand(
+            StatFamily::AttackLvl,
+            100.0,
+            STAT_ATTACK_LVL_EXP,
+            min_v,
+            format!("+{min_v} Attack"),
+        );
     }
 
-    // Tier 2: Minion affixes, MS, Spirit, Cast Speed, Mana Efficiency, More Spell Damage, Rarity
+    // Tier 2 (base 65): Minion affixes, MS, Spirit, Cast Speed, Mana Efficiency, More Spell Damage, Rarity
     if move_speed >= 20.0 {
         let min_v = move_speed.floor() as u64;
-        push_stat(STAT_MOVEMENT_SPEED, min_v, format!("{min_v}% MS"), &mut used_stat_slots);
+        push_cand(
+            StatFamily::MoveSpeed,
+            65.0,
+            STAT_MOVEMENT_SPEED,
+            min_v,
+            format!("{min_v}% MS"),
+        );
     }
     if spirit >= 30.0 {
         let min_v = (spirit * 0.85).floor() as u64;
-        push_stat(STAT_SPIRIT_EXP, min_v, format!("Spirit>={min_v}"), &mut used_stat_slots);
+        push_cand(
+            StatFamily::Spirit,
+            65.0,
+            STAT_SPIRIT_EXP,
+            min_v,
+            format!("Spirit>={min_v}"),
+        );
     }
     if minion_life >= 20.0 {
         let min_v = (minion_life * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::MinionLife,
+            65.0,
             STAT_MINION_LIFE_EXP,
             min_v,
             format!("MinionLife>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if minion_speed >= 6.0 {
         let min_v = (minion_speed * 0.80).floor().max(1.0) as u64;
-        push_stat(
+        push_cand(
+            StatFamily::MinionSpeed,
+            65.0,
             STAT_MINION_SPEED_EXP,
             min_v,
             format!("MinionSpd>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if minion_crit_chance >= 15.0 {
         let min_v = (minion_crit_chance * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::MinionCritChance,
+            65.0,
             STAT_MINION_CRIT_CHANCE_EXP,
             min_v,
             format!("MinionCrit>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if minion_crit_dmg >= 15.0 {
         let min_v = (minion_crit_dmg * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::MinionCritDmg,
+            65.0,
             STAT_MINION_CRIT_DMG_EXP,
             min_v,
             format!("MinionCritDmg>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if minion_all_res >= 10.0 {
         let min_v = (minion_all_res * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::MinionAllRes,
+            65.0,
             STAT_MINION_ALL_RES_EXP,
             min_v,
             format!("MinionRes>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if cast_speed >= 15.0 {
         let min_v = (cast_speed * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::CastSpeed,
+            65.0,
             STAT_CAST_SPEED_EXP,
             min_v,
             format!("CastSpd>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if mana_eff >= 10.0 {
         let min_v = (mana_eff * 0.85).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::ManaEff,
+            65.0,
             STAT_MANA_EFF_EXP,
             min_v,
             format!("ManaEff>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
-    if more_spell_dmg >= 15.0 && used_stat_slots + STAT_MORE_SPELL_DMG_IDS.len() <= MAX_UNAUTH_STAT_FILTERS {
+    if more_spell_dmg >= 15.0 {
         let min_v = (more_spell_dmg * 0.85).floor() as u64;
-        if min_v > 0 {
-            let count_filters: Vec<serde_json::Value> = STAT_MORE_SPELL_DMG_IDS
-                .iter()
-                .map(|id| serde_json::json!({ "id": id, "value": { "min": min_v } }))
-                .collect();
-            extra_stat_groups.push(serde_json::json!({
-                "type": "count",
-                "value": { "min": 1 },
-                "filters": count_filters
-            }));
-            extra_summary_labels.push(format!("MoreSpell>={min_v}%"));
-            used_stat_slots += STAT_MORE_SPELL_DMG_IDS.len();
-        }
+        push_cand(
+            StatFamily::MoreSpellDmg,
+            65.0,
+            "",
+            min_v,
+            format!("MoreSpell>={min_v}%"),
+        );
     }
     if rarity >= 15.0 {
         let min_v = (rarity * 0.85).floor() as u64;
-        push_stat(STAT_RARITY_EXP, min_v, format!("Rarity>={min_v}%"), &mut used_stat_slots);
+        push_cand(
+            StatFamily::Rarity,
+            65.0,
+            STAT_RARITY_EXP,
+            min_v,
+            format!("Rarity>={min_v}%"),
+        );
     }
 
-    // Tier 3: Core life, resists (EleRes >= 25%), and attributes (>= 20)
+    // Tier 3 (base 45): Core life, resists (EleRes >= 25%), and attributes (>= 20)
     if life >= 70.0 {
         let min_v = (life * 0.80).floor() as u64;
-        push_stat(STAT_LIFE, min_v, format!("Life>={min_v}"), &mut used_stat_slots);
+        push_cand(StatFamily::Life, 45.0, STAT_LIFE, min_v, format!("Life>={min_v}"));
     }
     if chaos_res >= 15.0 {
         let min_v = (chaos_res * 0.80).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::ChaosRes,
+            45.0,
             STAT_CHAOS_RES,
             min_v,
             format!("ChaosRes>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if ele_res >= 25.0 {
         let min_v = (ele_res * 0.80).floor() as u64;
-        push_stat(
+        push_cand(
+            StatFamily::EleRes,
+            45.0,
             STAT_ELE_RES,
             min_v,
             format!("EleRes>={min_v}%"),
-            &mut used_stat_slots,
         );
     }
     if attrs >= 20.0 {
         let min_v = (attrs * 0.80).floor() as u64;
-        push_stat(STAT_ATTRS, min_v, format!("Attr>={min_v}"), &mut used_stat_slots);
+        push_cand(StatFamily::Attrs, 45.0, STAT_ATTRS, min_v, format!("Attr>={min_v}"));
+    }
+
+    // Rank highest priority score first; exact baseline order breaks ties when `mod_factors` is empty
+    candidates.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.order.cmp(&b.order))
+    });
+
+    let mut stat_filters: Vec<serde_json::Value> = Vec::new();
+    let mut extra_stat_groups: Vec<serde_json::Value> = Vec::new();
+    let mut extra_summary_labels: Vec<String> = Vec::new();
+    let mut used_stat_slots: usize = 0;
+
+    for cand in candidates {
+        if used_stat_slots + cand.cost > MAX_UNAUTH_STAT_FILTERS {
+            continue;
+        }
+        match cand.kind {
+            CandidateStatKind::Single { id, min_v } => {
+                stat_filters.push(serde_json::json!({
+                    "id": id,
+                    "value": { "min": min_v }
+                }));
+                filter_summary.push(cand.label);
+                used_stat_slots += cand.cost;
+            }
+            CandidateStatKind::MoreSpellCount { min_v } => {
+                let count_filters: Vec<serde_json::Value> = STAT_MORE_SPELL_DMG_IDS
+                    .iter()
+                    .map(|id| serde_json::json!({ "id": id, "value": { "min": min_v } }))
+                    .collect();
+                extra_stat_groups.push(serde_json::json!({
+                    "type": "count",
+                    "value": { "min": 1 },
+                    "filters": count_filters
+                }));
+                extra_summary_labels.push(cand.label);
+                used_stat_slots += cand.cost;
+            }
+        }
     }
     filter_summary.extend(extra_summary_labels);
 
@@ -1562,6 +1799,7 @@ mod tests {
                 "+40% to Cold Resistance".into(),
                 "+35 to Intelligence".into(),
             ],
+            mod_factors: Vec::new(),
         };
         let q = build_live_comp_search_query(&input);
         assert_eq!(q.query_hash.len(), 16);
@@ -1637,6 +1875,7 @@ mod tests {
                 "Minions have 14% increased Attack and Cast Speed".into(),
                 "Minions have +16% to all Elemental Resistances".into(),
             ],
+            mod_factors: Vec::new(),
         };
         let qr = build_live_comp_search_query(&ring);
         assert_eq!(qr.query_body["query"]["type"], "Unset Ring");
@@ -1660,6 +1899,7 @@ mod tests {
             ar: 0.0,
             total_dps: 700.0,
             mods: vec!["+4 to Level of all Melee Skills".into()],
+            mod_factors: Vec::new(),
         };
         let qqs = build_live_comp_search_query(&qs);
         assert_eq!(
@@ -1685,6 +1925,7 @@ mod tests {
                 "+31% to Fire Resistance".into(),
                 "+26 to Intelligence".into(),
             ],
+            mod_factors: Vec::new(),
         };
         let qf = build_live_comp_search_query(&foc);
         assert_eq!(
@@ -1753,6 +1994,7 @@ mod tests {
                 "+4 to Level of all Melee Skills".into(),
                 "(15—20)% increased Physical Damage+(7—10) to all Attributes".into(),
             ],
+            mod_factors: Vec::new(),
         };
         let q_qs = build_live_comp_search_query(&qs);
         let attrs_min = q_qs.query_body["query"]["stats"][0]["filters"]
@@ -1784,6 +2026,7 @@ mod tests {
                 "Minions have 9% increased Attack and Cast Speed".into(),
                 "Minions have +16% to all Elemental Resistances".into(),
             ],
+            mod_factors: Vec::new(),
         };
         let q_r = build_live_comp_search_query(&ring);
         let spd_filter = q_r.query_body["query"]["stats"][0]["filters"]
@@ -1921,5 +2164,83 @@ mod tests {
         let parsed0: IngestedLiveCompRecord = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed0.id, "id-1");
         assert_eq!(parsed0.item["baseType"], "Tasalian Focus");
+    }
+
+    #[test]
+    fn poe2price_mod_factors_boost_high_multiplier_filters_into_top_4() {
+        // Without mod_factors: +1 Minion, Spirit, MinionLife, Rarity win the 4 slots (EleRes, MinionCrit, MinionSpd dropped).
+        // With poe2price -m factors: +1 Minion (x21.26), EleRes (x3.31), Minion Crit (x2.24), Minion AS (x1.70)
+        // must automatically claim all 4 Trade2 filter slots!
+        let mut inp = LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Focus".into(),
+            base_type: "Sacred Focus".into(),
+            ilvl: 82,
+            corrupted: false,
+            es: 410.0,
+            ev: 0.0,
+            ar: 0.0,
+            total_dps: 0.0,
+            mods: vec![
+                "+1 to Level of all Minion Skills (desecrated)".into(),
+                "+40 to Spirit".into(),
+                "Minions have 32% increased maximum Life".into(),
+                "Minions have 9% increased Attack and Cast Speed".into(),
+                "Minions have 24% increased Critical Hit Chance".into(),
+                "20% increased Rarity of Items found".into(),
+                "+45% to Lightning Resistance".into(),
+                "+37% to Cold Resistance".into(),
+            ],
+            mod_factors: Vec::new(),
+        };
+
+        let base_q = build_live_comp_search_query(&inp);
+        let base_ids: Vec<&str> = base_q.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["id"].as_str())
+            .collect();
+        assert_eq!(base_ids.len(), MAX_UNAUTH_STAT_FILTERS);
+        assert!(
+            !base_ids.contains(&STAT_ELE_RES),
+            "baseline without mod_factors should drop EleRes past cap: {base_ids:?}"
+        );
+
+        inp.mod_factors = vec![
+            ("+1 to Level of all Minion Skills".into(), 21.26),
+            ("pseudo_total_elemental_resistance".into(), 3.31),
+            ("Minions have 24% increased Critical Hit Chance".into(), 2.24),
+            ("Minions have 9% increased Attack and Cast Speed".into(), 1.70),
+            ("+40 to Spirit".into(), 1.05),
+            ("Minions have 32% increased maximum Life".into(), 1.02),
+            ("20% increased Rarity of Items found".into(), 0.85),
+        ];
+
+        let boosted_q = build_live_comp_search_query(&inp);
+        let boosted_ids: Vec<&str> = boosted_q.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["id"].as_str())
+            .collect();
+        assert_eq!(boosted_ids.len(), MAX_UNAUTH_STAT_FILTERS);
+        assert_eq!(boosted_ids[0], STAT_MINION_LVL_DES);
+        assert!(
+            boosted_ids.contains(&STAT_ELE_RES),
+            "x3.31 EleRes must win top-4 slot: {boosted_ids:?}"
+        );
+        assert!(
+            boosted_ids.contains(&STAT_MINION_CRIT_CHANCE_EXP),
+            "x2.24 Minion Crit must win top-4 slot: {boosted_ids:?}"
+        );
+        assert!(
+            boosted_ids.contains(&STAT_MINION_SPEED_EXP),
+            "x1.70 Minion AS must win top-4 slot: {boosted_ids:?}"
+        );
+        assert!(
+            !boosted_ids.contains(&STAT_RARITY_EXP),
+            "x0.85 Rarity must be displaced: {boosted_ids:?}"
+        );
     }
 }

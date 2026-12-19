@@ -13,14 +13,16 @@ pub mod live_comps;
 pub mod neon_judge;
 pub mod paths;
 pub mod playbook;
+pub mod poe2price;
 pub mod sheet;
 pub mod trades;
 
 pub use brief::{
     BriefCompListing, BriefCompSummary, BriefItemFlags, BriefItemState, BriefLegalMove,
     BriefModLine, BriefPlaybookHit, BriefRecentSale, CRAFT_BRIEF_SCHEMA_VERSION, CraftBrief,
-    CraftBriefOptions, CraftLesson, build_craft_brief, live_comp_input_from_parsed,
-    load_active_slot_lessons, load_recent_slot_sales, load_slot_playbook_hits, slot_matches,
+    CraftBriefOptions, CraftLesson, annotate_whittle_rewhittle_note, build_craft_brief,
+    live_comp_input_from_parsed, load_active_slot_lessons, load_recent_slot_sales,
+    load_slot_playbook_hits, slot_matches,
 };
 
 pub use craft_stash::{
@@ -59,12 +61,13 @@ pub use paths::{
     CRAFT_STASH_DONE_FILENAME, CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR,
     ENV_PRIMARY_DATA_DIR, JUDGE_EVAL_FILENAME, LEGACY_APP_DIR_NAME, LIVE_COMPS_CACHE_FILENAME,
     LIVE_COMPS_INGESTED_FILENAME, MERCHANT_SALES_FILENAME, NEON_DECISIONS_FILENAME,
-    NEON_VERDICT_CACHE_FILENAME, PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME,
-    REPRICE_SHEET_FILENAME, TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME,
-    TRADES_FILENAME, craft_history_path, craft_lessons_path, craft_stash_config_path,
-    craft_stash_done_path, craft_stash_sheet_path, judge_eval_path, league_dir_under, league_slug,
-    live_comps_cache_path, live_comps_ingested_path, merchant_sales_path, neon_decisions_path,
-    neon_verdict_cache_path, playbook_path, reprice_done_path, reprice_sheet_path,
+    NEON_VERDICT_CACHE_FILENAME, PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME,
+    PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
+    TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME, craft_history_path,
+    craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
+    judge_eval_path, league_dir_under, league_slug, live_comps_cache_path,
+    live_comps_ingested_path, merchant_sales_path, neon_decisions_path, neon_verdict_cache_path,
+    playbook_path, poe2price_cache_path, reprice_done_path, reprice_sheet_path,
     resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
     resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path, trades_path,
     trades_path_in_league_dir,
@@ -73,6 +76,13 @@ pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
     PlaybookSort, PlaybookStrategy, SUPPORTED_PLAYBOOK_SCHEMA_VERSION, StrategyVerdict,
     sort_strategies,
+};
+pub use poe2price::{
+    DEFAULT_POE2PRICE_TIMEOUT_SECS, ENV_POE2PRICE_BIN, POE2PRICE_CACHE_TTL_SECS,
+    POE2PRICE_SCHEMA_VERSION, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    compact_poe2price_mod_label, fetch_poe2price_estimate, lookup_cached_poe2price,
+    parse_poe2price_tsv, poe2price_cache_key, resolve_poe2price_binary,
+    resolve_poe2price_binary_with, save_cached_poe2price_atomic,
 };
 pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,

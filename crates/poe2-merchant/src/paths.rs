@@ -74,6 +74,9 @@ pub const NEON_DECISIONS_FILENAME: &str = "neon_decisions.jsonl";
 /// Canonical filename for per-league flagged Neon Judge eval cases (`judge_eval.jsonl`).
 pub const JUDGE_EVAL_FILENAME: &str = "judge_eval.jsonl";
 
+/// Canonical filename for per-league 20-minute TTL `poe2price -m` estimate cache (`poe2price_cache.json`).
+pub const POE2PRICE_CACHE_FILENAME: &str = "poe2price_cache.json";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -198,6 +201,11 @@ pub fn neon_decisions_path(league_dir: &Path) -> PathBuf {
 /// Path to `judge_eval.jsonl` inside a resolved per-league directory.
 pub fn judge_eval_path(league_dir: &Path) -> PathBuf {
     league_dir.join(JUDGE_EVAL_FILENAME)
+}
+
+/// Path to `poe2price_cache.json` inside a resolved per-league directory.
+pub fn poe2price_cache_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(POE2PRICE_CACHE_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

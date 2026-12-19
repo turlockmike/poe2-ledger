@@ -16,6 +16,7 @@ use crate::live_comps::{
 };
 use crate::paths::{craft_lessons_path, playbook_path, trades_path_in_league_dir};
 use crate::playbook::{CraftPlaybook, PlaybookStrategy, StrategyVerdict};
+use crate::poe2price::{Poe2PriceEstimate, fetch_poe2price_estimate};
 use crate::trades::{TradeRecord, TradeSide, read_trades};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -325,6 +326,8 @@ pub struct CraftBrief {
     pub legal_moves: Vec<BriefLegalMove>,
     #[serde(default)]
     pub illegal_reasons: Vec<IllegalMoveReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poe2price: Option<Poe2PriceEstimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_is_comps: Option<BriefCompSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +662,7 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
         ar,
         total_dps,
         mods,
+        mod_factors: Vec::new(),
     }
 }
 
@@ -694,17 +698,64 @@ fn is_whittle_dead_mod(m: &poe2_craft_solver::ParsedMod) -> bool {
     true
 }
 
-/// Build an outcome comp candidate for `Omen of Whittling` when it targets a dead/low-ilvl mod
+/// Maximum distinct Whittle replacement queries tried when the first returns thin comps (`n < 3`).
+const MAX_WHITTLE_OUTCOME_TRIES: usize = 3;
+
+/// Annotate an `Omen of Whittling` move name with the second-lowest unfractured mod `ilvl`
+/// (e.g. `targets S i11; next-lowest i65 -> any <i65 miss stays re-whittleable!`) so Neon knows
+/// immediately when a Whittle miss remains safely re-whittleable.
+pub fn annotate_whittle_rewhittle_note(
+    mods: &[poe2_craft_solver::ParsedMod],
+    move_name: &str,
+) -> String {
+    let mut unfrac: Vec<&poe2_craft_solver::ParsedMod> = mods
+        .iter()
+        .filter(|m| !m.fractured && m.ilvl > 0)
+        .collect();
+    if unfrac.len() < 2 {
+        return move_name.to_string();
+    }
+    unfrac.sort_by_key(|m| m.ilvl);
+    let lo = unfrac[0];
+    let next = unfrac[1];
+    let side_ch = if lo.side.eq_ignore_ascii_case("prefix") {
+        "P"
+    } else {
+        "S"
+    };
+    let note = if next.ilvl > lo.ilvl {
+        format!(
+            "targets {side_ch} i{}; next-lowest i{} -> any <i{} miss stays re-whittleable!",
+            lo.ilvl, next.ilvl, next.ilvl
+        )
+    } else {
+        format!(
+            "targets {side_ch} i{}; tied with another i{} mod (50/50 target!)",
+            lo.ilvl, next.ilvl
+        )
+    };
+
+    if let Some(start) = move_name.find("(targets ")
+        && let Some(rel_end) = move_name[start..].find(')')
+    {
+        let end = start + rel_end;
+        return format!("{}({note}){}", &move_name[..start], &move_name[end + 1..]);
+    }
+    format!("{move_name} ({note})")
+}
+
+/// Build ordered outcome comp candidates for `Omen of Whittling` when it targets a dead/low-ilvl mod
 /// (e.g., `i11` T5 Spell Crit on a high-ES `+1 Minion` Focus), simulating replacing that dead mod
-/// with a desirable non-duplicate 3rd suffix/prefix so Gemini Neon sees the real Whittling upside.
-fn select_whittle_outcome_candidate(
+/// with desirable non-duplicate suffixes/prefixes so `build_craft_brief` can fall back to broader
+/// liquid comps (`n >= 3`) if the first candidate (e.g. `ChaosRes>=20%`) returns `n < 3`.
+fn select_whittle_outcome_candidates(
     parsed: &ParsedItem,
     as_is_input: &LiveCompQueryInput,
     as_is_query_hash: &str,
     legal_report: &LegalMovesReport,
     max_target_ilvl: u8,
-) -> Option<(String, LiveCompQueryInput)> {
-    let whittle_mv = legal_report
+) -> Vec<(String, LiveCompQueryInput)> {
+    let Some(whittle_mv) = legal_report
         .legal_moves
         .iter()
         .find(|m| m.kind == "WHITTLE_P")
@@ -713,24 +764,36 @@ fn select_whittle_outcome_candidate(
                 .legal_moves
                 .iter()
                 .find(|m| m.kind == "WHITTLE_G")
-        })?;
+        })
+    else {
+        return Vec::new();
+    };
 
     // Find lowest-ilvl unfractured mod that Whittling will remove
-    let target = parsed
+    let Some(target) = parsed
         .mods
         .iter()
         .filter(|m| !m.fractured && m.ilvl > 0)
-        .min_by_key(|m| m.ilvl)?;
+        .min_by_key(|m| m.ilvl)
+    else {
+        return Vec::new();
+    };
 
     // Never Whittle a keeper mod or high-ilvl mod
     if !is_whittle_dead_mod(target) || target.ilvl > max_target_ilvl {
-        return None;
+        return Vec::new();
     }
 
     let mut base_mods: Vec<String> = as_is_input
         .mods
         .iter()
         .filter(|m| !m.eq_ignore_ascii_case(&target.text))
+        .cloned()
+        .collect();
+    let base_factors: Vec<(String, f64)> = as_is_input
+        .mod_factors
+        .iter()
+        .filter(|(txt, _)| !txt.eq_ignore_ascii_case(&target.text))
         .cloned()
         .collect();
     let all_low = base_mods.join(" | ").to_ascii_lowercase();
@@ -783,17 +846,44 @@ fn select_whittle_outcome_candidate(
         r
     };
 
+    let mut out = Vec::new();
+    let mut seen_hashes = std::collections::HashSet::new();
+    seen_hashes.insert(as_is_query_hash.to_string());
+
     for (rep_mod, rep_lbl) in replacements {
         let mut sim = as_is_input.clone();
         base_mods.push(rep_mod.to_string());
         sim.mods = base_mods.clone();
         base_mods.pop();
+        let mut sim_factors = base_factors.clone();
+        sim_factors.push((rep_mod.to_string(), 3.0));
+        sim.mod_factors = sim_factors;
         let built = build_live_comp_search_query(&sim);
-        if built.query_hash != as_is_query_hash {
-            return Some((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
+        if seen_hashes.insert(built.query_hash) {
+            out.push((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
         }
     }
-    None
+    out
+}
+
+/// First Whittle outcome comp candidate (convenience wrapper over [`select_whittle_outcome_candidates`]).
+#[cfg(test)]
+fn select_whittle_outcome_candidate(
+    parsed: &ParsedItem,
+    as_is_input: &LiveCompQueryInput,
+    as_is_query_hash: &str,
+    legal_report: &LegalMovesReport,
+    max_target_ilvl: u8,
+) -> Option<(String, LiveCompQueryInput)> {
+    select_whittle_outcome_candidates(
+        parsed,
+        as_is_input,
+        as_is_query_hash,
+        legal_report,
+        max_target_ilvl,
+    )
+    .into_iter()
+    .next()
 }
 
 /// Returns `true` when an `ESSENCE_RARE` / Alloy mod is too low-impact or mismatched for the
@@ -835,22 +925,26 @@ fn is_low_impact_or_mismatched_essence(
     false
 }
 
-/// Pick the best deterministic post-craft outcome comp candidate (dead-mod `Omen of Whittling`
-/// FIRST when a clean `ilvl <= 30` dead mod exists, then top Rare Essence/Alloy, then broader
-/// `ilvl <= 45` Whittle fallback). Returns `(move_name, is_essence_rare, sim_input)`.
-fn select_outcome_comp_candidate(
+/// Pick the best deterministic post-craft outcome comp candidate(s): dead-mod `Omen of Whittling`
+/// FIRST when a clean `ilvl <= 30` dead mod exists (returning ordered replacement fallbacks so thin
+/// `n < 3` queries can broaden to liquid comps), then top Rare Essence/Alloy, then broader
+/// `ilvl <= 45` Whittle fallback. Returns `Vec<(move_name, is_essence_rare, sim_input)>`.
+fn select_outcome_comp_candidates(
     parsed: &ParsedItem,
     as_is_input: &LiveCompQueryInput,
     as_is_query_hash: &str,
     legal_report: &LegalMovesReport,
     as_is_total_matches: u64,
-) -> Option<(String, bool, LiveCompQueryInput)> {
+) -> Vec<(String, bool, LiveCompQueryInput)> {
     // 1) Clean low-ilvl dead-mod Whittle (e.g. Eagle Weaver's S T5 i11 Spell Crit) takes priority
     //    so Essences like Perfect Essence of Alacrity never starve Whittle outcome comps!
-    if let Some((mv_name, sim)) =
-        select_whittle_outcome_candidate(parsed, as_is_input, as_is_query_hash, legal_report, 30)
-    {
-        return Some((mv_name, false, sim));
+    let whittle_clean =
+        select_whittle_outcome_candidates(parsed, as_is_input, as_is_query_hash, legal_report, 30);
+    if !whittle_clean.is_empty() {
+        return whittle_clean
+            .into_iter()
+            .map(|(mv_name, sim)| (mv_name, false, sim))
+            .collect();
     }
 
     // 2) Top high-signal Rare Essence/Alloy (skip when As-Is market is already ultra-thin n <= 2)
@@ -903,17 +997,39 @@ fn select_outcome_comp_candidate(
 
         for (mv_name, _, added_mod) in candidates {
             let mut sim = as_is_input.clone();
-            sim.mods.push(added_mod);
+            sim.mods.push(added_mod.clone());
+            sim.mod_factors.push((added_mod, 3.0));
             let built = build_live_comp_search_query(&sim);
             if built.query_hash != as_is_query_hash {
-                return Some((mv_name.to_string(), true, sim));
+                return vec![(mv_name.to_string(), true, sim)];
             }
         }
     }
 
     // 3) Broader dead-mod Whittle fallback (ilvl <= 45)
-    select_whittle_outcome_candidate(parsed, as_is_input, as_is_query_hash, legal_report, 45)
+    select_whittle_outcome_candidates(parsed, as_is_input, as_is_query_hash, legal_report, 45)
+        .into_iter()
         .map(|(mv_name, sim)| (mv_name, false, sim))
+        .collect()
+}
+
+#[cfg(test)]
+fn select_outcome_comp_candidate(
+    parsed: &ParsedItem,
+    as_is_input: &LiveCompQueryInput,
+    as_is_query_hash: &str,
+    legal_report: &LegalMovesReport,
+    as_is_total_matches: u64,
+) -> Option<(String, bool, LiveCompQueryInput)> {
+    select_outcome_comp_candidates(
+        parsed,
+        as_is_input,
+        as_is_query_hash,
+        legal_report,
+        as_is_total_matches,
+    )
+    .into_iter()
+    .next()
 }
 
 fn format_finishing_summary(fc: &poe2_craft_solver::FinishingCost, cpd: f64) -> String {
@@ -1047,13 +1163,20 @@ pub fn build_craft_brief(
     let mut legal_moves: Vec<BriefLegalMove> = legal_report
         .legal_moves
         .iter()
-        .map(|m| BriefLegalMove {
-            kind: m.kind.clone(),
-            name: m.name.clone(),
-            omen: m.omen.clone(),
-            outcome_summary: m.outcome_summary.clone(),
-            step_cost_d: m.step_cost_d,
-            step_cost_c: m.step_cost_c,
+        .map(|m| {
+            let name = if matches!(m.kind.as_str(), "WHITTLE_P" | "WHITTLE_G") {
+                annotate_whittle_rewhittle_note(&parsed.mods, &m.name)
+            } else {
+                m.name.clone()
+            };
+            BriefLegalMove {
+                kind: m.kind.clone(),
+                name,
+                omen: m.omen.clone(),
+                outcome_summary: m.outcome_summary.clone(),
+                step_cost_d: m.step_cost_d,
+                step_cost_c: m.step_cost_c,
+            }
         })
         .collect();
     legal_moves.sort_by(|a, b| {
@@ -1065,13 +1188,29 @@ pub fn build_craft_brief(
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    // Live Trade2 Comps (cached 15m TTL) — As-Is + optional top deterministic Rare Essence outcome
+    // PoE Overlay II price model (`poe2price -m`, 20m disk cache; hits cache even in `--offline` mode)
+    let poe2price = fetch_poe2price_estimate(
+        item_text,
+        &opts.league,
+        &opts.league_dir,
+        epd,
+        !opts.live_comps,
+        opts.no_cache_comps,
+        None,
+    )
+    .ok()
+    .flatten();
+
+    // Live Trade2 Comps (cached 15m TTL) — As-Is + optional top deterministic Whittle / Rare Essence outcome
     let mut as_is_comps: Option<BriefCompSummary> = None;
     let mut outcome_comps: Option<BriefCompSummary> = None;
     let mut comps_note: Option<String> = None;
 
     if opts.live_comps {
-        let as_is_input = live_comp_input_from_parsed(&parsed, &opts.league);
+        let mut as_is_input = live_comp_input_from_parsed(&parsed, &opts.league);
+        if let Some(ref p2p) = poe2price {
+            as_is_input.mod_factors = p2p.as_factor_pairs();
+        }
         let as_is_built = build_live_comp_search_query(&as_is_input);
         match fetch_live_comps(
             &as_is_input,
@@ -1082,27 +1221,73 @@ pub fn build_craft_brief(
         ) {
             Ok(res) => {
                 as_is_comps = Some(summarize_live_comps("As-Is", None, &res, now));
-                // Max 1 extra query: dead-mod Whittle or top deterministic Rare Essence/Alloy outcome
-                if let Some((mv_name, is_essence, sim_input)) = select_outcome_comp_candidate(
+                // Dead-mod Whittle (with liquid n >= 3 fallback across replacement candidates)
+                // or single top deterministic Rare Essence/Alloy outcome
+                let candidates = select_outcome_comp_candidates(
                     &parsed,
                     &as_is_input,
                     &as_is_built.query_hash,
                     &legal_report,
                     res.total_matches,
-                ) && let Ok(out_res) = fetch_live_comps(
-                    &sim_input,
-                    &opts.league_dir,
-                    cpd,
-                    epd,
-                    opts.no_cache_comps,
-                ) && (!is_essence || out_res.total_matches > 2)
-                {
-                    outcome_comps = Some(summarize_live_comps(
-                        "Post-Craft Outcome",
-                        Some(mv_name),
-                        &out_res,
-                        now,
-                    ));
+                );
+                if let Some((_, is_essence, _)) = candidates.first() {
+                    if *is_essence {
+                        if let Some((mv_name, _, sim_input)) = candidates.into_iter().next()
+                            && let Ok(out_res) = fetch_live_comps(
+                                &sim_input,
+                                &opts.league_dir,
+                                cpd,
+                                epd,
+                                opts.no_cache_comps,
+                            )
+                            && out_res.total_matches > 2
+                        {
+                            outcome_comps = Some(summarize_live_comps(
+                                "Post-Craft Outcome",
+                                Some(mv_name),
+                                &out_res,
+                                now,
+                            ));
+                        }
+                    } else {
+                        // Whittle outcome: if first replacement query returns thin n < 3, try broader
+                        // replacement candidates (up to MAX_WHITTLE_OUTCOME_TRIES) until n >= 3.
+                        let mut best: Option<(String, LiveCompsResult)> = None;
+                        for (mv_name, _, sim_input) in
+                            candidates.into_iter().take(MAX_WHITTLE_OUTCOME_TRIES)
+                        {
+                            match fetch_live_comps(
+                                &sim_input,
+                                &opts.league_dir,
+                                cpd,
+                                epd,
+                                opts.no_cache_comps,
+                            ) {
+                                Ok(out_res) => {
+                                    let matches = out_res.total_matches;
+                                    let is_better = match &best {
+                                        None => true,
+                                        Some((_, prev)) => matches > prev.total_matches,
+                                    };
+                                    if is_better {
+                                        best = Some((mv_name, out_res));
+                                    }
+                                    if matches >= 3 {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if let Some((mv_name, out_res)) = best {
+                            outcome_comps = Some(summarize_live_comps(
+                                "Post-Craft Outcome",
+                                Some(mv_name),
+                                &out_res,
+                                now,
+                            ));
+                        }
+                    }
                 }
             }
             Err(err) => {
@@ -1129,6 +1314,7 @@ pub fn build_craft_brief(
         item: item_state,
         legal_moves,
         illegal_reasons: legal_report.illegal_reasons,
+        poe2price,
         as_is_comps,
         outcome_comps,
         comps_note,
@@ -1226,6 +1412,11 @@ impl CraftBrief {
             for m in &it.mods {
                 let _ = writeln!(out, "  - {}", m.compact_label());
             }
+        }
+
+        // PoE Overlay II price & per-mod multiplier signal (when cached or fetched)
+        if let Some(ref p2p) = self.poe2price {
+            out.push_str(&p2p.format_compact_block());
         }
 
         // Live Trade2 Comps (As-Is + Outcome)
@@ -2083,5 +2274,26 @@ Item Level: 82
         let (sel, _) = select_prompt_legal_moves(&many_moves);
         assert!(sel.iter().any(|m| m.kind == "WHITTLE_P"), "WHITTLE_P must be reserved");
         assert!(sel.iter().any(|m| m.kind == "WHITTLE_G"), "WHITTLE_G must be reserved");
+
+        // 6) P2 Polish: Eagle Weaver produces multiple distinct Whittle replacement fallbacks
+        //    (Chaos Res -> Int -> Cast Speed) and annotates second-lowest mod ilvl for re-whittling
+        let whittle_cands =
+            select_whittle_outcome_candidates(&eagle, &as_is, &built.query_hash, &report, 30);
+        assert!(
+            whittle_cands.len() >= 2,
+            "expected >=2 Whittle fallback candidates for thin-comp broadening, got {:?}",
+            whittle_cands.iter().map(|(l, _)| l).collect::<Vec<_>>()
+        );
+        assert!(whittle_cands[0].0.contains("Chaos Res"));
+        assert!(whittle_cands[1].0.contains("Int"));
+
+        let annotated = annotate_whittle_rewhittle_note(
+            &eagle.mods,
+            "Omen of Whittling + Perfect Chaos (targets S i11)",
+        );
+        assert!(
+            annotated.contains("targets S i11; next-lowest i60 -> any <i60 miss stays re-whittleable!"),
+            "expected second-lowest ilvl annotation, got: {annotated}"
+        );
     }
 }
