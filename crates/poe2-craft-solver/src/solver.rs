@@ -5,7 +5,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::gbdt::{GbdtBank, N_FEATURES};
+use crate::gbdt::{GbdtBank, MAX_SLOT_FEATURES, N_BASE_FEATURES};
 use crate::state::*;
 
 /// Normalize a currency/essence/omen/bone name into a canonical lowercase price-map key.
@@ -228,6 +228,11 @@ impl SolverPrices {
                 ("Perfect Orb of Transmutation", 1.20),
                 ("Greater Regal Orb", 0.25),
                 ("Perfect Regal Orb", 3.35),
+                ("Armourer's Scrap", 0.15),
+                ("Arcanist's Etcher", 0.80),
+                ("Blacksmith's Whetstone", 0.15),
+                ("Greater Iron Rune", 0.35),
+                ("Artificer's Orb", 0.45),
                 ("Orb of Alchemy", 0.15),
                 ("Greater Essence of Opulence", 3.70),
                 ("Greater Essence of Haste", 0.80),
@@ -1559,8 +1564,9 @@ pub fn legal_actions_with_pools(
                 if !ge.is_greater || idx > i8::MAX as usize {
                     continue;
                 }
-                let has_fam = (0..(st.len as usize))
-                    .any(|i| mod_side(st.mods[i]) == ge.side && mod_fam(st.mods[i]) == ge.fam);
+                let has_fam = (0..(st.len as usize)).any(|i| {
+                    mod_side(st.mods[i]) == ge.side && mod_fams_collide(mod_fam(st.mods[i]), ge.fam)
+                });
                 if !has_fam
                     && let Some(ge_c) = pr.price_chaos(&ge.name)
                 {
@@ -1574,7 +1580,9 @@ pub fn legal_actions_with_pools(
             }
         }
         let (p_cnt, s_cnt) = st.count_ps();
-        if p_cnt < 1 || s_cnt < 1 {
+        // PoE2 1.0: Magic items cap at 2 explicit mods total (1P + 1S).
+        // Augmentation is ONLY legal on a 1-mod Magic item (`p_cnt + s_cnt < 2`).
+        if (p_cnt + s_cnt) < 2 && (p_cnt < 1 || s_cnt < 1) {
             if let Some(c) = pr.price_chaos("Greater Orb of Augmentation") {
                 out.push(Action {
                     kind: ACT_AUGMENT,
@@ -1807,10 +1815,10 @@ pub fn legal_actions_with_pools(
             if unfrac_same == 0 {
                 continue;
             }
-            // Skip if item already has this mod family on the target side
+            // Skip if item already has this mod family/group on the target side
             let already_has = (0..(st.len as usize)).any(|i| {
                 let m = st.mods[i];
-                mod_side(m) == ess.side && mod_fam(m) == ess.fam
+                mod_side(m) == ess.side && mod_fams_collide(mod_fam(m), ess.fam)
             });
             if already_has {
                 continue;
@@ -3152,6 +3160,21 @@ fn mdp_transitions(
 // Universal 128-Bit Non-Associative Feature Hash + Engine 1: Memoized Depth-N Expectimax
 // =========================================================================
 #[inline]
+pub fn eval_terminal_net(
+    st: &CraftState,
+    meta: &ItemMeta,
+    bank: Option<&GbdtBank>,
+    pr: &SolverPrices,
+) -> (f64, f64) {
+    let (q30, q50) = eval_state_quantiles(st, meta, bank);
+    let fin = compute_finishing_cost(meta, pr).total_div;
+    (
+        ((q30 - fin).max(0.0) * 100.0).round() * 0.01,
+        ((q50 - fin).max(0.0) * 100.0).round() * 0.01,
+    )
+}
+
+#[inline]
 pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) {
     if st.is_chaos_cont() {
         return (
@@ -3159,11 +3182,12 @@ pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) 
             0xdeadbeefcafebabe,
         );
     }
-    let x = build_feature_vec(st, meta);
+    let mut x = [0.0f64; MAX_SLOT_FEATURES];
+    let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut x);
     let flg = (st.flags_union() & FLG_FRAC) as u64;
     let mut h1: u64 = 0x243f6a8885a308d3u64 ^ flg.wrapping_mul(0x517cc1b727220a95);
     let mut h2: u64 = 0x13198a2e03707344u64 ^ flg.wrapping_mul(0x94d049bb133111eb);
-    for (i, &val) in x.iter().enumerate().take(N_FEATURES) {
+    for (i, &val) in x.iter().enumerate().take(len.max(N_BASE_FEATURES)) {
         let bits = (val as i64) as u64;
         if bits != 0 {
             let mut z = bits
@@ -3210,7 +3234,7 @@ impl<'a> ExpectimaxEngine<'a> {
         if let Some(&v) = self.eval_cache.get(fh, fh.0) {
             return v;
         }
-        let (_, p50) = eval_state_quantiles(st, &self.meta, self.bank);
+        let (_, p50) = eval_terminal_net(st, &self.meta, self.bank, self.pr);
         self.eval_cache.insert(fh, fh.0, p50, |k| k.0);
         p50
     }
@@ -3310,7 +3334,7 @@ pub fn run_expectimax(
         ),
     };
 
-    let (cur_q30, cur_q50) = eval_state_quantiles(&root, &meta, bank);
+    let (cur_q30, cur_q50) = eval_terminal_net(&root, &meta, bank, pr);
     let cur_val = cur_q50;
 
     let mut root_acts = Vec::with_capacity(28);
@@ -3615,7 +3639,7 @@ impl<'a> MdpFrontierExpectimax<'a> {
         if let Some(&(_, p50)) = self.eval_cache.get(fh, fh.0) {
             return p50;
         }
-        let v = eval_state_quantiles(st, &self.meta, self.bank);
+        let v = eval_terminal_net(st, &self.meta, self.bank, self.pr);
         self.eval_cache.insert(fh, fh.0, v, |k| k.0);
         v.1
     }
@@ -3824,7 +3848,7 @@ pub fn run_mdp(
         let (f30, f50) = if let Some(&hit) = eval_cache.get(fh, fh.0) {
             hit
         } else {
-            let v = eval_state_quantiles(&states[i], &meta, bank);
+            let v = eval_terminal_net(&states[i], &meta, bank, pr);
             eval_cache.insert(fh, fh.0, v, |k| k.0);
             v
         };
@@ -4176,6 +4200,460 @@ pub fn run_mdp(
     }
 }
 
+/// One deterministic legal crafting move emitted by [`compute_legal_moves`] (`pcb legal-moves`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LegalMoveInfo {
+    pub kind: String,
+    pub name: String,
+    pub omen: String,
+    pub outcome_summary: String,
+    pub step_cost_d: f64,
+    pub step_cost_c: f64,
+    pub ev_1step_d: f64,
+    pub net_gain_d: f64,
+}
+
+/// Deterministic explanation of why a major crafting category is illegal for an item.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IllegalMoveReason {
+    pub category: String,
+    pub reason: String,
+}
+
+/// Full deterministic "Stockfish" legal-moves audit for a PoE2 1.0 item (`pcb legal-moves`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LegalMovesReport {
+    pub item_name: String,
+    pub base_type: String,
+    pub slot_key: String,
+    pub slot_id: u8,
+    pub rarity: String,
+    pub ilvl: u8,
+    pub quality: u8,
+    pub sockets: u8,
+    pub corrupted: bool,
+    pub prefixes: u8,
+    pub suffixes: u8,
+    pub max_prefixes: u8,
+    pub max_suffixes: u8,
+    pub has_crafted: bool,
+    pub has_fractured: bool,
+    pub has_desecrated: bool,
+    pub chaos_per_div: f64,
+    pub finishing_cost: FinishingCost,
+    pub sell_as_is_ev_d: f64,
+    pub legal_moves: Vec<LegalMoveInfo>,
+    pub illegal_reasons: Vec<IllegalMoveReason>,
+}
+
+fn required_omen_for_action(st: &CraftState, act: &Action, meta: &ItemMeta, pools: &ModPools) -> String {
+    let (p_cnt, s_cnt) = st.count_ps();
+    let (max_p, max_s) = slot_max_ps(meta.slot_id);
+    let (open_p, open_s) = st.open_ps(meta.slot_id);
+    match act.kind {
+        ACT_EXALT_P => {
+            if open_s > 0 {
+                "Omen of Sinistral Exaltation".into()
+            } else {
+                "NONE (3/3 Suffixes full)".into()
+            }
+        }
+        ACT_EXALT_S => {
+            if open_p > 0 {
+                "Omen of Dextral Exaltation".into()
+            } else {
+                "NONE (3/3 Prefixes full)".into()
+            }
+        }
+        ACT_EXALT_P2 => {
+            if open_s > 0 {
+                "Omen of Sinistral Exaltation + Omen of Greater Exaltation".into()
+            } else {
+                "Omen of Greater Exaltation".into()
+            }
+        }
+        ACT_EXALT_S2 => {
+            if open_p > 0 {
+                "Omen of Dextral Exaltation + Omen of Greater Exaltation".into()
+            } else {
+                "Omen of Greater Exaltation".into()
+            }
+        }
+        ACT_CATALYSE_P => {
+            if open_s > 0 {
+                "Omen of Sinistral Exaltation + Omen of Catalysing Exaltation".into()
+            } else {
+                "Omen of Catalysing Exaltation".into()
+            }
+        }
+        ACT_CATALYSE_S => {
+            if open_p > 0 {
+                "Omen of Dextral Exaltation + Omen of Catalysing Exaltation".into()
+            } else {
+                "Omen of Catalysing Exaltation".into()
+            }
+        }
+        ACT_ESSENCE_RARE => {
+            let side = pools
+                .caps
+                .essences
+                .get(act.target_idx.max(0) as usize)
+                .map(|e| e.side)
+                .unwrap_or(1);
+            if !act.grade_perfect {
+                if side == 0 && p_cnt >= max_p {
+                    "NONE (3/3 Prefixes full)".into()
+                } else if side == 1 && s_cnt >= max_s {
+                    "NONE (3/3 Suffixes full)".into()
+                } else {
+                    "NONE".into()
+                }
+            } else if side == 0 {
+                "Omen of Sinistral Crystallisation".into()
+            } else {
+                "Omen of Dextral Crystallisation".into()
+            }
+        }
+        ACT_RIB_P => "Omen of Sinistral Necromancy".into(),
+        ACT_RIB_S => "Omen of Dextral Necromancy".into(),
+        ACT_UNVEIL_ECHO => "Omen of Abyssal Echoes".into(),
+        ACT_WHITTLE_G | ACT_WHITTLE_P => "Omen of Whittling".into(),
+        ACT_OMEN_LIGHT => "Omen of Light".into(),
+        ACT_ERASURE_P => "Omen of Sinistral Erasure".into(),
+        ACT_ERASURE_S => "Omen of Dextral Erasure".into(),
+        _ => "NONE".into(),
+    }
+}
+
+fn outcome_summary_for_action(
+    st: &CraftState,
+    act: &Action,
+    meta: &ItemMeta,
+    pools: &ModPools,
+) -> String {
+    match act.kind {
+        ACT_STOP => "Sell / list item as-is (net of Q20 + Iron Rune finishing cost)".into(),
+        ACT_TRANSMUTE => format!(
+            "Normal -> Magic (1 mod from Prefix/Suffix pool, ilvl>={})",
+            if act.grade_perfect { 70 } else { 50 }
+        ),
+        ACT_ALCHEMY => "Normal -> Rare (4 random mods from Prefix/Suffix pools)".into(),
+        ACT_AUGMENT => {
+            let (p_cnt, _) = st.count_ps();
+            let side = if p_cnt == 0 { "Prefix" } else { "Suffix" };
+            format!(
+                "Add 1 {side} to 1-mod Magic item (ilvl>={})",
+                if act.grade_perfect { 70 } else { 50 }
+            )
+        }
+        ACT_REGAL => format!(
+            "Magic -> Rare (+1 mod from Prefix/Suffix pool, ilvl>={})",
+            if act.grade_perfect { 70 } else { 50 }
+        ),
+        ACT_G_ESSENCE | ACT_ESSENCE_RARE => {
+            if let Some(e) = pools.caps.essences.get(act.target_idx.max(0) as usize) {
+                let side = if e.side == 0 { "Prefix" } else { "Suffix" };
+                format!("[{side}] {}", e.mod_text)
+            } else {
+                "Guaranteed essence modifier".into()
+            }
+        }
+        ACT_EXALT_P | ACT_EXALT_P2 | ACT_CATALYSE_P => {
+            let cnt = if act.kind == ACT_EXALT_P2 { 2 } else { 1 };
+            let min_ilvl = if act.grade_perfect { 50 } else { 35 };
+            format!(
+                "Roll {cnt} Prefix(es) from poe2db pool ({} buckets, ilvl>={min_ilvl})",
+                pools.p35.len()
+            )
+        }
+        ACT_EXALT_S | ACT_EXALT_S2 | ACT_CATALYSE_S => {
+            let cnt = if act.kind == ACT_EXALT_S2 { 2 } else { 1 };
+            let min_ilvl = if act.grade_perfect { 50 } else { 35 };
+            format!(
+                "Roll {cnt} Suffix(es) from poe2db pool ({} buckets, ilvl>={min_ilvl})",
+                pools.s35.len()
+            )
+        }
+        ACT_RIB_P => format!(
+            "Add veiled Desecrated Prefix ({} poe2db outcomes)",
+            pools.desec_p.len()
+        ),
+        ACT_RIB_S => format!(
+            "Add veiled Desecrated Suffix ({} poe2db outcomes)",
+            pools.desec_s.len()
+        ),
+        ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO => "Unveil Desecrated modifier (pick best of 3)".into(),
+        ACT_ELDRA => format!(
+            "Add Fractured Bloodmark Suffix ({} slot outcomes)",
+            pools.caps.bloodmark_count
+        ),
+        ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 => format!(
+            "Replace random non-fractured mod with Forgemarked Veil (ilvl>={})",
+            if act.kind == ACT_HIDE_50 { 50 } else { 35 }
+        ),
+        ACT_UNVEIL_FM => "Unveil Forgemarked modifier".into(),
+        ACT_UPGRADE_FM => "Upgrade tier (+1) of random non-fractured explicit mod".into(),
+        ACT_CHAOS_1C | ACT_CHAOS_LOOP | ACT_WHITTLE_G | ACT_WHITTLE_P => {
+            let min_ilvl = if act.grade_perfect || act.kind == ACT_WHITTLE_P {
+                50
+            } else {
+                35
+            };
+            format!("Remove 1 mod & roll replacement (ilvl>={min_ilvl})")
+        }
+        ACT_ANNUL | ACT_ERASURE_P | ACT_ERASURE_S | ACT_OMEN_LIGHT => {
+            "Remove 1 targeted modifier".into()
+        }
+        ACT_FRACTURE => format!(
+            "Fracture 1 random mod (1/{} chance per mod)",
+            st.len.max(1)
+        ),
+        _ => format!("Slot {} craft step", slot_id_to_short(meta.slot_id)),
+    }
+}
+
+/// Deterministically enumerate EVERY legal crafting move (with Omen, exact `poe2db_1_0.json`
+/// outcome summary, live step cost, and 1-step EV / net gain) AND explain every blocked move
+/// category for an item.
+pub fn compute_legal_moves(
+    parsed: &crate::parser::ParsedItem,
+    st: &CraftState,
+    meta: &ItemMeta,
+    pr: &SolverPrices,
+    pools: &ModPools,
+    bank: Option<&GbdtBank>,
+) -> LegalMovesReport {
+    let cpd = pr.effective_cpd();
+    let (p_cnt, s_cnt) = st.count_ps();
+    let (max_p, max_s) = slot_max_ps(meta.slot_id);
+    let flg = st.flags_union();
+    let has_crafted = (flg & FLG_CRAFTED) != 0;
+    let has_fractured = (flg & FLG_FRAC) != 0;
+    let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
+    let has_veiled = (flg & FLG_VEILED) != 0;
+    let finishing_cost = compute_finishing_cost(meta, pr);
+    let (_, sell_ev) = eval_terminal_net(st, meta, bank, pr);
+
+    let mut acts = Vec::with_capacity(64);
+    legal_actions_with_pools(st, meta, pr, Some(pools), &mut acts);
+
+    let mut pbuf = Vec::with_capacity(28);
+    let mut pbuf2 = Vec::with_capacity(28);
+    let mut trans = Vec::with_capacity(64);
+    let mut legal_moves = Vec::with_capacity(acts.len());
+
+    for act in &acts {
+        let name = action_label_with_pools(st, act, meta, pr, Some(pools));
+        let kind = action_kind_str(act.kind).to_string();
+        let omen = required_omen_for_action(st, act, meta, pools);
+        let outcome_summary = outcome_summary_for_action(st, act, meta, pools);
+        let step_cost_d = (act.cost_d * 1000.0).round() / 1000.0;
+        let step_cost_c = (act.cost_d * cpd * 10.0).round() / 10.0;
+
+        let ev_1step_d = if act.kind == ACT_STOP {
+            sell_ev
+        } else {
+            transitions(st, act, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
+            if trans.is_empty() {
+                sell_ev
+            } else {
+                let mut sum_ev = 0.0;
+                for &(prob, ns) in &trans {
+                    let (_, q50) = eval_terminal_net(&ns, meta, bank, pr);
+                    sum_ev += prob * q50;
+                }
+                (sum_ev * 100.0).round() * 0.01
+            }
+        };
+        let net_gain_d = if act.kind == ACT_STOP {
+            0.0
+        } else {
+            ((ev_1step_d - act.cost_d - sell_ev) * 100.0).round() * 0.01
+        };
+
+        legal_moves.push(LegalMoveInfo {
+            kind,
+            name,
+            omen,
+            outcome_summary,
+            step_cost_d,
+            step_cost_c,
+            ev_1step_d,
+            net_gain_d,
+        });
+    }
+
+    legal_moves.sort_by(|a, b| {
+        b.net_gain_d
+            .partial_cmp(&a.net_gain_d)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    // Deterministic illegal-move explanations so neither humans nor agents hallucinate illegal steps.
+    let mut illegal_reasons: Vec<IllegalMoveReason> = Vec::new();
+    let mut push_reason = |cat: &str, reason: String| {
+        illegal_reasons.push(IllegalMoveReason {
+            category: cat.to_string(),
+            reason,
+        });
+    };
+
+    if meta.corrupted || st.is_unique() {
+        push_reason(
+            "All Crafting Currency",
+            if st.is_unique() {
+                "Unique items cannot be modified with rare/magic crafting currency".into()
+            } else {
+                "Item is Corrupted — no crafting currency, quality, or runes allowed".into()
+            },
+        );
+    } else if st.is_normal() {
+        push_reason(
+            "Augmentation / Regal / Greater Essences",
+            "Requires a Magic item (use Transmutation first)".into(),
+        );
+        push_reason(
+            "Exalts / Perfect Essences / Forgemarks / Desecration / Bloodvial / Void Flux",
+            "Requires a Rare item (use Alchemy or Transmute -> Regal/Greater Essence first)".into(),
+        );
+    } else if st.is_magic() {
+        if p_cnt + s_cnt >= 2 {
+            push_reason(
+                "Orb of Augmentation",
+                format!(
+                    "Magic items cap at 2 explicit mods (1P + 1S); item already has {}P + {}S",
+                    p_cnt, s_cnt
+                ),
+            );
+        }
+        if has_crafted {
+            push_reason(
+                "Greater Essences",
+                "Crafted cap 1/1 reached — item already has a Crafted/Essence modifier".into(),
+            );
+        }
+        push_reason(
+            "Exalts / Perfect Essences / Forgemarks / Desecration / Bloodvial / Void Flux",
+            "Rare-only crafting currency — upgrade Magic -> Rare via Regal or Greater Essence first".into(),
+        );
+    } else {
+        // Rare item checks
+        push_reason(
+            "Transmute / Augment / Regal / Alchemy",
+            "Normal/Magic-only currency (item is Rare)".into(),
+        );
+        push_reason(
+            "Greater Essences",
+            "Greater Essences are Magic -> Rare ONLY (never legal on Rare items)".into(),
+        );
+        if has_crafted {
+            push_reason(
+                "Perfect Essences / Corrupted Essences / Alloys",
+                "Crafted cap 1/1 reached (requires Crafted: No unless Astrid's Creativity is socketed)".into(),
+            );
+        }
+        if has_fractured {
+            push_reason(
+                "Forgemarks & Upgrading Forgemarks",
+                "Item is Fractured — Forgemarks require Fractured: No".into(),
+            );
+            push_reason(
+                "Bloodvials",
+                "Item is Fractured — Bloodvials add a fractured Bloodmark and require Fractured: No".into(),
+            );
+            push_reason(
+                "Fracturing Orb",
+                "Item already has a Fractured modifier".into(),
+            );
+        } else if st.len < 4 {
+            push_reason(
+                "Fracturing Orb",
+                format!("Requires >= 4 explicit modifiers (item currently has {})", st.len),
+            );
+        }
+        if p_cnt >= max_p {
+            push_reason(
+                "Prefix Exaltation",
+                format!("{p_cnt}/{max_p} Prefixes full — no open Prefix slot"),
+            );
+        }
+        if s_cnt >= max_s {
+            push_reason(
+                "Suffix Exaltation",
+                format!("{s_cnt}/{max_s} Suffixes full — no open Suffix slot"),
+            );
+        }
+        if has_desecrated {
+            push_reason(
+                "Abyssal Desecration",
+                if has_veiled {
+                    "Item already has an unveiled Desecrated modifier — unveil or Omen of Light first".into()
+                } else {
+                    "Item already has a Desecrated modifier (cap 1/1)".into()
+                },
+            );
+        }
+        let has_explicit_chaos = (0..(st.len as usize)).any(|i| {
+            let f = mod_fam(st.mods[i]);
+            f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S
+        });
+        let has_explicit_ele = (0..(st.len as usize)).any(|i| {
+            let f = mod_fam(st.mods[i]);
+            f == FAM_GOOD_RES || f == FAM_GOOD_RES_T1 || f == FAM_DESEC_RES_T1
+        });
+        if has_explicit_chaos {
+            push_reason(
+                "Void Flux",
+                "Explicit Chaos Resistance > 0 — Void Flux requires 0 explicit Chaos Res".into(),
+            );
+        } else if !has_explicit_ele {
+            push_reason(
+                "Void Flux",
+                "No explicit Elemental Resistance modifier to convert into Chaos Res".into(),
+            );
+        }
+        if pools.caps.bloodmark_count == 0 {
+            push_reason(
+                "Bloodvials",
+                format!("No Bloodmark pool exists for slot {}", parsed.slot_key),
+            );
+        } else if meta.ilvl < pools.caps.bloodmark_min_ilvl {
+            push_reason(
+                "Bloodvials",
+                format!(
+                    "Item Level {} < required Bloodmark min ilvl {}",
+                    meta.ilvl, pools.caps.bloodmark_min_ilvl
+                ),
+            );
+        }
+    }
+
+    LegalMovesReport {
+        item_name: parsed.name.clone(),
+        base_type: parsed.base_type.clone(),
+        slot_key: parsed.slot_key.clone(),
+        slot_id: meta.slot_id,
+        rarity: parsed.rarity.clone(),
+        ilvl: meta.ilvl,
+        quality: meta.actual_quality,
+        sockets: meta.actual_sockets,
+        corrupted: meta.corrupted,
+        prefixes: p_cnt,
+        suffixes: s_cnt,
+        max_prefixes: max_p,
+        max_suffixes: max_s,
+        has_crafted,
+        has_fractured,
+        has_desecrated,
+        chaos_per_div: (cpd * 100.0).round() * 0.01,
+        finishing_cost,
+        sell_as_is_ev_d: sell_ev,
+        legal_moves,
+        illegal_reasons,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4483,7 +4961,8 @@ mod tests {
         let p_corr = crate::parser::parse_poe2_item(corr_txt, &pdb).unwrap();
         let (_, m_corr) = crate::parser::state_from_parsed(&p_corr);
         assert!(m_corr.corrupted);
-        assert_eq!(m_corr.base_es, 120);
+        assert_eq!(m_corr.base_es, 91, "Tasalian Focus canonical base ES from base_items_1_0.json");
+        assert_eq!(m_corr.actual_es, 120.0);
         assert_eq!(m_corr.quality, 0);
         assert_eq!(m_corr.sockets, 0);
 

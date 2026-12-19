@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::gbdt::{GbdtBank, N_FEATURES};
+use crate::gbdt::{GbdtBank, MAX_SLOT_FEATURES, N_BASE_FEATURES};
 
 // Canonical family IDs (0..44 semantic + 45..63 distinct original dead-prefix IDs)
 pub const FAM_MS: u8 = 0; // MovementVelocity
@@ -371,6 +371,27 @@ pub const fn mod_is_es_prefix(m: u64) -> bool {
     }
     let f = mod_fam(m);
     f >= FAM_FLAT_ES && f <= FAM_HYB_MANA
+}
+
+#[inline]
+const fn is_pct_def_fam(f: u8) -> bool {
+    matches!(
+        f,
+        FAM_PCT_ES
+            | FAM_PCT_EV
+            | FAM_PCT_AR
+            | FAM_PCT_AR_ES
+            | FAM_PCT_EV_ES
+            | FAM_PCT_AR_EV
+            | FAM_PCT_AR_EV_ES
+    )
+}
+
+/// True if two semantic modifier families belong to the same mutually-exclusive `poe2db` mod group
+/// (e.g. `DefencesPercent`: `%ES` / `%EV` / `%AR` / `%AR+EV+ES` from `Essence of Enhancement`).
+#[inline]
+pub const fn mod_fams_collide(a: u8, b: u8) -> bool {
+    a == b || (is_pct_def_fam(a) && is_pct_def_fam(b))
 }
 
 #[inline]
@@ -913,7 +934,7 @@ pub struct ItemMeta {
     /// Additional `f64` feature contributions from implicits, non-Bonded runes, Staff/Wand/Sceptre
     /// fractional adjustments, hybrid secondary lines, and >6 overflow explicit modifiers.
     #[serde(default)]
-    pub extra_bonus: [f64; N_FEATURES],
+    pub extra_bonus: [f64; N_BASE_FEATURES],
     /// Secondary flat Energy Shield from merged 2-line hybrid flat-defence prefixes (e.g. `+X EV + +Y ES`).
     #[serde(default)]
     pub extra_flat_es: i32,
@@ -923,6 +944,92 @@ pub struct ItemMeta {
     /// Secondary flat Armour from merged 2-line hybrid flat-defence prefixes.
     #[serde(default)]
     pub extra_flat_ar: i32,
+    /// Number of rune sockets currently filled on the item (used for exact missing Iron Rune cost).
+    #[serde(default)]
+    pub filled_rune_sockets: u8,
+    /// Dynamic per-slot `poe2db_1_0.json` mod-family `(feature_idx, rolled_value)` pairs.
+    #[serde(default)]
+    pub dynamic_mods: [(u16, f32); 16],
+    /// Number of valid entries in `dynamic_mods` (`0..=16`).
+    #[serde(default)]
+    pub dynamic_mods_len: u8,
+    /// Total feature count for this item's canonical slot schema (`>= N_BASE_FEATURES`).
+    #[serde(default)]
+    pub slot_n_features: u16,
+}
+
+/// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.
+#[inline]
+pub const fn quality_currency_for_slot(slot_id: u8) -> Option<&'static str> {
+    match slot_id {
+        SLOT_BOOTS | SLOT_GLOVES | SLOT_HELMET | SLOT_BODY | SLOT_SHIELD => {
+            Some("Armourer's Scrap")
+        }
+        SLOT_FOCUS | SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE => Some("Arcanist's Etcher"),
+        SLOT_BOW | SLOT_CROSSBOW | SLOT_SWORD | SLOT_SPEAR | SLOT_QUARTERSTAFF | SLOT_MACE => {
+            Some("Blacksmith's Whetstone")
+        }
+        _ => None,
+    }
+}
+
+/// Breakdown of live-priced Q20% + Greater Iron Rune + socket finishing costs for an item.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FinishingCost {
+    pub quality_currency: Option<String>,
+    pub missing_quality: u8,
+    pub quality_cost_div: f64,
+    pub missing_iron_runes: u8,
+    pub rune_cost_div: f64,
+    pub missing_sockets: u8,
+    pub socket_cost_div: f64,
+    pub total_div: f64,
+}
+
+/// Compute exact live-priced finishing cost (in Divine Orbs) to bring an uncorrupted item from
+/// its current quality/sockets/runes to the Q20% + Greater Iron Rune state assumed by
+/// [`projected_defences`]. Uses ONLY live `SolverPrices` (zero hardcoded fallback prices).
+pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices) -> FinishingCost {
+    if meta.corrupted {
+        return FinishingCost::default();
+    }
+    let mut fc = FinishingCost::default();
+    let cpd = pr.effective_cpd();
+
+    // 1. Missing Quality (Q0..19 -> Q20) for Armour / Caster Weapons / Focus / Martial Weapons
+    if let Some(q_curr) = quality_currency_for_slot(meta.slot_id)
+        && meta.actual_quality < 20
+    {
+        let missing_q = 20u8.saturating_sub(meta.actual_quality);
+        fc.quality_currency = Some(q_curr.to_string());
+        fc.missing_quality = missing_q;
+        if let Some(unit_c) = pr.price_chaos(q_curr) {
+            fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
+        }
+    }
+
+    // 2. Missing Greater Iron Runes (and Artificer's Orbs if projected sockets > actual sockets)
+    let projects_iron_runes = (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0)
+        || is_attack_weapon_slot(meta.slot_id);
+    if projects_iron_runes && meta.sockets > 0 {
+        let missing_runes = meta.sockets.saturating_sub(meta.filled_rune_sockets);
+        fc.missing_iron_runes = missing_runes;
+        if missing_runes > 0
+            && let Some(rune_c) = pr.price_chaos("Greater Iron Rune")
+        {
+            fc.rune_cost_div = (missing_runes as f64) * rune_c / cpd;
+        }
+        let missing_socks = meta.sockets.saturating_sub(meta.actual_sockets);
+        fc.missing_sockets = missing_socks;
+        if missing_socks > 0
+            && let Some(art_c) = pr.price_chaos("Artificer's Orb")
+        {
+            fc.socket_cost_div = (missing_socks as f64) * art_c / cpd;
+        }
+    }
+
+    fc.total_div = fc.quality_cost_div + fc.rune_cost_div + fc.socket_cost_div;
+    fc
 }
 
 #[inline]
@@ -1067,21 +1174,25 @@ pub fn projected_es(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> i3
 }
 
 #[inline]
-pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> [f64; N_FEATURES] {
-    build_feature_vec_with_mode(st, meta, FeaturizeMode::Projected)
-}
-
-#[inline]
-pub fn build_feature_vec_with_mode(
+pub fn build_feature_vec_into(
     st: &CraftState,
     meta: &ItemMeta,
     mode: FeaturizeMode,
-) -> [f64; N_FEATURES] {
+    out: &mut [f64],
+) -> usize {
+    let target_len = (meta.slot_n_features as usize)
+        .max(N_BASE_FEATURES)
+        .min(out.len());
+    out[..target_len].fill(0.0);
+    if target_len < crate::gbdt::LEGACY_N_FEATURES {
+        return target_len;
+    }
+
     let has_horror = st.has_horror()
         || meta.is_breach_ring
         || (meta.slot_id == SLOT_RING && meta.quality >= 40)
         || meta.extra_bonus[25] > 0.0;
-    let mut x = [0.0f64; N_FEATURES];
+
     match mode {
         FeaturizeMode::Actual => {
             // GGG Trade2 `item.extended.{es,ev,ar,dps,pdps,edps}` normalizes uncorrupted items with
@@ -1095,31 +1206,31 @@ pub fn build_feature_vec_with_mode(
                 let pdps = meta.actual_ev * q_scale;
                 let edps = meta.actual_ar;
                 let total_dps = meta.actual_es + meta.actual_ev * (q_scale - 1.0);
-                x[0] = (total_dps * 100.0).round() * 0.01;
-                x[1] = (pdps * 100.0).round() * 0.01;
-                x[2] = (edps * 100.0).round() * 0.01;
+                out[0] = (total_dps * 100.0).round() * 0.01;
+                out[1] = (pdps * 100.0).round() * 0.01;
+                out[2] = (edps * 100.0).round() * 0.01;
             } else if meta.actual_es > 0.0 || meta.actual_ev > 0.0 || meta.actual_ar > 0.0 {
-                x[0] = (meta.actual_es * q_scale).round();
-                x[1] = (meta.actual_ev * q_scale).round();
-                x[2] = (meta.actual_ar * q_scale).round();
+                out[0] = (meta.actual_es * q_scale).round();
+                out[1] = (meta.actual_ev * q_scale).round();
+                out[2] = (meta.actual_ar * q_scale).round();
             } else {
                 let (es, ev, ar) = projected_defences(st, meta, false);
-                x[0] = es as f64;
-                x[1] = ev as f64;
-                x[2] = ar as f64;
+                out[0] = es as f64;
+                out[1] = ev as f64;
+                out[2] = ar as f64;
             }
-            x[24] = meta.actual_sockets as f64;
+            out[24] = meta.actual_sockets as f64;
         }
         FeaturizeMode::Projected => {
             let (es, ev, ar) = projected_defences(st, meta, meta.sockets >= 2 && has_horror);
-            x[0] = es as f64;
-            x[1] = ev as f64;
-            x[2] = ar as f64;
-            x[24] = meta.sockets as f64;
+            out[0] = es as f64;
+            out[1] = ev as f64;
+            out[2] = ar as f64;
+            out[24] = meta.sockets as f64;
         }
     }
-    x[13] = meta.charm_slots as f64;
-    x[25] = if has_horror { 1.0 } else { 0.0 };
+    out[13] = meta.charm_slots as f64;
+    out[25] = if has_horror { 1.0 } else { 0.0 };
 
     let n = st.len as usize;
     for i in 0..n {
@@ -1127,59 +1238,59 @@ pub fn build_feature_vec_with_mode(
         let f = mod_fam(m);
         let v = mod_val(m) as f64;
         match f {
-            FAM_GOOD_LIFE => x[3] += v,
-            FAM_GOOD_MANA => x[4] += v,
-            FAM_GOOD_SPIRIT => x[5] += v,
+            FAM_GOOD_LIFE => out[3] += v,
+            FAM_GOOD_MANA => out[4] += v,
+            FAM_GOOD_SPIRIT => out[5] += v,
             FAM_MS => {
                 if meta.slot_id == SLOT_QUIVER {
-                    x[6] += v;
-                } else if v > x[6] {
-                    x[6] = v;
+                    out[6] += v;
+                } else if v > out[6] {
+                    out[6] = v;
                 }
             }
-            FAM_CAST_SPEED => x[7] += v,
-            FAM_ATK_SPEED => x[8] += v,
-            FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => x[9] += v,
-            FAM_GOOD_CHAOS_RES => x[10] += v,
+            FAM_CAST_SPEED => out[7] += v,
+            FAM_ATK_SPEED => out[8] += v,
+            FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => out[9] += v,
+            FAM_GOOD_CHAOS_RES => out[10] += v,
             FAM_DESEC_S => {
                 let rv = if v > 0.0 { v } else { 15.0 };
-                x[9] += rv;
-                x[10] += rv;
+                out[9] += rv;
+                out[10] += rv;
             }
-            FAM_GOOD_INT => x[11] += if v > 0.0 { v } else { 28.0 },
-            FAM_GOOD_RARITY => x[12] += v,
-            FAM_CHARM_SLOTS => x[13] += v,
-            FAM_MINION => x[14] += v,
-            FAM_SPELL_LVL => x[15] += v,
-            FAM_PROJ_LVL => x[16] += v,
-            FAM_MELEE_LVL => x[17] += v,
-            FAM_SPELL_DMG => x[18] += v,
-            FAM_PHYS_PCT => x[19] += v,
-            FAM_FLAT_ATK | FAM_FLAT_ELE => x[20] += v,
-            FAM_BOW_PROJ_DMG => x[21] += v,
-            FAM_CRIT_CHANCE => x[22] += v,
-            FAM_CRIT_MULTI => x[23] += v,
+            FAM_GOOD_INT => out[11] += if v > 0.0 { v } else { 28.0 },
+            FAM_GOOD_RARITY => out[12] += v,
+            FAM_CHARM_SLOTS => out[13] += v,
+            FAM_MINION => out[14] += v,
+            FAM_SPELL_LVL => out[15] += v,
+            FAM_PROJ_LVL => out[16] += v,
+            FAM_MELEE_LVL => out[17] += v,
+            FAM_SPELL_DMG => out[18] += v,
+            FAM_PHYS_PCT => out[19] += v,
+            FAM_FLAT_ATK | FAM_FLAT_ELE => out[20] += v,
+            FAM_BOW_PROJ_DMG => out[21] += v,
+            FAM_CRIT_CHANCE => out[22] += v,
+            FAM_CRIT_MULTI => out[23] += v,
             FAM_ELDRA_S => {
                 if meta.slot_id == SLOT_RING && v > 0.0 {
-                    x[19] += v;
+                    out[19] += v;
                     if v >= 18.0 {
-                        x[26] = 1.0;
+                        out[26] = 1.0;
                     }
                 } else {
-                    x[26] = 1.0;
+                    out[26] = 1.0;
                 }
             }
             FAM_DESEC_CB => {
                 if meta.slot_id == SLOT_RING && v > 0.0 {
-                    x[13] += v;
-                    if x[13] >= 6.0 {
-                        x[27] = 1.0;
+                    out[13] += v;
+                    if out[13] >= 6.0 {
+                        out[27] = 1.0;
                     }
                 } else if meta.slot_id == SLOT_JEWEL && v > 0.0 {
-                    x[27] = 1.0;
-                    x[18] += 0.5 * v;
+                    out[27] = 1.0;
+                    out[18] += v;
                 } else {
-                    x[27] = 1.0;
+                    out[27] = 1.0;
                 }
             }
             _ => {}
@@ -1192,219 +1303,97 @@ pub fn build_feature_vec_with_mode(
         match i {
             6 => {
                 if meta.slot_id == SLOT_QUIVER {
-                    x[6] += eb;
-                } else if eb > x[6] {
-                    x[6] = eb;
+                    out[6] += eb;
+                } else if eb > out[6] {
+                    out[6] = eb;
                 }
             }
             25..=27 => {
                 if eb > 0.0 {
-                    x[i] = 1.0;
+                    out[i] = 1.0;
                 }
             }
-            _ => x[i] += eb,
+            _ => out[i] += eb,
         }
     }
     if meta.slot_id == SLOT_RING {
-        if meta.is_mnemonic_ring && x[13] <= 0.0 {
-            x[13] = 6.0;
-            x[27] = 1.0;
-        } else if x[13] >= 6.0 {
-            x[27] = 1.0;
+        if meta.is_mnemonic_ring && out[13] <= 0.0 {
+            out[13] = 6.0;
+            out[27] = 1.0;
+        } else if out[13] >= 6.0 {
+            out[27] = 1.0;
         }
     }
-    if meta.slot_id == SLOT_QUIVER && x[6] > 0.0 {
-        // Feather Fletching 0.5x baseline + Ulaman double-dip (+0.5x -> 1.0x total)
-        x[21] += if x[27] > 0.0 { x[6] } else { 0.5 * x[6] };
-    }
-    // Strictly monotonic PoE2 1.0 jewel pillar counts (0..4) encoded in unused spell_lvl (idx 15) & flat_atk_dmg (idx 20)
-    if meta.slot_id == SLOT_JEWEL {
-        let mut caster_pillars = 0.0;
-        if x[0] > 0.0 {
-            caster_pillars += 1.0;
-        }
-        if x[18] > 0.0 {
-            caster_pillars += 1.0;
-        }
-        if x[7] > 0.0 {
-            caster_pillars += 1.0;
-        }
-        if x[23] > 0.0 || x[22] > 0.0 {
-            caster_pillars += 1.0;
-        }
-        x[15] = caster_pillars;
 
-        let mut attack_pillars = 0.0;
-        if x[21] > 0.0 {
-            attack_pillars += 1.0;
-        }
-        if x[8] > 0.0 {
-            attack_pillars += 1.0;
-        }
-        if x[23] > 0.0 || x[22] > 0.0 {
-            attack_pillars += 1.0;
-        }
-        if x[6] > 0.0 || x[19] > 0.0 || x[18] > 0.0 {
-            attack_pillars += 1.0;
-        }
-        x[20] = attack_pillars;
+    // Universal item metadata features (28..31): unscaled raw values
+    if target_len >= N_BASE_FEATURES {
+        let (open_p, open_s) = st.open_ps(meta.slot_id);
+        out[28] = meta.ilvl as f64;
+        out[29] = open_p as f64;
+        out[30] = open_s as f64;
     }
-    x
+
+    // Dynamic per-slot poe2db_1_0.json mod-family features (31..target_len)
+    let dyn_n = (meta.dynamic_mods_len as usize).min(meta.dynamic_mods.len());
+    for &(fi, val) in &meta.dynamic_mods[..dyn_n] {
+        let idx = fi as usize;
+        if idx >= N_BASE_FEATURES && idx < target_len {
+            out[idx] += val as f64;
+        }
+    }
+
+    target_len
 }
 
 #[inline]
-pub fn eval_piecewise(st: &CraftState, meta: &ItemMeta) -> f64 {
-    if st.is_chaos_cont() {
-        if !meta.corrupted
-            && meta.slot_id == SLOT_BOOTS
-            && meta.sockets >= 2
-            && meta.ilvl >= 82
-            && meta.base_es >= 70
-        {
-            return 3.0;
-        }
-        return 0.0;
-    }
-    let has_horror = st.has_horror()
-        || meta.is_breach_ring
-        || (meta.slot_id == SLOT_RING && meta.quality >= 40)
-        || meta.extra_bonus[25] > 0.0;
-    let frac = (st.flags_union() & FLG_FRAC) != 0;
-    let x = build_feature_vec(st, meta);
-    let es = x[0];
-    let ms = x[6];
-
-    if meta.slot_id == SLOT_BOOTS {
-        let bf: f64 = if !meta.corrupted && meta.sockets >= 2 && meta.ilvl >= 82 && !frac {
-            if meta.base_es >= 70 {
-                3.0
-            } else {
-                0.5
-            }
-        } else if meta.corrupted {
-            0.0
-        } else {
-            0.3
-        };
-        if meta.sockets >= 2 && ms >= 35.0 && !has_horror {
-            let v = if es >= 320.0 {
-                28.0 + (es - 320.0) * 0.25
-            } else if es >= 250.0 {
-                14.0 + (es - 250.0) * 0.20
-            } else if es >= 190.0 {
-                8.0 + (es - 190.0) * 0.10
-            } else {
-                bf.max(5.0)
-            };
-            return (v.max(bf) * 100.0).round() * 0.01;
-        }
-        if meta.sockets >= 2 && ms >= 30.0 && !has_horror {
-            let v = if es >= 200.0 { 4.0f64.max(bf) } else { bf };
-            return (v * 100.0).round() * 0.01;
-        }
-        return (bf * 100.0).round() * 0.01;
-    }
-    if meta.slot_id == SLOT_GLOVES && !meta.corrupted && meta.sockets >= 2 && !has_horror {
-        return if !frac { 1.0 } else { 0.2 };
-    }
-    if meta.corrupted {
-        return 0.0;
-    }
-    0.5
+pub fn build_full_feature_vec(
+    st: &CraftState,
+    meta: &ItemMeta,
+    mode: FeaturizeMode,
+) -> Vec<f64> {
+    let n = (meta.slot_n_features as usize).clamp(N_BASE_FEATURES, MAX_SLOT_FEATURES);
+    let mut v = vec![0.0f64; n];
+    build_feature_vec_into(st, meta, mode, &mut v);
+    v
 }
 
+#[inline]
+pub fn build_feature_vec(st: &CraftState, meta: &ItemMeta) -> Vec<f64> {
+    build_full_feature_vec(st, meta, FeaturizeMode::Projected)
+}
+
+#[inline]
+pub fn build_feature_vec_with_mode(
+    st: &CraftState,
+    meta: &ItemMeta,
+    mode: FeaturizeMode,
+) -> Vec<f64> {
+    build_full_feature_vec(st, meta, mode)
+}
+
+/// Pure-data GBDT evaluator: returns exact `GbdtBank::predict` rounded to 0.01d with ZERO
+/// post-GBDT overrides, floors, caps, or piecewise fallbacks.
 #[inline]
 pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (f64, f64) {
     if st.is_chaos_cont() {
-        let v = eval_piecewise(st, meta);
-        return (v, v);
+        return (0.0, 0.0);
     }
-    let has_horror = st.has_horror()
-        || meta.is_breach_ring
-        || (meta.slot_id == SLOT_RING && meta.quality >= 40)
-        || meta.extra_bonus[25] > 0.0;
-    let frac = (st.flags_union() & FLG_FRAC) != 0;
-    let is_pure_es = meta.base_es > 0 && meta.base_ev == 0 && meta.base_ar == 0;
-    let x = build_feature_vec(st, meta);
-
-    let (mut p30, mut p50) = if let Some(b) = bank {
-        if let Some((q30, q50)) = b.predict(meta.slot_id as usize, &x) {
-            let mut bf = if !meta.corrupted
-                && meta.slot_id == SLOT_BOOTS
-                && is_pure_es
-                && meta.sockets >= 2
-                && meta.ilvl >= 82
-                && !frac
-            {
-                if meta.base_es >= 70 {
-                    3.0
-                } else {
-                    0.5
-                }
-            } else {
-                0.0
-            };
-            if !meta.corrupted
-                && meta.slot_id == SLOT_GLOVES
-                && is_pure_es
-                && meta.sockets >= 2
-                && !frac
-            {
-                bf = 1.0;
-            }
-            (
-                (q30.max(bf) * 100.0).round() * 0.01,
-                (q50.max(bf) * 100.0).round() * 0.01,
-            )
-        } else {
-            let v = eval_piecewise(st, meta);
-            (v, v)
-        }
-    } else {
-        let v = eval_piecewise(st, meta);
-        (v, v)
+    let Some(b) = bank else {
+        return (0.0, 0.0);
     };
-
-    // P1-3: Clamp out-of-distribution Horror / Bloodmark / Desecrated-CB GBDT uplift on
-    // 1S low-ES (<120) low-MS (<25%) junk boots so vendor-trash boots return Vendor for Gold.
-    if meta.slot_id == SLOT_BOOTS
-        && (x[25] > 0.0 || x[26] > 0.0 || x[27] > 0.0)
-        && meta.sockets < 2
-        && x[0] < 120.0
-        && x[6] < 25.0
-        && let Some(b) = bank
-    {
-        let mut x_clean = x;
-        x_clean[25] = 0.0;
-        x_clean[26] = 0.0;
-        x_clean[27] = 0.0;
-        if let Some((q30_nh, q50_nh)) = b.predict(meta.slot_id as usize, &x_clean) {
-            let cap30 = (q30_nh * 100.0).round() * 0.01;
-            let cap50 = (q50_nh * 100.0).round() * 0.01;
-            if cap50 < p50 {
-                p50 = cap50;
-            }
-            if cap30 < p30 {
-                p30 = cap30;
-            }
-        }
+    let n_feat = b
+        .slot_n_features(meta.slot_id as usize)
+        .unwrap_or((meta.slot_n_features as usize).max(N_BASE_FEATURES))
+        .min(MAX_SLOT_FEATURES);
+    let mut buf = [0.0f64; MAX_SLOT_FEATURES];
+    build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut buf[..n_feat]);
+    match b.predict(meta.slot_id as usize, &buf[..n_feat]) {
+        Some((q30, q50)) => (
+            (q30 * 100.0).round() * 0.01,
+            (q50 * 100.0).round() * 0.01,
+        ),
+        None => (0.0, 0.0),
     }
-
-    if !meta.corrupted
-        && meta.slot_id == SLOT_BOOTS
-        && meta.sockets >= 2
-        && !has_horror
-        && is_pure_es
-    {
-        let pw = eval_piecewise(st, meta);
-        if pw < p50 {
-            p50 = (pw * 100.0).round() * 0.01;
-        }
-        if pw < p30 {
-            p30 = (pw * 100.0).round() * 0.01;
-        }
-    }
-    (p30, p50)
 }
 
 #[inline]

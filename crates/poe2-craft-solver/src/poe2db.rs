@@ -6,9 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::parser::{
-    classify_universal_mod, extract_midpoint_int, flat_es_by_tier, hyb_es_by_tier, pct_es_by_tier,
-};
+use crate::parser::{classify_universal_mod, extract_midpoint_int};
 use crate::solver::{
     CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
     CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_PHYS, CAT_TAG_SPEED,
@@ -99,6 +97,20 @@ pub struct EssenceMod {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BreachMod {
+    #[serde(rename = "gen", default)]
+    pub side: String,
+    #[serde(default)]
+    pub ilvl: u8,
+    #[serde(default)]
+    pub pool: String,
+    #[serde(default)]
+    pub family: String,
+    #[serde(rename = "str", default)]
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SlotModDb {
     #[serde(default)]
     pub prefix: Vec<ModFamily>,
@@ -114,6 +126,194 @@ pub struct SlotModDb {
     pub essence: Vec<EssenceMod>,
     #[serde(default)]
     pub perfect_essence: Vec<EssenceMod>,
+    #[serde(default)]
+    pub breach: Vec<BreachMod>,
+}
+
+/// Deterministic per-canonical-slot dynamic feature schema derived from `poe2db_1_0.json`.
+///
+/// Indices `0..N_BASE_FEATURES` are the canonical universal stats; indices
+/// `N_BASE_FEATURES..feature_names.len()` are every legal mod family / template for this slot
+/// across `prefix`, `suffix`, `desecrated_prefix`, `desecrated_suffix`, `bloodmark`,
+/// `perfect_essence`, and `breach`.
+#[derive(Clone, Debug, Default)]
+pub struct SlotFeatureSchema {
+    pub slot_id: u8,
+    pub feature_names: Vec<String>,
+    pub template_to_feat: HashMap<String, u16>,
+    pub family_to_feat: HashMap<String, u16>,
+}
+
+/// Strip trailing PoE2 modifier tags (`(implicit)`, `(crafted)`, `(fractured)`, `(desecrated)`,
+/// `(rune)`, `(enchant)`, `(augmented)`) from a modifier line.
+pub fn strip_mod_tags(text: &str) -> &str {
+    let mut s = text.trim();
+    loop {
+        let mut stripped = false;
+        for tag in [
+            "(implicit)",
+            "(crafted)",
+            "(fractured)",
+            "(desecrated)",
+            "(rune)",
+            "(enchant)",
+            "(augmented)",
+        ] {
+            let start = s.len().saturating_sub(tag.len());
+            if s.len() >= tag.len()
+                && s.is_char_boundary(start)
+                && s[start..].eq_ignore_ascii_case(tag)
+            {
+                s = s[..start].trim_end();
+                stripped = true;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    s
+}
+
+/// Normalize any PoE2 modifier text or `poe2db` range template into a canonical lookup key:
+/// - strips trailing `(implicit)`/`(crafted)`/`(desecrated)`/`(fractured)`/`(rune)` tags,
+/// - replaces numeric ranges `(a—b)` / `(a-b)` / `(a–b)` and numbers (`+29`, `1.5`, `-10`) with `#`,
+/// - collapses whitespace and lowercases.
+pub fn normalize_mod_template(text: &str) -> String {
+    let cleaned = strip_mod_tags(text);
+    // Strip `Ctrl+Alt+C` inline tier range annotations like `29(27-30)` -> `29` before normalizing.
+    let chars: Vec<char> = cleaned.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        // Parenthesized numeric range `(a—b)` / `(a–b)` / `(a-b)` -> `#`
+        if c == '(' {
+            let mut j = i + 1;
+            let mut saw_digit = false;
+            let mut valid = true;
+            while j < n && chars[j] != ')' {
+                let ch = chars[j];
+                if ch.is_ascii_digit() {
+                    saw_digit = true;
+                } else if !matches!(ch, '.' | '-' | '+' | '—' | '–' | ' ') {
+                    valid = false;
+                    break;
+                }
+                j += 1;
+            }
+            if valid && saw_digit && j < n && chars[j] == ')' {
+                if !out.ends_with('#') {
+                    out.push('#');
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        // Standalone number `[+-]?digits(.digits)?` -> `#`
+        let is_signed_num = (c == '+' || c == '-')
+            && i + 1 < n
+            && chars[i + 1].is_ascii_digit()
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        if c.is_ascii_digit() || is_signed_num {
+            if c == '+' {
+                out.push('+');
+                i += 1;
+            } else if c == '-' {
+                i += 1;
+            }
+            while i < n && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                i += 1;
+            }
+            if !out.ends_with('#') {
+                out.push('#');
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+        } else {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+/// Extract the rolled numeric value from a PoE2 modifier line (`f64`).
+/// - Handles `Ctrl+Alt+C` inline ranges like `29(27-30)%` (uses rolled `29.0`, skips `(27-30)`).
+/// - Handles `Adds X to Y ... Damage` (returns `(X + Y) * 0.5`).
+/// - Handles `poe2db` range templates `(27—30)%` (returns midpoint `28.5`).
+/// - Returns `1.0` for boolean modifiers with no numbers (e.g. `Cannot be Frozen`).
+pub fn extract_mod_rolled_value(text: &str) -> f64 {
+    let cleaned = strip_mod_tags(text);
+    let bytes = cleaned.as_bytes();
+    let n = bytes.len();
+    let mut nums: Vec<f64> = Vec::new();
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'(' {
+            // Check if this parenthesized range follows a number (Ctrl+Alt+C `29(27-30)` -> skip)
+            // vs standalone template `(27—30)` (take midpoint).
+            let had_prev_num = !nums.is_empty()
+                && i > 0
+                && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'%');
+            if let Some(rel_end) = cleaned[i + 1..].find(')') {
+                let inner = &cleaned[i + 1..i + 1 + rel_end];
+                if !had_prev_num {
+                    // Try parsing `a—b` / `a–b` / `a-b` midpoint
+                    let mut parts: Vec<f64> = Vec::new();
+                    let mut cur = String::new();
+                    for ch in inner.chars() {
+                        if ch.is_ascii_digit() || ch == '.' {
+                            cur.push(ch);
+                        } else if !cur.is_empty() {
+                            if let Ok(v) = cur.parse::<f64>() {
+                                parts.push(v);
+                            }
+                            cur.clear();
+                        }
+                    }
+                    if !cur.is_empty()
+                        && let Ok(v) = cur.parse::<f64>()
+                    {
+                        parts.push(v);
+                    }
+                    if parts.len() >= 2 {
+                        nums.push(0.5 * (parts[0] + parts[1]));
+                    } else if parts.len() == 1 {
+                        nums.push(parts[0]);
+                    }
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < n && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            if let Ok(v) = cleaned[start..i].parse::<f64>() {
+                nums.push(v);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    if nums.is_empty() {
+        return 1.0;
+    }
+    let low = cleaned.to_ascii_lowercase();
+    if nums.len() >= 2 && low.contains("adds ") && low.contains(" to ") {
+        return 0.5 * (nums[0] + nums[1]);
+    }
+    nums[0]
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +355,7 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
 pub struct Poe2Db {
     slots: HashMap<String, SlotModDb>,
     has_capability_tables: bool,
+    feature_schemas: Vec<SlotFeatureSchema>,
 }
 
 impl Poe2Db {
@@ -162,6 +363,7 @@ impl Poe2Db {
         Self {
             slots: HashMap::new(),
             has_capability_tables: false,
+            feature_schemas: Vec::new(),
         }
     }
 
@@ -191,10 +393,152 @@ impl Poe2Db {
                 slots.insert(k, slot_db);
             }
         }
+        let feature_schemas = Self::build_feature_schemas(&slots);
         Ok(Self {
             slots,
             has_capability_tables,
+            feature_schemas,
         })
+    }
+
+    fn build_feature_schemas(slots: &HashMap<String, SlotModDb>) -> Vec<SlotFeatureSchema> {
+        use crate::gbdt::{FEATURE_NAMES, MAX_SLOT_FEATURES, N_BASE_FEATURES};
+        use crate::train::NUM_CANONICAL_SLOTS;
+
+        type SlotFamEntries = HashMap<String, (Vec<String>, Option<String>)>;
+        // Collect (canonical_key, normalized_templates, raw_family_lower) per canonical slot_id 0..20
+        let mut per_slot: Vec<SlotFamEntries> =
+            (0..NUM_CANONICAL_SLOTS).map(|_| HashMap::new()).collect();
+
+        let mut register = |slot_id: usize, family: &str, text: &str| {
+            if slot_id >= NUM_CANONICAL_SLOTS {
+                return;
+            }
+            let fam_trim = family.trim();
+            let norm = normalize_mod_template(text);
+            let use_fam = !fam_trim.is_empty() && !fam_trim.eq_ignore_ascii_case("AbyssJewelMod");
+            let key = if use_fam {
+                format!("mod:{fam_trim}")
+            } else if !norm.is_empty() {
+                let trunc: String = norm.chars().take(64).collect();
+                format!("mod:tpl:{trunc}")
+            } else {
+                return;
+            };
+            let entry = per_slot[slot_id]
+                .entry(key)
+                .or_insert_with(|| (Vec::new(), use_fam.then(|| fam_trim.to_ascii_lowercase())));
+            if !norm.is_empty() && !entry.0.contains(&norm) {
+                entry.0.push(norm);
+            }
+        };
+
+        let mut sorted_keys: Vec<&String> = slots.keys().collect();
+        sorted_keys.sort();
+        for sk in sorted_keys {
+            let slot_db = &slots[sk];
+            let sid = slot_key_to_id(sk) as usize;
+            for fam in &slot_db.prefix {
+                if fam.tiers.is_empty() {
+                    register(sid, &fam.family, "");
+                } else {
+                    for t in &fam.tiers {
+                        register(sid, &fam.family, &t.text);
+                    }
+                }
+            }
+            for fam in &slot_db.suffix {
+                if fam.tiers.is_empty() {
+                    register(sid, &fam.family, "");
+                } else {
+                    for t in &fam.tiers {
+                        register(sid, &fam.family, &t.text);
+                    }
+                }
+            }
+            for m in &slot_db.desecrated_prefix {
+                register(sid, &m.family, &m.text);
+            }
+            for m in &slot_db.desecrated_suffix {
+                register(sid, &m.family, &m.text);
+            }
+            for m in &slot_db.bloodmark {
+                register(sid, &m.family, &m.text);
+            }
+            for m in &slot_db.perfect_essence {
+                register(sid, &m.family, &m.text);
+            }
+            for m in &slot_db.breach {
+                register(sid, &m.family, &m.text);
+            }
+        }
+
+        let mut schemas = Vec::with_capacity(NUM_CANONICAL_SLOTS);
+        for (sid, map) in per_slot.into_iter().enumerate() {
+            let mut keys: Vec<String> = map.keys().cloned().collect();
+            keys.sort();
+            let cap = (N_BASE_FEATURES + keys.len()).min(MAX_SLOT_FEATURES);
+            let mut feature_names: Vec<String> = Vec::with_capacity(cap);
+            for &base_name in &FEATURE_NAMES {
+                feature_names.push(base_name.to_string());
+            }
+            let mut template_to_feat: HashMap<String, u16> = HashMap::new();
+            let mut family_to_feat: HashMap<String, u16> = HashMap::new();
+            for key in keys {
+                if feature_names.len() >= MAX_SLOT_FEATURES {
+                    break;
+                }
+                let idx = feature_names.len() as u16;
+                feature_names.push(key.clone());
+                if let Some((templates, fam_low)) = map.get(&key) {
+                    if let Some(fl) = fam_low {
+                        family_to_feat.entry(fl.clone()).or_insert(idx);
+                    }
+                    for tpl in templates {
+                        template_to_feat.entry(tpl.clone()).or_insert(idx);
+                    }
+                }
+            }
+            schemas.push(SlotFeatureSchema {
+                slot_id: sid as u8,
+                feature_names,
+                template_to_feat,
+                family_to_feat,
+            });
+        }
+        schemas
+    }
+
+    /// Return the dynamic per-slot feature schema for canonical `slot_id` (`0..20`).
+    pub fn slot_feature_schema(&self, slot_id: u8) -> Option<&SlotFeatureSchema> {
+        self.feature_schemas.get(slot_id as usize)
+    }
+
+    /// Total feature count (base + dynamic mod families) for `slot_id`.
+    pub fn slot_n_features(&self, slot_id: u8) -> usize {
+        self.slot_feature_schema(slot_id)
+            .map(|s| s.feature_names.len())
+            .unwrap_or(crate::gbdt::N_BASE_FEATURES)
+    }
+
+    /// Match a parsed modifier (`family` + `text`) to its dynamic feature index in `slot_id`.
+    /// Checks exact normalized text template first (handles `breach`, `desecrated`, `bloodmark`,
+    /// `perfect_essence`, and `prefix`/`suffix` identically), then falls back to `family` name.
+    pub fn match_dynamic_mod_feature(&self, slot_id: u8, family: &str, mod_text: &str) -> Option<u16> {
+        let schema = self.slot_feature_schema(slot_id)?;
+        let norm = normalize_mod_template(mod_text);
+        if !norm.is_empty()
+            && let Some(&idx) = schema.template_to_feat.get(&norm)
+        {
+            return Some(idx);
+        }
+        let fam_low = family.trim().to_ascii_lowercase();
+        if !fam_low.is_empty()
+            && let Some(&idx) = schema.family_to_feat.get(&fam_low)
+        {
+            return Some(idx);
+        }
+        None
     }
 
     pub fn slot_db(&self, slot_key: &str) -> Option<&SlotModDb> {
@@ -710,24 +1054,13 @@ impl Poe2Db {
                     };
                     (("MovementVelocity", t), "MovementVelocity", v)
                 } else if is_es_armour && m.family == "BaseLocalDefences" {
-                    let v = if slot_key == "Body Armour (INT)" {
-                        mid_val.max(44)
-                    } else {
-                        let fv = flat_es_by_tier(slot_key, t);
-                        if fv > 0 { fv } else { mid_val.max(44) }
-                    };
                     (
                         ("BaseLocalDefences", t.min(2)),
                         "BaseLocalDefences",
-                        v,
+                        mid_val,
                     )
                 } else if is_es_armour && m.family == "DefencesPercent" {
-                    let v = pct_es_by_tier(t);
-                    (
-                        ("DefencesPercent", t.min(4)),
-                        "DefencesPercent",
-                        if v > 0 { v } else { mid_val.max(55) },
-                    )
+                    (("DefencesPercent", t.min(4)), "DefencesPercent", mid_val)
                 } else if is_es_armour
                     && matches!(
                         m.family.as_str(),
@@ -741,12 +1074,7 @@ impl Poe2Db {
                         "BaseLocalDefencesAndLife" => "BaseLocalDefencesAndLife",
                         _ => "BaseLocalDefencesAndMana",
                     };
-                    let v = hyb_es_by_tier(t);
-                    (
-                        (static_fam, if t <= 2 { 1 } else { 3 }),
-                        static_fam,
-                        if v > 0 { v } else { mid_val.max(28) },
-                    )
+                    ((static_fam, if t <= 2 { 1 } else { 3 }), static_fam, mid_val)
                 } else {
                     let (cfam, cval) =
                         classify_universal_mod(0, &low, &m.family, t, mid_val, slot_key);

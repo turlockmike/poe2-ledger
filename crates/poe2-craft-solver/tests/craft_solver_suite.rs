@@ -594,8 +594,8 @@ fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
     assert!((x_min[21]).abs() < 1e-6, "bow_proj_dmg must stay 0, got {}", x_min[21]);
     assert!((x_min[22]).abs() < 1e-6, "crit_chance must stay 0, got {}", x_min[22]);
     assert!((x_min[23]).abs() < 1e-6, "crit_multi must stay 0, got {}", x_min[23]);
-    assert!((x_min[15] - 1.0).abs() < 1e-6, "caster_pillars={}", x_min[15]);
-    assert!((x_min[20]).abs() < 1e-6, "attack_pillars={}", x_min[20]);
+    assert!((x_min[15]).abs() < 1e-6, "spell_lvl must stay unpolluted 0, got {}", x_min[15]);
+    assert!((x_min[20]).abs() < 1e-6, "flat_atk_dmg must stay unpolluted 0, got {}", x_min[20]);
 
     // 2. Mixed 3-mod caster + minion crit sapphire MUST have caster_pillars=3, crit_multi=0, minion_lvl=21.
     let mixed_txt = concat!(
@@ -610,7 +610,7 @@ fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
     let x_mix = build_feature_vec(&st_mix, &meta_mix);
     assert!((x_mix[14] - 21.0).abs() < 1e-6);
     assert!((x_mix[23]).abs() < 1e-6);
-    assert!((x_mix[15] - 3.0).abs() < 1e-6);
+    assert!((x_mix[15]).abs() < 1e-6);
 
     // 3. 3-mod vs 4-mod BiS Sapphire pillar separation + strict feature monotonicity
     let sap_3_txt = concat!(
@@ -632,13 +632,13 @@ fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
     let (st_4, meta_4) = state_from_parsed(&parse_poe2_item(sap_4_txt, &pdb).expect("parse 4-mod"));
     let x_3 = build_feature_vec(&st_3, &meta_3);
     let x_4 = build_feature_vec(&st_4, &meta_4);
-    assert!((x_3[15] - 3.0).abs() < 1e-6, "3-mod caster_pillars={}", x_3[15]);
-    assert!((x_4[15] - 4.0).abs() < 1e-6, "4-mod caster_pillars={}", x_4[15]);
-    for i in 0..N_FEATURES {
+    assert!((x_3[15]).abs() < 1e-6);
+    assert!((x_4[15]).abs() < 1e-6);
+    for i in 0..28 {
         assert!(x_4[i] >= x_3[i], "monotonicity violated at feature {i}: {} < {}", x_4[i], x_3[i]);
     }
 
-    // 4. 4-mod Attack Emerald Jewel (Bow Dmg + AS + Crit Multi + MS) -> attack_pillars=4
+    // 4. 4-mod Attack Emerald Jewel (Bow Dmg + AS + Crit Multi + MS) -> raw unscaled features
     let em_4_txt = concat!(
         "Item Class: Jewels\nRarity: Rare\nEagle Eye\nEmerald Jewel\n--------\n",
         "Item Level: 80\n--------\n",
@@ -650,8 +650,9 @@ fn test_jewel_minion_isolation_pillar_monotonicity_and_parity() {
     let (st_em, meta_em) = state_from_parsed(&parse_poe2_item(em_4_txt, &pdb).expect("parse emerald"));
     let x_em = build_feature_vec(&st_em, &meta_em);
     assert!((x_em[6] - 2.0).abs() < 1e-6, "emerald move_speed={}", x_em[6]);
-    assert!((x_em[20] - 4.0).abs() < 1e-6, "emerald attack_pillars={}", x_em[20]);
-    assert!((x_em[15] - 1.0).abs() < 1e-6, "emerald caster_pillars={}", x_em[15]);
+    assert!((x_em[8] - 4.0).abs() < 1e-6, "emerald attack_speed={}", x_em[8]);
+    assert!((x_em[21] - 12.0).abs() < 1e-6, "emerald bow_dmg={}", x_em[21]);
+    assert!((x_em[23] - 18.0).abs() < 1e-6, "emerald crit_multi={}", x_em[23]);
 }
 
 #[test]
@@ -951,7 +952,7 @@ fn test_zero_drift_20slot_bug_fixes_1_to_15() {
     let (st_je, meta_je) = state_from_parsed(&parse_poe2_item(jewel_eff, &pdb).unwrap());
     let x_je = build_feature_vec(&st_je, &meta_je);
     assert!((x_je[27] - 1.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> has_cb_immune=1");
-    assert!((x_je[18] - 12.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> 0.5*24=12 spell_dmg, got {}", x_je[18]);
+    assert!((x_je[18] - 24.0).abs() < 1e-6, "#15 Jewel Effect of Prefixes -> unscaled raw 24 spell_dmg, got {}", x_je[18]);
     assert!((x_je[17] - 3.0).abs() < 1e-6, "#10 Jewel Max Rage -> melee_lvl=3, got {}", x_je[17]);
 }
 
@@ -978,7 +979,7 @@ fn test_quiver_cycle22_features_and_ulaman_double_dip() {
     assert_eq!(meta_base.slot_id, SLOT_QUIVER);
     let x_base = build_feature_vec(&st_base, &meta_base);
     assert!((x_base[6] - 60.0).abs() < 1e-6, "Volant implicit 25 + explicit 35 = 60, got {}", x_base[6]);
-    assert!((x_base[21] - 70.0).abs() < 1e-6, "Bow dmg 40 + 0.5*60 = 70, got {}", x_base[21]);
+    assert!((x_base[21] - 40.0).abs() < 1e-6, "Unscaled raw bow dmg = 40, got {}", x_base[21]);
     assert!((x_base[19] - 24.0).abs() < 1e-6, "Pierce 24% -> x[19]=24, got {}", x_base[19]);
     assert!((x_base[26] - 1.0).abs() < 1e-6, "AddProj -> x[26]=1, got {}", x_base[26]);
     assert!(x_base[27].abs() < 1e-6, "No Ulaman -> x[27]=0, got {}", x_base[27]);
@@ -998,7 +999,7 @@ fn test_quiver_cycle22_features_and_ulaman_double_dip() {
     let x_ul = build_feature_vec(&st_ul, &meta_ul);
     assert!((x_ul[6] - 60.0).abs() < 1e-6, "Ulaman Volant x[6]=60, got {}", x_ul[6]);
     assert!((x_ul[27] - 1.0).abs() < 1e-6, "Ulaman prefix -> x[27]=1, got {}", x_ul[27]);
-    assert!((x_ul[21] - 100.0).abs() < 1e-6, "Ulaman 1.0x double-dip: 40 + 60 = 100, got {}", x_ul[21]);
+    assert!((x_ul[21] - 40.0).abs() < 1e-6, "Unscaled raw bow dmg = 40, got {}", x_ul[21]);
     assert!((x_ul[26] - 1.0).abs() < 1e-6, "Ulaman two additional projectiles -> x[26]=1, got {}", x_ul[26]);
 
     // 3. Penetrating Quiver implicit (+100% Surpassing chance to Pierce) + "Projectiles Pierce an additional Target"

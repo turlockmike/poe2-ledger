@@ -1752,7 +1752,13 @@ mod tests {
             ],
         };
         let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+        let fnames: Vec<String> = poe2_craft_solver::FEATURE_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         slots[0] = Some(SlotGbdt {
+            n_features: N_FEATURES,
+            feature_names: fnames,
             q25: make_tree(0.02),
             q50: make_tree(0.03),
         });

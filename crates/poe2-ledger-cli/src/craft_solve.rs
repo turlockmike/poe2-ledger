@@ -4,7 +4,11 @@
 use anyhow::{Context, Result, bail};
 use poe2_core::market::{NinjaClient, PriceBook};
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{CraftSolverEngine, RankedMove, SolveReport, SolverPrices, VisualModSlot};
+use poe2_craft_solver::{
+    CraftSolverEngine, LegalMovesReport, RankedMove, SolveReport, SolverPrices, VisualModSlot,
+    is_attack_weapon_slot,
+};
+use poe2_merchant::format_listable_price;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -219,6 +223,132 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Parameters for running `legal-moves`.
+#[derive(Debug, Clone)]
+pub struct LegalMovesArgs {
+    pub input: ItemInputSource,
+    pub league: String,
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub json: bool,
+}
+
+/// Execute `legal-moves` and return deterministic Stockfish legal-move listing (JSON or terminal).
+pub fn run_legal_moves(args: &LegalMovesArgs) -> Result<String> {
+    let item_text = read_item_text(&args.input)?;
+
+    let gbdt_path = resolve_solver_artifact(
+        &args.state_dir,
+        &args.data_dir,
+        &args.league,
+        "eval_trees_1_0.bin",
+    );
+    let poe2db_path = resolve_solver_artifact(
+        &args.state_dir,
+        &args.data_dir,
+        &args.league,
+        "poe2db_1_0.json",
+    );
+
+    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+    let ninja = NinjaClient::new(args.state_dir.join("ninja"));
+    let book = ninja.load_cached_book(&args.league);
+    engine.set_prices(solver_prices_from_book(&book));
+
+    let report = engine
+        .list_legal_moves(&item_text)
+        .map_err(|e| anyhow::anyhow!("legal-moves failed: {e}"))?;
+
+    if args.json {
+        return serde_json::to_string_pretty(&report)
+            .context("Failed to serialize LegalMovesReport to JSON");
+    }
+    Ok(format_legal_moves_terminal(&report, &args.league))
+}
+
+/// Format [`LegalMovesReport`] as a crisp deterministic terminal table.
+pub fn format_legal_moves_terminal(report: &LegalMovesReport, league: &str) -> String {
+    let mut out = String::new();
+    let cpd = report.chaos_per_div.max(1.0);
+    let title = if report.item_name.is_empty() {
+        report.base_type.clone()
+    } else {
+        format!("{} ({})", report.item_name, report.base_type)
+    };
+    let _ = writeln!(out, "=== Legal Crafting Moves ({league}) ===");
+    let _ = writeln!(
+        out,
+        "Item:   {} | {} | {} | i{} Q{}% S={} | P={}/{} S={}/{}",
+        title,
+        report.rarity,
+        report.slot_key,
+        report.ilvl,
+        report.quality,
+        report.sockets,
+        report.prefixes,
+        report.max_prefixes,
+        report.suffixes,
+        report.max_suffixes,
+    );
+    let _ = writeln!(
+        out,
+        "Flags:  crafted={} | fractured={} | desecrated={} | corrupted={}",
+        report.has_crafted, report.has_fractured, report.has_desecrated, report.corrupted
+    );
+    let list_str = if report.sell_as_is_ev_d * cpd >= 2.0 {
+        format!("List {}", format_listable_price(report.sell_as_is_ev_d, cpd))
+    } else {
+        "Vendor (<2c)".to_string()
+    };
+    let _ = writeln!(
+        out,
+        "As-Is:  EV {} ({}) | Finishing Cost: {} (1d = {:.1}c)",
+        fmt_val(report.sell_as_is_ev_d, cpd),
+        list_str,
+        fmt_val(report.finishing_cost.total_div, cpd),
+        cpd,
+    );
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Legal Moves ({}):",
+        report.legal_moves.len()
+    );
+    let _ = writeln!(
+        out,
+        "  {:<3} {:<34} {:<30} {:>8} {:>8} {:>9}  Outcome",
+        "#", "Move", "Omen", "Cost", "1-St EV", "Net"
+    );
+    let _ = writeln!(
+        out,
+        "  {:-<3} {:-<34} {:-<30} {:-<8} {:-<8} {:-<9}  {:-<32}",
+        "", "", "", "", "", "", ""
+    );
+    for (idx, mv) in report.legal_moves.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "  {:<3} {:<34} {:<30} {:>8} {:>8} {:>9}  {}",
+            idx + 1,
+            truncate_chars(&mv.name, 34),
+            truncate_chars(&mv.omen, 30),
+            fmt_val(mv.step_cost_d, cpd),
+            fmt_val(mv.ev_1step_d, cpd),
+            fmt_signed(mv.net_gain_d, cpd),
+            mv.outcome_summary,
+        );
+    }
+
+    if !report.illegal_reasons.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Illegal / Blocked Move Categories:");
+        for r in &report.illegal_reasons {
+            let _ = writeln!(out, "  - {}: {}", r.category, r.reason);
+        }
+    }
+    out
+}
+
 /// Render a crisp terminal readout of a `SolveReport`:
 /// - Header + Sell As-Is value
 /// - Verdict (`#1 Vendor for Gold (<2c)` OR `#1 <short_name> | Click: <target_mod_text> | EV / Net / Cost`)
@@ -236,12 +366,17 @@ pub fn format_solve_report_terminal(report: &SolveReport, league: &str) -> Strin
         "Item:   {} | Slot: {} | {}",
         report.item, report.slot_key, report.slots
     );
+    let list_buyout = if report.current_value_d * cpd >= 2.0 {
+        format!(" (List {})", format_listable_price(report.current_value_d, cpd))
+    } else {
+        String::new()
+    };
     let mut stat_parts = vec![
-        format!("Sell As-Is: {}", fmt_val(report.current_value_d, cpd)),
+        format!("Sell As-Is: {}{}", fmt_val(report.current_value_d, cpd), list_buyout),
         format!("q30 Floor: {}", fmt_val(report.current_floor_q30_d, cpd)),
         format!("1d = {:.1}c", cpd),
     ];
-    if report.projected_es_greater > 0 {
+    if !is_attack_weapon_slot(report.slot_id) && report.projected_es_greater > 0 {
         stat_parts.push(format!(
             "Proj ES: {} (Perf {})",
             report.projected_es_greater, report.projected_es_perfect
@@ -276,10 +411,16 @@ pub fn format_solve_report_terminal(report: &SolveReport, league: &str) -> Strin
         } else {
             format!(" [{}]", mv.badge)
         };
+        let stop_buyout = if mv.kind == "STOP" && mv.ev_d * cpd >= 2.0 {
+            format!(" (List {})", format_listable_price(mv.ev_d, cpd))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "VERDICT: #1 {}{}{} | EV {} | Net {} | Cost {}",
+            "VERDICT: #1 {}{}{}{} | EV {} | Net {} | Cost {}",
             mv.short_name,
+            stop_buyout,
             badge_part,
             click_part,
             fmt_val(mv.ev_d, cpd),

@@ -1,4 +1,4 @@
-//! Flat L2-cache-resident Monotonic Quantile HistGBDT evaluator (`POE2TR02`: 20 slots x 28 features).
+//! Flat L2-cache-resident Monotonic Quantile HistGBDT evaluator (`POE2TR03`: 20 slots x dynamic features).
 
 use std::cmp::Ordering;
 use std::fs;
@@ -7,10 +7,17 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SLOTS: usize = 32;
-pub const N_FEATURES: usize = 28;
+/// Number of universal base numeric item features (`0..31`) shared across all slots.
+pub const N_BASE_FEATURES: usize = 31;
+/// Backwards-compatible alias for [`N_BASE_FEATURES`].
+pub const N_FEATURES: usize = N_BASE_FEATURES;
+/// Legacy `POE2TR02` fixed feature count (28).
+pub const LEGACY_N_FEATURES: usize = 28;
+/// Upper bound on per-slot feature count (`base + dynamic poe2db mod families`) for stack buffers.
+pub const MAX_SLOT_FEATURES: usize = 256;
 
-/// Canonical 28 feature names matching `POE2TR02` binary tree exports.
-pub const FEATURE_NAMES: [&str; N_FEATURES] = [
+/// Canonical 31 universal base feature names (`0..31`).
+pub const FEATURE_NAMES: [&str; N_BASE_FEATURES] = [
     "es_q20",
     "ev_q20",
     "ar_q20",
@@ -39,10 +46,13 @@ pub const FEATURE_NAMES: [&str; N_FEATURES] = [
     "has_horror",
     "has_cbf_chill",
     "has_cb_immune",
+    "ilvl",
+    "open_p",
+    "open_s",
 ];
 
-/// Human-readable labels for leave-one-out feature price attribution.
-pub const FEATURE_LABELS: [&str; N_FEATURES] = [
+/// Human-readable labels for the 31 universal base features (armour/jewellery/caster slots).
+pub const FEATURE_LABELS: [&str; N_BASE_FEATURES] = [
     "Energy Shield",
     "Evasion Rating",
     "Armour",
@@ -71,7 +81,50 @@ pub const FEATURE_LABELS: [&str; N_FEATURES] = [
     "Horror / Melee Splash / +20%Q",
     "Bloodmark / Mana Cost Eff",
     "Desec / % Max Mana",
+    "Item Level",
+    "Open Prefixes",
+    "Open Suffixes",
 ];
+
+/// Return canonical base feature name for `(slot_id, feat_idx)` (Weapons use `total_dps`/`phys_dps`/`ele_dps`
+/// instead of `es_q20`/`ev_q20`/`ar_q20`).
+pub fn base_feature_name_for_slot(slot_id: u8, fi: usize) -> &'static str {
+    if crate::state::is_attack_weapon_slot(slot_id) {
+        match fi {
+            0 => return "total_dps",
+            1 => return "phys_dps",
+            2 => return "ele_dps",
+            _ => {}
+        }
+    }
+    FEATURE_NAMES.get(fi).copied().unwrap_or("unknown")
+}
+
+/// Format a human-readable label for any base or dynamic feature name on `slot_id`.
+pub fn feature_label_for_slot(slot_id: u8, fi: usize, feature_name: &str) -> String {
+    if crate::state::is_attack_weapon_slot(slot_id) {
+        match fi {
+            0 => return "Total DPS".to_string(),
+            1 => return "Physical DPS".to_string(),
+            2 => return "Elemental DPS".to_string(),
+            _ => {}
+        }
+    }
+    if fi < N_BASE_FEATURES {
+        return FEATURE_LABELS[fi].to_string();
+    }
+    if let Some(rest) = feature_name.strip_prefix("mod:tpl:") {
+        let mut chars = rest.chars();
+        return match chars.next() {
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+            None => feature_name.to_string(),
+        };
+    }
+    if let Some(rest) = feature_name.strip_prefix("mod:") {
+        return rest.to_string();
+    }
+    feature_name.to_string()
+}
 
 /// Leave-one-out feature contribution to an item's estimated median Divine price.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,7 +141,7 @@ pub struct TreeNode {
     pub left: u32,
     pub right: u32,
     pub is_leaf: u8,
-    pub feat: u8,
+    pub feat: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -148,7 +201,7 @@ impl SingleGbdt {
     }
 
     #[inline]
-    pub fn predict_log(&self, x: &[f64; N_FEATURES]) -> f64 {
+    pub fn predict_log(&self, x: &[f64]) -> f64 {
         let mut sum = self.baseline;
         let nodes = self.nodes.as_slice();
         for &root in &self.tree_offsets {
@@ -159,7 +212,7 @@ impl SingleGbdt {
                     sum += nd.val_or_thr;
                     break;
                 }
-                let fv = x[nd.feat as usize];
+                let fv = x.get(nd.feat as usize).copied().unwrap_or(0.0);
                 idx = if fv <= nd.val_or_thr {
                     nd.left as usize
                 } else {
@@ -173,6 +226,8 @@ impl SingleGbdt {
 
 #[derive(Clone, Debug)]
 pub struct SlotGbdt {
+    pub n_features: usize,
+    pub feature_names: Vec<String>,
     pub q25: SingleGbdt,
     pub q50: SingleGbdt,
 }
@@ -190,9 +245,147 @@ impl GbdtBank {
     }
 
     pub fn load_from_bytes(data: &[u8]) -> Result<Self, String> {
-        if data.len() < 16 || &data[0..8] != b"POE2TR02" {
-            return Err("invalid POE2TR02 magic".to_string());
+        if data.len() < 16 {
+            return Err("invalid POE2TR binary: truncated header".to_string());
         }
+        let magic = &data[0..8];
+        if magic == b"POE2TR03" {
+            Self::load_v3(data)
+        } else if magic == b"POE2TR02" {
+            Self::load_v2(data)
+        } else {
+            Err("invalid POE2TR03/POE2TR02 magic".to_string())
+        }
+    }
+
+    fn load_v3(data: &[u8]) -> Result<Self, String> {
+        let mut pos = 8usize;
+        let read_u16 = |p: &mut usize| -> Result<u16, String> {
+            if *p + 2 > data.len() {
+                return Err("eof u16".into());
+            }
+            let bytes: [u8; 2] = data[*p..*p + 2]
+                .try_into()
+                .map_err(|_| "slice u16".to_string())?;
+            *p += 2;
+            Ok(u16::from_le_bytes(bytes))
+        };
+        let read_u32 = |p: &mut usize| -> Result<u32, String> {
+            if *p + 4 > data.len() {
+                return Err("eof u32".into());
+            }
+            let bytes: [u8; 4] = data[*p..*p + 4]
+                .try_into()
+                .map_err(|_| "slice u32".to_string())?;
+            *p += 4;
+            Ok(u32::from_le_bytes(bytes))
+        };
+        let read_f64 = |p: &mut usize| -> Result<f64, String> {
+            if *p + 8 > data.len() {
+                return Err("eof f64".into());
+            }
+            let bytes: [u8; 8] = data[*p..*p + 8]
+                .try_into()
+                .map_err(|_| "slice f64".to_string())?;
+            *p += 8;
+            Ok(f64::from_le_bytes(bytes))
+        };
+
+        let n_slots = read_u32(&mut pos)? as usize;
+        let n_base_features = read_u32(&mut pos)? as usize;
+        let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+
+        for _ in 0..n_slots {
+            let slot_id = read_u32(&mut pos)? as usize;
+            let slot_n_features = read_u32(&mut pos)? as usize;
+            if slot_n_features == 0 || slot_n_features > MAX_SLOT_FEATURES {
+                return Err(format!("invalid slot_n_features={slot_n_features}"));
+            }
+            let mut feature_names = Vec::with_capacity(slot_n_features);
+            for _ in 0..slot_n_features {
+                let slen = read_u16(&mut pos)? as usize;
+                if pos + slen > data.len() {
+                    return Err("eof feature_name".into());
+                }
+                let s = std::str::from_utf8(&data[pos..pos + slen])
+                    .map_err(|_| "invalid utf8 feature_name".to_string())?
+                    .to_string();
+                pos += slen;
+                feature_names.push(s);
+            }
+
+            let mut pair: Vec<SingleGbdt> = Vec::with_capacity(2);
+            for _ in 0..2 {
+                let baseline = read_f64(&mut pos)?;
+                let n_trees = read_u32(&mut pos)? as usize;
+                let n_nodes = read_u32(&mut pos)? as usize;
+                let mut tree_offsets = Vec::with_capacity(n_trees);
+                for _ in 0..n_trees {
+                    let off = read_u32(&mut pos)?;
+                    if (off as usize) >= n_nodes {
+                        return Err("tree offset oob".into());
+                    }
+                    tree_offsets.push(off);
+                }
+                let mut nodes = Vec::with_capacity(n_nodes);
+                for _ in 0..n_nodes {
+                    if pos + 20 > data.len() {
+                        return Err("eof node".into());
+                    }
+                    let is_leaf = data[pos];
+                    let feat = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
+                    let left_b: [u8; 4] = data[pos + 4..pos + 8]
+                        .try_into()
+                        .map_err(|_| "node left".to_string())?;
+                    let right_b: [u8; 4] = data[pos + 8..pos + 12]
+                        .try_into()
+                        .map_err(|_| "node right".to_string())?;
+                    let val_b: [u8; 8] = data[pos + 12..pos + 20]
+                        .try_into()
+                        .map_err(|_| "node val".to_string())?;
+                    let left = u32::from_le_bytes(left_b);
+                    let right = u32::from_le_bytes(right_b);
+                    let val_or_thr = f64::from_le_bytes(val_b);
+                    pos += 20;
+                    if is_leaf == 0
+                        && ((feat as usize) >= slot_n_features
+                            || (left as usize) >= n_nodes
+                            || (right as usize) >= n_nodes)
+                    {
+                        return Err("node child/feat oob".into());
+                    }
+                    nodes.push(TreeNode {
+                        val_or_thr,
+                        left,
+                        right,
+                        is_leaf,
+                        feat,
+                    });
+                }
+                pair.push(SingleGbdt {
+                    baseline,
+                    tree_offsets,
+                    nodes,
+                });
+            }
+            if slot_id < MAX_SLOTS {
+                let q50 = pair.pop().ok_or_else(|| "missing q50 tree".to_string())?;
+                let q25 = pair.pop().ok_or_else(|| "missing q25 tree".to_string())?;
+                slots[slot_id] = Some(SlotGbdt {
+                    n_features: slot_n_features,
+                    feature_names,
+                    q25,
+                    q50,
+                });
+            }
+        }
+        Ok(GbdtBank {
+            slots,
+            n_features: n_base_features,
+        })
+    }
+
+    fn load_v2(data: &[u8]) -> Result<Self, String> {
         let mut pos = 8usize;
         let read_u32 = |p: &mut usize| -> Result<u32, String> {
             if *p + 4 > data.len() {
@@ -217,10 +410,9 @@ impl GbdtBank {
 
         let n_slots = read_u32(&mut pos)? as usize;
         let n_features = read_u32(&mut pos)? as usize;
-        if n_features != N_FEATURES {
+        if n_features != LEGACY_N_FEATURES && n_features != N_BASE_FEATURES {
             return Err(format!(
-                "feature count mismatch: file={} rust={}",
-                n_features, N_FEATURES
+                "legacy feature count mismatch: file={n_features}"
             ));
         }
 
@@ -246,7 +438,7 @@ impl GbdtBank {
                         return Err("eof node".into());
                     }
                     let is_leaf = data[pos];
-                    let feat = data[pos + 1];
+                    let feat = data[pos + 1] as u16;
                     let left_b: [u8; 4] = data[pos + 4..pos + 8]
                         .try_into()
                         .map_err(|_| "node left".to_string())?;
@@ -284,14 +476,22 @@ impl GbdtBank {
             if slot_id < MAX_SLOTS {
                 let q50 = pair.pop().ok_or_else(|| "missing q50 tree".to_string())?;
                 let q25 = pair.pop().ok_or_else(|| "missing q25 tree".to_string())?;
-                slots[slot_id] = Some(SlotGbdt { q25, q50 });
+                let feature_names = (0..n_features)
+                    .map(|fi| base_feature_name_for_slot(slot_id as u8, fi).to_string())
+                    .collect();
+                slots[slot_id] = Some(SlotGbdt {
+                    n_features,
+                    feature_names,
+                    q25,
+                    q50,
+                });
             }
         }
         Ok(GbdtBank { slots, n_features })
     }
 
-    /// Serialize this bank to the exact `POE2TR02` binary format consumed by `load_from_bytes`
-    /// and Python's `FlatBinGbdt`.
+    /// Serialize this bank to the self-describing `POE2TR03` binary format consumed by
+    /// `load_from_bytes` and Python's `FlatBinGbdt`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let n_slots = self.loaded_slot_count() as u32;
         let est_nodes: usize = self
@@ -300,8 +500,8 @@ impl GbdtBank {
             .flatten()
             .map(|s| s.q25.nodes.len() + s.q50.nodes.len())
             .sum();
-        let mut buf = Vec::with_capacity(16 + (n_slots as usize) * 36 + est_nodes * 22);
-        buf.extend_from_slice(b"POE2TR02");
+        let mut buf = Vec::with_capacity(64 + (n_slots as usize) * 2048 + est_nodes * 22);
+        buf.extend_from_slice(b"POE2TR03");
         buf.extend_from_slice(&n_slots.to_le_bytes());
         buf.extend_from_slice(&(self.n_features as u32).to_le_bytes());
 
@@ -310,6 +510,18 @@ impl GbdtBank {
                 continue;
             };
             buf.extend_from_slice(&(slot_id as u32).to_le_bytes());
+            buf.extend_from_slice(&(entry.n_features as u32).to_le_bytes());
+            for fi in 0..entry.n_features {
+                let name = entry
+                    .feature_names
+                    .get(fi)
+                    .map(|s| s.as_str())
+                    .unwrap_or_else(|| base_feature_name_for_slot(slot_id as u8, fi));
+                let nb = name.as_bytes();
+                let slen = nb.len().min(u16::MAX as usize) as u16;
+                buf.extend_from_slice(&slen.to_le_bytes());
+                buf.extend_from_slice(&nb[..slen as usize]);
+            }
             for gbdt in [&entry.q25, &entry.q50] {
                 buf.extend_from_slice(&gbdt.baseline.to_le_bytes());
                 buf.extend_from_slice(&(gbdt.tree_offsets.len() as u32).to_le_bytes());
@@ -319,12 +531,12 @@ impl GbdtBank {
                 }
                 for nd in &gbdt.nodes {
                     let is_leaf = if nd.is_leaf != 0 { 1u8 } else { 0u8 };
-                    let feat = if is_leaf != 0 { 0u8 } else { nd.feat };
+                    let feat = if is_leaf != 0 { 0u16 } else { nd.feat };
                     let left = if is_leaf != 0 { 0u32 } else { nd.left };
                     let right = if is_leaf != 0 { 0u32 } else { nd.right };
                     buf.push(is_leaf);
-                    buf.push(feat);
-                    buf.extend_from_slice(&0u16.to_le_bytes());
+                    buf.push(0u8);
+                    buf.extend_from_slice(&feat.to_le_bytes());
                     buf.extend_from_slice(&left.to_le_bytes());
                     buf.extend_from_slice(&right.to_le_bytes());
                     buf.extend_from_slice(&nd.val_or_thr.to_le_bytes());
@@ -334,7 +546,7 @@ impl GbdtBank {
         buf
     }
 
-    /// Atomically serialize and write this bank to disk as a `POE2TR02` binary file.
+    /// Atomically serialize and write this bank to disk as a `POE2TR03` binary file.
     pub fn save_to_file(&self, path: &Path) -> Result<usize, String> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -369,8 +581,22 @@ impl GbdtBank {
         self.slots.iter().filter(|s| s.is_some()).count()
     }
 
+    /// Number of features expected by the loaded model for `slot_id`.
     #[inline]
-    pub fn predict(&self, slot_id: usize, x: &[f64; N_FEATURES]) -> Option<(f64, f64)> {
+    pub fn slot_n_features(&self, slot_id: usize) -> Option<usize> {
+        self.slots.get(slot_id)?.as_ref().map(|s| s.n_features)
+    }
+
+    /// Ordered feature names for `slot_id`, if loaded.
+    pub fn slot_feature_names(&self, slot_id: usize) -> Option<&[String]> {
+        self.slots
+            .get(slot_id)?
+            .as_ref()
+            .map(|s| s.feature_names.as_slice())
+    }
+
+    #[inline]
+    pub fn predict(&self, slot_id: usize, x: &[f64]) -> Option<(f64, f64)> {
         let entry = self.slots.get(slot_id)?.as_ref()?;
         let p30 = entry.q25.predict_log(x).clamp(0.0, 7.0).exp_m1();
         let p50_raw = entry.q50.predict_log(x).clamp(0.0, 7.0).exp_m1();
@@ -379,36 +605,42 @@ impl GbdtBank {
     }
 
     /// Leave-one-out feature attribution showing what drives an item's estimated median Divine price.
-    pub fn explain_one(
-        &self,
-        slot_id: usize,
-        x: &[f64; N_FEATURES],
-        top_k: usize,
-    ) -> Vec<PriceAttr> {
+    pub fn explain_one(&self, slot_id: usize, x: &[f64], top_k: usize) -> Vec<PriceAttr> {
+        let Some(entry) = self.slots.get(slot_id).and_then(|s| s.as_ref()) else {
+            return Vec::new();
+        };
         let Some((_, full_v)) = self.predict(slot_id, x) else {
             return Vec::new();
         };
+        let n_len = x.len().min(entry.n_features);
+        let mut x_mod = x.to_vec();
         let mut out: Vec<(usize, PriceAttr)> = Vec::new();
-        for (fi, &val) in x.iter().enumerate() {
+        for fi in 0..n_len {
+            let val = x[fi];
             if val <= 0.0 {
                 continue;
             }
-            let mut x_mod = *x;
             x_mod[fi] = 0.0;
             if let Some((_, mod_v)) = self.predict(slot_id, &x_mod) {
                 let delta = ((full_v - mod_v) * 100.0).round() * 0.01;
                 if delta.abs() >= 0.05 {
+                    let fname = entry
+                        .feature_names
+                        .get(fi)
+                        .map(|s| s.as_str())
+                        .unwrap_or_else(|| base_feature_name_for_slot(slot_id as u8, fi));
                     out.push((
                         fi,
                         PriceAttr {
-                            feature: FEATURE_NAMES[fi].to_string(),
-                            label: FEATURE_LABELS[fi].to_string(),
+                            feature: fname.to_string(),
+                            label: feature_label_for_slot(slot_id as u8, fi, fname),
                             value: (val * 10.0).round() * 0.1,
                             delta_d: delta,
                         },
                     ));
                 }
             }
+            x_mod[fi] = val;
         }
         out.sort_by(|a, b| {
             b.1.delta_d
@@ -424,7 +656,7 @@ impl GbdtBank {
 mod tests {
     use super::*;
 
-    fn sample_single_gbdt(base: f64, feat: u8, thr: f64, left_v: f64, right_v: f64) -> SingleGbdt {
+    fn sample_single_gbdt(base: f64, feat: u16, thr: f64, left_v: f64, right_v: f64) -> SingleGbdt {
         SingleGbdt {
             baseline: base,
             tree_offsets: vec![0],
@@ -455,32 +687,48 @@ mod tests {
     }
 
     #[test]
-    fn poe2tr02_byte_roundtrip_zero_diff() {
+    fn poe2tr03_byte_roundtrip_zero_diff() {
         let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
         let m1 = sample_single_gbdt(0.5, 0, 200.0, -0.2, 0.4);
         let m2 = sample_single_gbdt(0.7, 6, 30.0, -0.1, 0.6);
         let q50 = SingleGbdt::fuse_bagged(&[m1.clone(), m2.clone()]);
         let q25 = sample_single_gbdt(0.3, 0, 200.0, -0.15, 0.25);
+        let mut fnames0: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
+        fnames0.push("mod:MovementVelocity".to_string());
         slots[0] = Some(SlotGbdt {
+            n_features: fnames0.len(),
+            feature_names: fnames0,
             q25: q25.clone(),
             q50: q50.clone(),
         });
-        slots[5] = Some(SlotGbdt { q25, q50 });
+        let mut fnames5: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
+        fnames5.push("mod:tpl:minions have #% increased maximum life".to_string());
+        slots[5] = Some(SlotGbdt {
+            n_features: fnames5.len(),
+            feature_names: fnames5,
+            q25,
+            q50,
+        });
 
         let bank = GbdtBank {
             slots,
-            n_features: N_FEATURES,
+            n_features: N_BASE_FEATURES,
         };
         let bytes = bank.to_bytes();
-        assert_eq!(&bytes[0..8], b"POE2TR02");
+        assert_eq!(&bytes[0..8], b"POE2TR03");
         let loaded = GbdtBank::load_from_bytes(&bytes).expect("roundtrip load");
         assert_eq!(loaded.loaded_slot_count(), 2);
-        assert_eq!(loaded.n_features, N_FEATURES);
+        assert_eq!(loaded.n_features, N_BASE_FEATURES);
+        assert_eq!(loaded.slot_n_features(0), Some(N_BASE_FEATURES + 1));
+        assert_eq!(
+            loaded.slot_feature_names(5).unwrap().last().unwrap(),
+            "mod:tpl:minions have #% increased maximum life"
+        );
 
         // Exact 0.000000 prediction diff across probe points and exact bagged average check.
         for es in [0.0, 199.9, 200.0, 200.1, 500.0] {
             for ms in [0.0, 30.0, 35.0] {
-                let mut x = [0.0f64; N_FEATURES];
+                let mut x = vec![0.0f64; N_BASE_FEATURES + 1];
                 x[0] = es;
                 x[6] = ms;
                 let (p30_a, p50_a) = bank.predict(0, &x).unwrap();

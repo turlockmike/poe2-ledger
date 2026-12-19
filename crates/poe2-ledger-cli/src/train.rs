@@ -11,8 +11,8 @@
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use poe2_craft_solver::{
-    CraftSolverEngine, FeaturizeMode, GbdtBank, N_FEATURES, NUM_CANONICAL_SLOTS, SlotTrainMetrics,
-    TrainRow, slot_key_to_short, train_bank,
+    CraftSolverEngine, FeaturizeMode, GbdtBank, MAX_SLOT_FEATURES, NUM_CANONICAL_SLOTS,
+    SlotTrainMetrics, TrainRow, slot_key_to_short, train_bank_with_db,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -175,7 +175,10 @@ pub fn load_train_rows_from_reader<R: BufRead>(
         }
 
         if let Some(feats) = rec.features {
-            if feats.len() != N_FEATURES || feats.iter().any(|v| !v.is_finite()) {
+            if feats.len() < 28
+                || feats.len() > MAX_SLOT_FEATURES
+                || feats.iter().any(|v| !v.is_finite())
+            {
                 skipped += 1;
                 continue;
             }
@@ -198,11 +201,9 @@ pub fn load_train_rows_from_reader<R: BufRead>(
                 skipped += 1;
                 continue;
             };
-            let mut arr = [0.0f64; N_FEATURES];
-            arr.copy_from_slice(&feats);
             rows.push(TrainRow {
                 slot_id,
-                features: arr,
+                features: feats,
                 y: rec.y,
                 w: rec.w,
                 is_live: rec.is_live,
@@ -262,10 +263,10 @@ pub fn run_train(
         );
     }
 
-    let report = train_bank(&rows, args.cv);
+    let report = train_bank_with_db(&rows, Some(engine.poe2db()), args.cv);
     if report.monotonicity_violations > 0 {
         bail!(
-            "Refusing to export POE2TR02 bank: detected {} monotonicity violations!",
+            "Refusing to export POE2TR03 bank: detected {} monotonicity violations!",
             report.monotonicity_violations
         );
     }
@@ -355,7 +356,7 @@ pub fn run_train(
     );
     let _ = writeln!(
         out,
-        "Exported POE2TR02 binary: {} ({} bytes, roundtrip OK)",
+        "Exported POE2TR03 binary: {} ({} bytes, roundtrip OK)",
         args.output.display(),
         bytes_written
     );
@@ -365,7 +366,7 @@ pub fn run_train(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_craft_solver::{Poe2Db, SolverPrices};
+    use poe2_craft_solver::{N_BASE_FEATURES, Poe2Db, SolverPrices};
     use std::io::Cursor;
 
     #[test]
@@ -395,7 +396,7 @@ Item Level: 82
 +48 to maximum Energy Shield
 +35% to Fire Resistance";
 
-        let mut feats = vec![0.0f64; N_FEATURES];
+        let mut feats = vec![0.0f64; N_BASE_FEATURES];
         feats[0] = 280.0;
         feats[6] = 35.0;
         feats[24] = 1.0;

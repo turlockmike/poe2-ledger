@@ -29,59 +29,6 @@ pub fn base_ar_for(base_type: &str) -> Option<i32> {
         .map(|spec| spec.ar.round() as i32)
 }
 
-pub fn flat_es_by_tier(slot_key: &str, tier: u8) -> u16 {
-    match slot_key {
-        "Boots (INT)" | "Gloves (INT)" => match tier {
-            1 => 54,
-            2 => 44,
-            3 => 38,
-            4 => 32,
-            5 => 25,
-            _ => 44,
-        },
-        "Helmet (INT)" => match tier {
-            1 => 67,
-            2 => 54,
-            3 => 44,
-            4 => 38,
-            5 => 32,
-            _ => 44,
-        },
-        "Focus" => match tier {
-            1 => 85,
-            2 => 77,
-            3 => 67,
-            4 => 54,
-            5 => 44,
-            _ => 44,
-        },
-        _ => 44,
-    }
-}
-
-pub fn pct_es_by_tier(tier: u8) -> u16 {
-    match tier {
-        1 => 96,
-        2 => 85,
-        3 => 74,
-        4 => 61,
-        5 => 49,
-        6 => 38,
-        _ => 55,
-    }
-}
-
-pub fn hyb_es_by_tier(tier: u8) -> u16 {
-    match tier {
-        1 => 40,
-        2 => 35,
-        3 => 30,
-        4 => 24,
-        5 => 18,
-        _ => 28,
-    }
-}
-
 fn normalize_base_type(raw_bt: &str, rarity: &str) -> String {
     let s = crate::base_items::strip_base_prefixes(raw_bt);
     if let Some(spec) = crate::base_items::lookup_base(s) {
@@ -254,6 +201,12 @@ pub struct ParsedItem {
     pub implicits: Vec<String>,
     #[serde(default)]
     pub runes: Vec<String>,
+    #[serde(default)]
+    pub filled_rune_sockets: u8,
+    #[serde(default)]
+    pub dynamic_mods: Vec<(u16, f32)>,
+    #[serde(default)]
+    pub slot_n_features: u16,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -288,6 +241,9 @@ impl Default for ParsedItem {
             warnings: Vec::new(),
             implicits: Vec::new(),
             runes: Vec::new(),
+            filled_rune_sockets: 0,
+            dynamic_mods: Vec::new(),
+            slot_n_features: crate::gbdt::N_BASE_FEATURES as u16,
             mods: Vec::new(),
         }
     }
@@ -1136,36 +1092,19 @@ pub fn classify_universal_mod(
         {
             if cat == CAT_ARMOUR {
                 if low.contains("stun threshold") {
-                    return (
-                        "DefencesPercentAndStunThreshold",
-                        if val > 0 { val } else { hyb_es_by_tier(tier) },
-                    );
+                    return ("DefencesPercentAndStunThreshold", val);
                 }
                 if low.contains("maximum life") && primary.contains("increased") {
-                    return (
-                        "BaseLocalDefencesAndLife",
-                        if val > 0 { val } else { hyb_es_by_tier(tier) },
-                    );
+                    return ("BaseLocalDefencesAndLife", val);
                 }
                 if low.contains("maximum mana") && primary.contains("increased") {
-                    return (
-                        "BaseLocalDefencesAndMana",
-                        if val > 0 { val } else { hyb_es_by_tier(tier) },
-                    );
+                    return ("BaseLocalDefencesAndMana", val);
                 }
                 if primary.contains("increased") {
-                    return (
-                        "DefencesPercent",
-                        if val > 0 { val } else { pct_es_by_tier(tier) },
-                    );
+                    return ("DefencesPercent", val);
                 }
                 if primary.contains("to maximum energy shield") {
-                    let v = if val > 0 {
-                        val
-                    } else {
-                        flat_es_by_tier(slot_key, tier)
-                    };
-                    return ("BaseLocalDefences", v);
+                    return ("BaseLocalDefences", val);
                 }
             } else if primary.contains("increased maximum energy shield") {
                 return ("DefencesPercent", val);
@@ -1631,6 +1570,9 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || ln.starts_with("Armour:")
         || ln.starts_with("Physical Damage:")
         || ln.starts_with("Elemental Damage:")
+        || ln.starts_with("Fire Damage:")
+        || ln.starts_with("Cold Damage:")
+        || ln.starts_with("Lightning Damage:")
         || ln.starts_with("Chaos Damage:")
         || ln.starts_with("Critical Hit Chance:")
         || ln.starts_with("Attacks per Second:")
@@ -1977,11 +1919,15 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             if let Some(&(a, b)) = extract_all_dash_pairs(ln).first() {
                 phys_avg = 0.5 * (a + b);
             }
-        } else if ln.starts_with("Elemental Damage:") {
-            ele_avg = extract_all_dash_pairs(ln)
+        } else if ln.starts_with("Elemental Damage:")
+            || ln.starts_with("Fire Damage:")
+            || ln.starts_with("Cold Damage:")
+            || ln.starts_with("Lightning Damage:")
+        {
+            ele_avg += extract_all_dash_pairs(ln)
                 .into_iter()
                 .map(|(a, b)| 0.5 * (a + b))
-                .sum();
+                .sum::<f64>();
         } else if ln.starts_with("Chaos Damage:") {
             if let Some(&(a, b)) = extract_all_dash_pairs(ln).first() {
                 chaos_avg = 0.5 * (a + b);
@@ -2207,6 +2153,54 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             it.mods.len(),
             it.mods.len() - 6
         ));
+    }
+
+    // Count non-bonded filled rune sockets (clamped to observed sockets) for finishing cost deduction.
+    let non_bonded_runes = it
+        .runes
+        .iter()
+        .filter(|r| !r.trim_start().to_ascii_lowercase().starts_with("bonded:"))
+        .count() as u8;
+    it.filled_rune_sockets = non_bonded_runes.min(it.sockets);
+
+    // Populate ALL dynamic per-slot poe2db_1_0.json mod-family features (zero dropped mods!).
+    let slot_id = slot_key_to_id(&it.slot_key);
+    it.slot_n_features = pdb.slot_n_features(slot_id) as u16;
+    if pdb.slot_feature_schema(slot_id).is_some() {
+        let mut dyn_map: HashMap<u16, f64> = HashMap::new();
+        let mut record_mod_line = |family: &str, text: &str| {
+            // Try full text first (handles multi-line / exact hybrid templates)
+            if let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, family, text) {
+                let val = crate::poe2db::extract_mod_rolled_value(text);
+                *dyn_map.entry(fi).or_insert(0.0) += val;
+                return;
+            }
+            // If merged 2-line hybrid (`a + b`), try each half independently
+            if text.contains(" + ") {
+                for part in text.split(" + ") {
+                    let p = part.trim();
+                    if !p.is_empty()
+                        && let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, "", p)
+                    {
+                        let val = crate::poe2db::extract_mod_rolled_value(p);
+                        *dyn_map.entry(fi).or_insert(0.0) += val;
+                    }
+                }
+            }
+        };
+        for m in &it.mods {
+            record_mod_line(&m.family, &m.text);
+        }
+        for imp in &it.implicits {
+            record_mod_line("", imp);
+        }
+        let mut dyn_vec: Vec<(u16, f32)> = dyn_map
+            .into_iter()
+            .filter(|(_, v)| v.is_finite() && *v != 0.0)
+            .map(|(fi, v)| (fi, v as f32))
+            .collect();
+        dyn_vec.sort_by_key(|&(fi, _)| fi);
+        it.dynamic_mods = dyn_vec;
     }
 
     Ok(it)
@@ -3136,45 +3130,38 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         let total_ev_inc = parsed_ev_inc + it.rune_ev_inc;
         let total_ar_inc = parsed_ar_inc + it.rune_ar_inc;
 
-        let es = if it.energy_shield > 0
+        let es = if let Some(b) = base_spec
+            .filter(|s| s.es > 0.0)
+            .map(|s| s.es.round() as i32)
+        {
+            b
+        } else if it.energy_shield > 0
             && it.quality == 0
             && parsed_es_flat == 0
             && total_es_inc == 0
         {
             it.energy_shield
-        } else if let Some(b) = base_spec
-            .filter(|s| s.es > 0.0)
-            .map(|s| s.es.round() as i32)
-        {
-            b
         } else if it.energy_shield > 0 {
             let est = ((it.energy_shield as f64)
                 / (q_mult * (1.0 + (total_es_inc as f64) * 0.01))
                 - (parsed_es_flat as f64))
                 .round() as i32;
             est.max(20)
-        } else if it.slot_key == "Boots (INT)" {
-            73
-        } else if matches!(
-            it.slot_key.as_str(),
-            "Gloves (INT)" | "Helmet (INT)" | "Focus"
-        ) {
-            54
         } else {
             0
         };
 
-        let ev = if it.evasion > 0
+        let ev = if let Some(b) = base_spec
+            .filter(|s| s.ev > 0.0)
+            .map(|s| s.ev.round() as i32)
+        {
+            b
+        } else if it.evasion > 0
             && it.quality == 0
             && parsed_ev_flat == 0
             && total_ev_inc == 0
         {
             it.evasion
-        } else if let Some(b) = base_spec
-            .filter(|s| s.ev > 0.0)
-            .map(|s| s.ev.round() as i32)
-        {
-            b
         } else if it.evasion > 0 {
             let est = ((it.evasion as f64) / (q_mult * (1.0 + (total_ev_inc as f64) * 0.01))
                 - (parsed_ev_flat as f64))
@@ -3184,17 +3171,17 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             0
         };
 
-        let ar = if it.armour > 0
+        let ar = if let Some(b) = base_spec
+            .filter(|s| s.ar > 0.0)
+            .map(|s| s.ar.round() as i32)
+        {
+            b
+        } else if it.armour > 0
             && it.quality == 0
             && parsed_ar_flat == 0
             && total_ar_inc == 0
         {
             it.armour
-        } else if let Some(b) = base_spec
-            .filter(|s| s.ar > 0.0)
-            .map(|s| s.ar.round() as i32)
-        {
-            b
         } else if it.armour > 0 {
             let est = ((it.armour as f64) / (q_mult * (1.0 + (total_ar_inc as f64) * 0.01))
                 - (parsed_ar_flat as f64))
@@ -3252,6 +3239,10 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         it.sockets.max(1)
     };
 
+    let mut dynamic_mods = [(0u16, 0.0f32); 16];
+    let dyn_len = it.dynamic_mods.len().min(16);
+    dynamic_mods[..dyn_len].copy_from_slice(&it.dynamic_mods[..dyn_len]);
+
     let meta = ItemMeta {
         slot_id,
         base_es,
@@ -3277,6 +3268,12 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         extra_flat_es,
         extra_flat_ev,
         extra_flat_ar,
+        filled_rune_sockets: it.filled_rune_sockets,
+        dynamic_mods,
+        dynamic_mods_len: dyn_len as u8,
+        slot_n_features: it
+            .slot_n_features
+            .max(crate::gbdt::N_BASE_FEATURES as u16),
     };
     (state, meta)
 }

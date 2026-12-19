@@ -19,7 +19,7 @@ use craft_sim::{
     FunnelArgs, MarkovArgs, OddsArgs, SweetspotArgs, run_funnel, run_markov, run_odds,
     run_sweetspot,
 };
-use craft_solve::{CraftSolveArgs, ItemInputSource, run_craft_solve};
+use craft_solve::{CraftSolveArgs, ItemInputSource, LegalMovesArgs, run_craft_solve, run_legal_moves};
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
@@ -124,6 +124,24 @@ enum Cmd {
         #[arg(long)]
         mdp: bool,
         /// Emit full `poe2_craft_solver::SolveReport` JSON to stdout for AI agents.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deterministically list EVERY legal PoE2 1.0 crafting move (Omen, poe2db pool/outcome, live cost, 1-step EV) and blocked move reasons.
+    LegalMoves {
+        /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
+        #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
+        file: Option<PathBuf>,
+        /// Read raw PoE2 item text from stdin.
+        #[arg(long, conflicts_with = "clipboard")]
+        stdin: bool,
+        /// Read raw PoE2 item text from the OS clipboard.
+        #[arg(long)]
+        clipboard: bool,
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Emit full `poe2_craft_solver::LegalMovesReport` JSON to stdout for AI agents.
         #[arg(long)]
         json: bool,
     },
@@ -556,6 +574,32 @@ fn main() -> Result<()> {
         Cmd::Train(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_train(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::LegalMoves {
+            file,
+            stdin,
+            clipboard,
+            league,
+            json,
+        } => {
+            let lg = resolve_league(league, &state_dir);
+            let input = if let Some(p) = file {
+                ItemInputSource::File(p)
+            } else if stdin {
+                ItemInputSource::Stdin
+            } else if clipboard {
+                ItemInputSource::Clipboard
+            } else {
+                ItemInputSource::Auto
+            };
+            let out = run_legal_moves(&LegalMovesArgs {
+                input,
+                league: lg,
+                state_dir: state_dir.clone(),
+                data_dir: cli.data_dir.clone(),
+                json,
+            })?;
             print_output(&out);
         }
     }

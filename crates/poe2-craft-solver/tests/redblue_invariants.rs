@@ -2558,7 +2558,7 @@ fn inv_11c_p0_3_no_chaos_loop_phantom_ev_normal_and_magic_2s_boots() {
         "+42% to Lightning Resistance\n",
     );
 
-    // Direct eval_piecewise sanity on FAM_CHAOS_CONT: never 21.00 / 24.00d!
+    // Direct eval_gbdt sanity on FAM_CHAOS_CONT: pure data returns 0.0 (never 21.00 / 24.00d!)
     let chaos_cont = CraftState::from_slice(&[pack_mod(0, FAM_CHAOS_CONT, 1, 82, 1, 0)]);
     let boot_meta = ItemMeta {
         slot_id: SLOT_BOOTS,
@@ -2568,9 +2568,10 @@ fn inv_11c_p0_3_no_chaos_loop_phantom_ev_normal_and_magic_2s_boots() {
         quality: 20,
         ..ItemMeta::default()
     };
-    assert!(
-        eval_piecewise(&chaos_cont, &boot_meta) <= 3.5,
-        "FAM_CHAOS_CONT must NEVER return hardcoded 21.00-24.00d phantom money!"
+    assert_eq!(
+        eval_gbdt(&chaos_cont, &boot_meta, None),
+        (0.0, 0.0),
+        "FAM_CHAOS_CONT must NEVER return hardcoded phantom money!"
     );
 
     let check = |eng: &mut CraftSolverEngine, tag: &str| {
@@ -2848,8 +2849,8 @@ fn inv_11f_p1_2_corrupted_2s_boots_gloves_no_craftable_base_floor() {
     let (st_b, m_b) = state_from_parsed(&parse_poe2_item(corr_boots, &pdb).unwrap());
     let (st_g, m_g) = state_from_parsed(&parse_poe2_item(corr_gloves, &pdb).unwrap());
     assert!(m_b.corrupted && m_g.corrupted);
-    assert_eq!(eval_piecewise(&st_b, &m_b), 0.0, "Corrupted bricked 2S boots piecewise must be 0.0");
-    assert_eq!(eval_piecewise(&st_g, &m_g), 0.0, "Corrupted bricked 2S gloves piecewise must be 0.0");
+    assert_eq!(eval_gbdt(&st_b, &m_b, None), (0.0, 0.0), "Corrupted bricked 2S boots without GBDT must be 0.0");
+    assert_eq!(eval_gbdt(&st_g, &m_g, None), (0.0, 0.0), "Corrupted bricked 2S gloves without GBDT must be 0.0");
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
@@ -3287,4 +3288,255 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
         "Belt 'Minions have Immobilisation buildup' must NOT leak into bow_proj_dmg, got {}",
         x_mb[21]
     );
+}
+
+#[test]
+fn wave2_pure_gbdt_zero_overrides_and_dynamic_all_mods_armageddon_band() {
+    use poe2_craft_solver::gbdt::{GbdtBank, MAX_SLOTS, N_BASE_FEATURES, SingleGbdt, SlotGbdt, TreeNode};
+
+    // 1. Pure-data eval_gbdt == GbdtBank::predict with ZERO post-GBDT overrides (no 3.0d/1.0d floors or caps)
+    let make_const_tree = |v: f64| SingleGbdt {
+        baseline: v,
+        tree_offsets: vec![0],
+        nodes: vec![TreeNode {
+            is_leaf: 1,
+            feat: 0,
+            left: 0,
+            right: 0,
+            val_or_thr: 0.0,
+        }],
+    };
+    let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+    let fnames: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
+    // Predict exp_m1(0.10) = 0.10517d -> rounded 0.11d (well below the deleted 3.0d / 1.0d floors!)
+    slots[SLOT_BOOTS as usize] = Some(SlotGbdt {
+        n_features: N_BASE_FEATURES,
+        feature_names: fnames.clone(),
+        q25: make_const_tree(0.10),
+        q50: make_const_tree(0.10),
+    });
+    slots[SLOT_GLOVES as usize] = Some(SlotGbdt {
+        n_features: N_BASE_FEATURES,
+        feature_names: fnames,
+        q25: make_const_tree(0.10),
+        q50: make_const_tree(0.10),
+    });
+    let bank = GbdtBank {
+        slots,
+        n_features: N_BASE_FEATURES,
+    };
+
+    let boots_meta = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 83,
+        ilvl: 84,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let gloves_meta = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_es: 62,
+        ilvl: 84,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let empty_st = CraftState::empty();
+    let (b30, b50) = eval_gbdt(&empty_st, &boots_meta, Some(&bank));
+    let (g30, g50) = eval_gbdt(&empty_st, &gloves_meta, Some(&bank));
+    assert_eq!((b30, b50), (0.11, 0.11), "2S Boots must NOT get deleted 3.0d floor");
+    assert_eq!((g30, g50), (0.11, 0.11), "2S Gloves must NOT get deleted 1.0d floor");
+
+    // 2. Dynamic all-mods extraction on Armageddon Band (Ruby Ring i80 with 3 T1 Minion mods)
+    let ring_db_json = r#"{
+        "Ring": {
+            "prefix": [
+                {"family": "IncreasedLife", "tags": ["life"], "tiers": [{"ilvl": 73, "weight": 1000, "str": "+(80—89) to maximum Life", "name": "Vigorous"}]}
+            ],
+            "suffix": [
+                {"family": "ColdResistance", "tags": ["cold_resistance"], "tiers": [{"ilvl": 60, "weight": 1000, "str": "+(30—35)% to Cold Resistance", "name": "of the Yeti"}]}
+            ],
+            "breach": [
+                {"pool": "breach_otherworldly", "gen": "prefix", "ilvl": 1, "str": "Minions have (27—30)% increased maximum Life"},
+                {"pool": "breach_otherworldly", "gen": "suffix", "ilvl": 1, "str": "Minions have (21—28)% increased Critical Hit Chance"},
+                {"pool": "breach_otherworldly", "gen": "suffix", "ilvl": 1, "str": "Minions have (9—10)% increased Attack and Cast Speed"}
+            ]
+        }
+    }"#;
+    let pdb = Poe2Db::load_from_str(ring_db_json).expect("load ring db");
+    let armageddon_band = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Armageddon Band\n",
+        "Ruby Ring\n",
+        "--------\n",
+        "Item Level: 80\n",
+        "--------\n",
+        "+24% to Fire Resistance (implicit)\n",
+        "--------\n",
+        "+83 to maximum Life\n",
+        "Minions have 29% increased maximum Life\n",
+        "Minions have 22% increased Critical Hit Chance\n",
+        "Minions have 9% increased Attack and Cast Speed\n",
+        "+30% to Cold Resistance\n",
+    );
+    let parsed = parse_poe2_item(armageddon_band, &pdb).expect("parse Armageddon Band");
+    let (st, meta) = state_from_parsed(&parsed);
+    let x = build_feature_vec_with_mode(&st, &meta, FeaturizeMode::Actual);
+    let schema = pdb.slot_feature_schema(SLOT_RING).expect("ring schema");
+    assert_eq!(x.len(), schema.feature_names.len());
+
+    let find_feat = |needle: &str| -> f64 {
+        let idx = schema
+            .feature_names
+            .iter()
+            .position(|n| n.contains(needle))
+            .unwrap_or_else(|| panic!("missing feature {needle} in {:?}", schema.feature_names));
+        x[idx]
+    };
+    assert_eq!(find_feat("minions have #% increased maximum life"), 29.0);
+    assert_eq!(find_feat("minions have #% increased critical hit chance"), 22.0);
+    assert_eq!(find_feat("minions have #% increased attack and cast speed"), 9.0);
+    assert_eq!(find_feat("mod:IncreasedLife"), 83.0);
+    assert_eq!(find_feat("mod:ColdResistance"), 30.0);
+}
+
+#[test]
+fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
+    use poe2_craft_solver::gbdt::{GbdtBank, MAX_SLOTS, N_BASE_FEATURES, SingleGbdt, SlotGbdt, TreeNode};
+
+    // 1. Q0 0-socket Focus finishing cost = 20 * Arcanist's Etcher + 1 * Greater Iron Rune + 1 * Artificer's Orb
+    let mut pr = SolverPrices::test_fixture();
+    pr.cpd = 20.0;
+    pr.insert("Arcanist's Etcher", 1.0);     // 20 * 1.0 = 20c = 1.00d
+    pr.insert("Greater Iron Rune", 2.0);     // 1 * 2.0 = 2c = 0.10d
+    pr.insert("Artificer's Orb", 2.0);       // 1 * 2.0 = 2c = 0.10d
+
+    let focus_q0 = concat!(
+        "Item Class: Foci\n",
+        "Rarity: Rare\n",
+        "Blight Ward\n",
+        "Tasalian Focus\n",
+        "--------\n",
+        "Energy Shield: 240 (augmented)\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+60 to maximum Energy Shield\n",
+        "80% increased Energy Shield\n",
+        "+2 to Level of all Spell Skills\n",
+        "+30% to Fire Resistance\n",
+    );
+    let pdb = build_redblue_poe2db();
+    let parsed = parse_poe2_item(focus_q0, &pdb).expect("parse focus");
+    let (st, meta) = state_from_parsed(&parsed);
+    assert_eq!(meta.actual_quality, 0);
+    let fc = compute_finishing_cost(&meta, &pr);
+    assert_eq!(fc.quality_currency.as_deref(), Some("Arcanist's Etcher"));
+    assert_eq!(fc.missing_quality, 20);
+    assert_eq!(fc.missing_iron_runes, 1);
+    assert!((fc.total_div - 1.20).abs() < 1e-6, "expected 1.20d finishing cost, got {:?}", fc);
+
+    // GBDT predicts exp_m1(1.0986122886681098) = 2.00d -> net Sell As-Is = 2.00 - 1.20 = 0.80d
+    let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
+    let fnames: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
+    let t2d = SingleGbdt {
+        baseline: 3.0f64.ln(),
+        tree_offsets: vec![0],
+        nodes: vec![TreeNode {
+            is_leaf: 1,
+            feat: 0,
+            left: 0,
+            right: 0,
+            val_or_thr: 0.0,
+        }],
+    };
+    slots[SLOT_FOCUS as usize] = Some(SlotGbdt {
+        n_features: N_BASE_FEATURES,
+        feature_names: fnames,
+        q25: t2d.clone(),
+        q50: t2d,
+    });
+    let bank = GbdtBank {
+        slots,
+        n_features: N_BASE_FEATURES,
+    };
+    let (_, net_q50) = eval_terminal_net(&st, &meta, Some(&bank), &pr);
+    assert_eq!(net_q50, 0.80, "Q0 Focus net exit EV must deduct 1.20d finishing cost");
+
+    // 2. Legal-moves on Rare Focus vs 2-mod Magic item (Augment blocked!) vs Noble Circlet (%ES Essence collision blocked!)
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, pr.clone());
+    let rep_rare = eng.list_legal_moves(focus_q0).expect("legal moves rare");
+    assert!(
+        rep_rare.illegal_reasons.iter().any(|r| r.category.contains("Greater Essences")),
+        "Rare item must explain why Greater Essences are illegal"
+    );
+    assert!(
+        !rep_rare.legal_moves.iter().any(|m| m.kind == "G_ESSENCE"),
+        "Rare item must never list Greater Essences as legal"
+    );
+
+    let magic_2mod = concat!(
+        "Item Class: Crossbows\n",
+        "Rarity: Magic\n",
+        "Electrocuting Flexed Crossbow of Nourishment\n",
+        "--------\n",
+        "Lightning Damage: 7-225 (augmented)\n",
+        "Attacks per Second: 1.60\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Adds 7 to 225 Lightning Damage\n",
+        "Leech 5% of Physical Damage as Mana\n",
+    );
+    let parsed_xb = eng.parse_item(magic_2mod).expect("parse crossbow");
+    assert!(
+        parsed_xb.ele_dps > 180.0,
+        "Lightning Damage header must populate ele_dps (~185.6), got {}",
+        parsed_xb.ele_dps
+    );
+    let rep_magic = eng.list_legal_moves(magic_2mod).expect("legal moves 2-mod magic");
+    assert!(
+        !rep_magic.legal_moves.iter().any(|m| m.kind == "AUGMENT"),
+        "2-mod Magic item MUST NOT allow Augmentation!"
+    );
+    assert!(
+        rep_magic.illegal_reasons.iter().any(|r| r.category.contains("Augmentation")),
+        "2-mod Magic item must explain why Augmentation is illegal"
+    );
+
+    // 3. Same-mod-group Essence collision: Noble Circlet with %ES must block Greater Essence of Enhancement
+    let helm_db = Poe2Db::load_from_str(r#"{
+        "Helmet (INT)": {
+            "prefix": [
+                {"family": "DefencesPercent", "tags": ["defences"], "tiers": [{"ilvl": 60, "weight": 1000, "str": "(68—79)% increased Energy Shield", "name": "Unassailable"}]}
+            ],
+            "suffix": [],
+            "essence": [
+                {"gen": "prefix", "ilvl": 54, "name": "Greater Essence of Enhancement", "family": "DefencesPercent", "tags": ["defences", "energy_shield"], "str": "(68—79)% increased Armour, Evasion and Energy Shield"}
+            ]
+        }
+    }"#).expect("load helm db");
+    let noble_circlet = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Unassailable Noble Circlet\n",
+        "--------\n",
+        "Energy Shield: 191 (augmented)\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "74% increased Energy Shield\n",
+    );
+    let mut eng_h = CraftSolverEngine::from_parts(None, helm_db, pr);
+    let rep_h = eng_h.list_legal_moves(noble_circlet).expect("legal moves noble circlet");
+    assert!(
+        !rep_h.legal_moves.iter().any(|m| m.name.contains("Essence of Enhancement")),
+        "Magic Helmet with %ES prefix MUST block Greater Essence of Enhancement (same DefencesPercent group)!"
+    );
+    // Also verify SolveReport.quality == 0 on Q0 item and Weapon has projected_es == 0
+    let sol_xb = eng.solve_item(magic_2mod, 1, false).expect("solve crossbow");
+    assert_eq!(sol_xb.quality, 0, "SolveReport.quality must report actual Q0, not projected 20");
+    assert_eq!(sol_xb.projected_es_greater, 0, "Weapons must never report projected ES");
 }

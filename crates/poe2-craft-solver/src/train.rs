@@ -11,17 +11,21 @@ use std::time::Instant;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::gbdt::{GbdtBank, MAX_SLOTS, N_FEATURES, SingleGbdt, SlotGbdt, TreeNode};
+use crate::gbdt::{
+    GbdtBank, MAX_SLOTS, N_BASE_FEATURES, SingleGbdt, SlotGbdt, TreeNode,
+    base_feature_name_for_slot,
+};
+use crate::poe2db::Poe2Db;
 use crate::state::{SLOT_AMULET, SLOT_FOCUS, SLOT_HELMET, SLOT_RING, slot_id_to_short};
 
 /// Number of canonical PoE2 1.0 GBDT slot families (`0..20`).
 pub const NUM_CANONICAL_SLOTS: usize = 20;
 
-/// Single training row for a PoE2 item slot.
+/// Single training row for a PoE2 item slot (variable per-slot feature length `>= N_BASE_FEATURES`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrainRow {
     pub slot_id: u8,
-    pub features: [f64; N_FEATURES],
+    pub features: Vec<f64>,
     pub y: f64,
     pub w: f64,
     pub is_live: bool,
@@ -97,15 +101,24 @@ pub struct TrainReport {
 }
 
 /// Per-slot monotonicity constraints (`+1` = non-decreasing, `0` = unconstrained).
-/// Matches `eval_model.py::slot_monotonic_cst` (all `+1` except `mana` `[4]`, which is `+1`
-/// on `ring`, `amulet`, `focus`, `helmet` and `0` on other slots).
-pub fn slot_monotonic_cst(slot_id: u8) -> [i8; N_FEATURES] {
-    let mut cst = [1i8; N_FEATURES];
-    cst[4] = if matches!(slot_id, SLOT_RING | SLOT_AMULET | SLOT_FOCUS | SLOT_HELMET) {
-        1
-    } else {
-        0
-    };
+/// Base features `0..28` are `+1` except `mana` `[4]` (`+1` on `ring`/`amulet`/`focus`/`helmet`,
+/// `0` elsewhere); `ilvl` `[28]` is `+1`; `open_p` `[29]` & `open_s` `[30]` are `0`; all dynamic
+/// `poe2db` mod-family features `31..n_features` are `+1`.
+pub fn slot_monotonic_cst(slot_id: u8, n_features: usize) -> Vec<i8> {
+    let mut cst = vec![1i8; n_features];
+    if n_features > 4 {
+        cst[4] = if matches!(slot_id, SLOT_RING | SLOT_AMULET | SLOT_FOCUS | SLOT_HELMET) {
+            1
+        } else {
+            0
+        };
+    }
+    if n_features > 29 {
+        cst[29] = 0; // open_p
+    }
+    if n_features > 30 {
+        cst[30] = 0; // open_s
+    }
     cst
 }
 
@@ -140,9 +153,10 @@ impl SplitMix64 {
 /// Quantile-binned feature matrix (feature-major `u8` bins up to 255/feature).
 pub struct BinnedDataset {
     n_samples: usize,
-    thresholds: [Vec<f64>; N_FEATURES],
-    n_bins: [usize; N_FEATURES],
-    bin_offsets: [usize; N_FEATURES],
+    n_features: usize,
+    thresholds: Vec<Vec<f64>>,
+    n_bins: Vec<usize>,
+    bin_offsets: Vec<usize>,
     total_bins: usize,
     binned: Vec<u8>,
 }
@@ -151,21 +165,21 @@ impl BinnedDataset {
     /// Build quantile bin thresholds and feature-major `u8` bin indices for `features`.
     /// Invariant: for every feature `f`, sample `i`, and threshold index `b`:
     /// `bin(f, i) <= b` if and only if `features[i][f] <= thresholds[f][b]`.
-    pub fn build(features: &[[f64; N_FEATURES]], max_bins: usize) -> Self {
+    pub fn build(features: &[Vec<f64>], n_features: usize, max_bins: usize) -> Self {
         let n_samples = features.len();
         let max_bins = max_bins.clamp(2, 255);
-        let mut thresholds: [Vec<f64>; N_FEATURES] = std::array::from_fn(|_| Vec::new());
-        let mut n_bins = [1usize; N_FEATURES];
-        let mut bin_offsets = [0usize; N_FEATURES];
-        let mut binned = vec![0u8; N_FEATURES * n_samples];
+        let mut thresholds: Vec<Vec<f64>> = (0..n_features).map(|_| Vec::new()).collect();
+        let mut n_bins = vec![1usize; n_features];
+        let mut bin_offsets = vec![0usize; n_features];
+        let mut binned = vec![0u8; n_features * n_samples];
 
         let mut col_vals = Vec::with_capacity(n_samples);
         let mut total_bins = 0usize;
 
-        for f in 0..N_FEATURES {
+        for f in 0..n_features {
             col_vals.clear();
             for row in features {
-                let v = row[f];
+                let v = row.get(f).copied().unwrap_or(0.0);
                 col_vals.push(if v.is_finite() { v } else { 0.0 });
             }
             col_vals.sort_by(f64::total_cmp);
@@ -211,7 +225,8 @@ impl BinnedDataset {
             let col_out = &mut binned[f * n_samples..(f + 1) * n_samples];
             if !thr.is_empty() {
                 for (i, row) in features.iter().enumerate() {
-                    let v = if row[f].is_finite() { row[f] } else { 0.0 };
+                    let raw_v = row.get(f).copied().unwrap_or(0.0);
+                    let v = if raw_v.is_finite() { raw_v } else { 0.0 };
                     // partition_point(|&t| t < v) == smallest b where thr[b] >= v (or thr.len()).
                     // Therefore bin <= b  <=>  v <= thr[b].
                     col_out[i] = thr.partition_point(|&t| t < v) as u8;
@@ -222,6 +237,7 @@ impl BinnedDataset {
 
         Self {
             n_samples,
+            n_features,
             thresholds,
             n_bins,
             bin_offsets,
@@ -264,7 +280,7 @@ struct GrowNode {
     value: f64,
     hist_idx: Option<usize>,
     is_leaf: bool,
-    feat: u8,
+    feat: u16,
     thr: f64,
     left: usize,
     right: usize,
@@ -274,7 +290,7 @@ struct GrowNode {
 struct CandidateSplit {
     gain: f64,
     node_idx: usize,
-    feat: u8,
+    feat: u16,
     bin: u8,
     v_l: f64,
     v_r: f64,
@@ -331,7 +347,7 @@ fn build_histogram(
     hist: &mut [HistBin],
 ) {
     hist.fill(HistBin::ZERO);
-    for f in 0..N_FEATURES {
+    for f in 0..data.n_features {
         if data.n_bins[f] < 2 {
             continue;
         }
@@ -360,25 +376,27 @@ fn find_best_split(
     node: &GrowNode,
     data: &BinnedDataset,
     hist: &[HistBin],
-    cst: &[i8; N_FEATURES],
+    cst: &[i8],
     cfg: &HistGbdtConfig,
     rng: &mut SplitMix64,
 ) -> Option<CandidateSplit> {
     let n_u = node.end - node.start;
+    let nf = data.n_features;
     if node.depth >= cfg.max_depth
         || n_u < 2 * cfg.min_samples_leaf
         || node.sum_h < 2.0 * cfg.min_hessian_to_split
+        || nf == 0
     {
         return None;
     }
 
-    let mut feat_order: [usize; N_FEATURES] = std::array::from_fn(|i| i);
+    let mut feat_order: Vec<usize> = (0..nf).collect();
     let n_try = if cfg.max_features >= 1.0 {
-        N_FEATURES
+        nf
     } else {
-        let k = ((cfg.max_features * N_FEATURES as f64).round() as usize).clamp(1, N_FEATURES);
+        let k = ((cfg.max_features * nf as f64).round() as usize).clamp(1, nf);
         for i in 0..k {
-            let j = i + rng.gen_range(N_FEATURES - i);
+            let j = i + rng.gen_range(nf - i);
             feat_order.swap(i, j);
         }
         k
@@ -396,7 +414,7 @@ fn find_best_split(
             continue;
         }
         let h_slice = &hist[data.bin_offsets[f]..data.bin_offsets[f] + nb];
-        let mono = cst[f];
+        let mono = cst.get(f).copied().unwrap_or(0);
 
         let mut g_l = 0.0;
         let mut h_l = 0.0;
@@ -433,7 +451,7 @@ fn find_best_split(
                 best = Some(CandidateSplit {
                     gain,
                     node_idx,
-                    feat: f as u8,
+                    feat: f as u16,
                     bin: b as u8,
                     v_l,
                     v_r,
@@ -466,7 +484,7 @@ pub fn fit_single_gbdt(
     data: &BinnedDataset,
     y_log: &[f64],
     weights: &[f64],
-    cst: &[i8; N_FEATURES],
+    cst: &[i8],
     cfg: HistGbdtConfig,
 ) -> SingleGbdt {
     let n = data.n_samples;
@@ -770,10 +788,10 @@ fn two_mut_slices<T>(v: &mut [Vec<T>], i: usize, j: usize) -> (&mut [T], &[T]) {
 /// Fit the 3-pass Huber-IRLS outlier-proof bagged `q50` ensemble (`k_models = 3`).
 fn fit_huber_bagged(
     data: &BinnedDataset,
-    features: &[[f64; N_FEATURES]],
+    features: &[Vec<f64>],
     y_log: &[f64],
     w: &[f64],
-    cst: &[i8; N_FEATURES],
+    cst: &[i8],
     n_live: usize,
     k_models: usize,
 ) -> SingleGbdt {
@@ -822,11 +840,11 @@ fn fit_huber_bagged(
 /// Fit the 2-pass Pinball-IRLS strictly-monotonic lower-quantile `q30` floor.
 fn fit_pinball_q30(
     data: &BinnedDataset,
-    features: &[[f64; N_FEATURES]],
+    features: &[Vec<f64>],
     y_log: &[f64],
     w: &[f64],
     m50: &SingleGbdt,
-    cst: &[i8; N_FEATURES],
+    cst: &[i8],
     n_live: usize,
 ) -> SingleGbdt {
     let n = features.len();
@@ -876,11 +894,12 @@ fn round2(v: f64) -> f64 {
 
 /// Evaluate 5-fold cross-validation (`MedErr%`, `within_50pct`, `MAE`) for one slot.
 fn run_slot_cv(
-    features: &[[f64; N_FEATURES]],
+    features: &[Vec<f64>],
+    n_features: usize,
     y: &[f64],
     y_log: &[f64],
     w: &[f64],
-    cst: &[i8; N_FEATURES],
+    cst: &[i8],
     n_live: usize,
 ) -> (f64, f64, f64) {
     let n = y.len();
@@ -915,11 +934,11 @@ fn run_slot_cv(
                 if pos >= va_lo && pos < va_hi {
                     continue;
                 }
-                tr_x.push(features[idx]);
+                tr_x.push(features[idx].clone());
                 tr_yl.push(y_log[idx]);
                 tr_w.push(w[idx]);
             }
-            let binned_tr = BinnedDataset::build(&tr_x, 255);
+            let binned_tr = BinnedDataset::build(&tr_x, n_features, 255);
             let reg = fit_huber_bagged(&binned_tr, &tr_x, &tr_yl, &tr_w, cst, n_live, 3);
             va_indices
                 .iter()
@@ -959,11 +978,18 @@ fn run_slot_cv(
 
 /// Train a full 20-slot strictly-monotonic Quantile GBDT [`GbdtBank`] in parallel via `rayon`.
 pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
+    train_bank_with_db(rows, None, run_cv)
+}
+
+/// Train a full 20-slot strictly-monotonic Quantile GBDT [`GbdtBank`] with optional `Poe2Db`
+/// dynamic per-slot feature names embedded directly into the `POE2TR03` binary.
+pub fn train_bank_with_db(rows: &[TrainRow], poe2db: Option<&Poe2Db>, run_cv: bool) -> TrainReport {
     let t0 = Instant::now();
 
     let mut by_slot: Vec<Vec<&TrainRow>> = (0..NUM_CANONICAL_SLOTS).map(|_| Vec::new()).collect();
     for row in rows {
         if (row.slot_id as usize) < NUM_CANONICAL_SLOTS
+            && !row.features.is_empty()
             && row.y.is_finite()
             && row.y >= 0.0
             && row.w.is_finite()
@@ -984,13 +1010,49 @@ pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
         .into_par_iter()
         .map(|(slot_id, recs)| {
             let n = recs.len();
-            let mut features = Vec::with_capacity(n);
+            let schema_nf = poe2db
+                .and_then(|db| db.slot_feature_schema(slot_id))
+                .map(|s| s.feature_names.len())
+                .unwrap_or(0);
+            let max_row_nf = recs.iter().map(|r| r.features.len()).max().unwrap_or(N_BASE_FEATURES);
+            let slot_nf = max_row_nf.max(schema_nf).max(N_BASE_FEATURES);
+
+            let mut feature_names: Vec<String> = if let Some(schema) =
+                poe2db.and_then(|db| db.slot_feature_schema(slot_id))
+            {
+                let mut names = schema.feature_names.clone();
+                // Ensure weapon base feature names 0..3 are total_dps/phys_dps/ele_dps
+                for (fi, nm) in names.iter_mut().enumerate().take(N_BASE_FEATURES) {
+                    *nm = base_feature_name_for_slot(slot_id, fi).to_string();
+                }
+                while names.len() < slot_nf {
+                    names.push(format!("feat_{}", names.len()));
+                }
+                names.truncate(slot_nf);
+                names
+            } else {
+                (0..slot_nf)
+                    .map(|fi| {
+                        if fi < N_BASE_FEATURES {
+                            base_feature_name_for_slot(slot_id, fi).to_string()
+                        } else {
+                            format!("feat_{fi}")
+                        }
+                    })
+                    .collect()
+            };
+            feature_names.truncate(slot_nf);
+
+            let mut features: Vec<Vec<f64>> = Vec::with_capacity(n);
             let mut y = Vec::with_capacity(n);
             let mut y_log = Vec::with_capacity(n);
             let mut w = Vec::with_capacity(n);
             let mut n_live = 0usize;
             for r in &recs {
-                features.push(r.features);
+                let mut v = vec![0.0f64; slot_nf];
+                let copy_len = r.features.len().min(slot_nf);
+                v[..copy_len].copy_from_slice(&r.features[..copy_len]);
+                features.push(v);
                 y.push(r.y);
                 y_log.push(r.y.ln_1p());
                 w.push(r.w);
@@ -1006,14 +1068,14 @@ pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
             } else {
                 "PRIOR"
             };
-            let cst = slot_monotonic_cst(slot_id);
-            let binned = BinnedDataset::build(&features, 255);
+            let cst = slot_monotonic_cst(slot_id, slot_nf);
+            let binned = BinnedDataset::build(&features, slot_nf, 255);
 
             let q50 = fit_huber_bagged(&binned, &features, &y_log, &w, &cst, n_live, 3);
             let q25 = fit_pinball_q30(&binned, &features, &y_log, &w, &q50, &cst, n_live);
 
             let (med_rel_err_pct, within_50pct, mae_div) = if run_cv && n_live >= 25 && n >= 5 {
-                let (m, w50, mae) = run_slot_cv(&features, &y, &y_log, &w, &cst, n_live);
+                let (m, w50, mae) = run_slot_cv(&features, slot_nf, &y, &y_log, &w, &cst, n_live);
                 (Some(m), Some(w50), Some(mae))
             } else {
                 (None, None, None)
@@ -1032,7 +1094,16 @@ pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
                 q30_trees: q25.tree_offsets.len(),
                 q50_trees: q50.tree_offsets.len(),
             };
-            (slot_id, SlotGbdt { q25, q50 }, metrics)
+            (
+                slot_id,
+                SlotGbdt {
+                    n_features: slot_nf,
+                    feature_names,
+                    q25,
+                    q50,
+                },
+                metrics,
+            )
         })
         .collect();
 
@@ -1046,7 +1117,7 @@ pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
 
     let bank = GbdtBank {
         slots,
-        n_features: N_FEATURES,
+        n_features: N_BASE_FEATURES,
     };
 
     let monotonicity_violations = verify_bank_monotonicity(&bank);
@@ -1102,7 +1173,10 @@ fn feature_probe_grid(feat: usize) -> &'static [f64] {
         18..=21 => &[0.0, 40.0, 90.0, 150.0, 240.0],        // %/flat dmg
         22..=23 => &[0.0, 20.0, 45.0, 80.0, 120.0],         // crit chance / multi
         24 => &[0.0, 1.0, 2.0, 3.0],                        // sockets
-        _ => &[0.0, 0.5, 1.0],                              // binary flags 25..27
+        25..=27 => &[0.0, 0.5, 1.0],                        // binary flags 25..27
+        28 => &[65.0, 75.0, 80.0, 82.0, 84.0],              // ilvl
+        29..=30 => &[0.0, 1.0, 2.0, 3.0],                   // open_p, open_s
+        _ => &[0.0, 10.0, 30.0, 80.0],                      // dynamic poe2db mod features
     }
 }
 
@@ -1119,13 +1193,14 @@ pub fn verify_bank_monotonicity(bank: &GbdtBank) -> usize {
         let Some(entry) = entry_opt else {
             continue;
         };
-        let cst = slot_monotonic_cst(slot_id as u8);
+        let nf = entry.n_features;
+        let cst = slot_monotonic_cst(slot_id as u8, nf);
 
         // Collect actual tree split thresholds per feature (sampled up to 12 per feature).
-        let mut tree_thrs: [Vec<f64>; N_FEATURES] = std::array::from_fn(|_| Vec::new());
+        let mut tree_thrs: Vec<Vec<f64>> = (0..nf).map(|_| Vec::new()).collect();
         for gbdt in [&entry.q25, &entry.q50] {
             for nd in &gbdt.nodes {
-                if nd.is_leaf == 0 && (nd.feat as usize) < N_FEATURES && nd.val_or_thr.is_finite() {
+                if nd.is_leaf == 0 && (nd.feat as usize) < nf && nd.val_or_thr.is_finite() {
                     tree_thrs[nd.feat as usize].push(nd.val_or_thr);
                 }
             }
@@ -1140,37 +1215,41 @@ pub fn verify_bank_monotonicity(bank: &GbdtBank) -> usize {
         }
 
         // Build 12 deterministic probe base vectors (zero, low, mid, endgame, random mixes).
-        let mut bases: Vec<[f64; N_FEATURES]> = Vec::with_capacity(12);
-        bases.push([0.0; N_FEATURES]);
+        let mut bases: Vec<Vec<f64>> = Vec::with_capacity(12);
+        bases.push(vec![0.0; nf]);
 
-        let mut mid = [0.0; N_FEATURES];
-        mid[0] = 250.0;
-        mid[3] = 100.0;
-        mid[6] = 30.0;
-        mid[9] = 70.0;
-        mid[10] = 20.0;
-        mid[24] = 1.0;
+        let mut mid = vec![0.0; nf];
+        if nf > 24 {
+            mid[0] = 250.0;
+            mid[3] = 100.0;
+            mid[6] = 30.0;
+            mid[9] = 70.0;
+            mid[10] = 20.0;
+            mid[24] = 1.0;
+        }
         bases.push(mid);
 
-        let mut hi = [0.0; N_FEATURES];
-        hi[0] = 650.0;
-        hi[1] = 500.0;
-        hi[3] = 180.0;
-        hi[5] = 80.0;
-        hi[6] = 35.0;
-        hi[9] = 120.0;
-        hi[10] = 35.0;
-        hi[14] = 2.0;
-        hi[15] = 4.0;
-        hi[18] = 120.0;
-        hi[23] = 45.0;
-        hi[24] = 2.0;
-        hi[25] = 1.0;
+        let mut hi = vec![0.0; nf];
+        if nf > 25 {
+            hi[0] = 650.0;
+            hi[1] = 500.0;
+            hi[3] = 180.0;
+            hi[5] = 80.0;
+            hi[6] = 35.0;
+            hi[9] = 120.0;
+            hi[10] = 35.0;
+            hi[14] = 2.0;
+            hi[15] = 4.0;
+            hi[18] = 120.0;
+            hi[23] = 45.0;
+            hi[24] = 2.0;
+            hi[25] = 1.0;
+        }
         bases.push(hi);
 
         let mut rng = SplitMix64::new(0x504f_4532u64 ^ (slot_id as u64).wrapping_mul(1009));
         for _ in 0..9 {
-            let mut v = [0.0; N_FEATURES];
+            let mut v = vec![0.0; nf];
             for (f, val) in v.iter_mut().enumerate() {
                 let grid = feature_probe_grid(f);
                 *val = grid[rng.gen_range(grid.len())];
@@ -1189,6 +1268,10 @@ pub fn verify_bank_monotonicity(bank: &GbdtBank) -> usize {
                 if mono <= 0 {
                     continue;
                 }
+                // Skip dynamic features that were never split on in any tree (strictly constant -> 0 violations)
+                if f >= N_BASE_FEATURES && tree_thrs[f].is_empty() {
+                    continue;
+                }
                 let mut steps: Vec<f64> = feature_probe_grid(f).to_vec();
                 for &t in &tree_thrs[f] {
                     steps.push(t);
@@ -1198,7 +1281,7 @@ pub fn verify_bank_monotonicity(bank: &GbdtBank) -> usize {
                 steps.dedup();
 
                 let mut prev: Option<(f64, f64, f64, f64)> = None;
-                let mut x = *base;
+                let mut x = base.clone();
                 for val in steps {
                     x[f] = val;
                     let q25_log = entry.q25.predict_log(&x);
@@ -1233,7 +1316,7 @@ mod tests {
         let mut rng = SplitMix64::new(seed);
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let mut x = [0.0f64; N_FEATURES];
+            let mut x = vec![0.0f64; N_BASE_FEATURES + 2];
             x[0] = (rng.gen_range(700) as f64) + 50.0; // es_q20
             x[3] = rng.gen_range(180) as f64; // life
             x[4] = rng.gen_range(200) as f64; // mana
@@ -1276,7 +1359,7 @@ mod tests {
         // Add strongly inverted samples on feature 0 (es_q20) to verify the trainer STILL
         // enforces 0 monotonicity violations everywhere.
         for k in 0..20 {
-            let mut x = [0.0f64; N_FEATURES];
+            let mut x = vec![0.0f64; N_BASE_FEATURES + 2];
             x[0] = (k as f64) * 40.0;
             rows.push(TrainRow {
                 slot_id: SLOT_BOOTS,
@@ -1345,9 +1428,10 @@ mod tests {
     #[test]
     fn binned_dataset_threshold_equivalence() {
         let rows = synthetic_rows(SLOT_BOOTS, 300, 999);
-        let feats: Vec<[f64; N_FEATURES]> = rows.iter().map(|r| r.features).collect();
-        let binned = BinnedDataset::build(&feats, 64);
-        for f in 0..N_FEATURES {
+        let feats: Vec<Vec<f64>> = rows.iter().map(|r| r.features.clone()).collect();
+        let nf = N_BASE_FEATURES + 2;
+        let binned = BinnedDataset::build(&feats, nf, 64);
+        for f in 0..nf {
             let col = binned.feature_col(f);
             for (b, &thr) in binned.thresholds[f].iter().enumerate() {
                 for (i, row) in feats.iter().enumerate() {

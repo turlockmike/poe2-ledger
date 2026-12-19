@@ -22,43 +22,51 @@ pub use base_items::{
     BaseItemSpec, BaseItemsDb, base_items_db, extract_canonical_base, init_base_items_from_file,
     lookup_base,
 };
-pub use gbdt::{FEATURE_LABELS, FEATURE_NAMES, GbdtBank, MAX_SLOTS, N_FEATURES, PriceAttr};
+pub use gbdt::{
+    FEATURE_LABELS, FEATURE_NAMES, GbdtBank, MAX_SLOT_FEATURES, MAX_SLOTS, N_BASE_FEATURES,
+    N_FEATURES, PriceAttr, base_feature_name_for_slot, feature_label_for_slot,
+};
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
     build_visual_plan, parse_poe2_item, resolve_slot_key, state_from_parsed,
 };
 pub use poe2db::{
-    BloodmarkMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb,
+    BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
+    SlotFeatureSchema, SlotModDb, extract_mod_rolled_value, normalize_mod_template,
 };
 pub use solver::{
     Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,
     CAT_TAG_COLD, CAT_TAG_DEFENCES, CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA,
     CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, EssenceEntry,
-    ExpectimaxOutput, MdpSummary, ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout,
-    SlotCapabilities, SolverPrices, normalize_price_key, run_expectimax, run_mdp,
+    ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary, ModPools,
+    ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
+    compute_legal_moves, eval_terminal_net, normalize_price_key, run_expectimax, run_mdp,
 };
 pub use state::{
-    CraftState, FeaturizeMode, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE,
-    RARITY_UNIQUE, build_feature_vec, build_feature_vec_with_mode, eval_gbdt, eval_piecewise,
+    CraftState, FeaturizeMode, FinishingCost, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL,
+    RARITY_RARE, RARITY_UNIQUE, build_feature_vec, build_feature_vec_into,
+    build_feature_vec_with_mode, build_full_feature_vec, compute_finishing_cost, eval_gbdt,
     eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, mod_is_good_for_slot,
-    projected_defences, projected_es, slot_category, slot_id_to_short, slot_key_to_id,
-    slot_key_to_short, slot_max_ps, slot_short_to_id,
+    projected_defences, projected_es, quality_currency_for_slot, slot_category, slot_id_to_short,
+    slot_key_to_id, slot_key_to_short, slot_max_ps, slot_short_to_id,
 };
 
 pub use train::{
     HistGbdtConfig, NUM_CANONICAL_SLOTS, SlotTrainMetrics, TrainReport, TrainRow,
-    slot_monotonic_cst, train_bank, verify_bank_monotonicity,
+    slot_monotonic_cst, train_bank, train_bank_with_db, verify_bank_monotonicity,
 };
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
 pub const DEFAULT_VENDOR_MIN_CHAOS: f64 = 2.0;
 
-/// Single-item 28-feature vector and GBDT price estimate emitted by [`CraftSolverEngine::featurize_item`].
+/// Single-item dynamic feature vector and GBDT price estimate emitted by [`CraftSolverEngine::featurize_item`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FeaturizeReport {
     pub slot: String,
     pub slot_id: u8,
-    pub features: [f64; N_FEATURES],
+    pub features: Vec<f64>,
+    #[serde(default)]
+    pub feature_names: Vec<String>,
     pub q30_d: f64,
     pub q50_d: f64,
 }
@@ -266,13 +274,50 @@ impl CraftSolverEngine {
                 .unwrap_or((0.0, 0.0)),
             FeaturizeMode::Projected => eval_gbdt(&root, &meta, self.bank.as_ref()),
         };
+        let feature_names = self
+            .poe2db
+            .slot_feature_schema(meta.slot_id)
+            .map(|s| {
+                let mut names = s.feature_names.clone();
+                for (fi, nm) in names.iter_mut().enumerate().take(N_BASE_FEATURES) {
+                    *nm = base_feature_name_for_slot(meta.slot_id, fi).to_string();
+                }
+                names
+            })
+            .unwrap_or_else(|| {
+                (0..features.len())
+                    .map(|fi| base_feature_name_for_slot(meta.slot_id, fi).to_string())
+                    .collect()
+            });
         Ok(FeaturizeReport {
             slot: slot_id_to_short(meta.slot_id).to_string(),
             slot_id: meta.slot_id,
             features,
+            feature_names,
             q30_d,
             q50_d,
         })
+    }
+
+    /// Deterministically list EVERY legal crafting move (with Omen, exact `poe2db_1_0.json`
+    /// outcome summary, live step cost, and 1-step EV / net gain) and all blocked move categories.
+    pub fn list_legal_moves(&mut self, item_text: &str) -> Result<LegalMovesReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        let (root, meta) = state_from_parsed(&parsed);
+        let cache_key = (parsed.slot_key.clone(), meta.ilvl);
+        if !self.pool_cache.contains_key(&cache_key) {
+            let built = self.poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl);
+            self.pool_cache.insert(cache_key.clone(), built);
+        }
+        let (pools, _) = self.pool_cache.get(&cache_key).unwrap();
+        Ok(compute_legal_moves(
+            &parsed,
+            &root,
+            &meta,
+            &self.prices,
+            pools,
+            self.bank.as_ref(),
+        ))
     }
 
     /// Solve a pasted PoE2 item (`Ctrl+C` or `Ctrl+Alt+C`), returning ranked crafting lines,
@@ -395,8 +440,14 @@ impl CraftSolverEngine {
             .first()
             .is_some_and(|m| m.target_mode == "vendor");
 
-        let es_g = projected_es(&root, &meta, false);
-        let es_p = projected_es(&root, &meta, true);
+        let (es_g, es_p) = if is_attack_weapon_slot(meta.slot_id) {
+            (0, 0)
+        } else {
+            (
+                projected_es(&root, &meta, false),
+                projected_es(&root, &meta, true),
+            )
+        };
         let mut warnings = parsed.warnings.clone();
         warnings.extend(build_item_warnings(
             &parsed.slot_key,
@@ -439,7 +490,7 @@ impl CraftSolverEngine {
             slot_key: parsed.slot_key,
             slot_id: meta.slot_id,
             ilvl: meta.ilvl,
-            quality: meta.quality,
+            quality: meta.actual_quality,
             sockets: meta.sockets,
             corrupted: meta.corrupted,
             slots: format!("P={p_cnt}/{max_p} (open={open_p}) | S={s_cnt}/{max_s} (open={open_s})"),

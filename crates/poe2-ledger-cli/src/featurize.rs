@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use poe2_craft_solver::{CraftSolverEngine, FeaturizeMode, N_FEATURES};
+use poe2_craft_solver::{CraftSolverEngine, FeaturizeMode};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufWriter, Write};
 use std::path::Path;
@@ -52,7 +52,8 @@ struct FeaturizeOutput<'a> {
     id: &'a str,
     slot: String,
     slot_id: u8,
-    features: [f64; N_FEATURES],
+    features: Vec<f64>,
+    feature_names: Vec<String>,
     q30_d: f64,
     q50_d: f64,
 }
@@ -85,6 +86,7 @@ pub fn featurize_jsonl_stream<R: BufRead, W: Write>(
                         slot: rep.slot,
                         slot_id: rep.slot_id,
                         features: rep.features,
+                        feature_names: rep.feature_names,
                         q30_d: rep.q30_d,
                         q50_d: rep.q50_d,
                     };
