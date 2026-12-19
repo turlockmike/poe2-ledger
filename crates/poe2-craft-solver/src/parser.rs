@@ -2371,10 +2371,10 @@ pub fn parsed_mod_to_token(
     if m.fractured {
         flags |= FLG_FRAC;
     }
-    if m.crafted || (fam_id == FAM_HORROR && (val >= 50 || low.contains("melee splash"))) {
+    if m.crafted || fam_id == FAM_HORROR {
         flags |= FLG_CRAFTED;
     }
-    if m.desecrated || veiled {
+    if m.desecrated || veiled || fam_id == FAM_DESEC_CB {
         flags |= FLG_DESEC;
     }
     if veiled {
@@ -3243,6 +3243,16 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let dyn_len = it.dynamic_mods.len().min(16);
     dynamic_mods[..dyn_len].copy_from_slice(&it.dynamic_mods[..dyn_len]);
 
+    let has_extra_crafted_cap = it
+        .runes
+        .iter()
+        .any(|r| r.to_ascii_lowercase().contains("additional crafted modifier"))
+        || it
+            .mods
+            .iter()
+            .any(|m| m.text.to_ascii_lowercase().contains("additional crafted modifier"));
+    let crafted_mod_cap = if has_extra_crafted_cap { 2 } else { 1 };
+
     let meta = ItemMeta {
         slot_id,
         base_es,
@@ -3274,6 +3284,8 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         slot_n_features: it
             .slot_n_features
             .max(crate::gbdt::N_BASE_FEATURES as u16),
+        fractured_item: it.fractured_item,
+        crafted_mod_cap,
     };
     (state, meta)
 }
@@ -3658,12 +3670,11 @@ pub fn build_visual_plan(
     fn pick_worst(side_slots: &[VisualModSlot]) -> Option<&VisualModSlot> {
         let mut cands: Vec<&VisualModSlot> = side_slots
             .iter()
-            .filter(|x| !x.empty && !x.fractured && !x.veiled)
+            .filter(|x| !x.empty && !x.fractured && !x.desecrated && !x.veiled)
             .collect();
         cands.sort_by_key(|x| {
             (
                 u8::from(x.keep),
-                u8::from(!x.desecrated),
                 u8::from(x.crafted),
                 x.val,
                 -(parse_tier_num(&x.tier, 9) as i16),
@@ -3686,7 +3697,13 @@ pub fn build_visual_plan(
         let mut cands: Vec<&VisualModSlot> = all_filled
             .iter()
             .copied()
-            .filter(|x| !x.fractured && !x.veiled && x.keep && parse_tier_num(&x.tier, 1) >= 2)
+            .filter(|x| {
+                !x.fractured
+                    && !x.desecrated
+                    && !x.veiled
+                    && x.keep
+                    && parse_tier_num(&x.tier, 1) >= 2
+            })
             .collect();
         cands.sort_by_key(|x| -(parse_tier_num(&x.tier, 1) as i16));
         cands.first().copied()
@@ -3944,9 +3961,19 @@ pub fn build_item_warnings(
     let (open_p, open_s) = root.open_ps(meta.slot_id);
     let cat = slot_category(meta.slot_id);
     let flg = root.flags_union();
-    let has_crafted = (flg & FLG_CRAFTED) != 0;
+    let crafted_cap = meta.crafted_mod_cap.max(1);
+    let crafted_cnt = (0..(root.len as usize))
+        .filter(|&i| (mod_flags(root.mods[i]) & FLG_CRAFTED) != 0)
+        .count() as u8;
+    let crafted_at_cap = crafted_cnt >= crafted_cap;
     let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
 
+    if meta.fractured_item && (flg & FLG_FRAC) == 0 {
+        warnings.push(
+            "Fractured Item detected from footer without per-mod (fractured) tag — Forgemarks, Bloodvials & Fracturing Orbs are blocked; paste with Ctrl+Alt+C for exact fractured-mod targeting."
+                .into(),
+        );
+    }
     if cat == CAT_JEWEL {
         warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark IS legal; Bloodvials, Desecration & Fracturing Orbs are NOT legal.".into());
     }
@@ -3959,8 +3986,10 @@ pub fn build_item_warnings(
             "Essence of Horror is ilvl 1 — DO NOT Omen of Whittling (it will delete Horror!)."
                 .into(),
         );
-    } else if has_crafted {
-        warnings.push("1 Crafted/Essence mod cap active — remove existing Crafted mod before applying another Essence.".into());
+    } else if crafted_at_cap {
+        warnings.push(format!(
+            "{crafted_cnt}/{crafted_cap} Crafted/Essence mod cap active — remove an existing Crafted mod before applying another Essence."
+        ));
     }
     if open_s == 0 && open_p > 0 {
         warnings.push(format!(
@@ -3973,7 +4002,7 @@ pub fn build_item_warnings(
         ));
     }
     if open_s == 0
-        && !has_crafted
+        && !crafted_at_cap
         && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
         && matches!(slot_key, "Boots (INT)" | "Gloves (INT)")
     {

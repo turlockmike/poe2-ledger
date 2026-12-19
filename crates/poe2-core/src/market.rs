@@ -1677,6 +1677,211 @@ fn append_mod_lines(
     }
 }
 
+struct ParsedTrade2ModEntry {
+    key: &'static str,
+    is_frac: bool,
+    is_desec: bool,
+    is_craft: bool,
+    mod_name: String,
+    tier_str: String,
+    has_mod_meta: bool,
+    lines: Vec<String>,
+}
+
+fn append_explicit_mod_sections(
+    sections: &mut Vec<Vec<String>>,
+    item: &serde_json::Value,
+) -> bool {
+    const KEYS: [&str; 4] = [
+        "fracturedMods",
+        "desecratedMods",
+        "craftedMods",
+        "explicitMods",
+    ];
+    let mut entries: Vec<ParsedTrade2ModEntry> = Vec::new();
+    let mut has_any_frac = false;
+
+    for key in KEYS {
+        let Some(arr) = item.get(key).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for m in arr {
+            let Some(raw) = extract_trade2_mod_str(m) else {
+                continue;
+            };
+            let cleaned_lines: Vec<String> = raw
+                .lines()
+                .map(clean_poe2_trade_markup)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if cleaned_lines.is_empty() {
+                continue;
+            }
+            let obj = m.as_object();
+            let flags = obj.and_then(|o| o.get("flags")).and_then(|v| v.as_object());
+            let dom = obj
+                .and_then(|o| o.get("domain"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let is_frac = key == "fracturedMods"
+                || dom.eq_ignore_ascii_case("fractured")
+                || flags
+                    .and_then(|f| f.get("fractured"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let is_desec = key == "desecratedMods"
+                || dom.eq_ignore_ascii_case("desecrated")
+                || flags
+                    .and_then(|f| f.get("desecrated"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let is_craft = key == "craftedMods"
+                || dom.eq_ignore_ascii_case("crafted")
+                || flags
+                    .and_then(|f| f.get("crafted"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            if is_frac {
+                has_any_frac = true;
+            }
+            let m0 = obj
+                .and_then(|o| o.get("mods"))
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_object());
+            let mod_name = m0
+                .and_then(|o| o.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let tier_str = m0
+                .and_then(|o| o.get("tier"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let has_mod_meta = m0.is_some() && (!tier_str.is_empty() || !mod_name.is_empty());
+
+            entries.push(ParsedTrade2ModEntry {
+                key,
+                is_frac,
+                is_desec,
+                is_craft,
+                mod_name,
+                tier_str,
+                has_mod_meta,
+                lines: cleaned_lines,
+            });
+        }
+    }
+
+    if entries.is_empty() {
+        return has_any_frac;
+    }
+
+    let any_has_mod_meta = entries.iter().any(|e| e.has_mod_meta);
+    if any_has_mod_meta {
+        // Group hybrid multi-line mods sharing (flags, name, tier) under one `{ ... }` header.
+        type GroupKey = (bool, bool, bool, String, String);
+        let mut grouped: Vec<(bool, bool, bool, String, String, Vec<String>)> = Vec::new();
+        let mut seen_group: HashMap<GroupKey, usize> = HashMap::new();
+
+        for e in entries {
+            let can_merge = !e.mod_name.is_empty() && !e.tier_str.is_empty();
+            let gkey = (
+                e.is_frac,
+                e.is_desec,
+                e.is_craft,
+                e.mod_name.clone(),
+                e.tier_str.clone(),
+            );
+            if can_merge && let Some(&idx) = seen_group.get(&gkey) {
+                grouped[idx].5.extend(e.lines);
+            } else {
+                if can_merge {
+                    seen_group.insert(gkey, grouped.len());
+                }
+                grouped.push((
+                    e.is_frac,
+                    e.is_desec,
+                    e.is_craft,
+                    e.mod_name,
+                    e.tier_str,
+                    e.lines,
+                ));
+            }
+        }
+
+        let mut out_lines = Vec::new();
+        for (is_frac, is_desec, is_craft, mod_name, tier_str, txts) in grouped {
+            let mut flag_words = Vec::new();
+            if is_frac {
+                flag_words.push("Fractured");
+            }
+            if is_desec {
+                flag_words.push("Desecrated");
+            }
+            if is_craft {
+                flag_words.push("Crafted");
+            }
+            let flag_prefix = if flag_words.is_empty() {
+                String::new()
+            } else {
+                format!("{} ", flag_words.join(" "))
+            };
+            let side = if tier_str.starts_with(['S', 's']) {
+                "Suffix"
+            } else if tier_str.starts_with(['P', 'p']) {
+                "Prefix"
+            } else if mod_name.to_ascii_lowercase().starts_with("of ") {
+                "Suffix"
+            } else {
+                "Prefix"
+            };
+            let digits: String = tier_str.chars().filter(|c| c.is_ascii_digit()).collect();
+            let tier_num = digits.parse::<u8>().unwrap_or(0);
+            if tier_num > 0 {
+                out_lines.push(format!(
+                    "{{ {flag_prefix}{side} Modifier \"{mod_name}\" (Tier: {tier_num}) }}"
+                ));
+            } else {
+                out_lines.push(format!("{{ {flag_prefix}{side} Modifier \"{mod_name}\" }}"));
+            }
+            out_lines.extend(txts);
+        }
+        if !out_lines.is_empty() {
+            sections.push(out_lines);
+        }
+    } else {
+        // Fallback: preserve bucket sections and append `(fractured)` / `(desecrated)` / `(crafted)`
+        // from JSON key, `domain`, or `flags` when `mods[]` metadata is absent.
+        for key in KEYS {
+            let mut lines = Vec::new();
+            for e in entries.iter().filter(|e| e.key == key) {
+                for line in &e.lines {
+                    let mut out = line.clone();
+                    if e.is_frac && !out.contains("(fractured)") {
+                        out.push_str(" (fractured)");
+                    }
+                    if e.is_desec && !out.contains("(desecrated)") {
+                        out.push_str(" (desecrated)");
+                    }
+                    if e.is_craft && !out.contains("(crafted)") {
+                        out.push_str(" (crafted)");
+                    }
+                    lines.push(out);
+                }
+            }
+            if !lines.is_empty() {
+                sections.push(lines);
+            }
+        }
+    }
+
+    has_any_frac
+}
+
 /// Convert a GGG Trade2 `result[i].item` JSON object into canonical PoE2 item text
 /// compatible with `poe2_craft_solver::parse_poe2_item` and the Craft Lab UI.
 pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
@@ -1752,17 +1957,15 @@ pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
     append_mod_lines(&mut sections, item, "enchantMods", Some("(enchant)"));
     append_mod_lines(&mut sections, item, "implicitMods", Some("(implicit)"));
     append_mod_lines(&mut sections, item, "runeMods", Some("(rune)"));
-    append_mod_lines(&mut sections, item, "fracturedMods", Some("(fractured)"));
-    append_mod_lines(&mut sections, item, "desecratedMods", Some("(desecrated)"));
-    append_mod_lines(&mut sections, item, "craftedMods", Some("(crafted)"));
-    append_mod_lines(&mut sections, item, "explicitMods", None);
+    let has_any_frac_mod = append_explicit_mod_sections(&mut sections, item);
 
     // 6) Footer flags
     let mut footer = Vec::new();
-    if item
-        .get("fractured")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+    if has_any_frac_mod
+        || item
+            .get("fractured")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     {
         footer.push("Fractured Item".to_string());
     }
@@ -1772,6 +1975,16 @@ pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
         .unwrap_or(false)
     {
         footer.push("Corrupted".to_string());
+    }
+    if item
+        .get("duplicated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        footer.push("Mirrored".to_string());
+    }
+    if item.get("identified").and_then(|v| v.as_bool()) == Some(false) {
+        footer.push("Unidentified".to_string());
     }
     if !footer.is_empty() {
         sections.push(footer);
@@ -2290,5 +2503,143 @@ mod rate_state_tests {
             parsed.mods.len(),
             parsed.mods
         );
+    }
+
+    #[test]
+    fn agony_dome_trade2_json_preserves_domain_flags_mods_and_blocks_essence_of_hysteria() {
+        let agony_dome = serde_json::json!({
+            "ilvl": 82,
+            "frameType": 2,
+            "rarity": "Rare",
+            "name": "Agony Dome",
+            "typeLine": "Ancestral Tiara",
+            "baseType": "Ancestral Tiara",
+            "fractured": true,
+            "corrupted": false,
+            "identified": true,
+            "duplicated": false,
+            "sockets": [{ "group": 0 }],
+            "properties": [
+                { "name": "Quality", "values": [["+20%", 1]] },
+                { "name": "Energy Shield", "values": [["412", 1]] }
+            ],
+            "explicitMods": [
+                {
+                    "description": "+2 to Level of all Minion Skills",
+                    "domain": "fractured",
+                    "flags": { "fractured": true },
+                    "mods": [{ "name": "of the Necromancer", "tier": "S1" }]
+                },
+                {
+                    "description": "95% increased Energy Shield",
+                    "domain": "explicit",
+                    "flags": {},
+                    "mods": [{ "name": "Unassailable", "tier": "P1" }]
+                },
+                {
+                    "description": "38% increased Energy Shield",
+                    "domain": "explicit",
+                    "flags": {},
+                    "mods": [{ "name": "Seraphim's", "tier": "P2" }]
+                },
+                {
+                    "description": "+24 to maximum Stun Threshold",
+                    "domain": "explicit",
+                    "flags": {},
+                    "mods": [{ "name": "Seraphim's", "tier": "P2" }]
+                },
+                {
+                    "description": "+25% to Chaos Resistance",
+                    "domain": "desecrated",
+                    "flags": { "desecrated": true },
+                    "mods": [{ "name": "of the Abyss", "tier": "S1" }]
+                },
+                {
+                    "description": "30% increased Effect of Socketed Augments",
+                    "domain": "crafted",
+                    "flags": { "crafted": true },
+                    "mods": [{ "name": "of Hysteria", "tier": "S1" }]
+                }
+            ],
+            "extended": { "category": "armour", "subcategories": ["helmet"] }
+        });
+
+        let txt = format_trade2_item_text(&agony_dome);
+        assert!(
+            txt.contains(r#"{ Fractured Suffix Modifier "of the Necromancer" (Tier: 1) }"#),
+            "txt:\n{txt}"
+        );
+        assert!(
+            txt.contains(r#"{ Desecrated Suffix Modifier "of the Abyss" (Tier: 1) }"#),
+            "txt:\n{txt}"
+        );
+        assert!(
+            txt.contains(r#"{ Crafted Suffix Modifier "of Hysteria" (Tier: 1) }"#),
+            "txt:\n{txt}"
+        );
+        // Hybrid lines sharing ("Seraphim's", "P2") must be grouped under ONE header
+        assert_eq!(
+            txt.matches(r#"{ Prefix Modifier "Seraphim's" (Tier: 2) }"#).count(),
+            1,
+            "hybrid mod must emit exactly 1 header:\n{txt}"
+        );
+        assert!(txt.contains("Fractured Item"), "txt:\n{txt}");
+        assert!(!txt.contains("Mirrored"));
+        assert!(!txt.contains("Unidentified"));
+        assert!(!poe2_merchant::is_corrupted_item_text(&txt));
+
+        // Round-trip through solver: Essence of Hysteria (ACT_ESSENCE_RARE), Forgemarks, Bloodvials,
+        // and Fracturing Orb must ALL be blocked!
+        let pdb = poe2_craft_solver::Poe2Db::empty();
+        let parsed = poe2_craft_solver::parse_poe2_item(&txt, &pdb).expect("parse Agony Dome");
+        let (st, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+        assert!(meta.fractured_item);
+        assert_ne!(st.flags_union() & poe2_craft_solver::state::FLG_FRAC, 0);
+        assert_ne!(st.flags_union() & poe2_craft_solver::state::FLG_CRAFTED, 0);
+        assert_ne!(st.flags_union() & poe2_craft_solver::state::FLG_DESEC, 0);
+
+        let pr = poe2_craft_solver::SolverPrices::test_fixture()
+            .with_price("Essence of Hysteria", 45.0)
+            .with_price("Perfect Essence of Electricity", 15.0)
+            .with_price("Omen of Dextral Crystallisation", 10.0)
+            .with_price("Omen of Sinistral Crystallisation", 10.0);
+        let mut acts = Vec::new();
+        poe2_craft_solver::solver::legal_actions_with_pools(&st, &meta, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == poe2_craft_solver::solver::ACT_ESSENCE_RARE),
+            "Agony Dome already has a Crafted mod -> Essence of Hysteria / Perfect Essences must be BLOCKED"
+        );
+        assert!(
+            !acts.iter().any(|a| matches!(
+                a.kind,
+                poe2_craft_solver::solver::ACT_HIDE_35
+                    | poe2_craft_solver::solver::ACT_HIDE_50
+                    | poe2_craft_solver::solver::ACT_HIDE_S_35
+                    | poe2_craft_solver::solver::ACT_ELDRA
+                    | poe2_craft_solver::solver::ACT_UPGRADE_FM
+                    | poe2_craft_solver::solver::ACT_FRACTURE
+            )),
+            "Agony Dome is Fractured -> Forgemarks, Bloodvials & Fracturing Orb must be BLOCKED"
+        );
+
+        // Verify duplicated -> Mirrored and identified: false -> Unidentified footers
+        let mirrored_unid = serde_json::json!({
+            "ilvl": 82,
+            "frameType": 2,
+            "rarity": "Rare",
+            "name": "Mirror Crown",
+            "typeLine": "Ancestral Tiara",
+            "baseType": "Ancestral Tiara",
+            "duplicated": true,
+            "identified": false,
+            "extended": { "category": "armour", "subcategories": ["helmet"] }
+        });
+        let m_txt = format_trade2_item_text(&mirrored_unid);
+        assert!(m_txt.contains("Mirrored"), "m_txt:\n{m_txt}");
+        assert!(m_txt.contains("Unidentified"), "m_txt:\n{m_txt}");
+
+        // Verify stale cached fractured text without any `(fractured)` or `{ Fractured` tag is flagged
+        let stale_frac = "Item Class: Helmets\nRarity: Rare\nAgony Dome\nAncestral Tiara\n--------\nItem Level: 82\n--------\n+2 to Level of all Minion Skills\n--------\nFractured Item";
+        assert!(poe2_merchant::is_corrupted_item_text(stale_frac));
     }
 }

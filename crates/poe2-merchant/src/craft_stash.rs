@@ -35,6 +35,15 @@ pub fn is_corrupted_item_text(text: &str) -> bool {
     {
         return true;
     }
+    // Stale Trade2 fractured items cached before domain/flags preservation have a `Fractured Item`
+    // footer without any per-mod `(fractured)` or `{ Fractured` marker and must re-fetch.
+    let has_fractured_footer = trimmed.lines().any(|l| l.trim() == "Fractured Item");
+    if has_fractured_footer
+        && !trimmed.contains("(fractured)")
+        && !trimmed.contains("{ Fractured")
+    {
+        return true;
+    }
     // Magic items always carry 1-2 explicit/implicit mods; if no non-footer section follows
     // `Item Level:`, the Trade2 serializer dropped object-format mod lines and must re-fetch.
     if trimmed.contains("Rarity: Magic") {

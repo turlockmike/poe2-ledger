@@ -1522,8 +1522,12 @@ pub fn legal_actions_with_pools(
     let flg = st.flags_union();
     let has_veiled = (flg & FLG_VEILED) != 0;
     let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
-    let fractured = (flg & FLG_FRAC) != 0;
-    let has_crafted = (flg & FLG_CRAFTED) != 0;
+    let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
+    let crafted_cap = meta.crafted_mod_cap.max(1);
+    let crafted_cnt = (0..(st.len as usize))
+        .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
+        .count() as u8;
+    let can_add_crafted = crafted_cnt < crafted_cap;
     let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
     let cpd = pr.effective_cpd();
     let caps = resolve_caps(meta, pools);
@@ -1559,7 +1563,7 @@ pub fn legal_actions_with_pools(
 
     // 0b. Magic-Item Base Crafting (data-driven Greater Essences from poe2db_1_0.json + Augment + Regal)
     if st.is_magic() {
-        if !has_crafted {
+        if can_add_crafted {
             for (idx, ge) in caps.essences.iter().enumerate() {
                 if !ge.is_greater || idx > i8::MAX as usize {
                     continue;
@@ -1784,8 +1788,8 @@ pub fn legal_actions_with_pools(
     }
 
     // 4. 100% Data-Driven Greater & Perfect Essences / Alloys from `poe2db_1_0.json`
-    //    (respects 1-Crafted-mod cap `FLG_CRAFTED`, fractured immunity, and Crystallisation side-strip).
-    if !has_crafted && !caps.essences.is_empty() {
+    //    (respects crafted_mod_cap `FLG_CRAFTED`, fractured immunity, and Crystallisation side-strip).
+    if can_add_crafted && !caps.essences.is_empty() {
         let mut unfrac_p = 0u8;
         let mut unfrac_s = 0u8;
         for i in 0..(st.len as usize) {
@@ -1861,7 +1865,6 @@ pub fn legal_actions_with_pools(
         let has_bv_slot = caps.bloodmark_count > 0 && meta.ilvl >= bv_min_ilvl && !bv_nm.is_empty();
 
         let mut dead_s_idx: i8 = -1;
-        let mut dead_s_is_desec = false;
         let mut has_bv_veil = false;
         let mut dead_p_idx: i8 = -1;
         for i in 0..(st.len as usize) {
@@ -1872,16 +1875,13 @@ pub fn legal_actions_with_pools(
             }
             if mod_side(m) == 1 {
                 if !mod_is_good_for_slot(m, meta.slot_id)
-                    && (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                    && (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                    && dead_s_idx < 0
                 {
-                    let is_d = (mf & FLG_DESEC) != 0;
-                    if dead_s_idx < 0 || (is_d && !dead_s_is_desec) {
-                        dead_s_idx = i as i8;
-                        dead_s_is_desec = is_d;
-                    }
+                    dead_s_idx = i as i8;
                 }
             } else if !mod_is_good_for_slot(m, meta.slot_id)
-                && (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                && (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
                 && dead_p_idx < 0
             {
                 dead_p_idx = i as i8;
@@ -1939,7 +1939,7 @@ pub fn legal_actions_with_pools(
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
                 let mf = mod_flags(m);
-                if (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
                     && mod_is_good_for_slot(m, meta.slot_id)
                     && mod_tier(m) >= 2
                 {
@@ -4433,8 +4433,13 @@ pub fn compute_legal_moves(
     let (p_cnt, s_cnt) = st.count_ps();
     let (max_p, max_s) = slot_max_ps(meta.slot_id);
     let flg = st.flags_union();
-    let has_crafted = (flg & FLG_CRAFTED) != 0;
-    let has_fractured = (flg & FLG_FRAC) != 0;
+    let crafted_cap = meta.crafted_mod_cap.max(1);
+    let crafted_cnt = (0..(st.len as usize))
+        .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
+        .count() as u8;
+    let has_crafted = crafted_cnt > 0;
+    let crafted_at_cap = crafted_cnt >= crafted_cap;
+    let has_fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
     let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
     let has_veiled = (flg & FLG_VEILED) != 0;
     let finishing_cost = compute_finishing_cost(meta, pr);
@@ -4533,10 +4538,12 @@ pub fn compute_legal_moves(
                 ),
             );
         }
-        if has_crafted {
+        if crafted_at_cap {
             push_reason(
                 "Greater Essences",
-                "Crafted cap 1/1 reached — item already has a Crafted/Essence modifier".into(),
+                format!(
+                    "Crafted cap {crafted_cnt}/{crafted_cap} reached — item already has maximum Crafted/Essence modifiers"
+                ),
             );
         }
         push_reason(
@@ -4553,10 +4560,12 @@ pub fn compute_legal_moves(
             "Greater Essences",
             "Greater Essences are Magic -> Rare ONLY (never legal on Rare items)".into(),
         );
-        if has_crafted {
+        if crafted_at_cap {
             push_reason(
                 "Perfect Essences / Corrupted Essences / Alloys",
-                "Crafted cap 1/1 reached (requires Crafted: No unless Astrid's Creativity is socketed)".into(),
+                format!(
+                    "Crafted cap {crafted_cnt}/{crafted_cap} reached (requires Crafted: No unless Astrid's Creativity is socketed)"
+                ),
             );
         }
         if has_fractured {
@@ -5411,5 +5420,188 @@ mod tests {
         // Exact midpoint of (140-159) = 150, NOT 100 * 1.18 = 118!
         assert_eq!(mod_val(upgraded), 150);
         assert_ne!(mod_flags(upgraded) & FLG_FRAC, 0);
+    }
+
+    #[test]
+    fn test_plain_ctrl_c_fractured_footer_blocks_forgemarks_bloodvials_and_fracture() {
+        let txt = "Item Class: Boots\n\
+Rarity: Rare\n\
+Doom Stride\n\
+Sekhema Sandals\n\
+--------\n\
+Energy Shield: 220 (augmented)\n\
+Item Level: 82\n\
+--------\n\
+35% increased Movement Speed\n\
+80% increased Energy Shield\n\
++12 to Accuracy Rating\n\
++18% to Fire Resistance\n\
+--------\n\
+Fractured Item\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let parsed = crate::parser::parse_poe2_item(txt, &pdb).expect("parse plain fractured boots");
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        assert!(meta.fractured_item, "Fractured Item footer must set meta.fractured_item");
+        assert_eq!(st.flags_union() & FLG_FRAC, 0, "plain Ctrl+C has no per-mod FLG_FRAC");
+
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, None, &mut acts);
+        for a in &acts {
+            assert!(
+                !matches!(
+                    a.kind,
+                    ACT_HIDE_35
+                        | ACT_HIDE_50
+                        | ACT_HIDE_S_35
+                        | ACT_ELDRA
+                        | ACT_UPGRADE_FM
+                        | ACT_FRACTURE
+                ),
+                "plain Ctrl+C Fractured Item must block Forgemarks/Bloodvials/Fracture, got kind={}",
+                action_kind_str(a.kind)
+            );
+        }
+
+        let warnings =
+            crate::parser::build_item_warnings(&parsed.slot_key, &st, &meta, 220, 220, &pr, 0);
+        assert!(
+            warnings.iter().any(|w| w.contains("Ctrl+Alt+C")),
+            "expected Ctrl+Alt+C warning for footer-only fractured item: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn test_astrids_creativity_allows_two_crafted_mods_and_blocks_third() {
+        let base_1_crafted = "Item Class: Boots\n\
+Rarity: Rare\n\
+Crafted Stride\n\
+Sekhema Sandals\n\
+--------\n\
+Energy Shield: 220 (augmented)\n\
+Sockets: S S\n\
+Item Level: 82\n\
+--------\n\
+Can have 1 additional Crafted Modifier (rune)\n\
+--------\n\
+{ Prefix Modifier \"Hellion's\" (Tier: 1) }\n\
+35% increased Movement Speed\n\
+{ Crafted Suffix Modifier \"of Horror\" (Tier: 1) }\n\
+60% increased Effect of Socketed Items\n\
+{ Suffix Modifier \"of the Fox\" (Tier: 4) }\n\
++14 to Dexterity\n\
+{ Suffix Modifier \"of the Newt\" (Tier: 5) }\n\
+Regenerate 6 Life per second\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let p1 = crate::parser::parse_poe2_item(base_1_crafted, &pdb).expect("parse astrid 1 crafted");
+        let (st1, meta1) = crate::parser::state_from_parsed(&p1);
+        assert_eq!(meta1.crafted_mod_cap, 2, "Astrid's Creativity must raise crafted_mod_cap to 2");
+
+        let mut pools = ModPools {
+            caps: SlotCapabilities::fallback(SLOT_BOOTS, Some("Boots (INT)")),
+            ..ModPools::default()
+        };
+        pools.caps.essences.push(EssenceEntry {
+            name: "Perfect Essence of Electricity".into(),
+            side: 1,
+            fam: FAM_GOOD_RES_T1,
+            tier: 1,
+            ilvl: 75,
+            val: 42,
+            is_greater: false,
+            is_perfect: true,
+            is_alloy: false,
+            mod_text: "+42% to Lightning Resistance".into(),
+        });
+        let pr = SolverPrices::test_fixture()
+            .with_price("Perfect Essence of Electricity", 12.0)
+            .with_price("Omen of Dextral Crystallisation", 8.0);
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st1, &meta1, &pr, Some(&pools), &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+            "Astrid's Creativity with 1 crafted mod must allow a 2nd Perfect Essence"
+        );
+
+        // Now add a 2nd crafted mod -> 3rd crafted mod must be BLOCKED!
+        let base_2_crafted = format!(
+            "{base_1_crafted}{{ Crafted Prefix Modifier \"of Speed\" (Tier: 1) }}\n+40 to maximum Energy Shield\n"
+        );
+        let p2 = crate::parser::parse_poe2_item(&base_2_crafted, &pdb).expect("parse astrid 2 crafted");
+        let (st2, meta2) = crate::parser::state_from_parsed(&p2);
+        assert_eq!(meta2.crafted_mod_cap, 2);
+        legal_actions_with_pools(&st2, &meta2, &pr, Some(&pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+            "Astrid's Creativity with 2/2 crafted mods must block a 3rd Essence"
+        );
+    }
+
+    #[test]
+    fn test_forgemark_and_bloodvial_exclude_desecrated_targets() {
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+
+        // 1) Dead prefix and dead suffix are BOTH desecrated -> Forgemarks & Bloodvials must be blocked
+        let st_desec_dead = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(0, FAM_DEAD_P, 5, 20, 10, FLG_DESEC),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+            pack_mod(1, FAM_DEAD_S, 5, 20, 10, FLG_DESEC),
+        ]);
+        let meta82 = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&st_desec_dead, &meta82, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(
+                a.kind,
+                ACT_ELDRA | ACT_HIDE_S_35 | ACT_HIDE_35 | ACT_HIDE_50
+            )),
+            "Forgemarks and Bloodvials must refuse FLG_DESEC targets"
+        );
+
+        // 2) ilvl <= 35 Upgrading Forgemark must also refuse FLG_DESEC targets
+        let st_desec_upg = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 2, 30, 100, FLG_DESEC)]);
+        let meta35 = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 35,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&st_desec_upg, &meta35, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+            "Upgrading Forgemark must refuse FLG_DESEC targets"
+        );
+    }
+
+    #[test]
+    fn test_plain_ctrl_c_sovereign_alloy_and_desec_cb_set_flags() {
+        let txt = "Item Class: Boots\n\
+Rarity: Rare\n\
+Alloy Stride\n\
+Sekhema Sandals\n\
+--------\n\
+Energy Shield: 200 (augmented)\n\
+Item Level: 82\n\
+--------\n\
+35% increased Movement Speed\n\
+25% increased Effect of Socketed Augments\n\
+Corrupted Blood cannot be inflicted on you\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let parsed = crate::parser::parse_poe2_item(txt, &pdb).expect("parse plain alloy boots");
+        let (st, _) = crate::parser::state_from_parsed(&parsed);
+        assert_ne!(
+            st.flags_union() & FLG_CRAFTED,
+            0,
+            "25% Sovereign Alloy (FAM_HORROR) must set FLG_CRAFTED even on plain Ctrl+C"
+        );
+        assert_ne!(
+            st.flags_union() & FLG_DESEC,
+            0,
+            "Desecrated-exclusive FAM_DESEC_CB mod must set FLG_DESEC even on plain Ctrl+C"
+        );
     }
 }

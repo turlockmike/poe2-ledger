@@ -355,7 +355,8 @@ pub fn classify_merchant_item(
                 ),
             )
         }
-    } else if opt_ev_d - model_d >= 1.5
+    } else if opt_ev_d >= ask_div * 1.05
+        && opt_ev_d - model_d >= 1.5
         && !top_kind.eq_ignore_ascii_case("STOP")
         && !top_kind.eq_ignore_ascii_case("VENDOR")
         && !craft_tip.is_empty()
@@ -608,6 +609,47 @@ pub fn evaluate_merchant_entries(
 /// 4. Applies PoE2 1.0 repricing rules (including the `age_h < 12.0` HOLD cap), auto-detects
 ///    12×12 vs 24×24 quad grids, preserves `reprice_done.json`, and atomically writes
 ///    `reprice_sheet.json`.
+const MERCHANT_ITEM_CACHE_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct MerchantItemCacheFile {
+    schema_version: u32,
+    entries: HashMap<String, TradeMerchantEntry>,
+}
+
+fn load_merchant_item_cache(
+    path: &Path,
+    from_cache_only: bool,
+) -> HashMap<String, TradeMerchantEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    if let Ok(file) = serde_json::from_str::<MerchantItemCacheFile>(&raw) {
+        if file.schema_version == MERCHANT_ITEM_CACHE_SCHEMA_VERSION {
+            let mut entries = file.entries;
+            if !from_cache_only {
+                entries.retain(|_, e| !poe2_merchant::is_corrupted_item_text(&e.item_text));
+            }
+            return entries;
+        }
+        if from_cache_only {
+            return file.entries;
+        }
+        eprintln!(
+            "[merchant] invalidating stale merchant_item_cache.json (schema v{} != v{}) for clean re-fetch",
+            file.schema_version, MERCHANT_ITEM_CACHE_SCHEMA_VERSION
+        );
+        return HashMap::new();
+    }
+    if from_cache_only {
+        return serde_json::from_str(&raw).unwrap_or_default();
+    }
+    eprintln!(
+        "[merchant] invalidating legacy v1 merchant_item_cache.json for clean Trade2 mod-flag re-fetch"
+    );
+    HashMap::new()
+}
+
 pub fn run_merchant_reprice_scan(
     opts: &MerchantScanOptions,
     trade: Option<&TradeClient>,
@@ -630,11 +672,7 @@ pub fn run_merchant_reprice_scan(
 
     let item_cache_path =
         league_state_dir(&opts.state_dir, &opts.league).join("merchant_item_cache.json");
-    let mut item_cache: HashMap<String, TradeMerchantEntry> =
-        std::fs::read_to_string(&item_cache_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+    let mut item_cache = load_merchant_item_cache(&item_cache_path, opts.from_cache_only);
 
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
@@ -673,10 +711,14 @@ pub fn run_merchant_reprice_scan(
             )
             .context("Trade2 Merchant Tab scan failed")?;
 
-        // Retain live listing IDs + persist disk cache atomically so unchanged listings skip /fetch.
+        // Retain live listing IDs + persist schema-v2 disk cache atomically so unchanged listings skip /fetch.
         let active_ids: HashSet<&str> = fetched.iter().map(|e| e.id.as_str()).collect();
         item_cache.retain(|k, _| active_ids.contains(k.as_str()));
-        if let Ok(bytes) = serde_json::to_vec(&item_cache) {
+        let cache_file = MerchantItemCacheFile {
+            schema_version: MERCHANT_ITEM_CACHE_SCHEMA_VERSION,
+            entries: item_cache,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&cache_file) {
             let _ = atomic_write_bytes(&item_cache_path, &bytes);
         }
         fetched
@@ -1231,5 +1273,28 @@ mod tests {
         assert!(disk_sheet.done_set().contains("m-quad"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reprice_craft_action_blocked_when_opt_ev_below_ask_div() {
+        let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Listed at 16d (fresh 2h), model 4.0d, opt_ev 6.64d (gain 2.64d >= 1.5d, but 6.64 < 16*1.05):
+        // must NOT recommend pulling a 16d listing to craft it into a 6.64d item!
+        let e_high = make_merchant_entry("agony-16d", "2+d", 0, 0, 16.0, "divine", "2026-12-18T16:00:00Z");
+        let r_low_ev = make_solve_report(4.0, "ESSENCE_RARE", "Essence of Hysteria", 6.64);
+        let item_high = classify_merchant_item(&e_high, Some(&r_low_ev), now, 25.0, 200.0);
+        assert_ne!(
+            item_high.parsed_action(),
+            RepriceAction::Craft,
+            "must never recommend Craft when opt_ev_d (6.64d) < ask_div * 1.05 (16.8d)"
+        );
+
+        // Listed at 5d (fresh 2h), model 4.5d, opt_ev 7.0d (>= 5.25d and gain 2.5d >= 1.5d): Craft IS legal
+        let e_good = make_merchant_entry("good-5d", "2+d", 2, 0, 5.0, "divine", "2026-12-18T16:00:00Z");
+        let r_good_ev = make_solve_report(4.5, "HIDE_35", "Incurable Hide", 7.0);
+        let item_good = classify_merchant_item(&e_good, Some(&r_good_ev), now, 25.0, 200.0);
+        assert_eq!(item_good.parsed_action(), RepriceAction::Craft);
     }
 }

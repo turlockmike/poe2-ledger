@@ -956,6 +956,14 @@ pub struct ItemMeta {
     /// Total feature count for this item's canonical slot schema (`>= N_BASE_FEATURES`).
     #[serde(default)]
     pub slot_n_features: u16,
+    /// True when the item carries the `Fractured Item` footer (even if a plain `Ctrl+C` paste
+    /// omitted per-mod `(fractured)` tags).
+    #[serde(default)]
+    pub fractured_item: bool,
+    /// Maximum simultaneous Crafted/Essence/Alloy modifiers allowed (`1` by default, `2` when
+    /// `Astrid's Creativity` or an "additional crafted modifier" mod is present; `0` means `1`).
+    #[serde(default)]
+    pub crafted_mod_cap: u8,
 }
 
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.
