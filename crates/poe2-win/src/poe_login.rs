@@ -348,24 +348,53 @@ fn http_get_loopback(port: u16, path: &str) -> Result<String> {
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
 
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let header_end = find_header_end(&raw).ok_or_else(|| anyhow!("incomplete HTTP response"))?;
-    let headers_str = String::from_utf8_lossy(&raw[..header_end]);
-    let body = &raw[header_end + 4..];
-
-    let is_chunked = headers_str
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding: chunked"));
-    if is_chunked {
-        decode_chunked_body(body)
-    } else {
-        Ok(String::from_utf8_lossy(body).into_owned())
+    // Read HTTP headers byte-by-byte so we honor Content-Length without blocking on
+    // keep-alive servers (Chromium/Edge CDP ignores `Connection: close` on /json/list).
+    let mut hdr_raw = Vec::with_capacity(512);
+    let mut b = [0u8; 1];
+    loop {
+        stream.read_exact(&mut b)?;
+        hdr_raw.push(b[0]);
+        if hdr_raw.ends_with(b"\r\n\r\n") {
+            break;
+        }
+        if hdr_raw.len() > 32 * 1024 {
+            bail!("loopback HTTP response header too large");
+        }
     }
-}
+    let headers_str = String::from_utf8_lossy(&hdr_raw);
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in headers_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vl = v.trim();
+            if kl == "content-length" {
+                content_len = vl.parse::<usize>().ok();
+            } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+        }
+    }
 
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
+    if let Some(len) = content_len {
+        if len > MAX_WS_PAYLOAD_BYTES {
+            bail!("loopback HTTP body too large ({len} bytes)");
+        }
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            stream.read_exact(&mut body)?;
+        }
+        return Ok(String::from_utf8_lossy(&body).into_owned());
+    }
+
+    let mut body = Vec::new();
+    let _ = stream.read_to_end(&mut body);
+    if is_chunked {
+        decode_chunked_body(&body)
+    } else {
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
 }
 
 fn decode_chunked_body(mut data: &[u8]) -> Result<String> {
