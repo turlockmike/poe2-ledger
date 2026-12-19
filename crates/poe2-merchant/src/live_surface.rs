@@ -2551,6 +2551,35 @@ impl LiveSurfaceValuator {
             }
         }
 
+        // 4c. Low-ES / 1-socket Horror clamp: Horror scales socketed Iron Runes and does NOT
+        // command high-ES pure-ES Horror stratum prices on 0-ES-prefix Life/Mana boots (<150 ES)
+        // or 1-socket boots (e.g. Eagle Road 118 ES 30% MS Life/Mana).
+        if s.has_horror {
+            if s.proj_es < 150.0 {
+                let t = ((s.proj_es - 95.0) / 55.0).clamp(0.15, 1.0);
+                let atten = t * t;
+                q_fast *= atten;
+                q_fair *= atten;
+            }
+            if socks < 2 {
+                let nh_key = StratumKey {
+                    sockets: socks,
+                    ms_tier: s.ms_tier,
+                    has_horror: false,
+                    minion_skills: 0,
+                    spell_skills: 0,
+                };
+                if let Some((_, nh_fair)) = self.eval_in_stratum(nh_key, s.proj_es, s.eff_res) {
+                    let cap = nh_fair * 1.05;
+                    if q_fair > cap {
+                        let scale = cap / q_fair.max(1e-6);
+                        q_fair = cap;
+                        q_fast *= scale;
+                    }
+                }
+            }
+        }
+
         // 5. Clean unfractured, uncrafted 2S i82+ base floor
         if is_clean_base && self.clean_base_floor_div > 0.0 {
             let _ = st.is_magic();
@@ -2621,6 +2650,15 @@ impl LiveSurfaceValuator {
             self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
                 .unwrap_or((0.0, 0.0))
         };
+
+        // Low-ES Horror clamp on Gloves: the warmed 2S Horror stratum starts around 220+ ES,
+        // so low-ES (<220 ES) Horror gloves must not extrapolate onto 250-350 ES Horror comps.
+        if s.has_horror && s.proj_es < 220.0 {
+            let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
+            let atten = t * t;
+            q_fast *= atten;
+            q_fair *= atten;
+        }
 
         // Crafted-without-Horror permanent lockout penalty on 2S Gloves (blocks Essence of Horror!)
         if socks >= 2 && !s.has_horror && s.crafted {

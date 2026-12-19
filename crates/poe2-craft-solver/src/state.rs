@@ -1298,7 +1298,30 @@ pub fn build_feature_vec_into(
         }
     }
     out[13] = meta.charm_slots as f64;
-    out[25] = if has_horror { 1.0 } else { 0.0 };
+    // On Armour slots (Boots/Gloves/Helmet/Chest), Essence of Horror (60% Augment Effect)
+    // only commands the high-ES Horror market premium on 2+ socket items with real ES
+    // (never on 1-socket or 0-ES-prefix Life/Mana boots like Eagle Road 118 ES).
+    let horror_effective = if has_horror
+        && matches!(
+            meta.slot_id,
+            SLOT_BOOTS | SLOT_GLOVES | SLOT_HELMET | SLOT_BODY
+        )
+    {
+        let eff_socks = if matches!(mode, FeaturizeMode::Actual) {
+            meta.actual_sockets
+        } else {
+            meta.sockets
+        };
+        let min_es = if matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
+            150.0
+        } else {
+            240.0
+        };
+        eff_socks >= 2 && out[0] >= min_es
+    } else {
+        has_horror
+    };
+    out[25] = if horror_effective { 1.0 } else { 0.0 };
 
     let n = st.len as usize;
     for i in 0..n {
