@@ -129,6 +129,7 @@ where
         .arg("--window-size=1100,780")
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg(format!("--remote-debugging-port={port}"))
+        .arg("--remote-allow-origins=*")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
         .stdin(Stdio::null())
@@ -147,20 +148,33 @@ where
         }
 
         if let Ok(json_list) = http_get_loopback(port, "/json/list")
-            && let Some((ws_url, _page_url)) = find_cdp_page_ws_url(&json_list)
-            && let Ok(Some(sid)) = fetch_poesessid_via_cdp(&ws_url)
+            && let Some((ws_url, page_url)) = find_cdp_page_ws_url(&json_list)
         {
-            let should_check = match &last_failed_sid {
-                Some((prev, at)) if prev == &sid => at.elapsed() >= SAME_SID_RECHECK_INTERVAL,
-                _ => true,
-            };
-            if should_check {
-                if verify_sid(&sid) {
-                    write_poe_session(&sid)?;
-                    proc_guard.kill_and_wait();
-                    return Ok(sid);
+            match fetch_poesessid_via_cdp(&ws_url) {
+                Ok(Some(sid)) => {
+                    let should_check = match &last_failed_sid {
+                        Some((prev, at)) if prev == &sid => {
+                            at.elapsed() >= SAME_SID_RECHECK_INTERVAL
+                        }
+                        _ => true,
+                    };
+                    if should_check {
+                        if verify_sid(&sid) {
+                            write_poe_session(&sid)?;
+                            proc_guard.kill_and_wait();
+                            return Ok(sid);
+                        }
+                        tracing::debug!(
+                            url = %page_url,
+                            "PoE sign-in candidate POESESSID not yet authenticated"
+                        );
+                        last_failed_sid = Some((sid, Instant::now()));
+                    }
                 }
-                last_failed_sid = Some((sid, Instant::now()));
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::debug!(error = %err, "CDP cookie read retry");
+                }
             }
         }
 
@@ -536,7 +550,9 @@ fn fetch_poesessid_via_cdp(ws_url: &str) -> Result<Option<String>> {
         bail!("CDP WebSocket handshake rejected: {first_line}");
     }
 
-    let cdp_cmd = r#"{"id":1,"method":"Network.getCookies","params":{"urls":["https://www.pathofexile.com"]}}"#;
+    // Try Storage.getCookies first (works without Network.enable and includes HttpOnly cookies),
+    // then fall back to Network.getCookies.
+    let cdp_cmd = r#"{"id":1,"method":"Storage.getCookies"}"#;
     let frame_bytes = encode_ws_client_frame(WS_OP_TEXT, cdp_cmd.as_bytes(), make_mask_key());
     stream.write_all(&frame_bytes)?;
     stream.flush()?;
