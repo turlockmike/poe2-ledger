@@ -19,7 +19,10 @@ use craft_sim::{
     FunnelArgs, MarkovArgs, OddsArgs, SweetspotArgs, run_funnel, run_markov, run_odds,
     run_sweetspot,
 };
-use craft_solve::{CraftSolveArgs, ItemInputSource, LegalMovesArgs, run_craft_solve, run_legal_moves};
+use craft_solve::{
+    CraftSolveArgs, ItemInputSource, LegalMovesArgs, LiveCompsArgs, run_craft_solve,
+    run_legal_moves, run_live_comps,
+};
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
@@ -144,6 +147,27 @@ enum Cmd {
         /// Emit full `poe2_craft_solver::LegalMovesReport` JSON to stdout for AI agents.
         #[arg(long)]
         json: bool,
+    },
+    /// Fetch disk-cached (15m TTL) live Trade2 comps for a PoE2 item and auto-ingest raw comps for GBDT training.
+    LiveComps {
+        /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
+        #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
+        file: Option<PathBuf>,
+        /// Read raw PoE2 item text from stdin.
+        #[arg(long, conflicts_with = "clipboard")]
+        stdin: bool,
+        /// Read raw PoE2 item text from the OS clipboard.
+        #[arg(long)]
+        clipboard: bool,
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Emit full `poe2_merchant::LiveCompsResult` JSON to stdout.
+        #[arg(long)]
+        json: bool,
+        /// Bypass the 15-minute disk cache and force a fresh Trade2 lookup.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Inspect Merchant Tab reprice map (12x12/24x24 ASCII grid + actionable cuts) and optional Craft Playbook.
     Merchant {
@@ -599,6 +623,34 @@ fn main() -> Result<()> {
                 state_dir: state_dir.clone(),
                 data_dir: cli.data_dir.clone(),
                 json,
+            })?;
+            print_output(&out);
+        }
+        Cmd::LiveComps {
+            file,
+            stdin,
+            clipboard,
+            league,
+            json,
+            no_cache,
+        } => {
+            let lg = resolve_league(league, &state_dir);
+            let input = if let Some(p) = file {
+                ItemInputSource::File(p)
+            } else if stdin {
+                ItemInputSource::Stdin
+            } else if clipboard {
+                ItemInputSource::Clipboard
+            } else {
+                ItemInputSource::Auto
+            };
+            let out = run_live_comps(&LiveCompsArgs {
+                input,
+                league: lg,
+                state_dir: state_dir.clone(),
+                data_dir: cli.data_dir.clone(),
+                json,
+                no_cache,
             })?;
             print_output(&out);
         }

@@ -4242,6 +4242,12 @@ pub struct LegalMovesReport {
     pub chaos_per_div: f64,
     pub finishing_cost: FinishingCost,
     pub sell_as_is_ev_d: f64,
+    #[serde(default)]
+    pub comp_confidence: crate::gbdt::CompConfidence,
+    #[serde(default)]
+    pub local_k_comps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knn_median_div: Option<f64>,
     pub legal_moves: Vec<LegalMoveInfo>,
     pub illegal_reasons: Vec<IllegalMoveReason>,
 }
@@ -4629,6 +4635,11 @@ pub fn compute_legal_moves(
         }
     }
 
+    let feat_vec = crate::state::build_feature_vec(st, meta);
+    let comp_density = bank
+        .map(|b| b.local_comp_density(meta.slot_id as usize, &feat_vec))
+        .unwrap_or_default();
+
     LegalMovesReport {
         item_name: parsed.name.clone(),
         base_type: parsed.base_type.clone(),
@@ -4649,6 +4660,9 @@ pub fn compute_legal_moves(
         chaos_per_div: (cpd * 100.0).round() * 0.01,
         finishing_cost,
         sell_as_is_ev_d: sell_ev,
+        comp_confidence: comp_density.confidence,
+        local_k_comps: comp_density.local_k_comps,
+        knn_median_div: comp_density.knn_median_div,
         legal_moves,
         illegal_reasons,
     }

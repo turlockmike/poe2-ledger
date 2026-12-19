@@ -18,7 +18,10 @@ use gpui::{
     BoxShadow, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, relative, rgb, rgba,
 };
-use poe2_craft_solver::{MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot};
+use poe2_craft_solver::{
+    CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
+};
+use poe2_merchant::LiveCompsResult;
 
 // PoE2 Dark-Gold Palette (matching gpui_app.rs)
 const CARD_TOP: u32 = 0x151310;
@@ -149,8 +152,16 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         };
         let selected_move = report.ranked_lines.get(clamped_idx);
 
-        // Item Metadata + Warnings Strip
-        root = root.child(render_item_header(report, cpd));
+        // Item Metadata + Comp Confidence Badge + 1-Click Live Trade2 Comps + Warnings Strip
+        root = root.child(render_item_header(report, &craft_snap, cpd, cx));
+
+        // Inline Live Trade2 Comps Strip (when loading, errored, or populated)
+        if craft_snap.live_comps_loading
+            || craft_snap.live_comps_error.is_some()
+            || craft_snap.live_comps.is_some()
+        {
+            root = root.child(render_live_comps_strip(&craft_snap, cpd, cx));
+        }
 
         // Hero Action Card (#1 Optimal Move)
         if let Some(top_move) = report.ranked_lines.first() {
@@ -369,7 +380,81 @@ fn render_empty_state(
     card
 }
 
-fn render_item_header(report: &SolveReport, cpd: f64) -> Div {
+fn render_item_header(
+    report: &SolveReport,
+    craft_snap: &CraftLabSnapshot,
+    cpd: f64,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
+    let (comp_label, comp_dot, comp_fg, comp_bg, comp_bdr) = match report.comp_confidence {
+        CompConfidence::High => (
+            match report.knn_median_div {
+                Some(med) => format!(
+                    "HIGH COMP DATA ({} local · kNN {})",
+                    report.local_k_comps,
+                    fmt_craft_value(med, cpd)
+                ),
+                None => format!("HIGH COMP DATA ({} local)", report.local_k_comps),
+            },
+            GREEN,
+            GREEN,
+            0x131d15,
+            0x2d5c37,
+        ),
+        CompConfidence::Medium => (
+            match report.knn_median_div {
+                Some(med) => format!(
+                    "MED COMP DATA ({} local · kNN {})",
+                    report.local_k_comps,
+                    fmt_craft_value(med, cpd)
+                ),
+                None => format!("MED COMP DATA ({} local)", report.local_k_comps),
+            },
+            AMBER,
+            AMBER,
+            0x1e1810,
+            0x5c4620,
+        ),
+        CompConfidence::Low => (
+            match report.knn_median_div {
+                Some(med) => format!(
+                    "LOW COMP DATA ({} local · kNN {})",
+                    report.local_k_comps,
+                    fmt_craft_value(med, cpd)
+                ),
+                None => format!("LOW COMP DATA ({} local)", report.local_k_comps),
+            },
+            RED,
+            RED_BRIGHT,
+            0x241212,
+            0x6e2626,
+        ),
+    };
+
+    let live_btn_label = if craft_snap.live_comps_loading {
+        "Fetching Trade2 Comps…"
+    } else if craft_snap.live_comps.is_some() {
+        "Refresh Trade2 Comps"
+    } else {
+        "Live Trade2 Comps"
+    };
+    let live_btn = poe_btn("craft-live-comps-btn")
+        .bg(rgb(if report.comp_confidence == CompConfidence::Low {
+            0x2a1b14
+        } else {
+            0x1a1712
+        }))
+        .border_color(rgb(if report.comp_confidence == CompConfidence::Low {
+            AMBER
+        } else {
+            HERO_BDR
+        }))
+        .text_color(rgb(GOLD_HI))
+        .on_click(cx.listener(|this, _, _, _| {
+            let _ = this.cmd_tx.send(WebCmd::FetchCraftLiveComps { no_cache: false });
+        }))
+        .child(live_btn_label);
+
     let mut stats_row = div()
         .flex()
         .flex_wrap()
@@ -377,6 +462,14 @@ fn render_item_header(report: &SolveReport, cpd: f64) -> Div {
         .gap(px(8.0))
         .child(status_pill(&report.slot_key, None, GOLD_HI, 0x201a11, 0x5c4a2e))
         .child(status_pill(&report.slots, None, TEXT_SOFT, 0x171410, 0x2e251a))
+        .child(status_pill(
+            &comp_label,
+            Some(comp_dot),
+            comp_fg,
+            comp_bg,
+            comp_bdr,
+        ))
+        .child(live_btn)
         .child(status_pill(
             &format!(
                 "Depth {} · {} states · {:.1}ms",
@@ -489,6 +582,164 @@ fn render_item_header(report: &SolveReport, cpd: f64) -> Div {
             );
         }
         card = card.child(warn_box);
+    }
+
+    card
+}
+
+fn render_live_comps_strip(
+    craft_snap: &CraftLabSnapshot,
+    cpd: f64,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
+    let mut card = poe_card()
+        .py(px(10.0))
+        .px(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+
+    if craft_snap.live_comps_loading {
+        return card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(glow_dot(AMBER))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child("Querying PoE2 Trade2 (securable, 15m disk cache)…"),
+                ),
+        );
+    }
+
+    if let Some(ref err) = craft_snap.live_comps_error {
+        return card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(glow_dot(RED))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(RED_BRIGHT))
+                        .child(err.clone()),
+                ),
+        );
+    }
+
+    let Some(ref res): Option<LiveCompsResult> = craft_snap.live_comps else {
+        return card;
+    };
+
+    let cache_pill = if res.from_cache {
+        status_pill("CACHED 0ms", Some(TEAL), TEAL, 0x101c1a, 0x244d46)
+    } else {
+        status_pill(
+            &format!("LIVE · {:.0}ms · +{} ingested", res.elapsed_ms, res.ingested_new),
+            Some(GREEN),
+            GREEN,
+            0x131d15,
+            0x2d5c37,
+        )
+    };
+    let floor_str = res
+        .floor_div
+        .map(|v| fmt_craft_value(v, cpd))
+        .unwrap_or_else(|| "—".to_string());
+    let med_str = res
+        .median_div
+        .map(|v| fmt_craft_value(v, cpd))
+        .unwrap_or_else(|| "—".to_string());
+
+    let header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(GOLD_HI))
+                        .child(format!(
+                            "Live Trade2 Comps · {} fetched ({} matches) · Floor {} · Median {}",
+                            res.comp_count, res.total_matches, floor_str, med_str
+                        )),
+                )
+                .child(cache_pill),
+        )
+        .child(
+            poe_btn("craft-live-comps-force-btn")
+                .on_click(cx.listener(|this, _, _, _| {
+                    let _ = this.cmd_tx.send(WebCmd::FetchCraftLiveComps { no_cache: true });
+                }))
+                .child("Force Fresh"),
+        );
+
+    card = card.child(header);
+
+    if !res.filter_summary.is_empty() {
+        card = card.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(MUTED))
+                .child(format!("Filters: {}", res.filter_summary.join(" · "))),
+        );
+    }
+
+    if res.listings.is_empty() {
+        card = card.child(
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(AMBER))
+                .child("No active securable listings matched these filters right now."),
+        );
+    } else {
+        let mut strip = div().flex().flex_wrap().gap(px(6.0));
+        for l in res.listings.iter().take(6) {
+            let item_lbl = if l.key_stats.is_empty() {
+                l.base_type.clone()
+            } else {
+                format!("{} · {}", l.base_type, l.key_stats)
+            };
+            strip = strip.child(
+                div()
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(RECESS_BG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(l.price_label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(item_lbl),
+                    ),
+            );
+        }
+        card = card.child(strip);
     }
 
     card

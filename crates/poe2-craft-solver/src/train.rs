@@ -12,8 +12,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::gbdt::{
-    GbdtBank, MAX_SLOTS, N_BASE_FEATURES, SingleGbdt, SlotGbdt, TreeNode,
-    base_feature_name_for_slot,
+    GbdtBank, KNN_MAX_DIMS, KNN_MAX_SAMPLES_PER_SLOT, MAX_SLOTS, N_BASE_FEATURES, SingleGbdt,
+    SlotGbdt, SlotKnnIndex, TreeNode, base_feature_name_for_slot,
 };
 use crate::poe2db::Poe2Db;
 use crate::state::{SLOT_AMULET, SLOT_FOCUS, SLOT_HELMET, SLOT_RING, slot_id_to_short};
@@ -976,6 +976,126 @@ fn run_slot_cv(
     (med_err_pct, w50_pct, mae_div)
 }
 
+/// Build a compact standardized k-NN reference index of up to 512 real training comps for one slot.
+fn build_slot_knn_index(
+    features: &[Vec<f64>],
+    y: &[f64],
+    is_live: &[bool],
+    q50: &SingleGbdt,
+    slot_nf: usize,
+    slot_id: u8,
+) -> Option<SlotKnnIndex> {
+    let live_indices: Vec<usize> = (0..features.len()).filter(|&i| is_live[i]).collect();
+    let pool: Vec<usize> = if live_indices.len() >= 4 {
+        live_indices
+    } else {
+        (0..features.len()).collect()
+    };
+    if pool.is_empty() {
+        return None;
+    }
+
+    // Rank non-constant features by q50 split frequency (base features 0..28 prioritized;
+    // exclude ilvl [28], open_p [29], open_s [30] so craft-slot state doesn't distort stat similarity).
+    let mut split_counts = vec![0u32; slot_nf];
+    for nd in &q50.nodes {
+        if nd.is_leaf == 0 && (nd.feat as usize) < slot_nf {
+            split_counts[nd.feat as usize] = split_counts[nd.feat as usize].saturating_add(1);
+        }
+    }
+
+    let n_pool = pool.len() as f64;
+    let mut candidates: Vec<(usize, u32, bool, f64, f64)> = Vec::new();
+    for (f, &split_cnt) in split_counts.iter().enumerate().take(slot_nf) {
+        if matches!(f, 28..=30) {
+            continue;
+        }
+        let mut sum = 0.0;
+        let mut min_v = f64::INFINITY;
+        let mut max_v = f64::NEG_INFINITY;
+        for &idx in &pool {
+            let v = features[idx].get(f).copied().unwrap_or(0.0);
+            let v = if v.is_finite() { v } else { 0.0 };
+            sum += v;
+            if v < min_v {
+                min_v = v;
+            }
+            if v > max_v {
+                max_v = v;
+            }
+        }
+        let range = (max_v - min_v).max(0.0);
+        if range <= 1e-6 {
+            continue;
+        }
+        let mean = sum / n_pool;
+        let mut var_sum = 0.0;
+        for &idx in &pool {
+            let v = features[idx].get(f).copied().unwrap_or(0.0);
+            let v = if v.is_finite() { v } else { 0.0 };
+            let d = v - mean;
+            var_sum += d * d;
+        }
+        let raw_std = (var_sum / n_pool).sqrt();
+        if raw_std <= 1e-6 {
+            continue;
+        }
+        // Floor std at 20% of range so rare binary/skill-level features contribute ~5.0 z-units
+        // (cleanly rejecting mismatched skill-level comps without blowing up on singletons).
+        let eff_std = raw_std.max(0.20 * range).max(1e-3);
+        candidates.push((f, split_cnt, f < 28, mean, 1.0 / eff_std));
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    candidates.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    candidates.truncate(KNN_MAX_DIMS);
+    candidates.sort_by_key(|c| c.0);
+
+    let n_dims = candidates.len();
+    let feat_indices: Vec<u16> = candidates.iter().map(|c| c.0 as u16).collect();
+    let feat_mean: Vec<f32> = candidates.iter().map(|c| c.3 as f32).collect();
+    let feat_inv_std: Vec<f32> = candidates.iter().map(|c| c.4 as f32).collect();
+
+    // Deterministically sample up to KNN_MAX_SAMPLES_PER_SLOT real comps.
+    let mut selected = pool;
+    if selected.len() > KNN_MAX_SAMPLES_PER_SLOT {
+        let mut rng = SplitMix64::new(0x4b4e_4e34u64 ^ (slot_id as u64).wrapping_mul(7919));
+        for i in 0..KNN_MAX_SAMPLES_PER_SLOT {
+            let j = i + rng.gen_range(selected.len() - i);
+            selected.swap(i, j);
+        }
+        selected.truncate(KNN_MAX_SAMPLES_PER_SLOT);
+    }
+
+    let n_samples = selected.len();
+    let mut sample_z = Vec::with_capacity(n_samples * n_dims);
+    let mut sample_price_d = Vec::with_capacity(n_samples);
+    for &idx in &selected {
+        for d in 0..n_dims {
+            let fi = feat_indices[d] as usize;
+            let val = features[idx].get(fi).copied().unwrap_or(0.0) as f32;
+            sample_z.push((val - feat_mean[d]) * feat_inv_std[d]);
+        }
+        sample_price_d.push(y[idx] as f32);
+    }
+
+    Some(SlotKnnIndex {
+        feat_indices,
+        feat_mean,
+        feat_inv_std,
+        n_samples,
+        sample_z,
+        sample_price_d,
+    })
+}
+
 /// Train a full 20-slot strictly-monotonic Quantile GBDT [`GbdtBank`] in parallel via `rayon`.
 pub fn train_bank(rows: &[TrainRow], run_cv: bool) -> TrainReport {
     train_bank_with_db(rows, None, run_cv)
@@ -1047,6 +1167,7 @@ pub fn train_bank_with_db(rows: &[TrainRow], poe2db: Option<&Poe2Db>, run_cv: bo
             let mut y = Vec::with_capacity(n);
             let mut y_log = Vec::with_capacity(n);
             let mut w = Vec::with_capacity(n);
+            let mut is_live_vec = Vec::with_capacity(n);
             let mut n_live = 0usize;
             for r in &recs {
                 let mut v = vec![0.0f64; slot_nf];
@@ -1056,6 +1177,7 @@ pub fn train_bank_with_db(rows: &[TrainRow], poe2db: Option<&Poe2Db>, run_cv: bo
                 y.push(r.y);
                 y_log.push(r.y.ln_1p());
                 w.push(r.w);
+                is_live_vec.push(r.is_live);
                 if r.is_live {
                     n_live += 1;
                 }
@@ -1073,6 +1195,7 @@ pub fn train_bank_with_db(rows: &[TrainRow], poe2db: Option<&Poe2Db>, run_cv: bo
 
             let q50 = fit_huber_bagged(&binned, &features, &y_log, &w, &cst, n_live, 3);
             let q25 = fit_pinball_q30(&binned, &features, &y_log, &w, &q50, &cst, n_live);
+            let knn = build_slot_knn_index(&features, &y, &is_live_vec, &q50, slot_nf, slot_id);
 
             let (med_rel_err_pct, within_50pct, mae_div) = if run_cv && n_live >= 25 && n >= 5 {
                 let (m, w50, mae) = run_slot_cv(&features, slot_nf, &y, &y_log, &w, &cst, n_live);
@@ -1101,6 +1224,7 @@ pub fn train_bank_with_db(rows: &[TrainRow], poe2db: Option<&Poe2Db>, run_cv: bo
                     feature_names,
                     q25,
                     q50,
+                    knn,
                 },
                 metrics,
             )
@@ -1445,5 +1569,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn knn_local_comp_density_distinguishes_dense_cluster_from_sparse_outlier() {
+        use crate::gbdt::CompConfidence;
+        use crate::state::SLOT_FOCUS;
+
+        // Build 60 typical caster Foci (ES 180..280, spell_dmg 40..90, minion_lvl = 0)
+        // plus 2 rare minion Foci (ES 160, minion_lvl = 1) — NO 420 ES + +1 Minion comps!
+        let mut rows = Vec::new();
+        for i in 0..60 {
+            let mut x = vec![0.0f64; N_BASE_FEATURES];
+            x[0] = 180.0 + ((i % 10) as f64) * 10.0; // es_q20
+            x[9] = 40.0 + ((i % 6) as f64) * 8.0; // ele_res
+            x[18] = 50.0 + ((i % 5) as f64) * 10.0; // spell_dmg
+            rows.push(TrainRow {
+                slot_id: SLOT_FOCUS,
+                features: x,
+                y: 2.0 + ((i % 5) as f64) * 0.5,
+                w: 3.0,
+                is_live: true,
+            });
+        }
+        for i in 0..2 {
+            let mut x = vec![0.0f64; N_BASE_FEATURES];
+            x[0] = 160.0 + (i as f64) * 15.0;
+            x[14] = 1.0; // +1 Minion Skills
+            rows.push(TrainRow {
+                slot_id: SLOT_FOCUS,
+                features: x,
+                y: 6.0,
+                w: 3.0,
+                is_live: true,
+            });
+        }
+
+        let report = train_bank(&rows, false);
+        let bytes = report.bank.to_bytes();
+        assert_eq!(&bytes[0..8], b"POE2TR04");
+        let reloaded = GbdtBank::load_from_bytes(&bytes).expect("reload POE2TR04");
+
+        // Dense typical Focus -> HIGH confidence with knn_median_div near ~3d
+        let mut dense_q = vec![0.0f64; N_BASE_FEATURES];
+        dense_q[0] = 225.0;
+        dense_q[9] = 60.0;
+        dense_q[18] = 70.0;
+        let d_dense = reloaded.local_comp_density(SLOT_FOCUS as usize, &dense_q);
+        assert_eq!(d_dense.confidence, CompConfidence::High, "{d_dense:?}");
+        assert!(d_dense.local_k_comps >= 8, "{d_dense:?}");
+        assert!(d_dense.knn_median_div.is_some());
+
+        // Sparse outlier: 420 ES + +1 Minion Focus -> LOW confidence (<3 comps)
+        let mut sparse_q = vec![0.0f64; N_BASE_FEATURES];
+        sparse_q[0] = 420.0;
+        sparse_q[14] = 1.0;
+        let d_sparse = reloaded.local_comp_density(SLOT_FOCUS as usize, &sparse_q);
+        assert_eq!(d_sparse.confidence, CompConfidence::Low, "{d_sparse:?}");
+        assert!(d_sparse.local_k_comps < 3, "{d_sparse:?}");
     }
 }

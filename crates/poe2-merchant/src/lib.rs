@@ -8,6 +8,7 @@
 
 pub mod craft_stash;
 pub mod history;
+pub mod live_comps;
 pub mod paths;
 pub mod playbook;
 pub mod sheet;
@@ -16,7 +17,7 @@ pub mod trades;
 pub use craft_stash::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashCache, CraftStashConfig, CraftStashItem,
     CraftStashLoadStatus, CraftStashSheet, CraftStashSweepFilter, CraftStashTabMeta,
-    CraftTabSummary, CraftVerdict, DEFAULT_CRAFT_STASH_CPD, OrbBucket,
+    CraftTabSummary, CraftVerdict, DEFAULT_CRAFT_STASH_CPD, OrbBucket, is_corrupted_item_text,
     mark_craft_stash_batch_done_atomic, short_tag_for_move, toggle_craft_stash_done_atomic,
 };
 
@@ -24,15 +25,24 @@ pub use history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
     read_history_tail,
 };
+pub use live_comps::{
+    BuiltLiveCompQuery, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
+    LIVE_COMPS_SCHEMA_VERSION, LiveCompListing, LiveCompQueryInput, LiveCompsCacheFile,
+    LiveCompsResult, MAX_UNAUTH_STAT_FILTERS, append_ingested_live_comps,
+    build_live_comp_search_query, fetch_live_comps, lookup_cached_live_comps, query_hash_hex,
+    save_cached_live_comps_atomic, slot_key_to_trade2_category,
+};
 pub use paths::{
     CRAFT_HISTORY_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
-    MERCHANT_SALES_FILENAME, PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME,
-    REPRICE_SHEET_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME, craft_history_path,
-    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, league_dir_under,
-    league_slug, merchant_sales_path, playbook_path, reprice_done_path, reprice_sheet_path,
-    resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
-    resolve_playbook_path, trades_export_csv_path, trades_path, trades_path_in_league_dir,
+    LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, MERCHANT_SALES_FILENAME,
+    PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
+    TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME, craft_history_path, craft_stash_config_path,
+    craft_stash_done_path, craft_stash_sheet_path, league_dir_under, league_slug,
+    live_comps_cache_path, live_comps_ingested_path, merchant_sales_path, playbook_path,
+    reprice_done_path, reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with,
+    resolve_league_dir, resolve_league_dir_with, resolve_playbook_path, trades_export_csv_path,
+    trades_path, trades_path_in_league_dir,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,

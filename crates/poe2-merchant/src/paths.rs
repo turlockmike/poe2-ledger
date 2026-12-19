@@ -53,6 +53,12 @@ pub const TRADES_EXPORT_CSV_FILENAME: &str = "trades_export.csv";
 /// Optional per-league completed Merchant / Ange sales JSONL file (`merchant_sales.jsonl`).
 pub const MERCHANT_SALES_FILENAME: &str = "merchant_sales.jsonl";
 
+/// Canonical filename for per-league disk-cached Live Trade2 Comps (`live_comps_cache.json`, 15m TTL).
+pub const LIVE_COMPS_CACHE_FILENAME: &str = "live_comps_cache.json";
+
+/// Canonical filename for per-league durable append-only raw Trade2 comp records (`live_comps_ingested.jsonl`).
+pub const LIVE_COMPS_INGESTED_FILENAME: &str = "live_comps_ingested.jsonl";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -142,6 +148,16 @@ pub fn trades_export_csv_path(root: &Path, league: &str) -> PathBuf {
 /// Path to optional `merchant_sales.jsonl` under an explicit application data root.
 pub fn merchant_sales_path(root: &Path, league: &str) -> PathBuf {
     league_dir_under(root, league).join(MERCHANT_SALES_FILENAME)
+}
+
+/// Path to `live_comps_cache.json` inside a resolved per-league directory.
+pub fn live_comps_cache_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(LIVE_COMPS_CACHE_FILENAME)
+}
+
+/// Path to `live_comps_ingested.jsonl` inside a resolved per-league directory.
+pub fn live_comps_ingested_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(LIVE_COMPS_INGESTED_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

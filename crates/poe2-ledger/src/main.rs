@@ -967,6 +967,11 @@ fn run_hud_worker(
                         auto_triggered: false,
                     });
                 }
+                WebCmd::FetchCraftLiveComps { no_cache } => {
+                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::FetchLiveComps {
+                        no_cache,
+                    });
+                }
                 WebCmd::MarkRepriceDone { id } => {
                     if let Err(e) = toggle_reprice_done_atomic(&state_dir, &league, &id) {
                         tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");

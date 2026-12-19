@@ -13,7 +13,7 @@ use poe2_merchant::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
     CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
     craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
-    normalize_grid_dim, short_tag_for_move,
+    is_corrupted_item_text, normalize_grid_dim, short_tag_for_move,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -499,6 +499,15 @@ pub fn evaluate_trade_stash_entries(
     }
 }
 
+/// Evict stale or corrupted `craft_stash_item_cache.json` entries (e.g. raw Python dict-reprs,
+/// `Item Class: Unknown`, or Magic items whose explicit mod lines were stripped) so `--refresh`
+/// re-fetches and rebuilds them cleanly. Returns the number of evicted entries.
+pub fn purge_corrupted_item_cache(cache: &mut HashMap<String, TradeStashEntry>) -> usize {
+    let before = cache.len();
+    cache.retain(|_, entry| !is_corrupted_item_text(&entry.item_text));
+    before.saturating_sub(cache.len())
+}
+
 /// Shared end-to-end runner for BOTH `pcb craft-stash --refresh` and the GPUI **"Scan Wisdom Tabs"** button:
 /// 1. Loads `craft_stash_config.json` (applying any CLI overrides).
 /// 2. Queries Trade2 public buyout listings for the configured account + Wisdom prices (`997/998/999`).
@@ -541,6 +550,12 @@ pub fn run_craft_stash_scan(
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
+    let purged = purge_corrupted_item_cache(&mut item_cache);
+    if purged > 0 {
+        eprintln!(
+            "[craft-stash] purged {purged} corrupted/stale item_cache entries for clean re-fetch"
+        );
+    }
 
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
@@ -860,6 +875,9 @@ mod tests {
             current_value_d: as_is_d,
             current_floor_q30_d: as_is_d,
             current_median_q50_d: as_is_d,
+            comp_confidence: poe2_craft_solver::CompConfidence::Low,
+            local_k_comps: 0,
+            knn_median_div: None,
             unk_poe2db_weights: 0,
             depth: 3,
             states_evaluated: 10,
@@ -1093,5 +1111,73 @@ mod tests {
         // Remaining items solved fresh and match sequential output
         assert_eq!(cached_sheet.items[1].id, seq_items[1].id);
         assert_eq!(cached_sheet.items[1].summary_line, seq_items[1].summary_line);
+    }
+
+    #[test]
+    fn purge_corrupted_item_cache_evicts_dict_repr_unknown_class_and_stripped_magic() {
+        let mk = |id: &str, rarity: &str, txt: &str| TradeStashEntry {
+            id: id.into(),
+            tab: "Craft".into(),
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            price_tag: "999 wisdom".into(),
+            name: String::new(),
+            base_type: "Noble Circlet".into(),
+            rarity: rarity.into(),
+            ilvl: 82,
+            item_text: txt.into(),
+        };
+
+        let mut cache = HashMap::new();
+        cache.insert(
+            "bad-dict".into(),
+            mk(
+                "bad-dict",
+                "Magic",
+                "Item Class: Helmets\nRarity: Magic\nNoble Circlet\n--------\nItem Level: 82\n--------\n{'description': '74% increased Energy Shield'}",
+            ),
+        );
+        cache.insert(
+            "bad-unknown".into(),
+            mk(
+                "bad-unknown",
+                "Magic",
+                "Item Class: Unknown\nRarity: Magic\nNoble Circlet\n--------\nItem Level: 82\n--------\n74% increased Energy Shield",
+            ),
+        );
+        cache.insert(
+            "bad-stripped-magic".into(),
+            mk(
+                "bad-stripped-magic",
+                "Magic",
+                "Item Class: Body Armours\nRarity: Magic\nGrand Conjurer Mantle\n--------\nArmour: 442 (augmented)\n--------\nItem Level: 81",
+            ),
+        );
+        cache.insert(
+            "good-magic".into(),
+            mk(
+                "good-magic",
+                "Magic",
+                "Item Class: Helmets\nRarity: Magic\nDauntless Noble Circlet\n--------\nEnergy Shield: 136 (augmented)\n--------\nItem Level: 82\n--------\n74% increased Energy Shield",
+            ),
+        );
+        cache.insert(
+            "good-normal".into(),
+            mk(
+                "good-normal",
+                "Normal",
+                "Item Class: Helmets\nRarity: Normal\nNoble Circlet\n--------\nItem Level: 82",
+            ),
+        );
+
+        let purged = purge_corrupted_item_cache(&mut cache);
+        assert_eq!(purged, 3);
+        assert!(!cache.contains_key("bad-dict"));
+        assert!(!cache.contains_key("bad-unknown"));
+        assert!(!cache.contains_key("bad-stripped-magic"));
+        assert!(cache.contains_key("good-magic"));
+        assert!(cache.contains_key("good-normal"));
     }
 }

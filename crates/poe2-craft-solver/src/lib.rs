@@ -23,8 +23,9 @@ pub use base_items::{
     lookup_base,
 };
 pub use gbdt::{
-    FEATURE_LABELS, FEATURE_NAMES, GbdtBank, MAX_SLOT_FEATURES, MAX_SLOTS, N_BASE_FEATURES,
-    N_FEATURES, PriceAttr, base_feature_name_for_slot, feature_label_for_slot,
+    CompConfidence, FEATURE_LABELS, FEATURE_NAMES, GbdtBank, KNN_DIST_THRESHOLD, KNN_MAX_DIMS,
+    KNN_MAX_SAMPLES_PER_SLOT, LocalCompDensity, MAX_SLOT_FEATURES, MAX_SLOTS, N_BASE_FEATURES,
+    N_FEATURES, PriceAttr, SlotKnnIndex, base_feature_name_for_slot, feature_label_for_slot,
 };
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
@@ -97,6 +98,12 @@ pub struct SolveReport {
     pub current_value_d: f64,
     pub current_floor_q30_d: f64,
     pub current_median_q50_d: f64,
+    #[serde(default)]
+    pub comp_confidence: CompConfidence,
+    #[serde(default)]
+    pub local_k_comps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knn_median_div: Option<f64>,
     pub unk_poe2db_weights: usize,
     pub depth: u8,
     pub states_evaluated: usize,
@@ -465,6 +472,11 @@ impl CraftSolverEngine {
             .as_ref()
             .map(|b| b.explain_one(meta.slot_id as usize, &x, 6))
             .unwrap_or_default();
+        let comp_density = self
+            .bank
+            .as_ref()
+            .map(|b| b.local_comp_density(meta.slot_id as usize, &x))
+            .unwrap_or_default();
 
         let (p_cnt, s_cnt) = root.count_ps();
         let (open_p, open_s) = root.open_ps(meta.slot_id);
@@ -505,6 +517,9 @@ impl CraftSolverEngine {
             current_value_d: exp.current_value_d,
             current_floor_q30_d: exp.current_floor_q30_d,
             current_median_q50_d: exp.current_median_q50_d,
+            comp_confidence: comp_density.confidence,
+            local_k_comps: comp_density.local_k_comps,
+            knn_median_div: comp_density.knn_median_div,
             unk_poe2db_weights: unk_weights,
             depth,
             states_evaluated: exp.states_evaluated,

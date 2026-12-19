@@ -1761,6 +1761,7 @@ mod tests {
             feature_names: fnames,
             q25: make_tree(0.02),
             q50: make_tree(0.03),
+            knn: None,
         });
         let bank = GbdtBank {
             slots,

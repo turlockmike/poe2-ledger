@@ -1,4 +1,4 @@
-//! Flat L2-cache-resident Monotonic Quantile HistGBDT evaluator (`POE2TR03`: 20 slots x dynamic features).
+//! Flat L2-cache-resident Monotonic Quantile HistGBDT evaluator (`POE2TR04`: 20 slots x dynamic features + k-NN local comp density index).
 
 use std::cmp::Ordering;
 use std::fs;
@@ -15,6 +15,137 @@ pub const N_FEATURES: usize = N_BASE_FEATURES;
 pub const LEGACY_N_FEATURES: usize = 28;
 /// Upper bound on per-slot feature count (`base + dynamic poe2db mod families`) for stack buffers.
 pub const MAX_SLOT_FEATURES: usize = 256;
+/// Maximum real training comps stored per slot in the embedded k-NN reference index (`POE2TR04`).
+pub const KNN_MAX_SAMPLES_PER_SLOT: usize = 512;
+/// Maximum active standardized dimensions stored per slot in the k-NN index (keeps total size ~1 MB).
+pub const KNN_MAX_DIMS: usize = 32;
+/// Euclidean distance threshold in standardized active-feature space for counting a local comp match.
+pub const KNN_DIST_THRESHOLD: f32 = 2.2;
+/// Maximum nearest neighbors used to compute `knn_median_div`.
+pub const KNN_MEDIAN_TOP_K: usize = 16;
+
+/// Local comp density confidence tier for a specific item in feature space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CompConfidence {
+    High,
+    Medium,
+    #[default]
+    Low,
+}
+
+impl CompConfidence {
+    #[inline]
+    pub fn from_k(local_k_comps: u32) -> Self {
+        if local_k_comps >= 8 {
+            Self::High
+        } else if local_k_comps >= 3 {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Medium => "MEDIUM",
+            Self::Low => "LOW",
+        }
+    }
+}
+
+/// Result of a fast `<0.5ms` feature-space k-NN local comp density query.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalCompDensity {
+    pub local_k_comps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knn_median_div: Option<f64>,
+    #[serde(default)]
+    pub confidence: CompConfidence,
+}
+
+/// Compact per-slot standardized reference index of real training comps (`<= 512 x 32 f32`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotKnnIndex {
+    pub feat_indices: Vec<u16>,
+    pub feat_mean: Vec<f32>,
+    pub feat_inv_std: Vec<f32>,
+    pub n_samples: usize,
+    /// Flat row-major `n_samples * feat_indices.len()` pre-standardized feature vectors.
+    pub sample_z: Vec<f32>,
+    /// Actual Divine price for each stored comp (`len == n_samples`).
+    pub sample_price_d: Vec<f32>,
+}
+
+impl SlotKnnIndex {
+    /// Query local comp density in standardized active-feature space (`<0.05ms` typical).
+    pub fn query(&self, x: &[f64]) -> LocalCompDensity {
+        let n_dims = self.feat_indices.len();
+        if n_dims == 0 || self.n_samples == 0 {
+            return LocalCompDensity::default();
+        }
+        let mut q_z = [0.0f32; KNN_MAX_DIMS];
+        let eff_dims = n_dims.min(KNN_MAX_DIMS);
+        for (d, q_slot) in q_z.iter_mut().enumerate().take(eff_dims) {
+            let fi = self.feat_indices[d] as usize;
+            let val = x.get(fi).copied().unwrap_or(0.0) as f32;
+            *q_slot = (val - self.feat_mean[d]) * self.feat_inv_std[d];
+        }
+
+        // Scale squared L2 radius linearly with active dimensionality (base 8 dims) so 20-32 dim
+        // slots (Rings/Amulets/Weapons) don't suffer curse-of-dimensionality while a single
+        // missing rare mod (~5.0 z-units -> d2 >= 25.0) still rejects mismatched comps.
+        let thr_sq = KNN_DIST_THRESHOLD * KNN_DIST_THRESHOLD * (eff_dims as f32 / 8.0).max(1.0);
+        let mut hits: Vec<(f32, f32)> = Vec::new();
+        for s in 0..self.n_samples {
+            let row = &self.sample_z[s * n_dims..s * n_dims + eff_dims];
+            let mut d2 = 0.0f32;
+            for d in 0..eff_dims {
+                let diff = q_z[d] - row[d];
+                d2 += diff * diff;
+                if d2 > thr_sq {
+                    break;
+                }
+            }
+            if d2 <= thr_sq {
+                hits.push((d2, self.sample_price_d[s]));
+            }
+        }
+
+        let local_k_comps = hits.len() as u32;
+        let confidence = CompConfidence::from_k(local_k_comps);
+        if hits.is_empty() {
+            return LocalCompDensity {
+                local_k_comps: 0,
+                knn_median_div: None,
+                confidence,
+            };
+        }
+
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut top_prices: Vec<f64> = hits
+            .iter()
+            .take(KNN_MEDIAN_TOP_K)
+            .map(|&(_, p)| p as f64)
+            .collect();
+        top_prices.sort_by(f64::total_cmp);
+        let mid = top_prices.len() / 2;
+        let med = if top_prices.len() % 2 == 1 {
+            top_prices[mid]
+        } else {
+            0.5 * (top_prices[mid - 1] + top_prices[mid])
+        };
+        let knn_median_div = Some((med * 100.0).round() * 0.01);
+
+        LocalCompDensity {
+            local_k_comps,
+            knn_median_div,
+            confidence,
+        }
+    }
+}
 
 /// Canonical 31 universal base feature names (`0..31`).
 pub const FEATURE_NAMES: [&str; N_BASE_FEATURES] = [
@@ -230,6 +361,7 @@ pub struct SlotGbdt {
     pub feature_names: Vec<String>,
     pub q25: SingleGbdt,
     pub q50: SingleGbdt,
+    pub knn: Option<SlotKnnIndex>,
 }
 
 #[derive(Clone, Debug)]
@@ -249,16 +381,18 @@ impl GbdtBank {
             return Err("invalid POE2TR binary: truncated header".to_string());
         }
         let magic = &data[0..8];
-        if magic == b"POE2TR03" {
-            Self::load_v3(data)
+        if magic == b"POE2TR04" {
+            Self::load_v3_or_v4(data, true)
+        } else if magic == b"POE2TR03" {
+            Self::load_v3_or_v4(data, false)
         } else if magic == b"POE2TR02" {
             Self::load_v2(data)
         } else {
-            Err("invalid POE2TR03/POE2TR02 magic".to_string())
+            Err("invalid POE2TR04/POE2TR03/POE2TR02 magic".to_string())
         }
     }
 
-    fn load_v3(data: &[u8]) -> Result<Self, String> {
+    fn load_v3_or_v4(data: &[u8], has_knn: bool) -> Result<Self, String> {
         let mut pos = 8usize;
         let read_u16 = |p: &mut usize| -> Result<u16, String> {
             if *p + 2 > data.len() {
@@ -279,6 +413,16 @@ impl GbdtBank {
                 .map_err(|_| "slice u32".to_string())?;
             *p += 4;
             Ok(u32::from_le_bytes(bytes))
+        };
+        let read_f32 = |p: &mut usize| -> Result<f32, String> {
+            if *p + 4 > data.len() {
+                return Err("eof f32".into());
+            }
+            let bytes: [u8; 4] = data[*p..*p + 4]
+                .try_into()
+                .map_err(|_| "slice f32".to_string())?;
+            *p += 4;
+            Ok(f32::from_le_bytes(bytes))
         };
         let read_f64 = |p: &mut usize| -> Result<f64, String> {
             if *p + 8 > data.len() {
@@ -368,6 +512,54 @@ impl GbdtBank {
                     nodes,
                 });
             }
+            let knn = if has_knn {
+                let knn_n_dims = read_u16(&mut pos)? as usize;
+                let knn_n_samples = read_u32(&mut pos)? as usize;
+                if knn_n_dims > KNN_MAX_DIMS || knn_n_samples > KNN_MAX_SAMPLES_PER_SLOT * 4 {
+                    return Err(format!(
+                        "invalid knn index dims={knn_n_dims} samples={knn_n_samples}"
+                    ));
+                }
+                if knn_n_dims > 0 && knn_n_samples > 0 {
+                    let mut feat_indices = Vec::with_capacity(knn_n_dims);
+                    for _ in 0..knn_n_dims {
+                        let fi = read_u16(&mut pos)?;
+                        if (fi as usize) >= slot_n_features {
+                            return Err("knn feat_idx oob".into());
+                        }
+                        feat_indices.push(fi);
+                    }
+                    let mut feat_mean = Vec::with_capacity(knn_n_dims);
+                    for _ in 0..knn_n_dims {
+                        feat_mean.push(read_f32(&mut pos)?);
+                    }
+                    let mut feat_inv_std = Vec::with_capacity(knn_n_dims);
+                    for _ in 0..knn_n_dims {
+                        feat_inv_std.push(read_f32(&mut pos)?);
+                    }
+                    let total_z = knn_n_samples * knn_n_dims;
+                    let mut sample_z = Vec::with_capacity(total_z);
+                    for _ in 0..total_z {
+                        sample_z.push(read_f32(&mut pos)?);
+                    }
+                    let mut sample_price_d = Vec::with_capacity(knn_n_samples);
+                    for _ in 0..knn_n_samples {
+                        sample_price_d.push(read_f32(&mut pos)?);
+                    }
+                    Some(SlotKnnIndex {
+                        feat_indices,
+                        feat_mean,
+                        feat_inv_std,
+                        n_samples: knn_n_samples,
+                        sample_z,
+                        sample_price_d,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             if slot_id < MAX_SLOTS {
                 let q50 = pair.pop().ok_or_else(|| "missing q50 tree".to_string())?;
                 let q25 = pair.pop().ok_or_else(|| "missing q25 tree".to_string())?;
@@ -376,6 +568,7 @@ impl GbdtBank {
                     feature_names,
                     q25,
                     q50,
+                    knn,
                 });
             }
         }
@@ -484,14 +677,15 @@ impl GbdtBank {
                     feature_names,
                     q25,
                     q50,
+                    knn: None,
                 });
             }
         }
         Ok(GbdtBank { slots, n_features })
     }
 
-    /// Serialize this bank to the self-describing `POE2TR03` binary format consumed by
-    /// `load_from_bytes` and Python's `FlatBinGbdt`.
+    /// Serialize this bank to the self-describing `POE2TR04` binary format (including embedded
+    /// per-slot k-NN local comp density indices) consumed by `load_from_bytes` and Python's `FlatBinGbdt`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let n_slots = self.loaded_slot_count() as u32;
         let est_nodes: usize = self
@@ -501,7 +695,7 @@ impl GbdtBank {
             .map(|s| s.q25.nodes.len() + s.q50.nodes.len())
             .sum();
         let mut buf = Vec::with_capacity(64 + (n_slots as usize) * 2048 + est_nodes * 22);
-        buf.extend_from_slice(b"POE2TR03");
+        buf.extend_from_slice(b"POE2TR04");
         buf.extend_from_slice(&n_slots.to_le_bytes());
         buf.extend_from_slice(&(self.n_features as u32).to_le_bytes());
 
@@ -541,6 +735,32 @@ impl GbdtBank {
                     buf.extend_from_slice(&right.to_le_bytes());
                     buf.extend_from_slice(&nd.val_or_thr.to_le_bytes());
                 }
+            }
+            if let Some(ref knn) = entry.knn
+                && !knn.feat_indices.is_empty()
+                && knn.n_samples > 0
+            {
+                let n_dims = knn.feat_indices.len().min(u16::MAX as usize) as u16;
+                buf.extend_from_slice(&n_dims.to_le_bytes());
+                buf.extend_from_slice(&(knn.n_samples as u32).to_le_bytes());
+                for &fi in &knn.feat_indices[..n_dims as usize] {
+                    buf.extend_from_slice(&fi.to_le_bytes());
+                }
+                for &m in &knn.feat_mean[..n_dims as usize] {
+                    buf.extend_from_slice(&m.to_le_bytes());
+                }
+                for &s in &knn.feat_inv_std[..n_dims as usize] {
+                    buf.extend_from_slice(&s.to_le_bytes());
+                }
+                for &z in &knn.sample_z[..knn.n_samples * (n_dims as usize)] {
+                    buf.extend_from_slice(&z.to_le_bytes());
+                }
+                for &p in &knn.sample_price_d[..knn.n_samples] {
+                    buf.extend_from_slice(&p.to_le_bytes());
+                }
+            } else {
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
             }
         }
         buf
@@ -602,6 +822,16 @@ impl GbdtBank {
         let p50_raw = entry.q50.predict_log(x).clamp(0.0, 7.0).exp_m1();
         let p50 = if p50_raw > p30 { p50_raw } else { p30 };
         Some((p30, p50))
+    }
+
+    /// Fast `<0.5ms` feature-space k-NN local comp density query for `(slot_id, feat_vec)`.
+    pub fn local_comp_density(&self, slot_id: usize, x: &[f64]) -> LocalCompDensity {
+        self.slots
+            .get(slot_id)
+            .and_then(|s| s.as_ref())
+            .and_then(|entry| entry.knn.as_ref())
+            .map(|knn| knn.query(x))
+            .unwrap_or_default()
     }
 
     /// Leave-one-out feature attribution showing what drives an item's estimated median Divine price.
@@ -700,6 +930,14 @@ mod tests {
             feature_names: fnames0,
             q25: q25.clone(),
             q50: q50.clone(),
+            knn: Some(SlotKnnIndex {
+                feat_indices: vec![0, 6],
+                feat_mean: vec![200.0, 25.0],
+                feat_inv_std: vec![0.01, 0.1],
+                n_samples: 2,
+                sample_z: vec![0.0, 0.5, 1.0, 1.0],
+                sample_price_d: vec![3.5, 9.0],
+            }),
         });
         let mut fnames5: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
         fnames5.push("mod:tpl:minions have #% increased maximum life".to_string());
@@ -708,6 +946,7 @@ mod tests {
             feature_names: fnames5,
             q25,
             q50,
+            knn: None,
         });
 
         let bank = GbdtBank {
@@ -715,7 +954,7 @@ mod tests {
             n_features: N_BASE_FEATURES,
         };
         let bytes = bank.to_bytes();
-        assert_eq!(&bytes[0..8], b"POE2TR03");
+        assert_eq!(&bytes[0..8], b"POE2TR04");
         let loaded = GbdtBank::load_from_bytes(&bytes).expect("roundtrip load");
         assert_eq!(loaded.loaded_slot_count(), 2);
         assert_eq!(loaded.n_features, N_BASE_FEATURES);
@@ -724,6 +963,11 @@ mod tests {
             loaded.slot_feature_names(5).unwrap().last().unwrap(),
             "mod:tpl:minions have #% increased maximum life"
         );
+        assert_eq!(
+            loaded.slots[0].as_ref().unwrap().knn,
+            bank.slots[0].as_ref().unwrap().knn
+        );
+        assert!(loaded.slots[5].as_ref().unwrap().knn.is_none());
 
         // Exact 0.000000 prediction diff across probe points and exact bagged average check.
         for es in [0.0, 199.9, 200.0, 200.1, 500.0] {

@@ -13,6 +13,7 @@ use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
     read_history_tail,
 };
+use poe2_merchant::live_comps::{LiveCompQueryInput, LiveCompsResult, fetch_live_comps};
 use poe2_merchant::paths::craft_history_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,9 @@ pub enum CraftLabReq {
         depth: u8,
         include_mdp: bool,
         auto_triggered: bool,
+    },
+    FetchLiveComps {
+        no_cache: bool,
     },
     Shutdown,
 }
@@ -89,6 +93,12 @@ pub struct CraftLabSnapshot {
     pub last_error: Option<String>,
     pub last_raw_text: Option<String>,
     pub report: Option<SolveReport>,
+    #[serde(default)]
+    pub live_comps_loading: bool,
+    #[serde(default)]
+    pub live_comps_error: Option<String>,
+    #[serde(default)]
+    pub live_comps: Option<LiveCompsResult>,
     pub history: Vec<CraftHistoryEntry>,
 }
 
@@ -436,6 +446,9 @@ fn run_craft_lab_worker(
                         }
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
+                        snap.live_comps = None;
+                        snap.live_comps_error = None;
+                        snap.live_comps_loading = false;
                         snap.report = Some(report);
                     }
                     Err(err) => {
@@ -447,6 +460,60 @@ fn run_craft_lab_worker(
                     }
                 }
                 snap.solving = false;
+                push_snapshot(&mut snap, &evt_tx);
+            }
+            CraftLabReq::FetchLiveComps { no_cache } => {
+                let Some(raw) = snap.last_raw_text.clone() else {
+                    snap.live_comps_error = Some("Solve an item first before checking live Trade2 comps.".into());
+                    push_snapshot(&mut snap, &evt_tx);
+                    continue;
+                };
+                snap.live_comps_loading = true;
+                snap.live_comps_error = None;
+                push_snapshot(&mut snap, &evt_tx);
+
+                match engine.parse_item(&raw) {
+                    Ok(parsed) => {
+                        let mods: Vec<String> = parsed
+                            .mods
+                            .iter()
+                            .filter(|m| !m.text.trim().is_empty())
+                            .map(|m| {
+                                if m.desecrated && !m.text.contains("(desecrated)") {
+                                    format!("{} (desecrated)", m.text)
+                                } else {
+                                    m.text.clone()
+                                }
+                            })
+                            .collect();
+                        let input = LiveCompQueryInput {
+                            league: league.clone(),
+                            slot_key: parsed.slot_key,
+                            base_type: parsed.base_type,
+                            ilvl: parsed.ilvl,
+                            es: parsed.energy_shield.max(0) as f64,
+                            ev: parsed.evasion.max(0) as f64,
+                            ar: parsed.armour.max(0) as f64,
+                            total_dps: parsed.total_dps,
+                            mods,
+                        };
+                        let pr = engine.prices();
+                        let league_dir = league_state_dir(&state_dir, &league);
+                        match fetch_live_comps(&input, &league_dir, pr.cpd, pr.ex_per_div, no_cache) {
+                            Ok(res) => {
+                                snap.live_comps = Some(res);
+                                snap.live_comps_error = None;
+                            }
+                            Err(err) => {
+                                snap.live_comps_error = Some(format!("Live Trade2 Comps failed: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        snap.live_comps_error = Some(format!("Could not parse item for Trade2 comps: {err}"));
+                    }
+                }
+                snap.live_comps_loading = false;
                 push_snapshot(&mut snap, &evt_tx);
             }
         }

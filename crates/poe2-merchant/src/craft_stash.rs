@@ -21,6 +21,47 @@ use std::time::{Duration, Instant, SystemTime};
 /// Current schema version written to `craft_stash_sheet.json`.
 pub const CRAFT_STASH_SCHEMA_VERSION: u32 = 1;
 
+/// Returns `true` if a cached PoE2 clipboard `item_text` is corrupted or incomplete
+/// (e.g. contains raw Python dict-repr strings like `{'description':`, has `Item Class: Unknown`,
+/// or is a Magic item missing all mod lines after `Item Level:`).
+pub fn is_corrupted_item_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains("{'description':")
+        || trimmed.contains("{\"description\":")
+        || trimmed.contains("Item Class: Unknown")
+    {
+        return true;
+    }
+    // Magic items always carry 1-2 explicit/implicit mods; if no non-footer section follows
+    // `Item Level:`, the Trade2 serializer dropped object-format mod lines and must re-fetch.
+    if trimmed.contains("Rarity: Magic") {
+        let sections: Vec<&str> = trimmed.split("\n--------\n").collect();
+        if let Some(ilvl_pos) = sections
+            .iter()
+            .position(|sec| sec.lines().any(|l| l.trim_start().starts_with("Item Level:")))
+        {
+            let has_mod_section = sections[ilvl_pos + 1..].iter().any(|sec| {
+                sec.lines().any(|l| {
+                    let lt = l.trim();
+                    !lt.is_empty()
+                        && lt != "Corrupted"
+                        && lt != "Fractured Item"
+                        && lt != "Mirrored"
+                        && lt != "Unidentified"
+                        && !lt.starts_with("Note:")
+                })
+            });
+            if !has_mod_section {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Default Chaos-per-Divine fallback when a sheet has no recorded rate.
 pub const DEFAULT_CRAFT_STASH_CPD: f64 = 22.5;
 

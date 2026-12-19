@@ -3314,12 +3314,14 @@ fn wave2_pure_gbdt_zero_overrides_and_dynamic_all_mods_armageddon_band() {
         feature_names: fnames.clone(),
         q25: make_const_tree(0.10),
         q50: make_const_tree(0.10),
+        knn: None,
     });
     slots[SLOT_GLOVES as usize] = Some(SlotGbdt {
         n_features: N_BASE_FEATURES,
         feature_names: fnames,
         q25: make_const_tree(0.10),
         q50: make_const_tree(0.10),
+        knn: None,
     });
     let bank = GbdtBank {
         slots,
@@ -3457,6 +3459,7 @@ fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
         feature_names: fnames,
         q25: t2d.clone(),
         q50: t2d,
+        knn: None,
     });
     let bank = GbdtBank {
         slots,

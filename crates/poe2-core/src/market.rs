@@ -1449,7 +1449,11 @@ pub fn clean_poe2_trade_markup(raw: &str) -> String {
     out
 }
 
-fn infer_item_class_from_trade2(item: &serde_json::Value, base_type: &str) -> Option<String> {
+fn infer_item_class_from_trade2(
+    item: &serde_json::Value,
+    base_type: &str,
+    type_line: &str,
+) -> Option<String> {
     if let Some(ext) = item.get("extended") {
         let cat = ext.get("category").and_then(|v| v.as_str()).unwrap_or("");
         let sub = ext
@@ -1495,46 +1499,77 @@ fn infer_item_class_from_trade2(item: &serde_json::Value, base_type: &str) -> Op
         }
     }
 
-    // Check first empty-values property (e.g., "Quarterstaff", "Bow", "Wand", "Crossbow")
-    if let Some(props) = item.get("properties").and_then(|v| v.as_array())
-        && let Some(first) = props.first()
-        && first
-            .get("values")
-            .and_then(|v| v.as_array())
-            .is_some_and(|a| a.is_empty())
-        && let Some(raw_name) = first.get("name").and_then(|v| v.as_str())
-    {
-        let cleaned = clean_poe2_trade_markup(raw_name);
-        let mapped = match cleaned.to_ascii_lowercase().as_str() {
-            "wand" | "wands" => Some("Wands"),
-            "sceptre" | "sceptres" => Some("Sceptres"),
-            "staff" | "staves" => Some("Staves"),
-            "quarterstaff" | "quarterstaves" => Some("Quarterstaves"),
-            "bow" | "bows" => Some("Bows"),
-            "crossbow" | "crossbows" => Some("Crossbows"),
-            "spear" | "spears" => Some("Spears"),
-            "one hand mace" | "one-hand mace" | "one hand maces" => Some("One Hand Maces"),
-            "two hand mace" | "two-hand mace" | "two hand maces" => Some("Two Hand Maces"),
-            "one hand sword" | "one-hand sword" | "one hand swords" => Some("One Hand Swords"),
-            "two hand sword" | "two-hand sword" | "two hand swords" => Some("Two Hand Swords"),
-            "one hand axe" | "one-hand axe" | "one hand axes" => Some("One Hand Axes"),
-            "two hand axe" | "two-hand axe" | "two hand axes" => Some("Two Hand Axes"),
-            "dagger" | "daggers" => Some("Daggers"),
-            "claw" | "claws" => Some("Claws"),
-            "flail" | "flails" => Some("Flails"),
-            "talisman" | "talismans" => Some("Talismans"),
-            _ => None,
-        };
-        if let Some(cls) = mapped {
-            return Some(cls.to_string());
+    // Check empty-values properties (e.g., "Helmet", "Ring", "Quarterstaff", "Bow", "Wand")
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        for prop in props {
+            if !prop
+                .get("values")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.is_empty())
+            {
+                continue;
+            }
+            let Some(raw_name) = prop.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let cleaned = clean_poe2_trade_markup(raw_name);
+            let mapped = match cleaned.to_ascii_lowercase().as_str() {
+                "boots" => Some("Boots"),
+                "gloves" => Some("Gloves"),
+                "helmet" | "helmets" => Some("Helmets"),
+                "body armour" | "body armours" => Some("Body Armours"),
+                "shield" | "shields" => Some("Shields"),
+                "buckler" | "bucklers" => Some("Bucklers"),
+                "focus" | "foci" => Some("Foci"),
+                "quiver" | "quivers" => Some("Quivers"),
+                "ring" | "rings" => Some("Rings"),
+                "amulet" | "amulets" => Some("Amulets"),
+                "belt" | "belts" => Some("Belts"),
+                "jewel" | "jewels" => Some("Jewels"),
+                "wand" | "wands" => Some("Wands"),
+                "sceptre" | "sceptres" => Some("Sceptres"),
+                "staff" | "staves" => Some("Staves"),
+                "quarterstaff" | "quarterstaves" => Some("Quarterstaves"),
+                "bow" | "bows" => Some("Bows"),
+                "crossbow" | "crossbows" => Some("Crossbows"),
+                "spear" | "spears" => Some("Spears"),
+                "one hand mace" | "one-hand mace" | "one hand maces" => Some("One Hand Maces"),
+                "two hand mace" | "two-hand mace" | "two hand maces" => Some("Two Hand Maces"),
+                "one hand sword" | "one-hand sword" | "one hand swords" => Some("One Hand Swords"),
+                "two hand sword" | "two-hand sword" | "two hand swords" => Some("Two Hand Swords"),
+                "one hand axe" | "one-hand axe" | "one hand axes" => Some("One Hand Axes"),
+                "two hand axe" | "two-hand axe" | "two hand axes" => Some("Two Hand Axes"),
+                "dagger" | "daggers" => Some("Daggers"),
+                "claw" | "claws" => Some("Claws"),
+                "flail" | "flails" => Some("Flails"),
+                "talisman" | "talismans" => Some("Talismans"),
+                _ => None,
+            };
+            if let Some(cls) = mapped {
+                return Some(cls.to_string());
+            }
         }
     }
 
-    // Fallback to embedded PoE2 1.0 base items database
-    if let Some(spec) = poe2_craft_solver::lookup_base(base_type)
-        && !spec.item_class.trim().is_empty()
-    {
-        return Some(spec.item_class.clone());
+    // Fallback to embedded PoE2 1.0 base items database (direct baseType, then canonical magic/prefixed typeLine)
+    for candidate in [base_type, type_line] {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(spec) = poe2_craft_solver::lookup_base(trimmed)
+            && !spec.item_class.trim().is_empty()
+            && !spec.item_class.eq_ignore_ascii_case("Unknown")
+        {
+            return Some(spec.item_class.clone());
+        }
+        if let Some(canon) = poe2_craft_solver::extract_canonical_base(trimmed)
+            && let Some(spec) = poe2_craft_solver::lookup_base(canon)
+            && !spec.item_class.trim().is_empty()
+            && !spec.item_class.eq_ignore_ascii_case("Unknown")
+        {
+            return Some(spec.item_class.clone());
+        }
     }
 
     None
@@ -1594,6 +1629,19 @@ fn format_trade2_property(prop: &serde_json::Value) -> Option<String> {
     }
 }
 
+fn extract_trade2_mod_str(m: &serde_json::Value) -> Option<&str> {
+    if let Some(s) = m.as_str() {
+        return Some(s);
+    }
+    if let Some(obj) = m.as_object() {
+        return obj
+            .get("description")
+            .or_else(|| obj.get("text"))
+            .and_then(|v| v.as_str());
+    }
+    None
+}
+
 fn append_mod_lines(
     sections: &mut Vec<Vec<String>>,
     item: &serde_json::Value,
@@ -1605,7 +1653,7 @@ fn append_mod_lines(
     };
     let mut lines = Vec::new();
     for m in arr {
-        let Some(raw) = m.as_str() else {
+        let Some(raw) = extract_trade2_mod_str(m) else {
             continue;
         };
         for sub in raw.lines() {
@@ -1654,7 +1702,9 @@ pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
 
     // 1) Header section
     let mut header = Vec::new();
-    if let Some(cls) = infer_item_class_from_trade2(item, &base_type) {
+    if let Some(cls) = infer_item_class_from_trade2(item, &base_type, &type_line)
+        && !cls.eq_ignore_ascii_case("Unknown")
+    {
         header.push(format!("Item Class: {cls}"));
     }
     header.push(format!("Rarity: {rarity}"));
@@ -1699,6 +1749,7 @@ pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
     }
 
     // 5) Mod sections in canonical PoE2 order
+    append_mod_lines(&mut sections, item, "enchantMods", Some("(enchant)"));
     append_mod_lines(&mut sections, item, "implicitMods", Some("(implicit)"));
     append_mod_lines(&mut sections, item, "runeMods", Some("(rune)"));
     append_mod_lines(&mut sections, item, "fracturedMods", Some("(fractured)"));
@@ -2164,5 +2215,80 @@ mod rate_state_tests {
         );
         assert!(hits2.is_empty());
         assert_eq!(missing2, vec!["id-new-2".to_string()]);
+    }
+
+    #[test]
+    fn trade2_magic_items_serialize_object_and_string_mods_with_valid_item_class() {
+        // 1-mod Magic item using PoE2 1.0 object-format explicitMods & no extended.category
+        let magic_1mod = serde_json::json!({
+            "frameType": 1,
+            "rarity": "Magic",
+            "name": "",
+            "typeLine": "Grand Conjurer Mantle",
+            "baseType": "Conjurer Mantle",
+            "ilvl": 81,
+            "properties": [
+                { "name": "Body Armour", "values": [] },
+                { "name": "Armour", "values": [["442", 1]] },
+                { "name": "Energy Shield", "values": [["126", 1]] }
+            ],
+            "explicitMods": [
+                {
+                    "description": "+142 to Armour",
+                    "domain": "explicit",
+                    "hash": "stat.explicit.stat_1234"
+                }
+            ]
+        });
+        let txt1 = format_trade2_item_text(&magic_1mod);
+        assert!(txt1.contains("Item Class: Body Armours"), "txt1:\n{txt1}");
+        assert!(!txt1.contains("Item Class: Unknown"), "txt1:\n{txt1}");
+        assert!(!txt1.contains("{'description':"), "txt1:\n{txt1}");
+        assert!(txt1.contains("Rarity: Magic"), "txt1:\n{txt1}");
+        assert!(txt1.contains("+142 to Armour"), "txt1:\n{txt1}");
+        assert!(!poe2_merchant::is_corrupted_item_text(&txt1));
+
+        // 2-mod Magic item with object-format explicitMods + implicitMods + enchantMods + runeMods
+        let magic_2mod = serde_json::json!({
+            "frameType": 1,
+            "name": "",
+            "typeLine": "Dauntless Noble Circlet of the Ice",
+            "baseType": "Noble Circlet",
+            "ilvl": 82,
+            "properties": [
+                { "name": "Helmet", "values": [] },
+                { "name": "Energy Shield", "values": [["136", 1]] }
+            ],
+            "enchantMods": [
+                { "description": "Allocates Profane Commander" }
+            ],
+            "implicitMods": [
+                { "description": "+10 to maximum Energy Shield" }
+            ],
+            "explicitMods": [
+                { "description": "74% increased Energy Shield", "domain": "explicit" },
+                { "description": "+36% to Cold Resistance", "domain": "explicit" }
+            ]
+        });
+        let txt2 = format_trade2_item_text(&magic_2mod);
+        assert!(txt2.contains("Item Class: Helmets"), "txt2:\n{txt2}");
+        assert!(txt2.contains("Rarity: Magic"), "txt2:\n{txt2}");
+        assert!(txt2.contains("Allocates Profane Commander (enchant)"), "txt2:\n{txt2}");
+        assert!(txt2.contains("+10 to maximum Energy Shield (implicit)"), "txt2:\n{txt2}");
+        assert!(txt2.contains("74% increased Energy Shield"), "txt2:\n{txt2}");
+        assert!(txt2.contains("+36% to Cold Resistance"), "txt2:\n{txt2}");
+        assert!(!poe2_merchant::is_corrupted_item_text(&txt2));
+
+        // Verify poe2-craft-solver parses the 2-mod Magic item cleanly with 2 explicit mods
+        let parsed = poe2_craft_solver::parse_poe2_item(&txt2, &poe2_craft_solver::Poe2Db::empty())
+            .expect("parse 2-mod magic helmet");
+        assert_eq!(parsed.rarity, "Magic");
+        assert_eq!(parsed.item_class, "Helmets");
+        assert!(
+            parsed.mods.len() >= 2,
+            "expected >=2 parsed explicit mods, got {}: {:?}",
+            parsed.mods.len(),
+            parsed.mods
+        );
     }
 }

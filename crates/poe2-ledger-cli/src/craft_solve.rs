@@ -5,10 +5,12 @@ use anyhow::{Context, Result, bail};
 use poe2_core::market::{NinjaClient, PriceBook};
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{
-    CraftSolverEngine, LegalMovesReport, RankedMove, SolveReport, SolverPrices, VisualModSlot,
-    is_attack_weapon_slot,
+    CraftSolverEngine, LegalMovesReport, ParsedItem, RankedMove, SolveReport, SolverPrices,
+    VisualModSlot, is_attack_weapon_slot,
 };
-use poe2_merchant::format_listable_price;
+use poe2_merchant::{
+    LiveCompQueryInput, LiveCompsResult, fetch_live_comps, format_listable_price,
+};
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -223,6 +225,139 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Parameters for running `live-comps`.
+#[derive(Debug, Clone)]
+pub struct LiveCompsArgs {
+    pub input: ItemInputSource,
+    pub league: String,
+    pub state_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub json: bool,
+    pub no_cache: bool,
+}
+
+/// Build a [`LiveCompQueryInput`] from a parsed PoE2 item.
+pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCompQueryInput {
+    let mut mods: Vec<String> = Vec::new();
+    for m in &parsed.mods {
+        if !m.text.trim().is_empty() {
+            if m.desecrated && !m.text.contains("(desecrated)") {
+                mods.push(format!("{} (desecrated)", m.text));
+            } else {
+                mods.push(m.text.clone());
+            }
+        }
+    }
+    LiveCompQueryInput {
+        league: league.to_string(),
+        slot_key: parsed.slot_key.clone(),
+        base_type: parsed.base_type.clone(),
+        ilvl: parsed.ilvl,
+        es: parsed.energy_shield.max(0) as f64,
+        ev: parsed.evasion.max(0) as f64,
+        ar: parsed.armour.max(0) as f64,
+        total_dps: parsed.total_dps,
+        mods,
+    }
+}
+
+/// Run `pcb live-comps` (15-min disk cache + durable `live_comps_ingested.jsonl` auto-ingest).
+pub fn run_live_comps(args: &LiveCompsArgs) -> Result<String> {
+    let raw = read_item_text(&args.input)?;
+    let poe2db_path = resolve_solver_artifact(
+        &args.state_dir,
+        &args.data_dir,
+        &args.league,
+        "poe2db_1_0.json",
+    );
+    let engine = CraftSolverEngine::load_optional(None, poe2db_path.as_deref());
+    let parsed = engine
+        .parse_item(&raw)
+        .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
+
+    let ninja = NinjaClient::new(args.state_dir.join("ninja"));
+    let book = ninja.load_cached_book(&args.league);
+    let prices = solver_prices_from_book(&book);
+
+    let query_input = live_comp_input_from_parsed(&parsed, &args.league);
+    let league_dir = league_state_dir(&args.state_dir, &args.league);
+    let res = fetch_live_comps(
+        &query_input,
+        &league_dir,
+        prices.cpd,
+        prices.ex_per_div,
+        args.no_cache,
+    )?;
+
+    if args.json {
+        return serde_json::to_string_pretty(&res)
+            .context("Failed to serialize LiveCompsResult as JSON");
+    }
+    Ok(format_live_comps_terminal(&res, prices.cpd))
+}
+
+/// Format [`LiveCompsResult`] as a crisp deterministic terminal summary.
+pub fn format_live_comps_terminal(res: &LiveCompsResult, cpd: f64) -> String {
+    let mut out = String::new();
+    let cache_tag = if res.from_cache {
+        "CACHED 0ms"
+    } else {
+        "LIVE"
+    };
+    let _ = writeln!(
+        out,
+        "=== Live Trade2 Comps ({}) [{} | {:.1}ms] ===",
+        res.league, cache_tag, res.elapsed_ms
+    );
+    let _ = writeln!(
+        out,
+        "Slot:    {} | Query: {} | Filters: {}",
+        res.slot_key,
+        res.query_hash,
+        if res.filter_summary.is_empty() {
+            "(none)".to_string()
+        } else {
+            res.filter_summary.join(", ")
+        }
+    );
+    let floor_str = res
+        .floor_div
+        .map(|v| fmt_val(v, cpd))
+        .unwrap_or_else(|| "—".to_string());
+    let med_str = res
+        .median_div
+        .map(|v| fmt_val(v, cpd))
+        .unwrap_or_else(|| "—".to_string());
+    let _ = writeln!(
+        out,
+        "Summary: {} comps fetched ({} total matches) | Floor {} | Median {} | Ingested +{}",
+        res.comp_count, res.total_matches, floor_str, med_str, res.ingested_new
+    );
+    if !res.trade_url.is_empty() {
+        let _ = writeln!(out, "Trade2:  {}", res.trade_url);
+    }
+    if !res.listings.is_empty() {
+        let _ = writeln!(out);
+        for (i, l) in res.listings.iter().enumerate() {
+            let label = if l.name.is_empty() {
+                l.base_type.clone()
+            } else {
+                format!("{} ({})", l.name, l.base_type)
+            };
+            let _ = writeln!(
+                out,
+                "  #{:<2} {:>7} (~{:>6}) | {} | {}",
+                i + 1,
+                l.price_label,
+                fmt_val(l.price_div, cpd),
+                label,
+                l.key_stats
+            );
+        }
+    }
+    out
+}
+
 /// Parameters for running `legal-moves`.
 #[derive(Debug, Clone)]
 pub struct LegalMovesArgs {
@@ -300,13 +435,20 @@ pub fn format_legal_moves_terminal(report: &LegalMovesReport, league: &str) -> S
     } else {
         "Vendor (<2c)".to_string()
     };
+    let knn_part = match report.knn_median_div {
+        Some(med) => format!(" (kNN med {})", fmt_val(med, cpd)),
+        None => String::new(),
+    };
     let _ = writeln!(
         out,
-        "As-Is:  EV {} ({}) | Finishing Cost: {} (1d = {:.1}c)",
+        "As-Is:  EV {} ({}) | Finishing Cost: {} (1d = {:.1}c) | Comps: {} ({} local){}",
         fmt_val(report.sell_as_is_ev_d, cpd),
         list_str,
         fmt_val(report.finishing_cost.total_div, cpd),
         cpd,
+        report.comp_confidence.as_str(),
+        report.local_k_comps,
+        knn_part,
     );
 
     let _ = writeln!(out);
@@ -386,10 +528,23 @@ pub fn format_solve_report_terminal(report: &SolveReport, league: &str) -> Strin
         stat_parts.push(format!("DPS: {:.0}", report.total_dps));
     }
     let _ = writeln!(out, "Value:  {}", stat_parts.join(" | "));
+    let knn_str = match report.knn_median_div {
+        Some(med) => format!(
+            "{} ({} local, kNN med {})",
+            report.comp_confidence.as_str(),
+            report.local_k_comps,
+            fmt_val(med, cpd)
+        ),
+        None => format!(
+            "{} ({} local)",
+            report.comp_confidence.as_str(),
+            report.local_k_comps
+        ),
+    };
     let _ = writeln!(
         out,
-        "Engine: {} | depth={} | {} states | {:.1}ms",
-        report.engine, report.depth, report.states_evaluated, report.elapsed_ms
+        "Engine: {} | depth={} | {} states | {:.1}ms | Comps: {}",
+        report.engine, report.depth, report.states_evaluated, report.elapsed_ms, knn_str
     );
 
     // Verdict banner
@@ -748,6 +903,9 @@ mod tests {
             current_value_d: if vendor { 0.05 } else { 13.20 },
             current_floor_q30_d: if vendor { 0.03 } else { 10.50 },
             current_median_q50_d: if vendor { 0.05 } else { 13.20 },
+            comp_confidence: poe2_craft_solver::CompConfidence::High,
+            local_k_comps: 14,
+            knn_median_div: Some(12.50),
             unk_poe2db_weights: 0,
             depth: 3,
             states_evaluated: 412,

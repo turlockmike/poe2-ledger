@@ -111,6 +111,7 @@ pub enum WebCmd {
     OAuthImportCharacter(String),
     SolveCraftClipboard { depth: u8 },
     SolveCraftText { text: String, depth: u8 },
+    FetchCraftLiveComps { no_cache: bool },
     MarkRepriceDone { id: String },
     RefreshMerchantSheet,
     ScanCraftStash,
