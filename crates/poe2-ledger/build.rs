@@ -2,6 +2,15 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/poe2-ledger.ico");
     println!("cargo:rerun-if-changed=ui/index.html");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
+    println!("cargo:rerun-if-changed=../../.git/packed-refs");
+    if let Ok(head) = std::fs::read_to_string("../../.git/HEAD")
+        && let Some(rel_ref) = head.trim().strip_prefix("ref:")
+    {
+        let rel = rel_ref.trim();
+        if !rel.is_empty() {
+            println!("cargo:rerun-if-changed=../../.git/{rel}");
+        }
+    }
 
     let git_sha = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])

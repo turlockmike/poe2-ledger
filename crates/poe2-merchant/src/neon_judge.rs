@@ -40,8 +40,8 @@ pub const NEON_MODEL_MEDIUM: &str = "gemini-4-neon-medium";
 /// Default verdict cache TTL in seconds (20 minutes).
 pub const NEON_CACHE_TTL_SECS: u64 = 1200;
 
-/// Default `agy --print-timeout` duration in seconds.
-pub const DEFAULT_NEON_TIMEOUT_SECS: u64 = 30;
+/// Default `agy --print-timeout` duration in seconds (45s covers cold CLI server start).
+pub const DEFAULT_NEON_TIMEOUT_SECS: u64 = 45;
 
 /// Schema version for `neon_verdict_cache.json`, `neon_decisions.jsonl`, and `judge_eval.jsonl`.
 pub const NEON_JUDGE_SCHEMA_VERSION: u32 = 1;

@@ -758,9 +758,9 @@ pub fn fetch_live_comps(
                     continue;
                 }
                 let price_div = (convert_price_to_div(amount, currency, chaos_per_div, ex_per_div)
-                    * 100.0)
+                    * 10_000.0)
                     .round()
-                    * 0.01;
+                    * 0.0001;
                 let name = item
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -850,7 +850,7 @@ pub fn fetch_live_comps(
         } else {
             0.5 * (div_prices[mid - 1] + div_prices[mid])
         };
-        Some((m * 100.0).round() * 0.01)
+        Some((m * 10_000.0).round() * 0.0001)
     };
 
     let ingested_path = live_comps_ingested_path(league_dir);
