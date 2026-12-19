@@ -907,3 +907,94 @@ fn sync_trades_from_client_log_is_idempotent_and_imports_merchant_sales() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn trade2_live_comps_maps_every_poe2_1_0_slot_and_two_hand_sword_category() {
+    use poe2_merchant::{
+        LiveCompQueryInput, VALID_TRADE2_CATEGORIES, build_live_comp_search_query,
+        slot_key_to_trade2_category,
+    };
+
+    let all_54_slots = [
+        "Amulet",
+        "Belt",
+        "Body Armour (DEX)",
+        "Body Armour (DEX/INT)",
+        "Body Armour (INT)",
+        "Body Armour (STR)",
+        "Body Armour (STR/DEX)",
+        "Body Armour (STR/DEX/INT)",
+        "Body Armour (STR/INT)",
+        "Boots (DEX)",
+        "Boots (DEX/INT)",
+        "Boots (INT)",
+        "Boots (STR)",
+        "Boots (STR/DEX)",
+        "Boots (STR/INT)",
+        "Bow",
+        "Buckler",
+        "Claw",
+        "Crest Shield",
+        "Crossbow",
+        "Dagger",
+        "Emerald Jewel",
+        "Flail",
+        "Focus",
+        "Gloves (DEX)",
+        "Gloves (DEX/INT)",
+        "Gloves (INT)",
+        "Gloves (STR)",
+        "Gloves (STR/DEX)",
+        "Gloves (STR/INT)",
+        "Helmet (DEX)",
+        "Helmet (DEX/INT)",
+        "Helmet (INT)",
+        "Helmet (STR)",
+        "Helmet (STR/DEX)",
+        "Helmet (STR/INT)",
+        "One-Hand Axe",
+        "One-Hand Mace",
+        "One-Hand Sword",
+        "Quarterstaff",
+        "Quiver",
+        "Ring",
+        "Ruby Jewel",
+        "Sapphire Jewel",
+        "Sceptre",
+        "Spear",
+        "Staff",
+        "Talisman",
+        "Targe",
+        "Tower Shield",
+        "Two-Hand Axe",
+        "Two-Hand Mace",
+        "Two-Hand Sword",
+        "Wand",
+    ];
+    for slot in all_54_slots {
+        let cat = slot_key_to_trade2_category(slot)
+            .unwrap_or_else(|| panic!("PoE2 1.0 slot '{slot}' must map to a Trade2 category"));
+        assert!(
+            VALID_TRADE2_CATEGORIES.contains(&cat),
+            "PoE2 1.0 slot '{slot}' mapped to invalid Trade2 category '{cat}'"
+        );
+    }
+
+    let sword_query = build_live_comp_search_query(&LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Two-Hand Sword".into(),
+        base_type: "Holy Longsword".into(),
+        ilvl: 81,
+        corrupted: false,
+        es: 0.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 428.0,
+        mods: vec!["111% increased Physical Damage".into(), "+26 to Dexterity".into()],
+        mod_factors: Vec::new(),
+    });
+    assert_eq!(
+        sword_query.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+        "weapon.twosword"
+    );
+}

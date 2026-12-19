@@ -544,13 +544,13 @@ fn trade_item_matches_slot(item_name: &str, slot_short: &str, base_low: &str) ->
         "body" => &["robe", "vestment", "regalia", "armour", "jacket", "coat", "plate", "mail", "garb", "mantle", "tunic", "cuirass", "raiment"],
         "shield" => &["shield", "buckler", "targe", "aegis"],
         "ring" => &["ring"],
-        "amulet" => &["amulet", "talisman"],
+        "amulet" => &["amulet"],
         "belt" => &["belt", "sash"],
         "quiver" => &["quiver"],
         "wand" => &["wand"],
         "sceptre" => &["sceptre"],
         "staff" => &["staff"],
-        "quarterstaff" => &["quarterstaff"],
+        "quarterstaff" => &["quarterstaff", "talisman"],
         "bow" => &["bow"],
         "crossbow" => &["crossbow"],
         "spear" => &["spear"],
@@ -754,6 +754,7 @@ fn select_whittle_outcome_candidates(
     as_is_query_hash: &str,
     legal_report: &LegalMovesReport,
     max_target_ilvl: u8,
+    require_opp_side_full: bool,
 ) -> Vec<(String, LiveCompQueryInput)> {
     let Some(whittle_mv) = legal_report
         .legal_moves
@@ -784,6 +785,18 @@ fn select_whittle_outcome_candidates(
         return Vec::new();
     }
 
+    let target_is_suffix = target.side.eq_ignore_ascii_case("suffix");
+    if require_opp_side_full {
+        let opp_side_full = if target_is_suffix {
+            legal_report.max_prefixes == 0 || legal_report.prefixes >= legal_report.max_prefixes
+        } else {
+            legal_report.max_suffixes == 0 || legal_report.suffixes >= legal_report.max_suffixes
+        };
+        if !opp_side_full {
+            return Vec::new();
+        }
+    }
+
     let mut base_mods: Vec<String> = as_is_input
         .mods
         .iter()
@@ -799,6 +812,69 @@ fn select_whittle_outcome_candidates(
     let all_low = base_mods.join(" | ").to_ascii_lowercase();
     let is_atk_wep = is_attack_weapon_slot(legal_report.slot_id);
 
+    let mut out = Vec::new();
+    let mut seen_hashes = std::collections::HashSet::new();
+    seen_hashes.insert(as_is_query_hash.to_string());
+
+    if is_atk_wep {
+        // Attack weapons CANNOT roll ChaosRes, EleRes, Life, Rarity, Cast Speed, or More Spell Dmg.
+        // Simulate realistic weapon-legal Suffix (+Skills / Attack Speed DPS bump) or Prefix DPS hits.
+        if target_is_suffix {
+            let is_ranged = matches!(
+                legal_report.slot_id,
+                poe2_craft_solver::state::SLOT_BOW | poe2_craft_solver::state::SLOT_CROSSBOW
+            );
+            let mut wep_reps: Vec<(&str, &str)> = Vec::new();
+            if is_ranged && !all_low.contains("projectile skills") {
+                wep_reps.push(("+4 to Level of all Projectile Skills", "+4 Proj"));
+            } else if !is_ranged && !all_low.contains("melee skills") {
+                wep_reps.push(("+4 to Level of all Melee Skills", "+4 Melee"));
+            }
+            if !all_low.contains("attack skills") {
+                wep_reps.push(("+3 to Level of all Attack Skills", "+3 Attack"));
+            }
+            for (rep_mod, rep_lbl) in wep_reps {
+                let mut sim = as_is_input.clone();
+                base_mods.push(rep_mod.to_string());
+                sim.mods = base_mods.clone();
+                base_mods.pop();
+                let mut sim_factors = base_factors.clone();
+                sim_factors.push((rep_mod.to_string(), 3.0));
+                sim.mod_factors = sim_factors;
+                let built = build_live_comp_search_query(&sim);
+                if seen_hashes.insert(built.query_hash) {
+                    out.push((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
+                }
+            }
+            if as_is_input.total_dps >= 150.0 {
+                let mut sim = as_is_input.clone();
+                sim.mods = base_mods.clone();
+                sim.mod_factors = base_factors.clone();
+                sim.total_dps = (as_is_input.total_dps * 1.18).round();
+                let built = build_live_comp_search_query(&sim);
+                if seen_hashes.insert(built.query_hash) {
+                    out.push((
+                        format!("{} -> hit Attack Speed (~+18% DPS)", whittle_mv.name),
+                        sim,
+                    ));
+                }
+            }
+        } else if as_is_input.total_dps >= 150.0 {
+            let mut sim = as_is_input.clone();
+            sim.mods = base_mods;
+            sim.mod_factors = base_factors;
+            sim.total_dps = (as_is_input.total_dps * 1.25).round();
+            let built = build_live_comp_search_query(&sim);
+            if seen_hashes.insert(built.query_hash) {
+                out.push((
+                    format!("{} -> hit Phys/Ele Prefix (~+25% DPS)", whittle_mv.name),
+                    sim,
+                ));
+            }
+        }
+        return out;
+    }
+
     let has_chaos_res = all_low.contains("chaos resistance");
     let has_int = all_low.contains("to intelligence") || all_low.contains("to all attributes");
     let has_cold_res = all_low.contains("cold resistance");
@@ -813,7 +889,7 @@ fn select_whittle_outcome_candidates(
     let has_more_spell = all_low.contains("more spell damage");
 
     // Try high-value realistic replacement suffixes/prefixes without duplicating existing families
-    let replacements: Vec<(&str, &str)> = if target.side.eq_ignore_ascii_case("suffix") {
+    let replacements: Vec<(&str, &str)> = if target_is_suffix {
         let mut r = Vec::new();
         if !has_chaos_res {
             r.push(("+25% to Chaos Resistance", "Chaos Res"));
@@ -828,7 +904,7 @@ fn select_whittle_outcome_candidates(
         } else if !has_fire_res {
             r.push(("+38% to Fire Resistance", "Fire Res"));
         }
-        if !has_cast_spd && !is_atk_wep {
+        if !has_cast_spd {
             r.push(("20% increased Cast Speed", "Cast Speed"));
         }
         r
@@ -840,15 +916,11 @@ fn select_whittle_outcome_candidates(
         if !has_rarity {
             r.push(("20% increased Rarity of Items found", "Rarity"));
         }
-        if !has_more_spell && !is_atk_wep {
+        if !has_more_spell {
             r.push(("25% more Spell Damage", "more Spell Dmg"));
         }
         r
     };
-
-    let mut out = Vec::new();
-    let mut seen_hashes = std::collections::HashSet::new();
-    seen_hashes.insert(as_is_query_hash.to_string());
 
     for (rep_mod, rep_lbl) in replacements {
         let mut sim = as_is_input.clone();
@@ -881,6 +953,7 @@ fn select_whittle_outcome_candidate(
         as_is_query_hash,
         legal_report,
         max_target_ilvl,
+        false,
     )
     .into_iter()
     .next()
@@ -936,10 +1009,16 @@ fn select_outcome_comp_candidates(
     legal_report: &LegalMovesReport,
     as_is_total_matches: u64,
 ) -> Vec<(String, bool, LiveCompQueryInput)> {
-    // 1) Clean low-ilvl dead-mod Whittle (e.g. Eagle Weaver's S T5 i11 Spell Crit) takes priority
-    //    so Essences like Perfect Essence of Alacrity never starve Whittle outcome comps!
-    let whittle_clean =
-        select_whittle_outcome_candidates(parsed, as_is_input, as_is_query_hash, legal_report, 30);
+    // 1) Clean low-ilvl dead-mod Whittle (only when opposite affix side is full, e.g. Eagle Weaver's
+    //    3P/3S S T5 i11 Spell Crit) takes priority so Essences never starve clean Whittle comps!
+    let whittle_clean = select_whittle_outcome_candidates(
+        parsed,
+        as_is_input,
+        as_is_query_hash,
+        legal_report,
+        30,
+        true,
+    );
     if !whittle_clean.is_empty() {
         return whittle_clean
             .into_iter()
@@ -1006,11 +1085,42 @@ fn select_outcome_comp_candidates(
         }
     }
 
+    // 2b) Open-Prefix attack weapon (e.g. P=2/3, S=3/3 physical weapon with Preserved Jawbone / Greater Exalt):
+    //     simulate hitting a strong 3rd Prefix (~+25% DPS) instead of jumping straight to a risky
+    //     [WARN: opp side open!] Whittle.
+    if is_atk_wep
+        && legal_report.prefixes < legal_report.max_prefixes
+        && as_is_input.total_dps >= 150.0
+        && let Some(open_p_mv) = legal_report
+            .legal_moves
+            .iter()
+            .find(|m| m.kind == "RIB_P")
+            .or_else(|| legal_report.legal_moves.iter().find(|m| m.kind == "EXALT_P"))
+    {
+        let mut sim = as_is_input.clone();
+        sim.total_dps = (as_is_input.total_dps * 1.25).round();
+        let built = build_live_comp_search_query(&sim);
+        if built.query_hash != as_is_query_hash {
+            return vec![(
+                format!("{} -> hit Flat Phys/Ele Prefix (~+25% DPS)", open_p_mv.name),
+                false,
+                sim,
+            )];
+        }
+    }
+
     // 3) Broader dead-mod Whittle fallback (ilvl <= 45)
-    select_whittle_outcome_candidates(parsed, as_is_input, as_is_query_hash, legal_report, 45)
-        .into_iter()
-        .map(|(mv_name, sim)| (mv_name, false, sim))
-        .collect()
+    select_whittle_outcome_candidates(
+        parsed,
+        as_is_input,
+        as_is_query_hash,
+        legal_report,
+        45,
+        false,
+    )
+    .into_iter()
+    .map(|(mv_name, sim)| (mv_name, false, sim))
+    .collect()
 }
 
 #[cfg(test)]
@@ -2278,7 +2388,7 @@ Item Level: 82
         // 6) P2 Polish: Eagle Weaver produces multiple distinct Whittle replacement fallbacks
         //    (Chaos Res -> Int -> Cast Speed) and annotates second-lowest mod ilvl for re-whittling
         let whittle_cands =
-            select_whittle_outcome_candidates(&eagle, &as_is, &built.query_hash, &report, 30);
+            select_whittle_outcome_candidates(&eagle, &as_is, &built.query_hash, &report, 30, true);
         assert!(
             whittle_cands.len() >= 2,
             "expected >=2 Whittle fallback candidates for thin-comp broadening, got {:?}",
@@ -2295,5 +2405,175 @@ Item Level: 82
             annotated.contains("targets S i11; next-lowest i60 -> any <i60 miss stays re-whittleable!"),
             "expected second-lowest ilvl annotation, got: {annotated}"
         );
+    }
+
+    #[test]
+    fn gale_song_open_prefix_two_hand_sword_uses_twosword_category_and_never_queries_impossible_resists() {
+        use poe2_craft_solver::{LegalMoveInfo, ParsedMod};
+
+        let mut gale = ParsedItem {
+            item_class: "Two Hand Swords".into(),
+            slot_key: "Two-Hand Sword".into(),
+            name: "Gale Song".into(),
+            base_type: "Holy Longsword".into(),
+            ilvl: 81,
+            phys_dps: 322.0,
+            total_dps: 322.0,
+            ..Default::default()
+        };
+        gale.mods = vec![
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 3,
+                ilvl: 65,
+                text: "61% increased Physical Damage + +140 to Accuracy Rating".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 4,
+                ilvl: 46,
+                text: "111% increased Physical Damage".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 6,
+                ilvl: 1,
+                text: "10% increased Critical Hit Chance".into(),
+                is_good: false,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 3,
+                ilvl: 55,
+                text: "+26 to Dexterity".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 5,
+                ilvl: 20,
+                text: "Causes 37% increased Stun Buildup".into(),
+                is_good: false,
+                ..Default::default()
+            },
+        ];
+
+        let as_is = live_comp_input_from_parsed(&gale, "Conquerors of Wraeclast");
+        let built = build_live_comp_search_query(&as_is);
+        assert_eq!(
+            built.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+            "weapon.twosword"
+        );
+
+        let report = LegalMovesReport {
+            item_name: "Gale Song".into(),
+            base_type: "Holy Longsword".into(),
+            slot_key: "Two-Hand Sword".into(),
+            slot_id: poe2_craft_solver::state::SLOT_SWORD,
+            rarity: "Rare".into(),
+            ilvl: 81,
+            quality: 0,
+            sockets: 0,
+            corrupted: false,
+            prefixes: 2,
+            suffixes: 3,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            has_crafted: false,
+            has_fractured: false,
+            has_desecrated: false,
+            chaos_per_div: 20.0,
+            finishing_cost: Default::default(),
+            sell_as_is_ev_d: 0.05,
+            comp_confidence: Default::default(),
+            local_k_comps: 0,
+            knn_median_div: None,
+            legal_moves: vec![
+                LegalMoveInfo {
+                    kind: "RIB_P".into(),
+                    name: "[NO Omen] Preserved Jawbone (Desecrate Prefix)".into(),
+                    omen: "NONE".into(),
+                    outcome_summary: "Desecrate open Prefix".into(),
+                    step_cost_d: 0.02,
+                    step_cost_c: 0.4,
+                    ev_1step_d: 0.1,
+                    net_gain_d: 0.03,
+                },
+                LegalMoveInfo {
+                    kind: "ESSENCE_RARE".into(),
+                    name: "[NO Omen — 3/3 S full] Perfect Essence of Battle".into(),
+                    omen: "NONE (3/3 Suffixes full)".into(),
+                    outcome_summary: "[Suffix] +3 to Level of all Attack Skills".into(),
+                    step_cost_d: 0.2,
+                    step_cost_c: 4.0,
+                    ev_1step_d: 0.5,
+                    net_gain_d: 0.25,
+                },
+                LegalMoveInfo {
+                    kind: "WHITTLE_P".into(),
+                    name: "Omen of Whittling + Perfect Chaos (targets S i1) [WARN: opp side open!]".into(),
+                    omen: "Omen of Whittling".into(),
+                    outcome_summary: "Remove lowest ilvl mod".into(),
+                    step_cost_d: 8.5,
+                    step_cost_c: 170.0,
+                    ev_1step_d: 1.0,
+                    net_gain_d: -7.5,
+                },
+            ],
+            illegal_reasons: Vec::new(),
+        };
+
+        // 1) Whittle candidates on a Two-Hand Sword must NEVER suggest ChaosRes / EleRes / CastSpeed
+        let whittle_cands =
+            select_whittle_outcome_candidates(&gale, &as_is, &built.query_hash, &report, 30, false);
+        assert!(!whittle_cands.is_empty(), "expected weapon-legal Whittle candidates");
+        for (lbl, sim) in &whittle_cands {
+            let q = build_live_comp_search_query(sim);
+            assert_eq!(
+                q.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+                "weapon.twosword"
+            );
+            assert!(
+                !lbl.contains("Chaos Res") && !lbl.contains("Cold Res") && !lbl.contains("Cast Speed"),
+                "attack weapon Whittle must never suggest Armour/Caster mods: {lbl}"
+            );
+            assert!(
+                !q.filter_summary.iter().any(|s| s.contains("ChaosRes") || s.contains("EleRes")),
+                "attack weapon Whittle query must never filter on ChaosRes/EleRes: {:?}",
+                q.filter_summary
+            );
+        }
+
+        // 2) Because P=2/3 (opposite side open!), select_outcome_comp_candidates must NOT jump
+        //    to risky [WARN: opp side open!] Whittle ahead of deterministic Perfect Essence of Battle
+        let (mv_name, is_ess, sim) =
+            select_outcome_comp_candidate(&gale, &as_is, &built.query_hash, &report, 50)
+                .expect("expected outcome candidate");
+        assert!(is_ess, "expected Perfect Essence of Battle before opp-side-open Whittle, got {mv_name}");
+        assert!(mv_name.contains("Perfect Essence of Battle"), "got {mv_name}");
+        let sim_q = build_live_comp_search_query(&sim);
+        assert_eq!(
+            sim_q.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+            "weapon.twosword"
+        );
+        assert!(sim_q.filter_summary.iter().any(|s| s == "+3 Attack"));
+
+        // 3) When no Essences are legal (e.g. already crafted), open-Prefix physical weapon falls back
+        //    to Preserved Jawbone DPS projection (+25% DPS) before opp-side-open Whittle
+        let mut crafted_report = report.clone();
+        crafted_report.has_crafted = true;
+        crafted_report.legal_moves.retain(|m| m.kind != "ESSENCE_RARE");
+        let (mv2, is_ess2, sim2) =
+            select_outcome_comp_candidate(&gale, &as_is, &built.query_hash, &crafted_report, 50)
+                .expect("expected Preserved Jawbone fallback");
+        assert!(!is_ess2);
+        assert!(mv2.contains("Preserved Jawbone"), "expected Preserved Jawbone fallback, got {mv2}");
+        assert!(sim2.total_dps > as_is.total_dps, "Jawbone outcome should project higher weapon DPS");
     }
 }

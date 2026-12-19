@@ -433,51 +433,150 @@ pub fn query_hash_hex(league: &str, canonical_json: &str) -> String {
     format!("{h:016x}")
 }
 
-/// Map a PoE2 solver `slot_key` to a GGG Trade2 `type_filters.category.option` string.
+/// Verified PoE2 1.0 GGG Trade2 `/api/trade2/data/filters` `type_filters.category` option IDs.
+pub const VALID_TRADE2_CATEGORIES: &[&str] = &[
+    "weapon",
+    "weapon.onemelee",
+    "weapon.unarmed",
+    "weapon.claw",
+    "weapon.dagger",
+    "weapon.onesword",
+    "weapon.oneaxe",
+    "weapon.onemace",
+    "weapon.spear",
+    "weapon.flail",
+    "weapon.twomelee",
+    "weapon.twosword",
+    "weapon.twoaxe",
+    "weapon.twomace",
+    "weapon.warstaff",
+    "weapon.talisman",
+    "weapon.ranged",
+    "weapon.bow",
+    "weapon.crossbow",
+    "weapon.caster",
+    "weapon.wand",
+    "weapon.sceptre",
+    "weapon.staff",
+    "weapon.rod",
+    "weapon.trap",
+    "armour",
+    "armour.helmet",
+    "armour.chest",
+    "armour.gloves",
+    "armour.boots",
+    "armour.quiver",
+    "armour.shield",
+    "armour.towershield",
+    "armour.targe",
+    "armour.crestshield",
+    "armour.focus",
+    "armour.buckler",
+    "accessory",
+    "accessory.amulet",
+    "accessory.belt",
+    "accessory.ring",
+    "jewel",
+    "flask",
+    "flask.life",
+    "flask.mana",
+    "flask.charm",
+];
+
+/// Map a PoE2 solver `slot_key` (or PoE2 `Item Class` name) to its exact GGG Trade2
+/// `type_filters.category.option` string verified against `/api/trade2/data/filters`.
 pub fn slot_key_to_trade2_category(slot_key: &str) -> Option<&'static str> {
-    let low = slot_key.trim().to_ascii_lowercase();
-    if low.starts_with("boots") {
+    let norm = slot_key
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let s = norm.as_str();
+    if s.is_empty() {
+        return None;
+    }
+
+    // Armour (specific shield/offhand subclasses before generic "shield")
+    if s.starts_with("boots") {
         Some("armour.boots")
-    } else if low.starts_with("gloves") {
+    } else if s.starts_with("gloves") {
         Some("armour.gloves")
-    } else if low.starts_with("helmet") {
+    } else if s.starts_with("helmet") {
         Some("armour.helmet")
-    } else if low.starts_with("body") || low.starts_with("chest") {
+    } else if s.starts_with("body") || s.starts_with("chest") {
         Some("armour.chest")
-    } else if low.starts_with("focus") {
+    } else if s.starts_with("focus") || s == "foci" {
         Some("armour.focus")
-    } else if low.starts_with("shield") {
-        Some("armour.shield")
-    } else if low.starts_with("buckler") {
+    } else if s.starts_with("tower shield") {
+        Some("armour.towershield")
+    } else if s.starts_with("crest shield") {
+        Some("armour.crestshield")
+    } else if s.starts_with("targe") {
+        Some("armour.targe")
+    } else if s.starts_with("buckler") {
         Some("armour.buckler")
-    } else if low.starts_with("quiver") {
+    } else if s.starts_with("shield") {
+        Some("armour.shield")
+    } else if s.starts_with("quiver") {
         Some("armour.quiver")
-    } else if low.starts_with("ring") {
+    // Accessories
+    } else if s.starts_with("ring") {
         Some("accessory.ring")
-    } else if low.starts_with("amulet") {
+    } else if s.starts_with("amulet") {
         Some("accessory.amulet")
-    } else if low.starts_with("belt") {
+    } else if s.starts_with("belt") {
         Some("accessory.belt")
-    } else if low.starts_with("wand") {
+    // Weapons (Quarterstaff before Staff; Crossbow before Bow)
+    } else if s.starts_with("wand") {
         Some("weapon.wand")
-    } else if low.starts_with("sceptre") {
+    } else if s.starts_with("sceptre") {
         Some("weapon.sceptre")
-    } else if low.starts_with("quarterstaff") {
+    } else if s.starts_with("quarterstaff") || s.starts_with("quarterstaves") {
         Some("weapon.warstaff")
-    } else if low.starts_with("staff") {
+    } else if s.starts_with("staff") || s.starts_with("staves") {
         Some("weapon.staff")
-    } else if low.starts_with("bow") {
-        Some("weapon.bow")
-    } else if low.starts_with("crossbow") {
+    } else if s.starts_with("crossbow") {
         Some("weapon.crossbow")
-    } else if low.starts_with("spear") {
+    } else if s.starts_with("bow") {
+        Some("weapon.bow")
+    } else if s.starts_with("spear") {
         Some("weapon.spear")
-    } else if low.starts_with("one hand mace") || low.starts_with("one_hand_mace") {
+    } else if s.starts_with("talisman") {
+        Some("weapon.talisman")
+    } else if s.starts_with("dagger") {
+        Some("weapon.dagger")
+    } else if s.starts_with("claw") {
+        Some("weapon.claw")
+    } else if s.starts_with("flail") {
+        Some("weapon.flail")
+    } else if s.starts_with("trap") {
+        Some("weapon.trap")
+    } else if s.starts_with("fishing rod") {
+        Some("weapon.rod")
+    } else if s.starts_with("one hand sword") || s.starts_with("one handed sword") {
+        Some("weapon.onesword")
+    } else if s.starts_with("two hand sword") || s.starts_with("two handed sword") {
+        Some("weapon.twosword")
+    } else if s.starts_with("one hand axe") || s.starts_with("one handed axe") {
+        Some("weapon.oneaxe")
+    } else if s.starts_with("two hand axe") || s.starts_with("two handed axe") {
+        Some("weapon.twoaxe")
+    } else if s.starts_with("one hand mace") || s.starts_with("one handed mace") {
         Some("weapon.onemace")
-    } else if low.starts_with("two hand mace") || low.starts_with("two_hand_mace") {
+    } else if s.starts_with("two hand mace") || s.starts_with("two handed mace") {
         Some("weapon.twomace")
-    } else if low.starts_with("jewel") {
+    // Jewels (Sapphire Jewel, Ruby Jewel, Emerald Jewel, Jewel, Jewels)
+    } else if s.contains("jewel") {
         Some("jewel")
+    // Flasks & Charms
+    } else if s.starts_with("life flask") {
+        Some("flask.life")
+    } else if s.starts_with("mana flask") {
+        Some("flask.mana")
+    } else if s.starts_with("charm") {
+        Some("flask.charm")
     } else {
         None
     }
@@ -2241,6 +2340,136 @@ mod tests {
         assert!(
             !boosted_ids.contains(&STAT_RARITY_EXP),
             "x0.85 Rarity must be displaced: {boosted_ids:?}"
+        );
+    }
+
+    #[test]
+    fn all_54_poe2_1_0_slots_and_item_classes_map_to_valid_trade2_categories() {
+        let expected_54: &[(&str, &str)] = &[
+            ("Amulet", "accessory.amulet"),
+            ("Belt", "accessory.belt"),
+            ("Body Armour (DEX)", "armour.chest"),
+            ("Body Armour (DEX/INT)", "armour.chest"),
+            ("Body Armour (INT)", "armour.chest"),
+            ("Body Armour (STR)", "armour.chest"),
+            ("Body Armour (STR/DEX)", "armour.chest"),
+            ("Body Armour (STR/DEX/INT)", "armour.chest"),
+            ("Body Armour (STR/INT)", "armour.chest"),
+            ("Boots (DEX)", "armour.boots"),
+            ("Boots (DEX/INT)", "armour.boots"),
+            ("Boots (INT)", "armour.boots"),
+            ("Boots (STR)", "armour.boots"),
+            ("Boots (STR/DEX)", "armour.boots"),
+            ("Boots (STR/INT)", "armour.boots"),
+            ("Bow", "weapon.bow"),
+            ("Buckler", "armour.buckler"),
+            ("Claw", "weapon.claw"),
+            ("Crest Shield", "armour.crestshield"),
+            ("Crossbow", "weapon.crossbow"),
+            ("Dagger", "weapon.dagger"),
+            ("Emerald Jewel", "jewel"),
+            ("Flail", "weapon.flail"),
+            ("Focus", "armour.focus"),
+            ("Gloves (DEX)", "armour.gloves"),
+            ("Gloves (DEX/INT)", "armour.gloves"),
+            ("Gloves (INT)", "armour.gloves"),
+            ("Gloves (STR)", "armour.gloves"),
+            ("Gloves (STR/DEX)", "armour.gloves"),
+            ("Gloves (STR/INT)", "armour.gloves"),
+            ("Helmet (DEX)", "armour.helmet"),
+            ("Helmet (DEX/INT)", "armour.helmet"),
+            ("Helmet (INT)", "armour.helmet"),
+            ("Helmet (STR)", "armour.helmet"),
+            ("Helmet (STR/DEX)", "armour.helmet"),
+            ("Helmet (STR/INT)", "armour.helmet"),
+            ("One-Hand Axe", "weapon.oneaxe"),
+            ("One-Hand Mace", "weapon.onemace"),
+            ("One-Hand Sword", "weapon.onesword"),
+            ("Quarterstaff", "weapon.warstaff"),
+            ("Quiver", "armour.quiver"),
+            ("Ring", "accessory.ring"),
+            ("Ruby Jewel", "jewel"),
+            ("Sapphire Jewel", "jewel"),
+            ("Sceptre", "weapon.sceptre"),
+            ("Spear", "weapon.spear"),
+            ("Staff", "weapon.staff"),
+            ("Talisman", "weapon.talisman"),
+            ("Targe", "armour.targe"),
+            ("Tower Shield", "armour.towershield"),
+            ("Two-Hand Axe", "weapon.twoaxe"),
+            ("Two-Hand Mace", "weapon.twomace"),
+            ("Two-Hand Sword", "weapon.twosword"),
+            ("Wand", "weapon.wand"),
+        ];
+        assert_eq!(expected_54.len(), 54);
+        for &(slot, want) in expected_54 {
+            let got = slot_key_to_trade2_category(slot)
+                .unwrap_or_else(|| panic!("slot '{slot}' returned None"));
+            assert_eq!(got, want, "slot '{slot}' mapped to wrong Trade2 category");
+            assert!(
+                VALID_TRADE2_CATEGORIES.contains(&got),
+                "category '{got}' for '{slot}' is not in VALID_TRADE2_CATEGORIES"
+            );
+        }
+
+        // Also verify raw PoE2 Item Class plurals / hyphenless / Trap / Flask forms
+        for &(raw_cls, want) in &[
+            ("Two Hand Swords", "weapon.twosword"),
+            ("One Hand Swords", "weapon.onesword"),
+            ("Two-Handed Sword", "weapon.twosword"),
+            ("Two Hand Axes", "weapon.twoaxe"),
+            ("One Hand Axes", "weapon.oneaxe"),
+            ("Two Hand Maces", "weapon.twomace"),
+            ("One Hand Maces", "weapon.onemace"),
+            ("Quarterstaves", "weapon.warstaff"),
+            ("Staves", "weapon.staff"),
+            ("Foci", "armour.focus"),
+            ("Talismans", "weapon.talisman"),
+            ("Traps", "weapon.trap"),
+            ("Trap", "weapon.trap"),
+            ("Shields", "armour.shield"),
+            ("Jewels", "jewel"),
+        ] {
+            let got = slot_key_to_trade2_category(raw_cls)
+                .unwrap_or_else(|| panic!("item class '{raw_cls}' returned None"));
+            assert_eq!(got, want, "item class '{raw_cls}'");
+            assert!(VALID_TRADE2_CATEGORIES.contains(&got));
+        }
+
+        // Regression test: Holy Longsword ("Two-Hand Sword") MUST emit type_filters.category = weapon.twosword
+        // (never unfiltered across Quarterstaves / Talismans / Traps!)
+        let sword = LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Two-Hand Sword".into(),
+            base_type: "Holy Longsword".into(),
+            ilvl: 81,
+            corrupted: false,
+            es: 0.0,
+            ev: 0.0,
+            ar: 0.0,
+            total_dps: 428.0,
+            mods: vec![
+                "61% increased Physical Damage + +140 to Accuracy Rating".into(),
+                "111% increased Physical Damage".into(),
+                "+26 to Dexterity".into(),
+            ],
+            mod_factors: Vec::new(),
+        };
+        let built = build_live_comp_search_query(&sword);
+        assert_eq!(
+            built.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+            "weapon.twosword",
+            "Two-Hand Sword query must filter category=weapon.twosword"
+        );
+        // Must NOT pin query.type to Holy Longsword (not a chase-implicit base; compares all 2H swords)
+        assert!(
+            built.query_body["query"].get("type").is_none(),
+            "Holy Longsword should use weapon.twosword category, not single-base query.type"
+        );
+        assert!(
+            built.filter_summary.iter().any(|s| s == "weapon.twosword"),
+            "filter_summary must show weapon.twosword: {:?}",
+            built.filter_summary
         );
     }
 }
