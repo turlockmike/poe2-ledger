@@ -678,19 +678,42 @@ fn extract_essence_added_mod(outcome_summary: &str) -> Option<String> {
     }
 }
 
+/// Returns `true` when `m` is genuinely a weak/dead Whittling target (never a keeper mod!).
+fn is_whittle_dead_mod(m: &poe2_craft_solver::ParsedMod) -> bool {
+    if m.fractured || m.ilvl == 0 || m.ilvl > 45 {
+        return false;
+    }
+    // Never Whittle a keeper mod (`is_good == true`) unless it is a T5+ junk roll.
+    if m.is_good && m.tier < 5 {
+        return false;
+    }
+    // Never Whittle T1/T2 mods (e.g. Ring T1 Minion AS at i18)
+    if matches!(m.tier, 1 | 2) {
+        return false;
+    }
+    true
+}
+
 /// Build an outcome comp candidate for `Omen of Whittling` when it targets a dead/low-ilvl mod
-/// (e.g., `i11` Spell Crit on a high-ES `+1 Minion` Focus), simulating replacing that dead mod
-/// with a desirable 3rd suffix so Gemini Neon sees the real Whittling upside.
+/// (e.g., `i11` T5 Spell Crit on a high-ES `+1 Minion` Focus), simulating replacing that dead mod
+/// with a desirable non-duplicate 3rd suffix/prefix so Gemini Neon sees the real Whittling upside.
 fn select_whittle_outcome_candidate(
     parsed: &ParsedItem,
     as_is_input: &LiveCompQueryInput,
     as_is_query_hash: &str,
     legal_report: &LegalMovesReport,
+    max_target_ilvl: u8,
 ) -> Option<(String, LiveCompQueryInput)> {
     let whittle_mv = legal_report
         .legal_moves
         .iter()
-        .find(|m| m.kind == "WHITTLE_P" || m.kind == "WHITTLE_G")?;
+        .find(|m| m.kind == "WHITTLE_P")
+        .or_else(|| {
+            legal_report
+                .legal_moves
+                .iter()
+                .find(|m| m.kind == "WHITTLE_G")
+        })?;
 
     // Find lowest-ilvl unfractured mod that Whittling will remove
     let target = parsed
@@ -699,8 +722,8 @@ fn select_whittle_outcome_candidate(
         .filter(|m| !m.fractured && m.ilvl > 0)
         .min_by_key(|m| m.ilvl)?;
 
-    // Only simulate Whittle upside when the targeted mod is actually weak/dead or low-ilvl (<= 45)
-    if target.is_good && target.ilvl > 45 {
+    // Never Whittle a keeper mod or high-ilvl mod
+    if !is_whittle_dead_mod(target) || target.ilvl > max_target_ilvl {
         return None;
     }
 
@@ -711,10 +734,22 @@ fn select_whittle_outcome_candidate(
         .cloned()
         .collect();
     let all_low = base_mods.join(" | ").to_ascii_lowercase();
+    let is_atk_wep = is_attack_weapon_slot(legal_report.slot_id);
+
     let has_chaos_res = all_low.contains("chaos resistance");
     let has_int = all_low.contains("to intelligence") || all_low.contains("to all attributes");
+    let has_cold_res = all_low.contains("cold resistance");
+    let has_light_res = all_low.contains("lightning resistance");
+    let has_fire_res = all_low.contains("fire resistance");
+    let has_cast_spd = all_low.contains("cast speed");
+    let has_life = base_mods.iter().any(|m| {
+        let l = m.to_ascii_lowercase();
+        l.contains("to maximum life") && !l.contains("minions")
+    });
+    let has_rarity = all_low.contains("rarity of items found");
+    let has_more_spell = all_low.contains("more spell damage");
 
-    // Try high-value realistic replacement suffixes/prefixes in priority order until query_hash differs
+    // Try high-value realistic replacement suffixes/prefixes without duplicating existing families
     let replacements: Vec<(&str, &str)> = if target.side.eq_ignore_ascii_case("suffix") {
         let mut r = Vec::new();
         if !has_chaos_res {
@@ -723,15 +758,29 @@ fn select_whittle_outcome_candidate(
         if !has_int {
             r.push(("+30 to Intelligence", "Int"));
         }
-        r.push(("+38% to Cold Resistance", "3rd Ele Res"));
-        r.push(("20% increased Cast Speed", "Cast Speed"));
+        if !has_cold_res {
+            r.push(("+38% to Cold Resistance", "Cold Res"));
+        } else if !has_light_res {
+            r.push(("+38% to Lightning Resistance", "Lightning Res"));
+        } else if !has_fire_res {
+            r.push(("+38% to Fire Resistance", "Fire Res"));
+        }
+        if !has_cast_spd && !is_atk_wep {
+            r.push(("20% increased Cast Speed", "Cast Speed"));
+        }
         r
     } else {
-        vec![
-            ("+90 to maximum Life", "Life"),
-            ("20% increased Rarity of Items found", "Rarity"),
-            ("25% more Spell Damage", "more Spell Dmg"),
-        ]
+        let mut r = Vec::new();
+        if !has_life {
+            r.push(("+90 to maximum Life", "Life"));
+        }
+        if !has_rarity {
+            r.push(("20% increased Rarity of Items found", "Rarity"));
+        }
+        if !has_more_spell && !is_atk_wep {
+            r.push(("25% more Spell Damage", "more Spell Dmg"));
+        }
+        r
     };
 
     for (rep_mod, rep_lbl) in replacements {
@@ -741,76 +790,130 @@ fn select_whittle_outcome_candidate(
         base_mods.pop();
         let built = build_live_comp_search_query(&sim);
         if built.query_hash != as_is_query_hash {
-            return Some((
-                format!("{} -> hit {rep_lbl}", whittle_mv.name),
-                sim,
-            ));
+            return Some((format!("{} -> hit {rep_lbl}", whittle_mv.name), sim));
         }
     }
     None
 }
 
-/// Pick the best deterministic post-craft outcome comp candidate (top Rare Essence/Alloy OR
-/// dead-mod `Omen of Whittling`) whose simulated item changes the live Trade2 comp query.
+/// Returns `true` when an `ESSENCE_RARE` / Alloy mod is too low-impact or mismatched for the
+/// item's archetype to justify an extra Trade2 outcome comp query.
+fn is_low_impact_or_mismatched_essence(
+    added_mod: &str,
+    omen: &str,
+    is_atk_weapon: bool,
+) -> bool {
+    // Skip completely un-omened Rare Essences/Alloys (random mod removal across both sides)
+    if omen.trim().eq_ignore_ascii_case("NONE") {
+        return true;
+    }
+    let low = added_mod.to_ascii_lowercase();
+    // Skip caster stats on martial attack weapons (e.g. Mana Cost Efficiency / Cast Speed on Quarterstaff)
+    if is_atk_weapon
+        && (low.contains("mana cost efficiency")
+            || low.contains("cast speed")
+            || low.contains("spell damage"))
+    {
+        return true;
+    }
+    // Skip tiny <=10 All Attributes riders (e.g. Transcendent Alloy `+(7—10) to all Attributes`)
+    if low.contains("to all attributes") {
+        for clause in crate::live_comps::split_mod_clauses(added_mod) {
+            let cl = clause.to_ascii_lowercase();
+            if cl.contains("to all attributes") {
+                let first_num = cl
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find(|s| !s.is_empty())
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                if first_num <= 10 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Pick the best deterministic post-craft outcome comp candidate (dead-mod `Omen of Whittling`
+/// FIRST when a clean `ilvl <= 30` dead mod exists, then top Rare Essence/Alloy, then broader
+/// `ilvl <= 45` Whittle fallback). Returns `(move_name, is_essence_rare, sim_input)`.
 fn select_outcome_comp_candidate(
     parsed: &ParsedItem,
     as_is_input: &LiveCompQueryInput,
     as_is_query_hash: &str,
     legal_report: &LegalMovesReport,
-) -> Option<(String, LiveCompQueryInput)> {
-    let mut candidates: Vec<(&str, f64, String)> = legal_report
-        .legal_moves
-        .iter()
-        .filter(|m| m.kind == "ESSENCE_RARE")
-        .filter_map(|m| {
-            let added_mod = extract_essence_added_mod(&m.outcome_summary)?;
-            Some((m.name.as_str(), m.step_cost_d, added_mod))
-        })
-        .collect();
+    as_is_total_matches: u64,
+) -> Option<(String, bool, LiveCompQueryInput)> {
+    // 1) Clean low-ilvl dead-mod Whittle (e.g. Eagle Weaver's S T5 i11 Spell Crit) takes priority
+    //    so Essences like Perfect Essence of Alacrity never starve Whittle outcome comps!
+    if let Some((mv_name, sim)) =
+        select_whittle_outcome_candidate(parsed, as_is_input, as_is_query_hash, legal_report, 30)
+    {
+        return Some((mv_name, false, sim));
+    }
 
-    // Prioritize high-signal essence mods that Trade2 live comps can filter on, then lowest step cost
-    candidates.sort_by(|a, b| {
-        let score = |s: &str| -> u8 {
-            let low = s.to_ascii_lowercase();
-            if low.contains("minion skills")
-                || low.contains("melee skills")
-                || low.contains("spell skills")
-                || low.contains("projectile skills")
-                || low.contains("attack skills")
-                || low.contains("movement speed")
-                || low.contains("to spirit")
-                || low.contains("cast speed")
-                || low.contains("mana cost efficiency")
-                || low.contains("more spell damage")
-                || low.contains("rarity of items found")
-                || low.contains("chaos resistance")
-                || low.contains("maximum life")
-                || low.contains("all elemental resistances")
-                || low.contains("all attributes")
-                || low.contains("minions have")
-            {
-                0
-            } else {
-                1
+    // 2) Top high-signal Rare Essence/Alloy (skip when As-Is market is already ultra-thin n <= 2)
+    let is_atk_wep = is_attack_weapon_slot(legal_report.slot_id);
+    if as_is_total_matches > 2 {
+        let mut candidates: Vec<(&str, f64, String)> = legal_report
+            .legal_moves
+            .iter()
+            .filter(|m| m.kind == "ESSENCE_RARE")
+            .filter_map(|m| {
+                let added_mod = extract_essence_added_mod(&m.outcome_summary)?;
+                if is_low_impact_or_mismatched_essence(&added_mod, &m.omen, is_atk_wep) {
+                    return None;
+                }
+                Some((m.name.as_str(), m.step_cost_d, added_mod))
+            })
+            .collect();
+
+        // Prioritize high-signal essence mods that Trade2 live comps can filter on, then lowest step cost
+        candidates.sort_by(|a, b| {
+            let score = |s: &str| -> u8 {
+                let low = s.to_ascii_lowercase();
+                if low.contains("minion skills")
+                    || low.contains("melee skills")
+                    || low.contains("spell skills")
+                    || low.contains("projectile skills")
+                    || low.contains("attack skills")
+                    || low.contains("movement speed")
+                    || low.contains("to spirit")
+                    || low.contains("cast speed")
+                    || low.contains("mana cost efficiency")
+                    || low.contains("more spell damage")
+                    || low.contains("rarity of items found")
+                    || low.contains("chaos resistance")
+                    || low.contains("maximum life")
+                    || low.contains("all elemental resistances")
+                    || low.contains("all attributes")
+                    || low.contains("minions have")
+                {
+                    0
+                } else {
+                    1
+                }
+            };
+            score(&a.2)
+                .cmp(&score(&b.2))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.0.cmp(b.0))
+        });
+
+        for (mv_name, _, added_mod) in candidates {
+            let mut sim = as_is_input.clone();
+            sim.mods.push(added_mod);
+            let built = build_live_comp_search_query(&sim);
+            if built.query_hash != as_is_query_hash {
+                return Some((mv_name.to_string(), true, sim));
             }
-        };
-        score(&a.2)
-            .cmp(&score(&b.2))
-            .then_with(|| a.1.total_cmp(&b.1))
-            .then_with(|| a.0.cmp(b.0))
-    });
-
-    for (mv_name, _, added_mod) in candidates {
-        let mut sim = as_is_input.clone();
-        sim.mods.push(added_mod);
-        let built = build_live_comp_search_query(&sim);
-        if built.query_hash != as_is_query_hash {
-            return Some((mv_name.to_string(), sim));
         }
     }
 
-    // Fallback (or primary when item is Crafted/capped): simulate dead-mod Whittling upside!
-    select_whittle_outcome_candidate(parsed, as_is_input, as_is_query_hash, legal_report)
+    // 3) Broader dead-mod Whittle fallback (ilvl <= 45)
+    select_whittle_outcome_candidate(parsed, as_is_input, as_is_query_hash, legal_report, 45)
+        .map(|(mv_name, sim)| (mv_name, false, sim))
 }
 
 fn format_finishing_summary(fc: &poe2_craft_solver::FinishingCost, cpd: f64) -> String {
@@ -979,19 +1082,21 @@ pub fn build_craft_brief(
         ) {
             Ok(res) => {
                 as_is_comps = Some(summarize_live_comps("As-Is", None, &res, now));
-                // Max 1 extra query: top deterministic Rare Essence/Alloy or dead-mod Whittle outcome
-                if let Some((mv_name, sim_input)) = select_outcome_comp_candidate(
+                // Max 1 extra query: dead-mod Whittle or top deterministic Rare Essence/Alloy outcome
+                if let Some((mv_name, is_essence, sim_input)) = select_outcome_comp_candidate(
                     &parsed,
                     &as_is_input,
                     &as_is_built.query_hash,
                     &legal_report,
+                    res.total_matches,
                 ) && let Ok(out_res) = fetch_live_comps(
                     &sim_input,
                     &opts.league_dir,
                     cpd,
                     epd,
                     opts.no_cache_comps,
-                ) {
+                ) && (!is_essence || out_res.total_matches > 2)
+                {
                     outcome_comps = Some(summarize_live_comps(
                         "Post-Craft Outcome",
                         Some(mv_name),
@@ -1252,7 +1357,8 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
     let mut picked_idx: Vec<usize> = Vec::with_capacity(MAX_PROMPT_LEGAL_MOVES);
     let mut picked_flags = vec![false; filtered.len()];
 
-    // Pass 1: guarantee at least 1 move per core action family (preserving cheapest/first order)
+    // Pass 1: guarantee reserved slots for core action families (including BOTH WHITTLE_P & WHITTLE_G)
+    // BEFORE multiple ESSENCE_RARE variants can fill the 14 slots!
     for fam in [
         "STOP",
         "WHITTLE",
@@ -1265,7 +1371,22 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
         if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
             break;
         }
-        if let Some((idx, _)) = filtered
+        if fam == "WHITTLE" {
+            // Reserve both Perfect Chaos and Greater Chaos Whittling when present
+            for kind in ["WHITTLE_P", "WHITTLE_G"] {
+                if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
+                    break;
+                }
+                if let Some((idx, _)) = filtered
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, m)| !picked_flags[i] && m.kind == kind)
+                {
+                    picked_flags[idx] = true;
+                    picked_idx.push(idx);
+                }
+            }
+        } else if let Some((idx, _)) = filtered
             .iter()
             .enumerate()
             .find(|&(i, m)| !picked_flags[i] && move_action_family(&m.kind) == fam)
@@ -1275,7 +1396,30 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
         }
     }
 
-    // Pass 2: fill remaining slots in ascending cost order
+    // Pass 2a: fill non-Essence moves first (and at most 3 total ESSENCE_RARE moves) so high-leverage
+    // non-Essence moves (Annul, Erasure, Forgemark, Desecrate) aren't crowded out by 4+ Essences.
+    let mut essence_picked = picked_idx
+        .iter()
+        .filter(|&&i| filtered[i].kind == "ESSENCE_RARE")
+        .count();
+    for (idx, mv) in filtered.iter().enumerate() {
+        if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
+            break;
+        }
+        if picked_flags[idx] {
+            continue;
+        }
+        if mv.kind == "ESSENCE_RARE" {
+            if essence_picked >= 3 {
+                continue;
+            }
+            essence_picked += 1;
+        }
+        picked_flags[idx] = true;
+        picked_idx.push(idx);
+    }
+
+    // Pass 2b: if slots remain, fill any remaining moves in ascending cost order
     for (idx, _) in filtered.iter().enumerate() {
         if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
             break;
@@ -1700,5 +1844,244 @@ Item Level: 82
             !prompt.contains("[Omen: NONE"),
             "prompt must never print [Omen: NONE ...]:\n{prompt}"
         );
+    }
+
+    #[test]
+    fn round2_whittle_priority_keeper_guard_no_dup_life_and_reserved_whittle_slots() {
+        use poe2_craft_solver::{LegalMoveInfo, ParsedMod};
+
+        // 1) Eagle Weaver: S T5 i11 Spell Crit must beat Perfect Essence of Alacrity for outcome_comps
+        let mut eagle = ParsedItem {
+            slot_key: "Focus".into(),
+            base_type: "Tasalian Focus".into(),
+            ilvl: 82,
+            energy_shield: 360,
+            ..Default::default()
+        };
+        eagle.mods = vec![
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 1,
+                ilvl: 74,
+                text: "+105 to maximum Energy Shield".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 2,
+                ilvl: 65,
+                text: "90% increased Energy Shield".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 1,
+                ilvl: 65,
+                text: "+1 to Level of all Minion Skills".into(),
+                desecrated: true,
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 2,
+                ilvl: 60,
+                text: "+39% to Fire Resistance".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 2,
+                ilvl: 60,
+                text: "+38% to Cold Resistance".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 5,
+                ilvl: 11,
+                text: "19% increased Critical Hit Chance for Spells".into(),
+                is_good: false,
+                ..Default::default()
+            },
+        ];
+        let as_is = live_comp_input_from_parsed(&eagle, "Conquerors of Wraeclast");
+        let built = build_live_comp_search_query(&as_is);
+        let report = LegalMovesReport {
+            item_name: "Eagle Weaver".into(),
+            base_type: "Tasalian Focus".into(),
+            slot_key: "Focus".into(),
+            slot_id: poe2_craft_solver::state::SLOT_FOCUS,
+            rarity: "Rare".into(),
+            ilvl: 82,
+            quality: 20,
+            sockets: 1,
+            corrupted: false,
+            prefixes: 3,
+            suffixes: 3,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            has_crafted: false,
+            has_fractured: false,
+            has_desecrated: true,
+            chaos_per_div: 22.5,
+            finishing_cost: Default::default(),
+            sell_as_is_ev_d: 25.0,
+            comp_confidence: Default::default(),
+            local_k_comps: 0,
+            knn_median_div: None,
+            legal_moves: vec![
+                LegalMoveInfo {
+                    kind: "ESSENCE_RARE".into(),
+                    name: "Perfect Essence of Alacrity".into(),
+                    omen: "NONE (3/3 Suffixes full)".into(),
+                    outcome_summary: "[Suffix] (21—25)% increased Cast Speed".into(),
+                    step_cost_d: 0.4,
+                    step_cost_c: 9.0,
+                    ev_1step_d: 10.0,
+                    net_gain_d: 0.0,
+                },
+                LegalMoveInfo {
+                    kind: "WHITTLE_P".into(),
+                    name: "Omen of Whittling + Perfect Chaos (targets S i11)".into(),
+                    omen: "Omen of Whittling".into(),
+                    outcome_summary: "Remove 1 mod & roll replacement (ilvl>=50)".into(),
+                    step_cost_d: 8.5,
+                    step_cost_c: 191.0,
+                    ev_1step_d: 45.0,
+                    net_gain_d: 11.5,
+                },
+            ],
+            illegal_reasons: Vec::new(),
+        };
+        let (mv_name, is_ess, _sim) =
+            select_outcome_comp_candidate(&eagle, &as_is, &built.query_hash, &report, 10)
+                .expect("expected Whittle outcome comp candidate");
+        assert!(!is_ess, "Whittle must beat Essence on i11 dead Spell Crit");
+        assert!(
+            mv_name.contains("Whittling"),
+            "expected Whittling candidate, got {mv_name}"
+        );
+
+        // 2) Armageddon Band: T1 i18 keeper Minion AS must NEVER be Whittled
+        let mut ring = ParsedItem {
+            slot_key: "Ring".into(),
+            base_type: "Unset Ring".into(),
+            ilvl: 82,
+            ..Default::default()
+        };
+        ring.mods = vec![
+            ParsedMod {
+                side: "prefix".into(),
+                tier: 2,
+                ilvl: 54,
+                text: "+82 to maximum Life".into(),
+                is_good: true,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".into(),
+                tier: 1,
+                ilvl: 18,
+                text: "Minions have 9% increased Attack and Cast Speed".into(),
+                is_good: true,
+                ..Default::default()
+            },
+        ];
+        let ring_in = live_comp_input_from_parsed(&ring, "Conquerors of Wraeclast");
+        let ring_built = build_live_comp_search_query(&ring_in);
+        assert!(
+            select_whittle_outcome_candidate(&ring, &ring_in, &ring_built.query_hash, &report, 45)
+                .is_none(),
+            "must NEVER Whittle a T1 keeper mod (i18 Minion AS)"
+        );
+
+        // 3) Dead prefix on a Life ring must NOT duplicate `+90 to maximum Life`
+        let mut ring_dead_p = ring.clone();
+        ring_dead_p.mods.push(ParsedMod {
+            side: "prefix".into(),
+            tier: 6,
+            ilvl: 10,
+            text: "+12 to Light Radius".into(),
+            is_good: false,
+            ..Default::default()
+        });
+        let rd_in = live_comp_input_from_parsed(&ring_dead_p, "Conquerors of Wraeclast");
+        let rd_built = build_live_comp_search_query(&rd_in);
+        if let Some((lbl, sim)) = select_whittle_outcome_candidate(
+            &ring_dead_p,
+            &rd_in,
+            &rd_built.query_hash,
+            &report,
+            45,
+        ) {
+            assert!(!lbl.contains("hit Life"), "must not duplicate Life: {lbl}");
+            let life_lines = sim
+                .mods
+                .iter()
+                .filter(|m| m.to_ascii_lowercase().contains("to maximum life"))
+                .count();
+            assert_eq!(life_lines, 1, "Life must not be double-stacked: {:?}", sim.mods);
+        }
+
+        // 4) Low-impact / un-omened Alloy & caster ManaEff on Quarterstaff are skipped
+        assert!(is_low_impact_or_mismatched_essence(
+            "(15—20)% increased Physical Damage+(7—10) to all Attributes",
+            "NONE",
+            true
+        ));
+        assert!(is_low_impact_or_mismatched_essence(
+            "(15—20)% increased Physical Damage+(7—10) to all Attributes",
+            "Omen of Sinistral Crystallisation",
+            true
+        ));
+        assert!(is_low_impact_or_mismatched_essence(
+            "(18—22)% increased Mana Cost Efficiency",
+            "Omen of Dextral Crystallisation",
+            true
+        ));
+
+        // 5) P1-2: Both WHITTLE_P and WHITTLE_G reserved even with 12x ESSENCE_RARE
+        let mut many_moves = vec![BriefLegalMove {
+            kind: "STOP".into(),
+            name: "Sell As-Is".into(),
+            omen: "NONE".into(),
+            outcome_summary: "Sell as-is".into(),
+            step_cost_d: 0.0,
+            step_cost_c: 0.0,
+        }];
+        for i in 0..14 {
+            many_moves.push(BriefLegalMove {
+                kind: "ESSENCE_RARE".into(),
+                name: format!("Essence #{i}"),
+                omen: "NONE (3/3 Suffixes full)".into(),
+                outcome_summary: "[Suffix] mod".into(),
+                step_cost_d: 0.2 + i as f64 * 0.05,
+                step_cost_c: 5.0,
+            });
+        }
+        many_moves.push(BriefLegalMove {
+            kind: "WHITTLE_G".into(),
+            name: "Omen of Whittling + Greater Chaos".into(),
+            omen: "Omen of Whittling".into(),
+            outcome_summary: "Remove lowest mod".into(),
+            step_cost_d: 6.0,
+            step_cost_c: 135.0,
+        });
+        many_moves.push(BriefLegalMove {
+            kind: "WHITTLE_P".into(),
+            name: "Omen of Whittling + Perfect Chaos".into(),
+            omen: "Omen of Whittling".into(),
+            outcome_summary: "Remove lowest mod".into(),
+            step_cost_d: 9.0,
+            step_cost_c: 202.0,
+        });
+        let (sel, _) = select_prompt_legal_moves(&many_moves);
+        assert!(sel.iter().any(|m| m.kind == "WHITTLE_P"), "WHITTLE_P must be reserved");
+        assert!(sel.iter().any(|m| m.kind == "WHITTLE_G"), "WHITTLE_G must be reserved");
     }
 }

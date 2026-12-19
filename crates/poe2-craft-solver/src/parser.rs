@@ -1395,6 +1395,7 @@ const GOOD_SUFFIX_PATTERNS: &[&str] = &[
     "immune to chill",
     "grants skill: decompose",
     "effect of socketed augment",
+    "minions have",
 ];
 
 fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
@@ -1402,10 +1403,17 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
     if side == "prefix" {
         if low.contains("35% increased movement speed")
             || low.contains("30% increased movement speed")
+            || low.contains("to level of all")
+            || low.contains("more spell damage")
+            || (low.contains("to spirit") && !low.contains("increased"))
         {
             return true;
         }
-        if (low.contains("to maximum energy shield") || low.contains("increased energy shield"))
+        if (low.contains("to maximum energy shield")
+            || low.contains("increased energy shield")
+            || low.contains("to maximum life")
+            || low.contains("increased physical damage")
+            || low.contains("minions have"))
             && !low.contains("recharge")
         {
             return tier <= 3 || tier == 0;
@@ -1414,7 +1422,14 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
     }
     for &pat in GOOD_SUFFIX_PATTERNS {
         if low.contains(pat) {
-            if pat.contains("resistance") && tier >= 5 {
+            if (pat.contains("resistance")
+                || pat.contains("critical")
+                || pat.contains("cast speed")
+                || pat.contains("attack speed")
+                || pat.contains("intelligence")
+                || pat == "minions have")
+                && tier >= 5
+            {
                 return false;
             }
             return true;

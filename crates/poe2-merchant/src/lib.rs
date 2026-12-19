@@ -41,7 +41,7 @@ pub use live_comps::{
     build_live_comp_search_query, extract_listing_key_stats, fetch_live_comps,
     load_trade2_rate_limit, lookup_cached_live_comps, lookup_stale_cached_live_comps,
     query_hash_hex, save_cached_live_comps_atomic, save_trade2_rate_limit,
-    slot_key_to_trade2_category, strip_poe2_markup,
+    slot_key_to_trade2_category, split_mod_clauses, strip_poe2_markup,
 };
 pub use neon_judge::{
     DEFAULT_NEON_MODEL, DEFAULT_NEON_TIMEOUT_SECS, JudgeEvalRecord, NEON_CACHE_TTL_SECS,

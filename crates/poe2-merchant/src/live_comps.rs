@@ -369,7 +369,10 @@ pub fn extract_listing_key_stats(item: &serde_json::Value, ilvl: u8) -> String {
     ] {
         if let Some(arr) = item.get(field).and_then(|v| v.as_array()) {
             for mv in arr {
-                if let Some(raw) = mv.as_str() {
+                let raw_opt = mv
+                    .as_str()
+                    .or_else(|| mv.get("description").and_then(|d| d.as_str()));
+                if let Some(raw) = raw_opt {
                     let clean = strip_poe2_markup(raw).replace('\n', " / ");
                     let clean_t = clean.trim();
                     if clean_t.is_empty() {
@@ -494,6 +497,37 @@ fn first_number_in_mod(line: &str) -> Option<f64> {
     None
 }
 
+/// Split a compound modifier string (e.g. multi-line hybrid mods or Alloy templates like
+/// `"(15—20)% increased Physical Damage+(7—10) to all Attributes"`) into individual stat clauses
+/// so each stat matcher extracts ONLY its own clause's numeric value.
+pub fn split_mod_clauses(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for line in raw.split('\n') {
+        for part in line.split(" + ") {
+            let bytes = part.as_bytes();
+            let mut start = 0usize;
+            for i in 1..bytes.len() {
+                if bytes[i] == b'+' {
+                    let prev = bytes[i - 1];
+                    // Split right before `+` when glued onto a preceding clause (e.g. `Damage+(7—10)` or `)+(`)
+                    if prev.is_ascii_alphabetic() || prev == b')' || prev == b'%' {
+                        let seg = part[start..i].trim();
+                        if !seg.is_empty() {
+                            out.push(seg);
+                        }
+                        start = i;
+                    }
+                }
+            }
+            let tail = part[start..].trim();
+            if !tail.is_empty() {
+                out.push(tail);
+            }
+        }
+    }
+    out
+}
+
 /// Build a clean, rate-limit-safe PoE2 Trade2 search query (max 4 stat filters, `securable`,
 /// `sort: price asc`) from a parsed item summary.
 pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
@@ -515,10 +549,16 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
         serde_json::json!({ "filters": type_f }),
     );
 
-    // 2) Equipment filters (tighter 0.90x floor on high ES>=350 / DPS>=600, 0.85x below)
+    // 2) Equipment filters (0.95x on 400+ ES cliff, 0.90x on 350+ ES / 600+ DPS, 0.85x below)
     let mut equip_f = serde_json::Map::new();
     if input.es >= 80.0 {
-        let mult = if input.es >= 350.0 { 0.90 } else { 0.85 };
+        let mult = if input.es >= 400.0 {
+            0.95
+        } else if input.es >= 350.0 {
+            0.90
+        } else {
+            0.85
+        };
         let min_es = (input.es * mult).floor() as u64;
         equip_f.insert("es".to_string(), serde_json::json!({ "min": min_es }));
         filter_summary.push(format!("ES>={min_es}"));
@@ -608,77 +648,87 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     let mut attrs = 0.0f64;
 
     for raw_mod in &input.mods {
-        let low = raw_mod.to_ascii_lowercase();
-        let val = first_number_in_mod(&low).unwrap_or(0.0);
-        if val <= 0.0 {
-            continue;
-        }
-        if low.contains("level of all minion skills") {
-            minion_lvl = minion_lvl.max(val);
-            if low.contains("(desecrated)")
-                || input.slot_key.to_ascii_lowercase().starts_with("focus")
-            {
-                minion_desec = true;
+        let raw_has_desec = raw_mod.to_ascii_lowercase().contains("(desecrated)");
+        for clause in split_mod_clauses(raw_mod) {
+            let low = clause.to_ascii_lowercase();
+            let val = first_number_in_mod(&low).unwrap_or(0.0);
+            if val <= 0.0 {
+                continue;
             }
-        } else if low.contains("level of all melee skills") {
-            melee_lvl = melee_lvl.max(val);
-        } else if low.contains("level of all spell skills") {
-            spell_lvl = spell_lvl.max(val);
-        } else if low.contains("level of all projectile skills") {
-            proj_lvl = proj_lvl.max(val);
-        } else if low.contains("level of all attack skills") {
-            attack_lvl = attack_lvl.max(val);
-        } else if low.contains("level of all lightning spell skills") {
-            lightning_spell_lvl = lightning_spell_lvl.max(val);
-        } else if low.contains("level of all fire spell skills") {
-            fire_spell_lvl = fire_spell_lvl.max(val);
-        } else if low.contains("level of all cold spell skills") {
-            cold_spell_lvl = cold_spell_lvl.max(val);
-        } else if low.contains("level of all chaos spell skills") {
-            chaos_spell_lvl = chaos_spell_lvl.max(val);
-        } else if low.contains("level of all physical spell skills") {
-            phys_spell_lvl = phys_spell_lvl.max(val);
-        } else if low.contains("minions have") && low.contains("increased maximum life") {
-            minion_life += val;
-        } else if low.contains("minions have") && low.contains("critical hit chance") {
-            minion_crit_chance += val;
-        } else if low.contains("minions have") && low.contains("critical damage bonus") {
-            minion_crit_dmg += val;
-        } else if low.contains("minions have") && low.contains("attack and cast speed") {
-            minion_speed += val;
-        } else if low.contains("minions have") && low.contains("to all elemental resistances") {
-            minion_all_res += val;
-        } else if low.contains("increased cast speed") && !low.contains("minions") {
-            cast_speed += val;
-        } else if low.contains("increased mana cost efficiency") && !low.contains("curses") && !low.contains("totems") {
-            mana_eff += val;
-        } else if low.contains("more spell damage") && !low.contains("cost life") && !low.contains("parried") {
-            more_spell_dmg += val;
-        } else if low.contains("increased movement speed") && !low.contains("minions") {
-            move_speed = move_speed.max(val);
-        } else if low.contains("to spirit") && !low.contains("increased") {
-            spirit += val;
-        } else if low.contains("increased rarity of items found") {
-            rarity += val;
-        } else if low.contains("to maximum life") && !low.contains("minions") {
-            life += val;
-        } else if low.contains("to all elemental resistances") && !low.contains("minions") {
-            ele_res += val * 3.0;
-        } else if (low.contains("to fire resistance")
-            || low.contains("to cold resistance")
-            || low.contains("to lightning resistance"))
-            && !low.contains("minions")
-        {
-            ele_res += val;
-        } else if low.contains("to chaos resistance") && !low.contains("minions") {
-            chaos_res += val;
-        } else if low.contains("to all attributes") {
-            attrs += val * 3.0;
-        } else if low.contains("to strength")
-            || low.contains("to dexterity")
-            || low.contains("to intelligence")
-        {
-            attrs += val;
+            if low.contains("level of all minion skills") {
+                minion_lvl = minion_lvl.max(val);
+                if raw_has_desec
+                    || low.contains("(desecrated)")
+                    || input.slot_key.to_ascii_lowercase().starts_with("focus")
+                {
+                    minion_desec = true;
+                }
+            } else if low.contains("level of all melee skills") {
+                melee_lvl = melee_lvl.max(val);
+            } else if low.contains("level of all spell skills") {
+                spell_lvl = spell_lvl.max(val);
+            } else if low.contains("level of all projectile skills") {
+                proj_lvl = proj_lvl.max(val);
+            } else if low.contains("level of all attack skills") {
+                attack_lvl = attack_lvl.max(val);
+            } else if low.contains("level of all lightning spell skills") {
+                lightning_spell_lvl = lightning_spell_lvl.max(val);
+            } else if low.contains("level of all fire spell skills") {
+                fire_spell_lvl = fire_spell_lvl.max(val);
+            } else if low.contains("level of all cold spell skills") {
+                cold_spell_lvl = cold_spell_lvl.max(val);
+            } else if low.contains("level of all chaos spell skills") {
+                chaos_spell_lvl = chaos_spell_lvl.max(val);
+            } else if low.contains("level of all physical spell skills") {
+                phys_spell_lvl = phys_spell_lvl.max(val);
+            } else if low.contains("minions have") && low.contains("increased maximum life") {
+                minion_life += val;
+            } else if low.contains("minions have") && low.contains("critical hit chance") {
+                minion_crit_chance += val;
+            } else if low.contains("minions have") && low.contains("critical damage bonus") {
+                minion_crit_dmg += val;
+            } else if low.contains("minions have") && low.contains("attack and cast speed") {
+                minion_speed += val;
+            } else if low.contains("minions have") && low.contains("to all elemental resistances") {
+                minion_all_res += val;
+            } else if low.contains("increased cast speed") && !low.contains("minions") {
+                cast_speed += val;
+            } else if low.contains("increased mana cost efficiency")
+                && !low.contains("curses")
+                && !low.contains("totems")
+            {
+                mana_eff += val;
+            } else if low.contains("more spell damage")
+                && !low.contains("cost life")
+                && !low.contains("parried")
+            {
+                more_spell_dmg += val;
+            } else if low.contains("increased movement speed") && !low.contains("minions") {
+                move_speed = move_speed.max(val);
+            } else if low.contains("to spirit") && !low.contains("increased") {
+                spirit += val;
+            } else if low.contains("increased rarity of items found") {
+                rarity += val;
+            } else if low.contains("to maximum life") && !low.contains("minions") {
+                life += val;
+            } else if low.contains("to all elemental resistances") && !low.contains("minions") {
+                ele_res += val * 3.0;
+            } else if (low.contains("to fire resistance")
+                || low.contains("to cold resistance")
+                || low.contains("to lightning resistance"))
+                && !low.contains("minions")
+            {
+                ele_res += val;
+            } else if low.contains("to chaos resistance") && !low.contains("minions") {
+                chaos_res += val;
+            } else if low.contains("to all attributes") {
+                attrs += val * 3.0;
+            } else if low.contains("to strength")
+                || low.contains("to dexterity")
+                || low.contains("to intelligence")
+            {
+                attrs += val;
+            }
         }
     }
 
@@ -789,8 +839,8 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
             &mut used_stat_slots,
         );
     }
-    if minion_speed >= 10.0 {
-        let min_v = (minion_speed * 0.85).floor() as u64;
+    if minion_speed >= 6.0 {
+        let min_v = (minion_speed * 0.80).floor().max(1.0) as u64;
         push_stat(
             STAT_MINION_SPEED_EXP,
             min_v,
@@ -1521,10 +1571,18 @@ mod tests {
             q.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
             "armour.focus"
         );
-        // ES >= 350 uses 0.90x tighter floor (420 * 0.90 = 378)
+        // ES >= 400 uses 0.95x cliff floor (420 * 0.95 = 399)
         assert_eq!(
             q.query_body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
-            378
+            399
+        );
+        // ES in [350, 400) uses 0.90x floor (370 * 0.90 = 333)
+        let mut mid_es = input.clone();
+        mid_es.es = 370.0;
+        let q_mid = build_live_comp_search_query(&mid_es);
+        assert_eq!(
+            q_mid.query_body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+            333
         );
         assert_eq!(
             q.query_body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
@@ -1657,16 +1715,84 @@ mod tests {
             "desecratedMods": ["+1 to Level of all [Minion] Skills"],
             "explicitMods": [
                 "85% increased [EnergyShield|Energy Shield]",
-                "+41% to [Resistances|Fire Resistance]",
-                "+33 to [Intelligence]"
+                { "description": "+41% to [Resistances|Fire Resistance]" },
+                { "description": "+33 to [Intelligence]" }
             ]
         });
         let ks = extract_listing_key_stats(&item, 82);
         assert!(ks.contains("418 ES"), "expected extended ES in key_stats: {ks}");
         assert!(ks.contains("i82"), "expected ilvl in key_stats: {ks}");
         assert!(ks.contains("+1 to Level of all Minion Skills"), "expected stripped mod: {ks}");
-        assert!(ks.contains("Fire Resistance"), "expected stripped Fire Res: {ks}");
+        assert!(ks.contains("Fire Resistance"), "expected stripped object-shaped Fire Res: {ks}");
+        assert!(ks.contains("Intelligence"), "expected stripped object-shaped Int: {ks}");
         assert!(!ks.contains('['), "markup brackets must be stripped: {ks}");
+    }
+
+    #[test]
+    fn compound_alloy_splitting_and_t1_9pct_minion_speed_filter() {
+        // P0-1: Compound Alloy string must NOT grab `15` from Phys Damage for `to all Attributes`!
+        let clauses = split_mod_clauses("(15—20)% increased Physical Damage+(7—10) to all Attributes");
+        assert_eq!(
+            clauses,
+            vec![
+                "(15—20)% increased Physical Damage",
+                "+(7—10) to all Attributes"
+            ]
+        );
+        let qs = LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Quarterstaff".into(),
+            base_type: "Gothic Quarterstaff".into(),
+            ilvl: 81,
+            corrupted: false,
+            es: 0.0,
+            ev: 0.0,
+            ar: 0.0,
+            total_dps: 680.0,
+            mods: vec![
+                "+4 to Level of all Melee Skills".into(),
+                "(15—20)% increased Physical Damage+(7—10) to all Attributes".into(),
+            ],
+        };
+        let q_qs = build_live_comp_search_query(&qs);
+        let attrs_min = q_qs.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == STAT_ATTRS)
+            .and_then(|f| f["value"]["min"].as_u64())
+            .unwrap_or(0);
+        // 7 * 3 * 0.80 = 16 (NEVER 15 * 3 * 0.80 = 36!)
+        assert!(
+            attrs_min <= 17,
+            "compound alloy must NOT hallucinate Attr>=36, got Attr>={attrs_min}"
+        );
+
+        // P0-2: T1 9% Minion Attack and Cast Speed must trigger MinionSpd>=7%
+        let ring = LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Ring".into(),
+            base_type: "Unset Ring".into(),
+            ilvl: 82,
+            corrupted: false,
+            es: 0.0,
+            ev: 0.0,
+            ar: 0.0,
+            total_dps: 0.0,
+            mods: vec![
+                "Minions have 32% increased maximum Life".into(),
+                "Minions have 9% increased Attack and Cast Speed".into(),
+                "Minions have +16% to all Elemental Resistances".into(),
+            ],
+        };
+        let q_r = build_live_comp_search_query(&ring);
+        let spd_filter = q_r.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == STAT_MINION_SPEED_EXP)
+            .expect("T1 9% Minion AS must emit STAT_MINION_SPEED_EXP");
+        assert_eq!(spd_filter["value"]["min"], 7);
     }
 
     #[test]
