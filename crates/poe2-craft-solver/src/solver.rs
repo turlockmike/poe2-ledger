@@ -2338,13 +2338,27 @@ pub fn transitions(
         }
         ACT_TRANSMUTE => {
             // PoE2 1.0: Greater Transmute = i44+, Perfect Transmute = i70+ (Normal -> 1-mod Magic)
+            // with Family Retention in ModPools and combined Prefix+Suffix weights (matching poe2-craftsim side_split=False).
             let tr_min_i: u8 = if act.grade_perfect { 70 } else { 44 };
             let magic = st.as_magic();
             let blk = magic.prefix_blocked_mask();
             let sblk = magic.suffix_blocked_mask();
             pools.prefix_outcomes(tr_min_i, blk, false, pbuf);
             pools.suffix_outcomes(tr_min_i, sblk, false, pbuf2);
-            let p_share = if !pbuf.is_empty() && !pbuf2.is_empty() {
+            let p_w = if !pbuf.is_empty() {
+                pools.unblocked_prefix_weight(tr_min_i, blk)
+            } else {
+                0.0
+            };
+            let s_w = if !pbuf2.is_empty() {
+                pools.unblocked_suffix_weight(tr_min_i, sblk)
+            } else {
+                0.0
+            };
+            let tot_w = p_w + s_w;
+            let p_share = if tot_w > 0.0 {
+                p_w / tot_w
+            } else if !pbuf.is_empty() && !pbuf2.is_empty() {
                 0.50
             } else if !pbuf.is_empty() {
                 1.0
@@ -2892,12 +2906,27 @@ pub fn transitions(
             }
         }
         ACT_REGAL => {
+            // PoE2 1.0: Greater Regal = i35+, Perfect Regal = i50+ (with Family Retention in ModPools)
+            // using combined Prefix+Suffix weights (matching poe2-craftsim default side_split=False).
             let rare = st.as_rare();
             let blk = rare.prefix_blocked_mask();
             let sblk = rare.suffix_blocked_mask();
             pools.prefix_outcomes(min_i, blk, false, pbuf);
             pools.suffix_outcomes(min_i, sblk, false, pbuf2);
-            let p_share = if !pbuf.is_empty() && !pbuf2.is_empty() {
+            let p_w = if !pbuf.is_empty() {
+                pools.unblocked_prefix_weight(min_i, blk)
+            } else {
+                0.0
+            };
+            let s_w = if !pbuf2.is_empty() {
+                pools.unblocked_suffix_weight(min_i, sblk)
+            } else {
+                0.0
+            };
+            let tot_w = p_w + s_w;
+            let p_share = if tot_w > 0.0 {
+                p_w / tot_w
+            } else if !pbuf.is_empty() && !pbuf2.is_empty() {
                 0.50
             } else if !pbuf.is_empty() {
                 1.0
@@ -4352,21 +4381,21 @@ fn outcome_summary_for_action(
     match act.kind {
         ACT_STOP => "Sell / list item as-is (net of Q20 + Iron Rune finishing cost)".into(),
         ACT_TRANSMUTE => format!(
-            "Normal -> Magic (1 mod from Prefix/Suffix pool, ilvl>={})",
-            if act.grade_perfect { 70 } else { 50 }
+            "Normal -> Magic (1 mod from combined Prefix+Suffix pool, ilvl>={}, Family Retention)",
+            if act.grade_perfect { 70 } else { 44 }
         ),
         ACT_ALCHEMY => "Normal -> Rare (4 random mods from Prefix/Suffix pools)".into(),
         ACT_AUGMENT => {
             let (p_cnt, _) = st.count_ps();
             let side = if p_cnt == 0 { "Prefix" } else { "Suffix" };
             format!(
-                "Add 1 {side} to 1-mod Magic item (ilvl>={})",
-                if act.grade_perfect { 70 } else { 50 }
+                "Add 1 {side} to 1-mod Magic item (ilvl>={}, Family Retention)",
+                if act.grade_perfect { 70 } else { 44 }
             )
         }
         ACT_REGAL => format!(
-            "Magic -> Rare (+1 mod from Prefix/Suffix pool, ilvl>={})",
-            if act.grade_perfect { 70 } else { 50 }
+            "Magic -> Rare (+1 mod from combined Prefix+Suffix pool, ilvl>={}, Family Retention)",
+            if act.grade_perfect { 50 } else { 35 }
         ),
         ACT_G_ESSENCE | ACT_ESSENCE_RARE => {
             if let Some(e) = pools.caps.essences.get(act.target_idx.max(0) as usize) {
@@ -4381,7 +4410,7 @@ fn outcome_summary_for_action(
             let min_ilvl = if act.grade_perfect { 50 } else { 35 };
             format!(
                 "Roll {cnt} Prefix(es) from poe2db pool ({} buckets, ilvl>={min_ilvl})",
-                pools.p35.len()
+                pools.prefix_slice(min_ilvl).len()
             )
         }
         ACT_EXALT_S | ACT_EXALT_S2 | ACT_CATALYSE_S => {
@@ -4389,7 +4418,7 @@ fn outcome_summary_for_action(
             let min_ilvl = if act.grade_perfect { 50 } else { 35 };
             format!(
                 "Roll {cnt} Suffix(es) from poe2db pool ({} buckets, ilvl>={min_ilvl})",
-                pools.s35.len()
+                pools.suffix_slice(min_ilvl).len()
             )
         }
         ACT_RIB_P => format!(
@@ -4402,15 +4431,21 @@ fn outcome_summary_for_action(
         ),
         ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO => "Unveil Desecrated modifier (pick best of 3)".into(),
         ACT_ELDRA => format!(
-            "Add Fractured Bloodmark Suffix ({} slot outcomes)",
+            "Choose target Suffix to veil with Bloodmark ({} slot outcomes; stackable before 1 Reveal)",
             pools.caps.bloodmark_count
         ),
         ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 => format!(
-            "Replace random non-fractured mod with Forgemarked Veil (ilvl>={})",
+            "Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={})",
             if act.kind == ACT_HIDE_50 { 50 } else { 35 }
         ),
-        ACT_UNVEIL_FM => "Unveil Forgemarked modifier".into(),
-        ACT_UPGRADE_FM => "Upgrade tier (+1) of random non-fractured explicit mod".into(),
+        ACT_UNVEIL_FM => {
+            "Reveal & lock ALL pending Forgemark/Bloodmark veils as Fractured (1 Reveal per item)"
+                .into()
+        }
+        ACT_UPGRADE_FM => {
+            "Choose target mod to upgrade +1 tier with Upgrading Forgemark (ilvl<=35 base; stackable before 1 Reveal)"
+                .into()
+        }
         ACT_CHAOS_1C | ACT_CHAOS_LOOP | ACT_WHITTLE_G | ACT_WHITTLE_P => {
             let min_ilvl = if act.grade_perfect || act.kind == ACT_WHITTLE_P {
                 50
@@ -5617,6 +5652,303 @@ Corrupted Blood cannot be inflicted on you\n";
             st.flags_union() & FLG_DESEC,
             0,
             "Desecrated-exclusive FAM_DESEC_CB mod must set FLG_DESEC even on plain Ctrl+C"
+        );
+    }
+
+    #[test]
+    fn test_multi_forgemark_stacking_before_reveal_and_horror_respects_fractured_suffixes() {
+        let boots_json = r#"{
+          "Boots (INT)": {
+            "prefix": [
+              {"family": "MovementVelocity", "tiers": [
+                {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"}
+              ]},
+              {"family": "BaseLocalDefences", "tiers": [
+                {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"}
+              ]},
+              {"family": "DefencesPercent", "tiers": [
+                {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [
+                {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+              ]},
+              {"family": "ColdResistance", "tiers": [
+                {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar Bear"}
+              ]},
+              {"family": "ChaosResistance", "tiers": [
+                {"ilvl": 60, "weight": 500, "weight_known": true, "str": "+(20—25)% to Chaos Resistance", "name": "of Bameth"}
+              ]}
+            ],
+            "essence": [],
+            "perfect_essence": [
+              {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "EssenceOfHorror", "str": "60% increased effect of Socketed Augment Items"}
+            ],
+            "bloodmark": [
+              {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraCBF", "str": "Cannot be Frozen"},
+              {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraChill", "str": "Immune to Chill"},
+              {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraDecomp", "str": "Grants Skill: Decompose"}
+            ]
+          }
+        }"#;
+        let pdb = crate::poe2db::Poe2Db::load_from_str(boots_json).unwrap();
+        let (pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
+        let pr = SolverPrices::test_fixture();
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            sockets: 2,
+            base_es: 83,
+            ..ItemMeta::default()
+        };
+
+        // 1) Verify legal-moves descriptions accurately state target-chosen & stackable before 1 Reveal
+        let parsed_txt = concat!(
+            "Item Class: Boots\nRarity: Rare\nTest Stride\nSekhema Sandals\n--------\n",
+            "Energy Shield: 200 (augmented)\nSockets: S S\nItem Level: 82\n--------\n",
+            "{ Prefix Modifier \"Hellion's\" (Tier: 1) }\n35% increased Movement Speed\n",
+            "{ Prefix Modifier \"Shining\" (Tier: 5) }\n+12 to Light Radius\n",
+            "{ Suffix Modifier \"of the Newt\" (Tier: 5) }\n4 Life Regeneration per second\n",
+            "{ Suffix Modifier \"of the Worthy\" (Tier: 5) }\n15% reduced Attribute Requirements\n",
+        );
+        let parsed = crate::parser::parse_poe2_item(parsed_txt, &pdb).unwrap();
+        let (st_init, meta_init) = crate::parser::state_from_parsed(&parsed);
+        let rep = compute_legal_moves(&parsed, &st_init, &meta_init, &pr, &pools, None);
+        for kind in ["HIDE_35", "HIDE_50", "HIDE_S_35", "ELDRA"] {
+            let mv = rep
+                .legal_moves
+                .iter()
+                .find(|m| m.kind == kind)
+                .unwrap_or_else(|| panic!("expected {kind} in legal_moves"));
+            assert!(
+                mv.outcome_summary.contains("Choose target")
+                    && mv.outcome_summary.contains("stackable before 1 Reveal"),
+                "{kind} outcome_summary must say Choose target & stackable before 1 Reveal, got: {}",
+                mv.outcome_summary
+            );
+            assert!(
+                !mv.outcome_summary.to_ascii_lowercase().contains("random"),
+                "{kind} outcome_summary must NOT falsely claim random replacement: {}",
+                mv.outcome_summary
+            );
+        }
+
+        // Also check ACT_UPGRADE_FM & ACT_UNVEIL_FM outcome summaries directly
+        let upg_act = Action { kind: ACT_UPGRADE_FM, grade_perfect: false, target_idx: 0, cost_d: 0.01 };
+        let upg_sum = outcome_summary_for_action(&st_init, &upg_act, &meta_init, &pools);
+        assert!(upg_sum.contains("Choose target") && !upg_sum.to_ascii_lowercase().contains("random"));
+        let unveil_act = Action { kind: ACT_UNVEIL_FM, grade_perfect: false, target_idx: -1, cost_d: 0.0 };
+        let unveil_sum = outcome_summary_for_action(&st_init, &unveil_act, &meta_init, &pools);
+        assert!(unveil_sum.contains("ALL pending") && unveil_sum.contains("Fractured"));
+
+        // 2) Chain MULTIPLE Forgemarks (2 dead suffixes + 1 dead prefix) BEFORE clicking Reveal:
+        //    Step A: ACT_HIDE_S_35 on dead suffix #1 -> FLG_FM_VEILED (NOT fractured yet!)
+        let st0 = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0),
+            pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0),
+            pack_mod(1, FAM_DEAD_S, 6, 15, 0, 0),
+        ]);
+        let mut acts = Vec::new();
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+
+        legal_actions_with_pools(&st0, &meta, &pr, Some(&pools), &mut acts);
+        let hide_s1 = *acts.iter().find(|a| a.kind == ACT_HIDE_S_35).expect("1st suffix Forgemark legal");
+        transitions(&st0, &hide_s1, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        let st1 = trans[0].1;
+        assert_ne!(st1.flags_union() & FLG_FM_VEILED, 0);
+        assert_eq!(st1.flags_union() & FLG_FRAC, 0, "unrevealed Forgemark must NOT set FLG_FRAC yet");
+
+        // Step B: With 1 pending veil, BOTH a 2nd suffix Forgemark/Bloodvial AND prefix Forgemark AND UNVEIL_FM are legal!
+        legal_actions_with_pools(&st1, &meta, &pr, Some(&pools), &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_UNVEIL_FM), "Reveal must be available");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_35), "Stacking prefix Forgemark before Reveal must be legal");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_35), "Stacking 2nd suffix Forgemark before Reveal must be legal");
+        let eldra2 = *acts.iter().find(|a| a.kind == ACT_ELDRA).expect("Stacking Bloodvial on 2nd dead suffix before Reveal must be legal");
+        transitions(&st1, &eldra2, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        let st2 = trans[0].1;
+        let pending_veils = (0..(st2.len as usize))
+            .filter(|&i| (mod_flags(st2.mods[i]) & FLG_FM_VEILED) != 0)
+            .count();
+        assert_eq!(pending_veils, 2, "Must hold 2 stacked pending Forgemark/Bloodmark veils before Reveal");
+        assert_eq!(st2.flags_union() & FLG_FRAC, 0);
+
+        // Step C: Single ACT_UNVEIL_FM reveals & fractures ALL pending veils simultaneously, blocking any further Forgemarks!
+        transitions(&st2, &unveil_act, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert!(!trans.is_empty());
+        let sum_p: f64 = trans.iter().map(|&(p, _)| p).sum();
+        assert!((sum_p - 1.0).abs() < 1e-6, "Multi-veil Reveal probabilities must sum to 1.0, got {sum_p}");
+        for &(_, ns) in &trans {
+            assert_eq!(ns.flags_union() & FLG_FM_VEILED, 0, "Reveal must clear all FLG_FM_VEILED");
+            let frac_cnt = (0..(ns.len as usize))
+                .filter(|&i| (mod_flags(ns.mods[i]) & FLG_FRAC) != 0)
+                .count();
+            assert_eq!(frac_cnt, 2, "Single Reveal must fracture BOTH stacked veils simultaneously");
+            legal_actions_with_pools(&ns, &meta, &pr, Some(&pools), &mut acts);
+            assert!(
+                !acts.iter().any(|a| matches!(
+                    a.kind,
+                    ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_ELDRA | ACT_UPGRADE_FM | ACT_FRACTURE
+                )),
+                "After single Reveal locks FLG_FRAC, NO further Forgemarks/Bloodvials/Fracture may be legal"
+            );
+        }
+
+        // 3) Essence of Horror respects 2 Fractured suffixes: with 2/3 suffixes Fractured + 1 unfractured (3/3 S full),
+        //    Horror needs NO Omen and 100% removes ONLY the 3rd unfractured suffix!
+        let st_2frac_s = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, FLG_FRAC),
+            pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0),
+        ]);
+        legal_actions_with_pools(&st_2frac_s, &meta, &pr, Some(&pools), &mut acts);
+        let horror = *acts
+            .iter()
+            .find(|a| {
+                a.kind == ACT_ESSENCE_RARE
+                    && action_label_with_pools(&st_2frac_s, a, &meta, &pr, Some(&pools))
+                        .contains("Essence of Horror")
+            })
+            .expect("Essence of Horror must be legal when 2/3 suffixes are fractured and 1/3 is unfractured");
+        assert!(
+            !horror.grade_perfect,
+            "3/3 suffixes full -> Essence of Horror needs NO Dextral Crystallisation Omen"
+        );
+        transitions(&st_2frac_s, &horror, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1, "Horror must deterministically replace ONLY the 1 unfractured suffix");
+        assert!((trans[0].0 - 1.0).abs() < 1e-9);
+        let after_horror = trans[0].1;
+        let has_eldra_frac = (0..(after_horror.len as usize)).any(|i| {
+            mod_fam(after_horror.mods[i]) == FAM_ELDRA_S && (mod_flags(after_horror.mods[i]) & FLG_FRAC) != 0
+        });
+        let has_res_frac = (0..(after_horror.len as usize)).any(|i| {
+            mod_fam(after_horror.mods[i]) == FAM_GOOD_RES_T1 && (mod_flags(after_horror.mods[i]) & FLG_FRAC) != 0
+        });
+        let has_horror = (0..(after_horror.len as usize)).any(|i| {
+            mod_fam(after_horror.mods[i]) == FAM_HORROR && (mod_flags(after_horror.mods[i]) & FLG_CRAFTED) != 0
+        });
+        let has_dead_s = (0..(after_horror.len as usize)).any(|i| mod_fam(after_horror.mods[i]) == FAM_DEAD_S);
+        assert!(has_eldra_frac && has_res_frac, "Both Fractured suffixes must survive Essence of Horror");
+        assert!(has_horror && !has_dead_s, "Dead 3rd unfractured suffix must be replaced by Essence of Horror");
+    }
+
+    #[test]
+    fn test_regal_transmute_augment_min_ilvl_family_retention_and_combined_weights() {
+        // Real Boots (INT) tier breakpoints matching live PoE2 1.0 proof:
+        // - Djinn's (T2 Hybrid ES+Stun) is ilvl 63 -> rollable by Perfect Regal (min_ilvl 50), NOT min_ilvl 70!
+        // - Athlete's (T1 Life) is ilvl 60 -> retained by Perfect Transmute/Augment (min_ilvl 70) via Family Retention!
+        // - Asymmetric Prefix vs Suffix weights (Prefix=4000, Suffix=1000 at i50; Prefix=3000, Suffix=1000 at i70)
+        //   verify combined Prefix+Suffix weights (poe2-craftsim side_split=False), NOT hardcoded 0.50!
+        let boots_json = r#"{
+          "Boots (INT)": {
+            "prefix": [
+              {"family": "MovementVelocity", "tiers": [
+                {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"}
+              ]},
+              {"family": "DefencesPercentAndStunThreshold", "tiers": [
+                {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Energy Shield + +(95—136) to Stun Threshold", "name": "Seraphim's"},
+                {"ilvl": 63, "weight": 1000, "weight_known": true, "str": "(33—38)% increased Energy Shield + +(64—94) to Stun Threshold", "name": "Djinn's"}
+              ]},
+              {"family": "IncreasedLife", "tiers": [
+                {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(140—159) to maximum Life", "name": "Athlete's"},
+                {"ilvl": 30, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [
+                {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+              ]}
+            ]
+          }
+        }"#;
+        let pdb = crate::poe2db::Poe2Db::load_from_str(boots_json).unwrap();
+        let (pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
+        let pr = SolverPrices::test_fixture();
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            sockets: 2,
+            base_es: 83,
+            ..ItemMeta::default()
+        };
+
+        // 1) Verify exact PoE2 1.0 min_ilvl labels in legal-moves outcome_summary
+        let normal_txt = "Item Class: Boots\nRarity: Normal\nSekhema Sandals\n--------\nEnergy Shield: 83\nItem Level: 82\n";
+        let p_norm = crate::parser::parse_poe2_item(normal_txt, &pdb).unwrap();
+        let (st_norm, meta_norm) = crate::parser::state_from_parsed(&p_norm);
+        let rep_norm = compute_legal_moves(&p_norm, &st_norm, &meta_norm, &pr, &pools, None);
+        let gt = rep_norm.legal_moves.iter().find(|m| m.kind == "TRANSMUTE" && m.name.contains("Greater")).unwrap();
+        let pt = rep_norm.legal_moves.iter().find(|m| m.kind == "TRANSMUTE" && m.name.contains("Perfect")).unwrap();
+        assert!(gt.outcome_summary.contains("ilvl>=44"), "Greater Transmute must report ilvl>=44, got: {}", gt.outcome_summary);
+        assert!(pt.outcome_summary.contains("ilvl>=70"), "Perfect Transmute must report ilvl>=70, got: {}", pt.outcome_summary);
+
+        let magic_txt = concat!(
+            "Item Class: Boots\nRarity: Magic\nHellion's Sekhema Sandals\n--------\n",
+            "Energy Shield: 83\nItem Level: 82\n--------\n",
+            "{ Prefix Modifier \"Hellion's\" (Tier: 1) }\n35% increased Movement Speed\n",
+        );
+        let p_mag = crate::parser::parse_poe2_item(magic_txt, &pdb).unwrap();
+        let (st_mag, meta_mag) = crate::parser::state_from_parsed(&p_mag);
+        let rep_mag = compute_legal_moves(&p_mag, &st_mag, &meta_mag, &pr, &pools, None);
+        let ga = rep_mag.legal_moves.iter().find(|m| m.kind == "AUGMENT" && m.name.contains("Greater")).unwrap();
+        let pa = rep_mag.legal_moves.iter().find(|m| m.kind == "AUGMENT" && m.name.contains("Perfect")).unwrap();
+        let gr = rep_mag.legal_moves.iter().find(|m| m.kind == "REGAL" && m.name.contains("Greater")).unwrap();
+        let p_reg = rep_mag.legal_moves.iter().find(|m| m.kind == "REGAL" && m.name.contains("Perfect")).unwrap();
+        assert!(ga.outcome_summary.contains("ilvl>=44"), "Greater Augment must report ilvl>=44, got: {}", ga.outcome_summary);
+        assert!(pa.outcome_summary.contains("ilvl>=70"), "Perfect Augment must report ilvl>=70, got: {}", pa.outcome_summary);
+        assert!(gr.outcome_summary.contains("ilvl>=35"), "Greater Regal must report ilvl>=35, got: {}", gr.outcome_summary);
+        assert!(p_reg.outcome_summary.contains("ilvl>=50"), "Perfect Regal must report ilvl>=50, got: {}", p_reg.outcome_summary);
+
+        // 2) Verify Family Retention in p70: Athlete's (ilvl 60 < 70) stays in p70 while Vigorous (ilvl 30) is pruned
+        let life_p70 = pools.p70.iter().find(|e| mod_fam(e.mod_u64) == FAM_GOOD_LIFE).expect("p70 must retain Athlete's via Family Retention");
+        assert_eq!(mod_ilvl(life_p70.mod_u64), 60, "Retained Life tier must be T1 Athlete's (ilvl 60)");
+        assert_eq!(life_p70.weight, 1000.0);
+
+        // 3) Verify Perfect Regal (min_ilvl=50) includes Djinn's (ilvl 63) alongside Seraphim's (ilvl 74)
+        //    (combined weight for FAM_HYB_STUN in p50 = 2000 vs 1000 in p70!)
+        let hyb_p50 = pools.p50.iter().find(|e| mod_fam(e.mod_u64) == FAM_HYB_STUN).expect("p50 has Hybrid ES+Stun");
+        let hyb_p70 = pools.p70.iter().find(|e| mod_fam(e.mod_u64) == FAM_HYB_STUN).expect("p70 has Hybrid ES+Stun");
+        assert_eq!(hyb_p50.weight, 2000.0, "Perfect Regal (p50) must include BOTH Seraphim's (i74) and Djinn's (i63)");
+        assert_eq!(hyb_p70.weight, 1000.0, "Perfect Transmute/Aug (p70) filters Djinn's (i63 < 70) because Seraphim's (i74 >= 70) exists");
+
+        // 4) Verify combined Prefix+Suffix weighting on ACT_REGAL and ACT_TRANSMUTE (matching poe2-craftsim side_split=False)
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        // On Hellion's Magic Boots (MovementVelocity blocked), remaining p50 weight = 2000 (Hyb) + 1000 (Life) = 3000; s50 = 1000 -> P(prefix) = 3000/4000 = 0.75!
+        let act_preg = Action { kind: ACT_REGAL, grade_perfect: true, target_idx: -1, cost_d: 0.1 };
+        transitions(&st_mag, &act_preg, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        let p_added_prefix: f64 = trans
+            .iter()
+            .filter(|&&(_, ns)| ns.count_ps().0 == 2)
+            .map(|&(p, _)| p)
+            .sum();
+        assert!(
+            (p_added_prefix - 0.75).abs() < 1e-6,
+            "Perfect Regal must use combined Prefix+Suffix weights (expected 0.75, not 0.50), got {p_added_prefix}"
+        );
+
+        // On Normal Boots, p70 weight = 1000 (MS) + 1000 (Seraphim's) + 1000 (Athlete's) = 3000; s70 = 1000 -> P(prefix) = 3000/4000 = 0.75!
+        let act_ptrans = Action { kind: ACT_TRANSMUTE, grade_perfect: true, target_idx: -1, cost_d: 0.05 };
+        transitions(&st_norm, &act_ptrans, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        let p_trans_prefix: f64 = trans
+            .iter()
+            .filter(|&&(_, ns)| ns.count_ps().0 == 1)
+            .map(|&(p, _)| p)
+            .sum();
+        assert!(
+            (p_trans_prefix - 0.75).abs() < 1e-6,
+            "Perfect Transmute must use combined Prefix+Suffix weights (expected 0.75, not 0.50), got {p_trans_prefix}"
+        );
+        assert!(
+            trans.iter().any(|&(_, ns)| ns.len == 1 && mod_fam(ns.mods[0]) == FAM_GOOD_LIFE),
+            "Perfect Transmute must be able to roll Athlete's (i60) via Family Retention"
         );
     }
 }
