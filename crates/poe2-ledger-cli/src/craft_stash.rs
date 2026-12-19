@@ -51,6 +51,9 @@ pub struct CraftStashArgs {
     /// Run a live Trade2 Wisdom-tab buyout scan + craft solver pass and save `craft_stash_sheet.json`.
     #[arg(long)]
     pub refresh: bool,
+    /// Bypass `craft_stash_item_cache.json` and perform a full clean Trade2 re-fetch + re-solve (with `--refresh`).
+    #[arg(long)]
+    pub force: bool,
     /// Re-evaluate cached Wisdom items from `craft_stash_item_cache.json` without hitting Trade2.
     #[arg(long)]
     pub cached: bool,
@@ -370,6 +373,7 @@ pub fn run_craft_stash(
             currency_override: args.currency.clone(),
             prices_override,
             from_cache_only: args.cached && !args.refresh,
+            force_rescan: args.force,
         };
         run_craft_stash_scan(&opts, None)?
     } else {

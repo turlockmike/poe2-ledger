@@ -40,6 +40,7 @@ pub struct MerchantScanOptions {
     pub data_dir: PathBuf,
     pub account_override: Option<String>,
     pub from_cache_only: bool,
+    pub force_rescan: bool,
 }
 
 /// Direction for clean PoE2 merchant price rounding.
@@ -620,7 +621,12 @@ struct MerchantItemCacheFile {
 fn load_merchant_item_cache(
     path: &Path,
     from_cache_only: bool,
+    force_rescan: bool,
 ) -> HashMap<String, TradeMerchantEntry> {
+    if force_rescan && !from_cache_only {
+        eprintln!("[merchant] --force enabled: bypassing merchant_item_cache.json for full clean re-fetch");
+        return HashMap::new();
+    }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
@@ -672,7 +678,8 @@ pub fn run_merchant_reprice_scan(
 
     let item_cache_path =
         league_state_dir(&opts.state_dir, &opts.league).join("merchant_item_cache.json");
-    let mut item_cache = load_merchant_item_cache(&item_cache_path, opts.from_cache_only);
+    let mut item_cache =
+        load_merchant_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
 
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
@@ -1254,6 +1261,7 @@ mod tests {
             data_dir: dir.join("empty_data"),
             account_override: None,
             from_cache_only: true,
+            force_rescan: false,
         };
         let sheet = run_merchant_reprice_scan(&opts, None).expect("offline cached merchant scan");
 
@@ -1296,5 +1304,33 @@ mod tests {
         let r_good_ev = make_solve_report(4.5, "HIDE_35", "Incurable Hide", 7.0);
         let item_good = classify_merchant_item(&e_good, Some(&r_good_ev), now, 25.0, 200.0);
         assert_eq!(item_good.parsed_action(), RepriceAction::Craft);
+    }
+
+    #[test]
+    fn merchant_force_rescan_bypasses_listing_id_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_merchant_force_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("merchant_item_cache.json");
+        let mut entries = HashMap::new();
+        entries.insert(
+            "m-1".into(),
+            make_merchant_entry("m-1", "Boots", 0, 0, 2.0, "divine", "2026-01-01T00:00:00Z"),
+        );
+        let file = MerchantItemCacheFile {
+            schema_version: MERCHANT_ITEM_CACHE_SCHEMA_VERSION,
+            entries,
+        };
+        std::fs::write(&cache_path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+        assert_eq!(load_merchant_item_cache(&cache_path, false, false).len(), 1);
+        assert!(
+            load_merchant_item_cache(&cache_path, false, true).is_empty(),
+            "force_rescan=true must bypass merchant_item_cache.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

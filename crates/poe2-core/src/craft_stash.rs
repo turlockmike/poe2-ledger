@@ -33,6 +33,7 @@ pub struct CraftStashScanOptions {
     pub currency_override: Option<String>,
     pub prices_override: Option<Vec<u32>>,
     pub from_cache_only: bool,
+    pub force_rescan: bool,
 }
 
 /// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
@@ -508,6 +509,30 @@ pub fn purge_corrupted_item_cache(cache: &mut HashMap<String, TradeStashEntry>) 
     before.saturating_sub(cache.len())
 }
 
+fn load_craft_stash_item_cache(
+    path: &Path,
+    from_cache_only: bool,
+    force_rescan: bool,
+) -> HashMap<String, TradeStashEntry> {
+    if force_rescan && !from_cache_only {
+        eprintln!(
+            "[craft-stash] --force enabled: bypassing craft_stash_item_cache.json for full clean re-fetch"
+        );
+        return HashMap::new();
+    }
+    let mut item_cache: HashMap<String, TradeStashEntry> = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let purged = purge_corrupted_item_cache(&mut item_cache);
+    if purged > 0 {
+        eprintln!(
+            "[craft-stash] purged {purged} corrupted/stale item_cache entries for clean re-fetch"
+        );
+    }
+    item_cache
+}
+
 /// Shared end-to-end runner for BOTH `pcb craft-stash --refresh` and the GPUI **"Scan Wisdom Tabs"** button:
 /// 1. Loads `craft_stash_config.json` (applying any CLI overrides).
 /// 2. Queries Trade2 public buyout listings for the configured account + Wisdom prices (`997/998/999`).
@@ -546,16 +571,8 @@ pub fn run_craft_stash_scan(
 
     let item_cache_path =
         league_state_dir(&opts.state_dir, &opts.league).join("craft_stash_item_cache.json");
-    let mut item_cache: HashMap<String, TradeStashEntry> = std::fs::read_to_string(&item_cache_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
-    let purged = purge_corrupted_item_cache(&mut item_cache);
-    if purged > 0 {
-        eprintln!(
-            "[craft-stash] purged {purged} corrupted/stale item_cache entries for clean re-fetch"
-        );
-    }
+    let mut item_cache: HashMap<String, TradeStashEntry> =
+        load_craft_stash_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
 
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
@@ -621,11 +638,12 @@ pub fn run_craft_stash_scan(
     engine.set_prices(solver_prices_from_book(&book));
 
     let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
-    let existing_items: Option<HashMap<String, CraftStashItem>> = if !opts.from_cache_only {
-        load_reusable_existing_items(&sheet_path, gbdt_path.as_deref())
-    } else {
-        None
-    };
+    let existing_items: Option<HashMap<String, CraftStashItem>> =
+        if !opts.from_cache_only && !opts.force_rescan {
+            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref())
+        } else {
+            None
+        };
 
     let mut sheet = evaluate_trade_stash_entries(
         entries,
@@ -1180,5 +1198,26 @@ mod tests {
         assert!(!cache.contains_key("bad-stripped-magic"));
         assert!(cache.contains_key("good-magic"));
         assert!(cache.contains_key("good-normal"));
+    }
+
+    #[test]
+    fn craft_stash_force_rescan_bypasses_listing_id_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_force_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("craft_stash_item_cache.json");
+        let mut entries: HashMap<String, TradeStashEntry> = HashMap::new();
+        entries.insert("cs-1".into(), sample_entry("cs-1", "Wisdom1", 0, 0));
+        std::fs::write(&cache_path, serde_json::to_vec(&entries).unwrap()).unwrap();
+
+        assert_eq!(load_craft_stash_item_cache(&cache_path, false, false).len(), 1);
+        assert!(
+            load_craft_stash_item_cache(&cache_path, false, true).is_empty(),
+            "force_rescan=true must bypass craft_stash_item_cache.json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4320,8 +4320,20 @@ fn required_omen_for_action(st: &CraftState, act: &Action, meta: &ItemMeta, pool
                 "Omen of Dextral Crystallisation".into()
             }
         }
-        ACT_RIB_P => "Omen of Sinistral Necromancy".into(),
-        ACT_RIB_S => "Omen of Dextral Necromancy".into(),
+        ACT_RIB_P => {
+            if open_p > 0 && open_s == 0 {
+                "NONE".into()
+            } else {
+                "Omen of Sinistral Necromancy".into()
+            }
+        }
+        ACT_RIB_S => {
+            if open_s > 0 && open_p == 0 {
+                "NONE".into()
+            } else {
+                "Omen of Dextral Necromancy".into()
+            }
+        }
         ACT_UNVEIL_ECHO => "Omen of Abyssal Echoes".into(),
         ACT_WHITTLE_G | ACT_WHITTLE_P => "Omen of Whittling".into(),
         ACT_OMEN_LIGHT => "Omen of Light".into(),
@@ -4407,9 +4419,10 @@ fn outcome_summary_for_action(
             };
             format!("Remove 1 mod & roll replacement (ilvl>={min_ilvl})")
         }
-        ACT_ANNUL | ACT_ERASURE_P | ACT_ERASURE_S | ACT_OMEN_LIGHT => {
-            "Remove 1 targeted modifier".into()
-        }
+        ACT_ANNUL => "Remove 1 random unfractured modifier".into(),
+        ACT_ERASURE_P => "Reroll 1 random Prefix".into(),
+        ACT_ERASURE_S => "Reroll 1 random Suffix".into(),
+        ACT_OMEN_LIGHT => "Remove 1 Desecrated modifier".into(),
         ACT_FRACTURE => format!(
             "Fracture 1 random mod (1/{} chance per mod)",
             st.len.max(1)
@@ -4628,19 +4641,21 @@ pub fn compute_legal_moves(
                 "No explicit Elemental Resistance modifier to convert into Chaos Res".into(),
             );
         }
-        if pools.caps.bloodmark_count == 0 {
-            push_reason(
-                "Bloodvials",
-                format!("No Bloodmark pool exists for slot {}", parsed.slot_key),
-            );
-        } else if meta.ilvl < pools.caps.bloodmark_min_ilvl {
-            push_reason(
-                "Bloodvials",
-                format!(
-                    "Item Level {} < required Bloodmark min ilvl {}",
-                    meta.ilvl, pools.caps.bloodmark_min_ilvl
-                ),
-            );
+        if !has_fractured {
+            if pools.caps.bloodmark_count == 0 {
+                push_reason(
+                    "Bloodvials",
+                    format!("No Bloodmark pool exists for slot {}", parsed.slot_key),
+                );
+            } else if meta.ilvl < pools.caps.bloodmark_min_ilvl {
+                push_reason(
+                    "Bloodvials",
+                    format!(
+                        "Item Level {} < required Bloodmark min ilvl {}",
+                        meta.ilvl, pools.caps.bloodmark_min_ilvl
+                    ),
+                );
+            }
         }
     }
 

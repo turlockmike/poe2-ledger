@@ -27,6 +27,7 @@ pub struct MerchantArgs {
     pub state_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub refresh: bool,
+    pub force: bool,
     pub cached: bool,
     pub account: Option<String>,
     pub tab: Option<String>,
@@ -437,6 +438,7 @@ pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
             data_dir: args.data_dir.clone(),
             account_override: args.account.clone(),
             from_cache_only: args.cached && !args.refresh,
+            force_rescan: args.force,
         };
         Some(run_merchant_reprice_scan(&opts, None)?)
     } else {
@@ -761,6 +763,7 @@ mod tests {
             state_dir: Some(dir.clone()),
             data_dir: dir.join("empty_data"),
             refresh: false,
+            force: false,
             cached: true,
             account: None,
             tab: None,

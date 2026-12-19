@@ -9,14 +9,17 @@ use chrono::Utc;
 use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices};
-use poe2_merchant::brief::{CraftBrief, CraftBriefOptions, build_craft_brief};
+use poe2_merchant::brief::{
+    CraftBrief, CraftBriefOptions, build_craft_brief, live_comp_input_from_parsed,
+};
 use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
     read_history_tail,
 };
-use poe2_merchant::live_comps::{LiveCompQueryInput, LiveCompsResult, fetch_live_comps};
+use poe2_merchant::live_comps::{LiveCompsResult, fetch_live_comps};
 use poe2_merchant::neon_judge::{
-    DEFAULT_NEON_MODEL, NeonJudgeOptions, NeonJudgeResult, append_judge_eval_case, judge_with_neon,
+    DEFAULT_NEON_MODEL, NeonJudgeOptions, NeonJudgeResult, WarmAgySession, append_judge_eval_case,
+    judge_with_neon_warm,
 };
 use poe2_merchant::paths::craft_history_path;
 use serde::{Deserialize, Serialize};
@@ -392,10 +395,8 @@ pub fn seed_history_from_disk(league_dir: &Path, next_id: &mut u64) -> Vec<Craft
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_neon_judge_job(
+struct NeonJudgeJob {
     generation: u64,
-    gen_counter: Arc<AtomicU64>,
     state_dir: PathBuf,
     data_dir: PathBuf,
     league: String,
@@ -403,77 +404,85 @@ fn spawn_neon_judge_job(
     model: String,
     no_cache: bool,
     raw_text: String,
+}
+
+/// Persistent dedicated Neon Judge worker thread that keeps a warm `agy --input-format stream-json`
+/// process alive across consecutive `Ctrl+C` solves (`~6s` Neon-Low / `~3.3s` Hydrogen-Low),
+/// recycling cleanly every 10 turns or on error/model switch and falling back to one-shot `agy`.
+fn spawn_warm_neon_judge_thread(
+    gen_counter: Arc<AtomicU64>,
     callback_tx: mpsc::Sender<CraftLabReq>,
-) {
-    let raw_for_thread = raw_text.clone();
-    let tx_for_thread = callback_tx.clone();
-    let spawn_res = std::thread::Builder::new()
-        .name("poe2-neon-judge".into())
+) -> mpsc::Sender<NeonJudgeJob> {
+    let (job_tx, job_rx) = mpsc::channel::<NeonJudgeJob>();
+    let _ = std::thread::Builder::new()
+        .name("poe2-neon-judge-warm".into())
         .spawn(move || {
-            if gen_counter.load(Ordering::Acquire) != generation {
-                return;
-            }
-            let league_dir = league_state_dir(&state_dir, &league);
-            let poe2db_league = league_dir.join("poe2db_1_0.json");
-            let poe2db_data = data_dir.join("poe2db_1_0.json");
-            let poe2db_path = if poe2db_league.is_file() {
-                Some(poe2db_league)
-            } else if poe2db_data.is_file() {
-                Some(poe2db_data)
-            } else {
-                None
-            };
-            let mut engine = CraftSolverEngine::load_optional(None, poe2db_path.as_deref());
-            engine.set_prices(prices);
-
-            let brief_opts = CraftBriefOptions {
-                league: league.clone(),
-                league_dir: league_dir.clone(),
-                data_dir: Some(data_dir),
-                live_comps: true,
-                no_cache_comps: no_cache,
-            };
-            let brief = match build_craft_brief(&raw_for_thread, &mut engine, &brief_opts) {
-                Ok(b) => b,
-                Err(err) => {
-                    let _ = tx_for_thread.send(CraftLabReq::NeonCompleted {
-                        generation,
-                        raw_text: raw_for_thread,
-                        brief: None,
-                        result: Box::new(Err(format!("Brief build failed: {err}"))),
-                    });
-                    return;
+            let mut warm_session: Option<WarmAgySession> = None;
+            while let Ok(mut job) = job_rx.recv() {
+                // Drain any superseded queued jobs immediately so we only process the latest Ctrl+C
+                while let Ok(newer) = job_rx.try_recv() {
+                    job = newer;
                 }
-            };
+                if gen_counter.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+                let league_dir = league_state_dir(&job.state_dir, &job.league);
+                let poe2db_league = league_dir.join("poe2db_1_0.json");
+                let poe2db_data = job.data_dir.join("poe2db_1_0.json");
+                let poe2db_path = if poe2db_league.is_file() {
+                    Some(poe2db_league)
+                } else if poe2db_data.is_file() {
+                    Some(poe2db_data)
+                } else {
+                    None
+                };
+                let mut engine = CraftSolverEngine::load_optional(None, poe2db_path.as_deref());
+                engine.set_prices(job.prices);
 
-            if gen_counter.load(Ordering::Acquire) != generation {
-                return;
+                let brief_opts = CraftBriefOptions {
+                    league: job.league.clone(),
+                    league_dir: league_dir.clone(),
+                    data_dir: Some(job.data_dir),
+                    live_comps: true,
+                    no_cache_comps: false,
+                };
+                let brief = match build_craft_brief(&job.raw_text, &mut engine, &brief_opts) {
+                    Ok(b) => b,
+                    Err(err) => {
+                        let _ = callback_tx.send(CraftLabReq::NeonCompleted {
+                            generation: job.generation,
+                            raw_text: job.raw_text,
+                            brief: None,
+                            result: Box::new(Err(format!("Brief build failed: {err}"))),
+                        });
+                        continue;
+                    }
+                };
+
+                if gen_counter.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+
+                let mut judge_opts = NeonJudgeOptions::new(league_dir);
+                judge_opts.model = job.model;
+                judge_opts.no_cache = job.no_cache;
+
+                let res = judge_with_neon_warm(&mut warm_session, &brief, &judge_opts)
+                    .map_err(|e| e.to_string());
+                if gen_counter.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+                let _ = callback_tx.send(CraftLabReq::NeonCompleted {
+                    generation: job.generation,
+                    raw_text: job.raw_text,
+                    brief: Some(Box::new(brief)),
+                    result: Box::new(res),
+                });
             }
-
-            let mut judge_opts = NeonJudgeOptions::new(league_dir);
-            judge_opts.model = model;
-            judge_opts.no_cache = no_cache;
-
-            let res = judge_with_neon(&brief, &judge_opts).map_err(|e| e.to_string());
-            if gen_counter.load(Ordering::Acquire) != generation {
-                return;
-            }
-            let _ = tx_for_thread.send(CraftLabReq::NeonCompleted {
-                generation,
-                raw_text: raw_for_thread,
-                brief: Some(Box::new(brief)),
-                result: Box::new(res),
-            });
+            // Drop warm_session cleanly on worker exit
+            drop(warm_session);
         });
-
-    if let Err(err) = spawn_res {
-        let _ = callback_tx.send(CraftLabReq::NeonCompleted {
-            generation,
-            raw_text,
-            brief: None,
-            result: Box::new(Err(format!("Failed to spawn Neon Judge thread: {err}"))),
-        });
-    }
+    job_tx
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,6 +501,7 @@ fn run_craft_lab_worker(
     let mut engine = load_engine_for_league(&state_dir, &league, initial_prices);
     let mut next_history_id: u64 = 0;
     let neon_gen = Arc::new(AtomicU64::new(0));
+    let neon_job_tx = spawn_warm_neon_judge_thread(Arc::clone(&neon_gen), self_req_tx.clone());
 
     let mut snap = CraftLabSnapshot {
         league: league.clone(),
@@ -635,18 +645,16 @@ fn run_craft_lab_worker(
 
                 if let Some(raw_for_neon) = solved_raw_for_neon {
                     let next_g = neon_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                    spawn_neon_judge_job(
-                        next_g,
-                        Arc::clone(&neon_gen),
-                        state_dir.clone(),
-                        data_dir.clone(),
-                        league.clone(),
-                        engine.prices().clone(),
-                        snap.neon_model.clone(),
-                        false,
-                        raw_for_neon,
-                        self_req_tx.clone(),
-                    );
+                    let _ = neon_job_tx.send(NeonJudgeJob {
+                        generation: next_g,
+                        state_dir: state_dir.clone(),
+                        data_dir: data_dir.clone(),
+                        league: league.clone(),
+                        prices: engine.prices().clone(),
+                        model: snap.neon_model.clone(),
+                        no_cache: false,
+                        raw_text: raw_for_neon,
+                    });
                 }
             }
             CraftLabReq::SetNeonAuto(on) => {
@@ -676,18 +684,16 @@ fn run_craft_lab_worker(
                 snap.neon_flagged = false;
                 snap.neon_flag_notice = None;
                 push_snapshot(&mut snap, &evt_tx);
-                spawn_neon_judge_job(
-                    next_g,
-                    Arc::clone(&neon_gen),
-                    state_dir.clone(),
-                    data_dir.clone(),
-                    league.clone(),
-                    engine.prices().clone(),
-                    snap.neon_model.clone(),
+                let _ = neon_job_tx.send(NeonJudgeJob {
+                    generation: next_g,
+                    state_dir: state_dir.clone(),
+                    data_dir: data_dir.clone(),
+                    league: league.clone(),
+                    prices: engine.prices().clone(),
+                    model: snap.neon_model.clone(),
                     no_cache,
-                    raw,
-                    self_req_tx.clone(),
-                );
+                    raw_text: raw,
+                });
             }
             CraftLabReq::FlagNeon { note } => {
                 if let (Some(raw), Some(brief), Some(res)) = (
@@ -765,29 +771,7 @@ fn run_craft_lab_worker(
 
                 match engine.parse_item(&raw) {
                     Ok(parsed) => {
-                        let mods: Vec<String> = parsed
-                            .mods
-                            .iter()
-                            .filter(|m| !m.text.trim().is_empty())
-                            .map(|m| {
-                                if m.desecrated && !m.text.contains("(desecrated)") {
-                                    format!("{} (desecrated)", m.text)
-                                } else {
-                                    m.text.clone()
-                                }
-                            })
-                            .collect();
-                        let input = LiveCompQueryInput {
-                            league: league.clone(),
-                            slot_key: parsed.slot_key,
-                            base_type: parsed.base_type,
-                            ilvl: parsed.ilvl,
-                            es: parsed.energy_shield.max(0) as f64,
-                            ev: parsed.evasion.max(0) as f64,
-                            ar: parsed.armour.max(0) as f64,
-                            total_dps: parsed.total_dps,
-                            mods,
-                        };
+                        let input = live_comp_input_from_parsed(&parsed, &league);
                         let pr = engine.prices();
                         let league_dir = league_state_dir(&state_dir, &league);
                         match fetch_live_comps(&input, &league_dir, pr.cpd, pr.ex_per_div, no_cache) {

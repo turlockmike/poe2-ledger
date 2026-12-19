@@ -993,14 +993,18 @@ fn run_hud_worker(
                         tracing::warn!(error = %e, id = %id, "failed to save reprice_sheet.json done_ids");
                     }
                 }
-                WebCmd::RefreshMerchantSheet => {
+                WebCmd::RefreshMerchantSheet { force } => {
                     if merchant_refresh_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
                         if let Ok(mut snap) = web_snap.lock() {
                             snap.merchant_refreshing = true;
-                            snap.merchant_status = Some("Refreshing...".into());
+                            snap.merchant_status = Some(if force {
+                                "Force rescanning...".into()
+                            } else {
+                                "Refreshing...".into()
+                            });
                         }
                         let trade_bg = Arc::clone(&trade);
                         let snap_bg = Arc::clone(&web_snap);
@@ -1011,6 +1015,7 @@ fn run_hud_worker(
                             data_dir: data_dir.clone(),
                             account_override: None,
                             from_cache_only: false,
+                            force_rescan: force,
                         };
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-merchant-refresh".into())
@@ -1078,14 +1083,18 @@ fn run_hud_worker(
                         }
                     }
                 }
-                WebCmd::ScanCraftStash => {
+                WebCmd::ScanCraftStash { force } => {
                     if craft_stash_scan_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
                         if let Ok(mut snap) = web_snap.lock() {
                             snap.craft_stash_scanning = true;
-                            snap.craft_stash_status = Some("Scanning Wisdom tabs...".into());
+                            snap.craft_stash_status = Some(if force {
+                                "Force rescanning Craft Stash...".into()
+                            } else {
+                                "Refreshing Craft Stash...".into()
+                            });
                         }
                         let trade_bg = Arc::clone(&trade);
                         let snap_bg = Arc::clone(&web_snap);
@@ -1098,6 +1107,7 @@ fn run_hud_worker(
                             currency_override: None,
                             prices_override: None,
                             from_cache_only: false,
+                            force_rescan: force,
                         };
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-craft-stash-scan".into())

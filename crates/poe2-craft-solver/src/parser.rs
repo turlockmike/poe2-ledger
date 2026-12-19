@@ -2070,7 +2070,10 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 j += 1;
             }
             let stat_txt = stat_lines.join(" + ");
-            let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, &name, &stat_txt);
+            let (fam, mut ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, &name, &stat_txt);
+            if ilvl == 0 && desecrated {
+                ilvl = 65;
+            }
             let is_good = is_good_parsed_mod(&side, &stat_txt, tier);
             it.mods.push(ParsedMod {
                 side,
@@ -2127,7 +2130,10 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             }
             let clean_low = clean_txt.to_ascii_lowercase();
             let side = infer_plain_mod_side(&clean_low, &it.slot_key).to_string();
-            let (fam, ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, "", &clean_txt);
+            let (fam, mut ilvl) = pdb.lookup_mod_meta(&it.slot_key, &side, "", &clean_txt);
+            if ilvl == 0 && desecrated {
+                ilvl = 65;
+            }
             let is_good = is_good_parsed_mod(&side, &clean_txt, 0);
             it.mods.push(ParsedMod {
                 side,
@@ -2156,11 +2162,30 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     }
 
     // Count non-bonded filled rune sockets (clamped to observed sockets) for finishing cost deduction.
-    let non_bonded_runes = it
+    // PoE2 merges identical socketed Iron Runes into a single combined line (e.g.
+    // "36% increased Physical Damage (rune)" or "36% increased Armour, Evasion and Energy Shield (rune)"
+    // on a 2S item -> 2 filled sockets when value >= 30.0).
+    let non_bonded_runes: u8 = it
         .runes
         .iter()
         .filter(|r| !r.trim_start().to_ascii_lowercase().starts_with("bonded:"))
-        .count() as u8;
+        .map(|r| {
+            let low = r.to_ascii_lowercase();
+            let is_iron_rune = low.contains("increased")
+                && (low.contains("physical damage")
+                    || low.contains("armour, evasion and energy shield")
+                    || low.contains("energy shield")
+                    || low.contains("evasion")
+                    || low.contains("armour"));
+            if is_iron_rune {
+                let v = extract_midpoint_int(r) as f64;
+                if v >= 30.0 {
+                    return ((v / 18.0).round() as u8).max(2);
+                }
+            }
+            1u8
+        })
+        .fold(0u8, u8::saturating_add);
     it.filled_rune_sockets = non_bonded_runes.min(it.sockets);
 
     // Populate ALL dynamic per-slot poe2db_1_0.json mod-family features (zero dropped mods!).

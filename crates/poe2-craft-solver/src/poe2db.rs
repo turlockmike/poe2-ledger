@@ -571,12 +571,16 @@ impl Poe2Db {
             let ilvl = if v > 0 && v <= 35 { 65 } else { 1 };
             return ("EssenceOfHorror".to_string(), ilvl);
         }
+        let target_tmpl = normalize_mod_template(text);
+        let rolled_val = extract_midpoint_int(text) as i32;
+
         if let Some(slot) = self.slots.get(slot_key) {
             let fams = if side == "prefix" {
                 &slot.prefix
             } else {
                 &slot.suffix
             };
+            // 1) Exact tier name match in primary prefix/suffix pools (Ctrl+Alt+C)
             if !name.is_empty() {
                 for fam in fams {
                     for t in &fam.tiers {
@@ -586,7 +590,71 @@ impl Poe2Db {
                     }
                 }
             }
+            // 2) Desecrated mod pool lookup (matches both Ctrl+Alt+C and plain Ctrl+C)
+            let desec_primary = if side == "prefix" {
+                &slot.desecrated_prefix
+            } else {
+                &slot.desecrated_suffix
+            };
+            let desec_other = if side == "prefix" {
+                &slot.desecrated_suffix
+            } else {
+                &slot.desecrated_prefix
+            };
+            if !target_tmpl.is_empty() {
+                for pool in [desec_primary, desec_other] {
+                    for d in pool {
+                        if normalize_mod_template(&d.text) == target_tmpl {
+                            return (d.family.clone(), d.ilvl);
+                        }
+                    }
+                }
+                // 3) Template + rolled-value match in primary prefix/suffix pools
+                if let Some((fam, ilvl)) = match_template_in_families(fams, &target_tmpl, rolled_val) {
+                    return (fam, ilvl);
+                }
+                // 4) Perfect Essence / Essence / Bloodmark / Breach pools
+                for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
+                    if normalize_mod_template(&e.text) == target_tmpl {
+                        return (e.family.clone(), e.ilvl);
+                    }
+                }
+                for bm in &slot.bloodmark {
+                    if normalize_mod_template(&bm.text) == target_tmpl {
+                        return (bm.family.clone(), bm.ilvl);
+                    }
+                }
+                for br in &slot.breach {
+                    if normalize_mod_template(&br.text) == target_tmpl {
+                        return (br.family.clone(), br.ilvl);
+                    }
+                }
+            }
         }
+
+        // 5) Cross-slot fallback for Ring/Amulet/Jewellery Minion mods (e.g. Unset/Bone Ring minion
+        //    affixes whose tier tables live on Sceptre/Helmet/Focus in poe2db_1_0.json)
+        if !target_tmpl.is_empty() && low.contains("minion") {
+            for fallback_slot in ["Sceptre", "Helmet (INT)", "Focus", "Amulet"] {
+                if let Some(slot) = self.slots.get(fallback_slot) {
+                    for fams in [&slot.prefix, &slot.suffix] {
+                        if let Some((fam, ilvl)) =
+                            match_template_in_families(fams, &target_tmpl, rolled_val)
+                        {
+                            return (fam, ilvl);
+                        }
+                    }
+                    for pool in [&slot.desecrated_prefix, &slot.desecrated_suffix] {
+                        for d in pool {
+                            if normalize_mod_template(&d.text) == target_tmpl {
+                                return (d.family.clone(), d.ilvl);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Fallback text heuristics matching craft_advisor.py
         if low.contains("movement speed") {
             return (
@@ -619,6 +687,47 @@ impl Poe2Db {
         }
         if low.contains("to maximum mana") && !low.contains("increased") {
             return ("IncreasedMana".to_string(), 60);
+        }
+        if low.contains("minions have") && low.contains("increased maximum life") {
+            let ilvl = if rolled_val >= 46 {
+                80
+            } else if rolled_val >= 41 {
+                64
+            } else if rolled_val >= 36 {
+                50
+            } else if rolled_val >= 30 {
+                38
+            } else {
+                20
+            };
+            return ("MinionLife".to_string(), ilvl);
+        }
+        if low.contains("minions have") && low.contains("attack and cast speed") {
+            let ilvl = if rolled_val >= 14 {
+                72
+            } else if rolled_val >= 10 {
+                50
+            } else {
+                25
+            };
+            return ("MinionAttackAndCastSpeed".to_string(), ilvl);
+        }
+        if low.contains("minions have") && low.contains("to all elemental resistances") {
+            let ilvl = if rolled_val >= 20 {
+                65
+            } else if rolled_val >= 14 {
+                44
+            } else {
+                20
+            };
+            return ("MinionElementalResistances".to_string(), ilvl);
+        }
+        if low.contains("minions have") && low.contains("critical") {
+            let ilvl = if rolled_val >= 30 { 65 } else { 40 };
+            return ("MinionCritical".to_string(), ilvl);
+        }
+        if low.contains("level of all minion skills") && low.contains("(desecrated)") {
+            return ("IncreaseSocketedGemLevel".to_string(), 65);
         }
         (String::new(), 0)
     }
@@ -1243,4 +1352,91 @@ impl Poe2Db {
         out.sort_unstable();
         out
     }
+}
+
+/// Extract the first `(lo, hi)` numeric range from a `poe2db` tier template (e.g. `"(46—50)%"` -> `(46, 50)`,
+/// or `"+2 to Level..."` -> `(2, 2)`).
+fn parse_tier_first_range(text: &str) -> Option<(i32, i32)> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    for i in 0..n {
+        if chars[i] == '(' {
+            let mut j = i + 1;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let a_start = j;
+            while j < n && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > a_start {
+                let a_str: String = chars[a_start..j].iter().collect();
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && matches!(chars[j], '-' | '–' | '—') {
+                    j += 1;
+                    while j < n && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    let b_start = j;
+                    while j < n && chars[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j > b_start
+                        && let (Ok(a), Ok(b)) = (
+                            a_str.parse::<i32>(),
+                            chars[b_start..j].iter().collect::<String>().parse::<i32>(),
+                        )
+                    {
+                        return Some((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
+    }
+    let mid = extract_midpoint_int(text) as i32;
+    (mid > 0).then_some((mid, mid))
+}
+
+/// Match a normalized modifier template + rolled value against a list of `poe2db` [`ModFamily`]
+/// entries, returning `(family, ilvl)` for the tier whose range contains `rolled_val` (or closest tier).
+fn match_template_in_families(
+    fams: &[ModFamily],
+    target_tmpl: &str,
+    rolled_val: i32,
+) -> Option<(String, u8)> {
+    let mut best_exact: Option<(String, u8)> = None;
+    let mut best_close: Option<(i32, String, u8)> = None;
+    for fam in fams {
+        for t in &fam.tiers {
+            if normalize_mod_template(&t.text) != target_tmpl {
+                continue;
+            }
+            if rolled_val > 0
+                && let Some((lo, hi)) = parse_tier_first_range(&t.text)
+            {
+                if (lo..=hi).contains(&rolled_val) {
+                    if best_exact.as_ref().is_none_or(|b| t.ilvl > b.1) {
+                        best_exact = Some((fam.family.clone(), t.ilvl));
+                    }
+                    continue;
+                }
+                let dist = if rolled_val < lo {
+                    lo - rolled_val
+                } else {
+                    rolled_val - hi
+                };
+                if best_close
+                    .as_ref()
+                    .is_none_or(|b| dist < b.0 || (dist == b.0 && t.ilvl > b.2))
+                {
+                    best_close = Some((dist, fam.family.clone(), t.ilvl));
+                }
+            } else if best_close.as_ref().is_none_or(|b| t.ilvl > b.2) {
+                best_close = Some((i32::MAX / 2, fam.family.clone(), t.ilvl));
+            }
+        }
+    }
+    best_exact.or_else(|| best_close.map(|(_, f, i)| (f, i)))
 }

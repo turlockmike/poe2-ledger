@@ -62,9 +62,12 @@ pub struct JudgeArgs {
     /// Gemini Neon model ID passed to `agy --model` (default: `gemini-4-neon-low`).
     #[arg(long, default_value = DEFAULT_NEON_MODEL)]
     pub model: String,
-    /// Bypass both the 20m Neon verdict cache and 15m Trade2 comps cache.
+    /// Bypass the 20m Neon verdict cache (keeps cached Trade2 comps unless `--refresh-comps` is also set).
     #[arg(long)]
     pub no_cache: bool,
+    /// Also bypass the 15m Trade2 live comps disk cache and force-refresh comps.
+    #[arg(long)]
+    pub refresh_comps: bool,
     /// Skip live Trade2 comp fetches (offline Craft Brief -> Neon Judge).
     #[arg(long)]
     pub offline: bool,
@@ -160,7 +163,7 @@ pub fn run_judge(args: &JudgeArgs, league: &str, state_dir: &Path, data_dir: &Pa
         league_dir: league_dir.clone(),
         data_dir: Some(data_dir.to_path_buf()),
         live_comps: !args.offline,
-        no_cache_comps: args.no_cache,
+        no_cache_comps: args.refresh_comps,
     };
     let brief = build_craft_brief(&item_text, &mut engine, &brief_opts)?;
 

@@ -3543,3 +3543,139 @@ fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
     assert_eq!(sol_xb.quality, 0, "SolveReport.quality must report actual Q0, not projected 20");
     assert_eq!(sol_xb.projected_es_greater, 0, "Weapons must never report projected ES");
 }
+
+#[test]
+fn red_team_round1_fixes_collarbone_omen_merged_runes_annul_bloodvials_and_ilvl() {
+    let db = build_redblue_poe2db();
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(None, db, pr);
+
+    // 1. Preserved Collarbone Omen = "NONE" when 3/3 Suffixes full (open_p > 0 && open_s == 0)
+    let ring_2p3s = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Doom Band\n",
+        "Unset Ring\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+80 to maximum Life\n",
+        "+90 to maximum Mana\n",
+        "+38% to Fire Resistance\n",
+        "+35% to Cold Resistance\n",
+        "+32% to Lightning Resistance\n",
+    );
+    let rep_ring = eng.list_legal_moves(ring_2p3s).expect("ring legal moves");
+    let rib_p = rep_ring
+        .legal_moves
+        .iter()
+        .find(|m| m.kind == "RIB_P")
+        .expect("RIB_P must be legal on 2P/3S Ring");
+    assert_eq!(
+        rib_p.omen, "NONE",
+        "ACT_RIB_P with 3/3 Suffixes full must NOT require Omen of Sinistral Necromancy, got {}",
+        rib_p.omen
+    );
+
+    // 2. Orb of Annulment outcome summary = "Remove 1 random unfractured modifier"
+    if let Some(annul) = rep_ring.legal_moves.iter().find(|m| m.kind == "ANNUL") {
+        assert_eq!(annul.outcome_summary, "Remove 1 random unfractured modifier");
+    }
+
+    // 3. Bloodvials deduped on Fractured Focus (which also has bloodmark_count == 0)
+    let frac_focus = concat!(
+        "Item Class: Foci\n",
+        "Rarity: Rare\n",
+        "Sorrow Weaver\n",
+        "Tasalian Focus\n",
+        "--------\n",
+        "Energy Shield: 310 (augmented)\n",
+        "--------\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "+82 to maximum Mana (fractured)\n",
+        "85% increased Energy Shield\n",
+        "+1 to Level of all Minion Skills (desecrated)\n",
+        "+36% to Cold Resistance\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let rep_ff = eng.list_legal_moves(frac_focus).expect("fractured focus legal moves");
+    let bv_count = rep_ff
+        .illegal_reasons
+        .iter()
+        .filter(|r| r.category == "Bloodvials")
+        .count();
+    assert_eq!(
+        bv_count, 1,
+        "Bloodvials must appear only once in illegal_reasons, got {bv_count}: {:?}",
+        rep_ff.illegal_reasons
+    );
+
+    // Desecrated mod gets real ilvl (65) instead of 0
+    let parsed_ff = eng.parse_item(frac_focus).expect("parse fractured focus");
+    let desec_mod = parsed_ff
+        .mods
+        .iter()
+        .find(|m| m.desecrated)
+        .expect("desecrated mod");
+    assert!(
+        desec_mod.ilvl >= 65,
+        "desecrated mod must have real ilvl (>=65), got {}",
+        desec_mod.ilvl
+    );
+
+    // 4. Merged 36% Iron Rune line on a 2S Quarterstaff = 2 filled rune sockets (0 missing Iron Runes)
+    let dread_post = concat!(
+        "Item Class: Quarterstaves\n",
+        "Rarity: Rare\n",
+        "Dread Post\n",
+        "Gothic Quarterstaff\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Physical Damage: 220-410 (augmented)\n",
+        "Attacks per Second: 1.50\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 81\n",
+        "--------\n",
+        "36% increased Physical Damage (rune)\n",
+        "--------\n",
+        "140% increased Physical Damage\n",
+        "+4 to Level of all Melee Skills\n",
+    );
+    let parsed_dp = eng.parse_item(dread_post).expect("parse Dread Post");
+    assert_eq!(parsed_dp.sockets, 2);
+    assert_eq!(
+        parsed_dp.filled_rune_sockets, 2,
+        "Merged 36% increased Physical Damage (rune) on 2S item must count as 2 filled sockets"
+    );
+    let rep_dp = eng.list_legal_moves(dread_post).expect("Dread Post legal moves");
+    assert_eq!(
+        rep_dp.finishing_cost.missing_iron_runes, 0,
+        "Dread Post with 36% merged Iron Rune on 2S must have 0 missing Iron Runes"
+    );
+
+    // 5. Ring Minion mods get real ilvl (>0) instead of 0
+    let minion_ring = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Bone Loop\n",
+        "Unset Ring\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Minions have 42% increased maximum Life\n",
+        "Minions have 14% increased Attack and Cast Speed\n",
+        "Minions have +18% to all Elemental Resistances\n",
+    );
+    let parsed_mr = eng.parse_item(minion_ring).expect("parse minion ring");
+    for m in &parsed_mr.mods {
+        assert!(
+            m.ilvl > 0,
+            "Ring Minion mod '{}' must resolve real ilvl > 0, got 0",
+            m.text
+        );
+    }
+}

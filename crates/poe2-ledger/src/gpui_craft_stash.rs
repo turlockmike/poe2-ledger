@@ -255,9 +255,9 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     };
 
     let scan_btn_label = if scanning {
-        "Scanning Wisdom Tabs..."
+        "Refreshing Stash..."
     } else {
-        "Scan Wisdom Tabs"
+        "Refresh Stash"
     };
 
     let controls_bar = poe_card()
@@ -280,14 +280,29 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                             if this.snap.craft_stash_scanning {
                                 return;
                             }
-                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash);
+                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
                             this.show_toast(
-                                "Scanning Wisdom tabs via Trade2 + Craft Solver...",
+                                "Refreshing Craft Stash (Wisdom tabs) via Trade2 + Craft Solver...",
                                 GOLD,
                             );
                             cx.notify();
                         },
                     )),
+                )
+                .child(
+                    poe_btn("cs-force-rescan-btn")
+                        .child(if scanning { "Scanning..." } else { "Force Rescan" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.snap.craft_stash_scanning {
+                                return;
+                            }
+                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: true });
+                            this.show_toast(
+                                "Force rescanning Craft Stash (bypassing listing cache)...",
+                                AMBER,
+                            );
+                            cx.notify();
+                        })),
                 )
                 .child(acct_pill),
         )

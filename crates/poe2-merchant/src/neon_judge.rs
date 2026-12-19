@@ -24,14 +24,17 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default Gemini Neon model for fast interactive judging.
 pub const DEFAULT_NEON_MODEL: &str = "gemini-4-neon-low";
 
-/// Fast Low-effort Gemini Neon model ID.
+/// Ultra-fast Gemini Hydrogen model ID (`~3.3s` warm).
+pub const NEON_MODEL_FAST: &str = "gemini-4-hydrogen-low";
+
+/// Fast Low-effort Gemini Neon model ID (`~6s` warm).
 pub const NEON_MODEL_LOW: &str = "gemini-4-neon-low";
 
 /// Deeper Medium-effort Gemini Neon model ID.
@@ -43,6 +46,9 @@ pub const NEON_CACHE_TTL_SECS: u64 = 1200;
 /// Default `agy --print-timeout` duration in seconds (45s covers cold CLI server start).
 pub const DEFAULT_NEON_TIMEOUT_SECS: u64 = 45;
 
+/// Recycle a warm `agy --input-format stream-json` worker after this many turns.
+pub const WARM_AGY_MAX_TURNS: u32 = 10;
+
 /// Schema version for `neon_verdict_cache.json`, `neon_decisions.jsonl`, and `judge_eval.jsonl`.
 pub const NEON_JUDGE_SCHEMA_VERSION: u32 = 1;
 
@@ -51,8 +57,6 @@ const MAX_VERDICT_CACHE_ENTRIES: usize = 200;
 
 /// Maximum legal moves recorded in `top_legal_moves` on each decision journal row.
 const MAX_LOGGED_LEGAL_MOVES: usize = 5;
-
-static SCHEMA_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Strict JSON schema enforced by `agy --json-schema <path>` for [`NeonVerdict`].
 pub const NEON_VERDICT_JSON_SCHEMA: &str = r#"{
@@ -317,6 +321,12 @@ pub struct NeonDecisionRecord {
     pub live_as_is_comps: Option<BriefCompSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_outcome_comps: Option<BriefCompSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comps_note: Option<String>,
+    #[serde(default)]
+    pub chaos_per_div: f64,
+    #[serde(default)]
+    pub ex_per_div: f64,
     #[serde(default)]
     pub legal_moves_count: usize,
     #[serde(default)]
@@ -357,6 +367,12 @@ pub struct JudgeEvalRecord {
     pub live_as_is_comps: Option<BriefCompSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_outcome_comps: Option<BriefCompSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comps_note: Option<String>,
+    #[serde(default)]
+    pub chaos_per_div: f64,
+    #[serde(default)]
+    pub ex_per_div: f64,
     #[serde(default)]
     pub legal_moves_count: usize,
     #[serde(default)]
@@ -612,7 +628,7 @@ pub fn build_neon_judge_prompt(brief: &CraftBrief) -> String {
     out.push_str(
         "You are the PoE2 1.0 (Conquerors of Wraeclast) Crafting & Pricing Judge.\n\
 DO NOT call any tools, read files, or run commands. Everything you need is in the Craft Brief below.\n\
-Output ONLY a single JSON object matching the exact schema keys:\n\
+Return ONLY a single raw JSON object with NO markdown fences, NO commentary, and NO extra text, matching these exact keys:\n\
 {\"verdict\":\"CRAFT\"|\"WHITTLE\"|\"LIST\"|\"VENDOR\"|\"HOLD\",\"recommended_move\":\"...\",\"omen\":null|\"...\",\"currency\":null|\"...\",\"list_price\":\"25d\"|\"4c\"|\"0c\",\"target_exit\":null|\"49d\",\"confidence\":\"HIGH\"|\"MEDIUM\"|\"LOW\",\"reason\":\"1 crisp sentence citing live comps and legality\",\"live_comps_summary\":\"short summary of As-Is / Outcome comps\"}\n\
 HARD RULES:\n\
 1. NEVER recommend any blocked/illegal move from BLOCKED / ILLEGAL.\n\
@@ -626,22 +642,165 @@ HARD RULES:\n\
     out
 }
 
-struct TempSchemaGuard(PathBuf);
-impl Drop for TempSchemaGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// Returns `true` when `brief` suffered a Trade2 HTTP 429 rate-limit failure (`as_is_comps` is
+/// `None` and `comps_note` mentions `429`), so callers know NOT to cache the degraded verdict.
+pub fn is_429_degraded_brief(brief: &CraftBrief) -> bool {
+    brief.as_is_comps.is_none()
+        && brief
+            .comps_note
+            .as_deref()
+            .is_some_and(|n| n.contains("429"))
+}
+
+/// Parse one NDJSON `result` line emitted by `agy --input-format stream-json --output-format stream-json`.
+/// Returns `Ok(Some(verdict))` on a terminal `result` event, `Ok(None)` on intermediate events
+/// (`init`, `step_update`, etc.), or `Err(...)` if the terminal `result` indicates failure/unparseable output.
+pub fn parse_stream_json_line(line: &str) -> Result<Option<NeonVerdict>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return Ok(None);
+    };
+    if val.get("event").and_then(|e| e.as_str()) != Some("result") {
+        return Ok(None);
+    }
+    let res_obj = val.get("result").unwrap_or(&val);
+    let serialized = serde_json::to_string(res_obj).context("serialize stream-json result")?;
+    parse_agy_verdict_output(&serialized).map(Some)
+}
+
+/// Persistent warm `agy --print= --input-format stream-json --output-format stream-json` process
+/// for low-latency interactive judging in the desktop daemon (`~6s` Neon-Low / `~3.3s` Hydrogen-Low).
+///
+/// Automatically recycles cleanly every [`WARM_AGY_MAX_TURNS`] turns, on model change, or on any error.
+pub struct WarmAgySession {
+    model: String,
+    turns: u32,
+    child: Child,
+    stdin: ChildStdin,
+    lines_rx: mpsc::Receiver<std::io::Result<String>>,
+}
+
+impl WarmAgySession {
+    /// Spawn a new persistent warm `agy` stream-json process pinned to `model` in `temp_dir()`.
+    pub fn spawn(agy_bin: &Path, model: &str) -> Result<Self> {
+        let mut cmd = Command::new(agy_bin);
+        cmd.current_dir(std::env::temp_dir())
+            .args([
+                "--print=",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--disable-slash-commands",
+                "--model",
+                model,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to spawn warm agy binary {}", agy_bin.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("warm agy child missing stdin pipe"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("warm agy child missing stdout pipe"))?;
+
+        let (tx, rx) = mpsc::channel::<std::io::Result<String>>();
+        let _ = std::thread::Builder::new()
+            .name("poe2-agy-stdout".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if tx.send(Ok(line)).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            break;
+                        }
+                    }
+                }
+            });
+
+        Ok(Self {
+            model: model.to_string(),
+            turns: 0,
+            child,
+            stdin,
+            lines_rx: rx,
+        })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn should_recycle(&self, target_model: &str) -> bool {
+        self.model != target_model || self.turns >= WARM_AGY_MAX_TURNS
+    }
+
+    /// Send one prompt turn as NDJSON and wait up to `timeout_secs` for the `result` event.
+    pub fn judge_prompt(&mut self, prompt: &str, timeout_secs: u64) -> Result<NeonVerdict> {
+        let payload = serde_json::json!({
+            "event": "user",
+            "message": { "content": prompt }
+        });
+        let line = serde_json::to_string(&payload).context("serialize stream-json user event")?;
+        writeln!(self.stdin, "{line}").context("write prompt to warm agy stdin")?;
+        self.stdin.flush().context("flush warm agy stdin")?;
+
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 180));
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                bail!("warm agy timed out after {timeout_secs}s");
+            }
+            let rem = deadline.saturating_duration_since(now);
+            match self.lines_rx.recv_timeout(rem) {
+                Ok(Ok(raw_line)) => {
+                    if let Some(verdict) = parse_stream_json_line(&raw_line)? {
+                        self.turns = self.turns.saturating_add(1);
+                        return Ok(verdict);
+                    }
+                }
+                Ok(Err(e)) => bail!("warm agy stdout read error: {e}"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    bail!("warm agy timed out after {timeout_secs}s")
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    bail!("warm agy process exited before returning a result")
+                }
+            }
+        }
     }
 }
 
-fn write_temp_schema_file() -> Result<TempSchemaGuard> {
-    let seq = SCHEMA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "poe2-neon-verdict-schema-{}-{seq}.json",
-        std::process::id()
-    ));
-    fs::write(&path, NEON_VERDICT_JSON_SCHEMA)
-        .with_context(|| format!("write temp schema file {}", path.display()))?;
-    Ok(TempSchemaGuard(path))
+impl Drop for WarmAgySession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn build_decision_record(
@@ -686,6 +845,13 @@ fn build_decision_record(
         flags: brief.item.flags.clone(),
         live_as_is_comps: brief.as_is_comps.clone(),
         live_outcome_comps: brief.outcome_comps.clone(),
+        comps_note: brief.comps_note.clone(),
+        chaos_per_div: cpd,
+        ex_per_div: if brief.ex_per_div > 0.0 {
+            brief.ex_per_div
+        } else {
+            250.0
+        },
         legal_moves_count: brief.legal_moves.len(),
         top_legal_moves,
         verdict: verdict.clone(),
@@ -725,6 +891,9 @@ pub fn append_judge_eval_case(
         flags: dec.flags,
         live_as_is_comps: dec.live_as_is_comps,
         live_outcome_comps: dec.live_outcome_comps,
+        comps_note: dec.comps_note,
+        chaos_per_div: dec.chaos_per_div,
+        ex_per_div: dec.ex_per_div,
         legal_moves_count: dec.legal_moves_count,
         top_legal_moves: dec.top_legal_moves,
         verdict: dec.verdict,
@@ -821,24 +990,26 @@ pub fn judge_with_neon(
         );
     };
 
-    let schema_guard = write_temp_schema_file()?;
     let prompt = build_neon_judge_prompt(brief);
     let timeout_arg = format!("{}s", opts.timeout_secs.clamp(5, 180));
 
+    // Drop `--json-schema` (forces extra tool-call turn costing +7s) and run in `temp_dir()` so
+    // `agy` does not scan workspace `AGENTS.md` files on every one-shot call.
     let t0 = Instant::now();
     let mut cmd = Command::new(&agy_bin);
-    cmd.args([
-        "--model",
-        model,
-        "--output-format",
-        "json",
-        "--json-schema",
-    ])
-    .arg(&schema_guard.0)
-    .args(["--disable-slash-commands", "--print-timeout", &timeout_arg])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    cmd.current_dir(std::env::temp_dir())
+        .args([
+            "--model",
+            model,
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            &timeout_arg,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -886,6 +1057,81 @@ pub fn judge_with_neon(
         }
     })?;
 
+    finalize_judge_result(brief, opts, &cache_path, model, verdict, latency_ms)
+}
+
+/// Judge a [`CraftBrief`] using a reusable persistent [`WarmAgySession`] (`~6s` Neon-Low / `~3.3s`
+/// Hydrogen-Low), recycling cleanly every [`WARM_AGY_MAX_TURNS`] turns or on model change, and
+/// falling back seamlessly to one-shot [`judge_with_neon`] if stream-json ever errors.
+pub fn judge_with_neon_warm(
+    session: &mut Option<WarmAgySession>,
+    brief: &CraftBrief,
+    opts: &NeonJudgeOptions,
+) -> Result<NeonJudgeResult> {
+    let model = if opts.model.trim().is_empty() {
+        DEFAULT_NEON_MODEL
+    } else {
+        opts.model.trim()
+    };
+    let cache_path = neon_verdict_cache_path(&opts.league_dir);
+    let now_s = now_epoch_secs();
+
+    if !opts.no_cache
+        && let Some(hit) = lookup_cached_neon_verdict(
+            &cache_path,
+            &brief.item_hash,
+            model,
+            now_s,
+            NEON_CACHE_TTL_SECS,
+        )
+    {
+        return Ok(hit);
+    }
+
+    let Some(agy_bin) = resolve_agy_binary(opts.agy_path_override.as_deref()) else {
+        bail!(
+            "agy CLI not found on PATH or %LOCALAPPDATA%\\antigravity\\bin\\agy.exe — install Antigravity CLI to enable Neon Judge"
+        );
+    };
+
+    if session.as_ref().is_some_and(|s| s.should_recycle(model)) {
+        *session = None;
+    }
+    if session.is_none()
+        && let Ok(fresh) = WarmAgySession::spawn(&agy_bin, model)
+    {
+        *session = Some(fresh);
+    }
+
+    let prompt = build_neon_judge_prompt(brief);
+    if let Some(sess) = session.as_mut() {
+        let t0 = Instant::now();
+        match sess.judge_prompt(&prompt, opts.timeout_secs) {
+            Ok(verdict) => {
+                let latency_ms = t0.elapsed().as_millis() as u64;
+                if sess.should_recycle(model) {
+                    *session = None;
+                }
+                return finalize_judge_result(brief, opts, &cache_path, model, verdict, latency_ms);
+            }
+            Err(_) => {
+                // Tear down broken warm session and fall back cleanly to one-shot agy
+                *session = None;
+            }
+        }
+    }
+
+    judge_with_neon(brief, opts)
+}
+
+fn finalize_judge_result(
+    brief: &CraftBrief,
+    opts: &NeonJudgeOptions,
+    cache_path: &Path,
+    model: &str,
+    verdict: NeonVerdict,
+    latency_ms: u64,
+) -> Result<NeonJudgeResult> {
     let now_utc = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let result = NeonJudgeResult {
         verdict: verdict.clone(),
@@ -896,12 +1142,37 @@ pub fn judge_with_neon(
         item_hash: brief.item_hash.clone(),
     };
 
-    // Best-effort atomic cache update + durable decision journal append
-    let _ = save_cached_neon_verdict_atomic(&cache_path, &result, now_epoch_secs());
+    // NEVER cache a 429-degraded verdict for 20 minutes!
+    if !is_429_degraded_brief(brief) {
+        let _ = save_cached_neon_verdict_atomic(cache_path, &result, now_epoch_secs());
+    }
     let dec = build_decision_record(brief, &verdict, model, latency_ms, now_utc);
     let _ = append_neon_decision(&opts.league_dir, &dec);
 
     Ok(result)
+}
+
+/// Format a Divine amount cleanly for recalibration digests, including Exalted equivalents for
+/// tiny sub-1c floors (e.g. `0.1c (1ex)` instead of `0.00d`).
+pub fn fmt_digest_cost(val_d: f64, cpd: f64, epd: f64) -> String {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
+    let eff_epd = if epd.is_finite() && epd > 0.0 { epd } else { 250.0 };
+    if !val_d.is_finite() || val_d <= 1e-6 {
+        return "0c".to_string();
+    }
+    if val_d < 0.85 {
+        let c = val_d * eff_cpd;
+        if c < 1.0 {
+            let ex = (val_d * eff_epd).round().max(1.0) as u64;
+            format!("{c:.1}c ({ex}ex)")
+        } else if c < 10.0 {
+            format!("{c:.1}c")
+        } else {
+            format!("{c:.0}c")
+        }
+    } else {
+        format!("{val_d:.2}d")
+    }
 }
 
 /// Format a crisp, self-contained daily recalibration digest combining recent
@@ -1013,11 +1284,16 @@ pub fn format_recalibration_digest(league_dir: &Path, limit: usize) -> String {
                 .map(|c| {
                     let fl = c
                         .floor_div
-                        .map(|f| format!("{f:.2}d"))
+                        .map(|f| fmt_digest_cost(f, d.chaos_per_div, d.ex_per_div))
                         .unwrap_or_else(|| "—".into());
-                    format!("comps n={} floor={fl}", c.total_matches)
+                    let stale_tag = if c.stale { " [stale]" } else { "" };
+                    format!("comps n={} floor={fl}{stale_tag}", c.total_matches)
                 })
-                .unwrap_or_else(|| "no live comps".into());
+                .unwrap_or_else(|| match d.comps_note.as_deref() {
+                    Some(n) if n.contains("429") => "429 cooldown".into(),
+                    Some(n) if n.to_ascii_lowercase().contains("offline") => "offline".into(),
+                    _ => "no live comps".into(),
+                });
             let _ = writeln!(
                 out,
                 "  #{:<2} {} | {} [{} i{}] | {} {} ({}{exit_part}) | {} | {}ms",
@@ -1071,6 +1347,7 @@ mod tests {
     use super::*;
     use crate::brief::{CraftBriefOptions, build_craft_brief};
     use poe2_craft_solver::CraftSolverEngine;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEON_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1287,5 +1564,57 @@ Fractured Item";
             err.to_string().contains("agy CLI not found"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn skips_caching_429_degraded_verdict_and_formats_digest_costs_and_status() {
+        let tmp = TestDir::new("429-guard");
+        let cache_path = neon_verdict_cache_path(&tmp.0);
+        let verdict = parse_agy_verdict_output(SAMPLE_RAW_VERDICT).unwrap();
+        let opts = NeonJudgeOptions::new(tmp.0.clone());
+
+        let degraded_brief = CraftBrief {
+            item_hash: "deadbeef12345678".into(),
+            chaos_per_div: 22.5,
+            ex_per_div: 250.0,
+            as_is_comps: None,
+            comps_note: Some("Live Trade2 comps unavailable: HTTP 429 cooldown (25s remaining)".into()),
+            ..Default::default()
+        };
+        assert!(is_429_degraded_brief(&degraded_brief));
+
+        let _res = finalize_judge_result(
+            &degraded_brief,
+            &opts,
+            &cache_path,
+            NEON_MODEL_LOW,
+            verdict.clone(),
+            500,
+        )
+        .expect("finalize degraded");
+        assert!(
+            !cache_path.exists(),
+            "429-degraded verdict must NEVER be persisted into neon_verdict_cache.json"
+        );
+
+        let digest = format_recalibration_digest(&tmp.0, 10);
+        assert!(digest.contains("429 cooldown"), "digest={digest}");
+        assert_eq!(fmt_digest_cost(0.004, 22.5, 250.0), "0.1c (1ex)");
+        assert_eq!(fmt_digest_cost(0.5, 22.5, 250.0), "11c");
+        assert_eq!(fmt_digest_cost(4.25, 22.5, 250.0), "4.25d");
+
+        // Stream-JSON line parser test
+        assert!(
+            parse_stream_json_line(r#"{"event":"init","conversation_id":"x"}"#)
+                .unwrap()
+                .is_none()
+        );
+        let parsed = parse_stream_json_line(
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"verdict\":\"LIST\",\"recommended_move\":\"Sell As-Is\",\"omen\":null,\"currency\":null,\"list_price\":\"5d\",\"target_exit\":null,\"confidence\":\"HIGH\",\"reason\":\"Live comps 5d.\",\"live_comps_summary\":\"n=4 floor 5d\"}\n"}}"#,
+        )
+        .expect("parse stream result")
+        .expect("expected verdict");
+        assert_eq!(parsed.verdict, "LIST");
+        assert_eq!(parsed.list_price, "5d");
     }
 }

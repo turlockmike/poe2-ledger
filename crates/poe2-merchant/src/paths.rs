@@ -59,6 +59,9 @@ pub const LIVE_COMPS_CACHE_FILENAME: &str = "live_comps_cache.json";
 /// Canonical filename for per-league durable append-only raw Trade2 comp records (`live_comps_ingested.jsonl`).
 pub const LIVE_COMPS_INGESTED_FILENAME: &str = "live_comps_ingested.jsonl";
 
+/// Canonical filename for per-league cross-process Trade2 rate-limit pacing state (`trade2_rate_limit.json`).
+pub const TRADE2_RATE_LIMIT_FILENAME: &str = "trade2_rate_limit.json";
+
 /// Canonical filename for per-league slot-scoped craft lessons (`craft_lessons.json`).
 pub const CRAFT_LESSONS_FILENAME: &str = "craft_lessons.json";
 
@@ -170,6 +173,11 @@ pub fn live_comps_cache_path(league_dir: &Path) -> PathBuf {
 /// Path to `live_comps_ingested.jsonl` inside a resolved per-league directory.
 pub fn live_comps_ingested_path(league_dir: &Path) -> PathBuf {
     league_dir.join(LIVE_COMPS_INGESTED_FILENAME)
+}
+
+/// Path to `trade2_rate_limit.json` inside a resolved per-league directory.
+pub fn trade2_rate_limit_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(TRADE2_RATE_LIMIT_FILENAME)
 }
 
 /// Path to `craft_lessons.json` inside a resolved per-league directory.

@@ -236,29 +236,9 @@ pub struct LiveCompsArgs {
     pub no_cache: bool,
 }
 
-/// Build a [`LiveCompQueryInput`] from a parsed PoE2 item.
+/// Build a [`LiveCompQueryInput`] from a parsed PoE2 item (projected Q20+Iron defences/DPS unless corrupted).
 pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCompQueryInput {
-    let mut mods: Vec<String> = Vec::new();
-    for m in &parsed.mods {
-        if !m.text.trim().is_empty() {
-            if m.desecrated && !m.text.contains("(desecrated)") {
-                mods.push(format!("{} (desecrated)", m.text));
-            } else {
-                mods.push(m.text.clone());
-            }
-        }
-    }
-    LiveCompQueryInput {
-        league: league.to_string(),
-        slot_key: parsed.slot_key.clone(),
-        base_type: parsed.base_type.clone(),
-        ilvl: parsed.ilvl,
-        es: parsed.energy_shield.max(0) as f64,
-        ev: parsed.evasion.max(0) as f64,
-        ar: parsed.armour.max(0) as f64,
-        total_dps: parsed.total_dps,
-        mods,
-    }
+    poe2_merchant::live_comp_input_from_parsed(parsed, league)
 }
 
 /// Run `pcb live-comps` (15-min disk cache + durable `live_comps_ingested.jsonl` auto-ingest).

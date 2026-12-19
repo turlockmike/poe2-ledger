@@ -178,6 +178,9 @@ enum Cmd {
         /// Run a live Trade2 Merchant Tab (`status: securable`) scan + solver pass and save `reprice_sheet.json`.
         #[arg(long)]
         refresh: bool,
+        /// Bypass `merchant_item_cache.json` and perform a full clean Trade2 re-fetch (with `--refresh`).
+        #[arg(long)]
+        force: bool,
         /// Re-evaluate cached Merchant items from `merchant_item_cache.json` without hitting Trade2.
         #[arg(long)]
         cached: bool,
@@ -536,6 +539,7 @@ fn main() -> Result<()> {
         }
         Cmd::Merchant {
             refresh,
+            force,
             cached,
             account,
             league,
@@ -549,6 +553,7 @@ fn main() -> Result<()> {
                 state_dir: explicit_state_dir,
                 data_dir: cli.data_dir,
                 refresh,
+                force,
                 cached,
                 account,
                 tab,
@@ -805,12 +810,14 @@ mod tests {
             "--tab",
             "Boots",
             "--playbook",
+            "--force",
             "--json",
         ])
         .expect("parse merchant");
         match cli.cmd {
             Cmd::Merchant {
                 refresh,
+                force,
                 cached,
                 account,
                 league,
@@ -819,6 +826,7 @@ mod tests {
                 json,
             } => {
                 assert!(refresh);
+                assert!(force);
                 assert!(cached);
                 assert_eq!(account.as_deref(), Some("TestExile#1234"));
                 assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));

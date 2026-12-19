@@ -23,7 +23,8 @@ use poe2_craft_solver::{
     CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
 };
 use poe2_merchant::{
-    BriefCompSummary, LiveCompsResult, NEON_MODEL_LOW, NEON_MODEL_MEDIUM, NeonJudgeResult,
+    BriefCompSummary, LiveCompsResult, NEON_MODEL_FAST, NEON_MODEL_LOW, NEON_MODEL_MEDIUM,
+    NeonJudgeResult,
 };
 
 // PoE2 Obsidian & Antique-Gold Palette (Option 2 — Wraeclast Altar)
@@ -417,15 +418,26 @@ fn render_top_bar(
     }
     right = right.child(auto_btn);
 
+    let is_fast = craft_snap.neon_model == NEON_MODEL_FAST;
     let is_med = craft_snap.neon_model == NEON_MODEL_MEDIUM;
+    let is_low = !is_fast && !is_med;
     right = right.child(
         poe_seg()
             .child(
-                seg_btn("cl-neon-low", "Low", !is_med).on_click(cx.listener(|this, _, _, cx| {
+                seg_btn("cl-neon-fast", "Fast", is_fast).on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this
+                        .cmd_tx
+                        .send(WebCmd::SetNeonModel(NEON_MODEL_FAST.to_string()));
+                    this.show_toast("Judge model: gemini-4-hydrogen-low (~3.3s)", CYAN);
+                    cx.notify();
+                })),
+            )
+            .child(
+                seg_btn("cl-neon-low", "Low", is_low).on_click(cx.listener(|this, _, _, cx| {
                     let _ = this
                         .cmd_tx
                         .send(WebCmd::SetNeonModel(NEON_MODEL_LOW.to_string()));
-                    this.show_toast("Neon model: gemini-4-neon-low", CYAN);
+                    this.show_toast("Judge model: gemini-4-neon-low (default)", CYAN);
                     cx.notify();
                 })),
             )
@@ -434,7 +446,7 @@ fn render_top_bar(
                     let _ = this
                         .cmd_tx
                         .send(WebCmd::SetNeonModel(NEON_MODEL_MEDIUM.to_string()));
-                    this.show_toast("Neon model: gemini-4-neon-medium", CYAN);
+                    this.show_toast("Judge model: gemini-4-neon-medium", CYAN);
                     cx.notify();
                 })),
             ),

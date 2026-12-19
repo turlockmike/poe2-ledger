@@ -184,21 +184,45 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                     } else {
                         "Refresh Merchant"
                     };
-                    let mut row = d.child(
-                        poe_primary_btn("merch-refresh-btn", btn_lbl).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.snap.merchant_refreshing {
-                                    return;
-                                }
-                                let _ = this.cmd_tx.send(WebCmd::RefreshMerchantSheet);
-                                this.show_toast(
-                                    "Refreshing Merchant tabs via Trade2 + Craft Solver...",
-                                    GOLD,
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    );
+                    let mut row = d
+                        .child(
+                            poe_primary_btn("merch-refresh-btn", btn_lbl).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.snap.merchant_refreshing {
+                                        return;
+                                    }
+                                    let _ = this
+                                        .cmd_tx
+                                        .send(WebCmd::RefreshMerchantSheet { force: false });
+                                    this.show_toast(
+                                        "Refreshing Merchant tabs via Trade2 + Craft Solver...",
+                                        GOLD,
+                                    );
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            poe_btn("merch-force-rescan-btn")
+                                .child(if merch_refreshing {
+                                    "Rescanning..."
+                                } else {
+                                    "Force Rescan"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.snap.merchant_refreshing {
+                                        return;
+                                    }
+                                    let _ = this
+                                        .cmd_tx
+                                        .send(WebCmd::RefreshMerchantSheet { force: true });
+                                    this.show_toast(
+                                        "Force rescanning Merchant tabs (bypassing listing cache)...",
+                                        AMBER,
+                                    );
+                                    cx.notify();
+                                })),
+                        );
                     if let Some(ref st) = merch_status {
                         let low = st.to_ascii_lowercase();
                         let (fg, bg, bdr) = if low.contains("failed")
