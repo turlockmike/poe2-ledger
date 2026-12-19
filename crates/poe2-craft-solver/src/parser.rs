@@ -1326,8 +1326,8 @@ pub fn classify_universal_mod(
             if tier <= 2 || val >= 36 {
                 return ("Good_Res_T1", if val > 0 { val } else { 40 });
             }
-            if tier <= 4 || val >= 24 {
-                return ("Good_Res", if val > 0 { val } else { 32 });
+            if tier <= 6 || val >= 15 {
+                return ("Good_Res", if val > 0 { val } else { 25 });
             }
             return ("Dead_S", 0);
         }
@@ -3707,6 +3707,30 @@ pub fn build_visual_plan(
         .filter(|x| !x.empty)
         .collect();
 
+    fn visual_dead_rank(slot: &VisualModSlot) -> u8 {
+        if slot.keep {
+            return 10;
+        }
+        let low = slot.full_text.to_ascii_lowercase();
+        if low.contains("life regeneration")
+            || low.contains("stun threshold")
+            || low.contains("reduced chill")
+            || low.contains("reduced shock")
+            || low.contains("reduced ignite")
+            || low.contains("reduced freeze")
+            || low.contains("ailment duration")
+            || low.contains("attribute requirements")
+            || low.contains("light radius")
+            || low.contains("thorns")
+        {
+            return 0;
+        }
+        if low.contains("resistance") {
+            return 5;
+        }
+        2
+    }
+
     fn pick_worst(side_slots: &[VisualModSlot]) -> Option<&VisualModSlot> {
         let mut cands: Vec<&VisualModSlot> = side_slots
             .iter()
@@ -3715,6 +3739,7 @@ pub fn build_visual_plan(
         cands.sort_by_key(|x| {
             (
                 u8::from(x.keep),
+                visual_dead_rank(x),
                 u8::from(x.crafted),
                 x.val,
                 -(parse_tier_num(&x.tier, 9) as i16),

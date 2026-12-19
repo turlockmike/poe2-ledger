@@ -10,6 +10,7 @@ pub mod brief;
 pub mod craft_stash;
 pub mod history;
 pub mod live_comps;
+pub mod live_surface;
 pub mod paths;
 pub mod playbook;
 pub mod poe2price;
@@ -44,15 +45,22 @@ pub use live_comps::{
     lookup_stale_cached_live_comps, query_hash_hex, save_cached_live_comps_atomic,
     save_trade2_rate_limit, slot_key_to_trade2_category, split_mod_clauses, strip_poe2_markup,
 };
+pub use live_surface::{
+    LIVE_SURFACE_SCHEMA_VERSION, LIVE_SURFACE_TTL_SECS, LiveSlotSurface, LiveSurfaceValuator,
+    StratumSummary, SurfaceCompMatch, SurfaceListing, SurfaceQueryMeta, load_fresh_live_surface,
+    load_live_surface, parse_trade2_surface_entry, save_live_surface_atomic,
+    warm_boots_int_surface, warm_slot_surface,
+};
 pub use paths::{
     CRAFT_HISTORY_FILENAME, CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME,
     CRAFT_STASH_DONE_FILENAME, CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR,
     ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME, LIVE_COMPS_CACHE_FILENAME,
-    LIVE_COMPS_INGESTED_FILENAME, MERCHANT_SALES_FILENAME, PLAYBOOK_FILENAME,
-    POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
-    TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME, craft_history_path,
-    craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
-    league_dir_under, league_slug, live_comps_cache_path, live_comps_ingested_path,
+    LIVE_COMPS_INGESTED_FILENAME, LIVE_SURFACE_BOOTS_INT_FILENAME, MERCHANT_SALES_FILENAME,
+    PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME,
+    REPRICE_SHEET_FILENAME, TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME,
+    TRADES_FILENAME, craft_history_path, craft_lessons_path, craft_stash_config_path,
+    craft_stash_done_path, craft_stash_sheet_path, league_dir_under, league_slug,
+    live_comps_cache_path, live_comps_ingested_path, live_surface_filename, live_surface_path,
     merchant_sales_path, playbook_path, poe2price_cache_path, reprice_done_path,
     reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
     resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,

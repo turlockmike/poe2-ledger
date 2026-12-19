@@ -402,7 +402,7 @@ pub const fn mod_is_good(m: u64) -> bool {
         if f == FAM_HORROR || f == FAM_ELDRA_S || f == FAM_DESEC_CB {
             return true;
         }
-        if f == FAM_MS && t <= 2 {
+        if f == FAM_MS && (t <= 3 || mod_val(m) >= 25) {
             return true;
         }
         if f >= FAM_FLAT_ES && f <= FAM_HYB_MANA && t <= 4 {
@@ -447,6 +447,48 @@ pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
         return mana_slot && mod_tier(m) <= 3;
     }
     mod_is_good(m)
+}
+
+/// Dead-mod targeting priority (lower = strictly more dead = target first with Forgemark/Bloodvial).
+/// Ensures true dead mods (`Life Regen`, `Stun Threshold`, `Reduced Chill/Shock Duration`, etc.)
+/// are ALWAYS targeted before Mana/Life or any Elemental Resistance.
+#[inline]
+pub const fn mod_dead_priority(m: u64, slot_id: u8) -> u8 {
+    if mod_is_good_for_slot(m, slot_id) {
+        return 10;
+    }
+    let f = mod_fam(m);
+    if f == FAM_DEAD_P || f == FAM_DEAD_S {
+        0
+    } else if f == FAM_GOOD_MANA {
+        1
+    } else if f == FAM_GOOD_LIFE {
+        2
+    } else if matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_GOOD_CHAOS_RES) {
+        5
+    } else {
+        3
+    }
+}
+
+/// Pluggable terminal leaf valuator returning gross `(floor_q30_d, median_q50_d)` in Divines
+/// (before Q20 + Greater Iron Rune finishing cost deduction).
+pub trait LeafValuator: Sync {
+    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64);
+
+    fn label(&self) -> &str {
+        "Monotonic Quantile GBDT"
+    }
+}
+
+/// Default GBDT-backed [`LeafValuator`] wrapping `Option<&GbdtBank>`.
+pub struct GbdtValuator<'a>(pub Option<&'a GbdtBank>);
+
+impl LeafValuator for GbdtValuator<'_> {
+    #[inline]
+    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+        eval_gbdt(st, meta, self.0)
+    }
 }
 
 /// Unpacked representation of a solver modifier token.
@@ -1230,7 +1272,8 @@ pub fn build_feature_vec_into(
             out[24] = meta.actual_sockets as f64;
         }
         FeaturizeMode::Projected => {
-            let (es, ev, ar) = projected_defences(st, meta, meta.sockets >= 2 && has_horror);
+            // Q20 + sockets * Greater Iron Rune (+18% per socket; +28% = floor(18*1.60) per socket with FAM_HORROR -> +56% on 2S)
+            let (es, ev, ar) = projected_defences(st, meta, false);
             out[0] = es as f64;
             out[1] = ev as f64;
             out[2] = ar as f64;

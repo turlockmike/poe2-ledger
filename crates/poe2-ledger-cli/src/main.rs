@@ -3,6 +3,7 @@
 //! 12x12 & 24x24 merchant repricer + craft playbook desk, poe.ninja price fetcher,
 //! Trade2 `status: securable` price checker, offline stash-screenshot analyzer, and run ledger.
 
+mod advise;
 mod brief;
 mod craft_sim;
 mod craft_solve;
@@ -15,6 +16,7 @@ mod trades;
 mod train;
 mod unveil;
 
+use advise::{AdviseArgs, WarmSurfaceArgs, run_advise, run_warm_surface};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use craft_sim::{
@@ -224,6 +226,10 @@ enum Cmd {
     Unveil(UnveilArgs),
     /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, poe2price, slot memory).
     Brief(BriefArgs),
+    /// Fast (<150ms cached) multi-step crafting advisor powered by Depth-3/4 Expectimax + Live Trade2 Slot Surface.
+    Advise(AdviseArgs),
+    /// Warm (or refresh) the disk-cached Live Trade2 Slot Surface (`live_surface_<slot>.json`).
+    WarmSurface(WarmSurfaceArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -621,6 +627,16 @@ fn main() -> Result<()> {
         Cmd::Brief(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_brief(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::Advise(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_advise(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::WarmSurface(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_warm_surface(&args, &lg, &state_dir)?;
             print_output(&out);
         }
         Cmd::LegalMoves {

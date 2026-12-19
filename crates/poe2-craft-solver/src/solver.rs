@@ -530,6 +530,8 @@ pub struct PoolEntry {
     pub mod_u64: u64,
     #[serde(default)]
     pub catalyst_mask: u16,
+    #[serde(default)]
+    pub group_id: u16,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -564,10 +566,21 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
     if is_dead {
         return 0;
     }
+    let pure_es_armour = meta.base_es > 0 && meta.base_ev == 0 && meta.base_ar == 0;
     let base: u32 = match f {
         FAM_DESEC_CB => 9000,
         FAM_MINION | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL => 8500 + v * 200,
-        FAM_MS => 8000 + v * 40,
+        FAM_MS => {
+            if v >= 35 {
+                9400
+            } else if v >= 30 {
+                8900
+            } else if v >= 25 {
+                6800
+            } else {
+                return 0;
+            }
+        }
         FAM_GOOD_SPIRIT => 7800 + v * 20,
         FAM_FLAT_ES
         | FAM_PCT_ES
@@ -590,7 +603,13 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
         FAM_DESEC_RES_T1 | FAM_GOOD_RES_T1 => 6200 + v * 10,
         FAM_DESEC_S => 5800 + v * 20,
         FAM_GOOD_CHAOS_RES => 5600 + v * 15,
-        FAM_GOOD_LIFE => 5400 + v * 5,
+        FAM_GOOD_LIFE => {
+            if pure_es_armour {
+                1200 + v * 2
+            } else {
+                5400 + v * 5
+            }
+        }
         FAM_GOOD_RES => 5000 + v * 10,
         FAM_GOOD_INT => 4800 + v * 10,
         FAM_GOOD_RARITY => 4600 + v * 10,
@@ -891,9 +910,44 @@ impl ModPools {
         None
     }
 
-    /// Exact weighted top-of-K (K=3 no echo, K=6 echo) unveil distribution over real `meta.ilvl`-capped
+    /// Count `(unblocked_normal_families, unblocked_abyssal_entries)` available for Well of Souls unveil.
+    pub fn unveil_pool_counts(&self, side: u8, blocked_mask: u64, max_ilvl: u8) -> (usize, usize) {
+        let dead_fam = if side == 0 { FAM_DEAD_P } else { FAM_DEAD_S };
+        let reg_src = if side == 0 { &self.p0 } else { &self.s0 };
+        let desec_src = if side == 0 {
+            &self.desec_p
+        } else {
+            &self.desec_s
+        };
+        let mut norm_groups: Vec<u16> = Vec::new();
+        for e in reg_src {
+            let fam = mod_fam(e.mod_u64);
+            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                let g = if e.group_id > 0 {
+                    e.group_id
+                } else {
+                    (fam as u16) + 1
+                };
+                if !norm_groups.contains(&g) {
+                    norm_groups.push(g);
+                }
+            }
+        }
+        let desec_cnt = desec_src
+            .iter()
+            .filter(|e| {
+                let fam = mod_fam(e.mod_u64);
+                mod_ilvl(e.mod_u64) <= max_ilvl
+                    && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
+            })
+            .count();
+        (norm_groups.len(), desec_cnt)
+    }
+
+    /// Exact weighted top-of-K (K=3 distinct mod families without replacement when no echo,
+    /// K=6 with Abyssal Echoes) unveil distribution over real `meta.ilvl`-capped
     /// `p0`/`s0` + `desec_p`/`desec_s` pools respecting `blocked_mask`.
-    fn unveil_outcomes(
+    pub(crate) fn unveil_outcomes(
         &self,
         side: u8,
         blocked_mask: u64,
@@ -910,14 +964,52 @@ impl ModPools {
             &self.desec_s
         };
 
-        let mut combined: Vec<(f64, u64)> = Vec::with_capacity(reg_src.len() + desec_src.len());
+        let dead_tok = pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC);
+
+        // Build per-family groups `(group_key, total_weight, Vec<(weight, canon_tok, desirability)>)`
+        // so 3 distinct mod families are drawn WITHOUT replacement (exact PoE2 1.0 Well of Souls math!).
+        struct UnveilGroup {
+            key: u16,
+            total_w: f64,
+            tiers: Vec<(f64, u64, u32)>,
+        }
+        let mut groups: Vec<UnveilGroup> = Vec::with_capacity(16);
+        let mut push_entry = |group_key: u16, w: f64, tok: u64| {
+            if w <= 0.0 {
+                return;
+            }
+            let score = unveil_desirability(tok, meta);
+            let canon = if score == 0 { dead_tok } else { tok };
+            let grp = if let Some(g) = groups.iter_mut().find(|g| g.key == group_key) {
+                g
+            } else {
+                groups.push(UnveilGroup {
+                    key: group_key,
+                    total_w: 0.0,
+                    tiers: Vec::with_capacity(4),
+                });
+                groups.last_mut().unwrap()
+            };
+            grp.total_w += w;
+            if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {
+                existing.0 += w;
+            } else {
+                grp.tiers.push((w, canon, score));
+            }
+        };
+
         let mut reg_tot = 0.0f64;
         for e in reg_src {
             let fam = mod_fam(e.mod_u64);
             if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
                 let tok = e.mod_u64 | (FLG_DESEC as u64);
+                let gkey = if e.group_id > 0 {
+                    e.group_id
+                } else {
+                    (fam as u16) + 1
+                };
                 reg_tot += e.weight;
-                combined.push((e.weight, tok));
+                push_entry(gkey, e.weight, tok);
             }
         }
 
@@ -937,40 +1029,142 @@ impl ModPools {
             } else {
                 1.0
             };
-            for e in desec_src {
+            for (di, e) in desec_src.iter().enumerate() {
                 let fam = mod_fam(e.mod_u64);
                 if mod_ilvl(e.mod_u64) <= meta.ilvl
                     && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
                 {
                     let tok = e.mod_u64 | (FLG_DESEC as u64);
-                    combined.push((e.weight * desec_scale, tok));
+                    let gkey = if e.group_id > 0 {
+                        e.group_id
+                    } else {
+                        1000u16.saturating_add(di as u16)
+                    };
+                    push_entry(gkey, e.weight * desec_scale, tok);
                 }
             }
         }
 
-        if combined.is_empty() {
-            out.push((
-                1.0,
-                pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC),
-            ));
+        if groups.is_empty() {
+            out.push((1.0, dead_tok));
             return;
         }
 
-        // Merge duplicate tokens and collapse all dead buckets into one dead token
-        let dead_tok = pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC);
-        let mut merged: Vec<(f64, u64, u32)> = Vec::with_capacity(combined.len());
-        let mut total_w = 0.0f64;
-        for (w, tok) in combined {
-            if w <= 0.0 {
-                continue;
+        // Normalize internal tier probabilities within each family group
+        for g in &mut groups {
+            let inv = if g.total_w > 0.0 { 1.0 / g.total_w } else { 0.0 };
+            for t in &mut g.tiers {
+                t.0 *= inv;
             }
-            total_w += w;
-            let score = unveil_desirability(tok, meta);
-            let canon = if score == 0 { dead_tok } else { tok };
-            if let Some(existing) = merged.iter_mut().find(|x| x.1 == canon) {
-                existing.0 += w;
+        }
+
+        // Exact without-replacement 3-distinct-family Well of Souls unveil when M <= 10!
+        // E.g. on Boots (INT) Prefixes with MS + Hybrid blocked, M=4 -> C(4,3)=4 triples ->
+        // 100.0% guaranteed to see Flat ES or %ES (never 2x Mana or 2x Life)!
+        let m = groups.len();
+        if !is_echo && m <= 10 {
+            let mut accum: Vec<(f64, u64)> = Vec::with_capacity(24);
+            let mut add_tok = |p: f64, tok: u64| {
+                if p <= 1e-12 {
+                    return;
+                }
+                if let Some(ex) = accum.iter_mut().find(|x| x.1 == tok) {
+                    ex.0 += p;
+                } else {
+                    accum.push((p, tok));
+                }
+            };
+            let pick_best2 = |a: (u64, u32), b: (u64, u32)| -> (u64, u32) {
+                if b.1 > a.1 || (b.1 == a.1 && b.0 < a.0) {
+                    b
+                } else {
+                    a
+                }
+            };
+
+            if m == 1 {
+                for &(pt, tok, _) in &groups[0].tiers {
+                    add_tok(pt, tok);
+                }
+            } else if m == 2 {
+                for &(p0, t0, s0) in &groups[0].tiers {
+                    for &(p1, t1, s1) in &groups[1].tiers {
+                        let best = pick_best2((t0, s0), (t1, s1));
+                        add_tok(p0 * p1, best.0);
+                    }
+                }
+            } else if m == 3 {
+                for &(p0, t0, s0) in &groups[0].tiers {
+                    for &(p1, t1, s1) in &groups[1].tiers {
+                        let b01 = pick_best2((t0, s0), (t1, s1));
+                        for &(p2, t2, s2) in &groups[2].tiers {
+                            let best = pick_best2(b01, (t2, s2));
+                            add_tok(p0 * p1 * p2, best.0);
+                        }
+                    }
+                }
             } else {
-                merged.push((w, canon, score));
+                let w_tot: f64 = groups.iter().map(|g| g.total_w).sum();
+                if w_tot > 0.0 {
+                    for i in 0..m {
+                        let wi = groups[i].total_w;
+                        for j in (i + 1)..m {
+                            let wj = groups[j].total_w;
+                            for k in (j + 1)..m {
+                                let wk = groups[k].total_w;
+                                // Sum exact sequential without-replacement probability over all 6 orderings
+                                let p_ijk = (wi / w_tot)
+                                    * ((wj / (w_tot - wi)) * (wk / (w_tot - wi - wj))
+                                        + (wk / (w_tot - wi)) * (wj / (w_tot - wi - wk)))
+                                    + (wj / w_tot)
+                                        * ((wi / (w_tot - wj)) * (wk / (w_tot - wj - wi))
+                                            + (wk / (w_tot - wj)) * (wi / (w_tot - wj - wk)))
+                                    + (wk / w_tot)
+                                        * ((wi / (w_tot - wk)) * (wj / (w_tot - wk - wi))
+                                            + (wj / (w_tot - wk)) * (wi / (w_tot - wk - wj)));
+                                if p_ijk <= 1e-12 {
+                                    continue;
+                                }
+                                for &(pi, ti, si) in &groups[i].tiers {
+                                    for &(pj, tj, sj) in &groups[j].tiers {
+                                        let bij = pick_best2((ti, si), (tj, sj));
+                                        let pij = p_ijk * pi * pj;
+                                        for &(pk, tk, sk) in &groups[k].tiers {
+                                            let best = pick_best2(bij, (tk, sk));
+                                            add_tok(pij * pk, best.0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if accum.is_empty() {
+                out.push((1.0, dead_tok));
+            } else {
+                accum.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+                out.extend(accum);
+            }
+            return;
+        }
+
+        // Fallback for large pools (M > 10) or Echoes (K=6): fast top-of-K order-statistic formula
+        let mut merged: Vec<(f64, u64, u32)> = Vec::with_capacity(groups.len() * 2);
+        let mut total_w = 0.0f64;
+        for g in &groups {
+            for &(pt, tok, score) in &g.tiers {
+                let w = pt * g.total_w;
+                if w <= 0.0 {
+                    continue;
+                }
+                total_w += w;
+                if let Some(existing) = merged.iter_mut().find(|x| x.1 == tok) {
+                    existing.0 += w;
+                } else {
+                    merged.push((w, tok, score));
+                }
             }
         }
         if total_w <= 0.0 {
@@ -978,7 +1172,6 @@ impl ModPools {
             return;
         }
 
-        // Sort best-to-worst so player picks the highest-desirability offer among K choices
         merged.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
 
         let k: i32 = if is_echo { 6 } else { 3 };
@@ -1865,49 +2058,36 @@ pub fn legal_actions_with_pools(
         let has_bv_slot = caps.bloodmark_count > 0 && meta.ilvl >= bv_min_ilvl && !bv_nm.is_empty();
 
         let mut dead_s_idx: i8 = -1;
+        let mut dead_s_key: (u8, u16, i16) = (u8::MAX, u16::MAX, i16::MAX);
         let mut has_bv_veil = false;
         let mut dead_p_idx: i8 = -1;
+        let mut dead_p_key: (u8, u16, i16) = (u8::MAX, u16::MAX, i16::MAX);
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             let mf = mod_flags(m);
             if mod_fam(m) == FAM_ELDRA_VEIL {
                 has_bv_veil = true;
             }
-            if mod_side(m) == 1 {
-                if !mod_is_good_for_slot(m, meta.slot_id)
-                    && (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
-                    && dead_s_idx < 0
-                {
-                    dead_s_idx = i as i8;
-                }
-            } else if !mod_is_good_for_slot(m, meta.slot_id)
-                && (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
-                && dead_p_idx < 0
-            {
-                dead_p_idx = i as i8;
+            if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                continue;
             }
-        }
-        if has_bv_slot
-            && dead_s_idx >= 0
-            && !has_bv_veil
-            && let Some(cbv) = pr.price_chaos(bv_nm)
-        {
-            out.push(Action {
-                kind: ACT_ELDRA,
-                grade_perfect: false,
-                target_idx: dead_s_idx,
-                cost_d: cbv / cpd,
-            });
-        }
-        if dead_s_idx >= 0
-            && let Some(c35) = pr.price_chaos(fm35_nm)
-        {
-            out.push(Action {
-                kind: ACT_HIDE_S_35,
-                grade_perfect: false,
-                target_idx: dead_s_idx,
-                cost_d: c35 / cpd,
-            });
+            if mod_is_good_for_slot(m, meta.slot_id) {
+                continue;
+            }
+            let key = (
+                mod_dead_priority(m, meta.slot_id),
+                mod_val(m),
+                -(mod_tier(m) as i16),
+            );
+            if mod_side(m) == 1 {
+                if dead_s_idx < 0 || key < dead_s_key {
+                    dead_s_idx = i as i8;
+                    dead_s_key = key;
+                }
+            } else if dead_p_idx < 0 || key < dead_p_key {
+                dead_p_idx = i as i8;
+                dead_p_key = key;
+            }
         }
         if dead_p_idx >= 0 {
             if let Some(c35) = pr.price_chaos(fm35_nm) {
@@ -1928,6 +2108,28 @@ pub fn legal_actions_with_pools(
                     cost_d: c50 / cpd,
                 });
             }
+        }
+        if dead_s_idx >= 0
+            && let Some(c35) = pr.price_chaos(fm35_nm)
+        {
+            out.push(Action {
+                kind: ACT_HIDE_S_35,
+                grade_perfect: false,
+                target_idx: dead_s_idx,
+                cost_d: c35 / cpd,
+            });
+        }
+        if has_bv_slot
+            && dead_s_idx >= 0
+            && !has_bv_veil
+            && let Some(cbv) = pr.price_chaos(bv_nm)
+        {
+            out.push(Action {
+                kind: ACT_ELDRA,
+                grade_perfect: false,
+                target_idx: dead_s_idx,
+                cost_d: cbv / cpd,
+            });
         }
         // 5b. Upgrading Forgemarks (ilvl <= 35, strictly requires mod_tier >= 2; data-driven target)
         if meta.ilvl <= 35
@@ -2176,22 +2378,27 @@ pub fn legal_actions_with_pools(
         });
     }
 
-    // 10. Honest 1c Chaos Orb reroll (generic across all slots — zero Boots-only hardcoding)
+    // 10. Honest 1c Chaos Orb reroll (generic across all slots + clean no-MS Boots bases)
     let mut has_good_unfrac = false;
+    let mut has_ms_25 = false;
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
+        if mod_side(m) == 0 && mod_fam(m) == FAM_MS && mod_val(m) >= 25 {
+            has_ms_25 = true;
+        }
         if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0
             && mod_is_good_for_slot(m, meta.slot_id)
         {
             has_good_unfrac = true;
-            break;
         }
     }
     let allow_chaos_2mod = st.len == 2 && !fractured && !has_good_unfrac;
+    let allow_chaos_clean_no_ms_boots =
+        meta.slot_id == SLOT_BOOTS && !fractured && !has_ms_25 && st.len >= 3;
     if !has_veiled
         && !has_fm_veiled
         && st.len >= 1
-        && ((!fractured && (st.len == 1 || allow_chaos_2mod))
+        && ((!fractured && (st.len == 1 || allow_chaos_2mod || allow_chaos_clean_no_ms_boots))
             || (fractured && unfrac_cnt == 1))
         && let Some(ch_c) = pr.price_chaos("Chaos Orb")
     {
@@ -2205,13 +2412,13 @@ pub fn legal_actions_with_pools(
 }
 
 /// Dynamically prune high-branching data-driven action families (`ACT_ESSENCE_RARE`, `ACT_G_ESSENCE`,
-/// `ACT_CATALYSE_P`, `ACT_CATALYSE_S`) using live 1-step GBDT ΔEV so all slot-legal `poe2db_1_0.json`
-/// Essences/Alloys and Catalysts compete on merit without blowing up Expectimax/MDP branching.
-fn prune_dynamic_actions_by_gbdt(
+/// `ACT_CATALYSE_P`, `ACT_CATALYSE_S`) using live 1-step ΔEV from the active [`LeafValuator`]
+/// so all slot-legal `poe2db_1_0.json` Essences/Alloys and Catalysts compete on merit.
+fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
     pools: &ModPools,
-    bank: Option<&GbdtBank>,
+    valuator: &dyn LeafValuator,
     is_root: bool,
     acts: &mut Vec<Action>,
 ) {
@@ -2228,7 +2435,7 @@ fn prune_dynamic_actions_by_gbdt(
         return;
     }
 
-    let (_, base_q50) = eval_state_quantiles(st, meta, bank);
+    let (_, base_q50) = valuator.eval_state(st, meta);
     let mut pbuf = Vec::with_capacity(28);
     let mut pbuf2 = Vec::with_capacity(28);
     let mut trans = Vec::with_capacity(32);
@@ -2240,7 +2447,7 @@ fn prune_dynamic_actions_by_gbdt(
         }
         let mut ev = -act.cost_d;
         for &(p, ns) in &trans {
-            let (_, q50) = eval_state_quantiles(&ns, meta, bank);
+            let (_, q50) = valuator.eval_state(&ns, meta);
             ev += p * q50;
         }
         ev - base_q50
@@ -2286,6 +2493,18 @@ fn prune_dynamic_actions_by_gbdt(
         }
     }
     acts.truncate(w);
+}
+
+fn prune_dynamic_actions_by_gbdt(
+    st: &CraftState,
+    meta: &ItemMeta,
+    pools: &ModPools,
+    bank: Option<&GbdtBank>,
+    is_root: bool,
+    acts: &mut Vec<Action>,
+) {
+    let v = GbdtValuator(bank);
+    prune_dynamic_actions_with_valuator(st, meta, pools, &v, is_root, acts);
 }
 
 #[inline]
@@ -3189,18 +3408,28 @@ fn mdp_transitions(
 // Universal 128-Bit Non-Associative Feature Hash + Engine 1: Memoized Depth-N Expectimax
 // =========================================================================
 #[inline]
+pub fn eval_terminal_net_with_valuator(
+    st: &CraftState,
+    meta: &ItemMeta,
+    valuator: &dyn LeafValuator,
+    pr: &SolverPrices,
+) -> (f64, f64) {
+    let (q30, q50) = valuator.eval_state(st, meta);
+    let fin = compute_finishing_cost(meta, pr).total_div;
+    (
+        ((q30 - fin).max(0.0) * 100.0).round() * 0.01,
+        ((q50 - fin).max(0.0) * 100.0).round() * 0.01,
+    )
+}
+
+#[inline]
 pub fn eval_terminal_net(
     st: &CraftState,
     meta: &ItemMeta,
     bank: Option<&GbdtBank>,
     pr: &SolverPrices,
 ) -> (f64, f64) {
-    let (q30, q50) = eval_state_quantiles(st, meta, bank);
-    let fin = compute_finishing_cost(meta, pr).total_div;
-    (
-        ((q30 - fin).max(0.0) * 100.0).round() * 0.01,
-        ((q50 - fin).max(0.0) * 100.0).round() * 0.01,
-    )
+    eval_terminal_net_with_valuator(st, meta, &GbdtValuator(bank), pr)
 }
 
 #[inline]
@@ -3213,7 +3442,9 @@ pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) 
     }
     let mut x = [0.0f64; MAX_SLOT_FEATURES];
     let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut x);
-    let flg = (st.flags_union() & FLG_FRAC) as u64;
+    let flg = ((st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) as u64)
+        | ((st.rarity as u64) << 8)
+        | (if st.is_magic() { 1u64 << 12 } else { 0 });
     let mut h1: u64 = 0x243f6a8885a308d3u64 ^ flg.wrapping_mul(0x517cc1b727220a95);
     let mut h2: u64 = 0x13198a2e03707344u64 ^ flg.wrapping_mul(0x94d049bb133111eb);
     for (i, &val) in x.iter().enumerate().take(len.max(N_BASE_FEATURES)) {
@@ -3251,7 +3482,7 @@ struct ExpectimaxEngine<'a> {
     meta: ItemMeta,
     pr: &'a SolverPrices,
     pools: &'a ModPools,
-    bank: Option<&'a GbdtBank>,
+    valuator: &'a dyn LeafValuator,
     eval_cache: FastMap<(u64, u64), f64>,
     memo: FastMap<ExpKey, (f64, Action)>,
 }
@@ -3263,7 +3494,7 @@ impl<'a> ExpectimaxEngine<'a> {
         if let Some(&v) = self.eval_cache.get(fh, fh.0) {
             return v;
         }
-        let (_, p50) = eval_terminal_net(st, &self.meta, self.bank, self.pr);
+        let (_, p50) = eval_terminal_net_with_valuator(st, &self.meta, self.valuator, self.pr);
         self.eval_cache.insert(fh, fh.0, p50, |k| k.0);
         p50
     }
@@ -3292,7 +3523,11 @@ impl<'a> ExpectimaxEngine<'a> {
         if os >= 2 {
             acts.retain(|a| a.kind != ACT_EXALT_S);
         }
-        prune_dynamic_actions_by_gbdt(&st, &self.meta, self.pools, self.bank, false, &mut acts);
+        // Keep deep branching fast: only evaluate 1c Chaos rerolls on multi-mod Rare bases at depth <= 1
+        if st.len >= 3 && d >= 2 {
+            acts.retain(|a| a.kind != ACT_CHAOS_1C);
+        }
+        prune_dynamic_actions_with_valuator(&st, &self.meta, self.pools, self.valuator, false, &mut acts);
 
         let mut pbuf = Vec::with_capacity(28);
         let mut pbuf2 = Vec::with_capacity(28);
@@ -3338,12 +3573,12 @@ impl<'a> ExpectimaxEngine<'a> {
     }
 }
 
-pub fn run_expectimax(
+pub fn run_expectimax_with_valuator(
     root: CraftState,
     meta: ItemMeta,
     pr: &SolverPrices,
     pools: &ModPools,
-    bank: Option<&GbdtBank>,
+    valuator: &dyn LeafValuator,
     depth: u8,
 ) -> ExpectimaxOutput {
     let t0 = std::time::Instant::now();
@@ -3351,7 +3586,7 @@ pub fn run_expectimax(
         meta,
         pr,
         pools,
-        bank,
+        valuator,
         eval_cache: FastMap::with_capacity(4096, (u64::MAX, u64::MAX), 0.0),
         memo: FastMap::with_capacity(
             16384,
@@ -3363,12 +3598,12 @@ pub fn run_expectimax(
         ),
     };
 
-    let (cur_q30, cur_q50) = eval_terminal_net(&root, &meta, bank, pr);
+    let (cur_q30, cur_q50) = eval_terminal_net_with_valuator(&root, &meta, valuator, pr);
     let cur_val = cur_q50;
 
     let mut root_acts = Vec::with_capacity(28);
     legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
-    prune_dynamic_actions_by_gbdt(&root, &meta, pools, bank, true, &mut root_acts);
+    prune_dynamic_actions_with_valuator(&root, &meta, pools, valuator, true, &mut root_acts);
 
     let mut pbuf = Vec::with_capacity(28);
     let mut pbuf2 = Vec::with_capacity(28);
@@ -3391,11 +3626,7 @@ pub fn run_expectimax(
                 outcomes: vec![ActionOutcome {
                     prob: 1.0,
                     label: "Outcome #1".into(),
-                    es_proj: projected_es(
-                        &root,
-                        &meta,
-                        meta.sockets >= 2 && (root.has_horror() || meta.is_breach_ring),
-                    ),
+                    es_proj: projected_es(&root, &meta, false),
                     ev_from_here_d: cur_val,
                     next_best: "STOP".into(),
                 }],
@@ -3431,11 +3662,7 @@ pub fn run_expectimax(
                 outs.push(ActionOutcome {
                     prob: (p * 10000.0).round() * 0.0001,
                     label: format!("Outcome #{}", outs.len() + 1),
-                    es_proj: projected_es(
-                        &ns,
-                        &meta,
-                        meta.sockets >= 2 && (ns.has_horror() || meta.is_breach_ring),
-                    ),
+                    es_proj: projected_es(&ns, &meta, false),
                     ev_from_here_d: (sv * 100.0).round() * 0.01,
                     next_best: nb,
                 });
@@ -3454,11 +3681,32 @@ pub fn run_expectimax(
         });
     }
 
-    ranked.sort_by(|a, b| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal));
+    // Sort descending by EV; break commutative ties (e.g. Hide Prefix + Hide Suffix/Eldra before 1 Reveal)
+    // in favor of higher-leverage / lower-commitment first step (Horror > Hide Prefix > Exalt/Rib > Hide Suffix > Eldra).
+    let tie_prio = |kind: &str| -> u8 {
+        match kind {
+            "ESSENCE_RARE" | "HORROR" => 0,
+            "HIDE_35" | "HIDE_50" => 1,
+            "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
+            "STOP" => 3,
+            "HIDE_S_35" => 4,
+            "ELDRA" => 5,
+            _ => 6,
+        }
+    };
+    ranked.sort_by(|a, b| {
+        if (a.ev_d - b.ev_d).abs() < 0.015 {
+            tie_prio(&a.kind)
+                .cmp(&tie_prio(&b.kind))
+                .then_with(|| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal))
+        } else {
+            b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal)
+        }
+    });
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() * 0.01;
 
     ExpectimaxOutput {
-        engine: "Rust Expectimax (20-Slot) + Monotonic Quantile GBDT".into(),
+        engine: format!("Rust Expectimax (20-Slot) + {}", valuator.label()),
         current_value_d: cur_val,
         current_floor_q30_d: cur_q30,
         current_median_q50_d: cur_q50,
@@ -3467,6 +3715,17 @@ pub fn run_expectimax(
         elapsed_ms,
         ranked_lines: ranked,
     }
+}
+
+pub fn run_expectimax(
+    root: CraftState,
+    meta: ItemMeta,
+    pr: &SolverPrices,
+    pools: &ModPools,
+    bank: Option<&GbdtBank>,
+    depth: u8,
+) -> ExpectimaxOutput {
+    run_expectimax_with_valuator(root, meta, pr, pools, &GbdtValuator(bank), depth)
 }
 
 // =========================================================================
@@ -4130,11 +4389,7 @@ pub fn run_mdp(
                 outcomes: vec![ActionOutcome {
                     prob: 1.0,
                     label: "Outcome #1".into(),
-                    es_proj: projected_es(
-                        &states[0],
-                        &meta,
-                        meta.sockets >= 2 && (states[0].has_horror() || meta.is_breach_ring),
-                    ),
+                    es_proj: projected_es(&states[0], &meta, false),
                     ev_from_here_d: cur_val,
                     next_best: "STOP".into(),
                 }],
@@ -4171,11 +4426,7 @@ pub fn run_mdp(
             outs.push(ActionOutcome {
                 prob: (p * 10000.0).round() * 0.0001,
                 label: format!("Outcome #{}", outs.len() + 1),
-                es_proj: projected_es(
-                    &states[ns],
-                    &meta,
-                    meta.sockets >= 2 && (states[ns].has_horror() || meta.is_breach_ring),
-                ),
+                es_proj: projected_es(&states[ns], &meta, false),
                 ev_from_here_d: (v[ns] * 100.0).round() * 0.01,
                 next_best: nb,
             });
@@ -4192,7 +4443,28 @@ pub fn run_mdp(
             outcomes: outs,
         });
     }
-    ranked.sort_by(|a, b| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal));
+    // Sort descending by EV; break commutative ties (e.g. Hide Prefix + Hide Suffix/Eldra before 1 Reveal)
+    // in favor of higher-leverage / lower-commitment first step (Horror > Hide Prefix > Exalt/Rib > Hide Suffix > Eldra).
+    let tie_prio = |kind: &str| -> u8 {
+        match kind {
+            "ESSENCE_RARE" | "HORROR" => 0,
+            "HIDE_35" | "HIDE_50" => 1,
+            "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
+            "STOP" => 3,
+            "HIDE_S_35" => 4,
+            "ELDRA" => 5,
+            _ => 6,
+        }
+    };
+    ranked.sort_by(|a, b| {
+        if (a.ev_d - b.ev_d).abs() < 0.015 {
+            tie_prio(&a.kind)
+                .cmp(&tie_prio(&b.kind))
+                .then_with(|| b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal))
+        } else {
+            b.ev_d.partial_cmp(&a.ev_d).unwrap_or(Ordering::Equal)
+        }
+    });
 
     let mut pareto_frontier: Vec<ParetoMove> = Vec::new();
     let mut min_std = f64::INFINITY;
@@ -4421,14 +4693,20 @@ fn outcome_summary_for_action(
                 pools.suffix_slice(min_ilvl).len()
             )
         }
-        ACT_RIB_P => format!(
-            "Add veiled Desecrated Prefix ({} poe2db outcomes)",
-            pools.desec_p.len()
-        ),
-        ACT_RIB_S => format!(
-            "Add veiled Desecrated Suffix ({} poe2db outcomes)",
-            pools.desec_s.len()
-        ),
+        ACT_RIB_P => {
+            let (norm_fams, abyss_cnt) =
+                pools.unveil_pool_counts(0, st.prefix_blocked_mask(), meta.ilvl);
+            format!(
+                "Add veiled Desecrated Prefix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices)"
+            )
+        }
+        ACT_RIB_S => {
+            let (norm_fams, abyss_cnt) =
+                pools.unveil_pool_counts(1, st.suffix_blocked_mask(), meta.ilvl);
+            format!(
+                "Add veiled Desecrated Suffix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices)"
+            )
+        }
         ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO => "Unveil Desecrated modifier (pick best of 3)".into(),
         ACT_ELDRA => format!(
             "Choose target Suffix to veil with Bloodmark ({} slot outcomes; stackable before 1 Reveal)",
@@ -5144,16 +5422,19 @@ mod tests {
                     weight: 100.0,
                     mod_u64: pack_mod(0, FAM_GOOD_LIFE, 1, 50, 90, 0),
                     catalyst_mask: CAT_TAG_LIFE,
+                    group_id: 1,
                 },
                 PoolEntry {
                     weight: 100.0,
                     mod_u64: pack_mod(0, FAM_GOOD_MANA, 1, 50, 120, 0),
                     catalyst_mask: CAT_TAG_MANA,
+                    group_id: 2,
                 },
                 PoolEntry {
                     weight: 100.0,
                     mod_u64: pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
                     catalyst_mask: 0,
+                    group_id: 3,
                 },
             ],
             ..ModPools::default()
@@ -5949,6 +6230,111 @@ Corrupted Blood cannot be inflicted on you\n";
         assert!(
             trans.iter().any(|&(_, ns)| ns.len == 1 && mod_fam(ns.mods[0]) == FAM_GOOD_LIFE),
             "Perfect Transmute must be able to roll Athlete's (i60) via Family Retention"
+        );
+    }
+
+    #[test]
+    fn test_horror_56pct_es_projection_and_featurize() {
+        let pdb = crate::poe2db::Poe2Db::empty();
+        // Pain Spur (Luxurious Slippers base 73 ES, 23%+71%=94% ES, 2S + Horror -> 73*(1+0.94+0.56)*1.20 = 219)
+        let pain_spur = "Item Class: Boots\nRarity: Rare\nPain Spur\nLuxurious Slippers\n--------\nQuality: +20% (augmented)\nEnergy Shield: 219 (augmented)\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n56% increased Armour, Evasion and Energy Shield (rune)\n--------\n{ Fractured Prefix Modifier \"Boggart's\" (Tier: 4) }\n23(21-26)% increased Energy Shield\n+25(25-40) to Stun Threshold\n{ Prefix Modifier \"Dauntless\" (Tier: 3) — Energy Shield }\n71(68-79)% increased Energy Shield\n{ Prefix Modifier \"Hellion's\" (Tier: 1) — Speed }\n35% increased Movement Speed\n{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }\n+43(41-45)% to Cold Resistance\n{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }\n60% increased effect of Socketed Augment Items — Unscalable Value\n--------\nFractured Item";
+        let p = crate::parser::parse_poe2_item(pain_spur, &pdb).unwrap();
+        let (st, meta) = crate::parser::state_from_parsed(&p);
+        assert_eq!(projected_es(&st, &meta, false), 219);
+        let feat = build_feature_vec(&st, &meta);
+        assert_eq!(feat[0] as i32, 219, "FeaturizeMode::Projected must use +56% (2x Greater Iron w/ Horror), not +36% or +64%");
+
+        // Foe Slippers (Studded Sandals base 58 ES, +53 flat = 111, 100% ES, 2S):
+        // w/o Horror (+36%): 111 * 2.36 * 1.20 = 314; w/ Horror (+56%): 111 * 2.56 * 1.20 = 341!
+        let foe = "Item Class: Boots\nRarity: Rare\nFoe Slippers\nStudded Sandals\n--------\nEnergy Shield: 222 (augmented)\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n+40 to maximum Mana (rune)\n+18% to Cold Resistance (rune)\n--------\n{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }\n100(92-100)% increased Energy Shield\n{ Prefix Modifier \"Gazelle's\" (Tier: 3) — Speed }\n25% increased Movement Speed\n{ Desecrated Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }\n+53(48-60) to maximum Energy Shield\n{ Suffix Modifier \"of Recuperation\" (Tier: 1) — Life }\n20.8(18.1-23) Life Regeneration per second\n{ Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }\n+23(21-25)% to Fire Resistance\n{ Suffix Modifier \"of the Walrus\" (Tier: 4) — Elemental, Cold, Resistance }\n+26(26-30)% to Cold Resistance";
+        let pf = crate::parser::parse_poe2_item(foe, &pdb).unwrap();
+        let (st_f, meta_f) = crate::parser::state_from_parsed(&pf);
+        assert_eq!(projected_es(&st_f, &meta_f, false), 314);
+        let st_f_sidx = (0..(st_f.len as usize))
+            .find(|&i| mod_side(st_f.mods[i]) == 1)
+            .unwrap();
+        let st_fh = st_f.with_replaced(st_f_sidx, pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED));
+        assert_eq!(projected_es(&st_fh, &meta_f, false), 341);
+    }
+
+    #[test]
+    fn test_preserved_rib_3choice_without_replacement_boots_prefix() {
+        let json = r#"{
+          "Boots (INT)": {
+            "prefix": [
+              {"family": "IncreasedLife", "tiers": [{"ilvl": 60, "weight": 9000, "weight_known": true, "str": "+(140—159) to maximum Life", "name": "Athlete's"}]},
+              {"family": "IncreasedMana", "tiers": [{"ilvl": 60, "weight": 9000, "weight_known": true, "str": "+(105—124) to maximum Mana", "name": "Cobalt"}]},
+              {"family": "BaseLocalDefences", "tiers": [{"ilvl": 54, "weight": 7000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"}]},
+              {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 7000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]},
+              {"family": "DefencesPercentAndStunThreshold", "tiers": [{"ilvl": 74, "weight": 6000, "weight_known": true, "str": "(39—42)% increased Energy Shield+(95—136) to Stun Threshold", "name": "Seraphim's"}]},
+              {"family": "MovementVelocity", "tiers": [{"ilvl": 82, "weight": 6000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"}]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}]}
+            ],
+            "desecrated_prefix": [],
+            "desecrated_suffix": []
+          }
+        }"#;
+        let pdb = crate::poe2db::Poe2Db::load_from_str(json).unwrap();
+        let (pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 58,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        // Block MovementVelocity + Hybrid ES -> ONLY 4 families remain: Flat ES, %ES, Life, Mana!
+        let st = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(0, FAM_HYB_STUN, 1, 74, 41, 0),
+        ]);
+        let blk = st.prefix_blocked_mask();
+        let (norm_fams, abyss_cnt) = pools.unveil_pool_counts(0, blk, 82);
+        assert_eq!(norm_fams, 4);
+        assert_eq!(abyss_cnt, 0);
+
+        let mut outs = Vec::new();
+        pools.unveil_outcomes(0, blk, &meta, false, &mut outs);
+        let p_es: f64 = outs
+            .iter()
+            .filter(|&&(_, tok)| matches!(mod_fam(tok), FAM_FLAT_ES | FAM_PCT_ES))
+            .map(|&(p, _)| p)
+            .sum();
+        assert!(
+            (p_es - 1.0).abs() < 1e-6,
+            "With MS + Hybrid blocked, 3 distinct choices from 4 families MUST guarantee 100% Flat ES or %ES, got {p_es}"
+        );
+    }
+
+    #[test]
+    fn test_foe_slippers_dead_mod_priority_protects_25ms_and_fire_res() {
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let pr = SolverPrices::test_fixture();
+        let foe = "Item Class: Boots\nRarity: Rare\nFoe Slippers\nStudded Sandals\n--------\nEnergy Shield: 222 (augmented)\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }\n100(92-100)% increased Energy Shield\n{ Prefix Modifier \"Gazelle's\" (Tier: 3) — Speed }\n25% increased Movement Speed\n{ Desecrated Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }\n+53(48-60) to maximum Energy Shield\n{ Suffix Modifier \"of Recuperation\" (Tier: 1) — Life }\n20.8(18.1-23) Life Regeneration per second\n{ Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }\n+23(21-25)% to Fire Resistance\n{ Suffix Modifier \"of the Walrus\" (Tier: 4) — Elemental, Cold, Resistance }\n+26(26-30)% to Cold Resistance";
+        let parsed = crate::parser::parse_poe2_item(foe, &pdb).unwrap();
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+
+        // 1) 25% MS (T3) must be KEEP -> NO ACT_HIDE_35 / ACT_HIDE_50 offered on Prefixes!
+        let mut acts = Vec::new();
+        legal_actions(&st, &meta, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_HIDE_35 | ACT_HIDE_50)),
+            "25% MS + T1 100% ES + T1 Flat ES must NEVER offer prefix Incurable Hide!"
+        );
+
+        // 2) Suffix Forgemark / Eldra MUST target 20.8 Life Regen (FAM_DEAD_S), NEVER +23% Fire Res (T5)!
+        let hide_s = acts
+            .iter()
+            .find(|a| a.kind == ACT_HIDE_S_35)
+            .expect("should offer suffix Incurable Hide on Life Regen");
+        let tgt_mod = st.mods[hide_s.target_idx as usize];
+        assert_eq!(
+            mod_fam(tgt_mod),
+            FAM_DEAD_S,
+            "Incurable Hide must target Life Regen (FAM_DEAD_S), never Fire Res!"
         );
     }
 }

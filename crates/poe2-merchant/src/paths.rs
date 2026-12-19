@@ -68,6 +68,9 @@ pub const CRAFT_LESSONS_FILENAME: &str = "craft_lessons.json";
 /// Canonical filename for per-league 20-minute TTL `poe2price -m` estimate cache (`poe2price_cache.json`).
 pub const POE2PRICE_CACHE_FILENAME: &str = "poe2price_cache.json";
 
+/// Canonical filename for per-league 30-minute TTL Live Trade2 Boots (INT) slot surface.
+pub const LIVE_SURFACE_BOOTS_INT_FILENAME: &str = "live_surface_boots_int.json";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -182,6 +185,33 @@ pub fn craft_lessons_path(league_dir: &Path) -> PathBuf {
 /// Path to `poe2price_cache.json` inside a resolved per-league directory.
 pub fn poe2price_cache_path(league_dir: &Path) -> PathBuf {
     league_dir.join(POE2PRICE_CACHE_FILENAME)
+}
+
+/// Convert a slot key (e.g. `"Boots (INT)"`, `"Gloves (INT)"`, `"Focus"`) into a safe lowercase
+/// live-surface filename (`"live_surface_boots_int.json"`).
+pub fn live_surface_filename(slot_key: &str) -> String {
+    let mut slug = String::with_capacity(slot_key.len());
+    let mut last_sep = false;
+    for c in slot_key.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+            last_sep = false;
+        } else if !slug.is_empty() && !last_sep {
+            slug.push('_');
+            last_sep = true;
+        }
+    }
+    let clean = slug.trim_matches('_');
+    if clean.is_empty() {
+        LIVE_SURFACE_BOOTS_INT_FILENAME.to_string()
+    } else {
+        format!("live_surface_{clean}.json")
+    }
+}
+
+/// Path to `live_surface_<slot>.json` inside a resolved per-league directory.
+pub fn live_surface_path(league_dir: &Path, slot_key: &str) -> PathBuf {
+    league_dir.join(live_surface_filename(slot_key))
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

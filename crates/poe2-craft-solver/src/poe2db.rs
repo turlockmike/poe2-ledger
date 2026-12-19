@@ -960,6 +960,7 @@ impl Poe2Db {
                     weight: w as f64,
                     mod_u64: pack_mod(side, fam_id, tier.min(15), avg_ilvl, avg_val, FLG_DESEC),
                     catalyst_mask: 0,
+                    group_id: 1000u16.saturating_add((fam_id as u16) * 16 + (tier as u16)),
                 }
             })
             .collect();
@@ -1136,40 +1137,50 @@ impl Poe2Db {
             fam: &'static str,
             tier: u8,
             catalyst_mask: u16,
+            group_id: u16,
         }
 
         let is_es_armour = matches!(
             slot_key,
             "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
         );
-        let mut buckets: HashMap<(&'static str, u8), Bucket> = HashMap::new();
+        let mut raw_fam_ids: HashMap<String, u16> = HashMap::new();
+        let mut next_gid = 1u16;
+        let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
         for m in &pool {
+            let gid = *raw_fam_ids.entry(m.family.clone()).or_insert_with(|| {
+                let id = next_gid;
+                next_gid = next_gid.saturating_add(1);
+                id
+            });
             let t = m.tier.max(1);
             let mi = if m.ilvl > 0 { m.ilvl } else { 50 };
             let w = m.weight as u64;
             let low = m.text.to_ascii_lowercase();
             let mid_val = extract_midpoint_int(&m.text);
 
-            let (bkey, rec_fam, val): ((&'static str, u8), &'static str, u16) =
+            let (bkey, rec_fam, val): ((&'static str, u8, u16), &'static str, u16) =
                 if m.family == "MovementVelocity" {
                     let v = if t == 1 {
                         35
                     } else if t == 2 {
                         30
-                    } else {
+                    } else if t == 3 {
                         25
+                    } else {
+                        mid_val.min(20)
                     };
-                    (("MovementVelocity", t), "MovementVelocity", v)
+                    (("MovementVelocity", t, gid), "MovementVelocity", v)
                 } else if is_es_armour && m.family == "BaseLocalDefences" {
                     (
-                        ("BaseLocalDefences", t.min(2)),
+                        ("BaseLocalDefences", t.min(2), gid),
                         "BaseLocalDefences",
                         mid_val,
                     )
                 } else if is_es_armour && m.family == "DefencesPercent" {
-                    (("DefencesPercent", t.min(4)), "DefencesPercent", mid_val)
+                    (("DefencesPercent", t.min(4), gid), "DefencesPercent", mid_val)
                 } else if is_es_armour
                     && matches!(
                         m.family.as_str(),
@@ -1183,12 +1194,12 @@ impl Poe2Db {
                         "BaseLocalDefencesAndLife" => "BaseLocalDefencesAndLife",
                         _ => "BaseLocalDefencesAndMana",
                     };
-                    ((static_fam, if t <= 2 { 1 } else { 3 }), static_fam, mid_val)
+                    ((static_fam, if t <= 2 { 1 } else { 3 }, gid), static_fam, mid_val)
                 } else {
                     let (cfam, cval) =
                         classify_universal_mod(0, &low, &m.family, t, mid_val, slot_key);
                     if cfam == "Dead_P" {
-                        (("Dead_P", if mi >= 50 { 1 } else { 3 }), "Dead_P", 0)
+                        (("Dead_P", if mi >= 50 { 1 } else { 3 }, gid), "Dead_P", 0)
                     } else {
                         let tb = if t <= 2 {
                             1
@@ -1197,7 +1208,7 @@ impl Poe2Db {
                         } else {
                             5
                         };
-                        ((cfam, tb), cfam, cval)
+                        ((cfam, tb, gid), cfam, cval)
                     }
                 };
 
@@ -1209,6 +1220,7 @@ impl Poe2Db {
                 fam: rec_fam,
                 tier: t,
                 catalyst_mask: 0,
+                group_id: gid,
             });
             entry.w += w;
             entry.val_sum += w * (val as u64);
@@ -1227,6 +1239,7 @@ impl Poe2Db {
                     weight: b.w as f64,
                     mod_u64: pack_mod(0, fam_id, b.tier.min(15), avg_ilvl, avg_val, 0),
                     catalyst_mask: b.catalyst_mask,
+                    group_id: b.group_id,
                 }
             })
             .collect();
@@ -1253,12 +1266,20 @@ impl Poe2Db {
             fam: &'static str,
             tier: u8,
             catalyst_mask: u16,
+            group_id: u16,
         }
 
+        let mut raw_fam_ids: HashMap<String, u16> = HashMap::new();
+        let mut next_gid = 1u16;
         let mut buckets: HashMap<(&'static str, u8), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
         for m in &pool {
+            let gid = *raw_fam_ids.entry(m.family.clone()).or_insert_with(|| {
+                let id = next_gid;
+                next_gid = next_gid.saturating_add(1);
+                id
+            });
             let low = m.text.to_ascii_lowercase();
             let w = m.weight as u64;
             let t = m.tier.max(1);
@@ -1288,6 +1309,7 @@ impl Poe2Db {
                 fam,
                 tier,
                 catalyst_mask: 0,
+                group_id: gid,
             });
             entry.w += w;
             entry.val_sum += w * (val as u64);
@@ -1306,6 +1328,7 @@ impl Poe2Db {
                     weight: b.w as f64,
                     mod_u64: pack_mod(1, fam_id, b.tier.min(15), avg_ilvl, avg_val, 0),
                     catalyst_mask: b.catalyst_mask,
+                    group_id: b.group_id,
                 }
             })
             .collect();

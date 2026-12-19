@@ -42,15 +42,17 @@ pub use solver::{
     CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, EssenceEntry,
     ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary, ModPools,
     ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
-    compute_legal_moves, eval_terminal_net, normalize_price_key, run_expectimax, run_mdp,
+    compute_legal_moves, eval_terminal_net, eval_terminal_net_with_valuator, normalize_price_key,
+    run_expectimax, run_expectimax_with_valuator, run_mdp,
 };
 pub use state::{
-    CraftState, FeaturizeMode, FinishingCost, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL,
-    RARITY_RARE, RARITY_UNIQUE, build_feature_vec, build_feature_vec_into,
-    build_feature_vec_with_mode, build_full_feature_vec, compute_finishing_cost, eval_gbdt,
-    eval_state_quantiles, family_name_to_id, is_attack_weapon_slot, mod_is_good_for_slot,
-    projected_defences, projected_es, quality_currency_for_slot, slot_category, slot_id_to_short,
-    slot_key_to_id, slot_key_to_short, slot_max_ps, slot_short_to_id,
+    CraftState, FeaturizeMode, FinishingCost, GbdtValuator, ItemMeta, LeafValuator, ModToken,
+    RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE, build_feature_vec,
+    build_feature_vec_into, build_feature_vec_with_mode, build_full_feature_vec,
+    compute_finishing_cost, eval_gbdt, eval_state_quantiles, family_name_to_id,
+    is_attack_weapon_slot, mod_dead_priority, mod_is_good_for_slot, projected_defences,
+    projected_es, quality_currency_for_slot, slot_category, slot_id_to_short, slot_key_to_id,
+    slot_key_to_short, slot_max_ps, slot_short_to_id,
 };
 
 pub use train::{
@@ -398,6 +400,35 @@ impl CraftSolverEngine {
         self.solve_parsed_with_pools(parsed, root, meta, pools, *unk_weights, depth, include_mdp)
     }
 
+    /// Solve a pasted PoE2 item using a custom pluggable [`LeafValuator`] (e.g. a warm Live Trade2
+    /// Slot Surface) instead of the offline GBDT bank.
+    pub fn solve_item_with_valuator(
+        &mut self,
+        item_text: &str,
+        depth: u8,
+        valuator: &dyn LeafValuator,
+    ) -> Result<SolveReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        let (root, meta) = state_from_parsed(&parsed);
+
+        let cache_key = (parsed.slot_key.clone(), meta.ilvl);
+        if !self.pool_cache.contains_key(&cache_key) {
+            let built = self.poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl);
+            self.pool_cache.insert(cache_key.clone(), built);
+        }
+        let (pools, unk_weights) = self.pool_cache.get(&cache_key).unwrap();
+        self.solve_parsed_with_pools_and_valuator(
+            parsed,
+            root,
+            meta,
+            pools,
+            *unk_weights,
+            depth,
+            false,
+            Some(valuator),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn solve_parsed_with_pools(
         &self,
@@ -409,10 +440,37 @@ impl CraftSolverEngine {
         depth: u8,
         include_mdp: bool,
     ) -> Result<SolveReport, String> {
+        self.solve_parsed_with_pools_and_valuator(
+            parsed,
+            root,
+            meta,
+            pools,
+            unk_weights,
+            depth,
+            include_mdp,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_parsed_with_pools_and_valuator(
+        &self,
+        parsed: ParsedItem,
+        root: CraftState,
+        meta: ItemMeta,
+        pools: &ModPools,
+        unk_weights: usize,
+        depth: u8,
+        include_mdp: bool,
+        custom_valuator: Option<&dyn LeafValuator>,
+    ) -> Result<SolveReport, String> {
         // Normal items don't decrement depth on TRANSMUTE/AUGMENT, so depth=3 expands depth-5 (760k+ states, ~15s).
         // Cap Normal expectimax at depth=2 (effectively 4-ply through Magic->Rare) while MDP runs infinite horizon in <0.2s.
         let eff_depth = if root.is_normal() { depth.min(2) } else { depth };
-        let exp = run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth);
+        let exp = match custom_valuator {
+            Some(val) => run_expectimax_with_valuator(root, meta, &self.prices, pools, val, eff_depth),
+            None => run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth),
+        };
 
         let mut mdp = if include_mdp {
             Some(run_mdp(
