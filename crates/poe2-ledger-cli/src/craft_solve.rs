@@ -86,32 +86,9 @@ pub fn resolve_solver_artifact(
     None
 }
 
-/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
-/// Falls back cleanly to [`SolverPrices::default()`] when the book has no entry or zero rates.
+/// Build live dynamic [`SolverPrices`] from ALL entries in a `poe.ninja` [`PriceBook`].
 pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
-    let defaults = SolverPrices::default();
-    let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
-        book.chaos_per_div
-    } else {
-        defaults.cpd
-    };
-    let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
-        book.ex_per_div
-    } else {
-        defaults.ex_per_div
-    };
-    SolverPrices::from_lookup(cpd, epd, |name| {
-        let p = book.find(name)?;
-        if p.chaos.is_finite() && p.chaos > 0.0 {
-            Some(p.chaos)
-        } else if p.divine.is_finite() && p.divine > 0.0 {
-            Some(p.divine * cpd)
-        } else if p.exalted.is_finite() && p.exalted > 0.0 && epd > 0.0 {
-            Some((p.exalted / epd) * cpd)
-        } else {
-            None
-        }
-    })
+    poe2_core::craft_stash::solver_prices_from_book(book)
 }
 
 /// Execute `craft-solve` and return the formatted stdout string (JSON or terminal readout).
@@ -698,12 +675,10 @@ mod tests {
     #[test]
     fn solver_prices_from_book_uses_live_lookup_and_clean_fallback() {
         let empty = PriceBook::new("Standard");
-        let fallback = solver_prices_from_book(&empty);
-        let defaults = SolverPrices::default();
-        assert!((fallback.cpd - defaults.cpd).abs() < 1e-9);
-        assert!((fallback.whittling - defaults.whittling).abs() < 1e-9);
-        assert_eq!(fallback.live_resolved, 0);
-        assert!(fallback.fallback_used >= 50);
+        let empty_pr = solver_prices_from_book(&empty);
+        assert!((empty_pr.cpd - 22.5).abs() < 1e-9);
+        assert_eq!(empty_pr.price_chaos("Omen of Whittling"), None);
+        assert_eq!(empty_pr.live_count(), 0);
 
         let mut book = PriceBook::new("Conquerors of Wraeclast");
         book.chaos_per_div = 35.0;
@@ -727,12 +702,12 @@ mod tests {
         let pr = solver_prices_from_book(&book);
         assert!((pr.cpd - 35.0).abs() < 1e-9);
         assert!((pr.ex_per_div - 350.0).abs() < 1e-9);
-        assert!((pr.whittling - 88.0).abs() < 1e-9);
-        assert!((pr.omen_of_light - 210.0).abs() < 1e-9);
-        assert!((pr.rib - 3.25).abs() < 1e-9);
-        assert!((pr.crimson_silver - 2.5).abs() < 1e-9);
-        assert!((pr.horror - defaults.horror).abs() < 1e-9);
-        assert_eq!(pr.live_resolved, 4);
+        assert!((pr.price_chaos("Omen of Whittling").unwrap() - 88.0).abs() < 1e-9);
+        assert!((pr.price_chaos("Omen of Light").unwrap() - 210.0).abs() < 1e-9);
+        assert!((pr.price_chaos("Preserved Rib").unwrap() - 3.25).abs() < 1e-9);
+        assert!((pr.price_chaos("Sanguar Oil").unwrap() - 2.5).abs() < 1e-9);
+        assert_eq!(pr.price_chaos("Essence of Horror"), None);
+        assert_eq!(pr.live_count(), 4);
     }
 
     #[test]

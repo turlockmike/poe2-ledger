@@ -10,7 +10,9 @@ use crate::parser::{
     classify_universal_mod, extract_midpoint_int, flat_es_by_tier, hyb_es_by_tier, pct_es_by_tier,
 };
 use crate::solver::{
-    EssenceCap, GreaterEssenceCap, GreaterEssenceKind, ModPools, PoolEntry, SlotCapabilities,
+    CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
+    CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_PHYS, CAT_TAG_SPEED,
+    EssenceEntry, ModPools, PoolEntry, SlotCapabilities,
 };
 use crate::state::*;
 
@@ -122,6 +124,30 @@ pub struct PooledTier {
     pub weight: u32,
     pub text: String,
     pub name: String,
+    pub catalyst_mask: u16,
+}
+
+/// Map `poe2db_1_0.json` modifier tags to PoE2 1.0 Catalyst tag bitmask.
+pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
+    let mut mask = 0u16;
+    for tag in tags {
+        match tag.as_str() {
+            "life" => mask |= CAT_TAG_LIFE,
+            "mana" => mask |= CAT_TAG_MANA,
+            "defences" | "armour" | "evasion" | "energy_shield" => mask |= CAT_TAG_DEFENCES,
+            "attack" => mask |= CAT_TAG_ATTACK,
+            "caster" | "caster_damage" | "caster_speed" => mask |= CAT_TAG_CASTER,
+            "speed" => mask |= CAT_TAG_SPEED,
+            "attribute" => mask |= CAT_TAG_ATTR,
+            "chaos" | "chaos_damage" | "chaos_resistance" => mask |= CAT_TAG_CHAOS,
+            "physical" | "physical_damage" => mask |= CAT_TAG_PHYS,
+            "fire" | "fire_resistance" => mask |= CAT_TAG_FIRE,
+            "cold" | "cold_resistance" => mask |= CAT_TAG_COLD,
+            "lightning" | "lightning_resistance" => mask |= CAT_TAG_LIGHTNING,
+            _ => {}
+        }
+    }
+    mask
 }
 
 /// In-memory `poe2db_1_0.json` modifier database across all 54 equipable PoE2 1.0 slots.
@@ -301,6 +327,7 @@ impl Poe2Db {
             if kept.is_empty() {
                 kept.push(tiered[0]); // PoE2 family retention: highest rollable tier stays!
             }
+            let cat_mask = tags_to_catalyst_mask(&fam.tags);
             for (ti, t) in kept {
                 if !t.weight_known {
                     unk += 1;
@@ -314,6 +341,7 @@ impl Poe2Db {
                         weight: t.weight,
                         text: t.text.clone(),
                         name: t.name.clone(),
+                        catalyst_mask: cat_mask,
                     });
                 }
             }
@@ -349,6 +377,7 @@ impl Poe2Db {
                 if kept.is_empty() {
                     kept.push(tiered[0]);
                 }
+                let cat_mask = tags_to_catalyst_mask(&fam.tags);
                 for (ti, t) in kept {
                     if t.weight_known {
                         continue;
@@ -360,6 +389,7 @@ impl Poe2Db {
                         weight: 1000,
                         text: t.text.clone(),
                         name: t.name.clone(),
+                        catalyst_mask: cat_mask,
                     });
                 }
             }
@@ -385,6 +415,7 @@ impl Poe2Db {
         let desec_p = self.build_desecrated_entries(slot_key, 0, ilvl);
         let desec_s = self.build_desecrated_entries(slot_key, 1, ilvl);
         let caps = self.build_slot_capabilities(slot_key);
+        let tier_table = self.build_tier_table(slot_key);
 
         (
             ModPools {
@@ -405,6 +436,7 @@ impl Poe2Db {
                 desec_p,
                 desec_s,
                 caps,
+                tier_table,
             },
             unk_p + unk_s,
         )
@@ -474,6 +506,7 @@ impl Poe2Db {
                 PoolEntry {
                     weight: w as f64,
                     mod_u64: pack_mod(side, fam_id, tier.min(15), avg_ilvl, avg_val, FLG_DESEC),
+                    catalyst_mask: 0,
                 }
             })
             .collect();
@@ -493,91 +526,86 @@ impl Poe2Db {
         let mut caps = SlotCapabilities {
             initialized: true,
             from_poe2db: true,
+            has_desecrated_p: !slot.desecrated_prefix.is_empty(),
+            has_desecrated_s: !slot.desecrated_suffix.is_empty(),
             ..SlotCapabilities::default()
         };
 
-        // 1. Greater Essence (Opulence / Haste / Alacrity) straight from poe2db `essence` table
-        for e in &slot.essence {
-            let kind = if e.name.eq_ignore_ascii_case("Greater Essence of Opulence") {
-                Some((GreaterEssenceKind::Opulence, FAM_GOOD_RARITY))
-            } else if e.name.eq_ignore_ascii_case("Greater Essence of Haste") {
-                Some((GreaterEssenceKind::Haste, FAM_ATK_SPEED))
-            } else if e.name.eq_ignore_ascii_case("Greater Essence of Alacrity") {
-                Some((GreaterEssenceKind::Alacrity, FAM_CAST_SPEED))
-            } else {
-                None
-            };
-            if let Some((k, fam)) = kind {
-                let side = if e.side.eq_ignore_ascii_case("prefix") {
-                    0
-                } else {
-                    1
-                };
-                let val = extract_midpoint_int(&e.text);
-                caps.g_essence = Some(GreaterEssenceCap {
-                    kind: k,
-                    side,
-                    fam,
-                    tier: 2,
-                    ilvl: e.ilvl.max(1),
-                    val,
-                });
-                break;
+        // 1 & 2. Dynamically load ALL slot-legal Greater Essences + Perfect Essences / Corrupted Essences / Alloys
+        // directly from `poe2db_1_0.json` (deduplicated by (name, side, fam)).
+        let mut ess_map: HashMap<(String, u8, u8), EssenceEntry> = HashMap::new();
+        let mut push_essence = |e: &EssenceMod, is_greater: bool, is_perfect: bool| {
+            let name_trim = e.name.trim();
+            if name_trim.is_empty()
+                || name_trim.eq_ignore_ascii_case("Essence of the Abyss")
+            {
+                return;
             }
-        }
-
-        // 2. Perfect Essences / Alloys straight from poe2db `perfect_essence` table
-        for e in &slot.perfect_essence {
             let side = if e.side.eq_ignore_ascii_case("prefix") {
-                0
+                0u8
             } else {
-                1
+                1u8
             };
             let low = e.text.to_ascii_lowercase();
-            let val = extract_midpoint_int(&e.text);
-            if e.name.eq_ignore_ascii_case("Essence of Horror")
-                && low.contains("effect of socketed augment")
-            {
-                caps.horror = Some(EssenceCap {
-                    side,
-                    fam: FAM_HORROR,
-                    tier: 1,
-                    ilvl: e.ilvl.max(1),
-                    val: if val > 0 { val } else { 60 },
-                });
-            } else if e.name.eq_ignore_ascii_case("Perfect Essence of Battle") {
-                let fam = if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
-                    FAM_PROJ_LVL
+            let mid_val = extract_midpoint_int(&e.text);
+            let tier = if is_perfect { 1u8 } else { 2u8 };
+            let (fam_id, val) = if low.contains("effect of socketed augment") {
+                (FAM_HORROR, if mid_val > 0 { mid_val } else { 25 })
+            } else {
+                let (cfam, cval) =
+                    classify_universal_mod(side, &low, &e.family, tier, mid_val, slot_key);
+                let fid = family_name_to_id(cfam).unwrap_or(if side == 0 {
+                    FAM_DEAD_P
                 } else {
-                    FAM_MELEE_LVL
-                };
-                caps.pe_battle = Some(EssenceCap {
-                    side,
-                    fam,
-                    tier: 1,
-                    ilvl: e.ilvl.max(72),
-                    val: val.max(2),
+                    FAM_DEAD_S
                 });
-            } else if e.name.eq_ignore_ascii_case("Perfect Essence of Sorcery") {
-                caps.pe_sorcery = Some(EssenceCap {
-                    side,
-                    fam: FAM_SPELL_LVL,
-                    tier: 1,
-                    ilvl: e.ilvl.max(72),
-                    val: val.max(2),
-                });
-            } else if e.name.eq_ignore_ascii_case("Sovereign Alloy")
-                && low.contains("effect of socketed augment")
-            {
-                caps.sov_alloy = Some(EssenceCap {
-                    side,
-                    fam: FAM_HORROR,
-                    tier: 1,
-                    ilvl: e.ilvl.max(65),
-                    val: if val > 0 { val } else { 25 },
-                });
+                (fid, cval)
+            };
+            if fam_id == FAM_DEAD_P || fam_id == FAM_DEAD_S {
+                return;
+            }
+            let entry = EssenceEntry {
+                name: name_trim.to_string(),
+                side,
+                fam: fam_id,
+                tier,
+                ilvl: e.ilvl.max(1),
+                val,
+                is_greater,
+                is_perfect,
+                is_alloy: e.is_alloy,
+                mod_text: e.text.clone(),
+            };
+            let key = (name_trim.to_ascii_lowercase(), side, fam_id);
+            match ess_map.get_mut(&key) {
+                Some(existing) => {
+                    if entry.val > existing.val {
+                        *existing = entry;
+                    }
+                }
+                None => {
+                    ess_map.insert(key, entry);
+                }
+            }
+        };
+
+        for e in &slot.essence {
+            if e.name.starts_with("Greater ") {
+                push_essence(e, true, false);
             }
         }
+        for e in &slot.perfect_essence {
+            push_essence(e, false, true);
+        }
+
+        let mut essences: Vec<EssenceEntry> = ess_map.into_values().collect();
+        essences.sort_by(|a, b| {
+            a.side
+                .cmp(&b.side)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.fam.cmp(&b.fam))
+        });
+        caps.essences = essences;
 
         // 3. Bloodmarks straight from poe2db `bloodmark` table
         if !slot.bloodmark.is_empty() {
@@ -654,6 +682,7 @@ impl Poe2Db {
             ilvl_sum: u64,
             fam: &'static str,
             tier: u8,
+            catalyst_mask: u16,
         }
 
         let is_es_armour = matches!(
@@ -742,10 +771,12 @@ impl Poe2Db {
                 ilvl_sum: 0,
                 fam: rec_fam,
                 tier: t,
+                catalyst_mask: 0,
             });
             entry.w += w;
             entry.val_sum += w * (val as u64);
             entry.ilvl_sum += w * (mi as u64);
+            entry.catalyst_mask |= m.catalyst_mask;
         }
 
         let mut out: Vec<PoolEntry> = buckets
@@ -758,6 +789,7 @@ impl Poe2Db {
                 PoolEntry {
                     weight: b.w as f64,
                     mod_u64: pack_mod(0, fam_id, b.tier.min(15), avg_ilvl, avg_val, 0),
+                    catalyst_mask: b.catalyst_mask,
                 }
             })
             .collect();
@@ -783,6 +815,7 @@ impl Poe2Db {
             ilvl_sum: u64,
             fam: &'static str,
             tier: u8,
+            catalyst_mask: u16,
         }
 
         let mut buckets: HashMap<(&'static str, u8), Bucket> = HashMap::new();
@@ -817,10 +850,12 @@ impl Poe2Db {
                 ilvl_sum: 0,
                 fam,
                 tier,
+                catalyst_mask: 0,
             });
             entry.w += w;
             entry.val_sum += w * (val as u64);
             entry.ilvl_sum += w * (mi as u64);
+            entry.catalyst_mask |= m.catalyst_mask;
         }
 
         let mut out: Vec<PoolEntry> = buckets
@@ -833,10 +868,51 @@ impl Poe2Db {
                 PoolEntry {
                     weight: b.w as f64,
                     mod_u64: pack_mod(1, fam_id, b.tier.min(15), avg_ilvl, avg_val, 0),
+                    catalyst_mask: b.catalyst_mask,
                 }
             })
             .collect();
         out.sort_by_key(|e| e.mod_u64);
         (out, tot as f64, unk)
+    }
+
+    /// Build exact `(side, fam_id, tier, ilvl, val)` tier table directly from `poe2db_1_0.json`
+    /// so `ACT_UPGRADE_FM` (+1 tier Upgrading Forgemarks) uses true `poe2db` tier values instead of
+    /// a hardcoded multiplier.
+    fn build_tier_table(&self, slot_key: &str) -> Vec<(u8, u8, u8, u8, u16)> {
+        let Some(slot) = self.slots.get(slot_key) else {
+            return Vec::new();
+        };
+        let mut best: HashMap<(u8, u8, u8), (u8, u16)> = HashMap::new();
+        for (side, fams) in [(0u8, &slot.prefix), (1u8, &slot.suffix)] {
+            for fam in fams {
+                let mut sorted: Vec<&ModTier> = fam.tiers.iter().collect();
+                sorted.sort_by_key(|t| std::cmp::Reverse(t.ilvl));
+                for (i, t) in sorted.into_iter().enumerate() {
+                    let tier = (i + 1).min(15) as u8;
+                    let low = t.text.to_ascii_lowercase();
+                    let mid = extract_midpoint_int(&t.text);
+                    let (cfam, cval) =
+                        classify_universal_mod(side, &low, &fam.family, tier, mid, slot_key);
+                    let Some(fid) = family_name_to_id(cfam) else {
+                        continue;
+                    };
+                    if fid == FAM_DEAD_P || fid == FAM_DEAD_S {
+                        continue;
+                    }
+                    let key = (side, fid, tier);
+                    let entry = best.entry(key).or_insert((t.ilvl, cval));
+                    if cval > entry.1 {
+                        *entry = (t.ilvl, cval);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<(u8, u8, u8, u8, u16)> = best
+            .into_iter()
+            .map(|((side, fid, tier), (ilvl, val))| (side, fid, tier, ilvl, val))
+            .collect();
+        out.sort_unstable();
+        out
     }
 }

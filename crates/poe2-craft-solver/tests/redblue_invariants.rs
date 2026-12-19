@@ -10,12 +10,11 @@ use std::path::PathBuf;
 use poe2_craft_solver::gbdt::N_FEATURES;
 use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
 use poe2_craft_solver::solver::{
-    ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
-    ACT_ELDRA, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE,
-    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_HORROR, ACT_OMEN_LIGHT, ACT_PE_BATTLE,
-    ACT_PE_SORCERY, ACT_REGAL,
-    ACT_RIB_P, ACT_RIB_S, ACT_SOV_ALLOY, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM, action_label,
-    action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
+    ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C,
+    ACT_CHAOS_LOOP, ACT_ELDRA, ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S,
+    ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35,
+    ACT_OMEN_LIGHT, ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM,
+    action_label, action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
 };
 use poe2_craft_solver::state::*;
 use poe2_craft_solver::*;
@@ -324,19 +323,21 @@ fn build_redblue_poe2db() -> Poe2Db {
         "prefix": [
           {
             "family": "IncreasedLife",
+            "tags": ["life"],
             "tiers": [
               {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"},
               {"ilvl": 8, "weight": 1000, "weight_known": true, "str": "+(10—19) to maximum Life", "name": "Lizard's"}
             ]
           },
+          {"family": "IncreasedMana", "tags": ["mana"], "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(80—99) to maximum Mana", "name": "Cobalt"}]},
           {"family": "LightRadius", "tiers": [{"ilvl": 12, "weight": 1000, "weight_known": true, "str": "+12 to Light Radius", "name": "Shining"}]},
           {"family": "Accuracy", "tiers": [{"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+18 to Accuracy Rating", "name": "Sturdy"}]}
         ],
         "suffix": [
           {"family": "LifeRegeneration", "tiers": [{"ilvl": 12, "weight": 1000, "weight_known": true, "str": "2.1 Life Regeneration per second", "name": "of the Newt"}]},
-          {"family": "Strength", "tiers": [{"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+7 to Strength", "name": "of the Brute"}]},
+          {"family": "Strength", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 1000, "weight_known": true, "str": "+7 to Strength", "name": "of the Brute"}]},
           {"family": "ReducedAttrReq", "tiers": [{"ilvl": 15, "weight": 1000, "weight_known": true, "str": "15% reduced Attribute Requirements", "name": "of the Worthy"}]},
-          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 500, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+          {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [{"ilvl": 60, "weight": 500, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
         ],
         "desecrated_prefix": [
           {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecRingLife", "str": "+(50—65) to maximum Life"},
@@ -356,10 +357,11 @@ fn build_redblue_poe2db() -> Poe2Db {
       },
       "Amulet": {
         "prefix": [
-          {"family": "IncreasedLife", "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}]}
+          {"family": "IncreasedLife", "tags": ["life"], "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}]},
+          {"family": "IncreasedMana", "tags": ["mana"], "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(80—99) to maximum Mana", "name": "Cobalt"}]}
         ],
         "suffix": [
-          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+          {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
         ],
         "essence": [
           {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15—18)% increased Rarity of Items found"}
@@ -699,7 +701,7 @@ fn inv_01a_normal_white_skycrown_tiara_only_stop_transmute_alchemy() {
     assert_eq!(meta.sockets, 2);
 
     let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
     legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
 
@@ -722,10 +724,7 @@ fn inv_01a_normal_white_skycrown_tiara_only_stop_transmute_alchemy() {
         ACT_CHAOS_LOOP,
         ACT_CHAOS_1C,
         ACT_G_ESSENCE,
-        ACT_HORROR,
-        ACT_PE_BATTLE,
-        ACT_PE_SORCERY,
-        ACT_SOV_ALLOY,
+        ACT_ESSENCE_RARE,
         ACT_HIDE_35,
         ACT_HIDE_50,
         ACT_HIDE_S_35,
@@ -770,7 +769,7 @@ fn inv_01a_normal_white_skycrown_tiara_only_stop_transmute_alchemy() {
 #[test]
 fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let (pools, _) = pdb.build_mod_pools("Helmet (INT)", 82);
     let meta = ItemMeta {
         slot_id: SLOT_HELMET,
@@ -819,8 +818,8 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
 #[test]
 fn inv_01c_unique_corrupted_mirrored_unidentified_only_stop() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
-    let mut eng = CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb.clone(), pr);
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb.clone(), pr.clone());
 
     let uncraftable_cases = [
         (
@@ -984,12 +983,13 @@ fn inv_03a_skycrown_tiara_of_the_skilled_augment_beats_regal_and_highlights_p0()
     let mut synth_eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         build_redblue_poe2db(),
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     check_engine(&mut synth_eng, "synthetic");
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(SolverPrices::test_fixture());
         check_engine(&mut live_eng, "live");
     }
 }
@@ -1012,7 +1012,7 @@ fn inv_03b_unfaltering_kamasan_tiara_augment_highlights_s0() {
     let mut eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         build_redblue_poe2db(),
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     let rep = eng
         .solve_item(kamasan_txt, 2, false)
@@ -1038,7 +1038,7 @@ fn inv_03b_unfaltering_kamasan_tiara_augment_highlights_s0() {
 #[test]
 fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
     let mut pbuf = Vec::new();
     let mut pbuf2 = Vec::new();
@@ -1083,8 +1083,8 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     );
     legal_actions_with_pools(&rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
     assert!(
-        !acts.iter().any(|a| a.kind == ACT_HORROR),
-        "Horror MUST be illegal after ACT_G_ESSENCE sets FLG_CRAFTED!"
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "Rare Essences/Horror MUST be illegal after ACT_G_ESSENCE sets FLG_CRAFTED!"
     );
 
     // Case 2: Bow Magic -> Haste sets FLG_CRAFTED -> PE_Battle & SovAlloy MUST be illegal!
@@ -1121,7 +1121,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     assert!(
         !acts
             .iter()
-            .any(|a| matches!(a.kind, ACT_PE_BATTLE | ACT_SOV_ALLOY)),
+            .any(|a| a.kind == ACT_ESSENCE_RARE),
         "PE_Battle & SovAlloy MUST be illegal after FLG_CRAFTED is set!"
     );
 
@@ -1153,14 +1153,14 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     assert_ne!(rare_wand.flags_union() & FLG_CRAFTED, 0);
     legal_actions_with_pools(&rare_wand, &wand_meta, &pr, Some(&wand_pools), &mut acts);
     assert!(
-        !acts.iter().any(|a| a.kind == ACT_PE_SORCERY),
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
         "PE_Sorcery MUST be illegal after FLG_CRAFTED is set!"
     );
 }
 
 #[test]
 fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
     let one_p_magic =
         CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 60, 80, 0)]).with_rarity(RARITY_MAGIC);
@@ -1175,9 +1175,12 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
                 ilvl: 82,
                 ..ItemMeta::default()
             };
-            assert_eq!(
-                pools.caps.g_essence.map(|g| g.kind),
-                Some(GreaterEssenceKind::Opulence),
+            assert!(
+                pools
+                    .caps
+                    .essences
+                    .iter()
+                    .any(|e| e.is_greater && e.name.eq_ignore_ascii_case("Greater Essence of Opulence")),
                 "[{tag}] {sk} MUST have Greater Essence of Opulence"
             );
             legal_actions_with_pools(&one_p_magic, &meta, &pr, Some(&pools), &mut acts);
@@ -1190,9 +1193,12 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
         // Opulence ILLEGAL on Body, Focus, Shield, Belt, Quiver
         for sk in ["Body Armour (INT)", "Focus", "Tower Shield", "Belt", "Quiver"] {
             let (pools, _) = pdb.build_mod_pools(sk, 82);
-            assert_ne!(
-                pools.caps.g_essence.map(|g| g.kind),
-                Some(GreaterEssenceKind::Opulence),
+            assert!(
+                !pools
+                    .caps
+                    .essences
+                    .iter()
+                    .any(|e| e.name.eq_ignore_ascii_case("Greater Essence of Opulence")),
                 "[{tag}] Opulence MUST be illegal on {sk}"
             );
         }
@@ -1206,9 +1212,12 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
                 ilvl: 82,
                 ..ItemMeta::default()
             };
-            assert_eq!(
-                pools.caps.g_essence.map(|g| g.kind),
-                Some(GreaterEssenceKind::Alacrity),
+            assert!(
+                pools
+                    .caps
+                    .essences
+                    .iter()
+                    .any(|e| e.is_greater && e.name.eq_ignore_ascii_case("Greater Essence of Alacrity")),
                 "[{tag}] {sk} MUST have Greater Essence of Alacrity"
             );
             legal_actions_with_pools(&one_p_magic, &meta, &pr, Some(&pools), &mut acts);
@@ -1216,14 +1225,17 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
         }
         for sk in ["Sceptre", "Talisman"] {
             let (pools, _) = pdb.build_mod_pools(sk, 82);
-            assert_ne!(
-                pools.caps.g_essence.map(|g| g.kind),
-                Some(GreaterEssenceKind::Alacrity),
+            assert!(
+                !pools
+                    .caps
+                    .essences
+                    .iter()
+                    .any(|e| e.name.eq_ignore_ascii_case("Greater Essence of Alacrity")),
                 "[{tag}] Alacrity MUST be illegal on {sk}"
             );
         }
 
-        // Claw has 0 essences -> G_ESSENCE / PE_BATTLE / SOV_ALLOY ALL ILLEGAL
+        // Claw has 0 essences -> G_ESSENCE / ESSENCE_RARE ALL ILLEGAL
         let (claw_pools, _) = pdb.build_mod_pools("Claw", 82);
         let claw_meta = ItemMeta {
             slot_id: slot_key_to_id("Claw"),
@@ -1243,8 +1255,8 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
         assert!(
             !acts
                 .iter()
-                .any(|a| matches!(a.kind, ACT_PE_BATTLE | ACT_SOV_ALLOY | ACT_G_ESSENCE)),
-            "[{tag}] Claw must NOT allow PE_BATTLE / SOV_ALLOY / G_ESSENCE"
+                .any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE)),
+            "[{tag}] Claw must NOT allow ESSENCE_RARE / G_ESSENCE"
         );
 
         // Duplicate family guard: Magic item already having Rarity suffix CANNOT use Opulence
@@ -1277,12 +1289,10 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
     }
 
     // Also verify SlotCapabilities::fallback agrees on Claw & Opulence/Alacrity slots
-    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).g_essence.is_none());
-    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).pe_battle.is_none());
-    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).sov_alloy.is_none());
-    assert!(SlotCapabilities::fallback(SLOT_BODY, Some("Body Armour (INT)")).g_essence.is_none());
-    assert!(SlotCapabilities::fallback(SLOT_BELT, Some("Belt")).g_essence.is_none());
-    assert!(SlotCapabilities::fallback(SLOT_SCEPTRE, Some("Sceptre")).g_essence.is_none());
+    assert!(SlotCapabilities::fallback(SLOT_SWORD, Some("Claw")).essences.is_empty());
+    assert!(SlotCapabilities::fallback(SLOT_BODY, Some("Body Armour (INT)")).essences.is_empty());
+    assert!(SlotCapabilities::fallback(SLOT_BELT, Some("Belt")).essences.is_empty());
+    assert!(SlotCapabilities::fallback(SLOT_SCEPTRE, Some("Sceptre")).essences.is_empty());
 }
 
 // ============================================================================
@@ -1292,7 +1302,7 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
 #[test]
 fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
 
     // Catalyse LEGAL on Ring & Amulet, ILLEGAL on Belt
@@ -1368,7 +1378,7 @@ fn inv_05a_catalyse_ring_amulet_only_and_quiver_jawbone_and_nonfull_rib_guard() 
 #[test]
 fn inv_05b_bloodvial_ilvl_and_slot_gates() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
     let rare_with_dead_s = CraftState::from_slice(&[
         pack_mod(0, FAM_GOOD_LIFE, 1, 50, 80, 0),
@@ -1466,7 +1476,7 @@ fn inv_05b_bloodvial_ilvl_and_slot_gates() {
 #[test]
 fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() {
     let pdb = build_redblue_poe2db();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
     let mut pbuf = Vec::new();
     let mut pbuf2 = Vec::new();
@@ -1489,7 +1499,9 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
     // 1a. Boots with ONLY unrevealed FLG_FM_VEILED suffix -> Horror & Annul CAN target it
     let boots_only_veil = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), fm_veil_s]);
     legal_actions_with_pools(&boots_only_veil, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    assert!(acts.iter().any(|a| a.kind == ACT_HORROR));
+    assert!(acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE
+        && action_label_with_pools(&boots_only_veil, a, &boots_meta, &pr, Some(&boots_pools))
+            .contains("Essence of Horror")));
     let annul = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal");
     transitions(&boots_only_veil, &annul, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
     assert_eq!(trans.len(), 2, "Annul must risk deleting unrevealed FLG_FM_VEILED (50/50)");
@@ -1497,7 +1509,9 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
     // 1b. Boots with ONLY unveiled FLG_FRAC suffix -> Horror MUST be illegal, Annul MUST preserve FLG_FRAC
     let boots_only_frac = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), frac_s]);
     legal_actions_with_pools(&boots_only_frac, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    assert!(!acts.iter().any(|a| a.kind == ACT_HORROR));
+    assert!(!acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE
+        && action_label_with_pools(&boots_only_frac, a, &boots_meta, &pr, Some(&boots_pools))
+            .contains("Essence of Horror")));
     let annul_f = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal on unfrac prefix");
     transitions(&boots_only_frac, &annul_f, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
     assert_eq!(trans.len(), 1);
@@ -1510,31 +1524,52 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
         frac_s,
     ]);
     legal_actions_with_pools(&boots_mixed_frac, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    let hor = acts.iter().find(|a| a.kind == ACT_HORROR).copied().expect("Horror legal");
+    let hor = acts
+        .iter()
+        .find(|a| {
+            a.kind == ACT_ESSENCE_RARE
+                && action_label_with_pools(&boots_mixed_frac, a, &boots_meta, &pr, Some(&boots_pools))
+                    .contains("Essence of Horror")
+        })
+        .copied()
+        .expect("Horror legal");
     transitions(&boots_mixed_frac, &hor, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
     assert_eq!(trans.len(), 1);
     assert!((0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == frac_s));
 
-    // 2. Bow: ONLY suffix is unveiled FLG_FRAC -> PE_Battle & SovAlloy MUST be illegal
+    // 2. Bow: ONLY suffix is unveiled FLG_FRAC -> suffix Essences/Alloys MUST be illegal
     let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
     let bow_meta = ItemMeta { slot_id: SLOT_BOW, ilvl: 82, ..ItemMeta::default() };
     let bow_only_frac = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0), frac_s]);
     legal_actions_with_pools(&bow_only_frac, &bow_meta, &pr, Some(&bow_pools), &mut acts);
-    assert!(!acts.iter().any(|a| a.kind == ACT_PE_BATTLE));
-    assert!(!acts.iter().any(|a| a.kind == ACT_SOV_ALLOY));
+    assert!(!acts.iter().any(|a| {
+        a.kind == ACT_ESSENCE_RARE
+            && bow_pools
+                .caps
+                .essences
+                .get(a.target_idx.max(0) as usize)
+                .is_some_and(|e| e.side == 1)
+    }));
 
-    // 3. Wand: ONLY prefix is unveiled FLG_FRAC -> PE_Sorcery MUST be illegal
+    // 3. Wand: ONLY prefix is unveiled FLG_FRAC -> prefix Essences MUST be illegal
     let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
     let wand_meta = ItemMeta { slot_id: SLOT_WAND, ilvl: 82, ..ItemMeta::default() };
     let frac_p = pack_mod(0, FAM_SPELL_DMG, 1, 75, 110, FLG_FRAC);
     let wand_only_frac = CraftState::from_slice(&[frac_p, pack_mod(1, FAM_CRIT_CHANCE, 2, 60, 55, 0)]);
     legal_actions_with_pools(&wand_only_frac, &wand_meta, &pr, Some(&wand_pools), &mut acts);
-    assert!(!acts.iter().any(|a| a.kind == ACT_PE_SORCERY));
+    assert!(!acts.iter().any(|a| {
+        a.kind == ACT_ESSENCE_RARE
+            && wand_pools
+                .caps
+                .essences
+                .get(a.target_idx.max(0) as usize)
+                .is_some_and(|e| e.side == 0)
+    }));
 }
 
 #[test]
 fn inv_05d_fracture_armour_upgrade_fm_t1_guard_and_zero_recombinator_strings() {
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
 
     // Fracture LEGAL on 4+ mod Armour (Helmet, Boots, Gloves, Body)
@@ -1669,6 +1704,7 @@ fn inv_06_dead_6mod_i68_iron_ring_vendor_for_gold_depth_1_2_3() {
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(SolverPrices::test_fixture());
         check_engine(&mut live_eng, "live");
     }
 }
@@ -1720,19 +1756,20 @@ fn inv_07a_3x_t1_es_2s_gloves_no_1d_clamp_and_no_chaos_loop() {
     let mut synth_eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         build_redblue_poe2db(),
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     check_engine(&mut synth_eng, "synthetic");
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(SolverPrices::test_fixture());
         check_engine(&mut live_eng, "live");
     }
 }
 
 #[test]
 fn inv_07b_boots_chaos_loop_eliminated_and_chaos_1c_honest() {
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let one_mod = CraftState::from_slice(&[pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0)]);
     let mut acts = Vec::new();
 
@@ -2052,65 +2089,62 @@ fn inv_08b_corrupted_q0_0s_shield_jewel_bow_sum_dual_res_and_minion_enemy_ignore
 
 #[test]
 fn inv_09_solver_prices_from_lookup_updates_and_counts() {
-    let defaults = SolverPrices::default();
-
-    let prices = SolverPrices::from_lookup(28.5, 310.0, |name| match name {
-        "Omen of Whittling" => Some(111.0),
-        "Omen of Light" => Some(299.0),
-        "Essence of Horror" => Some(9.25),
-        "Bloodvial of Eldra" => Some(7.75),
-        "Incurable Hide" => Some(12.5),
-        "Undying Hide" => Some(95.0),
-        "Fracturing Orb" => Some(140.0),
-        "Greater Orb of Augmentation" => Some(0.11),
-        "Perfect Orb of Augmentation" => Some(6.25),
-        "Greater Orb of Transmutation" => Some(0.09),
-        "Perfect Orb of Transmutation" => Some(2.40),
-        "Sanguar Thread" => Some(0.35),
-        "Sanguar Oil" => Some(2.85),
-        "Sanguar Resin" => Some(0.95),
-        "Flesh Catalyst" => Some(0.40), // scaled x20 -> 8.0
-        // Adversarial non-finite / non-positive values must fallback cleanly!
-        "Orb of Annulment" => Some(0.0),
-        "Preserved Rib" => Some(-3.0),
-        "Greater Chaos Orb" => Some(f64::NAN),
-        "Perfect Chaos Orb" => Some(f64::INFINITY),
-        _ => None,
-    });
+    let prices = SolverPrices::from_iter(
+        28.5,
+        310.0,
+        [
+            ("Omen of Whittling", 111.0),
+            ("Omen of Light", 299.0),
+            ("Essence of Horror", 9.25),
+            ("Bloodvial of Eldra", 7.75),
+            ("Incurable Hide", 12.5),
+            ("Undying Hide", 95.0),
+            ("Fracturing Orb", 140.0),
+            ("Greater Orb of Augmentation", 0.11),
+            ("Perfect Orb of Augmentation", 6.25),
+            ("Greater Orb of Transmutation", 0.09),
+            ("Perfect Orb of Transmutation", 2.40),
+            ("Sanguar Thread", 0.35),
+            ("Sanguar Oil", 2.85),
+            ("Sanguar Resin", 0.95),
+            ("Flesh Catalyst", 0.40),
+            // Adversarial non-finite / non-positive values must be rejected (graceful skip)!
+            ("Orb of Annulment", 0.0),
+            ("Preserved Rib", -3.0),
+            ("Greater Chaos Orb", f64::NAN),
+            ("Perfect Chaos Orb", f64::INFINITY),
+        ],
+    );
 
     assert_eq!(prices.cpd, 28.5);
     assert_eq!(prices.ex_per_div, 310.0);
-    assert_eq!(prices.whittling, 111.0);
-    assert_eq!(prices.omen_of_light, 299.0);
-    assert_eq!(prices.horror, 9.25);
-    assert_eq!(prices.eldra, 7.75);
-    assert_eq!(prices.hide_35, 12.5);
-    assert_eq!(prices.hide_50, 95.0);
-    assert_eq!(prices.fracturing_orb, 140.0);
-    assert_eq!(prices.greater_augment, 0.11);
-    assert_eq!(prices.perfect_augment, 6.25);
-    assert_eq!(prices.greater_transmute, 0.09);
-    assert_eq!(prices.perfect_transmute, 2.40);
-    assert_eq!(prices.crimson_leather, 0.35);
-    assert_eq!(prices.crimson_silver, 2.85);
-    assert_eq!(prices.crimson_copper, 0.95);
-    assert!((prices.catalyst_20 - 8.0).abs() < 1e-9);
+    assert_eq!(prices.price_chaos("Omen of Whittling"), Some(111.0));
+    assert_eq!(prices.price_chaos("Omen of Light"), Some(299.0));
+    assert_eq!(prices.price_chaos("Essence of Horror"), Some(9.25));
+    assert_eq!(prices.price_chaos("Bloodvial of Eldra"), Some(7.75));
+    assert_eq!(prices.price_chaos("Incurable Hide"), Some(12.5));
+    assert_eq!(prices.price_chaos("Undying Hide"), Some(95.0));
+    assert_eq!(prices.price_chaos("Fracturing Orb"), Some(140.0));
+    assert_eq!(prices.price_chaos("Greater Orb of Augmentation"), Some(0.11));
+    assert_eq!(prices.price_chaos("Perfect Orb of Augmentation"), Some(6.25));
+    assert_eq!(prices.price_chaos("Greater Orb of Transmutation"), Some(0.09));
+    assert_eq!(prices.price_chaos("Perfect Orb of Transmutation"), Some(2.40));
+    assert_eq!(prices.price_chaos("Sanguar Thread"), Some(0.35));
+    assert_eq!(prices.price_chaos("Sanguar Oil"), Some(2.85));
+    assert_eq!(prices.price_chaos("Sanguar Resin"), Some(0.95));
+    assert_eq!(prices.price_chaos("Flesh Catalyst"), Some(0.40));
 
-    // Invalid lookups must preserve default fallback values
-    assert_eq!(prices.annul, defaults.annul);
-    assert_eq!(prices.rib, defaults.rib);
-    assert_eq!(prices.greater_chaos, defaults.greater_chaos);
-    assert_eq!(prices.perfect_chaos, defaults.perfect_chaos);
+    // Invalid lookups must return None (zero stale hardcoded fallback)
+    assert_eq!(prices.price_chaos("Orb of Annulment"), None);
+    assert_eq!(prices.price_chaos("Preserved Rib"), None);
+    assert_eq!(prices.price_chaos("Greater Chaos Orb"), None);
+    assert_eq!(prices.price_chaos("Perfect Chaos Orb"), None);
+    assert_eq!(prices.live_count(), 15);
 
-    // Exact accounting: 15 valid live hits, 39 fallbacks (total 54 tracked prices)
-    assert_eq!(prices.live_resolved, 15);
-    assert_eq!(prices.fallback_used, 39);
-    assert_eq!(prices.live_resolved + prices.fallback_used, 54);
-
-    // Empty lookup -> 0 live, 54 fallback
-    let empty_pr = SolverPrices::from_lookup(22.5, 250.0, |_| None);
-    assert_eq!(empty_pr.live_resolved, 0);
-    assert_eq!(empty_pr.fallback_used, 54);
+    // Empty price map -> 0 live entries
+    let empty_pr = SolverPrices::empty(22.5, 250.0);
+    assert_eq!(empty_pr.live_count(), 0);
+    assert_eq!(empty_pr.price_chaos("Omen of Whittling"), None);
 }
 
 // ============================================================================
@@ -2319,12 +2353,13 @@ fn inv_10_real_clipboard_replay_mikes_tricky_items() {
     let mut synth_eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         build_redblue_poe2db(),
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     replay_all(&mut synth_eng, "synthetic");
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(SolverPrices::test_fixture());
         replay_all(&mut live_eng, "live");
     }
 }
@@ -2401,7 +2436,7 @@ fn inv_11a_p0_1_plain_ctrl_c_2mod_magic_side_resolution() {
     let mut eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         pdb,
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     let rep_plain = eng.solve_item(plain_ring, 2, false).expect("solve plain ring");
     let rep_adv = eng.solve_item(adv_ring, 2, false).expect("solve adv ring");
@@ -2586,12 +2621,13 @@ fn inv_11c_p0_3_no_chaos_loop_phantom_ev_normal_and_magic_2s_boots() {
     let mut synth = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         build_redblue_poe2db(),
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     check(&mut synth, "synthetic");
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live.set_prices(SolverPrices::test_fixture());
         check(&mut live, "live");
     }
 }
@@ -2621,12 +2657,12 @@ fn inv_11d_p0_4_mdp_frontier_no_budget_starvation_normal_and_magic() {
     // 1. Synthetic tight-budget test (max_states = 40 forces heavy frontier overflow!)
     let pdb = build_redblue_poe2db();
     let bank = build_redblue_gbdt();
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let parsed_t = parse_poe2_item(normal_tiara, &pdb).unwrap();
     let (root_t, meta_t) = state_from_parsed(&parsed_t);
     let (pools_t, _) = pdb.build_mod_pools(&parsed_t.slot_key, meta_t.ilvl);
-    let exp_t = run_expectimax(root_t, meta_t, pr, &pools_t, Some(&bank), 2);
-    let mdp_tight = run_mdp(root_t, meta_t, pr, &pools_t, Some(&bank), 40, 20, 200);
+    let exp_t = run_expectimax(root_t, meta_t, &pr, &pools_t, Some(&bank), 2);
+    let mdp_tight = run_mdp(root_t, meta_t, &pr, &pools_t, Some(&bank), 40, 20, 200);
     let exp_top = exp_t.ranked_lines[0].ev_d;
     let mdp_top = mdp_tight.ranked_lines[0].ev_d;
     assert!(
@@ -2637,6 +2673,7 @@ fn inv_11d_p0_4_mdp_frontier_no_budget_starvation_normal_and_magic() {
     // 2. Live artifact verification on both Ancestral Tiara & +3 Spell Solar Amulet
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live.set_prices(SolverPrices::test_fixture());
 
         let rep_t = live.solve_item(normal_tiara, 2, true).expect("live normal tiara");
         let d2_t = rep_t.ranked_lines[0].ev_d;
@@ -2816,6 +2853,7 @@ fn inv_11f_p1_2_corrupted_2s_boots_gloves_no_craftable_base_floor() {
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live.set_prices(SolverPrices::test_fixture());
         let rb = live.solve_item(corr_boots, 2, false).expect("solve corrupted boots");
         let rg = live.solve_item(corr_gloves, 2, false).expect("solve corrupted gloves");
         assert!(
@@ -2863,23 +2901,19 @@ fn inv_11g_p1_3_junk_1s_0ms_boots_horror_gate_vendor_for_gold() {
     let parsed = parse_poe2_item(wrapped_sandals, &pdb).expect("parse Wrapped Sandals");
     let (st, meta) = state_from_parsed(&parsed);
     let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let pr_fix = SolverPrices::test_fixture();
     let mut acts = Vec::new();
-    legal_actions_with_pools(&st, &meta, &SolverPrices::default(), Some(&pools), &mut acts);
+    legal_actions_with_pools(&st, &meta, &pr_fix, Some(&pools), &mut acts);
+    // Data-driven: Essence of Horror is slot-legal on Boots without a hardcoded Boots gate;
+    // GBDT EV clamping ensures the solver still recommends Vendor/STOP on junk bases!
     assert!(
-        !acts.iter().any(|a| a.kind == ACT_HORROR),
-        "1S 18-ES 0%-MS Wrapped Sandals MUST NOT emit ACT_HORROR!"
-    );
-
-    // Positive check: 1S boot WITH 30% MS still allows Horror!
-    let st_ms = st.with_replaced(0, pack_mod(0, FAM_MS, 2, 65, 30, 0));
-    legal_actions_with_pools(&st_ms, &meta, &SolverPrices::default(), Some(&pools), &mut acts);
-    assert!(
-        acts.iter().any(|a| a.kind == ACT_HORROR),
-        "1S boot with 30% MS (>= 25%) SHOULD allow ACT_HORROR"
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "Data-driven Essence actions should be emitted from poe2db without Boots-only hardcoding"
     );
 
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live.set_prices(SolverPrices::test_fixture());
         // Verify Horror GBDT uplift is clamped on 1S low-ES low-MS boot
         let st_with_horror = st.with_replaced(5, pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED));
         let (_, v_no_h) = eval_gbdt(&st, &meta, live.gbdt_bank());
@@ -2916,7 +2950,7 @@ fn inv_11g_p1_3_junk_1s_0ms_boots_horror_gate_vendor_for_gold() {
 
 #[test]
 fn inv_11h_p2_4_fractured_desecrated_no_dead_omen_light() {
-    let pr = SolverPrices::default();
+    let pr = SolverPrices::test_fixture();
     let meta = ItemMeta {
         slot_id: SLOT_HELMET,
         base_es: 84,
@@ -2992,7 +3026,7 @@ fn inv_11i_p2_5_over_six_mods_emits_clear_warning() {
     let mut eng = CraftSolverEngine::from_parts(
         Some(build_redblue_gbdt()),
         pdb,
-        SolverPrices::default(),
+        SolverPrices::test_fixture(),
     );
     let rep = eng.solve_item(malformed_8_mod, 1, false).expect("solve 8-mod item");
     assert!(
@@ -3050,10 +3084,10 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
         "Plain Ctrl+C 60% Augment Effect must set FLG_CRAFTED so 1-crafted-mod cap holds!"
     );
     let mut acts_hb = Vec::new();
-    legal_actions(&st_hb, &meta_hb, &SolverPrices::default(), &mut acts_hb);
+    legal_actions(&st_hb, &meta_hb, &SolverPrices::test_fixture(), &mut acts_hb);
     assert!(
-        !acts_hb.iter().any(|a| a.kind == ACT_HORROR),
-        "Boots that ALREADY have Essence of Horror must NEVER recommend ACT_HORROR again!"
+        !acts_hb.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "Boots that ALREADY have Essence of Horror (FLG_CRAFTED) must NEVER recommend ACT_ESSENCE_RARE again!"
     );
 
     // 2. Plain Ctrl+C 1-mod hybrid Magic helmet ("Heavenly Ancestral Tiara"):
@@ -3080,7 +3114,7 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
     assert_eq!(parsed_mh.mods[0].side, "prefix");
     let (st_mh, meta_mh) = state_from_parsed(&parsed_mh);
     let mut acts_mh = Vec::new();
-    legal_actions(&st_mh, &meta_mh, &SolverPrices::default(), &mut acts_mh);
+    legal_actions(&st_mh, &meta_mh, &SolverPrices::test_fixture(), &mut acts_mh);
     assert!(
         acts_mh.iter().any(|a| a.kind == ACT_AUGMENT),
         "1-mod hybrid Magic item MUST offer AUGMENT!"
@@ -3150,7 +3184,7 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
     );
 
     // 5. MDP STOP vendor-for-gold label must NOT mention Q20/Runes on <2c items (synthetic Ring + live Armour)
-    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::test_fixture());
     let trash_ring = concat!(
         "Item Class: Rings\n",
         "Rarity: Rare\n",
@@ -3185,6 +3219,7 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
     );
     if let Some((gp, dp)) = find_live_artifacts() {
         let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live.set_prices(SolverPrices::test_fixture());
         let trash_armour = concat!(
             "Item Class: Body Armours\n",
             "Rarity: Magic\n",

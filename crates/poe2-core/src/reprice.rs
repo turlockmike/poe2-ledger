@@ -105,6 +105,8 @@ pub fn format_listing_price(amount: f64, currency: &str, fallback_tag: &str) -> 
     }
 }
 
+pub use poe2_merchant::format_listable_price;
+
 /// Round a target Divine price to clean PoE2 Merchant Tab increments (`d` or `c`), never below `1c`.
 ///
 /// For `PriceDirection::Cut`, returns `None` if `ask_div` is already at the `1c` floor, and

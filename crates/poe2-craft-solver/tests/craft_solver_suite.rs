@@ -230,7 +230,7 @@ fn test_1_eagle_road_boot_visual_slots_and_target_ids() {
     let bin = build_synthetic_poe2tr02(&[(SLOT_BOOTS as u32, 0.4, 0.7, 0, 200.0, 0.0, 1.8)]);
     let bank = GbdtBank::load_from_bytes(&bin).expect("load synthetic bank");
     let pdb = build_synthetic_poe2db();
-    let mut engine = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+    let mut engine = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::test_fixture());
 
     let report = engine
         .solve_item(boot_txt, 2, true)
@@ -781,7 +781,7 @@ fn test_ring_deconflation_breach_mnemonic_mce_aoe_mana_regen() {
     //    must value 85d Breach, 20d Breach, and 5d Mnemonic high (NOT Vendor / 0-2d!).
     let bin = build_synthetic_poe2tr02(&[(SLOT_RING as u32, 0.01, 0.02, 19, 20.0, 0.0, 3.0)]);
     let bank = GbdtBank::load_from_bytes(&bin).expect("load synthetic ring bank");
-    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::default());
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, SolverPrices::test_fixture());
     for (label, txt) in [
         ("85d Breach", breach_85d_txt),
         ("20d Breach", breach_20d_txt),

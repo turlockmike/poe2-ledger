@@ -43,9 +43,9 @@ pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,
     DEFAULT_POLL_COOLDOWN, DoneState, GridRect, MerchantCache, MerchantLoadStatus, PixelRect,
     QUAD_GRID_DIM, RepriceAction, RepriceFilter, RepriceItem, RepriceSheet, RepriceTabMeta,
-    SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary, coord_compact, coord_label, is_quad_grid,
-    item_cell_bounds, item_in_bounds, normalize_grid_dim, ordered_tabs, tile_rect_in_canvas,
-    tile_rect_in_grid, toggle_sheet_done_atomic,
+    SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary, coord_compact, coord_label,
+    format_listable_price, is_quad_grid, item_cell_bounds, item_in_bounds, normalize_grid_dim,
+    ordered_tabs, tile_rect_in_canvas, tile_rect_in_grid, toggle_sheet_done_atomic,
 };
 pub use trades::{
     DEFAULT_TRADES_POLL_COOLDOWN, TRADES_SCHEMA_VERSION, TradeDayGroup, TradeDisplayUnit,
@@ -1128,5 +1128,30 @@ mod tests {
         assert_eq!(append_trade_records_dedup(&path, &[t_extra]).unwrap(), 1);
         assert!(cache.ensure_loaded(&tmp.path, league, true));
         assert_eq!(cache.count(), 5);
+    }
+
+    #[test]
+    fn format_listable_price_enforces_valid_poe2_integers() {
+        let cpd = 20.0;
+        // 0d and negative/NaN -> 0c
+        assert_eq!(format_listable_price(0.0, cpd), "0c");
+        assert_eq!(format_listable_price(-1.5, cpd), "0c");
+        assert_eq!(format_listable_price(f64::NAN, cpd), "0c");
+        // < 1d -> whole Chaos (step 1c below 20c, step 5c at/above 20c)
+        assert_eq!(format_listable_price(0.02, cpd), "1c");
+        assert_eq!(format_listable_price(0.85, cpd), "17c");
+        assert_eq!(format_listable_price(0.50, cpd), "10c");
+        // ~1d / ~2d -> whole Divines
+        assert_eq!(format_listable_price(0.96, cpd), "1d");
+        assert_eq!(format_listable_price(1.04, cpd), "1d");
+        assert_eq!(format_listable_price(1.95, cpd), "2d");
+        // Fractional < 3d (e.g. 2.58d) -> whole Chaos, NEVER decimal divines!
+        let p_258 = format_listable_price(2.58, cpd);
+        assert_eq!(p_258, "50c");
+        assert!(!p_258.contains('.'));
+        // >= 3d -> whole Divines
+        assert_eq!(format_listable_price(3.4, cpd), "3d");
+        assert_eq!(format_listable_price(9.2, cpd), "9d");
+        assert_eq!(format_listable_price(2.92, cpd), "3d");
     }
 }

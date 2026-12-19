@@ -223,7 +223,7 @@ fn render_action_strip(
     };
 
     let sell_val_pill = craft_snap.report.as_ref().map(|r| {
-        let val_str = fmt_craft_value(r.current_value_d, cpd);
+        let val_str = poe2_merchant::format_listable_price(r.current_value_d, cpd);
         let floor_str = fmt_craft_value(r.current_floor_q30_d, cpd);
         status_pill(
             &format!("Sell As-Is: {val_str} (q30 {floor_str})"),
@@ -656,9 +656,12 @@ fn render_hero_action_card(
     let step3 = if is_vendor {
         "Collect Gold".to_string()
     } else if is_stop {
-        format!("Exit {}", fmt_craft_value(top.ev_d, cpd))
+        format!("Exit {}", poe2_merchant::format_listable_price(top.ev_d, cpd))
     } else if let Some(best_out) = top.outcomes.first() {
-        format!("Exit ~{}", fmt_craft_value(best_out.ev_from_here_d, cpd))
+        format!(
+            "Exit ~{}",
+            poe2_merchant::format_listable_price(best_out.ev_from_here_d, cpd)
+        )
     } else {
         "Sell Finished".to_string()
     };

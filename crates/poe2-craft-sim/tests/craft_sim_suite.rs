@@ -211,7 +211,7 @@ fn test_exact_single_step_odds_blocking_and_costs() {
         grade: CurrencyGrade::Perfect,
         greater_exalt_omen: false,
     };
-    let prices = SolverPrices::default();
+    let prices = SolverPrices::test_fixture();
     let rep_perf = compute_odds_with_prices(&db, &req_perf, &prices);
     approx_eq(rep_perf.total_weight, 6000.0, 1e-9);
     approx_eq(rep_perf.hit_prob, 1.0 / 3.0, 1e-12);

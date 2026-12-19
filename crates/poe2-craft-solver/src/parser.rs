@@ -3373,6 +3373,30 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             };
             (nm.into(), "VEIL i50".into())
         }
+        "ESSENCE_RARE" => {
+            let core = strip_bracket_tags(raw_label);
+            let after_plus = core.rsplit(" + ").next().unwrap_or(&core);
+            let name = after_plus.split('(').next().unwrap_or(after_plus).trim();
+            let badge = if low.contains("dextral crystallisation") {
+                "+DEXTRAL"
+            } else if low.contains("sinistral crystallisation") {
+                "+SINISTRAL"
+            } else if low.contains("no omen") {
+                "NO OMEN"
+            } else if low.contains("alloy") {
+                "ALLOY"
+            } else {
+                "ESSENCE"
+            };
+            (
+                if name.is_empty() {
+                    "Essence / Alloy".to_string()
+                } else {
+                    name.to_string()
+                },
+                badge.into(),
+            )
+        }
         "HORROR" => (
             "Essence of Horror".into(),
             if low.contains("no omen") {
@@ -3474,16 +3498,19 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         "CHAOS_LOOP" => ("Chaos Spam (35% MS)".into(), "LOOP".into()),
         "CHAOS_1C" => ("Chaos Orb (1c)".into(), "REROLL".into()),
         "G_ESSENCE" => {
+            let head = raw_label.split('(').next().unwrap_or(raw_label).trim();
             let nm = if low.contains("opulence") {
-                "Greater Opulence"
+                "Greater Opulence".to_string()
             } else if low.contains("haste") {
-                "Greater Haste"
+                "Greater Haste".to_string()
             } else if low.contains("alacrity") {
-                "Greater Alacrity"
+                "Greater Alacrity".to_string()
+            } else if !head.is_empty() {
+                head.replace("Greater Essence of ", "Greater ")
             } else {
-                "Greater Essence"
+                "Greater Essence".to_string()
             };
-            (nm.into(), "UPGRADE".into())
+            (nm, "UPGRADE".into())
         }
         "TRANSMUTE" => (
             if low.contains("perfect") {
@@ -3754,12 +3781,17 @@ pub fn build_visual_plan(
                     t_mode = "random".to_string();
                 }
             }
-            "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
+            "ESSENCE_RARE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
                 t_mode = "random".to_string();
-                t_txt = if matches!(k, "HORROR" | "SOV_ALLOY" | "PE_BATTLE") {
-                    "Replaces 1 random Suffix"
-                } else {
+                let act_low = ln.action.to_ascii_lowercase();
+                let is_prefix = k == "PE_SORCERY"
+                    || act_low.contains("sinistral crystallisation")
+                    || act_low.contains("3/3 p full")
+                    || act_low.ends_with("(p)");
+                t_txt = if is_prefix {
                     "Replaces 1 random Prefix"
+                } else {
+                    "Replaces 1 random Suffix"
                 }
                 .to_string();
             }
@@ -3957,11 +3989,18 @@ pub fn build_item_warnings(
             "USE 2x PERFECT IRON RUNES! Crosses the 300+ ES filter jump ({es_g} -> {es_p} ES, +15-20d!)."
         ));
     }
-    if matches!(cat, CAT_ARMOUR | CAT_WEAPON) && meta.sockets >= 2 {
-        let mw_c = prices.greater_iron_rune + prices.masterwork_rune;
-        let perf_c = prices.perfect_iron_rune;
+    if matches!(cat, CAT_ARMOUR | CAT_WEAPON)
+        && meta.sockets >= 2
+        && let (Some(gir), Some(mwr), Some(pir)) = (
+            prices.price_chaos("Greater Iron Rune"),
+            prices.price_chaos("Masterwork Rune"),
+            prices.price_chaos("Perfect Iron Rune"),
+        )
+    {
+        let mw_c = gir + mwr;
+        let perf_c = pir;
         if perf_c - mw_c >= 3.0 {
-            let save_d = (perf_c - mw_c) * (meta.sockets as f64) / prices.cpd.max(1.0);
+            let save_d = (perf_c - mw_c) * (meta.sockets as f64) / prices.effective_cpd();
             warnings.push(format!(
                 "MASTERWORK RUNE ARBITRAGE: Socket Greater Iron Rune + Masterwork Rune ({mw_c:.1}c/ea vs {perf_c:.1}c Perfect Iron) — saves ~{save_d:.2}d on {}S!",
                 meta.sockets

@@ -1495,14 +1495,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        // Empty ninja cache falls back cleanly to SolverPrices defaults
-        let fallback = load_league_prices(&tmp, "TestLeague");
-        let defaults = SolverPrices::default();
-        assert!((fallback.cpd - defaults.cpd).abs() < 1e-9);
-        assert!((fallback.greater_exalt - defaults.greater_exalt).abs() < 1e-9);
-        assert_eq!(fallback.live_resolved, 0);
+        // Empty ninja cache returns empty price map (zero stale hardcoded defaults)
+        let empty_pr = load_league_prices(&tmp, "TestLeague");
+        assert!((empty_pr.cpd - 22.5).abs() < 1e-9);
+        assert_eq!(empty_pr.price_chaos("Greater Exalted Orb"), None);
+        assert_eq!(empty_pr.live_count(), 0);
 
-        // Populated on-disk ninja cache resolves live currency prices via SolverPrices::from_lookup
+        // Populated on-disk ninja cache resolves live currency prices into the dynamic price map
         let league_dir = tmp.join("ninja").join("TestLeague");
         std::fs::create_dir_all(&league_dir).unwrap();
         let currency_body = serde_json::json!({
@@ -1533,9 +1532,9 @@ mod tests {
         let live = load_league_prices(&tmp, "TestLeague");
         assert!((live.cpd - 50.0).abs() < 1e-9);
         assert!((live.ex_per_div - 500.0).abs() < 1e-9);
-        assert!((live.greater_exalt - 5.0).abs() < 1e-9);
-        assert!((live.perfect_exalt - 60.0).abs() < 1e-9);
-        assert_eq!(live.live_resolved, 2);
+        assert!((live.price_chaos("Greater Exalted Orb").unwrap() - 5.0).abs() < 1e-9);
+        assert!((live.price_chaos("Perfect Exalted Orb").unwrap() - 60.0).abs() < 1e-9);
+        assert_eq!(live.live_count(), 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

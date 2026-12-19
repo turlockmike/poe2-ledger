@@ -20,46 +20,24 @@ use std::sync::mpsc;
 
 pub const MAX_CRAFT_HISTORY: usize = 25;
 
-/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
-/// Falls back to `fallback_cpd` / `fallback_epd` (or [`SolverPrices::default()`]) when the book
-/// has missing/zero exchange rates, and falls back to default prices for any currency not present.
+/// Build live dynamic [`SolverPrices`] from a `poe.ninja` [`PriceBook`].
+/// Falls back to `fallback_cpd` / `fallback_epd` when the book has missing/zero exchange rates,
+/// and leaves unpriced currencies absent (gracefully skipped by the solver).
 pub fn solver_prices_from_book_with_fallback(
     book: &PriceBook,
     fallback_cpd: f64,
     fallback_epd: f64,
 ) -> SolverPrices {
-    let defaults = SolverPrices::default();
-    let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
-        book.chaos_per_div
-    } else if fallback_cpd.is_finite() && fallback_cpd > 0.0 {
-        fallback_cpd
-    } else {
-        defaults.cpd
-    };
-    let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
-        book.ex_per_div
-    } else if fallback_epd.is_finite() && fallback_epd > 0.0 {
-        fallback_epd
-    } else {
-        defaults.ex_per_div
-    };
-    SolverPrices::from_lookup(cpd, epd, |name| {
-        let p = book.find(name)?;
-        if p.chaos.is_finite() && p.chaos > 0.0 {
-            Some(p.chaos)
-        } else if p.divine.is_finite() && p.divine > 0.0 {
-            Some(p.divine * cpd)
-        } else if p.exalted.is_finite() && p.exalted > 0.0 && epd > 0.0 {
-            Some((p.exalted / epd) * cpd)
-        } else {
-            None
-        }
-    })
+    poe2_core::craft_stash::solver_prices_from_book_with_fallback(
+        book,
+        fallback_cpd,
+        fallback_epd,
+    )
 }
 
-/// Build live [`SolverPrices`] from a `poe.ninja` [`PriceBook`] via [`SolverPrices::from_lookup`].
+/// Build live dynamic [`SolverPrices`] from a `poe.ninja` [`PriceBook`].
 pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
-    solver_prices_from_book_with_fallback(book, 0.0, 0.0)
+    poe2_core::craft_stash::solver_prices_from_book(book)
 }
 
 #[derive(Debug, Clone)]
@@ -158,8 +136,8 @@ fn sync_engine_meta(snap: &mut CraftLabSnapshot, engine: &CraftSolverEngine) {
     let pr = engine.prices();
     snap.chaos_per_div = pr.cpd;
     snap.ex_per_div = pr.ex_per_div;
-    snap.live_prices_resolved = pr.live_resolved;
-    snap.fallback_prices_used = pr.fallback_used;
+    snap.live_prices_resolved = pr.live_count().min(u16::MAX as usize) as u16;
+    snap.fallback_prices_used = 0;
 }
 
 fn push_snapshot(snap: &mut CraftLabSnapshot, evt_tx: &mpsc::Sender<CraftLabEvt>) {
@@ -374,7 +352,7 @@ fn run_craft_lab_worker(
                 if new_league == league {
                     continue;
                 }
-                let prev_pr = engine.prices();
+                let prev_pr = engine.prices().clone();
                 league = new_league;
                 engine = load_engine_for_league(&state_dir, &league, prev_pr);
                 snap.league = league.clone();
@@ -393,14 +371,16 @@ fn run_craft_lab_worker(
             CraftLabReq::SetPriceBook(book) => {
                 let cur = engine.prices();
                 let next = solver_prices_from_book_with_fallback(&book, cur.cpd, cur.ex_per_div);
+                let live_cnt = next.live_count();
+                let next_cpd = next.cpd;
+                let next_epd = next.ex_per_div;
                 engine.set_prices(next);
                 sync_engine_meta(&mut snap, &engine);
                 tracing::info!(
                     league = %book.league,
-                    cpd = next.cpd,
-                    epd = next.ex_per_div,
-                    live_prices = next.live_resolved,
-                    fallback_prices = next.fallback_used,
+                    cpd = next_cpd,
+                    epd = next_epd,
+                    live_prices = live_cnt,
                     "craft lab worker applied live price book"
                 );
                 push_snapshot(&mut snap, &evt_tx);
@@ -540,7 +520,7 @@ Item Level: 82
         assert!(!init.gbdt_loaded);
         assert!((init.chaos_per_div - 22.0).abs() < 0.01);
         assert_eq!(init.live_prices_resolved, 0);
-        assert!(init.fallback_prices_used > 0);
+        assert_eq!(init.fallback_prices_used, 0);
 
         // Push a live PriceBook update and verify live currency resolution
         let mut live_book = PriceBook::new("Standard");
@@ -634,14 +614,12 @@ Item Level: 82
     }
 
     #[test]
-    fn solver_prices_from_book_resolves_live_currencies_and_falls_back_cleanly() {
+    fn solver_prices_from_book_resolves_live_currencies_and_skips_missing() {
         let empty = PriceBook::new("Standard");
-        let fallback_pr = solver_prices_from_book(&empty);
-        let defaults = SolverPrices::default();
-        assert!((fallback_pr.cpd - defaults.cpd).abs() < 1e-9);
-        assert!((fallback_pr.whittling - defaults.whittling).abs() < 1e-9);
-        assert_eq!(fallback_pr.live_resolved, 0);
-        assert!(fallback_pr.fallback_used >= 50);
+        let empty_pr = solver_prices_from_book(&empty);
+        assert!((empty_pr.cpd - 22.5).abs() < 1e-9);
+        assert_eq!(empty_pr.price_chaos("Omen of Whittling"), None);
+        assert_eq!(empty_pr.live_count(), 0);
 
         let mut book = PriceBook::new("Conquerors of Wraeclast");
         book.chaos_per_div = 40.0;
@@ -661,16 +639,18 @@ Item Level: 82
             .insert("Sanguar Thread".into(), mk(4.2, 4.2 / 40.0));
         book.by_name
             .insert("Perfect Exalted Orb".into(), mk(55.0, 55.0 / 40.0));
+        book.by_name
+            .insert("Greater Essence of Haste".into(), mk(1.25, 1.25 / 40.0));
 
         let pr = solver_prices_from_book(&book);
         assert!((pr.cpd - 40.0).abs() < 1e-9);
         assert!((pr.ex_per_div - 400.0).abs() < 1e-9);
-        assert!((pr.whittling - 123.5).abs() < 1e-9);
-        assert!((pr.omen_of_light - 220.0).abs() < 1e-9);
-        assert!((pr.crimson_leather - 4.2).abs() < 1e-9);
-        assert!((pr.perfect_exalt - 55.0).abs() < 1e-9);
-        assert!((pr.horror - defaults.horror).abs() < 1e-9);
-        assert_eq!(pr.live_resolved, 4);
-        assert_eq!(pr.live_resolved + pr.fallback_used, fallback_pr.fallback_used);
+        assert!((pr.price_chaos("Omen of Whittling").unwrap() - 123.5).abs() < 1e-9);
+        assert!((pr.price_chaos("Omen of Light").unwrap() - 220.0).abs() < 1e-9);
+        assert!((pr.price_chaos("Sanguar Thread").unwrap() - 4.2).abs() < 1e-9);
+        assert!((pr.price_chaos("Perfect Exalted Orb").unwrap() - 55.0).abs() < 1e-9);
+        assert!((pr.price_chaos("Greater Essence of Haste").unwrap() - 1.25).abs() < 1e-9);
+        assert_eq!(pr.price_chaos("Essence of Horror"), None);
+        assert_eq!(pr.live_count(), 5);
     }
 }

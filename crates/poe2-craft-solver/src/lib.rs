@@ -31,9 +31,11 @@ pub use poe2db::{
     BloodmarkMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb,
 };
 pub use solver::{
-    Action, ActionOutcome, EssenceCap, ExpectimaxOutput, GreaterEssenceCap, GreaterEssenceKind,
-    MdpSummary, ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities,
-    SolverPrices, run_expectimax, run_mdp,
+    Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,
+    CAT_TAG_COLD, CAT_TAG_DEFENCES, CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA,
+    CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, EssenceEntry,
+    ExpectimaxOutput, MdpSummary, ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout,
+    SlotCapabilities, SolverPrices, normalize_price_key, run_expectimax, run_mdp,
 };
 pub use state::{
     CraftState, FeaturizeMode, ItemMeta, ModToken, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE,
@@ -177,8 +179,8 @@ impl CraftSolverEngine {
         }
     }
 
-    pub fn prices(&self) -> SolverPrices {
-        self.prices
+    pub fn prices(&self) -> &SolverPrices {
+        &self.prices
     }
 
     pub fn set_prices(&mut self, prices: SolverPrices) {
@@ -338,13 +340,13 @@ impl CraftSolverEngine {
         // Normal items don't decrement depth on TRANSMUTE/AUGMENT, so depth=3 expands depth-5 (760k+ states, ~15s).
         // Cap Normal expectimax at depth=2 (effectively 4-ply through Magic->Rare) while MDP runs infinite horizon in <0.2s.
         let eff_depth = if root.is_normal() { depth.min(2) } else { depth };
-        let exp = run_expectimax(root, meta, self.prices, pools, self.bank.as_ref(), eff_depth);
+        let exp = run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth);
 
         let mut mdp = if include_mdp {
             Some(run_mdp(
                 root,
                 meta,
-                self.prices,
+                &self.prices,
                 pools,
                 self.bank.as_ref(),
                 8000,

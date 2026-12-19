@@ -12,8 +12,8 @@ use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport, SolverPrices};
 use poe2_merchant::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
     CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
-    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, normalize_grid_dim,
-    short_tag_for_move,
+    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
+    normalize_grid_dim, short_tag_for_move,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -54,22 +54,31 @@ pub fn resolve_solver_artifact(
     None
 }
 
-/// Build live [`SolverPrices`] from a cached `poe.ninja` [`PriceBook`].
-pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
-    let defaults = SolverPrices::default();
+/// Build live dynamic [`SolverPrices`] from ALL entries in a `poe.ninja` [`PriceBook`].
+/// Falls back to `fallback_cpd` / `fallback_epd` when the book lacks exchange rates,
+/// and never invents hardcoded prices for missing currencies.
+pub fn solver_prices_from_book_with_fallback(
+    book: &PriceBook,
+    fallback_cpd: f64,
+    fallback_epd: f64,
+) -> SolverPrices {
     let cpd = if book.chaos_per_div.is_finite() && book.chaos_per_div > 0.0 {
         book.chaos_per_div
+    } else if fallback_cpd.is_finite() && fallback_cpd > 0.0 {
+        fallback_cpd
     } else {
-        defaults.cpd
+        22.5
     };
     let epd = if book.ex_per_div.is_finite() && book.ex_per_div > 0.0 {
         book.ex_per_div
+    } else if fallback_epd.is_finite() && fallback_epd > 0.0 {
+        fallback_epd
     } else {
-        defaults.ex_per_div
+        250.0
     };
-    SolverPrices::from_lookup(cpd, epd, |name| {
-        let p = book.find(name)?;
-        if p.chaos.is_finite() && p.chaos > 0.0 {
+    let mut pr = SolverPrices::empty(cpd, epd);
+    for (name, p) in &book.by_name {
+        let chaos = if p.chaos.is_finite() && p.chaos > 0.0 {
             Some(p.chaos)
         } else if p.divine.is_finite() && p.divine > 0.0 {
             Some(p.divine * cpd)
@@ -77,8 +86,17 @@ pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
             Some((p.exalted / epd) * cpd)
         } else {
             None
+        };
+        if let Some(c) = chaos {
+            pr.insert(name, c);
         }
-    })
+    }
+    pr
+}
+
+/// Build live dynamic [`SolverPrices`] from a cached `poe.ninja` [`PriceBook`].
+pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
+    solver_prices_from_book_with_fallback(book, 0.0, 0.0)
 }
 
 /// Format a Divine value compactly for tiles/HUD (`1.4d`, `18c`, `1.2c`).
@@ -190,7 +208,7 @@ pub fn classify_solved_item(entry: &TradeStashEntry, report: &SolveReport) -> Cr
             )
         }
         CraftVerdict::Sell => {
-            format!("Sell As-Is ~{}", format_compact_val(as_is_d, cpd))
+            format!("Sell As-Is {}", format_listable_price(as_is_d, cpd))
         }
         CraftVerdict::Craft => {
             format!(
@@ -732,7 +750,7 @@ pub fn build_craft_stash_overlay_frame(
             }
             CraftVerdict::Sell => {
                 sell_cnt += 1;
-                let price = format_compact_val(it.as_is_d, cpd);
+                let price = format_listable_price(it.as_is_d, cpd);
                 labels.push(HudLabel {
                     bounds,
                     text: price,
@@ -972,7 +990,7 @@ mod tests {
             .iter()
             .find(|l| l.unit_hint.as_deref() == Some("SELL"))
             .expect("SELL label");
-        assert_eq!(sell_lbl.text, "1.40d");
+        assert_eq!(sell_lbl.text, "35c");
         assert_eq!(sell_lbl.color.as_deref(), Some("#66B8FF"));
 
         let banner = &scene.summary_lines[0];

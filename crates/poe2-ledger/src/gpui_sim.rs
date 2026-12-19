@@ -342,9 +342,9 @@ impl CraftSimUiState {
         }
 
         let prices = if self.prices_cache_key.is_some() {
-            self.cached_prices
+            self.cached_prices.clone()
         } else {
-            SolverPrices::from_lookup(chaos_per_div, ex_per_div, |_| None)
+            SolverPrices::empty(chaos_per_div, ex_per_div)
         };
         let cpd = prices.cpd;
         let epd = prices.ex_per_div;

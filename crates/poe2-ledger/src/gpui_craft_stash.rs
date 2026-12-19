@@ -748,7 +748,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                     rgba(0x66b8ff28),
                     rgb(BLUE),
                     BLUE,
-                    format_compact_val(it.as_is_d, cpd),
+                    poe2_merchant::format_listable_price(it.as_is_d, cpd),
                     Some("SELL".to_string()),
                 ),
             }
@@ -1304,7 +1304,7 @@ fn render_sweep_queue(
             };
             let right_val = match eff_verdict {
                 CraftVerdict::Craft => format_compact_signed(it.net_gain_d, cpd),
-                CraftVerdict::Sell => format_compact_val(it.as_is_d, cpd),
+                CraftVerdict::Sell => poe2_merchant::format_listable_price(it.as_is_d, cpd),
                 CraftVerdict::Junk => "JUNK".to_string(),
             };
             let row_tag = if is_done {

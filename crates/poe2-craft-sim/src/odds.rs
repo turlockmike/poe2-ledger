@@ -337,14 +337,12 @@ pub fn estimate_attempt_cost_div(
     side: AffixSide,
     prices: &SolverPrices,
 ) -> f64 {
-    let cpd = if prices.cpd.is_finite() && prices.cpd > 0.0 {
-        prices.cpd
-    } else {
-        1.0
-    };
-    let ex_chaos = cpd / prices.ex_per_div.max(1.0);
+    let cpd = prices.effective_cpd();
+    let ex_chaos = cpd / prices.effective_epd();
     let slot_id = slot_key_to_id(slot_key);
     let cat = slot_category(slot_id);
+    let p_or_zero = |name: &str| prices.price_chaos(name).unwrap_or(0.0);
+    let p_any_or_zero = |names: &[&str]| prices.price_chaos_any(names).unwrap_or(0.0);
 
     let chaos_cost = match mechanic {
         CraftMechanic::Exalt {
@@ -353,19 +351,21 @@ pub fn estimate_attempt_cost_div(
         } => {
             let orb = match grade {
                 CurrencyGrade::Normal | CurrencyGrade::ForgemarkBase => ex_chaos,
-                CurrencyGrade::Greater | CurrencyGrade::AncientBone => prices.greater_exalt,
-                CurrencyGrade::Perfect => prices.perfect_exalt,
-                CurrencyGrade::Custom(lvl) if *lvl >= 50 => prices.perfect_exalt,
-                CurrencyGrade::Custom(lvl) if *lvl >= 35 => prices.greater_exalt,
+                CurrencyGrade::Greater | CurrencyGrade::AncientBone => {
+                    p_or_zero("Greater Exalted Orb")
+                }
+                CurrencyGrade::Perfect => p_or_zero("Perfect Exalted Orb"),
+                CurrencyGrade::Custom(lvl) if *lvl >= 50 => p_or_zero("Perfect Exalted Orb"),
+                CurrencyGrade::Custom(lvl) if *lvl >= 35 => p_or_zero("Greater Exalted Orb"),
                 CurrencyGrade::Custom(_) => ex_chaos,
             };
             let side_omen = match side {
-                AffixSide::Prefix => prices.sinistral_exalt,
-                AffixSide::Suffix => prices.dextral_exalt,
+                AffixSide::Prefix => p_or_zero("Omen of Sinistral Exaltation"),
+                AffixSide::Suffix => p_or_zero("Omen of Dextral Exaltation"),
                 AffixSide::Both => 0.0,
             };
             let greater_omen = if *greater_exalt_omen {
-                prices.greater_exalt_omen
+                p_or_zero("Omen of Greater Exaltation")
             } else {
                 0.0
             };
@@ -377,9 +377,9 @@ pub fn estimate_attempt_cost_div(
             ..
         } => {
             let base_bone = match cat {
-                CAT_ARMOUR => prices.rib,
-                CAT_JEWELLERY => prices.collarbone,
-                _ => prices.jawbone,
+                CAT_ARMOUR => p_or_zero("Preserved Rib"),
+                CAT_JEWELLERY => p_or_zero("Preserved Collarbone"),
+                _ => p_or_zero("Preserved Jawbone"),
             };
             let bone = if *ancient_bone {
                 base_bone * 4.0
@@ -387,64 +387,68 @@ pub fn estimate_attempt_cost_div(
                 base_bone
             };
             let side_omen = match side {
-                AffixSide::Prefix => prices.sinistral_necro,
-                AffixSide::Suffix => prices.dextral_necro,
+                AffixSide::Prefix => p_or_zero("Omen of Sinistral Necromancy"),
+                AffixSide::Suffix => p_or_zero("Omen of Dextral Necromancy"),
                 AffixSide::Both => 0.0,
             };
-            bone + side_omen + (*echoes as f64) * prices.echoes
+            bone + side_omen + (*echoes as f64) * p_or_zero("Omen of Abyssal Echoes")
         }
         CraftMechanic::Forgemark { grade } => {
             let min_lvl = grade.min_ilvl();
             match cat {
                 CAT_ARMOUR => {
                     if min_lvl >= 50 {
-                        prices.hide_50
+                        p_or_zero("Undying Hide")
                     } else if min_lvl >= 35 {
-                        prices.hide_35
+                        p_or_zero("Incurable Hide")
                     } else {
-                        prices.crimson_leather
+                        p_any_or_zero(&["Sanguar Thread", "Crimson Leather"])
                     }
                 }
                 CAT_JEWELLERY => {
                     if min_lvl >= 50 {
-                        prices.eternal_gold
+                        p_or_zero("Eternal Gold")
                     } else if min_lvl >= 35 {
-                        prices.auric_gold
+                        p_or_zero("Auric Gold")
                     } else {
-                        prices.crimson_silver
+                        p_any_or_zero(&["Sanguar Oil", "Crimson Silver"])
                     }
                 }
                 _ => {
                     if min_lvl >= 50 {
-                        prices.sovereign_iron
+                        p_or_zero("Sovereign Iron")
                     } else if min_lvl >= 35 {
-                        prices.sanguine_iron
+                        p_or_zero("Sanguine Iron")
                     } else {
-                        prices.crimson_copper
+                        p_any_or_zero(&["Sanguar Resin", "Crimson Copper"])
                     }
                 }
             }
         }
         CraftMechanic::Essence { guaranteed_family } => {
-            let low = guaranteed_family.to_ascii_lowercase();
-            if low.contains("horror") {
-                prices.horror
-            } else if low.contains("battle") {
-                prices.pe_battle
-            } else if low.contains("sorcery") {
-                prices.pe_sorcery
+            if let Some(direct) = prices.price_chaos(guaranteed_family) {
+                direct
             } else {
-                prices.g_ess_haste
+                let low = guaranteed_family.to_ascii_lowercase();
+                if low.contains("horror") {
+                    p_or_zero("Essence of Horror")
+                } else if low.contains("battle") {
+                    p_or_zero("Perfect Essence of Battle")
+                } else if low.contains("sorcery") {
+                    p_or_zero("Perfect Essence of Sorcery")
+                } else {
+                    p_or_zero("Greater Essence of Haste")
+                }
             }
         }
         CraftMechanic::Bloodvial { min_item_ilvl, .. } => {
             if *min_item_ilvl >= 75 {
-                prices.sevira
+                p_or_zero("Bloodvial of Sevira")
             } else {
                 match cat {
-                    CAT_ARMOUR => prices.eldra,
-                    CAT_JEWELLERY => prices.komaki,
-                    _ => prices.rithva,
+                    CAT_ARMOUR => p_or_zero("Bloodvial of Eldra"),
+                    CAT_JEWELLERY => p_or_zero("Bloodvial of Rithva"),
+                    _ => p_or_zero("Bloodvial of Komaki"),
                 }
             }
         }

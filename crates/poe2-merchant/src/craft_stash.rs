@@ -181,7 +181,12 @@ impl OrbBucket {
         let k = top_kind.trim().to_ascii_uppercase();
         match k.as_str() {
             "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => return Self::TransmuteAug,
-            "HORROR" | "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => return Self::Essence,
+            "ESSENCE_RARE" | "HORROR" | "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => {
+                if best_move.to_ascii_lowercase().contains("alloy") {
+                    return Self::ExaltOmen;
+                }
+                return Self::Essence;
+            }
             "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S"
             | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" => return Self::ExaltOmen,
             "RIB_P" | "RIB_S" | "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "HIDE_S_50"
@@ -270,6 +275,15 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
         }
         "REGAL" => "REGAL",
         "ALCHEMY" => "ALCH",
+        "ESSENCE_RARE" => {
+            if low.contains("horror") {
+                "HORROR"
+            } else if low.contains("alloy") {
+                "ALLOY"
+            } else {
+                "ESS"
+            }
+        }
         "HORROR" => "HORROR",
         "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => "ESS",
         "ELDRA" => {

@@ -1052,3 +1052,40 @@ impl MerchantCache {
         Ok(now_done)
     }
 }
+
+/// Format a Divine valuation as a strictly valid PoE2 integer buyout price (`1d`, `3d`, `50c`, `17c`).
+///
+/// Players cannot list decimal Divine prices like `2.58d` in PoE2:
+/// - `<= 0` or non-finite returns `"0c"`.
+/// - `>= 3.0d` rounds to whole Divines (`3d`, `9d`, ...).
+/// - Cleanly near `1d` (`0.92..=1.08`), `2d` (`1.88..=2.12`), or `3d` (`2.88..3.0`) rounds to whole Divines (`1d`, `2d`, `3d`).
+/// - Fractional `< 3.0d` converts to whole Chaos (step `5c` when `>= 20c`, step `1c` below `20c`, minimum `1c`).
+pub fn format_listable_price(div_val: f64, chaos_per_div: f64) -> String {
+    if !div_val.is_finite() || div_val <= 0.0 {
+        return "0c".to_string();
+    }
+    let eff_cpd = if chaos_per_div.is_finite() && chaos_per_div > 0.0 {
+        chaos_per_div
+    } else {
+        22.5
+    };
+    if div_val >= 3.0 {
+        return format!("{}d", div_val.round().max(3.0) as u64);
+    }
+    if (2.88..3.0).contains(&div_val) {
+        return "3d".to_string();
+    }
+    if (1.88..=2.12).contains(&div_val) {
+        return "2d".to_string();
+    }
+    if (0.92..=1.08).contains(&div_val) {
+        return "1d".to_string();
+    }
+    let raw_c = div_val * eff_cpd;
+    let c = if raw_c >= 20.0 {
+        ((raw_c / 5.0).round() * 5.0).max(20.0) as u64
+    } else {
+        raw_c.round().max(1.0) as u64
+    };
+    format!("{c}c")
+}
