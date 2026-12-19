@@ -1,15 +1,24 @@
 //! Canonical Merchant Reprice Sheet model, atomic `reprice_done.json` sidecar persistence,
 //! 12×12 / 24×24 grid coordinate helpers, filtering/summaries, and mtime-cached [`MerchantCache`].
 
-use crate::paths::{reprice_done_path, reprice_sheet_path};
+use crate::craft_stash::CraftStashConfig;
+use crate::live_comps::{
+    format_price_label, load_trade2_rate_limit, parse_rate_limit_headers, record_rate_limit_pace,
+    url_encode_segment,
+};
+use crate::paths::{
+    craft_stash_config_path, league_dir_under, reprice_done_path, reprice_sheet_path,
+    trade2_rate_limit_path,
+};
 use crate::playbook::{CraftPlaybook, PlaybookCache, PlaybookStrategy};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Standard PoE2 stash / merchant tab dimension (12×12).
 pub const DEFAULT_GRID_DIM: u32 = 12;
@@ -263,6 +272,8 @@ pub struct RepriceSheet {
     pub schema_version: Option<u32>,
     #[serde(default)]
     pub at_utc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(default)]
     pub grid_rect: Option<GridRect>,
     #[serde(default)]
@@ -336,6 +347,27 @@ impl RepriceSheet {
     /// then total items descending, then tab name ascending.
     pub fn ordered_tabs(&self) -> Vec<String> {
         ordered_tabs(self)
+    }
+
+    /// Resolve a UI `selected_tab` against currently live tabs in [`Self::ordered_tabs`].
+    ///
+    /// Keeps `current` only when it still exists in the live sheet; otherwise falls back to
+    /// the first live tab (or `None` if the sheet has no items), preventing empty ghost tabs
+    /// after in-game tab renames.
+    pub fn resolve_selected_tab(&self, current: Option<&str>) -> Option<String> {
+        let live = self.ordered_tabs();
+        if let Some(cur) = current
+            && live.iter().any(|t| t == cur)
+        {
+            return Some(cur.to_string());
+        }
+        live.into_iter().next()
+    }
+
+    /// Drop any stale/empty keys in `self.tabs` that have zero matching entries in `self.items`.
+    pub fn prune_stale_tabs(&mut self) {
+        let live: HashSet<&str> = self.items.iter().map(|it| it.tab.as_str()).collect();
+        self.tabs.retain(|k, _| live.contains(k.as_str()));
     }
 
     /// Resolve a `tab_filter` against `ordered_tabs` (exact match first, then case-insensitive).
@@ -1003,6 +1035,37 @@ impl MerchantCache {
         &self.done_state
     }
 
+    /// Reconcile UI tab & item selection against the currently loaded sheet.
+    ///
+    /// Clears or falls back `selected_tab` cleanly to the first live tab whenever a previously
+    /// selected tab disappears (e.g. after an in-game merchant tab rename), and clears
+    /// `selected_item_id` if that item no longer lives in the active tab.
+    pub fn reconcile_selection(
+        &self,
+        selected_tab: &mut Option<String>,
+        selected_item_id: &mut Option<String>,
+    ) {
+        let Some(sheet) = self.merged_sheet.as_ref() else {
+            *selected_tab = None;
+            *selected_item_id = None;
+            return;
+        };
+        let next_tab = sheet.resolve_selected_tab(selected_tab.as_deref());
+        let tab_changed = *selected_tab != next_tab;
+        *selected_tab = next_tab;
+        if tab_changed {
+            *selected_item_id = None;
+        } else if let (Some(tab), Some(item_id)) =
+            (selected_tab.as_deref(), selected_item_id.as_deref())
+            && !sheet
+                .items
+                .iter()
+                .any(|it| it.tab == tab && it.id == item_id)
+        {
+            *selected_item_id = None;
+        }
+    }
+
     /// Cached [`CraftPlaybook`], if loaded.
     pub fn playbook(&self) -> Option<&CraftPlaybook> {
         self.playbook_cache.playbook()
@@ -1088,4 +1151,524 @@ pub fn format_listable_price(div_val: f64, chaos_per_div: f64) -> String {
         raw_c.round().max(1.0) as u64
     };
     format!("{c}c")
+}
+
+// ----------------------------------------------------------------------------- Native Trade2 Live Tab Sync
+
+const TRADE2_BASE_URL: &str = "https://www.pathofexile.com";
+const MERCHANT_SYNC_UA: &str = "poe2-crafting-bench/2.0 (merchant-tabs)";
+const MAX_TRADE2_COOLDOWN_WAIT_MS: u64 = 15_000;
+
+/// Minimal live listing extracted from a GGG Trade2 `/api/trade2/fetch` result entry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveTradeListing {
+    pub id: String,
+    pub name: String,
+    pub base: String,
+    pub tab: String,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub price_amount: f64,
+    pub price_currency: String,
+    pub indexed_utc: String,
+}
+
+/// Summary returned by [`refresh_merchant_tabs_from_trade2`].
+#[derive(Debug, Clone)]
+pub struct LiveTabRefreshResult {
+    pub sheet: RepriceSheet,
+    pub account: String,
+    pub fetched: usize,
+    pub total_live: usize,
+    pub tab_names: Vec<String>,
+}
+
+/// Resolve the seller account name cleanly without hardcoding any personal account:
+/// 1. Explicit `account_override` (if non-empty)
+/// 2. Per-league `craft_stash_config.json` (`account`)
+/// 3. Existing `reprice_sheet.json` (`account`)
+pub fn resolve_merchant_account(
+    state_dir: &Path,
+    league: &str,
+    account_override: Option<&str>,
+) -> Option<String> {
+    if let Some(ov) = account_override
+        && !ov.trim().is_empty()
+    {
+        return Some(ov.trim().to_string());
+    }
+    let cfg_path = craft_stash_config_path(state_dir, league);
+    if let Ok(cfg) = CraftStashConfig::load(&cfg_path)
+        && cfg.is_configured()
+    {
+        return Some(cfg.account.trim().to_string());
+    }
+    if let Some(sheet) = RepriceSheet::load_for_league(state_dir, league)
+        && let Some(acct) = sheet.account
+        && !acct.trim().is_empty()
+    {
+        return Some(acct.trim().to_string());
+    }
+    None
+}
+
+/// Parse one entry from `/api/trade2/fetch`'s `result` array into a [`LiveTradeListing`].
+pub fn parse_live_trade_listing(entry: &serde_json::Value) -> Option<LiveTradeListing> {
+    let listing = entry.get("listing")?;
+    let item = entry.get("item")?;
+    let id = entry
+        .get("id")
+        .and_then(|v| v.as_str())
+        .or_else(|| item.get("id").and_then(|v| v.as_str()))?
+        .trim()
+        .to_string();
+    if id.is_empty() {
+        return None;
+    }
+
+    let stash = listing.get("stash");
+    let tab = stash
+        .and_then(|s| s.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Merchant")
+        .to_string();
+    let x = stash
+        .and_then(|s| s.get("x"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let y = stash
+        .and_then(|s| s.get("y"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let w = item
+        .get("w")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+    let h = item
+        .get("h")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(1) as u32;
+
+    let price = listing.get("price");
+    let price_amount = price
+        .and_then(|p| p.get("amount"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let price_currency = price
+        .and_then(|p| p.get("currency"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let indexed_utc = listing
+        .get("indexed")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let base = item
+        .get("baseType")
+        .or_else(|| item.get("typeLine"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_name = item
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = if raw_name.is_empty() {
+        base.clone()
+    } else {
+        raw_name
+    };
+
+    Some(LiveTradeListing {
+        id,
+        name,
+        base,
+        tab,
+        x,
+        y,
+        w,
+        h,
+        price_amount,
+        price_currency,
+        indexed_utc,
+    })
+}
+
+/// Rebuild a fresh [`RepriceSheet`] strictly from live Trade2 listings, pruning all renamed/old
+/// tab names and vanished/sold items cleanly.
+///
+/// For any live listing whose `id` AND `current_price` match the previous sheet, existing solver
+/// `action`/`new_price`/`reason` are preserved while `tab`, `(x, y, w, h)`, and `age_hours` are
+/// updated strictly from the live listing. Items that were repriced or newly listed default to
+/// `HOLD` (`"Live Trade2 sync"`). Wisdom-priced craft stash items are excluded.
+pub fn build_live_refreshed_sheet(
+    prev: Option<&RepriceSheet>,
+    account: &str,
+    live_listings: &[LiveTradeListing],
+    grid_override: &HashMap<String, u32>,
+    now: DateTime<Utc>,
+) -> RepriceSheet {
+    let prev_by_id: HashMap<&str, &RepriceItem> = prev
+        .map(|s| s.items.iter().map(|it| (it.id.as_str(), it)).collect())
+        .unwrap_or_default();
+    let prev_done: HashSet<&str> = prev.map(RepriceSheet::done_set).unwrap_or_default();
+
+    let mut items: Vec<RepriceItem> = Vec::with_capacity(live_listings.len());
+    let mut kept_done: Vec<String> = Vec::new();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+
+    for entry in live_listings {
+        if entry.price_currency.eq_ignore_ascii_case("wisdom") {
+            continue;
+        }
+        if !seen_ids.insert(entry.id.as_str()) {
+            continue;
+        }
+        let current_price = if entry.price_amount.is_finite() && entry.price_amount > 0.0 {
+            format_price_label(entry.price_amount, &entry.price_currency)
+        } else {
+            String::new()
+        };
+        let age_hours = compute_listing_age_hours(&entry.indexed_utc, now);
+
+        let (action, new_price, reason) = match prev_by_id.get(entry.id.as_str()) {
+            Some(old) if old.current_price == current_price => {
+                if prev_done.contains(entry.id.as_str()) {
+                    kept_done.push(entry.id.clone());
+                }
+                (
+                    old.action.clone(),
+                    old.new_price.clone(),
+                    old.reason.clone(),
+                )
+            }
+            _ => (
+                RepriceAction::Hold.as_str().to_string(),
+                current_price.clone(),
+                "Live Trade2 sync".to_string(),
+            ),
+        };
+
+        items.push(RepriceItem {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            base: entry.base.clone(),
+            tab: entry.tab.clone(),
+            x: entry.x,
+            y: entry.y,
+            w: entry.w.max(1),
+            h: entry.h.max(1),
+            current_price,
+            new_price,
+            action,
+            reason,
+            age_hours,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        a.tab
+            .to_ascii_lowercase()
+            .cmp(&b.tab.to_ascii_lowercase())
+            .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    // Rebuild tabs strictly from live items (zero stale/renamed tab remnants).
+    let mut tabs: HashMap<String, RepriceTabMeta> = HashMap::new();
+    let mut max_extents: HashMap<String, u32> = HashMap::new();
+    for it in &items {
+        let ext = (it.x + it.w.max(1)).max(it.y + it.h.max(1));
+        max_extents
+            .entry(it.tab.clone())
+            .and_modify(|m| *m = (*m).max(ext))
+            .or_insert(ext);
+
+        let meta = tabs.entry(it.tab.clone()).or_insert_with(|| RepriceTabMeta {
+            name: it.tab.clone(),
+            grid: DEFAULT_GRID_DIM,
+            total: 0,
+            cut: 0,
+            hold: 0,
+            raise: 0,
+            craft: 0,
+        });
+        meta.total += 1;
+        match it.parsed_action() {
+            RepriceAction::Cut => meta.cut += 1,
+            RepriceAction::Raise => meta.raise += 1,
+            RepriceAction::Craft => meta.craft += 1,
+            RepriceAction::Hold => meta.hold += 1,
+        }
+    }
+
+    for (tab_name, meta) in &mut tabs {
+        if let Some(&ov) = grid_override.get(tab_name) {
+            meta.grid = normalize_grid_dim(ov);
+        } else if max_extents.get(tab_name).copied().unwrap_or(0) > DEFAULT_GRID_DIM {
+            meta.grid = QUAD_GRID_DIM;
+        } else {
+            meta.grid = DEFAULT_GRID_DIM;
+        }
+    }
+
+    RepriceSheet {
+        schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
+        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        account: (!account.trim().is_empty()).then(|| account.trim().to_string()),
+        grid_rect: prev.and_then(|s| s.grid_rect),
+        tabs,
+        items,
+        done_ids: kept_done,
+    }
+}
+
+fn compute_listing_age_hours(indexed_utc: &str, now: DateTime<Utc>) -> f64 {
+    let trimmed = indexed_utc.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    let Ok(indexed) = DateTime::parse_from_rfc3339(trimmed) else {
+        return 0.0;
+    };
+    let secs = (now - indexed.with_timezone(&Utc)).num_seconds().max(0) as f64;
+    ((secs / 3600.0) * 10.0).round() / 10.0
+}
+
+fn now_epoch_millis_sheet() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+fn wait_for_cross_process_rate_limit(rl_path: &Path) -> Result<()> {
+    let rl = load_trade2_rate_limit(rl_path);
+    let now_ms = now_epoch_millis_sheet();
+    if rl.retry_after_epoch_ms > now_ms {
+        let rem_ms = rl.retry_after_epoch_ms - now_ms;
+        if rem_ms > MAX_TRADE2_COOLDOWN_WAIT_MS {
+            let rem_s = rem_ms.div_ceil(1000);
+            bail!("Trade2 rate-limit cooldown active ({rem_s}s remaining)");
+        }
+        std::thread::sleep(Duration::from_millis(rem_ms));
+    } else if rl.next_allowed_epoch_ms > now_ms {
+        let wait_ms = (rl.next_allowed_epoch_ms - now_ms).min(MAX_TRADE2_COOLDOWN_WAIT_MS);
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+    Ok(())
+}
+
+fn build_securable_search_payload(
+    account: &str,
+    currency_band: Option<(&str, u32)>,
+    sort_dir: &str,
+) -> serde_json::Value {
+    let mut tf = serde_json::Map::new();
+    tf.insert(
+        "account".to_string(),
+        serde_json::json!({ "input": account }),
+    );
+    if let Some((curr, min_val)) = currency_band {
+        tf.insert(
+            "price".to_string(),
+            serde_json::json!({ "option": curr, "min": min_val }),
+        );
+    }
+    serde_json::json!({
+        "query": {
+            "status": { "option": "securable" },
+            "filters": {
+                "trade_filters": { "filters": tf }
+            }
+        },
+        "sort": { "price": sort_dir }
+    })
+}
+
+fn trade2_post_search(
+    agent: &ureq::Agent,
+    rl_path: &Path,
+    url: &str,
+    body: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    wait_for_cross_process_rate_limit(rl_path)?;
+    let mut resp = agent
+        .post(url)
+        .header("User-Agent", MERCHANT_SYNC_UA)
+        .header("Accept", "application/json")
+        .send_json(body)
+        .context("Trade2 merchant search request failed")?;
+    let status = resp.status().as_u16();
+    let (retry_after, pace_ms) = parse_rate_limit_headers(resp.headers());
+    record_rate_limit_pace(rl_path, pace_ms.max(1500), retry_after);
+    if status == 429 {
+        let ra = retry_after.unwrap_or(10);
+        bail!("Trade2 search rate limited (429), retry after {ra}s");
+    }
+    if !(200..300).contains(&status) {
+        bail!("Trade2 search HTTP {status}");
+    }
+    resp.body_mut()
+        .read_json()
+        .context("invalid JSON from Trade2 merchant search")
+}
+
+fn trade2_get_fetch(
+    agent: &ureq::Agent,
+    rl_path: &Path,
+    url: &str,
+) -> Result<serde_json::Value> {
+    wait_for_cross_process_rate_limit(rl_path)?;
+    let mut resp = agent
+        .get(url)
+        .header("User-Agent", MERCHANT_SYNC_UA)
+        .header("Accept", "application/json")
+        .call()
+        .context("Trade2 merchant fetch request failed")?;
+    let status = resp.status().as_u16();
+    let (retry_after, pace_ms) = parse_rate_limit_headers(resp.headers());
+    record_rate_limit_pace(rl_path, pace_ms.max(1200), retry_after);
+    if status == 429 {
+        let ra = retry_after.unwrap_or(10);
+        bail!("Trade2 fetch rate limited (429), retry after {ra}s");
+    }
+    if !(200..300).contains(&status) {
+        bail!("Trade2 fetch HTTP {status}");
+    }
+    resp.body_mut()
+        .read_json()
+        .context("invalid JSON from Trade2 merchant fetch")
+}
+
+/// Natively refresh live Merchant Tab names, coordinates, and prices directly from GGG Trade2
+/// without using any stale item-ID cache, cooperating with per-league `trade2_rate_limit.json`.
+///
+/// Reads seller account cleanly from `account_override`, `craft_stash_config.json`, or existing
+/// `reprice_sheet.json`, rebuilds `tabs` strictly from currently live listings (pruning renamed
+/// and vanished tabs cleanly), preserves existing solver recommendations for unchanged prices,
+/// and atomically writes `reprice_sheet.json`.
+pub fn refresh_merchant_tabs_from_trade2(
+    state_dir: &Path,
+    league: &str,
+    account_override: Option<&str>,
+) -> Result<LiveTabRefreshResult> {
+    let account = resolve_merchant_account(state_dir, league, account_override).ok_or_else(|| {
+        let cfg_p = craft_stash_config_path(state_dir, league);
+        anyhow::anyhow!(
+            "Merchant account is not configured. Set \"account\" in {} (e.g. {{\"account\":\"YourName#1234\"}}) or ensure reprice_sheet.json has an \"account\" field.",
+            cfg_p.display()
+        )
+    })?;
+
+    let league_dir = league_dir_under(state_dir, league);
+    let rl_path = trade2_rate_limit_path(&league_dir);
+    let sheet_path = reprice_sheet_path(state_dir, league);
+    let prev_sheet = RepriceSheet::load(&sheet_path).ok();
+    let grid_override = CraftStashConfig::load_for_league(state_dir, league)
+        .map(|c| c.grid_override)
+        .unwrap_or_default();
+
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+
+    let search_url = format!(
+        "{TRADE2_BASE_URL}/api/trade2/search/poe2/{}",
+        url_encode_segment(league)
+    );
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut live_listings: Vec<LiveTradeListing> = Vec::new();
+
+    let mut run_batch = |body: &serde_json::Value| -> Result<(usize, usize)> {
+        let sjson = trade2_post_search(&agent, &rl_path, &search_url, body)?;
+        let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
+            return Ok((0, 0));
+        };
+        let total = sjson.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let all_ids: Vec<&str> = sjson
+            .get("result")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let returned_len = all_ids.len();
+
+        let fresh_ids: Vec<&str> = all_ids
+            .into_iter()
+            .filter(|id| seen_ids.insert((*id).to_string()))
+            .collect();
+
+        for chunk in fresh_ids.chunks(10) {
+            let fetch_url = format!(
+                "{TRADE2_BASE_URL}/api/trade2/fetch/{}?query={qid}&realm=poe2",
+                chunk.join(",")
+            );
+            let fjson = trade2_get_fetch(&agent, &rl_path, &fetch_url)?;
+            if let Some(arr) = fjson.get("result").and_then(|v| v.as_array()) {
+                for entry in arr {
+                    if let Some(parsed) = parse_live_trade_listing(entry) {
+                        live_listings.push(parsed);
+                    }
+                }
+            }
+        }
+        Ok((total, returned_len))
+    };
+
+    let broad_body = build_securable_search_payload(&account, None, "desc");
+    let (broad_total, broad_ret) = run_batch(&broad_body)?;
+
+    if broad_total > broad_ret {
+        for &(curr, min_val) in &[("divine", 1u32), ("chaos", 1u32), ("exalted", 1u32)] {
+            let q_desc = build_securable_search_payload(&account, Some((curr, min_val)), "desc");
+            let (band_total, band_ret) = run_batch(&q_desc)?;
+            if band_total > band_ret {
+                let q_asc = build_securable_search_payload(&account, Some((curr, min_val)), "asc");
+                let _ = run_batch(&q_asc)?;
+            }
+        }
+    }
+
+    let mut sheet = build_live_refreshed_sheet(
+        prev_sheet.as_ref(),
+        &account,
+        &live_listings,
+        &grid_override,
+        Utc::now(),
+    );
+    sheet
+        .save_atomic(&sheet_path)
+        .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+
+    let done_path = reprice_done_path(state_dir, league);
+    if let Ok(done) = DoneState::load(&done_path) {
+        sheet.merge_done_state(&done);
+    }
+
+    let tab_names = sheet.ordered_tabs();
+    let fetched = sheet.items.len();
+    Ok(LiveTabRefreshResult {
+        sheet,
+        account,
+        fetched,
+        total_live: broad_total.max(fetched),
+        tab_names,
+    })
 }

@@ -1169,6 +1169,84 @@ fn run_hud_worker(
                         }
                     }
                 }
+                WebCmd::RefreshLiveMerchantTabs => {
+                    if merchant_refresh_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let acct_hint = if let Ok(mut snap) = web_snap.lock() {
+                            snap.merchant_refreshing = true;
+                            snap.merchant_status = Some("Syncing live Trade2 tabs...".into());
+                            snap.oauth_username.clone()
+                        } else {
+                            None
+                        };
+                        let snap_bg = Arc::clone(&web_snap);
+                        let flag_bg = Arc::clone(&merchant_refresh_in_flight);
+                        let sdir_bg = state_dir.clone();
+                        let lg_bg = league.clone();
+                        let spawn_res = std::thread::Builder::new()
+                            .name("poe2-merchant-tabs-refresh".into())
+                            .spawn(move || {
+                                let _guard = AtomicFlagGuard {
+                                    flag: flag_bg,
+                                    value_on_drop: false,
+                                };
+                                // Prefer craft_stash_config.json / reprice_sheet.json first; only
+                                // pass OAuth username if neither is configured yet.
+                                let override_acct = if poe2_merchant::resolve_merchant_account(
+                                    &sdir_bg, &lg_bg, None,
+                                )
+                                .is_some()
+                                {
+                                    None
+                                } else {
+                                    acct_hint
+                                };
+                                let result = poe2_merchant::refresh_merchant_tabs_from_trade2(
+                                    &sdir_bg,
+                                    &lg_bg,
+                                    override_acct.as_deref(),
+                                );
+                                if let Ok(mut snap) = snap_bg.lock() {
+                                    snap.merchant_refreshing = false;
+                                    snap.merchant_seq = snap.merchant_seq.wrapping_add(1);
+                                    match result {
+                                        Ok(res) => {
+                                            let msg = format!(
+                                                "Live tabs synced: {} items across {} tabs",
+                                                res.fetched,
+                                                res.tab_names.len()
+                                            );
+                                            tracing::info!(
+                                                fetched = res.fetched,
+                                                tabs = res.tab_names.len(),
+                                                "Live Trade2 merchant tabs refreshed"
+                                            );
+                                            snap.merchant_status = Some(msg);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "Live Trade2 merchant tab refresh failed"
+                                            );
+                                            snap.merchant_status =
+                                                Some(format!("Tab sync failed: {e}"));
+                                        }
+                                    }
+                                }
+                            });
+                        if let Err(e) = spawn_res {
+                            tracing::warn!(error = %e, "failed to spawn merchant live tab refresh thread");
+                            merchant_refresh_in_flight.store(false, Ordering::Release);
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.merchant_refreshing = false;
+                                snap.merchant_status =
+                                    Some(format!("Tab sync thread error: {e}"));
+                            }
+                        }
+                    }
+                }
                 WebCmd::AngeLogin => {
                     if ange_login_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

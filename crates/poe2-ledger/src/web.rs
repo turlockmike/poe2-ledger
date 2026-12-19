@@ -114,6 +114,7 @@ pub enum WebCmd {
     FetchCraftLiveComps { no_cache: bool },
     MarkRepriceDone { id: String },
     RefreshMerchantSheet { force: bool },
+    RefreshLiveMerchantTabs,
     AngeLogin,
     AngeLogout,
     RefreshAngeSales { force: bool },

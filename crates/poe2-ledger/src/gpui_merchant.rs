@@ -89,6 +89,9 @@ impl MerchantUiState {
         if status.league_changed {
             self.selected_tab = None;
             self.selected_item_id = None;
+        } else if status.sheet_reloaded || status.done_reloaded {
+            self.cache
+                .reconcile_selection(&mut self.selected_tab, &mut self.selected_item_id);
         }
     }
 
@@ -472,22 +475,51 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                         ),
                 )
                 .child(
-                    poe_btn("merch-reload")
-                        .child("Reload Files")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let sd = this.state_dir.clone();
-                            let lg = this.snap.league.clone();
-                            let seq = this.snap.craft_stash_seq;
-                            let mseq = this.snap.merchant_seq;
-                            let aseq = this.snap.ange_seq;
-                            this.merchant_ui.ensure_loaded(&sd, &lg, mseq, true);
-                            this.merchant_ui.ensure_ange_loaded(&sd, &lg, aseq, true);
-                            this.merchant_ui
-                                .craft_stash
-                                .ensure_loaded(&sd, &lg, seq, true);
-                            this.show_toast("Reloaded merchant, Ange sales & craft stash files", GOLD);
-                            cx.notify();
-                        })),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            poe_btn("merch-refresh-live-tabs-btn")
+                                .child(if merch_refreshing {
+                                    "Syncing Tabs..."
+                                } else {
+                                    "Refresh Live Tabs"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.snap.merchant_refreshing {
+                                        return;
+                                    }
+                                    let _ = this.cmd_tx.send(WebCmd::RefreshLiveMerchantTabs);
+                                    this.show_toast(
+                                        "Refreshing live Merchant tabs from Trade2...",
+                                        GOLD,
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            poe_btn("merch-reload")
+                                .child("Reload Files")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let sd = this.state_dir.clone();
+                                    let lg = this.snap.league.clone();
+                                    let seq = this.snap.craft_stash_seq;
+                                    let mseq = this.snap.merchant_seq;
+                                    let aseq = this.snap.ange_seq;
+                                    this.merchant_ui.ensure_loaded(&sd, &lg, mseq, true);
+                                    this.merchant_ui.ensure_ange_loaded(&sd, &lg, aseq, true);
+                                    this.merchant_ui
+                                        .craft_stash
+                                        .ensure_loaded(&sd, &lg, seq, true);
+                                    this.show_toast(
+                                        "Reloaded merchant, Ange sales & craft stash files",
+                                        GOLD,
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         );
 

@@ -90,11 +90,13 @@ pub use poe2price::{
 };
 pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,
-    DEFAULT_POLL_COOLDOWN, DoneState, GridRect, MerchantCache, MerchantLoadStatus, PixelRect,
-    QUAD_GRID_DIM, RepriceAction, RepriceFilter, RepriceItem, RepriceSheet, RepriceTabMeta,
-    SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary, coord_compact, coord_label,
-    format_listable_price, is_quad_grid, item_cell_bounds, item_in_bounds, normalize_grid_dim,
-    ordered_tabs, tile_rect_in_canvas, tile_rect_in_grid, toggle_sheet_done_atomic,
+    DEFAULT_POLL_COOLDOWN, DoneState, GridRect, LiveTabRefreshResult, LiveTradeListing,
+    MerchantCache, MerchantLoadStatus, PixelRect, QUAD_GRID_DIM, RepriceAction, RepriceFilter,
+    RepriceItem, RepriceSheet, RepriceTabMeta, SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary,
+    build_live_refreshed_sheet, coord_compact, coord_label, format_listable_price, is_quad_grid,
+    item_cell_bounds, item_in_bounds, normalize_grid_dim, ordered_tabs, parse_live_trade_listing,
+    refresh_merchant_tabs_from_trade2, resolve_merchant_account, tile_rect_in_canvas,
+    tile_rect_in_grid, toggle_sheet_done_atomic,
 };
 pub use trades::{
     DEFAULT_TRADES_POLL_COOLDOWN, TRADES_SCHEMA_VERSION, TradeDayGroup, TradeDisplayUnit,
@@ -1203,5 +1205,145 @@ mod tests {
         assert_eq!(format_listable_price(3.4, cpd), "3d");
         assert_eq!(format_listable_price(9.2, cpd), "9d");
         assert_eq!(format_listable_price(2.92, cpd), "3d");
+    }
+
+    #[test]
+    fn live_tab_refresh_replaces_renamed_tabs_and_reconciles_selected_tab() {
+        let tmp = TempDir::new("renamed-tabs");
+        let league = "Conquerors of Wraeclast";
+        let lg_dir = league_dir_under(&tmp.path, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // 1) Initial sheet has old tab names ("AI", "Helms", "divine+") and account field
+        let initial_json = r#"{
+            "schema_version": 1,
+            "at_utc": "2026-12-18T10:00:00Z",
+            "account": "TestMerchant#4242",
+            "tabs": {
+                "AI": { "name": "AI", "grid": 12, "total": 1, "cut": 1, "hold": 0, "raise": 0, "craft": 0 },
+                "Helms": { "name": "Helms", "grid": 12, "total": 1, "cut": 0, "hold": 1, "raise": 0, "craft": 0 },
+                "divine+": { "name": "divine+", "grid": 12, "total": 1, "cut": 0, "hold": 1, "raise": 0, "craft": 0 }
+            },
+            "items": [
+                {
+                    "id": "id-1", "name": "Agony Dome", "base": "Ancestral Tiara",
+                    "tab": "Helms", "x": 0, "y": 0, "w": 2, "h": 2,
+                    "current_price": "10d", "new_price": "8d", "action": "CUT",
+                    "reason": "Solver cut", "age_hours": 14.0
+                },
+                {
+                    "id": "id-2", "name": "Ghoul Road", "base": "Sekhema Sandals",
+                    "tab": "AI", "x": 2, "y": 0, "w": 2, "h": 2,
+                    "current_price": "5d", "new_price": "4d", "action": "CUT",
+                    "reason": "Slow 10h", "age_hours": 10.0
+                },
+                {
+                    "id": "id-sold", "name": "Gone Ring", "base": "Sapphire Ring",
+                    "tab": "divine+", "x": 4, "y": 0, "w": 1, "h": 1,
+                    "current_price": "6d", "new_price": "6d", "action": "HOLD",
+                    "reason": "Fresh", "age_hours": 1.0
+                }
+            ],
+            "done_ids": ["id-1", "id-2", "id-sold"]
+        }"#;
+        let sheet_p = reprice_sheet_path(&tmp.path, league);
+        std::fs::write(&sheet_p, initial_json).unwrap();
+
+        // Account resolves cleanly from reprice_sheet.json even when craft_stash_config.json is absent
+        assert_eq!(
+            resolve_merchant_account(&tmp.path, league, None).as_deref(),
+            Some("TestMerchant#4242")
+        );
+
+        let mut cache = MerchantCache::with_cooldown(Duration::from_secs(60));
+        cache.ensure_loaded(&tmp.path, league, true);
+        let mut selected_tab = Some("AI".to_string());
+        let mut selected_item = Some("id-2".to_string());
+        cache.reconcile_selection(&mut selected_tab, &mut selected_item);
+        assert_eq!(selected_tab.as_deref(), Some("AI"));
+        assert_eq!(selected_item.as_deref(), Some("id-2"));
+
+        // 2) Live Trade2 response returns SAME listing IDs under renamed tabs + a Wisdom item (excluded)
+        let raw_live = [
+            serde_json::json!({
+                "id": "id-1",
+                "item": { "id": "id-1", "name": "Agony Dome", "baseType": "Ancestral Tiara", "w": 2, "h": 2 },
+                "listing": {
+                    "indexed": "2026-12-19T06:00:00Z",
+                    "price": { "amount": 10, "currency": "divine" },
+                    "stash": { "name": "Tiaras", "x": 0, "y": 0 }
+                }
+            }),
+            serde_json::json!({
+                "id": "id-2",
+                "item": { "id": "id-2", "name": "Ghoul Road", "baseType": "Sekhema Sandals", "w": 2, "h": 2 },
+                "listing": {
+                    "indexed": "2026-12-19T12:00:00Z",
+                    "price": { "amount": 4, "currency": "divine" },
+                    "stash": { "name": "Vault", "x": 8, "y": 6 }
+                }
+            }),
+            serde_json::json!({
+                "id": "id-wisdom",
+                "item": { "id": "id-wisdom", "name": "Craft Base", "baseType": "Sekhema Sandals", "w": 2, "h": 2 },
+                "listing": {
+                    "indexed": "2026-12-19T12:00:00Z",
+                    "price": { "amount": 999, "currency": "wisdom" },
+                    "stash": { "name": "CraftBases", "x": 0, "y": 0 }
+                }
+            }),
+        ];
+        let parsed_live: Vec<LiveTradeListing> = raw_live
+            .iter()
+            .filter_map(parse_live_trade_listing)
+            .collect();
+        assert_eq!(parsed_live.len(), 3);
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-19T16:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let refreshed = build_live_refreshed_sheet(
+            cache.sheet(),
+            "TestMerchant#4242",
+            &parsed_live,
+            &HashMap::new(),
+            now,
+        );
+
+        // Old renamed tabs ("AI", "Helms", "divine+") and sold/wisdom items must be completely gone!
+        assert_eq!(refreshed.tabs.len(), 2);
+        assert!(refreshed.tabs.contains_key("Tiaras"));
+        assert!(refreshed.tabs.contains_key("Vault"));
+        assert!(!refreshed.tabs.contains_key("AI"));
+        assert!(!refreshed.tabs.contains_key("Helms"));
+        assert!(!refreshed.tabs.contains_key("divine+"));
+        assert!(!refreshed.tabs.contains_key("CraftBases"));
+        assert_eq!(refreshed.items.len(), 2);
+        assert_eq!(refreshed.account.as_deref(), Some("TestMerchant#4242"));
+
+        // id-1 kept same price (10d) -> preserves prior CUT + done flag, updated to new tab "Tiaras"
+        let it1 = refreshed.items.iter().find(|i| i.id == "id-1").unwrap();
+        assert_eq!(it1.tab, "Tiaras");
+        assert_eq!(it1.parsed_action(), RepriceAction::Cut);
+        assert_eq!(it1.new_price, "8d");
+        // id-2 was repriced 5d -> 4d -> reset to fresh HOLD, moved to "Vault" (8, 6), dropped from done_ids
+        let it2 = refreshed.items.iter().find(|i| i.id == "id-2").unwrap();
+        assert_eq!(it2.tab, "Vault");
+        assert_eq!((it2.x, it2.y), (8, 6));
+        assert_eq!(it2.parsed_action(), RepriceAction::Hold);
+        assert_eq!(it2.current_price, "4d");
+        assert_eq!(refreshed.done_ids, vec!["id-1".to_string()]);
+
+        // 3) Save atomically, reload MerchantCache, and verify stale selected_tab ("AI") falls back cleanly!
+        refreshed.save_atomic(&sheet_p).unwrap();
+        let st = cache.ensure_loaded(&tmp.path, league, true);
+        assert!(st.sheet_reloaded);
+        cache.reconcile_selection(&mut selected_tab, &mut selected_item);
+        assert_ne!(selected_tab.as_deref(), Some("AI"));
+        assert!(
+            matches!(selected_tab.as_deref(), Some("Tiaras") | Some("Vault")),
+            "expected fallback to a live renamed tab, got {selected_tab:?}"
+        );
+        assert_eq!(selected_item, None);
     }
 }

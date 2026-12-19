@@ -500,6 +500,7 @@ mod tests {
         RepriceSheet {
             schema_version: None,
             at_utc: "2026-12-18T06:00:00Z".into(),
+            account: None,
             grid_rect: None,
             tabs,
             items: vec![

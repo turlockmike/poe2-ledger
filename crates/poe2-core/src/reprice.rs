@@ -592,6 +592,7 @@ pub fn evaluate_merchant_entries(
     RepriceSheet {
         schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
         at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        account: None,
         grid_rect: None,
         tabs,
         items,
@@ -601,10 +602,13 @@ pub fn evaluate_merchant_entries(
 
 /// Shared end-to-end native runner for BOTH `pcb merchant --refresh` and the GPUI
 /// **"Refresh Merchant"** button:
-/// 1. Reads account & grid overrides from `craft_stash_config.json` (or `--account` override).
-/// 2. Queries Trade2 `status: securable` Merchant Tab listings (excluding `wisdom`), reusing
-///    disk-backed `merchant_item_cache.json` so unchanged listing IDs skip `/api/trade2/fetch`
-///    (or reads offline when `opts.from_cache_only` is true).
+/// 1. Reads account & grid overrides from `craft_stash_config.json` (falling back to
+///    `reprice_sheet.json`'s `account` field or `--account` override).
+/// 2. Queries Trade2 `status: securable` Merchant Tab listings (excluding `wisdom`). Live scans
+///    always fetch fresh `/api/trade2/fetch` payloads (never serving stale tab names, coordinates,
+///    or prices from `merchant_item_cache.json` since Trade2 listing IDs do not change when a
+///    player renames a merchant stash tab), then atomically persist the fresh live snapshot into
+///    `merchant_item_cache.json` for offline `--from-cache` re-evaluation.
 /// 3. Evaluates all listings in parallel across up to 8 threads via `CraftSolverEngine`
 ///    (`eval_trees_1_0.bin`, `poe2db_1_0.json`, and cached `poe.ninja` `SolverPrices`).
 /// 4. Applies PoE2 1.0 repricing rules (including the `age_h < 12.0` HOLD cap), auto-detects
@@ -623,37 +627,22 @@ fn load_merchant_item_cache(
     from_cache_only: bool,
     force_rescan: bool,
 ) -> HashMap<String, TradeMerchantEntry> {
-    if force_rescan && !from_cache_only {
-        eprintln!("[merchant] --force enabled: bypassing merchant_item_cache.json for full clean re-fetch");
+    if !from_cache_only {
+        if force_rescan {
+            eprintln!("[merchant] --force enabled: bypassing merchant_item_cache.json for full clean re-fetch");
+        }
+        // Always bypass listing-ID cache on live refreshes: renaming a Merchant Stash Tab in-game
+        // (or moving/repricing items in place) preserves the Trade2 listing ID, so reusing cached
+        // entries would freeze old tab names, coordinates, and prices.
         return HashMap::new();
     }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
     if let Ok(file) = serde_json::from_str::<MerchantItemCacheFile>(&raw) {
-        if file.schema_version == MERCHANT_ITEM_CACHE_SCHEMA_VERSION {
-            let mut entries = file.entries;
-            if !from_cache_only {
-                entries.retain(|_, e| !poe2_merchant::is_corrupted_item_text(&e.item_text));
-            }
-            return entries;
-        }
-        if from_cache_only {
-            return file.entries;
-        }
-        eprintln!(
-            "[merchant] invalidating stale merchant_item_cache.json (schema v{} != v{}) for clean re-fetch",
-            file.schema_version, MERCHANT_ITEM_CACHE_SCHEMA_VERSION
-        );
-        return HashMap::new();
+        return file.entries;
     }
-    if from_cache_only {
-        return serde_json::from_str(&raw).unwrap_or_default();
-    }
-    eprintln!(
-        "[merchant] invalidating legacy v1 merchant_item_cache.json for clean Trade2 mod-flag re-fetch"
-    );
-    HashMap::new()
+    serde_json::from_str(&raw).unwrap_or_default()
 }
 
 pub fn run_merchant_reprice_scan(
@@ -663,10 +652,12 @@ pub fn run_merchant_reprice_scan(
     let cfg_path = craft_stash_config_path(&opts.state_dir, &opts.league);
     let mut cfg = CraftStashConfig::load(&cfg_path).unwrap_or_default();
 
-    if let Some(ref acct) = opts.account_override
-        && !acct.trim().is_empty()
-    {
-        cfg.account = acct.trim().to_string();
+    if let Some(acct) = poe2_merchant::resolve_merchant_account(
+        &opts.state_dir,
+        &opts.league,
+        opts.account_override.as_deref(),
+    ) {
+        cfg.account = acct;
     }
 
     if !cfg.is_configured() {
@@ -750,6 +741,7 @@ pub fn run_merchant_reprice_scan(
     engine.set_prices(solver_prices_from_book(&book));
 
     let mut sheet = evaluate_merchant_entries(entries, &cfg.grid_override, &engine, Utc::now());
+    sheet.account = Some(cfg.account.clone());
 
     let sheet_path = reprice_sheet_path(&opts.state_dir, &opts.league);
     sheet
@@ -927,6 +919,7 @@ mod tests {
         RepriceSheet {
             schema_version: None,
             at_utc: "2026-12-17T09:00:00Z".into(),
+            account: None,
             grid_rect: None,
             tabs,
             items: vec![
@@ -1307,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn merchant_force_rescan_bypasses_listing_id_cache() {
+    fn merchant_live_refresh_bypasses_listing_id_cache_so_renamed_tabs_refresh() {
         let dir = std::env::temp_dir().join(format!(
             "poe2_merchant_force_test_{}",
             std::process::id()
@@ -1318,7 +1311,7 @@ mod tests {
         let mut entries = HashMap::new();
         entries.insert(
             "m-1".into(),
-            make_merchant_entry("m-1", "Boots", 0, 0, 2.0, "divine", "2026-01-01T00:00:00Z"),
+            make_merchant_entry("m-1", "AI", 0, 0, 2.0, "divine", "2026-01-01T00:00:00Z"),
         );
         let file = MerchantItemCacheFile {
             schema_version: MERCHANT_ITEM_CACHE_SCHEMA_VERSION,
@@ -1326,7 +1319,14 @@ mod tests {
         };
         std::fs::write(&cache_path, serde_json::to_vec(&file).unwrap()).unwrap();
 
-        assert_eq!(load_merchant_item_cache(&cache_path, false, false).len(), 1);
+        // Offline --from-cache mode loads disk cache cleanly
+        assert_eq!(load_merchant_item_cache(&cache_path, true, false).len(), 1);
+        // Live refresh (both normal and --force) must bypass stale listing-ID cache so
+        // renamed tabs, moved items, and reprices always fetch fresh Trade2 metadata.
+        assert!(
+            load_merchant_item_cache(&cache_path, false, false).is_empty(),
+            "live refresh must bypass merchant_item_cache.json so renamed tabs update"
+        );
         assert!(
             load_merchant_item_cache(&cache_path, false, true).is_empty(),
             "force_rescan=true must bypass merchant_item_cache.json"
