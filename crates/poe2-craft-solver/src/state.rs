@@ -57,6 +57,13 @@ pub const FAM_PCT_EV_ES: u8 = 47;
 pub const FAM_PCT_AR_EV: u8 = 48;
 pub const FAM_PCT_AR_EV_ES: u8 = 49;
 pub const FAM_ES_RECHARGE: u8 = 50;
+pub const FAM_HIDE1_VEIL: u8 = 51; // i1+ Forgemark Veil (Scarlet/Vermilion/Crimson/Bloodstone)
+pub const FAM_DESEC_VEIL_ANC_S: u8 = 52; // Ancient Desecration Suffix Veil (min_ilvl 40)
+pub const FAM_DESEC_VEIL_ANC_P: u8 = 53; // Ancient Desecration Prefix Veil (min_ilvl 40)
+pub const FAM_SEVIRA_VEIL: u8 = 54; // Bloodvial of Sevira Veil (Amulet/Belt)
+pub const FAM_LORD_ULAMAN_VEIL: u8 = 55; // Omen of the Sovereign (Ulaman) Desecration Veil
+pub const FAM_LORD_AMANAMU_VEIL: u8 = 56; // Omen of the Liege (Amanamu) Desecration Veil
+pub const FAM_LORD_KURGAL_VEIL: u8 = 57; // Omen of the Blackblooded (Kurgal) Desecration Veil
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -1012,6 +1019,10 @@ pub struct ItemMeta {
     /// `Astrid's Creativity` or an "additional crafted modifier" mod is present; `0` means `1`).
     #[serde(default)]
     pub crafted_mod_cap: u8,
+    /// Bitmask of explicit non-crafted elemental resistances present on the parsed root item:
+    /// bits `0..=2` = Fire/Cold/Lightning present; bits `4..=6` = Fire/Cold/Lightning unfractured.
+    #[serde(default)]
+    pub explicit_ele_mask: u8,
 }
 
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.

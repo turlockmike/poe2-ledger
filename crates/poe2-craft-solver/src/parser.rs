@@ -2330,11 +2330,14 @@ pub fn parsed_mod_to_token(
     {
         val = 60;
         ("Horror".to_string(), 1)
-    } else if low.contains("cannot be frozen")
-        || low.contains("immune to chill")
-        || low.contains("skill reservation efficiency")
-    {
-        val = 0;
+    } else if low.contains("cannot be frozen") {
+        val = 2;
+        ("Eldra_S".to_string(), 65)
+    } else if low.contains("immune to chill") {
+        val = 1;
+        ("Eldra_S".to_string(), 65)
+    } else if low.contains("skill reservation efficiency") {
+        val = 2;
         ("Eldra_S".to_string(), 65)
     } else if low.contains("mana cost efficiency") && !low.contains("reduced") {
         if slot_key_to_id(slot_key) == SLOT_RING {
@@ -3298,6 +3301,46 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             .any(|m| m.text.to_ascii_lowercase().contains("additional crafted modifier"));
     let crafted_mod_cap = if has_extra_crafted_cap { 2 } else { 1 };
 
+    // Track explicit non-crafted single-element Fire/Cold/Lightning resistances for PoE2 1.0 Fluxes:
+    // bits 0..=2 = Fire/Cold/Lightning present; bits 4..=6 = unfractured Fire/Cold/Lightning present.
+    let mut explicit_ele_mask = 0u8;
+    for m in &it.mods {
+        if m.crafted {
+            continue;
+        }
+        let low = m.text.to_ascii_lowercase();
+        if low.contains("minion") || !low.contains("resistance") {
+            continue;
+        }
+        let unfrac = !m.fractured && !m.desecrated && !low.contains("veiled");
+        let is_all = low.contains("all elemental resistance");
+        if is_all {
+            explicit_ele_mask |= 0b0000_0111;
+            continue;
+        }
+        let has_fire = low.contains("fire resistance") || low.contains("fire and ");
+        let has_cold = low.contains("cold resistance") || low.contains("cold and ");
+        let has_light = low.contains("lightning resistance") || low.contains("lightning and ");
+        if has_fire {
+            explicit_ele_mask |= 1 << 0;
+            if unfrac && !low.contains("chaos") {
+                explicit_ele_mask |= 1 << 4;
+            }
+        }
+        if has_cold {
+            explicit_ele_mask |= 1 << 1;
+            if unfrac && !low.contains("chaos") {
+                explicit_ele_mask |= 1 << 5;
+            }
+        }
+        if has_light {
+            explicit_ele_mask |= 1 << 2;
+            if unfrac && !low.contains("chaos") {
+                explicit_ele_mask |= 1 << 6;
+            }
+        }
+    }
+
     let meta = ItemMeta {
         slot_id,
         base_es,
@@ -3331,6 +3374,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             .max(crate::gbdt::N_BASE_FEATURES as u16),
         fractured_item: it.fractured_item,
         crafted_mod_cap,
+        explicit_ele_mask,
     };
     (state, meta)
 }
@@ -3405,6 +3449,18 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
                 ("Bloodvial of Eldra".into(), "66.7% CBF".into())
             }
         }
+        "HIDE_1" | "HIDE_S_1" => {
+            let nm = if low.contains("vermilion") {
+                "Vermilion Gold"
+            } else if low.contains("crimson") {
+                "Crimson Iron"
+            } else if low.contains("bloodstone") {
+                "Raw Bloodstone"
+            } else {
+                "Scarlet Hide"
+            };
+            (nm.into(), "VEIL i1".into())
+        }
         "HIDE_35" | "HIDE_S_35" => {
             let nm = if low.contains("auric") {
                 "Auric Gold"
@@ -3462,23 +3518,49 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+2/+3 ATTACK".into()),
         "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+2/+3 SPELL".into()),
         "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
-        "RIB_P" | "RIB_S" => {
-            let bone = if low.contains("collarbone") {
-                "Preserved Collarbone"
-            } else if low.contains("jawbone") {
-                "Preserved Jawbone"
+        "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P" | "GNAWED_RIB_S" => {
+            let tier = if k.starts_with("ANCIENT_") || low.contains("ancient") {
+                "Ancient"
+            } else if k.starts_with("GNAWED_") || low.contains("gnawed") {
+                "Gnawed"
             } else {
-                "Preserved Rib"
+                "Preserved"
             };
+            let bone_part = if low.contains("collarbone") {
+                "Collarbone"
+            } else if low.contains("jawbone") {
+                "Jawbone"
+            } else if low.contains("cranium") {
+                "Cranium"
+            } else {
+                "Rib"
+            };
+            let bone = format!("{tier} {bone_part}");
             let badge = if low.contains("no omen") {
                 "NO OMEN"
-            } else if k == "RIB_P" {
+            } else if k.ends_with("_P") {
                 "SINISTRAL"
             } else {
                 "DEXTRAL"
             };
-            (bone.into(), badge.into())
+            (bone, badge.into())
         }
+        "LORD_DESEC" => {
+            let nm = if low.contains("sovereign") {
+                "Omen of the Sovereign"
+            } else if low.contains("liege") {
+                "Omen of the Liege"
+            } else {
+                "Omen of the Blackblooded"
+            };
+            (nm.into(), "ABYSS LORD".into())
+        }
+        "VOID_FLUX" => ("Void Flux".into(), "→ CHAOS RES".into()),
+        "BLAZING_FLUX" => ("Blazing Flux".into(), "→ FIRE RES".into()),
+        "CHILLING_FLUX" => ("Chilling Flux".into(), "→ COLD RES".into()),
+        "CRACKLING_FLUX" => ("Crackling Flux".into(), "→ LIGHT RES".into()),
+        "ANNUL_P" => ("Sinistral Annul".into(), "PREFIX".into()),
+        "ANNUL_S" => ("Dextral Annul".into(), "SUFFIX".into()),
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" => {
             let nm = if k.contains('2') {
                 if low.contains("perfect") {
@@ -3790,7 +3872,7 @@ pub fn build_visual_plan(
         let mut t_mode = "remove".to_string();
 
         match k {
-            "HIDE_35" | "HIDE_50" => {
+            "HIDE_1" | "HIDE_35" | "HIDE_50" => {
                 if let Some(tgt) = pick_worst(&p_slots) {
                     t_id = tgt.id.clone();
                     t_txt = if tgt.tier.is_empty() {
@@ -3800,7 +3882,7 @@ pub fn build_visual_plan(
                     };
                 }
             }
-            "ELDRA" | "HIDE_S_35" | "HIDE_S_50" => {
+            "ELDRA" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => {
                 if let Some(tgt) = pick_worst(&s_slots) {
                     t_id = tgt.id.clone();
                     t_txt = if tgt.tier.is_empty() {
@@ -3833,17 +3915,28 @@ pub fn build_visual_plan(
                     t_txt = format!("{} (Desecrated)", tgt.text);
                 }
             }
-            "ERASURE_P" | "ERASURE_S" => {
+            "ERASURE_P" | "ERASURE_S" | "ANNUL_P" | "ANNUL_S" => {
                 t_mode = "random".to_string();
-                t_id = if k == "ERASURE_P" { "RAND_P" } else { "RAND_S" }.to_string();
-                t_txt = if k == "ERASURE_P" {
+                let is_p = k == "ERASURE_P" || k == "ANNUL_P";
+                t_id = if is_p { "RAND_P" } else { "RAND_S" }.to_string();
+                t_txt = if is_p {
                     "1 random Prefix"
                 } else {
                     "1 random Suffix"
                 }
                 .to_string();
             }
-            "EXALT_P" | "EXALT_P2" | "CATALYSE_P" | "RIB_P" => {
+            "VOID_FLUX" | "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX" => {
+                t_mode = "random".to_string();
+                t_id = "RAND_S".to_string();
+                t_txt = match k {
+                    "VOID_FLUX" => "1 explicit Ele Res → Chaos Res (same tier)".to_string(),
+                    "BLAZING_FLUX" => "1 other Ele Res → Fire Res (same tier)".to_string(),
+                    "CHILLING_FLUX" => "1 other Ele Res → Cold Res (same tier)".to_string(),
+                    _ => "1 other Ele Res → Lightning Res (same tier)".to_string(),
+                };
+            }
+            "EXALT_P" | "EXALT_P2" | "CATALYSE_P" | "RIB_P" | "ANCIENT_RIB_P" | "GNAWED_RIB_P" => {
                 if let Some(open_p) = p_slots.iter().find(|x| x.empty) {
                     t_id = open_p.id.clone();
                     t_txt = "Open Prefix Slot".to_string();
@@ -3854,7 +3947,8 @@ pub fn build_visual_plan(
                     t_mode = "random".to_string();
                 }
             }
-            "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" => {
+            "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" | "ANCIENT_RIB_S" | "GNAWED_RIB_S"
+            | "LORD_DESEC" => {
                 if let Some(open_s) = s_slots.iter().find(|x| x.empty) {
                     t_id = open_s.id.clone();
                     t_txt = "Open Suffix Slot".to_string();
@@ -4045,7 +4139,7 @@ pub fn build_item_warnings(
         );
     }
     if cat == CAT_JEWEL {
-        warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark IS legal; Bloodvials, Desecration & Fracturing Orbs are NOT legal.".into());
+        warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark & Preserved Cranium Desecration ARE legal; Bloodvials & Fracturing Orbs are NOT legal.".into());
     }
     let has_ilvl1_horror = (0..(root.len as usize)).any(|i| {
         let m = root.mods[i];

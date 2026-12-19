@@ -125,10 +125,10 @@ pub fn format_history_terminal(
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "  {:>2}  {:<14}  {:<26}  {:<14}  {:>4}  {:>8}  {:<8}  {:<18}  {:>8}  {:>8}",
-        "#", "Time (UTC)", "Item", "Slot", "iLvl", "Sell", "Verdict", "Top Action", "EV", "Net"
+        "  {:>2}  {:<14}  {:<24}  {:<12}  {:>4}  {:>5}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
+        "#", "Time (UTC)", "Item", "Slot", "iLvl", "ES", "Eng/D/Src", "Sell", "Verdict", "Top Action", "EV", "Net", "Alt #2"
     );
-    let _ = writeln!(out, "  {}", "-".repeat(126));
+    let _ = writeln!(out, "  {}", "-".repeat(156));
 
     for (idx, rec) in records.iter().enumerate() {
         let title = {
@@ -153,26 +153,66 @@ pub fn format_history_terminal(
         } else {
             "Sell As-Is"
         };
+        let es_col = rec
+            .projected_es
+            .or(rec.observed_es)
+            .filter(|v| *v > 0.0)
+            .map(|v| format!("{:.0}", v.round()))
+            .unwrap_or_else(|| "-".to_string());
+        let eng_short = match rec.engine.as_str() {
+            "LiveSurface" => "LS",
+            "GBDT" => "GB",
+            "" => "-",
+            other => other,
+        };
+        let src_short = match rec.source.as_str() {
+            "desktop_ui" => "ui",
+            "pcb_advise" => "cli",
+            "hud" => "hud",
+            "" => "-",
+            other => other,
+        };
+        let depth_str = if rec.depth > 0 {
+            format!("d{}", rec.depth)
+        } else {
+            "d-".to_string()
+        };
+        let meta_col = format!("{eng_short}/{depth_str}/{src_short}");
+        let alt2_col = rec
+            .alternatives
+            .get(1)
+            .map(|a| {
+                let nm = if !a.short_action.is_empty() {
+                    a.short_action.as_str()
+                } else {
+                    a.action.as_str()
+                };
+                format!("{} {:.1}d", truncate_chars(nm, 11), a.ev_div)
+            })
+            .unwrap_or_else(|| "-".to_string());
 
         let _ = writeln!(
             out,
-            "  {:>2}  {:<14}  {:<26}  {:<14}  i{:<3}  {:>8}  {:<8}  {:<18}  {:>8}  {:>8}",
+            "  {:>2}  {:<14}  {:<24}  {:<12}  i{:<3}  {:>5}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
             idx + 1,
             compact_timestamp(&rec.timestamp_utc),
-            truncate_chars(&title, 26),
-            truncate_chars(&rec.slot_key, 14),
+            truncate_chars(&title, 24),
+            truncate_chars(&rec.slot_key, 12),
             rec.ilvl,
+            es_col,
+            truncate_chars(&meta_col, 11),
             fmt_div(rec.sell_div),
             truncate_chars(&verdict, 8),
-            truncate_chars(action, 18),
+            truncate_chars(action, 16),
             fmt_div(rec.top_ev_div),
             fmt_signed_div(rec.top_net_div),
+            truncate_chars(&alt2_col, 18),
         );
 
         if full {
             let _ = writeln!(
                 out,
-                "      Action: {} | Cost: {} | Rarity: {} | Hash: {}",
+                "      Action: {} | Cost: {} | Rarity: {} | Engine: {} (d{}, {:.1}ms, src={}) | Hash: {}",
                 if rec.top_action.is_empty() {
                     action
                 } else {
@@ -184,6 +224,18 @@ pub fn format_history_terminal(
                 } else {
                     rec.rarity.as_str()
                 },
+                if rec.engine.is_empty() {
+                    "-"
+                } else {
+                    rec.engine.as_str()
+                },
+                rec.depth,
+                rec.elapsed_ms,
+                if rec.source.is_empty() {
+                    "-"
+                } else {
+                    rec.source.as_str()
+                },
                 if rec.hash.is_empty() {
                     "-"
                 } else {
@@ -192,6 +244,12 @@ pub fn format_history_terminal(
             );
             if !rec.click_target.trim().is_empty() {
                 let _ = writeln!(out, "      Target: {}", rec.click_target.trim());
+            }
+            if !rec.plan_steps.is_empty() {
+                let _ = writeln!(out, "      Plan:   {}", rec.plan_steps.join(" -> "));
+            }
+            if !rec.warnings.is_empty() {
+                let _ = writeln!(out, "      Warn:   {}", rec.warnings.join(" | "));
             }
             if !rec.raw_text.trim().is_empty() {
                 let _ = writeln!(out, "      Raw Item:");
@@ -250,7 +308,12 @@ mod tests {
                 "P3: Open Prefix".into()
             },
             vendor_for_gold: vendor,
+            source: "desktop_ui".into(),
+            engine: "LiveSurface".into(),
+            depth: 3,
+            projected_es: Some(240.0),
             raw_text: raw,
+            ..Default::default()
         }
     }
 

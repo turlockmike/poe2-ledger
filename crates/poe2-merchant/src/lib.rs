@@ -33,8 +33,8 @@ pub use craft_stash::{
 };
 
 pub use history::{
-    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
-    read_history_tail,
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
+    hash_item_text, is_craftable_clipboard_item, read_history_tail,
 };
 pub use live_comps::{
     BuiltLiveCompQuery, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
@@ -634,6 +634,7 @@ mod tests {
                 click_target: "P3: Open Prefix".into(),
                 vendor_for_gold: false,
                 raw_text: format!("Rarity: Rare\n{name}\n{base}"),
+                ..Default::default()
             }
         };
 

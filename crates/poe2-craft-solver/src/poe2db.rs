@@ -865,8 +865,18 @@ impl Poe2Db {
         let (s44, _, _) = self.build_suffix_entries(slot_key, 44, ilvl);
         let (s50, _, _) = self.build_suffix_entries(slot_key, 50, ilvl);
         let (s70, _, _) = self.build_suffix_entries(slot_key, 70, ilvl);
-        let desec_p = self.build_desecrated_entries(slot_key, 0, ilvl);
-        let desec_s = self.build_desecrated_entries(slot_key, 1, ilvl);
+        let desec_p = self.build_desecrated_entries(slot_key, 0, ilvl, None);
+        let desec_s = self.build_desecrated_entries(slot_key, 1, ilvl, None);
+        let desec_p_lords = [
+            self.build_desecrated_entries(slot_key, 0, ilvl, Some("ulaman")),
+            self.build_desecrated_entries(slot_key, 0, ilvl, Some("amanamu")),
+            self.build_desecrated_entries(slot_key, 0, ilvl, Some("kurgal")),
+        ];
+        let desec_s_lords = [
+            self.build_desecrated_entries(slot_key, 1, ilvl, Some("ulaman")),
+            self.build_desecrated_entries(slot_key, 1, ilvl, Some("amanamu")),
+            self.build_desecrated_entries(slot_key, 1, ilvl, Some("kurgal")),
+        ];
         let caps = self.build_slot_capabilities(slot_key);
         let tier_table = self.build_tier_table(slot_key);
 
@@ -888,6 +898,8 @@ impl Poe2Db {
                 s0_tot_weight: s0_tot,
                 desec_p,
                 desec_s,
+                desec_p_lords,
+                desec_s_lords,
                 caps,
                 tier_table,
             },
@@ -895,7 +907,13 @@ impl Poe2Db {
         )
     }
 
-    fn build_desecrated_entries(&self, slot_key: &str, side: u8, max_ilvl: u8) -> Vec<PoolEntry> {
+    fn build_desecrated_entries(
+        &self,
+        slot_key: &str,
+        side: u8,
+        max_ilvl: u8,
+        lord_filter: Option<&str>,
+    ) -> Vec<PoolEntry> {
         let Some(slot) = self.slots.get(slot_key) else {
             return Vec::new();
         };
@@ -909,6 +927,11 @@ impl Poe2Db {
         }
         let mut buckets: HashMap<(u8, u8), (u64, u64, u64)> = HashMap::new();
         for m in src {
+            if let Some(lf) = lord_filter
+                && !m.lord.to_ascii_lowercase().contains(lf)
+            {
+                continue;
+            }
             let mi = if m.ilvl > 0 { m.ilvl } else { 65 };
             if mi > max_ilvl {
                 continue;
@@ -1061,58 +1084,104 @@ impl Poe2Db {
         });
         caps.essences = essences;
 
-        // 3. Bloodmarks straight from poe2db `bloodmark` table
-        if !slot.bloodmark.is_empty() {
-            let n = slot.bloodmark.len();
-            caps.bloodmark_count = n.min(255) as u8;
-            let raw_min = slot
-                .bloodmark
-                .iter()
-                .map(|b| b.ilvl)
-                .filter(|&v| v > 0)
-                .min()
-                .unwrap_or(65);
-            // PoE2 1.0: Bloodvial of Sevira (Belts) requires ilvl 75+; Eldra/Rithva/Komaki require 65+
-            caps.bloodmark_min_ilvl = if slot_id == SLOT_BELT {
-                raw_min.max(75)
-            } else {
-                raw_min.max(65)
+        // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0 slot pools:
+        //    Eldra = Helmet/Body/Gloves/Boots ONLY; Komaki = Weapons excl. Sceptre/Quiver;
+        //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
+        let bloodmark_allowed = !matches!(
+            slot_id,
+            SLOT_FOCUS | SLOT_SHIELD | SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL
+        );
+        if bloodmark_allowed && !slot.bloodmark.is_empty() {
+            let build_bm_outcomes = |entries: &[&BloodmarkMod], min_floor: u8| -> (u8, u8, Vec<(f64, u64)>) {
+                if entries.is_empty() {
+                    return (0, 0, Vec::new());
+                }
+                let n = entries.len();
+                let raw_min = entries
+                    .iter()
+                    .map(|b| b.ilvl)
+                    .filter(|&v| v > 0)
+                    .min()
+                    .unwrap_or(65);
+                let min_ilvl = raw_min.max(min_floor);
+                let mut counts: HashMap<u64, usize> = HashMap::new();
+                for bm in entries {
+                    let low = bm.text.to_ascii_lowercase();
+                    let mid = extract_midpoint_int(&bm.text);
+                    let tok = if low.contains("grants skill: decompose") {
+                        pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)
+                    } else if low.contains("cannot be frozen") {
+                        pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
+                    } else if low.contains("immune to chill") {
+                        pack_mod(1, FAM_ELDRA_S, 1, 65, 1, FLG_FRAC)
+                    } else if low.contains("skill reservation efficiency")
+                        || low.contains("grants skill:")
+                    {
+                        pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
+                    } else if low.contains("corrupted blood") {
+                        pack_mod(1, FAM_DESEC_CB, 1, 65, 0, FLG_FRAC)
+                    } else if low.contains("charm slot") {
+                        pack_mod(1, FAM_CHARM_SLOTS, 1, 65, mid.max(1), FLG_FRAC)
+                    } else {
+                        let (cfam, cval) =
+                            classify_universal_mod(1, &low, &bm.family, 1, mid, slot_key);
+                        let fid = family_name_to_id(cfam).unwrap_or(FAM_ELDRA_DECOMP);
+                        if fid == FAM_DEAD_S {
+                            pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)
+                        } else {
+                            pack_mod(1, fid, 1, 65, cval, FLG_FRAC)
+                        }
+                    };
+                    *counts.entry(tok).or_insert(0) += 1;
+                }
+                let inv = 1.0 / (n as f64);
+                let mut outcomes: Vec<(f64, u64)> = counts
+                    .into_iter()
+                    .map(|(tok, c)| ((c as f64) * inv, tok))
+                    .collect();
+                outcomes.sort_by_key(|&(_, tok)| tok);
+                (n.min(255) as u8, min_ilvl, outcomes)
             };
 
-            let mut counts: HashMap<u64, usize> = HashMap::new();
-            for bm in &slot.bloodmark {
-                let low = bm.text.to_ascii_lowercase();
-                let mid = extract_midpoint_int(&bm.text);
-                let tok = if low.contains("grants skill: decompose") {
-                    pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)
-                } else if low.contains("cannot be frozen")
-                    || low.contains("immune to chill")
-                    || low.contains("skill reservation efficiency")
-                    || low.contains("grants skill:")
-                {
-                    pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC)
-                } else if low.contains("corrupted blood") {
-                    pack_mod(1, FAM_DESEC_CB, 1, 65, 0, FLG_FRAC)
-                } else if low.contains("charm slot") {
-                    pack_mod(1, FAM_CHARM_SLOTS, 1, 65, mid.max(1), FLG_FRAC)
-                } else {
-                    let (cfam, cval) = classify_universal_mod(1, &low, &bm.family, 1, mid, slot_key);
-                    let fid = family_name_to_id(cfam).unwrap_or(FAM_ELDRA_DECOMP);
-                    if fid == FAM_DEAD_S {
-                        pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)
-                    } else {
-                        pack_mod(1, fid, 1, 65, cval, FLG_FRAC)
-                    }
-                };
-                *counts.entry(tok).or_insert(0) += 1;
+            if slot_id == SLOT_AMULET {
+                // Amulet supports BOTH Bloodvial of Rithva (`conquerors_maraketh_mod`)
+                // AND Bloodvial of Sevira (`conquerors_vampire_mod`)!
+                let rithva_entries: Vec<&BloodmarkMod> = slot
+                    .bloodmark
+                    .iter()
+                    .filter(|b| {
+                        b.tags.is_empty()
+                            || b.tags
+                                .iter()
+                                .any(|t| t.eq_ignore_ascii_case("conquerors_maraketh_mod"))
+                    })
+                    .collect();
+                let sevira_entries: Vec<&BloodmarkMod> = slot
+                    .bloodmark
+                    .iter()
+                    .filter(|b| {
+                        b.tags
+                            .iter()
+                            .any(|t| t.eq_ignore_ascii_case("conquerors_vampire_mod"))
+                    })
+                    .collect();
+                let (rc, rm, ro) = build_bm_outcomes(&rithva_entries, 65);
+                caps.bloodmark_count = rc;
+                caps.bloodmark_min_ilvl = rm;
+                caps.bloodmark_outcomes = ro;
+                let (sc, sm, so) = build_bm_outcomes(&sevira_entries, 65);
+                caps.sevira_bloodmark_count = sc;
+                caps.sevira_bloodmark_min_ilvl = sm;
+                caps.sevira_bloodmark_outcomes = so;
+            } else {
+                let all_entries: Vec<&BloodmarkMod> = slot.bloodmark.iter().collect();
+                // PoE2 1.0: Bloodvial of Sevira (Belts) requires ilvl 75+; Eldra/Rithva/Komaki require 65+
+                let min_floor = if slot_id == SLOT_BELT { 75 } else { 65 };
+                let (c, m, o) = build_bm_outcomes(&all_entries, min_floor);
+                caps.bloodmark_count = c;
+                caps.bloodmark_min_ilvl = m;
+                caps.bloodmark_outcomes = o;
             }
-            let inv = 1.0 / (n as f64);
-            let mut outcomes: Vec<(f64, u64)> = counts
-                .into_iter()
-                .map(|(tok, c)| ((c as f64) * inv, tok))
-                .collect();
-            outcomes.sort_by_key(|&(_, tok)| tok);
-            caps.bloodmark_outcomes = outcomes;
         }
 
         caps

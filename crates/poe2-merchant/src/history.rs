@@ -11,13 +11,123 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Current JSONL record schema version written to `craft_history.jsonl`.
-pub const CRAFT_HISTORY_SCHEMA_VERSION: u32 = 1;
+pub const CRAFT_HISTORY_SCHEMA_VERSION: u32 = 2;
 
 const FNV1A_64_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV1A_64_PRIME: u64 = 0x00000100000001b3;
 const TAIL_CHECK_BYTES: u64 = 64 * 1024;
 
-/// One persisted Craft Lab item evaluation entry in `craft_history.jsonl`.
+/// Non-craftable PoE2 `Item Class:` values (case-insensitive) excluded from Craft Lab
+/// auto-solving and `craft_history.jsonl` telemetry.
+const NON_CRAFTABLE_ITEM_CLASSES: &[&str] = &[
+    "stackable currency",
+    "currency",
+    "waystones",
+    "waystone",
+    "maps",
+    "map",
+    "tablets",
+    "tablet",
+    "precursor tablets",
+    "precursor tablet",
+    "omen",
+    "omens",
+    "soul cores",
+    "soul core",
+    "runes",
+    "rune",
+    "augments",
+    "idols",
+    "skill gems",
+    "support gems",
+    "meta gems",
+    "uncut skill gems",
+    "uncut support gems",
+    "uncut spirit gems",
+    "quest items",
+    "divination cards",
+    "expedition logbooks",
+    "trial coins",
+    "inscribed ultimatums",
+    "pinnacle keys",
+    "map fragments",
+];
+
+/// Return `true` iff raw PoE2 clipboard text (`Ctrl+C` / `Ctrl+Alt+C`) represents a craftable
+/// equipment/jewel item rather than currency, gems, maps, waystones, tablets, omens, runes, etc.
+pub fn is_craftable_clipboard_item(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut saw_header = false;
+    let mut item_class_low: Option<String> = None;
+    let mut rarity_low: Option<String> = None;
+    for line in trimmed.lines().take(12) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Item Class:") {
+            saw_header = true;
+            item_class_low = Some(rest.trim().to_ascii_lowercase());
+        } else if let Some(rest) = t.strip_prefix("Rarity:") {
+            saw_header = true;
+            rarity_low = Some(rest.trim().to_ascii_lowercase());
+        }
+    }
+    if !saw_header {
+        return false;
+    }
+    if let Some(ref r) = rarity_low
+        && matches!(
+            r.as_str(),
+            "currency" | "gem" | "divination card" | "quest"
+        )
+    {
+        return false;
+    }
+    if let Some(ref cls) = item_class_low {
+        if NON_CRAFTABLE_ITEM_CLASSES.contains(&cls.as_str()) {
+            return false;
+        }
+        if cls.contains("currency")
+            || cls.contains("waystone")
+            || cls.contains("tablet")
+            || cls.contains("omen")
+            || cls.contains("soul core")
+            || cls.contains("rune")
+            || cls.contains("gem")
+            || cls.contains("logbook")
+            || cls.contains("ultimatum")
+            || cls.contains("trial coin")
+            || cls.contains("quest")
+            || cls.contains("divination")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// One ranked alternative move stored in a Schema v2 [`CraftHistoryRecord`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CraftHistoryAlt {
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub short_action: String,
+    #[serde(default)]
+    pub ev_div: f64,
+    #[serde(default)]
+    pub net_div: f64,
+    #[serde(default)]
+    pub cost_div: f64,
+    #[serde(default)]
+    pub p_hit: f64,
+    #[serde(default)]
+    pub badge: String,
+}
+
+/// One persisted Craft Lab item evaluation entry in `craft_history.jsonl` (Schema v2;
+/// 100% backward-compatible with v1 records via `#[serde(default)]`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CraftHistoryRecord {
     #[serde(default)]
@@ -56,6 +166,49 @@ pub struct CraftHistoryRecord {
     pub click_target: String,
     #[serde(default)]
     pub vendor_for_gold: bool,
+    // --- Schema v2 rich telemetry fields ---
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default)]
+    pub elapsed_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_age_secs: Option<u64>,
+    #[serde(default)]
+    pub surface_listings: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_es: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_es: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_es_with_horror: Option<f64>,
+    #[serde(default)]
+    pub sockets: u8,
+    #[serde(default)]
+    pub n_prefixes: u8,
+    #[serde(default)]
+    pub n_suffixes: u8,
+    #[serde(default)]
+    pub is_fractured: bool,
+    #[serde(default)]
+    pub is_desecrated: bool,
+    #[serde(default)]
+    pub has_horror: bool,
+    #[serde(default)]
+    pub is_corrupted: bool,
+    #[serde(default)]
+    pub plan_steps: Vec<String>,
+    #[serde(default)]
+    pub alternatives: Vec<CraftHistoryAlt>,
+    #[serde(default)]
+    pub live_comps_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_comps_median_div: Option<f64>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     #[serde(default)]
     pub raw_text: String,
 }
@@ -195,4 +348,146 @@ pub fn read_history_tail(path: &Path, limit: usize) -> Vec<CraftHistoryRecord> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wave2_history_schema_v2_roundtrip_and_v1_compat() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_history_v2_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("craft_history.jsonl");
+
+        // 1. Write a legacy Schema v1 JSONL line (missing all v2 fields)
+        std::fs::create_dir_all(&dir).unwrap();
+        let v1_line = r#"{"schema_version":1,"timestamp_utc":"2026-12-19T01:00:00Z","league":"Conquerors of Wraeclast","hash":"0000000000000001","item_name":"Legacy Boot","base_type":"Studded Sandals","slot_key":"Boots (INT)","ilvl":82,"rarity":"Rare","sell_div":8.0,"top_action":"Sell As-Is","top_short_action":"Sell","top_badge":"STOP","top_ev_div":8.0,"top_net_div":0.0,"top_cost_div":0.0,"click_target":"","vendor_for_gold":false,"raw_text":"Item Class: Boots\nRarity: Rare\nLegacy Boot\nStudded Sandals"}"#;
+        std::fs::write(&path, format!("{v1_line}\n")).unwrap();
+
+        // 2. Append a full Schema v2 record
+        let v2_rec = CraftHistoryRecord {
+            schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
+            timestamp_utc: "2026-12-19T02:00:00Z".into(),
+            league: "Conquerors of Wraeclast".into(),
+            hash: hash_item_text("Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals"),
+            item_name: "Wrath Road".into(),
+            base_type: "Elaborate Sandals".into(),
+            slot_key: "Boots (INT)".into(),
+            ilvl: 82,
+            rarity: "Rare".into(),
+            sell_div: 2.65,
+            top_action: "Essence of Horror".into(),
+            top_short_action: "Horror".into(),
+            top_badge: "CRAFT".into(),
+            top_ev_div: 9.31,
+            top_net_div: 6.66,
+            top_cost_div: 0.25,
+            click_target: "3/3 S full".into(),
+            vendor_for_gold: false,
+            raw_text: "Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals".into(),
+            source: "desktop_ui".into(),
+            engine: "LiveSurface".into(),
+            depth: 4,
+            elapsed_ms: 142.5,
+            surface_age_secs: Some(320),
+            surface_listings: 140,
+            observed_es: Some(120.0),
+            projected_es: Some(211.0),
+            projected_es_with_horror: Some(248.0),
+            sockets: 2,
+            n_prefixes: 3,
+            n_suffixes: 3,
+            is_fractured: false,
+            is_desecrated: false,
+            has_horror: false,
+            is_corrupted: false,
+            plan_steps: vec![
+                "Essence of Horror -> 3/3 S full".into(),
+                "Incurable Hide -> Prefix".into(),
+            ],
+            alternatives: vec![CraftHistoryAlt {
+                action: "Essence of Horror".into(),
+                short_action: "Horror".into(),
+                ev_div: 9.31,
+                net_div: 6.66,
+                cost_div: 0.25,
+                p_hit: 0.67,
+                badge: "CRAFT".into(),
+            }],
+            live_comps_count: 8,
+            live_comps_median_div: Some(8.5),
+            warnings: vec!["ES hidden behind runes".into()],
+        };
+        assert_eq!(CRAFT_HISTORY_SCHEMA_VERSION, 2);
+        assert!(append_history_record(&path, &v2_rec).unwrap());
+        // Duplicate hash immediately skipped
+        assert!(!append_history_record(&path, &v2_rec).unwrap());
+
+        let tail = read_history_tail(&path, 10);
+        assert_eq!(tail.len(), 2, "must deserialize both v2 and legacy v1 lines");
+        // Newest-first: index 0 is v2, index 1 is v1
+        assert_eq!(tail[0].schema_version, 2);
+        assert_eq!(tail[0].source, "desktop_ui");
+        assert_eq!(tail[0].engine, "LiveSurface");
+        assert_eq!(tail[0].depth, 4);
+        assert_eq!(tail[0].plan_steps.len(), 2);
+        assert_eq!(tail[0].alternatives.len(), 1);
+        assert_eq!(tail[0].live_comps_count, 8);
+        assert_eq!(tail[0].warnings.len(), 1);
+        assert_eq!(tail[1].schema_version, 1);
+        assert_eq!(tail[1].item_name, "Legacy Boot");
+        assert_eq!(tail[1].source, "");
+        assert_eq!(tail[1].depth, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wave2_is_craftable_clipboard_item_filters_non_craftables() {
+        let non_craftables = [
+            "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 14/20",
+            "Item Class: Waystones\nRarity: Rare\nDread Passage\nWaystone (Tier 15)",
+            "Item Class: Tablets\nRarity: Magic\nBreach Precursor Tablet",
+            "Item Class: Omen\nRarity: Currency\nOmen of Light",
+            "Item Class: Soul Cores\nRarity: Currency\nSoul Core of Tacati",
+            "Item Class: Runes\nRarity: Currency\nGreater Iron Rune",
+            "Item Class: Skill Gems\nRarity: Gem\nDetonate Dead",
+            "Item Class: Support Gems\nRarity: Gem\nMinion Mastery",
+            "Item Class: Uncut Skill Gems\nRarity: Currency\nUncut Skill Gem (Level 20)",
+            "Item Class: Quest Items\nRarity: Quest\nAncient Idol",
+            "Item Class: Divination Cards\nRarity: Divination Card\nThe Doctor",
+            "Item Class: Expedition Logbooks\nRarity: Rare\nExpedition Logbook",
+            "Item Class: Trial Coins\nRarity: Currency\nDjinn Barya",
+            "Item Class: Inscribed Ultimatums\nRarity: Currency\nInscribed Ultimatum",
+            "not even a poe2 item",
+        ];
+        for raw in &non_craftables {
+            assert!(
+                !is_craftable_clipboard_item(raw),
+                "must reject non-craftable clipboard text: {raw}"
+            );
+        }
+
+        let craftables = [
+            "Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals\n--------\nItem Level: 82",
+            "Item Class: Gloves\nRarity: Rare\nCorruption Knuckle\nSirenscale Gloves",
+            "Item Class: Foci\nRarity: Rare\nEagle Weaver\nSacred Focus",
+            "Item Class: Rings\nRarity: Rare\nGrim Coil\nAmethyst Ring",
+            "Item Class: Amulets\nRarity: Rare\nSoul Pendant\nSolar Amulet",
+            "Item Class: Quarterstaves\nRarity: Rare\nBane Pillar\nGothic Quarterstaff",
+            "Item Class: Jewels\nRarity: Rare\nGale Shard\nSapphire",
+        ];
+        for raw in &craftables {
+            assert!(
+                is_craftable_clipboard_item(raw),
+                "must accept craftable gear clipboard text: {raw}"
+            );
+        }
+    }
 }

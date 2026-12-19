@@ -8,18 +8,23 @@
 use chrono::Utc;
 use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{CraftSolverEngine, SolveReport, SolverPrices, state_from_parsed};
+use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, FLG_DESEC, FLG_FRAC, FLG_VEILED, SLOT_BOOTS, SLOT_GLOVES, mod_side, pack_mod};
+use poe2_craft_solver::{
+    CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, SolveReport, SolverPrices, projected_es,
+    state_from_parsed,
+};
 use poe2_merchant::brief::live_comp_input_from_parsed;
 use poe2_merchant::history::{
-    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryRecord, append_history_record, hash_item_text,
-    read_history_tail,
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
+    hash_item_text, is_craftable_clipboard_item, read_history_tail,
 };
 use poe2_merchant::live_comps::{LiveCompsResult, fetch_live_comps};
-use poe2_merchant::live_surface::{LiveSurfaceValuator, load_live_surface};
+use poe2_merchant::live_surface::{LiveSurfaceValuator, SurfaceCompMatch, load_live_surface};
 use poe2_merchant::paths::{craft_history_path, live_surface_path};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_CRAFT_HISTORY: usize = 25;
 
@@ -219,11 +224,106 @@ fn extract_rarity_from_raw(raw_text: &str) -> String {
     "Rare".to_string()
 }
 
-/// Build a persistent JSONL [`CraftHistoryRecord`] from a solved item report.
-pub fn build_history_record(
+/// Extra Schema v2 telemetry collected during a Craft Lab solve.
+#[derive(Debug, Clone, Default)]
+pub struct HistoryTelemetry {
+    pub source: String,
+    pub surface_used: bool,
+    pub surface_age_secs: Option<u64>,
+    pub surface_listings: usize,
+    pub observed_es: Option<f64>,
+    pub projected_es: Option<f64>,
+    pub projected_es_with_horror: Option<f64>,
+    pub n_prefixes: u8,
+    pub n_suffixes: u8,
+    pub is_fractured: bool,
+    pub is_desecrated: bool,
+    pub has_horror: bool,
+    pub live_comps_count: usize,
+    pub live_comps_median_div: Option<f64>,
+}
+
+fn median_comp_div(comps: &[SurfaceCompMatch]) -> Option<f64> {
+    if comps.is_empty() {
+        return None;
+    }
+    let mut vals: Vec<f64> = comps
+        .iter()
+        .map(|c| c.price_div)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .collect();
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let mid = vals.len() / 2;
+    let med = if vals.len() % 2 == 1 {
+        vals[mid]
+    } else {
+        0.5 * (vals[mid - 1] + vals[mid])
+    };
+    Some((med * 100.0).round() * 0.01)
+}
+
+fn build_telemetry_from_parsed(
+    parsed: &ParsedItem,
+    surface_used: bool,
+    surface_age_secs: Option<u64>,
+    surface_listings: usize,
+    live_comps: &[SurfaceCompMatch],
+) -> HistoryTelemetry {
+    let (root, meta) = state_from_parsed(parsed);
+    let (p_cnt, s_cnt) = root.count_ps();
+    let flg = root.flags_union();
+    let is_fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
+    let is_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
+    let has_horror = root.has_horror();
+    let proj_es_i = projected_es(&root, &meta, false);
+    let proj_es_with_horror = if !has_horror
+        && (flg & FLG_CRAFTED) == 0
+        && !meta.corrupted
+        && meta.sockets >= 2
+        && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
+    {
+        let h_tok = pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED);
+        let st_h = if root.len >= 6 {
+            if let Some(s_idx) = (0..(root.len as usize)).find(|&i| mod_side(root.mods[i]) == 1) {
+                root.with_replaced(s_idx, h_tok)
+            } else {
+                root.with_replaced(0, h_tok)
+            }
+        } else {
+            root.with_added(h_tok)
+        };
+        Some(projected_es(&st_h, &meta, false) as f64)
+    } else {
+        None
+    };
+
+    HistoryTelemetry {
+        source: "desktop_ui".to_string(),
+        surface_used,
+        surface_age_secs,
+        surface_listings,
+        observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield as f64),
+        projected_es: (proj_es_i > 0).then_some(proj_es_i as f64),
+        projected_es_with_horror: proj_es_with_horror,
+        n_prefixes: p_cnt,
+        n_suffixes: s_cnt,
+        is_fractured,
+        is_desecrated,
+        has_horror,
+        live_comps_count: live_comps.len(),
+        live_comps_median_div: median_comp_div(live_comps),
+    }
+}
+
+/// Build a full Schema v2 [`CraftHistoryRecord`] with rich engine/surface/ES/alternative telemetry.
+pub fn build_history_record_v2(
     league: &str,
     report: &SolveReport,
     raw_text: &str,
+    telem: &HistoryTelemetry,
 ) -> CraftHistoryRecord {
     let top = report.ranked_lines.first();
     let top_action = top
@@ -256,6 +356,88 @@ pub fn build_history_record(
         })
         .unwrap_or_default();
 
+    let mut plan_steps: Vec<String> = Vec::new();
+    if let Some(mv) = top {
+        plan_steps.push(if mv.target_mod_text.is_empty() {
+            format!("{} [{}]", mv.short_name, mv.badge)
+        } else {
+            format!("{} -> {}", mv.short_name, mv.target_mod_text)
+        });
+        if mv.kind != "STOP" {
+            if let Some(best_o) = mv
+                .outcomes
+                .iter()
+                .max_by(|a, b| a.ev_from_here_d.total_cmp(&b.ev_from_here_d))
+                && !best_o.next_best.is_empty()
+                && best_o.next_best != "STOP"
+            {
+                plan_steps.push(best_o.next_best.clone());
+            } else if !mv.next_step_short.is_empty() {
+                plan_steps.push(mv.next_step_short.clone());
+            }
+        }
+    }
+
+    let alternatives: Vec<CraftHistoryAlt> = report
+        .ranked_lines
+        .iter()
+        .take(4)
+        .map(|mv| {
+            let threshold = mv.ev_d.max(report.current_value_d);
+            let p_hit = if mv.kind == "STOP" || mv.outcomes.is_empty() {
+                1.0
+            } else {
+                let sum_hit: f64 = mv
+                    .outcomes
+                    .iter()
+                    .filter(|o| o.ev_from_here_d >= threshold - 0.05)
+                    .map(|o| o.prob)
+                    .sum();
+                (sum_hit.clamp(0.0, 1.0) * 1000.0).round() * 0.001
+            };
+            CraftHistoryAlt {
+                action: mv.action.clone(),
+                short_action: mv.short_name.clone(),
+                ev_div: mv.ev_d,
+                net_div: mv.gain_d,
+                cost_div: mv.cost_d,
+                p_hit,
+                badge: mv.badge.clone(),
+            }
+        })
+        .collect();
+
+    let engine_label = if telem.surface_used || report.engine.contains("Live Trade2 Surface") {
+        "LiveSurface".to_string()
+    } else {
+        "GBDT".to_string()
+    };
+    let source = if telem.source.is_empty() {
+        "desktop_ui".to_string()
+    } else {
+        telem.source.clone()
+    };
+    let n_prefixes = if telem.n_prefixes > 0 || telem.n_suffixes > 0 {
+        telem.n_prefixes
+    } else {
+        report
+            .visual_slots
+            .prefixes
+            .iter()
+            .filter(|s| !s.empty)
+            .count() as u8
+    };
+    let n_suffixes = if telem.n_prefixes > 0 || telem.n_suffixes > 0 {
+        telem.n_suffixes
+    } else {
+        report
+            .visual_slots
+            .suffixes
+            .iter()
+            .filter(|s| !s.empty)
+            .count() as u8
+    };
+
     CraftHistoryRecord {
         schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
         timestamp_utc: Utc::now().to_rfc3339(),
@@ -275,6 +457,41 @@ pub fn build_history_record(
         top_cost_div,
         click_target,
         vendor_for_gold: report.vendor_for_gold,
+        source,
+        engine: engine_label,
+        depth: report.depth,
+        elapsed_ms: report.elapsed_ms,
+        surface_age_secs: telem.surface_age_secs,
+        surface_listings: telem.surface_listings,
+        observed_es: telem.observed_es,
+        projected_es: telem.projected_es.or_else(|| {
+            (report.projected_es_greater > 0).then_some(report.projected_es_greater as f64)
+        }),
+        projected_es_with_horror: telem.projected_es_with_horror,
+        sockets: report.sockets,
+        n_prefixes,
+        n_suffixes,
+        is_fractured: telem.is_fractured
+            || report
+                .visual_slots
+                .prefixes
+                .iter()
+                .chain(report.visual_slots.suffixes.iter())
+                .any(|s| s.fractured),
+        is_desecrated: telem.is_desecrated
+            || report
+                .visual_slots
+                .prefixes
+                .iter()
+                .chain(report.visual_slots.suffixes.iter())
+                .any(|s| s.desecrated),
+        has_horror: telem.has_horror,
+        is_corrupted: report.corrupted,
+        plan_steps,
+        alternatives,
+        live_comps_count: telem.live_comps_count,
+        live_comps_median_div: telem.live_comps_median_div,
+        warnings: report.warnings.clone(),
         raw_text: raw_text.to_string(),
     }
 }
@@ -414,6 +631,18 @@ fn run_craft_lab_worker(
                     }
                     continue;
                 }
+                if !is_craftable_clipboard_item(trimmed) {
+                    if !auto_triggered {
+                        snap.last_error = Some(
+                            "Clipboard item is non-craftable (currency / gem / map / tablet / omen) — skipped."
+                                .to_string(),
+                        );
+                        push_snapshot(&mut snap, &evt_tx);
+                    } else {
+                        tracing::debug!("skipped non-craftable auto-clipboard item (not logged)");
+                    }
+                    continue;
+                }
 
                 if engine.reload_if_changed() {
                     tracing::info!(league = %league, "hot-reloaded craft solver artifacts");
@@ -426,19 +655,49 @@ fn run_craft_lab_worker(
                 }
                 push_snapshot(&mut snap, &evt_tx);
 
-                let clamped_depth = depth.clamp(1, 4);
+                let clamped_depth = if depth == 0 {
+                    DEFAULT_SOLVE_DEPTH
+                } else {
+                    depth.clamp(1, 4)
+                };
                 let league_dir = league_state_dir(&state_dir, &league);
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut telem = HistoryTelemetry {
+                    source: "desktop_ui".to_string(),
+                    ..Default::default()
+                };
                 let solve_res = if let Ok(parsed) = engine.parse_item(trimmed) {
-                    let (_root, meta) = state_from_parsed(&parsed);
+                    let (root, meta) = state_from_parsed(&parsed);
                     let surf_path = live_surface_path(&league_dir, &parsed.slot_key);
                     if let Some(surf) = load_live_surface(&surf_path) {
+                        let age_s = now_s.saturating_sub(surf.fetched_at_epoch_s);
+                        let n_listings = surf.listings.len();
                         let valuator = LiveSurfaceValuator::from_surface(surf);
                         if valuator.covers_item(&meta) {
+                            let comps = valuator.matching_comps(&root, &meta, 5);
+                            telem = build_telemetry_from_parsed(
+                                &parsed,
+                                true,
+                                Some(age_s),
+                                n_listings,
+                                &comps,
+                            );
                             engine.solve_item_with_valuator(trimmed, clamped_depth, &valuator)
                         } else {
+                            telem = build_telemetry_from_parsed(
+                                &parsed,
+                                false,
+                                Some(age_s),
+                                n_listings,
+                                &[],
+                            );
                             engine.solve_item(trimmed, clamped_depth, include_mdp)
                         }
                     } else {
+                        telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
                         engine.solve_item(trimmed, clamped_depth, include_mdp)
                     }
                 } else {
@@ -454,7 +713,7 @@ fn run_craft_lab_worker(
                             auto_triggered,
                         );
                         let hist_path = craft_history_path(&league_dir);
-                        let rec = build_history_record(&league, &report, trimmed);
+                        let rec = build_history_record_v2(&league, &report, trimmed, &telem);
                         if let Err(err) = append_history_record(&hist_path, &rec) {
                             tracing::warn!(
                                 error = %err,
@@ -627,7 +886,7 @@ Item Level: 82
         req_tx
             .send(CraftLabReq::SolveText {
                 item_text: SAMPLE_BOOTS.to_string(),
-                depth: 2,
+                depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
                 auto_triggered: false,
             })
@@ -833,7 +1092,7 @@ Item Level: 82
         req_tx
             .send(CraftLabReq::SolveText {
                 item_text: focus_txt.into(),
-                depth: 2,
+                depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
                 auto_triggered: false,
             })
@@ -866,6 +1125,112 @@ Item Level: 82
             Some("STOP"),
             "finished Eagle Weaver must recommend STOP"
         );
+
+        let _ = req_tx.send(CraftLabReq::Shutdown);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_wave2_worker_skips_non_craftable_currency_and_logs_schema_v2() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_worker_wave2_v2_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let req_tx = spawn_craft_lab_worker(
+            tmp.clone(),
+            "Standard".into(),
+            PriceBook::new("Standard"),
+            evt_tx,
+        )
+        .unwrap();
+        let _ = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("init");
+
+        // 1. Send a non-craftable Stackable Currency (Exalted Orb) -> MUST NOT log to craft_history.jsonl
+        let exalted = "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 10/20";
+        req_tx
+            .send(CraftLabReq::SolveText {
+                item_text: exalted.into(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+        let mut saw_skip = false;
+        for _ in 0..3 {
+            if let Ok(CraftLabEvt::Snapshot(s)) =
+                evt_rx.recv_timeout(std::time::Duration::from_secs(5))
+                && !s.solving
+                && s.last_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("non-craftable"))
+            {
+                assert!(
+                    s.report.is_none(),
+                    "non-craftable Exalted Orb must NOT produce a craft report / Vendor for Gold"
+                );
+                saw_skip = true;
+                break;
+            }
+        }
+        assert!(saw_skip, "worker must report non-craftable skip on manual paste");
+        // Auto-triggered non-craftable is silently ignored without logging
+        req_tx
+            .send(CraftLabReq::SolveText {
+                item_text: exalted.into(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: true,
+            })
+            .unwrap();
+        let hist_path = poe2_merchant::craft_history_path(&tmp.join("leagues").join("standard"));
+        assert!(
+            poe2_merchant::read_history_tail(&hist_path, 10).is_empty(),
+            "non-craftable clipboard item MUST NOT be logged to craft_history.jsonl"
+        );
+
+        // 2. Send a real craftable Boot -> MUST solve at DEFAULT_SOLVE_DEPTH (auto 4 on 3P/3S) and log Schema v2
+        let boot = "Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals\n--------\nEnergy Shield: 120 (augmented)\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n{ Prefix Modifier \"Hellion's\" (Tier: 1) — Speed }\n35% increased Movement Speed\n{ Prefix Modifier \"Protective\" (Tier: 5) — Energy Shield }\n54(43-55)% increased Energy Shield\n{ Prefix Modifier \"Gentian\" (Tier: 2) — Mana }\n+98(90-104) to maximum Mana\n{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }\n+33(31-33) to Intelligence\n{ Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }\n+24(21-25)% to Fire Resistance\n{ Suffix Modifier \"of the Troll\" (Tier: 3) — Life }\n11.2(9.1-13) Life Regeneration per second";
+        req_tx
+            .send(CraftLabReq::SolveText {
+                item_text: boot.into(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+        let mut solved_rep = None;
+        for _ in 0..5 {
+            if let Ok(CraftLabEvt::Snapshot(s)) =
+                evt_rx.recv_timeout(std::time::Duration::from_secs(10))
+                && !s.solving
+                && s.report.is_some()
+            {
+                solved_rep = s.report;
+                break;
+            }
+        }
+        let rep = solved_rep.expect("worker must solve Wrath Road boot");
+        assert_eq!(rep.depth, 4, "clean 3P/3S boot must auto-bump depth 3 -> 4");
+
+        let tail = poe2_merchant::read_history_tail(&hist_path, 10);
+        assert_eq!(tail.len(), 1, "must log exactly 1 Schema v2 record for Wrath Road");
+        let rec = &tail[0];
+        assert_eq!(rec.schema_version, poe2_merchant::CRAFT_HISTORY_SCHEMA_VERSION);
+        assert_eq!(rec.source, "desktop_ui");
+        assert_eq!(rec.depth, 4);
+        assert_eq!(rec.sockets, 2);
+        assert_eq!(rec.n_prefixes, 3);
+        assert_eq!(rec.n_suffixes, 3);
+        assert!(!rec.alternatives.is_empty(), "must log top alternatives");
+        assert!(!rec.plan_steps.is_empty(), "must log plan_steps");
+        assert!(rec.projected_es.is_some(), "must log projected_es");
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
         let _ = std::fs::remove_dir_all(&tmp);

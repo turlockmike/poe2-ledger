@@ -5,18 +5,21 @@ use crate::craft_solve::{
     ItemInputSource, read_item_text, resolve_solver_artifact, solver_prices_from_book,
 };
 use anyhow::{Context, Result};
+use chrono::Utc;
 use clap::Args;
 use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, SLOT_BOOTS, pack_mod};
 use poe2_craft_solver::{
-    CraftSolverEngine, ParsedItem, RankedMove, SolveReport, is_attack_weapon_slot, projected_es,
-    state_from_parsed,
+    CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, RankedMove, SolveReport,
+    is_attack_weapon_slot, projected_es, state_from_parsed,
 };
 use poe2_merchant::{
-    LIVE_SURFACE_TTL_SECS, LiveSurfaceValuator, StratumSummary, SurfaceCompMatch,
-    format_listable_price, is_live_surface_supported, live_surface_path, load_fresh_live_surface,
-    load_live_surface, warm_slot_surface,
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, LIVE_SURFACE_TTL_SECS,
+    LiveSurfaceValuator, StratumSummary, SurfaceCompMatch, append_history_record,
+    craft_history_path, format_listable_price, hash_item_text, is_craftable_clipboard_item,
+    is_live_surface_supported, live_surface_path, load_fresh_live_surface, load_live_surface,
+    warm_slot_surface,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -55,8 +58,8 @@ pub struct AdviseArgs {
     /// League name (defaults to configured active league or "Conquerors of Wraeclast").
     #[arg(long)]
     pub league: Option<String>,
-    /// Expectimax search depth (default: 3).
-    #[arg(long, default_value_t = 3)]
+    /// Expectimax search depth (default: 3, auto-bumping to 4 on full 3P/3S Rare items).
+    #[arg(long, default_value_t = DEFAULT_SOLVE_DEPTH)]
     pub depth: u8,
     /// Force-refresh the Live Trade2 Slot Surface before solving.
     #[arg(long)]
@@ -64,6 +67,9 @@ pub struct AdviseArgs {
     /// Skip Live Trade2 surface auto-warming if cache is missing (use stale cache or GBDT).
     #[arg(long)]
     pub no_warm: bool,
+    /// Skip appending this solve to `craft_history.jsonl` (ideal for automated benchmarks/replays).
+    #[arg(long)]
+    pub no_log: bool,
     /// Emit structured `AdviseReport` JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -210,7 +216,7 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
                 format!("essence_{}", clean.trim_matches('_'))
             }
         }
-        "HIDE_35" | "HIDE_50" => {
+        "HIDE_1" | "HIDE_35" | "HIDE_50" => {
             if tgt_low.contains("mana") {
                 "incurable_hide_prefix_mana".into()
             } else if tgt_low.contains("move speed") || tgt_low.contains("movement speed") {
@@ -223,7 +229,7 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
                 "incurable_hide".into()
             }
         }
-        "HIDE_S_35" | "HIDE_S_50" => "incurable_hide_suffix".into(),
+        "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => "incurable_hide_suffix".into(),
         "ELDRA" => "bloodvial_eldra".into(),
         "RIB_P" => {
             if act_low.contains("sinistral") {
@@ -239,6 +245,41 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
                 "preserved_rib_suffix".into()
             }
         }
+        "ANCIENT_RIB_P" => {
+            if act_low.contains("sinistral") {
+                "sinistral_necro_ancient_rib".into()
+            } else {
+                "ancient_rib".into()
+            }
+        }
+        "ANCIENT_RIB_S" => {
+            if act_low.contains("dextral") {
+                "dextral_necro_ancient_rib".into()
+            } else {
+                "ancient_rib_suffix".into()
+            }
+        }
+        "GNAWED_RIB_P" => {
+            if act_low.contains("sinistral") {
+                "sinistral_necro_gnawed_rib".into()
+            } else {
+                "gnawed_rib".into()
+            }
+        }
+        "GNAWED_RIB_S" => {
+            if act_low.contains("dextral") {
+                "dextral_necro_gnawed_rib".into()
+            } else {
+                "gnawed_rib_suffix".into()
+            }
+        }
+        "VOID_FLUX" => "void_flux".into(),
+        "BLAZING_FLUX" => "blazing_flux".into(),
+        "CHILLING_FLUX" => "chilling_flux".into(),
+        "CRACKLING_FLUX" => "crackling_flux".into(),
+        "ANNUL_P" => "sinistral_annul".into(),
+        "ANNUL_S" => "dextral_annul".into(),
+        "LORD_DESEC" => "lord_desec".into(),
         "EXALT_S2" => "dextral_greater_exalt_2".into(),
         "EXALT_S" => "dextral_exalt".into(),
         "EXALT_P2" | "EXALT_P" => "sinistral_exalt".into(),
@@ -554,31 +595,33 @@ pub fn run_advise(
         load_live_surface(&surf_path)
     };
 
-    let (report, live_comps, surface_used, surface_age_secs): (
+    let (report, live_comps, surface_used, surface_age_secs, surface_listings): (
         SolveReport,
         Vec<SurfaceCompMatch>,
         bool,
         Option<u64>,
+        usize,
     ) = if let Some(surf) = surface_opt {
         let age = now_s.saturating_sub(surf.fetched_at_epoch_s);
+        let n_listings = surf.listings.len();
         let valuator = LiveSurfaceValuator::from_surface(surf);
         if valuator.covers_item(&meta) {
             let comps = valuator.matching_comps(&root, &meta, 5);
             let rep = engine
                 .solve_item_with_valuator(&item_text, args.depth, &valuator)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-            (rep, comps, true, Some(age))
+            (rep, comps, true, Some(age), n_listings)
         } else {
             let rep = engine
                 .solve_item(&item_text, args.depth, false)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-            (rep, Vec::new(), false, Some(age))
+            (rep, Vec::new(), false, Some(age), n_listings)
         }
     } else {
         let rep = engine
             .solve_item(&item_text, args.depth, false)
             .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-        (rep, Vec::new(), false, None)
+        (rep, Vec::new(), false, None, 0)
     };
 
     let cpd = report.chaos_per_div.max(1.0);
@@ -696,6 +739,110 @@ pub fn run_advise(
         .collect();
 
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() * 0.1;
+
+    // Best-effort Schema v2 telemetry log to `craft_history.jsonl` unless `--no-log` is passed.
+    if !args.no_log && is_craftable_clipboard_item(&item_text) {
+        let hist_path = craft_history_path(&league_dir);
+        let click_target = if !target_slot.is_empty() && !target_mod.is_empty() {
+            format!("{target_slot}: {target_mod}")
+        } else if !target_mod.is_empty() {
+            target_mod.clone()
+        } else {
+            target_slot.clone()
+        };
+        let mut hist_alts: Vec<CraftHistoryAlt> = Vec::with_capacity(4);
+        for mv in report.ranked_lines.iter().take(4) {
+            let threshold = mv.ev_d.max(report.current_value_d);
+            let p_hit = if mv.kind == "STOP" || mv.outcomes.is_empty() {
+                1.0
+            } else {
+                let s: f64 = mv
+                    .outcomes
+                    .iter()
+                    .filter(|o| o.ev_from_here_d >= threshold - 0.05)
+                    .map(|o| o.prob)
+                    .sum();
+                (s.clamp(0.0, 1.0) * 1000.0).round() * 0.001
+            };
+            hist_alts.push(CraftHistoryAlt {
+                action: mv.action.clone(),
+                short_action: mv.short_name.clone(),
+                ev_div: mv.ev_d,
+                net_div: mv.gain_d,
+                cost_div: mv.cost_d,
+                p_hit,
+                badge: mv.badge.clone(),
+            });
+        }
+        let live_comps_median_div = if live_comps.is_empty() {
+            None
+        } else {
+            let mut vals: Vec<f64> = live_comps
+                .iter()
+                .map(|c| c.price_div)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .collect();
+            if vals.is_empty() {
+                None
+            } else {
+                vals.sort_by(|a, b| a.total_cmp(b));
+                let m = vals.len() / 2;
+                let med = if vals.len() % 2 == 1 {
+                    vals[m]
+                } else {
+                    0.5 * (vals[m - 1] + vals[m])
+                };
+                Some((med * 100.0).round() * 0.01)
+            }
+        };
+        let rec = CraftHistoryRecord {
+            schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
+            timestamp_utc: Utc::now().to_rfc3339(),
+            league: league.to_string(),
+            hash: hash_item_text(&item_text),
+            item_name: parsed.name.clone(),
+            base_type: parsed.base_type.clone(),
+            slot_key: parsed.slot_key.clone(),
+            ilvl: meta.ilvl,
+            rarity: parsed.rarity.clone(),
+            sell_div: report.current_value_d,
+            top_action: verdict_action.clone(),
+            top_short_action: verdict_move.clone(),
+            top_badge: verdict_badge.clone(),
+            top_ev_div: ev_d,
+            top_net_div: net_d,
+            top_cost_div: cost_d,
+            click_target,
+            vendor_for_gold: report.vendor_for_gold,
+            source: "pcb_advise".to_string(),
+            engine: if surface_used {
+                "LiveSurface".to_string()
+            } else {
+                "GBDT".to_string()
+            },
+            depth: report.depth,
+            elapsed_ms,
+            surface_age_secs,
+            surface_listings,
+            observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield as f64),
+            projected_es: (proj_es > 0).then_some(proj_es as f64),
+            projected_es_with_horror: proj_es_with_horror.map(|v| v as f64),
+            sockets: meta.actual_sockets,
+            n_prefixes: p_cnt,
+            n_suffixes: s_cnt,
+            is_fractured: flags.fractured,
+            is_desecrated: flags.desecrated,
+            has_horror: root.has_horror(),
+            is_corrupted: flags.corrupted,
+            plan_steps: plan_steps.clone(),
+            alternatives: hist_alts,
+            live_comps_count: live_comps.len(),
+            live_comps_median_div,
+            warnings: warnings.clone(),
+            raw_text: item_text.clone(),
+        };
+        let _ = append_history_record(&hist_path, &rec);
+    }
 
     let advise = AdviseReport {
         league: league.to_string(),

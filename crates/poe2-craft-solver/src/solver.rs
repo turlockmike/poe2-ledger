@@ -184,21 +184,40 @@ impl SolverPrices {
                 ("Bloodvial of Komaki", 8.00),
                 ("Incurable Hide", 7.90),
                 ("Undying Hide", 78.60),
+                ("Scarlet Hide", 0.12),
                 ("Auric Gold", 35.00),
                 ("Eternal Gold", 120.00),
+                ("Vermilion Gold", 0.55),
                 ("Sanguine Iron", 20.00),
                 ("Sovereign Iron", 95.00),
+                ("Crimson Iron", 0.11),
                 ("Raw Bloodstone", 3.63),
                 ("Omen of Dextral Necromancy", 2.14),
                 ("Omen of Sinistral Necromancy", 8.59),
                 ("Preserved Rib", 1.35),
                 ("Preserved Collarbone", 1.50),
                 ("Preserved Jawbone", 1.80),
+                ("Preserved Cranium", 3.00),
+                ("Ancient Rib", 36.90),
+                ("Ancient Collarbone", 39.60),
+                ("Ancient Jawbone", 100.80),
+                ("Gnawed Rib", 0.50),
+                ("Gnawed Collarbone", 1.05),
+                ("Gnawed Jawbone", 0.55),
                 ("Omen of Abyssal Echoes", 63.00),
                 ("Omen of Whittling", 61.00),
                 ("Greater Chaos Orb", 2.65),
                 ("Perfect Chaos Orb", 33.00),
                 ("Orb of Annulment", 4.90),
+                ("Omen of Sinistral Annulment", 84.80),
+                ("Omen of Dextral Annulment", 106.90),
+                ("Omen of the Sovereign", 0.06),
+                ("Omen of the Liege", 0.08),
+                ("Omen of the Blackblooded", 0.85),
+                ("Void Flux", 3.15),
+                ("Blazing Flux", 2.25),
+                ("Chilling Flux", 2.15),
+                ("Crackling Flux", 2.12),
                 ("Fracturing Orb", 85.00),
                 ("Sanguar Thread", 0.10),
                 ("Sanguar Oil", 1.54),
@@ -281,7 +300,7 @@ pub const CATALYST_SPECS: &[(u16, &str)] = &[
 ];
 
 /// PoE2 1.0 20% Catalyst Quality weight multiplier when consumed by `Omen of Catalysing Exaltation`.
-pub const CATALYST_20Q_WEIGHT_MULT: f64 = 2.0;
+pub const CATALYST_20Q_WEIGHT_MULT: f64 = 5.0;
 
 /// Data-driven slot-legal Essence / Perfect Essence / Alloy entry loaded from `poe2db_1_0.json`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -308,6 +327,11 @@ pub struct SlotCapabilities {
     pub bloodmark_count: u8,
     pub bloodmark_min_ilvl: u8,
     pub bloodmark_outcomes: Vec<(f64, u64)>,
+    /// Secondary Bloodvial pool for Amulet (`Bloodvial of Sevira` / `conquerors_vampire_mod`),
+    /// distinct from Amulet's primary `Bloodvial of Rithva` (`conquerors_maraketh_mod`) pool.
+    pub sevira_bloodmark_count: u8,
+    pub sevira_bloodmark_min_ilvl: u8,
+    pub sevira_bloodmark_outcomes: Vec<(f64, u64)>,
     pub has_desecrated_p: bool,
     pub has_desecrated_s: bool,
 }
@@ -472,7 +496,8 @@ impl SlotCapabilities {
                 3,
                 65,
                 vec![
-                    (2.0 / 3.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC)),
+                    (1.0 / 3.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)),
+                    (1.0 / 3.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 1, FLG_FRAC)),
                     (1.0 / 3.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
                 ],
             )
@@ -510,7 +535,20 @@ impl SlotCapabilities {
             )
         };
 
-        let has_desec = slot_category(slot_id) != CAT_JEWEL;
+        let (sevira_bloodmark_count, sevira_bloodmark_min_ilvl, sevira_bloodmark_outcomes) =
+            if slot_id == SLOT_AMULET {
+                (
+                    5,
+                    65,
+                    vec![
+                        (0.40, pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC)),
+                        (0.60, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
+                    ],
+                )
+            } else {
+                (0, 0, Vec::new())
+            };
+
         Self {
             initialized: true,
             from_poe2db: false,
@@ -518,8 +556,11 @@ impl SlotCapabilities {
             bloodmark_count,
             bloodmark_min_ilvl,
             bloodmark_outcomes,
-            has_desecrated_p: has_desec,
-            has_desecrated_s: has_desec,
+            sevira_bloodmark_count,
+            sevira_bloodmark_min_ilvl,
+            sevira_bloodmark_outcomes,
+            has_desecrated_p: true,
+            has_desecrated_s: true,
         }
     }
 }
@@ -552,6 +593,9 @@ pub struct ModPools {
     pub s0_tot_weight: f64,
     pub desec_p: Vec<PoolEntry>,
     pub desec_s: Vec<PoolEntry>,
+    /// Lord-filtered desecrated pools (`[Ulaman, Amanamu, Kurgal]`) for `Omen of the Sovereign / Liege / Blackblooded`.
+    pub desec_p_lords: [Vec<PoolEntry>; 3],
+    pub desec_s_lords: [Vec<PoolEntry>; 3],
     pub caps: SlotCapabilities,
     /// Exact `(side, fam_id, tier, ilvl, val)` tier table from `poe2db_1_0.json` for `ACT_UPGRADE_FM`.
     pub tier_table: Vec<(u8, u8, u8, u8, u16)>,
@@ -953,7 +997,9 @@ impl ModPools {
 
     /// Exact weighted top-of-K (K=3 distinct mod families without replacement when no echo,
     /// K=6 with Abyssal Echoes) unveil distribution over real `meta.ilvl`-capped
-    /// `p0`/`s0` + `desec_p`/`desec_s` pools respecting `blocked_mask`.
+    /// `p0`/`s0` (or `p40`/`s40` with Family Retention for Ancient bones) + `desec_p`/`desec_s`
+    /// pools respecting `blocked_mask` and optional Abyssal Lord filter (`0=Ulaman`, `1=Amanamu`, `2=Kurgal`).
+    #[cfg(test)]
     pub(crate) fn unveil_outcomes(
         &self,
         side: u8,
@@ -962,13 +1008,36 @@ impl ModPools {
         is_echo: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
+        self.unveil_outcomes_with_opts(side, blocked_mask, meta, is_echo, 0, None, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unveil_outcomes_with_opts(
+        &self,
+        side: u8,
+        blocked_mask: u64,
+        meta: &ItemMeta,
+        is_echo: bool,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+        out: &mut Vec<(f64, u64)>,
+    ) {
         out.clear();
         let dead_fam = if side == 0 { FAM_DEAD_P } else { FAM_DEAD_S };
-        let reg_src = if side == 0 { &self.p0 } else { &self.s0 };
-        let desec_src = if side == 0 {
-            &self.desec_p
+        let reg_src = if side == 0 {
+            self.prefix_slice(min_ilvl)
         } else {
-            &self.desec_s
+            self.suffix_slice(min_ilvl)
+        };
+        let desec_src: &[PoolEntry] = match (side, lord_idx) {
+            (0, Some(li)) if li < 3 && !self.desec_p_lords[li].is_empty() => {
+                &self.desec_p_lords[li]
+            }
+            (1, Some(li)) if li < 3 && !self.desec_s_lords[li].is_empty() => {
+                &self.desec_s_lords[li]
+            }
+            (0, _) => &self.desec_p,
+            (_, _) => &self.desec_s,
         };
 
         let dead_tok = pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC);
@@ -1005,6 +1074,16 @@ impl ModPools {
             }
         };
 
+        let mut desec_raw_tot = 0.0f64;
+        for e in desec_src {
+            let fam = mod_fam(e.mod_u64);
+            if mod_ilvl(e.mod_u64) <= meta.ilvl
+                && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
+            {
+                desec_raw_tot += e.weight;
+            }
+        }
+
         let mut reg_tot = 0.0f64;
         for e in reg_src {
             let fam = mod_fam(e.mod_u64);
@@ -1020,16 +1099,8 @@ impl ModPools {
             }
         }
 
-        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl, ~33% of total unveil pool weight)
-        let mut desec_raw_tot = 0.0f64;
-        for e in desec_src {
-            let fam = mod_fam(e.mod_u64);
-            if mod_ilvl(e.mod_u64) <= meta.ilvl
-                && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
-            {
-                desec_raw_tot += e.weight;
-            }
-        }
+        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl, ~33% of total unveil pool weight;
+        // when an Abyssal Lord Omen is active, restrict the desecrated slice to that lord's exclusive mods).
         if desec_raw_tot > 0.0 {
             let desec_scale = if reg_tot > 0.0 {
                 (0.50 * reg_tot) / desec_raw_tot // 0.50 / 1.50 = 33.3% desecrated-exclusive share
@@ -1232,6 +1303,47 @@ pub const ACT_CATALYSE_P: u8 = 30;
 pub const ACT_CATALYSE_S: u8 = 31;
 pub const ACT_TRANSMUTE: u8 = 33;
 pub const ACT_ALCHEMY: u8 = 34;
+pub const ACT_HIDE_S_50: u8 = 35;
+pub const ACT_HIDE_1: u8 = 36;
+pub const ACT_HIDE_S_1: u8 = 37;
+pub const ACT_ANCIENT_RIB_S: u8 = 38;
+pub const ACT_ANCIENT_RIB_P: u8 = 39;
+pub const ACT_GNAWED_RIB_S: u8 = 40;
+pub const ACT_GNAWED_RIB_P: u8 = 41;
+pub const ACT_VOID_FLUX: u8 = 42;
+pub const ACT_BLAZING_FLUX: u8 = 43;
+pub const ACT_CHILLING_FLUX: u8 = 44;
+pub const ACT_CRACKLING_FLUX: u8 = 45;
+pub const ACT_ANNUL_P: u8 = 46;
+pub const ACT_ANNUL_S: u8 = 47;
+/// Abyssal Lord Desecration Omen (`target_idx`: 0=Sovereign/Ulaman, 1=Liege/Amanamu, 2=Blackblooded/Kurgal;
+/// `grade_perfect`: false=Prefix, true=Suffix). Strictly Weapons, Quivers & Jewellery ONLY!
+pub const ACT_LORD_DESEC: u8 = 48;
+
+/// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
+pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
+
+/// Canonical shared depth policy ensuring UI/CLI parity and automatic Depth-4 lookahead
+/// on full `max_p/max_s` (`3P/3S`) uncorrupted, unfractured, undesecrated Rare items without pending veils.
+#[inline]
+pub fn recommended_search_depth(st: &CraftState, meta: &ItemMeta, requested: u8) -> u8 {
+    let clamped = requested.clamp(1, 4);
+    if st.is_normal() {
+        return clamped.min(2);
+    }
+    if clamped == DEFAULT_SOLVE_DEPTH && st.is_rare() && !meta.corrupted && !meta.fractured_item {
+        let (p_cnt, s_cnt) = st.count_ps();
+        let (max_p, max_s) = slot_max_ps(meta.slot_id);
+        let flg = st.flags_union();
+        if p_cnt == max_p
+            && s_cnt >= max_s.saturating_sub(1)
+            && (flg & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
+        {
+            return 4;
+        }
+    }
+    clamped
+}
 
 #[derive(Copy, Clone, Debug)]
 pub struct Action {
@@ -1286,6 +1398,20 @@ pub fn action_kind_str(kind: u8) -> &'static str {
         ACT_CATALYSE_S => "CATALYSE_S",
         ACT_TRANSMUTE => "TRANSMUTE",
         ACT_ALCHEMY => "ALCHEMY",
+        ACT_HIDE_S_50 => "HIDE_S_50",
+        ACT_HIDE_1 => "HIDE_1",
+        ACT_HIDE_S_1 => "HIDE_S_1",
+        ACT_ANCIENT_RIB_S => "ANCIENT_RIB_S",
+        ACT_ANCIENT_RIB_P => "ANCIENT_RIB_P",
+        ACT_GNAWED_RIB_S => "GNAWED_RIB_S",
+        ACT_GNAWED_RIB_P => "GNAWED_RIB_P",
+        ACT_VOID_FLUX => "VOID_FLUX",
+        ACT_BLAZING_FLUX => "BLAZING_FLUX",
+        ACT_CHILLING_FLUX => "CHILLING_FLUX",
+        ACT_CRACKLING_FLUX => "CRACKLING_FLUX",
+        ACT_ANNUL_P => "ANNUL_P",
+        ACT_ANNUL_S => "ANNUL_S",
+        ACT_LORD_DESEC => "LORD_DESEC",
         _ => "STOP",
     }
 }
@@ -1377,6 +1503,12 @@ fn slot_forgemark_names(slot_id: u8) -> (&'static str, &'static str, &'static st
             "Preserved Collarbone",
         );
     }
+    if matches!(slot_id, SLOT_FOCUS | SLOT_SHIELD) {
+        return ("Incurable Hide", "Undying Hide", "", "Preserved Rib");
+    }
+    if slot_id == SLOT_SCEPTRE {
+        return ("Sanguine Iron", "Sovereign Iron", "", "Preserved Jawbone");
+    }
     match slot_category(slot_id) {
         CAT_JEWELLERY => (
             "Auric Gold",
@@ -1396,7 +1528,7 @@ fn slot_forgemark_names(slot_id: u8) -> (&'static str, &'static str, &'static st
             "",
             "Preserved Jawbone",
         ),
-        CAT_JEWEL => ("Raw Bloodstone", "Raw Bloodstone", "", ""),
+        CAT_JEWEL => ("Raw Bloodstone", "Raw Bloodstone", "", "Preserved Cranium"),
         _ => (
             "Incurable Hide",
             "Undying Hide",
@@ -1405,6 +1537,34 @@ fn slot_forgemark_names(slot_id: u8) -> (&'static str, &'static str, &'static st
         ),
     }
 }
+
+fn slot_scarlet_fm_name(slot_id: u8) -> &'static str {
+    if slot_id == SLOT_BELT {
+        return "Scarlet Hide";
+    }
+    match slot_category(slot_id) {
+        CAT_JEWELLERY => "Vermilion Gold",
+        CAT_WEAPON | CAT_QUIVER => "Crimson Iron",
+        CAT_JEWEL => "",
+        _ => "Scarlet Hide",
+    }
+}
+
+/// Return `(preserved_bone, ancient_bone, gnawed_bone)` names for `slot_id`.
+fn slot_bone_names(slot_id: u8) -> (&'static str, &'static str, &'static str) {
+    match slot_category(slot_id) {
+        CAT_JEWELLERY => ("Preserved Collarbone", "Ancient Collarbone", "Gnawed Collarbone"),
+        CAT_WEAPON | CAT_QUIVER => ("Preserved Jawbone", "Ancient Jawbone", "Gnawed Jawbone"),
+        CAT_JEWEL => ("Preserved Cranium", "", ""),
+        _ => ("Preserved Rib", "Ancient Rib", "Gnawed Rib"),
+    }
+}
+
+const ABYSSAL_LORD_OMENS: &[(&str, &str)] = &[
+    ("Omen of the Sovereign", "Ulaman"),
+    ("Omen of the Liege", "Amanamu"),
+    ("Omen of the Blackblooded", "Kurgal"),
+];
 
 fn slot_upgrade_fm_names(slot_id: u8) -> (&'static str, &'static [&'static str]) {
     match slot_category(slot_id) {
@@ -1532,7 +1692,22 @@ pub fn action_label_with_pools(
                 "Essence / Alloy".into()
             }
         }
-        ACT_ELDRA => format!("{bv_nm} (choose dead Suffix — NOT fractured until unveiled!)"),
+        ACT_ELDRA => {
+            let nm = if meta.slot_id == SLOT_AMULET && act.grade_perfect {
+                "Bloodvial of Sevira"
+            } else {
+                bv_nm
+            };
+            format!("{nm} (choose dead Suffix — NOT fractured until unveiled!)")
+        }
+        ACT_HIDE_1 => {
+            let fm1 = slot_scarlet_fm_name(meta.slot_id);
+            format!("{fm1} (i1+, veil dead Prefix — NOT fractured until unveiled!)")
+        }
+        ACT_HIDE_S_1 => {
+            let fm1 = slot_scarlet_fm_name(meta.slot_id);
+            format!("{fm1} (i1+, veil dead Suffix — NOT fractured until unveiled!)")
+        }
         ACT_HIDE_35 => {
             if cat == CAT_JEWEL {
                 format!("{fm35} (veil dead Prefix — NOT fractured until unveiled!)")
@@ -1548,6 +1723,7 @@ pub fn action_label_with_pools(
                 format!("{fm35} (i35+, veil dead Suffix — NOT fractured until unveiled!)")
             }
         }
+        ACT_HIDE_S_50 => format!("{fm50} (i50+, veil dead Suffix — NOT fractured until unveiled!)"),
         ACT_RIB_S => {
             let tag = if open_s > 0 && open_p == 0 {
                 "[NO Omen] "
@@ -1564,6 +1740,76 @@ pub fn action_label_with_pools(
             };
             format!("{tag}{bone_nm} (Desecrate Prefix)")
         }
+        ACT_ANCIENT_RIB_S => {
+            let (_, anc_nm, _) = slot_bone_names(meta.slot_id);
+            let tag = if open_s > 0 && open_p == 0 {
+                "[NO Omen] "
+            } else {
+                "Dextral Necromancy + "
+            };
+            format!("{tag}{anc_nm} (i40+ Desecrate Suffix)")
+        }
+        ACT_ANCIENT_RIB_P => {
+            let (_, anc_nm, _) = slot_bone_names(meta.slot_id);
+            let tag = if open_p > 0 && open_s == 0 {
+                "[NO Omen] "
+            } else {
+                "Sinistral Necromancy + "
+            };
+            format!("{tag}{anc_nm} (i40+ Desecrate Prefix)")
+        }
+        ACT_GNAWED_RIB_S => {
+            let (_, _, gn_nm) = slot_bone_names(meta.slot_id);
+            let tag = if open_s > 0 && open_p == 0 {
+                "[NO Omen] "
+            } else {
+                "Dextral Necromancy + "
+            };
+            format!("{tag}{gn_nm} (i<=64 Desecrate Suffix)")
+        }
+        ACT_GNAWED_RIB_P => {
+            let (_, _, gn_nm) = slot_bone_names(meta.slot_id);
+            let tag = if open_p > 0 && open_s == 0 {
+                "[NO Omen] "
+            } else {
+                "Sinistral Necromancy + "
+            };
+            format!("{tag}{gn_nm} (i<=64 Desecrate Prefix)")
+        }
+        ACT_LORD_DESEC => {
+            let (omen_nm, lord_nm) = ABYSSAL_LORD_OMENS
+                .get(act.target_idx.max(0) as usize)
+                .copied()
+                .unwrap_or(("Omen of the Sovereign", "Ulaman"));
+            let side_str = if act.grade_perfect { "Suffix" } else { "Prefix" };
+            format!("{omen_nm} + {bone_nm} ({lord_nm} {side_str} Desecration)")
+        }
+        ACT_VOID_FLUX => format!(
+            "Void Flux ({:.1}c — converts 1 explicit Ele Res -> Chaos Res at same tier)",
+            pr.price_chaos("Void Flux").unwrap_or(0.0)
+        ),
+        ACT_BLAZING_FLUX => format!(
+            "Blazing Flux ({:.1}c — converts 1 other Ele Res -> Fire Res at same tier)",
+            pr.price_chaos("Blazing Flux").unwrap_or(0.0)
+        ),
+        ACT_CHILLING_FLUX => format!(
+            "Chilling Flux ({:.1}c — converts 1 other Ele Res -> Cold Res at same tier)",
+            pr.price_chaos("Chilling Flux").unwrap_or(0.0)
+        ),
+        ACT_CRACKLING_FLUX => format!(
+            "Crackling Flux ({:.1}c — converts 1 other Ele Res -> Lightning Res at same tier)",
+            pr.price_chaos("Crackling Flux").unwrap_or(0.0)
+        ),
+        ACT_ANNUL_P => format!(
+            "Omen of Sinistral Annulment + Orb of Annulment ({:.1}c — removes 1 random Prefix)",
+            pr.price_chaos("Omen of Sinistral Annulment").unwrap_or(0.0)
+                + pr.price_chaos("Orb of Annulment").unwrap_or(0.0)
+        ),
+        ACT_ANNUL_S => format!(
+            "Omen of Dextral Annulment + Orb of Annulment ({:.1}c — removes 1 random Suffix)",
+            pr.price_chaos("Omen of Dextral Annulment").unwrap_or(0.0)
+                + pr.price_chaos("Orb of Annulment").unwrap_or(0.0)
+        ),
         ACT_WHITTLE_G | ACT_WHITTLE_P => {
             let mut lo_i = 255u8;
             let mut lo_side = 0u8;
@@ -1615,7 +1861,7 @@ pub fn action_label_with_pools(
             format!(
                 "Fracturing Orb ({:.1}c — locks 1 random mod of {} permanently)",
                 pr.price_chaos("Fracturing Orb").unwrap_or(0.0),
-                frac_cnt.max(st.len as usize)
+                frac_cnt.max(1)
             )
         }
         ACT_OMEN_LIGHT => format!(
@@ -1649,7 +1895,7 @@ pub fn action_label_with_pools(
                 "Greater Orb of Transmutation (Normal -> Magic + i44+ mod)".into()
             }
         }
-        ACT_ALCHEMY => "Orb of Alchemy (Normal -> 4-mod Rare)".into(),
+        ACT_ALCHEMY => "Orb of Alchemy (Normal/Magic -> 4-mod Rare)".into(),
         ACT_AUGMENT => {
             if act.grade_perfect {
                 "Perfect Orb of Augmentation (Magic -> adds i70+ 2nd mod)".into()
@@ -1734,7 +1980,9 @@ pub fn legal_actions_with_pools(
 
     // 0a. Normal-Item Base Crafting (ONLY STOP, Greater/Perfect Transmute, Orb of Alchemy)
     if st.is_normal() {
-        if let Some(c) = pr.price_chaos("Greater Orb of Transmutation") {
+        if meta.ilvl >= 44
+            && let Some(c) = pr.price_chaos("Greater Orb of Transmutation")
+        {
             out.push(Action {
                 kind: ACT_TRANSMUTE,
                 grade_perfect: false,
@@ -1742,7 +1990,9 @@ pub fn legal_actions_with_pools(
                 cost_d: c / cpd,
             });
         }
-        if let Some(c) = pr.price_chaos("Perfect Orb of Transmutation") {
+        if meta.ilvl >= 70
+            && let Some(c) = pr.price_chaos("Perfect Orb of Transmutation")
+        {
             out.push(Action {
                 kind: ACT_TRANSMUTE,
                 grade_perfect: true,
@@ -1761,7 +2011,7 @@ pub fn legal_actions_with_pools(
         return;
     }
 
-    // 0b. Magic-Item Base Crafting (data-driven Greater Essences from poe2db_1_0.json + Augment + Regal)
+    // 0b. Magic-Item Base Crafting (Greater Essences, Augment, Regal, Alchemy, Targeted Annulment)
     if st.is_magic() {
         if can_add_crafted {
             for (idx, ge) in caps.essences.iter().enumerate() {
@@ -1787,7 +2037,9 @@ pub fn legal_actions_with_pools(
         // PoE2 1.0: Magic items cap at 2 explicit mods total (1P + 1S).
         // Augmentation is ONLY legal on a 1-mod Magic item (`p_cnt + s_cnt < 2`).
         if (p_cnt + s_cnt) < 2 && (p_cnt < 1 || s_cnt < 1) {
-            if let Some(c) = pr.price_chaos("Greater Orb of Augmentation") {
+            if meta.ilvl >= 44
+                && let Some(c) = pr.price_chaos("Greater Orb of Augmentation")
+            {
                 out.push(Action {
                     kind: ACT_AUGMENT,
                     grade_perfect: false,
@@ -1795,7 +2047,9 @@ pub fn legal_actions_with_pools(
                     cost_d: c / cpd,
                 });
             }
-            if let Some(c) = pr.price_chaos("Perfect Orb of Augmentation") {
+            if meta.ilvl >= 70
+                && let Some(c) = pr.price_chaos("Perfect Orb of Augmentation")
+            {
                 out.push(Action {
                     kind: ACT_AUGMENT,
                     grade_perfect: true,
@@ -1804,7 +2058,9 @@ pub fn legal_actions_with_pools(
                 });
             }
         }
-        if let Some(c) = pr.price_chaos("Greater Regal Orb") {
+        if meta.ilvl >= 35
+            && let Some(c) = pr.price_chaos("Greater Regal Orb")
+        {
             out.push(Action {
                 kind: ACT_REGAL,
                 grade_perfect: false,
@@ -1812,13 +2068,51 @@ pub fn legal_actions_with_pools(
                 cost_d: c / cpd,
             });
         }
-        if let Some(c) = pr.price_chaos("Perfect Regal Orb") {
+        if meta.ilvl >= 50
+            && let Some(c) = pr.price_chaos("Perfect Regal Orb")
+        {
             out.push(Action {
                 kind: ACT_REGAL,
                 grade_perfect: true,
                 target_idx: -1,
                 cost_d: c / cpd,
             });
+        }
+        // PoE2 1.0: Orb of Alchemy is legal on Normal OR Magic items (-> 4-mod Rare)
+        if let Some(c) = pr.price_chaos("Orb of Alchemy") {
+            out.push(Action {
+                kind: ACT_ALCHEMY,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: c / cpd,
+            });
+        }
+        // Targeted Annulment Omens on Magic items (requires >= 1 unfractured Prefix/Suffix)
+        if let Some(an_c) = pr.price_chaos("Orb of Annulment") {
+            let unfrac_p = (0..(st.len as usize))
+                .any(|i| mod_side(st.mods[i]) == 0 && (mod_flags(st.mods[i]) & FLG_FRAC) == 0);
+            let unfrac_s = (0..(st.len as usize))
+                .any(|i| mod_side(st.mods[i]) == 1 && (mod_flags(st.mods[i]) & FLG_FRAC) == 0);
+            if unfrac_p
+                && let Some(sa_c) = pr.price_chaos("Omen of Sinistral Annulment")
+            {
+                out.push(Action {
+                    kind: ACT_ANNUL_P,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (sa_c + an_c) / cpd,
+                });
+            }
+            if unfrac_s
+                && let Some(da_c) = pr.price_chaos("Omen of Dextral Annulment")
+            {
+                out.push(Action {
+                    kind: ACT_ANNUL_S,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (da_c + an_c) / cpd,
+                });
+            }
         }
         return;
     }
@@ -1856,7 +2150,7 @@ pub fn legal_actions_with_pools(
     let g_ex_omen_c = pr.price_chaos("Omen of Greater Exaltation");
     let cat_omen_c = pr.price_chaos("Omen of Catalysing Exaltation");
 
-    // 2. Open Prefix slams
+    // 2. Open Prefix slams (hard meta.ilvl >= 35 for Greater Exalt / >= 50 for Perfect Exalt)
     if open_p > 0 {
         let sin_c_opt = if open_s > 0 {
             pr.price_chaos("Omen of Sinistral Exaltation")
@@ -1867,7 +2161,9 @@ pub fn legal_actions_with_pools(
             if open_p >= 2
                 && let Some(go) = g_ex_omen_c
             {
-                if let Some(ge) = g_ex_c {
+                if meta.ilvl >= 35
+                    && let Some(ge) = g_ex_c
+                {
                     out.push(Action {
                         kind: ACT_EXALT_P2,
                         grade_perfect: false,
@@ -1875,7 +2171,9 @@ pub fn legal_actions_with_pools(
                         cost_d: (sin_c + go + ge) / cpd,
                     });
                 }
-                if let Some(pe) = p_ex_c {
+                if meta.ilvl >= 50
+                    && let Some(pe) = p_ex_c
+                {
                     out.push(Action {
                         kind: ACT_EXALT_P2,
                         grade_perfect: true,
@@ -1884,7 +2182,9 @@ pub fn legal_actions_with_pools(
                     });
                 }
             }
-            if let Some(ge) = g_ex_c {
+            if meta.ilvl >= 35
+                && let Some(ge) = g_ex_c
+            {
                 out.push(Action {
                     kind: ACT_EXALT_P,
                     grade_perfect: false,
@@ -1892,7 +2192,9 @@ pub fn legal_actions_with_pools(
                     cost_d: (sin_c + ge) / cpd,
                 });
             }
-            if let Some(pe) = p_ex_c {
+            if meta.ilvl >= 50
+                && let Some(pe) = p_ex_c
+            {
                 out.push(Action {
                     kind: ACT_EXALT_P,
                     grade_perfect: true,
@@ -1901,7 +2203,8 @@ pub fn legal_actions_with_pools(
                 });
             }
             // Data-driven Catalysing Exaltation (Ring/Amulet): emit each tag-matched priced Catalyst
-            if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
+            if meta.ilvl >= 35
+                && matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
                 && !has_fm_veiled
                 && let (Some(co), Some(ge), Some(p)) = (cat_omen_c, g_ex_c, pools)
             {
@@ -1922,7 +2225,7 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 3. Open Suffix slams
+    // 3. Open Suffix slams (hard meta.ilvl >= 35 for Greater Exalt / >= 50 for Perfect Exalt)
     if open_s > 0 {
         let dex_c_opt = if open_p > 0 {
             pr.price_chaos("Omen of Dextral Exaltation")
@@ -1933,7 +2236,9 @@ pub fn legal_actions_with_pools(
             if open_s >= 2
                 && let Some(go) = g_ex_omen_c
             {
-                if let Some(ge) = g_ex_c {
+                if meta.ilvl >= 35
+                    && let Some(ge) = g_ex_c
+                {
                     out.push(Action {
                         kind: ACT_EXALT_S2,
                         grade_perfect: false,
@@ -1941,7 +2246,9 @@ pub fn legal_actions_with_pools(
                         cost_d: (dex_c + go + ge) / cpd,
                     });
                 }
-                if let Some(pe) = p_ex_c {
+                if meta.ilvl >= 50
+                    && let Some(pe) = p_ex_c
+                {
                     out.push(Action {
                         kind: ACT_EXALT_S2,
                         grade_perfect: true,
@@ -1950,7 +2257,9 @@ pub fn legal_actions_with_pools(
                     });
                 }
             }
-            if let Some(ge) = g_ex_c {
+            if meta.ilvl >= 35
+                && let Some(ge) = g_ex_c
+            {
                 out.push(Action {
                     kind: ACT_EXALT_S,
                     grade_perfect: false,
@@ -1958,7 +2267,9 @@ pub fn legal_actions_with_pools(
                     cost_d: (dex_c + ge) / cpd,
                 });
             }
-            if let Some(pe) = p_ex_c {
+            if meta.ilvl >= 50
+                && let Some(pe) = p_ex_c
+            {
                 out.push(Action {
                     kind: ACT_EXALT_S,
                     grade_perfect: true,
@@ -1966,7 +2277,8 @@ pub fn legal_actions_with_pools(
                     cost_d: (dex_c + pe) / cpd,
                 });
             }
-            if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
+            if meta.ilvl >= 35
+                && matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
                 && !has_fm_veiled
                 && let (Some(co), Some(ge), Some(p)) = (cat_omen_c, g_ex_c, pools)
             {
@@ -2051,9 +2363,10 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 5. Targeted Conquerors Forgemarks & Bloodvials (gated by poe2db `bloodmark` + live prices)
+    // 5. Targeted Conquerors Forgemarks & Bloodvials (gated by poe2db `bloodmark`, hard ilvl >= min_ilvl, & live prices)
     if !fractured {
         let (fm35_nm, fm50_nm, bv_nm, _) = slot_forgemark_names(meta.slot_id);
+        let fm1_nm = slot_scarlet_fm_name(meta.slot_id);
         let has_i50 = cat != CAT_JEWEL && !fm50_nm.is_empty() && fm50_nm != fm35_nm;
         let bv_min_ilvl = if caps.bloodmark_min_ilvl > 0 {
             caps.bloodmark_min_ilvl
@@ -2063,6 +2376,14 @@ pub fn legal_actions_with_pools(
             65
         };
         let has_bv_slot = caps.bloodmark_count > 0 && meta.ilvl >= bv_min_ilvl && !bv_nm.is_empty();
+        let sevira_min_ilvl = if caps.sevira_bloodmark_min_ilvl > 0 {
+            caps.sevira_bloodmark_min_ilvl
+        } else {
+            65
+        };
+        let has_amulet_sevira = meta.slot_id == SLOT_AMULET
+            && caps.sevira_bloodmark_count > 0
+            && meta.ilvl >= sevira_min_ilvl;
 
         let mut dead_s_idx: i8 = -1;
         let mut dead_s_key: (u8, u16, i16) = (u8::MAX, u16::MAX, i16::MAX);
@@ -2072,7 +2393,8 @@ pub fn legal_actions_with_pools(
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             let mf = mod_flags(m);
-            if mod_fam(m) == FAM_ELDRA_VEIL {
+            let mfam = mod_fam(m);
+            if mfam == FAM_ELDRA_VEIL || mfam == FAM_SEVIRA_VEIL {
                 has_bv_veil = true;
             }
             if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
@@ -2097,7 +2419,21 @@ pub fn legal_actions_with_pools(
             }
         }
         if dead_p_idx >= 0 {
-            if let Some(c35) = pr.price_chaos(fm35_nm) {
+            // Scarlet Hide / Vermilion Gold / Crimson Iron (min_ilvl = 1, all ilvls)
+            if !fm1_nm.is_empty()
+                && let Some(c1) = pr.price_chaos(fm1_nm)
+            {
+                out.push(Action {
+                    kind: ACT_HIDE_1,
+                    grade_perfect: false,
+                    target_idx: dead_p_idx,
+                    cost_d: c1 / cpd,
+                });
+            }
+            // Raw Bloodstone (Jewel, min_ilvl = 1) or Incurable Hide / Auric Gold / Sanguine Iron (min_ilvl = 35)
+            if (cat == CAT_JEWEL || meta.ilvl >= 35)
+                && let Some(c35) = pr.price_chaos(fm35_nm)
+            {
                 out.push(Action {
                     kind: ACT_HIDE_35,
                     grade_perfect: false,
@@ -2105,7 +2441,9 @@ pub fn legal_actions_with_pools(
                     cost_d: c35 / cpd,
                 });
             }
+            // Undying Hide / Eternal Gold / Sovereign Iron (min_ilvl = 50)
             if has_i50
+                && meta.ilvl >= 50
                 && let Some(c50) = pr.price_chaos(fm50_nm)
             {
                 out.push(Action {
@@ -2116,15 +2454,38 @@ pub fn legal_actions_with_pools(
                 });
             }
         }
-        if dead_s_idx >= 0
-            && let Some(c35) = pr.price_chaos(fm35_nm)
-        {
-            out.push(Action {
-                kind: ACT_HIDE_S_35,
-                grade_perfect: false,
-                target_idx: dead_s_idx,
-                cost_d: c35 / cpd,
-            });
+        if dead_s_idx >= 0 {
+            if !fm1_nm.is_empty()
+                && let Some(c1) = pr.price_chaos(fm1_nm)
+            {
+                out.push(Action {
+                    kind: ACT_HIDE_S_1,
+                    grade_perfect: false,
+                    target_idx: dead_s_idx,
+                    cost_d: c1 / cpd,
+                });
+            }
+            if (cat == CAT_JEWEL || meta.ilvl >= 35)
+                && let Some(c35) = pr.price_chaos(fm35_nm)
+            {
+                out.push(Action {
+                    kind: ACT_HIDE_S_35,
+                    grade_perfect: false,
+                    target_idx: dead_s_idx,
+                    cost_d: c35 / cpd,
+                });
+            }
+            if has_i50
+                && meta.ilvl >= 50
+                && let Some(c50) = pr.price_chaos(fm50_nm)
+            {
+                out.push(Action {
+                    kind: ACT_HIDE_S_50,
+                    grade_perfect: false,
+                    target_idx: dead_s_idx,
+                    cost_d: c50 / cpd,
+                });
+            }
         }
         if has_bv_slot
             && dead_s_idx >= 0
@@ -2138,9 +2499,20 @@ pub fn legal_actions_with_pools(
                 cost_d: cbv / cpd,
             });
         }
-        // 5b. Upgrading Forgemarks (ilvl <= 35, strictly requires mod_tier >= 2; data-driven target)
+        if has_amulet_sevira
+            && dead_s_idx >= 0
+            && !has_bv_veil
+            && let Some(csev) = pr.price_chaos("Bloodvial of Sevira")
+        {
+            out.push(Action {
+                kind: ACT_ELDRA,
+                grade_perfect: true,
+                target_idx: dead_s_idx,
+                cost_d: csev / cpd,
+            });
+        }
+        // 5b. Upgrading Forgemarks (ilvl <= 35, strictly requires mod_tier >= 2; multi-stackable before Reveal!)
         if meta.ilvl <= 35
-            && !has_fm_veiled
             && cat != CAT_JEWEL
             && let (_, upg_aliases) = slot_upgrade_fm_names(meta.slot_id)
             && let Some(uc) = pr.price_chaos_any(upg_aliases)
@@ -2169,69 +2541,231 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 6. Abyssal Desecration (gated by poe2db desecrated tables + live bone/omen prices;
-    //    live PoE2 1.0 rule: Sinistral Necromancy + Rib replaces 1 random unfractured Prefix
-    //    whenever P==max_p even if S < max_s, and Dextral Necromancy + Rib replaces 1 random
-    //    unfractured Suffix whenever S==max_s even if P < max_p!)
-    if !has_desecrated && cat != CAT_JEWEL {
-        let (_, _, _, bone_nm) = slot_forgemark_names(meta.slot_id);
-        if !bone_nm.is_empty()
-            && let Some(bone_c) = pr.price_chaos(bone_nm)
+    // 6. Abyssal Desecration (Preserved / Ancient i40+ / Gnawed i<=64 / Preserved Cranium on Jewels,
+    //    plus Abyssal Lord Omens STRICTLY on Weapons, Quivers & Jewellery ONLY!)
+    if !has_desecrated {
+        let (pres_nm, anc_nm, gn_nm) = slot_bone_names(meta.slot_id);
+        let mut can_replace_s = false;
+        let mut can_replace_p = false;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            if (mod_flags(m) & FLG_FRAC) == 0 {
+                if mod_side(m) == 1 {
+                    can_replace_s = true;
+                } else {
+                    can_replace_p = true;
+                }
+            }
+        }
+        let allow_s = !caps.from_poe2db
+            || caps.has_desecrated_s
+            || pools.is_some_and(|p| !p.s0.is_empty());
+        let allow_p = !caps.from_poe2db
+            || caps.has_desecrated_p
+            || pools.is_some_and(|p| !p.p0.is_empty());
+
+        let need_dex = !(open_s > 0 && open_p == 0);
+        let dex_omen_opt = if need_dex {
+            pr.price_chaos("Omen of Dextral Necromancy")
+        } else {
+            Some(0.0)
+        };
+        let need_sin = !(open_p > 0 && open_s == 0);
+        let sin_omen_opt = if need_sin {
+            pr.price_chaos("Omen of Sinistral Necromancy")
+        } else {
+            Some(0.0)
+        };
+
+        // 6a. Preserved Rib / Collarbone / Jawbone / Cranium (min_ilvl = 1, all ilvls)
+        if !pres_nm.is_empty()
+            && let Some(bone_c) = pr.price_chaos(pres_nm)
         {
-            let mut can_replace_s = false;
-            let mut can_replace_p = false;
-            for i in 0..(st.len as usize) {
-                let m = st.mods[i];
-                if (mod_flags(m) & FLG_FRAC) == 0 {
-                    if mod_side(m) == 1 {
-                        can_replace_s = true;
-                    } else {
-                        can_replace_p = true;
+            if allow_s
+                && (open_s > 0 || can_replace_s)
+                && let Some(omen_c) = dex_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_RIB_S,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (bone_c + omen_c) / cpd,
+                });
+            }
+            if allow_p
+                && (open_p > 0 || can_replace_p)
+                && let Some(omen_c) = sin_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_RIB_P,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (bone_c + omen_c) / cpd,
+                });
+            }
+            // 6d. Abyssal Lord Omens (Sovereign/Ulaman, Liege/Amanamu, Blackblooded/Kurgal):
+            //     STRICTLY Weapons, Quivers & Jewellery ONLY — NEVER legal on Armour/Focus/Shields/Jewels!
+            if matches!(cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY) {
+                for (li, &(omen_nm, _)) in ABYSSAL_LORD_OMENS.iter().enumerate() {
+                    if let Some(lord_c) = pr.price_chaos(omen_nm) {
+                        let has_lord_p = pools.is_none_or(|p| !p.desec_p_lords[li].is_empty());
+                        let has_lord_s = pools.is_none_or(|p| !p.desec_s_lords[li].is_empty());
+                        if allow_p
+                            && has_lord_p
+                            && (open_p > 0 || can_replace_p)
+                            && let Some(sin_c) = sin_omen_opt
+                        {
+                            out.push(Action {
+                                kind: ACT_LORD_DESEC,
+                                grade_perfect: false,
+                                target_idx: li as i8,
+                                cost_d: (bone_c + sin_c + lord_c) / cpd,
+                            });
+                        }
+                        if allow_s
+                            && has_lord_s
+                            && (open_s > 0 || can_replace_s)
+                            && let Some(dex_c) = dex_omen_opt
+                        {
+                            out.push(Action {
+                                kind: ACT_LORD_DESEC,
+                                grade_perfect: true,
+                                target_idx: li as i8,
+                                cost_d: (bone_c + dex_c + lord_c) / cpd,
+                            });
+                        }
                     }
                 }
             }
-            let allow_s = !caps.from_poe2db
-                || caps.has_desecrated_s
-                || pools.is_some_and(|p| !p.s0.is_empty());
-            let allow_p = !caps.from_poe2db
-                || caps.has_desecrated_p
-                || pools.is_some_and(|p| !p.p0.is_empty());
-            if allow_s && (open_s > 0 || can_replace_s) {
-                let need_dex = !(open_s > 0 && open_p == 0);
-                let omen_c_opt = if need_dex {
-                    pr.price_chaos("Omen of Dextral Necromancy")
-                } else {
-                    Some(0.0)
-                };
-                if let Some(omen_c) = omen_c_opt {
-                    out.push(Action {
-                        kind: ACT_RIB_S,
-                        grade_perfect: false,
-                        target_idx: -1,
-                        cost_d: (bone_c + omen_c) / cpd,
-                    });
+        }
+        // 6b. Ancient Rib / Collarbone / Jawbone (min_ilvl = 40 with Family Retention, legal iff ilvl >= 40)
+        if meta.ilvl >= 40
+            && !anc_nm.is_empty()
+            && let Some(anc_c) = pr.price_chaos(anc_nm)
+        {
+            if allow_s
+                && (open_s > 0 || can_replace_s)
+                && let Some(omen_c) = dex_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_ANCIENT_RIB_S,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (anc_c + omen_c) / cpd,
+                });
+            }
+            if allow_p
+                && (open_p > 0 || can_replace_p)
+                && let Some(omen_c) = sin_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_ANCIENT_RIB_P,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (anc_c + omen_c) / cpd,
+                });
+            }
+        }
+        // 6c. Gnawed Rib / Collarbone / Jawbone (min_ilvl = 1, max_ilvl = 64 -> legal iff ilvl <= 64)
+        if meta.ilvl <= 64
+            && !gn_nm.is_empty()
+            && let Some(gn_c) = pr.price_chaos(gn_nm)
+        {
+            if allow_s
+                && (open_s > 0 || can_replace_s)
+                && let Some(omen_c) = dex_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_GNAWED_RIB_S,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (gn_c + omen_c) / cpd,
+                });
+            }
+            if allow_p
+                && (open_p > 0 || can_replace_p)
+                && let Some(omen_c) = sin_omen_opt
+            {
+                out.push(Action {
+                    kind: ACT_GNAWED_RIB_P,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: (gn_c + omen_c) / cpd,
+                });
+            }
+        }
+    }
+
+    // 6e. Resistance Fluxes (PoE2 1.0 Rework: Void / Blazing / Chilling / Crackling Flux)
+    if !has_veiled && !has_fm_veiled && cat != CAT_JEWEL {
+        let mut n_ele_total = 0u8;
+        let mut n_unfrac_ele = 0u8;
+        let mut has_explicit_chaos = false;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let mf = mod_flags(m);
+            if (mf & FLG_CRAFTED) != 0 {
+                continue;
+            }
+            let f = mod_fam(m);
+            if f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S {
+                has_explicit_chaos = true;
+            } else if matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1) {
+                n_ele_total += 1;
+                if (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0 {
+                    n_unfrac_ele += 1;
                 }
             }
-            if allow_p && (open_p > 0 || can_replace_p) {
-                let need_sin = !(open_p > 0 && open_s == 0);
-                let omen_c_opt = if need_sin {
-                    pr.price_chaos("Omen of Sinistral Necromancy")
-                } else {
-                    Some(0.0)
+        }
+        if n_unfrac_ele >= 1 && !has_explicit_chaos
+            && let Some(vf_c) = pr.price_chaos("Void Flux")
+        {
+            out.push(Action {
+                kind: ACT_VOID_FLUX,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: vf_c / cpd,
+            });
+        }
+        if n_unfrac_ele >= 1 {
+            // Determine present & unfractured Fire/Cold/Lightning bits from `meta.explicit_ele_mask`
+            // (falling back cleanly to `n_ele_total` for synthetic CraftState fixtures).
+            let (present_mask, unfrac_mask) = if meta.explicit_ele_mask != 0 {
+                (meta.explicit_ele_mask & 0b111, (meta.explicit_ele_mask >> 4) & 0b111)
+            } else {
+                let pm = match n_ele_total {
+                    0 => 0u8,
+                    1 => 0b001u8,
+                    2 => 0b011u8,
+                    _ => 0b111u8,
                 };
-                if let Some(omen_c) = omen_c_opt {
+                (pm, pm)
+            };
+            let ele_specs: &[(u8, u8, &str)] = &[
+                (1 << 0, ACT_BLAZING_FLUX, "Blazing Flux"),
+                (1 << 1, ACT_CHILLING_FLUX, "Chilling Flux"),
+                (1 << 2, ACT_CRACKLING_FLUX, "Crackling Flux"),
+            ];
+            for &(bit, act_kind, name) in ele_specs {
+                // Legal iff target element is NOT already explicitly present AND >= 1 *other* unfractured ele res exists
+                let has_target = (present_mask & bit) != 0;
+                let has_other_unfrac = (unfrac_mask & !bit) != 0;
+                if !has_target
+                    && has_other_unfrac
+                    && let Some(fc) = pr.price_chaos(name)
+                {
                     out.push(Action {
-                        kind: ACT_RIB_P,
+                        kind: act_kind,
                         grade_perfect: false,
                         target_idx: -1,
-                        cost_d: (bone_c + omen_c) / cpd,
+                        cost_d: fc / cpd,
                     });
                 }
             }
         }
     }
 
-    // 7. Omen of Whittling + Greater / Perfect Chaos (lowest-ilvl unfractured mod)
+    // 7. Omen of Whittling + Greater / Perfect Chaos (lowest-ilvl unfractured mod; hard ilvl >= 35 / >= 50)
     let mut lo_i = 255u8;
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
@@ -2257,7 +2791,9 @@ pub fn legal_actions_with_pools(
             }
         }
         if !hits_horror && !all_good {
-            if let Some(gc) = pr.price_chaos("Greater Chaos Orb") {
+            if meta.ilvl >= 35
+                && let Some(gc) = pr.price_chaos("Greater Chaos Orb")
+            {
                 out.push(Action {
                     kind: ACT_WHITTLE_G,
                     grade_perfect: false,
@@ -2265,7 +2801,9 @@ pub fn legal_actions_with_pools(
                     cost_d: (wh_c + gc) / cpd,
                 });
             }
-            if let Some(pc) = pr.price_chaos("Perfect Chaos Orb") {
+            if meta.ilvl >= 50
+                && let Some(pc) = pr.price_chaos("Perfect Chaos Orb")
+            {
                 out.push(Action {
                     kind: ACT_WHITTLE_P,
                     grade_perfect: true,
@@ -2276,8 +2814,9 @@ pub fn legal_actions_with_pools(
         }
     }
 
-    // 7b. Omen of Sinistral / Dextral Erasure + Greater Chaos
-    if !has_fm_veiled
+    // 7b. Omen of Sinistral / Dextral Erasure + Greater Chaos (hard ilvl >= 35)
+    if meta.ilvl >= 35
+        && !has_fm_veiled
         && cat != CAT_JEWEL
         && let Some(gc) = pr.price_chaos("Greater Chaos Orb")
     {
@@ -2333,7 +2872,6 @@ pub fn legal_actions_with_pools(
     if has_removable_desecrated
         && !has_veiled
         && !has_fm_veiled
-        && cat != CAT_JEWEL
         && let (Some(ol), Some(an)) = (
             pr.price_chaos("Omen of Light"),
             pr.price_chaos("Orb of Annulment"),
@@ -2347,22 +2885,51 @@ pub fn legal_actions_with_pools(
         });
     }
 
-    // 8. Orb of Annulment (unrevealed Bloodmarks/Forgemarks ARE removable — only FLG_FRAC is immune!)
+    // 8. Orb of Annulment + Targeted Annulment Omens (Sinistral / Dextral Annulment)
+    //    (unrevealed Bloodmarks/Forgemarks ARE removable — only FLG_FRAC is immune!)
     let mut unfrac_cnt = 0u8;
+    let mut unfrac_p_cnt = 0u8;
+    let mut unfrac_s_cnt = 0u8;
     for i in 0..(st.len as usize) {
-        if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
+        let m = st.mods[i];
+        if (mod_flags(m) & FLG_FRAC) == 0 {
             unfrac_cnt += 1;
+            if mod_side(m) == 0 {
+                unfrac_p_cnt += 1;
+            } else {
+                unfrac_s_cnt += 1;
+            }
         }
     }
-    if (unfrac_cnt >= 2 || (unfrac_cnt == 1 && st.len >= 2))
-        && let Some(an) = pr.price_chaos("Orb of Annulment")
-    {
-        out.push(Action {
-            kind: ACT_ANNUL,
-            grade_perfect: false,
-            target_idx: -1,
-            cost_d: an / cpd,
-        });
+    if let Some(an) = pr.price_chaos("Orb of Annulment") {
+        if unfrac_cnt >= 2 || (unfrac_cnt == 1 && st.len >= 2) {
+            out.push(Action {
+                kind: ACT_ANNUL,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: an / cpd,
+            });
+        }
+        if unfrac_p_cnt >= 1
+            && let Some(sa) = pr.price_chaos("Omen of Sinistral Annulment")
+        {
+            out.push(Action {
+                kind: ACT_ANNUL_P,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: (sa + an) / cpd,
+            });
+        }
+        if unfrac_s_cnt >= 1
+            && let Some(da) = pr.price_chaos("Omen of Dextral Annulment")
+        {
+            out.push(Action {
+                kind: ACT_ANNUL_S,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: (da + an) / cpd,
+            });
+        }
     }
 
     // 9. Fracturing Orb (Armour, Jewellery, Weapon, Quiver — >= 4 fracturable non-desecrated mods)
@@ -2386,13 +2953,13 @@ pub fn legal_actions_with_pools(
         });
     }
 
-    // 10. Honest 1c Chaos Orb reroll (generic across all slots + clean no-MS Boots bases)
+    // 10. Honest 1c Chaos Orb reroll (generic across all slots + clean no-MS / low-ES 25% MS Boots bases)
     let mut has_good_unfrac = false;
-    let mut has_ms_25 = false;
+    let mut max_ms = 0u16;
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
-        if mod_side(m) == 0 && mod_fam(m) == FAM_MS && mod_val(m) >= 25 {
-            has_ms_25 = true;
+        if mod_side(m) == 0 && mod_fam(m) == FAM_MS {
+            max_ms = max_ms.max(mod_val(m));
         }
         if (mod_flags(m) & (FLG_FRAC | FLG_FM_VEILED)) == 0
             && mod_is_good_for_slot(m, meta.slot_id)
@@ -2401,8 +2968,10 @@ pub fn legal_actions_with_pools(
         }
     }
     let allow_chaos_2mod = st.len == 2 && !fractured && !has_good_unfrac;
+    // D6 fix: Do NOT hard-block 1c Chaos at MS == 25% when unfractured and proj_es < 250!
+    let keep_ms_boots = max_ms >= 30 || (max_ms >= 25 && projected_es(st, meta, false) >= 250);
     let allow_chaos_clean_no_ms_boots =
-        meta.slot_id == SLOT_BOOTS && !fractured && !has_ms_25 && st.len >= 3;
+        meta.slot_id == SLOT_BOOTS && !fractured && !keep_ms_boots && st.len >= 3;
     if !has_veiled
         && !has_fm_veiled
         && st.len >= 1
@@ -2422,15 +2991,18 @@ pub fn legal_actions_with_pools(
 /// Dynamically prune high-branching data-driven action families (`ACT_ESSENCE_RARE`, `ACT_G_ESSENCE`,
 /// `ACT_CATALYSE_P`, `ACT_CATALYSE_S`) using live 1-step ΔEV from the active [`LeafValuator`]
 /// so all slot-legal `poe2db_1_0.json` Essences/Alloys and Catalysts compete on merit.
+#[allow(clippy::too_many_arguments)]
 fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
+    pr: &SolverPrices,
     pools: &ModPools,
     valuator: &dyn LeafValuator,
+    mut eval_cache: Option<&mut FastMap<(u64, u64), f64>>,
     is_root: bool,
     acts: &mut Vec<Action>,
 ) {
-    let ess_limit = if is_root { 6usize } else { 2usize };
+    let ess_limit = if is_root { 6usize } else { 1usize };
     let cat_limit = if is_root { 2usize } else { 1usize };
 
     let ess_cnt = acts
@@ -2443,7 +3015,21 @@ fn prune_dynamic_actions_with_valuator(
         return;
     }
 
-    let (_, base_q50) = valuator.eval_state(st, meta);
+    let mut eval_cached = |s: &CraftState| -> f64 {
+        if let Some(cache) = eval_cache.as_deref_mut() {
+            let fh = eval_feature_hash(s, meta);
+            if let Some(&v) = cache.get(fh, fh.0) {
+                return v;
+            }
+            let (_, q50) = eval_terminal_net_with_valuator(s, meta, valuator, pr);
+            cache.insert(fh, fh.0, q50, |k| k.0);
+            q50
+        } else {
+            valuator.eval_state(s, meta).1
+        }
+    };
+
+    let base_q50 = eval_cached(st);
     let mut pbuf = Vec::with_capacity(28);
     let mut pbuf2 = Vec::with_capacity(28);
     let mut trans = Vec::with_capacity(32);
@@ -2455,8 +3041,7 @@ fn prune_dynamic_actions_with_valuator(
         }
         let mut ev = -act.cost_d;
         for &(p, ns) in &trans {
-            let (_, q50) = valuator.eval_state(&ns, meta);
-            ev += p * q50;
+            ev += p * eval_cached(&ns);
         }
         ev - base_q50
     };
@@ -2506,13 +3091,14 @@ fn prune_dynamic_actions_with_valuator(
 fn prune_dynamic_actions_by_gbdt(
     st: &CraftState,
     meta: &ItemMeta,
+    pr: &SolverPrices,
     pools: &ModPools,
     bank: Option<&GbdtBank>,
     is_root: bool,
     acts: &mut Vec<Action>,
 ) {
     let v = GbdtValuator(bank);
-    prune_dynamic_actions_with_valuator(st, meta, pools, &v, is_root, acts);
+    prune_dynamic_actions_with_valuator(st, meta, pr, pools, &v, None, is_root, acts);
 }
 
 #[inline]
@@ -2600,17 +3186,47 @@ pub fn transitions(
             }
         }
         ACT_ALCHEMY => {
-            // PoE2 1.0: Orb of Alchemy upgrades Normal -> 4-mod Rare (2P+2S on Jewels; 50% 2P+2S / 25% 3P+1S / 25% 1P+3S on 6-mod gear)
-            let rare = st.as_rare();
+            // PoE2 1.0: Orb of Alchemy upgrades Normal OR WIPES non-fractured Magic mods -> fresh 4-mod Rare.
+            let mut rare = CraftState::empty().as_rare();
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if (mod_flags(m) & FLG_FRAC) != 0 {
+                    rare = rare.with_added(m);
+                }
+            }
+            let (cur_p, cur_s) = rare.count_ps();
             let (max_p, max_s) = slot_max_ps(meta.slot_id);
-            let combos: &[(f64, u8, u8)] = if max_p >= 3 && max_s >= 3 {
-                &[(0.50, 2, 2), (0.25, 3, 1), (0.25, 1, 3)]
+            let target_total = 4u8.min(max_p + max_s);
+            let need = target_total.saturating_sub(cur_p + cur_s);
+            if need == 0 {
+                out.push((1.0, rare));
+                return;
+            }
+            let combos: Vec<(f64, u8, u8)> = if cur_p == 0 && cur_s == 0 {
+                if max_p >= 3 && max_s >= 3 {
+                    vec![(0.50, 2, 2), (0.25, 3, 1), (0.25, 1, 3)]
+                } else {
+                    vec![(1.0, 2, 2)]
+                }
             } else {
-                &[(1.0, 2, 2)]
+                // Fractured Magic -> 4-mod Rare: enumerate valid (add_p, add_s) summing to `need` within (max_p, max_s)
+                let mut valid = Vec::new();
+                for add_p in 0..=need {
+                    let add_s = need - add_p;
+                    if cur_p + add_p <= max_p && cur_s + add_s <= max_s {
+                        valid.push((add_p, add_s));
+                    }
+                }
+                let inv = if valid.is_empty() {
+                    0.0
+                } else {
+                    1.0 / (valid.len() as f64)
+                };
+                valid.into_iter().map(|(ap, as_)| (inv, ap, as_)).collect()
             };
             let mut cur: Vec<(f64, CraftState)> = Vec::with_capacity(16);
             let mut nxt: Vec<(f64, CraftState)> = Vec::with_capacity(64);
-            for &(combo_p, np, ns) in combos {
+            for &(combo_p, np, ns) in &combos {
                 cur.clear();
                 cur.push((1.0, rare));
                 for _ in 0..np {
@@ -2650,6 +3266,25 @@ pub fn transitions(
                 // PoE2 1.0: only already-fractured mods (FLG_FRAC) are immune to Annulment;
                 // unrevealed Bloodmarks/Forgemarks (FLG_FM_VEILED) CAN be deleted!
                 if (mod_flags(st.mods[i]) & FLG_FRAC) == 0 {
+                    unfrac[cnt] = i;
+                    cnt += 1;
+                }
+            }
+            if cnt == 0 {
+                return;
+            }
+            let pr = 1.0 / (cnt as f64);
+            for &idx in unfrac.iter().take(cnt) {
+                add_trans(out, pr, st.with_removed(idx));
+            }
+        }
+        ACT_ANNUL_P | ACT_ANNUL_S => {
+            let target_side = if act.kind == ACT_ANNUL_P { 0u8 } else { 1u8 };
+            let mut unfrac = [0usize; 6];
+            let mut cnt = 0usize;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == target_side && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2808,19 +3443,24 @@ pub fn transitions(
             if act.target_idx < 0 {
                 return;
             }
-            let veil = pack_mod(1, FAM_ELDRA_VEIL, 0, 65, 0, FLG_FM_VEILED);
+            let fam = if meta.slot_id == SLOT_AMULET && act.grade_perfect {
+                FAM_SEVIRA_VEIL
+            } else {
+                FAM_ELDRA_VEIL
+            };
+            let veil = pack_mod(1, fam, 0, 65, 0, FLG_FM_VEILED);
             out.push((1.0, st.with_replaced(act.target_idx as usize, veil)));
         }
-        ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 => {
+        ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_HIDE_S_50 => {
             if act.target_idx < 0 {
                 return;
             }
             let idx = act.target_idx as usize;
             let side = mod_side(st.mods[idx]);
-            let fam = if act.kind == ACT_HIDE_50 {
-                FAM_HIDE50_VEIL
-            } else {
-                FAM_HIDE35_VEIL
+            let fam = match act.kind {
+                ACT_HIDE_1 | ACT_HIDE_S_1 => FAM_HIDE1_VEIL,
+                ACT_HIDE_50 | ACT_HIDE_S_50 => FAM_HIDE50_VEIL,
+                _ => FAM_HIDE35_VEIL,
             };
             let veil = pack_mod(side, fam, 0, 65, 0, FLG_FM_VEILED);
             out.push((1.0, st.with_replaced(idx, veil)));
@@ -2846,10 +3486,15 @@ pub fn transitions(
             for &vm in fm_mods.iter().take(fm_cnt) {
                 nxt.clear();
                 let vfam = mod_fam(vm);
-                if vfam == FAM_ELDRA_VEIL {
-                    if !caps.bloodmark_outcomes.is_empty() {
+                if vfam == FAM_ELDRA_VEIL || vfam == FAM_SEVIRA_VEIL {
+                    let bm_slice = if vfam == FAM_SEVIRA_VEIL && !caps.sevira_bloodmark_outcomes.is_empty() {
+                        &caps.sevira_bloodmark_outcomes
+                    } else {
+                        &caps.bloodmark_outcomes
+                    };
+                    if !bm_slice.is_empty() {
                         for &(p0, s0) in &cur {
-                            for &(dp, tok) in &caps.bloodmark_outcomes {
+                            for &(dp, tok) in bm_slice {
                                 add_trans(&mut nxt, p0 * dp, s0.with_added(tok));
                             }
                         }
@@ -2860,7 +3505,7 @@ pub fn transitions(
                         }
                     }
                 } else if mod_side(vm) == 1 {
-                    let mi = if cat == CAT_JEWEL {
+                    let mi = if cat == CAT_JEWEL || vfam == FAM_HIDE1_VEIL {
                         0
                     } else if vfam == FAM_HIDE50_VEIL {
                         50
@@ -2875,7 +3520,7 @@ pub fn transitions(
                         }
                     }
                 } else {
-                    let mi = if cat == CAT_JEWEL {
+                    let mi = if cat == CAT_JEWEL || vfam == FAM_HIDE1_VEIL {
                         0
                     } else if vfam == FAM_HIDE50_VEIL {
                         50
@@ -2890,14 +3535,22 @@ pub fn transitions(
                         }
                     }
                 }
+                if fm_cnt >= 2 {
+                    prune_states_top_k(&mut nxt, 24);
+                }
                 std::mem::swap(&mut cur, &mut nxt);
             }
             for (p, s) in cur {
                 add_trans(out, p, s);
             }
         }
-        ACT_RIB_P => {
-            let veil = pack_mod(0, FAM_DESEC_VEIL_P, 0, 65, 0, FLG_DESEC | FLG_VEILED);
+        ACT_RIB_P | ACT_ANCIENT_RIB_P | ACT_GNAWED_RIB_P => {
+            let vfam = if act.kind == ACT_ANCIENT_RIB_P {
+                FAM_DESEC_VEIL_ANC_P
+            } else {
+                FAM_DESEC_VEIL_P
+            };
+            let veil = pack_mod(0, vfam, 0, 65, 0, FLG_DESEC | FLG_VEILED);
             let (open_p, _open_s) = st.open_ps(meta.slot_id);
             if open_p > 0 {
                 out.push((1.0, st.with_added(veil)));
@@ -2921,8 +3574,13 @@ pub fn transitions(
                 add_trans(out, pr, st.with_replaced(idx, veil));
             }
         }
-        ACT_RIB_S => {
-            let veil = pack_mod(1, FAM_DESEC_VEIL, 0, 65, 0, FLG_DESEC | FLG_VEILED);
+        ACT_RIB_S | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_S => {
+            let vfam = if act.kind == ACT_ANCIENT_RIB_S {
+                FAM_DESEC_VEIL_ANC_S
+            } else {
+                FAM_DESEC_VEIL
+            };
+            let veil = pack_mod(1, vfam, 0, 65, 0, FLG_DESEC | FLG_VEILED);
             let (_open_p, open_s) = st.open_ps(meta.slot_id);
             if open_s > 0 {
                 out.push((1.0, st.with_added(veil)));
@@ -2934,6 +3592,37 @@ pub fn transitions(
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
                 if mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
+                    unfrac[cnt] = i;
+                    cnt += 1;
+                }
+            }
+            if cnt == 0 {
+                return;
+            }
+            let pr = 1.0 / (cnt as f64);
+            for &idx in unfrac.iter().take(cnt) {
+                add_trans(out, pr, st.with_replaced(idx, veil));
+            }
+        }
+        ACT_LORD_DESEC => {
+            let side = u8::from(act.grade_perfect);
+            let vfam = match act.target_idx {
+                0 => FAM_LORD_ULAMAN_VEIL,
+                1 => FAM_LORD_AMANAMU_VEIL,
+                _ => FAM_LORD_KURGAL_VEIL,
+            };
+            let veil = pack_mod(side, vfam, 0, 65, 0, FLG_DESEC | FLG_VEILED);
+            let (open_p, open_s) = st.open_ps(meta.slot_id);
+            let open_same = if side == 0 { open_p } else { open_s };
+            if open_same > 0 {
+                out.push((1.0, st.with_added(veil)));
+                return;
+            }
+            let mut unfrac = [0usize; 6];
+            let mut cnt = 0usize;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == side && (mod_flags(m) & FLG_FRAC) == 0 {
                     unfrac[cnt] = i;
                     cnt += 1;
                 }
@@ -2961,15 +3650,70 @@ pub fn transitions(
             let base = st.with_removed(v_idx as usize);
             let is_echo = act.kind == ACT_UNVEIL_ECHO;
             let side = mod_side(vm);
+            let vfam = mod_fam(vm);
+            let (min_ilvl, lord_idx) = match vfam {
+                FAM_DESEC_VEIL_ANC_P | FAM_DESEC_VEIL_ANC_S => (40u8, None),
+                FAM_LORD_ULAMAN_VEIL => (0u8, Some(0usize)),
+                FAM_LORD_AMANAMU_VEIL => (0u8, Some(1usize)),
+                FAM_LORD_KURGAL_VEIL => (0u8, Some(2usize)),
+                _ => (0u8, None),
+            };
             let blk = if side == 0 {
                 base.prefix_blocked_mask()
             } else {
                 base.suffix_blocked_mask()
             };
-            pools.unveil_outcomes(side, blk, meta, is_echo, pbuf);
+            pools.unveil_outcomes_with_opts(side, blk, meta, is_echo, min_ilvl, lord_idx, pbuf);
             for &(pr, tok) in pbuf.iter() {
                 add_trans(out, pr, base.with_added(tok));
             }
+        }
+        ACT_VOID_FLUX => {
+            // PoE2 1.0: Void Flux replaces 1 random unfractured explicit Ele Res with Chaos Res at the exact same tier!
+            let mut idxs = [0usize; 6];
+            let mut cnt = 0usize;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                let mf = mod_flags(m);
+                let f = mod_fam(m);
+                if (mf & (FLG_FRAC | FLG_CRAFTED | FLG_VEILED | FLG_FM_VEILED)) == 0
+                    && matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1)
+                {
+                    idxs[cnt] = i;
+                    cnt += 1;
+                }
+            }
+            if cnt == 0 {
+                return;
+            }
+            let pr = 1.0 / (cnt as f64);
+            for &idx in idxs.iter().take(cnt) {
+                let m = st.mods[idx];
+                let t = mod_tier(m).clamp(1, 6);
+                let (c_ilvl, c_val) = pools
+                    .tier_table
+                    .iter()
+                    .find(|&&(s, f, tt, _, _)| s == 1 && f == FAM_GOOD_CHAOS_RES && tt == t)
+                    .map(|&(_, _, _, il, v)| (il.max(1), v))
+                    .unwrap_or_else(|| {
+                        let fallback_val = match t {
+                            1 => 25u16,
+                            2 => 21,
+                            3 => 17,
+                            4 => 14,
+                            5 => 10,
+                            _ => 7,
+                        };
+                        (mod_ilvl(m).max(16), fallback_val)
+                    });
+                let new_flg = mod_flags(m) & !FLG_DESEC;
+                let chaos_tok = pack_mod(1, FAM_GOOD_CHAOS_RES, t, c_ilvl, c_val, new_flg);
+                add_trans(out, pr, st.with_replaced(idx, chaos_tok));
+            }
+        }
+        ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX => {
+            // Ele-to-Ele Resistance Flux preserves tier & total elemental resistance value
+            out.push((1.0, *st));
         }
         ACT_WHITTLE_G | ACT_WHITTLE_P => {
             let mut lo_i = 255u8;
@@ -3289,7 +4033,7 @@ fn mdp_legal_actions(
         return;
     }
     if st.is_magic() {
-        prune_dynamic_actions_by_gbdt(st, meta, pools, bank, is_root, out);
+        prune_dynamic_actions_by_gbdt(st, meta, pr, pools, bank, is_root, out);
         return;
     }
     out.retain(|a| a.kind != ACT_CHAOS_LOOP);
@@ -3302,9 +4046,21 @@ fn mdp_legal_actions(
         if open_s >= 2 {
             out.retain(|a| a.kind != ACT_EXALT_S);
         }
+        // Keep MDP state graph compact: prune symmetric ele-to-ele Fluxes and low-tier duplicate bones/hides in inner nodes
+        out.retain(|a| {
+            !matches!(
+                a.kind,
+                ACT_BLAZING_FLUX
+                    | ACT_CHILLING_FLUX
+                    | ACT_CRACKLING_FLUX
+                    | ACT_GNAWED_RIB_P
+                    | ACT_GNAWED_RIB_S
+                    | ACT_LORD_DESEC
+            )
+        });
     }
 
-    prune_dynamic_actions_by_gbdt(st, meta, pools, bank, is_root, out);
+    prune_dynamic_actions_by_gbdt(st, meta, pr, pools, bank, is_root, out);
 }
 
 struct MdpScratch {
@@ -3506,7 +4262,38 @@ impl<'a> ExpectimaxEngine<'a> {
 
     fn solve(&mut self, st: CraftState, d: u8) -> (f64, Action) {
         let stop_act = Action::stop();
-        if d == 0 || st.is_chaos_cont() {
+        if st.is_chaos_cont() {
+            return (self.eval_q50(&st), stop_act);
+        }
+        if d == 0 {
+            // Terminal auto-reveal: an unrevealed Forgemark/Bloodmark or Desecration veil costs 0c to reveal
+            // and has 0 stats while veiled — resolve its expected unveiled value instead of valuing the placeholder as 0!
+            let flg = st.flags_union();
+            if (flg & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                let reveal_act = Action {
+                    kind: if (flg & FLG_VEILED) != 0 {
+                        ACT_UNVEIL_NO_ECHO
+                    } else {
+                        ACT_UNVEIL_FM
+                    },
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: 0.0,
+                };
+                let mut pbuf = Vec::with_capacity(28);
+                let mut pbuf2 = Vec::with_capacity(28);
+                let mut trans = Vec::with_capacity(32);
+                transitions(
+                    &st, &reveal_act, &self.meta, self.pools, &mut pbuf, &mut pbuf2, &mut trans,
+                );
+                if !trans.is_empty() {
+                    let mut ev = 0.0f64;
+                    for &(pr, ns) in &trans {
+                        ev += pr * self.eval_q50(&ns);
+                    }
+                    return (ev, reveal_act);
+                }
+            }
             return (self.eval_q50(&st), stop_act);
         }
         let ek = ExpKey { st, d };
@@ -3518,7 +4305,7 @@ impl<'a> ExpectimaxEngine<'a> {
         let mut best_v = self.eval_q50(&st);
         let mut best_a = stop_act;
 
-        let mut acts = Vec::with_capacity(24);
+        let mut acts = Vec::with_capacity(28);
         legal_actions_with_pools(&st, &self.meta, self.pr, Some(self.pools), &mut acts);
 
         let (op, os) = st.open_ps(self.meta.slot_id);
@@ -3528,11 +4315,63 @@ impl<'a> ExpectimaxEngine<'a> {
         if os >= 2 {
             acts.retain(|a| a.kind != ACT_EXALT_S);
         }
-        // Keep deep branching fast: only evaluate 1c Chaos rerolls on multi-mod Rare bases at depth <= 1
-        if st.len >= 3 && d >= 2 {
-            acts.retain(|a| a.kind != ACT_CHAOS_1C);
-        }
-        prune_dynamic_actions_with_valuator(&st, &self.meta, self.pools, self.valuator, false, &mut acts);
+        // Keep deep branching fast: prune symmetric ele-to-ele Fluxes and duplicate low-tier inner actions
+        let has_rib_p = acts.iter().any(|a| a.kind == ACT_RIB_P);
+        let has_rib_s = acts.iter().any(|a| a.kind == ACT_RIB_S);
+        acts.retain(|a| {
+            if matches!(
+                a.kind,
+                ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX | ACT_ALCHEMY
+            ) {
+                return false;
+            }
+            if has_rib_p && a.kind == ACT_GNAWED_RIB_P {
+                return false;
+            }
+            if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
+                return false;
+            }
+            if a.kind == ACT_LORD_DESEC && d >= 2 {
+                return false;
+            }
+            if st.len >= 3 && d >= 2 && a.kind == ACT_CHAOS_1C {
+                return false;
+            }
+            // At inner depth >= 2, skip expensive high-branching secondary gambles while preserving
+            // EVERY core multi-step line (Horror/Essences, stacked Hides, Eldra, Preserved & Ancient Ribs, Unveil, Exalt, Annul, Void Flux)
+            if d >= 2
+                && matches!(
+                    a.kind,
+                    ACT_WHITTLE_G
+                        | ACT_WHITTLE_P
+                        | ACT_ERASURE_P
+                        | ACT_ERASURE_S
+                        | ACT_FRACTURE
+                        | ACT_HIDE_50
+                        | ACT_HIDE_S_50
+                        | ACT_ANNUL_P
+                        | ACT_ANNUL_S
+                        | ACT_OMEN_LIGHT
+                )
+            {
+                return false;
+            }
+            // At Depth-4 inner top ply (`d >= 3`), also skip plain Annul & Void Flux so Horror -> Ancient Rib / Hide / Eldra stays <150ms
+            if d >= 3 && matches!(a.kind, ACT_ANNUL | ACT_VOID_FLUX) {
+                return false;
+            }
+            true
+        });
+        prune_dynamic_actions_with_valuator(
+            &st,
+            &self.meta,
+            self.pr,
+            self.pools,
+            self.valuator,
+            Some(&mut self.eval_cache),
+            false,
+            &mut acts,
+        );
 
         let mut pbuf = Vec::with_capacity(28);
         let mut pbuf2 = Vec::with_capacity(28);
@@ -3548,18 +4387,21 @@ impl<'a> ExpectimaxEngine<'a> {
             if trans.is_empty() {
                 continue;
             }
-            let next_d = if matches!(
-                act.kind,
-                ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO | ACT_UNVEIL_FM | ACT_TRANSMUTE | ACT_AUGMENT
-            ) {
-                d
-            } else {
-                d - 1
-            };
+            if d >= 3 && trans.len() > 6 {
+                prune_states_top_k(&mut trans, 6);
+            } else if d >= 2 && trans.len() > 8 {
+                prune_states_top_k(&mut trans, 8);
+            }
+            let next_d = d - 1;
             let mut ev = -act.cost_d;
             if next_d == 0 {
                 for &(pr, ns) in &trans {
-                    ev += pr * self.eval_q50(&ns);
+                    if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                        let (sv, _) = self.solve(ns, 0);
+                        ev += pr * sv;
+                    } else {
+                        ev += pr * self.eval_q50(&ns);
+                    }
                 }
             } else {
                 for &(pr, ns) in &trans {
@@ -3576,6 +4418,28 @@ impl<'a> ExpectimaxEngine<'a> {
         self.memo.insert(ek, eh, (best_v, best_a), |k| k.hash());
         (best_v, best_a)
     }
+}
+
+/// Exact discounted infinite-horizon Bellman fixed point (`gamma = 0.94`) for repeatable
+/// `1c` Chaos Spam on a clean unfractured, uncrafted, prefix-full `2S i82+` ES Boots base:
+/// solves `V* = -c + sum_i p_i * max(v_i, gamma * V*)` in `O(K log K)`.
+fn chaos_spam_bellman_ev(outcomes: &[(f64, f64)], cost_d: f64, fallback_ev: f64) -> f64 {
+    let mut sorted: Vec<(f64, f64)> = outcomes.to_vec();
+    sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+    let gamma = 0.94f64;
+    let mut best_v = fallback_ev;
+    let mut sum_p = 0.0f64;
+    let mut sum_pv = 0.0f64;
+    for &(p, v) in &sorted {
+        sum_p += p;
+        sum_pv += p * v;
+        let denom = (1.0 - gamma * (1.0 - sum_p).max(0.0)).max(1e-6);
+        let cand = (sum_pv - cost_d) / denom;
+        if cand > best_v {
+            best_v = cand;
+        }
+    }
+    best_v
 }
 
 /// Sort ranked lines descending by EV with deterministic, strictly transitive tie-breaking.
@@ -3597,21 +4461,22 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
         if root_unfrac_undesec {
             match kind {
                 "ESSENCE_RARE" | "HORROR" => 0,
-                "RIB_P" | "RIB_S" => 1,
-                "HIDE_35" | "HIDE_50" => 2,
+                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 1,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" => 2,
                 "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 3,
                 "STOP" => 4,
-                "HIDE_S_35" => 5,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" => 5,
                 "ELDRA" => 6,
                 _ => 7,
             }
         } else {
             match kind {
                 "ESSENCE_RARE" | "HORROR" => 0,
-                "HIDE_35" | "HIDE_50" => 1,
-                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S" => 2,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" => 1,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
+                | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 2,
                 "STOP" => 3,
-                "HIDE_S_35" => 4,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" => 4,
                 "ELDRA" => 5,
                 _ => 6,
             }
@@ -3626,12 +4491,23 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
             .then_with(|| tie_prio(&a.kind).cmp(&tie_prio(&b.kind)))
     });
 
-    // 2. Break tight top-band commutative ties (within 0.015d of best EV).
+    // 2. Never break a tie in favor of gambling over STOP; if STOP is within 0.05d (~10c noise floor)
+    //    of the best EV, prefer selling cleanly over risking a finished item for sub-10c variance.
     let best_ev = ranked[0].ev_d;
+    if let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
+        && best_ev - ranked[stop_idx].ev_d <= 0.05
+    {
+        if stop_idx > 0 {
+            ranked[..=stop_idx].rotate_right(1);
+        }
+        return;
+    }
+
+    // 3. Break tight top-band commutative/risk ties (within 0.025d ~ 5c of best EV).
     let mut best_idx = 0usize;
     let mut best_prio = tie_prio(&ranked[0].kind);
     for (i, line) in ranked.iter().enumerate().skip(1) {
-        if best_ev - line.ev_d > 0.015 {
+        if best_ev - line.ev_d > 0.025 {
             break;
         }
         let p = tie_prio(&line.kind);
@@ -3645,14 +4521,18 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
     }
 
     // 3. Doom Pace optionality rule: when Fractured=false && Desecrated=false, if #0 is a
-    // Forgemark/Bloodvial and RIB_P/RIB_S is within 0.055d of best_ev, prefer Rib first.
+    // Forgemark/Bloodvial and RIB_P/RIB_S/ANCIENT_RIB_P/ANCIENT_RIB_S is within 0.055d of best_ev, prefer Rib first.
     if root_unfrac_undesec
         && matches!(
             ranked[0].kind.as_str(),
-            "HIDE_35" | "HIDE_50" | "HIDE_S_35" | "ELDRA"
+            "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" | "ELDRA"
         )
         && let Some(rib_idx) = ranked.iter().enumerate().skip(1).find_map(|(i, line)| {
-            if matches!(line.kind.as_str(), "RIB_P" | "RIB_S") && (best_ev - line.ev_d) <= 0.055 {
+            if matches!(
+                line.kind.as_str(),
+                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S"
+            ) && (best_ev - line.ev_d) <= 0.055
+            {
                 Some(i)
             } else {
                 None
@@ -3693,7 +4573,16 @@ pub fn run_expectimax_with_valuator(
 
     let mut root_acts = Vec::with_capacity(28);
     legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
-    prune_dynamic_actions_with_valuator(&root, &meta, pools, valuator, true, &mut root_acts);
+    prune_dynamic_actions_with_valuator(
+        &root,
+        &meta,
+        pr,
+        pools,
+        valuator,
+        Some(&mut eng.eval_cache),
+        true,
+        &mut root_acts,
+    );
 
     let mut pbuf = Vec::with_capacity(28);
     let mut pbuf2 = Vec::with_capacity(28);
@@ -3730,19 +4619,51 @@ pub fn run_expectimax_with_valuator(
             continue;
         }
         trans.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+        // Keep root EXALT_P2/S2 snappy without distorting EV
+        if depth >= 3 && matches!(act.kind, ACT_EXALT_P2 | ACT_EXALT_S2) && trans.len() > 24 {
+            prune_states_top_k(&mut trans, 24);
+        }
         let root_next_d = if matches!(
             act.kind,
-            ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO | ACT_UNVEIL_FM | ACT_TRANSMUTE | ACT_AUGMENT
+            ACT_VOID_FLUX | ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX
         ) {
-            depth
+            // Resistance Flux is a finisher swap (never optimal before Horror/prefix crafting); evaluate 1-step net directly
+            0
+        } else if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
+            // Magic prep step: give Augment/Transmute fair Rare lookahead alongside direct Regal/Essence
+            depth.min(3)
+        } else if depth >= 4
+            && !matches!(
+                act.kind,
+                ACT_ESSENCE_RARE
+                    | ACT_HIDE_1
+                    | ACT_HIDE_S_1
+                    | ACT_HIDE_35
+                    | ACT_HIDE_S_35
+                    | ACT_ELDRA
+                    | ACT_RIB_P
+                    | ACT_RIB_S
+                    | ACT_ANCIENT_RIB_P
+                    | ACT_ANCIENT_RIB_S
+            )
+        {
+            2
         } else {
             depth.saturating_sub(1)
         };
         let mut ev = -act.cost_d;
+        let mut chaos_pvs: Vec<(f64, f64)> = if act.kind == ACT_CHAOS_1C {
+            Vec::with_capacity(trans.len())
+        } else {
+            Vec::new()
+        };
         let mut outs = Vec::with_capacity(trans.len().min(6));
         for &(p, ns) in &trans {
             let (sv, sa) = eng.solve(ns, root_next_d);
             ev += p * sv;
+            if act.kind == ACT_CHAOS_1C {
+                chaos_pvs.push((p, sv));
+            }
             if outs.len() < 6 {
                 let nb = if sa.kind == ACT_STOP {
                     "STOP".to_string()
@@ -3756,6 +4677,24 @@ pub fn run_expectimax_with_valuator(
                     ev_from_here_d: (sv * 100.0).round() * 0.01,
                     next_best: nb,
                 });
+            }
+        }
+        // D10 fix: On weak/brick clean unfractured, uncrafted, prefix-full 2S i82+ ES Boots (`proj_es < 180`),
+        // 1c Chaos Spam is repeatable until hitting a keeper (misses remain equivalent brick bases) —
+        // evaluate its exact discounted Bellman EV! (Never apply when high-tier ES prefixes would be lost on miss!)
+        if act.kind == ACT_CHAOS_1C {
+            let rflg = root.flags_union();
+            let (rop, _) = root.open_ps(meta.slot_id);
+            let root_es = projected_es(&root, &meta, false);
+            let is_weak_clean_boot = meta.slot_id == SLOT_BOOTS
+                && meta.ilvl >= 82
+                && meta.sockets >= 2
+                && rop == 0
+                && root_es < 180
+                && !meta.fractured_item
+                && (rflg & (FLG_FRAC | FLG_CRAFTED)) == 0;
+            if is_weak_clean_boot && !chaos_pvs.is_empty() {
+                ev = chaos_spam_bellman_ev(&chaos_pvs, act.cost_d, ev);
             }
         }
         ranked.push(RawRankedLine {
@@ -4672,25 +5611,45 @@ fn required_omen_for_action(st: &CraftState, act: &Action, meta: &ItemMeta, pool
                 "Omen of Dextral Crystallisation".into()
             }
         }
-        ACT_RIB_P => {
+        ACT_RIB_P | ACT_ANCIENT_RIB_P | ACT_GNAWED_RIB_P => {
             if open_p > 0 && open_s == 0 {
                 "NONE".into()
             } else {
                 "Omen of Sinistral Necromancy".into()
             }
         }
-        ACT_RIB_S => {
+        ACT_RIB_S | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_S => {
             if open_s > 0 && open_p == 0 {
                 "NONE".into()
             } else {
                 "Omen of Dextral Necromancy".into()
             }
         }
+        ACT_LORD_DESEC => {
+            let (lord_omen, _) = ABYSSAL_LORD_OMENS
+                .get(act.target_idx.max(0) as usize)
+                .copied()
+                .unwrap_or(("Omen of the Sovereign", "Ulaman"));
+            let side_omen = if act.grade_perfect {
+                if open_s > 0 && open_p == 0 {
+                    ""
+                } else {
+                    " + Omen of Dextral Necromancy"
+                }
+            } else if open_p > 0 && open_s == 0 {
+                ""
+            } else {
+                " + Omen of Sinistral Necromancy"
+            };
+            format!("{lord_omen}{side_omen}")
+        }
         ACT_UNVEIL_ECHO => "Omen of Abyssal Echoes".into(),
         ACT_WHITTLE_G | ACT_WHITTLE_P => "Omen of Whittling".into(),
         ACT_OMEN_LIGHT => "Omen of Light".into(),
         ACT_ERASURE_P => "Omen of Sinistral Erasure".into(),
         ACT_ERASURE_S => "Omen of Dextral Erasure".into(),
+        ACT_ANNUL_P => "Omen of Sinistral Annulment".into(),
+        ACT_ANNUL_S => "Omen of Dextral Annulment".into(),
         _ => "NONE".into(),
     }
 }
@@ -4707,7 +5666,7 @@ fn outcome_summary_for_action(
             "Normal -> Magic (1 mod from combined Prefix+Suffix pool, ilvl>={}, Family Retention)",
             if act.grade_perfect { 70 } else { 44 }
         ),
-        ACT_ALCHEMY => "Normal -> Rare (4 random mods from Prefix/Suffix pools)".into(),
+        ACT_ALCHEMY => "Normal/Magic -> Rare (4 random mods from Prefix/Suffix pools)".into(),
         ACT_AUGMENT => {
             let (p_cnt, _) = st.count_ps();
             let side = if p_cnt == 0 { "Prefix" } else { "Suffix" };
@@ -4744,29 +5703,79 @@ fn outcome_summary_for_action(
                 pools.suffix_slice(min_ilvl).len()
             )
         }
-        ACT_RIB_P => {
+        ACT_RIB_P | ACT_ANCIENT_RIB_P | ACT_GNAWED_RIB_P => {
             let (norm_fams, abyss_cnt) =
                 pools.unveil_pool_counts(0, st.prefix_blocked_mask(), meta.ilvl);
+            let tier_note = if act.kind == ACT_ANCIENT_RIB_P {
+                ", ilvl>=40 Family Retention"
+            } else if act.kind == ACT_GNAWED_RIB_P {
+                ", ilvl<=64"
+            } else {
+                ""
+            };
             format!(
-                "Add veiled Desecrated Prefix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices)"
+                "Add veiled Desecrated Prefix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices{tier_note})"
             )
         }
-        ACT_RIB_S => {
+        ACT_RIB_S | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_S => {
             let (norm_fams, abyss_cnt) =
                 pools.unveil_pool_counts(1, st.suffix_blocked_mask(), meta.ilvl);
+            let tier_note = if act.kind == ACT_ANCIENT_RIB_S {
+                ", ilvl>=40 Family Retention"
+            } else if act.kind == ACT_GNAWED_RIB_S {
+                ", ilvl<=64"
+            } else {
+                ""
+            };
             format!(
-                "Add veiled Desecrated Suffix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices)"
+                "Add veiled Desecrated Suffix ({norm_fams} normal families + {abyss_cnt} Abyssal -> 3 distinct choices{tier_note})"
+            )
+        }
+        ACT_LORD_DESEC => {
+            let (_, lord_nm) = ABYSSAL_LORD_OMENS
+                .get(act.target_idx.max(0) as usize)
+                .copied()
+                .unwrap_or(("Omen of the Sovereign", "Ulaman"));
+            let side_str = if act.grade_perfect { "Suffix" } else { "Prefix" };
+            format!(
+                "Force {lord_nm} Abyssal Lord Desecrated {side_str} pool (Weapons, Quivers & Jewellery ONLY)"
             )
         }
         ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO => "Unveil Desecrated modifier (pick best of 3)".into(),
-        ACT_ELDRA => format!(
-            "Choose target Suffix to veil with Bloodmark ({} slot outcomes; stackable before 1 Reveal)",
-            pools.caps.bloodmark_count
-        ),
-        ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 => format!(
-            "Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={})",
-            if act.kind == ACT_HIDE_50 { 50 } else { 35 }
-        ),
+        ACT_ELDRA => {
+            let cnt = if meta.slot_id == SLOT_AMULET && act.grade_perfect {
+                pools.caps.sevira_bloodmark_count
+            } else {
+                pools.caps.bloodmark_count
+            };
+            format!(
+                "Choose target Suffix to veil with Bloodmark ({cnt} slot outcomes; stackable before 1 Reveal)"
+            )
+        }
+        ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_HIDE_S_50 => {
+            let min_i = match act.kind {
+                ACT_HIDE_1 | ACT_HIDE_S_1 => 1,
+                ACT_HIDE_50 | ACT_HIDE_S_50 => 50,
+                _ => 35,
+            };
+            format!(
+                "Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={min_i})"
+            )
+        }
+        ACT_VOID_FLUX => {
+            "Replace 1 random unfractured explicit Elemental Resistance with Chaos Resistance at the exact same tier".into()
+        }
+        ACT_BLAZING_FLUX => {
+            "Replace 1 random unfractured explicit other Elemental Resistance with Fire Resistance at the exact same tier".into()
+        }
+        ACT_CHILLING_FLUX => {
+            "Replace 1 random unfractured explicit other Elemental Resistance with Cold Resistance at the exact same tier".into()
+        }
+        ACT_CRACKLING_FLUX => {
+            "Replace 1 random unfractured explicit other Elemental Resistance with Lightning Resistance at the exact same tier".into()
+        }
+        ACT_ANNUL_P => "Remove 1 random unfractured Prefix".into(),
+        ACT_ANNUL_S => "Remove 1 random unfractured Suffix".into(),
         ACT_UNVEIL_FM => {
             "Reveal & lock ALL pending Forgemark/Bloodmark veils as Fractured (1 Reveal per item)"
                 .into()
@@ -4945,6 +5954,11 @@ pub fn compute_legal_moves(
                 ),
             );
         }
+        let fracturable_cnt = (0..(st.len as usize))
+            .filter(|&i| {
+                (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
+            })
+            .count();
         if has_fractured {
             push_reason(
                 "Forgemarks & Upgrading Forgemarks",
@@ -4958,10 +5972,24 @@ pub fn compute_legal_moves(
                 "Fracturing Orb",
                 "Item already has a Fractured modifier".into(),
             );
-        } else if st.len < 4 {
+        } else if fracturable_cnt < 4 {
             push_reason(
                 "Fracturing Orb",
-                format!("Requires >= 4 explicit modifiers (item currently has {})", st.len),
+                format!(
+                    "Requires >= 4 fracturable modifiers (Desecrated/Veiled mods cannot be fractured; item has {fracturable_cnt})"
+                ),
+            );
+        }
+        if !matches!(
+            slot_category(meta.slot_id),
+            CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY
+        ) {
+            push_reason(
+                "Abyssal Lord Omens (Sovereign / Liege / Blackblooded)",
+                format!(
+                    "Strictly Weapons, Quivers & Jewellery ONLY — NEVER legal on {}",
+                    parsed.slot_key
+                ),
             );
         }
         if p_cnt >= max_p {
@@ -6638,5 +7666,405 @@ Corrupted Blood cannot be inflicted on you\n";
         let mut lines = vec![mk("RIB_S", 8.23), mk("HIDE_35", 8.23)];
         sort_ranked_lines_with_tie_break(&mut lines, false);
         assert_eq!(lines[0].kind, "HIDE_35");
+    }
+
+    fn boots_i82_meta() -> ItemMeta {
+        ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            base_es: 62,
+            sockets: 2,
+            ..ItemMeta::default()
+        }
+    }
+
+    #[test]
+    fn test_wave2_ilvl_hard_gates_and_bones() {
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+
+        // 1. Normal item ilvl gates: Greater Transmute >= 44, Perfect Transmute >= 70
+        let norm = CraftState::empty().with_rarity(RARITY_NORMAL);
+        let mut meta = boots_i82_meta();
+        meta.ilvl = 30;
+        legal_actions(&norm, &meta, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_TRANSMUTE),
+            "ilvl 30 Normal must block Greater (44) and Perfect (70) Transmute"
+        );
+        assert!(acts.iter().any(|a| a.kind == ACT_ALCHEMY), "Alchemy legal at ilvl 30");
+
+        meta.ilvl = 50;
+        legal_actions(&norm, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_TRANSMUTE && !a.grade_perfect));
+        assert!(!acts.iter().any(|a| a.kind == ACT_TRANSMUTE && a.grade_perfect));
+
+        meta.ilvl = 70;
+        legal_actions(&norm, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_TRANSMUTE && a.grade_perfect));
+
+        // 2. Magic 1-mod item ilvl gates: Greater Augment >= 44, Perfect Augment >= 70,
+        //    Greater Regal >= 35, Perfect Regal >= 50, Orb of Alchemy legal on Magic!
+        let magic1 = CraftState::empty()
+            .as_magic()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0));
+        meta.ilvl = 43;
+        legal_actions(&magic1, &meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_AUGMENT), "ilvl 43 blocks Greater Augment (44)");
+        assert!(acts.iter().any(|a| a.kind == ACT_REGAL && !a.grade_perfect), "ilvl 43 allows Greater Regal (35)");
+        assert!(!acts.iter().any(|a| a.kind == ACT_REGAL && a.grade_perfect), "ilvl 43 blocks Perfect Regal (50)");
+        assert!(acts.iter().any(|a| a.kind == ACT_ALCHEMY), "Orb of Alchemy must be legal on Magic");
+
+        meta.ilvl = 69;
+        legal_actions(&magic1, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_AUGMENT && !a.grade_perfect));
+        assert!(!acts.iter().any(|a| a.kind == ACT_AUGMENT && a.grade_perfect));
+        assert!(acts.iter().any(|a| a.kind == ACT_REGAL && a.grade_perfect));
+
+        // 3. Rare ilvl gates: Ancient Rib >= 40, Gnawed Rib <= 64, Hide35 >= 35, Hide50 >= 50, Scarlet Hide >= 1
+        let rare = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0));
+        meta.ilvl = 30;
+        legal_actions(&rare, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_1), "Scarlet Hide legal at ilvl 30");
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_HIDE_S_50)));
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S)), "Ancient Rib blocked < 40");
+        assert!(acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_P), "Gnawed Rib legal <= 64");
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S)), "Greater Exalt blocked < 35");
+
+        meta.ilvl = 64;
+        legal_actions(&rare, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P), "Ancient Rib legal at ilvl 64");
+        assert!(acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_P), "Gnawed Rib legal at ilvl 64");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_50), "Suffix Undying Hide legal at ilvl 64");
+
+        meta.ilvl = 65;
+        legal_actions(&rare, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P), "Ancient Rib legal at ilvl 65");
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_GNAWED_RIB_P | ACT_GNAWED_RIB_S)), "Gnawed Rib blocked >= 65");
+
+        // 4. Ancient Rib unveil applies min_ilvl = 40 (Family Retention)
+        let pools = ModPools {
+            p0: vec![
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_MS, 5, 10, 10, 0), catalyst_mask: 0, group_id: 1 },
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_MS, 1, 82, 35, 0), catalyst_mask: 0, group_id: 1 },
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_FLAT_ES, 6, 12, 15, 0), catalyst_mask: 0, group_id: 2 },
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_FLAT_ES, 1, 54, 54, 0), catalyst_mask: 0, group_id: 2 },
+            ],
+            p40: vec![
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_MS, 1, 82, 35, 0), catalyst_mask: 0, group_id: 1 },
+                PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_FLAT_ES, 1, 54, 54, 0), catalyst_mask: 0, group_id: 2 },
+            ],
+            ..ModPools::default()
+        };
+        let mut pbuf = Vec::new();
+        pools.unveil_outcomes_with_opts(0, 0, &boots_i82_meta(), false, 40, None, &mut pbuf);
+        assert!(
+            pbuf.iter().all(|&(_, tok)| mod_ilvl(tok) >= 40),
+            "Ancient Rib unveil must only roll p40 (min_ilvl=40) tiers!"
+        );
+
+        // 5. Preserved Cranium legal on Jewels
+        let jmeta = ItemMeta {
+            slot_id: SLOT_JEWEL,
+            ilvl: 80,
+            ..boots_i82_meta()
+        };
+        let jst = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 1, 40, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 1, 40, 0, 0));
+        legal_actions(&jst, &jmeta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_RIB_P),
+            "Preserved Cranium must be legal on Jewels"
+        );
+    }
+
+    #[test]
+    fn test_wave2_resistance_fluxes_and_targeted_annulment() {
+        let pr = SolverPrices::test_fixture();
+        let pools = ModPools::default();
+        let mut acts = Vec::new();
+
+        // 1. Void Flux legal when >= 1 explicit Ele Res and 0 explicit Chaos Res (even on Amethyst Ring!)
+        let mut ring_meta = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 82,
+            explicit_ele_mask: (1 << 0) | (1 << 4), // Fire Res explicit & unfractured
+            ..boots_i82_meta()
+        };
+        let st_fire = CraftState::empty()
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 60, 50, 0))
+            .with_added(pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 43, 0));
+        legal_actions(&st_fire, &ring_meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_VOID_FLUX), "Void Flux must be legal with explicit Fire Res and no explicit Chaos Res");
+        assert!(!acts.iter().any(|a| a.kind == ACT_BLAZING_FLUX), "Blazing Flux blocked when Fire Res already present");
+        assert!(acts.iter().any(|a| a.kind == ACT_CHILLING_FLUX), "Chilling Flux legal when Fire present & Cold absent");
+        assert!(acts.iter().any(|a| a.kind == ACT_CRACKLING_FLUX), "Crackling Flux legal when Fire present & Light absent");
+
+        // Verify Void Flux transition produces same-tier Chaos Res (T1 -> 25%)
+        let vf = acts.iter().find(|a| a.kind == ACT_VOID_FLUX).copied().unwrap();
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        transitions(&st_fire, &vf, &ring_meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        let (_, ns) = trans[0];
+        let chaos_mod = (0..ns.len as usize)
+            .map(|i| ns.mods[i])
+            .find(|&m| mod_fam(m) == FAM_GOOD_CHAOS_RES)
+            .expect("Void Flux must produce Chaos Resistance");
+        assert_eq!(mod_tier(chaos_mod), 1, "Void Flux must preserve exact tier T1");
+        assert_eq!(mod_val(chaos_mod), 25, "T1 Chaos Res midpoint is 25%");
+
+        // Adding explicit Chaos Res blocks Void Flux
+        let st_with_chaos = st_fire.with_added(pack_mod(1, FAM_GOOD_CHAOS_RES, 2, 65, 21, 0));
+        legal_actions(&st_with_chaos, &ring_meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_VOID_FLUX), "Explicit Chaos Res must block Void Flux");
+
+        // Crafted/Fractured Ele Res is NOT eligible for Void Flux
+        ring_meta.explicit_ele_mask = 0;
+        let st_crafted_res = CraftState::empty()
+            .with_added(pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 43, FLG_CRAFTED));
+        legal_actions(&st_crafted_res, &ring_meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_VOID_FLUX), "Crafted Ele Res must not enable Void Flux");
+
+        // 2. Omen of Sinistral & Dextral Annulment on Rare & Magic (respecting FLG_FRAC)
+        let st_ann = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, FLG_FRAC))
+            .with_added(pack_mod(0, FAM_DEAD_P, 3, 40, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 3, 40, 0, 0));
+        let bmeta = boots_i82_meta();
+        legal_actions(&st_ann, &bmeta, &pr, &mut acts);
+        let ann_p = acts.iter().find(|a| a.kind == ACT_ANNUL_P).copied().expect("Sinistral Annulment legal");
+        let ann_s = acts.iter().find(|a| a.kind == ACT_ANNUL_S).copied().expect("Dextral Annulment legal");
+
+        transitions(&st_ann, &ann_p, &bmeta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1, "Only 1 unfractured prefix removable");
+        assert!(trans[0].1.count_ps() == (1, 1), "Sinistral Annulment removes unfractured prefix only");
+        assert!((0..trans[0].1.len as usize).any(|i| mod_fam(trans[0].1.mods[i]) == FAM_MS), "Fractured MS preserved");
+
+        transitions(&st_ann, &ann_s, &bmeta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        assert!(trans[0].1.count_ps() == (2, 0), "Dextral Annulment removes suffix only");
+
+        // Also legal on Magic
+        let st_magic = CraftState::empty()
+            .as_magic()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 3, 40, 0, 0));
+        legal_actions(&st_magic, &bmeta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ANNUL_P));
+        assert!(acts.iter().any(|a| a.kind == ACT_ANNUL_S));
+    }
+
+    #[test]
+    fn test_wave2_abyssal_lord_omens_and_bloodvials_and_core_rules() {
+        let pr = SolverPrices::test_fixture();
+        let pools = ModPools::default();
+        let mut acts = Vec::new();
+        let base_rare = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 3, 40, 0, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 3, 40, 0, 0));
+
+        // 1. Abyssal Lord Omens (Sovereign / Liege / Blackblooded): strictly Weapons, Quivers & Jewellery ONLY!
+        let dummy_parsed = crate::parser::parse_poe2_item(
+            "Item Class: Boots\nRarity: Rare\nTest Boot\nStudded Sandals\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n+50 to maximum Mana\n+100 to Stun Threshold",
+            &crate::poe2db::Poe2Db::empty(),
+        )
+        .unwrap();
+        for &armour_slot in &[SLOT_BOOTS, SLOT_HELMET, SLOT_BODY, SLOT_GLOVES, SLOT_FOCUS, SLOT_SHIELD] {
+            let meta = ItemMeta { slot_id: armour_slot, ilvl: 82, ..boots_i82_meta() };
+            legal_actions(&base_rare, &meta, &pr, &mut acts);
+            assert!(
+                !acts.iter().any(|a| a.kind == ACT_LORD_DESEC),
+                "Abyssal Lord Omens MUST be blocked on Armour/Focus/Shield slot_id={armour_slot}"
+            );
+            let rep = compute_legal_moves(&dummy_parsed, &base_rare, &meta, &pr, &pools, None);
+            assert!(
+                rep.illegal_reasons
+                    .iter()
+                    .any(|r| r.category.contains("Sovereign") && r.reason.contains("Weapons")),
+                "compute_legal_moves must explicitly explain Abyssal Lord Omen armour exclusion for slot_id={armour_slot}"
+            );
+        }
+        for &ok_slot in &[SLOT_RING, SLOT_AMULET, SLOT_BELT, SLOT_QUIVER, SLOT_BOW, SLOT_WAND] {
+            let meta = ItemMeta { slot_id: ok_slot, ilvl: 82, ..boots_i82_meta() };
+            legal_actions(&base_rare, &meta, &pr, &mut acts);
+            assert!(
+                acts.iter().any(|a| a.kind == ACT_LORD_DESEC),
+                "Abyssal Lord Omens must be legal on Weapons/Quivers/Jewellery slot_id={ok_slot}"
+            );
+        }
+
+        // 2. Bloodvial slot accuracy: Eldra Armour-only (NOT Focus/Shield/Belt); Komaki NOT Quiver/Sceptre;
+        //    Amulet supports BOTH Rithva (target_idx >= 0, !grade_perfect) AND Sevira (grade_perfect = true).
+        for &no_bm_slot in &[SLOT_FOCUS, SLOT_SHIELD, SLOT_QUIVER, SLOT_SCEPTRE, SLOT_JEWEL] {
+            let meta = ItemMeta { slot_id: no_bm_slot, ilvl: 82, ..boots_i82_meta() };
+            legal_actions(&base_rare, &meta, &pr, &mut acts);
+            assert!(
+                !acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "Bloodvials must be blocked on slot_id={no_bm_slot}"
+            );
+        }
+        let amu_meta = ItemMeta { slot_id: SLOT_AMULET, ilvl: 82, ..boots_i82_meta() };
+        legal_actions(&base_rare, &amu_meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA && !a.grade_perfect), "Amulet offers Bloodvial of Rithva");
+        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA && a.grade_perfect), "Amulet offers Bloodvial of Sevira");
+
+        // Max 1 Bloodmark per item: once a Bloodmark veil is pending, no second Bloodvial allowed!
+        let st_has_bm = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 3, 40, 0, 0))
+            .with_added(pack_mod(1, FAM_ELDRA_VEIL, 0, 65, 0, FLG_FM_VEILED))
+            .with_added(pack_mod(1, FAM_DEAD_S, 3, 40, 0, 0));
+        legal_actions(&st_has_bm, &amu_meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_ELDRA), "Max 1 Bloodmark per item");
+
+        // 3. Sanguar (ACT_UPGRADE_FM) IS multi-stackable with pending FM veil (only blocked when Fractured!)
+        let st_veiled_t2 = CraftState::empty()
+            .with_added(pack_mod(0, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED))
+            .with_added(pack_mod(0, FAM_FLAT_ES, 2, 30, 44, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 3, 25, 0, 0));
+        let meta_i35 = ItemMeta { ilvl: 35, ..boots_i82_meta() };
+        legal_actions(&st_veiled_t2, &meta_i35, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+            "Sanguar upgrade must be multi-stackable while FLG_FM_VEILED (before Reveal)"
+        );
+
+        // 4. Fracturing Orb requires >= 4 FRACTURABLE (non-desecrated, non-veiled) mods!
+        let st_3norm_1desec = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 54, 52, 0))
+            .with_added(pack_mod(0, FAM_PCT_ES, 1, 70, 95, FLG_DESEC))
+            .with_added(pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 43, 0));
+        let bmeta = boots_i82_meta();
+        legal_actions(&st_3norm_1desec, &bmeta, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_FRACTURE),
+            "3 normal + 1 desecrated = only 3 fracturable mods -> Fracturing Orb MUST be blocked!"
+        );
+        let st_4norm_1desec = st_3norm_1desec.with_added(pack_mod(1, FAM_GOOD_INT, 1, 74, 32, 0));
+        legal_actions(&st_4norm_1desec, &bmeta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_FRACTURE),
+            "4 normal + 1 desecrated = 4 fracturable mods -> Fracturing Orb LEGAL!"
+        );
+
+        // 5. Orb of Alchemy on Magic WIPES non-fractured Magic mods -> 4-mod Rare
+        let magic_35ms = CraftState::empty()
+            .as_magic()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0));
+        let alch = Action { kind: ACT_ALCHEMY, grade_perfect: false, target_idx: -1, cost_d: 0.005 };
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        let simple_pools = ModPools {
+            p0: vec![PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0), catalyst_mask: 0, group_id: 1 }],
+            s0: vec![PoolEntry { weight: 1000.0, mod_u64: pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0), catalyst_mask: 0, group_id: 2 }],
+            ..ModPools::default()
+        };
+        transitions(&magic_35ms, &alch, &bmeta, &simple_pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert!(!trans.is_empty());
+        assert!(
+            trans.iter().all(|&(_, ns)| ns.is_rare() && (0..ns.len as usize).all(|i| mod_fam(ns.mods[i]) != FAM_MS)),
+            "Orb of Alchemy on unfractured Magic must wipe existing Magic mods and produce fresh Rare"
+        );
+
+        // 6. Sinistral Erasure replacement can roll on opposite open side
+        let st_2p1s = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0))
+            .with_added(pack_mod(0, FAM_GOOD_MANA, 2, 50, 90, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0));
+        let era_p = Action { kind: ACT_ERASURE_P, grade_perfect: false, target_idx: -1, cost_d: 1.0 };
+        let era_pools = ModPools {
+            p35: vec![PoolEntry { weight: 1000.0, mod_u64: pack_mod(0, FAM_FLAT_ES, 2, 46, 44, 0), catalyst_mask: 0, group_id: 1 }],
+            s35: vec![PoolEntry { weight: 1000.0, mod_u64: pack_mod(1, FAM_GOOD_INT, 2, 60, 28, 0), catalyst_mask: 0, group_id: 2 }],
+            ..ModPools::default()
+        };
+        transitions(&st_2p1s, &era_p, &bmeta, &era_pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert!(
+            trans.iter().any(|&(_, ns)| ns.count_ps() == (1, 2)),
+            "Sinistral Erasure removes a Prefix and can roll replacement onto open Suffix side!"
+        );
+
+        // 7. CATALYST_20Q_WEIGHT_MULT == 5.0 and zero removed omens in labels
+        assert!((CATALYST_20Q_WEIGHT_MULT - 5.0).abs() < 1e-9);
+        let _ = pools;
+        let removed_names = [
+            "Greater Annulment",
+            "Sinistral Alchemy",
+            "Dextral Alchemy",
+            "Coronation",
+            "Homogenising",
+            "Omen of Corruption",
+            "Recombinator",
+        ];
+        legal_actions(&st_4norm_1desec, &bmeta, &pr, &mut acts);
+        for a in &acts {
+            let lbl = action_label(&st_4norm_1desec, a, &bmeta, &pr);
+            for bad in &removed_names {
+                assert!(!lbl.contains(bad), "Removed PoE2 omen/mechanic leaked into action label: {lbl}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_wave2_d6_d10_d11b_d13_depth_parity_and_chaos_floor() {
+        let pr = SolverPrices::test_fixture();
+        let bmeta = boots_i82_meta();
+        let mut acts = Vec::new();
+
+        // D6: Unfractured 25% MS low-ES (<250) boots MUST allow ACT_CHAOS_1C; >=250 ES blocks it
+        let low_es_25ms = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 3, 46, 25, 0))
+            .with_added(pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0))
+            .with_added(pack_mod(0, FAM_GOOD_MANA, 3, 40, 80, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0));
+        assert!(projected_es(&low_es_25ms, &bmeta, false) < 250);
+        legal_actions(&low_es_25ms, &bmeta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_CHAOS_1C),
+            "D6: 25% MS low-ES (<250) unfractured boots must allow 1c Chaos"
+        );
+
+        let hi_es_25ms = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 3, 46, 25, 0))
+            .with_added(pack_mod(0, FAM_FLAT_ES, 1, 54, 55, 0))
+            .with_added(pack_mod(0, FAM_PCT_ES, 1, 70, 98, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0));
+        assert!(projected_es(&hi_es_25ms, &bmeta, false) >= 250);
+        legal_actions(&hi_es_25ms, &bmeta, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_CHAOS_1C),
+            "D6: 25% MS high-ES (>=250) boots must block 1c Chaos"
+        );
+
+        // D10: Repeatable Bellman EV beats single-step EV when rare jackpot exists on cheap Chaos spam
+        let outcomes = vec![(0.05, 20.0), (0.95, 0.30)];
+        let single_ev = 0.05 * 20.0 + 0.95 * 0.30 - 0.005;
+        let bellman = chaos_spam_bellman_ev(&outcomes, 0.005, single_ev);
+        assert!(
+            bellman > single_ev + 5.0,
+            "D10: Bellman 1c Chaos continuation ({bellman:.2}d) must exceed 1-step EV ({single_ev:.2}d)"
+        );
+
+        // D11b/D13: Shared recommended_search_depth bumps 3 -> 4 on clean unfrac/undesec 3P/3S & 3P/2S,
+        //           and stays at 3 once fractured/desecrated/veiled!
+        let clean_3p3s = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(0, FAM_PCT_ES, 5, 30, 54, 0))
+            .with_added(pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_GOOD_INT, 1, 74, 33, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0))
+            .with_added(pack_mod(1, FAM_GOOD_RES, 3, 50, 32, 0));
+        assert_eq!(recommended_search_depth(&clean_3p3s, &bmeta, DEFAULT_SOLVE_DEPTH), 4);
+
+        let frac_3p3s = clean_3p3s.with_replaced(0, clean_3p3s.mods[0] | (FLG_FRAC as u64));
+        assert_eq!(recommended_search_depth(&frac_3p3s, &bmeta, DEFAULT_SOLVE_DEPTH), 3);
+
+        let desec_3p3s = clean_3p3s.with_replaced(1, clean_3p3s.mods[1] | (FLG_DESEC as u64));
+        assert_eq!(recommended_search_depth(&desec_3p3s, &bmeta, DEFAULT_SOLVE_DEPTH), 3);
     }
 }

@@ -1024,12 +1024,7 @@ pub fn parse_trade2_surface_entry(
             flat_atk_dmg,
         )
     } else {
-        ele_res
-            + 2.0 * chaos_res
-            + 0.8 * int_attr
-            + 1.5 * rarity
-            + if has_cbf { 20.0 } else { 0.0 }
-            + if has_cb_imm { 20.0 } else { 0.0 }
+        compute_boots_suffix_score(ele_res, chaos_res, int_attr, rarity, has_cbf, has_cb_imm)
     };
 
     let indexed_utc = listing
@@ -1080,6 +1075,24 @@ pub fn parse_trade2_surface_entry(
     })
 }
 
+#[inline]
+fn compute_boots_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    has_cbf: bool,
+    has_cb_imm: bool,
+) -> f64 {
+    // PoE2 1.0 tier-for-tier exchange rate: T1 Ele Res (41-45%, mid 43) vs T1 Chaos Res (24-27%, mid 25.5) -> 1.70x
+    ele_res
+        + 1.70 * chaos_res
+        + 0.8 * int_attr
+        + 1.5 * rarity
+        + if has_cbf { 42.0 } else { 0.0 }
+        + if has_cb_imm { 32.0 } else { 0.0 }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn compute_gloves_suffix_score(
@@ -1094,7 +1107,7 @@ fn compute_gloves_suffix_score(
     flat_atk_dmg: f64,
 ) -> f64 {
     ele_res
-        + 2.0 * chaos_res
+        + 1.70 * chaos_res
         + 0.8 * int_attr
         + 1.5 * rarity
         + 2.2 * atk_speed
@@ -1120,14 +1133,14 @@ fn compute_focus_suffix_score(
         // Minion Focus buyers prize Resistances, Chaos Res, Int, and ES Recharge Rate;
         // Spell Crit & Mana Cost Efficiency add zero value for Minion builds.
         ele_res
-            + 2.0 * chaos_res
+            + 1.70 * chaos_res
             + 0.9 * int_attr
             + 1.25 * es_recharge
             + 0.40 * cast_speed
             + 0.35 * more_spell_dmg
     } else {
         ele_res
-            + 2.0 * chaos_res
+            + 1.70 * chaos_res
             + 0.8 * int_attr
             + 1.10 * es_recharge
             + 1.60 * cast_speed
@@ -1692,6 +1705,14 @@ fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8) -> f64 {
             l.melee_skills,
             l.flat_atk_dmg,
         ),
+        SLOT_BOOTS => compute_boots_suffix_score(
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.has_cbf,
+            l.has_cb_imm,
+        ),
         _ => l.eff_res_score,
     }
 }
@@ -1747,7 +1768,7 @@ impl LiveSurfaceValuator {
                         };
                         strata.entry(key).or_default().push(CompactPoint {
                             proj_es: l.proj_es,
-                            eff_res: l.eff_res_score,
+                            eff_res: listing_eff_score_for_slot(l, SLOT_BOOTS),
                             price_div: l.price_div,
                             crafted: l.crafted,
                             fractured: l.fractured,
@@ -2188,6 +2209,7 @@ impl LiveSurfaceValuator {
                 // Prefix `% more Spell Damage` counts on Focus; Suffix MCE (`Perfect Essence of Alacrity`) does NOT!
                 FAM_SPELL_DMG if s == 0 => more_spell_dmg += v,
                 FAM_FLAT_ATK | FAM_FLAT_ELE => flat_atk_dmg += v,
+                FAM_ELDRA_S if mod_val(m) == 1 => ele_res += 12.0,
                 FAM_ELDRA_S => has_cbf = true,
                 FAM_DESEC_CB => has_cb = true,
                 _ => {}
@@ -2216,14 +2238,14 @@ impl LiveSurfaceValuator {
                 melee_skills,
                 flat_atk_dmg,
             ),
-            _ => {
-                ele_res
-                    + 2.0 * chaos_res
-                    + 0.8 * int_attr
-                    + 1.5 * rarity
-                    + if has_cbf { 20.0 } else { 0.0 }
-                    + if has_cb { 20.0 } else { 0.0 }
-            }
+            _ => compute_boots_suffix_score(
+                ele_res,
+                chaos_res,
+                int_attr,
+                rarity,
+                has_cbf,
+                has_cb,
+            ),
         };
 
         ExtractedStateStats {
@@ -2346,6 +2368,8 @@ impl LiveSurfaceValuator {
 
         let (mut q_fast, mut q_fair) = if self.slot_id == SLOT_FOCUS {
             robust_weighted_quantiles_cfg(&weighted[..wn], true, 0.46)
+        } else if self.slot_id == SLOT_BOOTS {
+            robust_weighted_quantiles_cfg(&weighted[..wn], false, 0.50)
         } else {
             robust_weighted_quantiles(&weighted[..wn])
         };
@@ -3355,5 +3379,100 @@ mod tests {
         assert_eq!(fl.es_recharge, 26.0);
         assert_eq!(fl.proj_es, 420.0, "(81+85) * (1+0.93+0.18) * 1.20 = 420");
         assert!(fl.eff_res_score > 110.0, "82 Res + 1.25*26 ES Recharge = 114.5");
+    }
+
+    #[test]
+    fn test_wave2_d14_cbf_chill_and_chaos_res_boots_valuation() {
+        // 1. Verify compute_boots_suffix_score weights: Chaos Res = 1.70x, CBF = +42.0, CB Imm = +32.0
+        let base = compute_boots_suffix_score(0.0, 0.0, 0.0, 0.0, false, false);
+        let with_cbf = compute_boots_suffix_score(0.0, 0.0, 0.0, 0.0, true, false);
+        let with_chaos_t1 = compute_boots_suffix_score(0.0, 25.0, 0.0, 0.0, false, false);
+        assert!((with_cbf - base - 42.0).abs() < 1e-6, "CBF must add +42.0 suffix score");
+        assert!(
+            (with_chaos_t1 - 42.5).abs() < 1e-6,
+            "T1 25% Chaos Res at 1.70x must score 42.5 (matching T1 43% Ele Res), got {with_chaos_t1}"
+        );
+
+        // 2. Verify Immune to Chill (val=1) scores modest +12.0 while Cannot be Frozen (val=2) triggers full CBF (+42.0)
+        let meta = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            base_es: 62,
+            sockets: 2,
+            ..ItemMeta::default()
+        };
+        let st_cbf = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC));
+        let st_chill = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(1, FAM_ELDRA_S, 1, 65, 1, FLG_FRAC));
+        let s_cbf = LiveSurfaceValuator::extract_state_stats(&st_cbf, &meta);
+        let s_chill = LiveSurfaceValuator::extract_state_stats(&st_chill, &meta);
+        assert!(
+            (s_cbf.eff_res - 42.0).abs() < 1e-6,
+            "Cannot be Frozen (val=2) must score 42.0, got {}",
+            s_cbf.eff_res
+        );
+        assert!(
+            (s_chill.eff_res - 12.0).abs() < 1e-6,
+            "Immune to Chill (val=1) must score 12.0, got {}",
+            s_chill.eff_res
+        );
+
+        // 3. Synthetic Boots surface: 191 ES + 35% MS + CBF + Horror ("Wrath Road") prices meaningfully higher than no-CBF
+        let mk_boot = |id: &str, es: f64, res: f64, cbf: bool, price: f64| {
+            let mut l = make_listing(id, es, 35, true, res, price);
+            l.base_type = "Elaborate Sandals".into();
+            l.has_cbf = cbf;
+            l.fractured = cbf;
+            l.eff_res_score = compute_boots_suffix_score(res, 0.0, 0.0, 0.0, cbf, false);
+            l.source_query = "s2_ms35_horror_es175".into();
+            l
+        };
+        let surface = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: SLOT_BOOTS,
+            fetched_at_utc: "2026-12-19T06:00:00Z".into(),
+            fetched_at_epoch_s: 1_776_000_000,
+            chaos_per_div: 19.0,
+            ex_per_div: 250.0,
+            queries: Vec::new(),
+            listings: vec![
+                mk_boot("b1", 185.0, 35.0, false, 6.0),
+                mk_boot("b2", 190.0, 40.0, false, 6.5),
+                mk_boot("b3", 195.0, 38.0, false, 7.0),
+                mk_boot("b4", 192.0, 35.0, true, 8.5),
+                mk_boot("b5", 198.0, 42.0, true, 9.0),
+                mk_boot("b6", 205.0, 40.0, true, 9.5),
+                mk_boot("b7", 240.0, 45.0, false, 12.0),
+                mk_boot("b8", 280.0, 45.0, false, 19.0),
+                mk_boot("b9", 320.0, 45.0, true, 35.0),
+            ],
+        };
+        let val = LiveSurfaceValuator::from_surface(surface);
+        let st_wrath_cbf = CraftState::empty()
+            .with_added(pack_mod(0, FAM_MS, 1, 82, 35, 0))
+            .with_added(pack_mod(0, FAM_PCT_ES, 5, 30, 54, 0))
+            .with_added(pack_mod(0, FAM_FLAT_ES, 6, 12, 16, 0))
+            .with_added(pack_mod(1, FAM_GOOD_INT, 1, 74, 33, 0))
+            .with_added(pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC))
+            .with_added(pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED));
+        let st_wrath_no_cbf = st_wrath_cbf.with_replaced(
+            4,
+            pack_mod(1, poe2_craft_solver::state::FAM_DEAD_S, 4, 20, 0, FLG_FRAC),
+        );
+        let (_, v_cbf) = val.eval_state(&st_wrath_cbf, &meta);
+        let (_, v_plain) = val.eval_state(&st_wrath_no_cbf, &meta);
+        assert!(
+            v_cbf > v_plain + 0.5,
+            "Wrath Road with Cannot be Frozen ({v_cbf:.2}d) must value meaningfully above plain ({v_plain:.2}d)"
+        );
+        assert!(
+            (6.5..=11.0).contains(&v_cbf),
+            "Wrath Road CBF boot should price in 6.5-11d band, got {v_cbf:.2}d"
+        );
     }
 }

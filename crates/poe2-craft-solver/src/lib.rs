@@ -39,11 +39,11 @@ pub use poe2db::{
 pub use solver::{
     Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,
     CAT_TAG_COLD, CAT_TAG_DEFENCES, CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA,
-    CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, EssenceEntry,
-    ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary, ModPools,
-    ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
+    CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, DEFAULT_SOLVE_DEPTH,
+    EssenceEntry, ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary,
+    ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
     compute_legal_moves, eval_terminal_net, eval_terminal_net_with_valuator, normalize_price_key,
-    run_expectimax, run_expectimax_with_valuator, run_mdp,
+    recommended_search_depth, run_expectimax, run_expectimax_with_valuator, run_mdp,
 };
 pub use state::{
     CraftState, FeaturizeMode, FinishingCost, GbdtValuator, ItemMeta, LeafValuator, ModToken,
@@ -464,9 +464,8 @@ impl CraftSolverEngine {
         include_mdp: bool,
         custom_valuator: Option<&dyn LeafValuator>,
     ) -> Result<SolveReport, String> {
-        // Normal items don't decrement depth on TRANSMUTE/AUGMENT, so depth=3 expands depth-5 (760k+ states, ~15s).
-        // Cap Normal expectimax at depth=2 (effectively 4-ply through Magic->Rare) while MDP runs infinite horizon in <0.2s.
-        let eff_depth = if root.is_normal() { depth.min(2) } else { depth };
+        // Unified depth policy (shared by UI & CLI): caps Normal at 2, auto-bumps 3 -> 4 on full 3P/3S Rare items.
+        let eff_depth = recommended_search_depth(&root, &meta, depth);
         let exp = match custom_valuator {
             Some(val) => run_expectimax_with_valuator(root, meta, &self.prices, pools, val, eff_depth),
             None => run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth),
@@ -599,7 +598,7 @@ impl CraftSolverEngine {
             local_k_comps: comp_density.local_k_comps,
             knn_median_div: comp_density.knn_median_div,
             unk_poe2db_weights: unk_weights,
-            depth,
+            depth: eff_depth,
             states_evaluated: exp.states_evaluated,
             elapsed_ms: exp.elapsed_ms,
             warnings,
