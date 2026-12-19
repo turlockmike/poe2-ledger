@@ -108,9 +108,15 @@ pub struct AdviseReport {
     pub sockets: u8,
     pub prefixes: u8,
     pub suffixes: u8,
+    #[serde(default)]
+    pub max_prefixes: u8,
+    #[serde(default)]
+    pub max_suffixes: u8,
     pub flags: AdviseFlags,
     pub observed_es: i32,
     pub projected_es: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_dps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projected_es_with_horror: Option<i32>,
     pub chaos_per_div: f64,
@@ -562,7 +568,14 @@ pub fn run_advise(
         corrupted: meta.corrupted,
     };
 
-    let proj_es = projected_es(&root, &meta, false);
+    let is_atk = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
+    let (max_p, max_s) = meta.max_ps();
+    let proj_es = if is_atk || meta.base_es <= 0 {
+        0
+    } else {
+        projected_es(&root, &meta, false)
+    };
+    let projected_dps = (is_atk && report.total_dps > 0.0).then_some(report.total_dps);
     let proj_es_with_horror = if !root.has_horror()
         && !flags.crafted
         && !meta.corrupted
@@ -787,9 +800,12 @@ pub fn run_advise(
         sockets: meta.actual_sockets,
         prefixes: p_cnt,
         suffixes: s_cnt,
+        max_prefixes: max_p,
+        max_suffixes: max_s,
         flags,
-        observed_es: parsed.energy_shield,
+        observed_es: if is_atk { 0 } else { parsed.energy_shield },
         projected_es: proj_es,
+        projected_dps,
         projected_es_with_horror: proj_es_with_horror,
         chaos_per_div: cpd,
         warnings,
@@ -991,13 +1007,22 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         flag_bits.join(", ")
     };
 
+    let max_p = if a.max_prefixes > 0 { a.max_prefixes } else { 3 };
+    let max_s = if a.max_suffixes > 0 { a.max_suffixes } else { 3 };
     let _ = writeln!(
         out,
-        "{title} | {} | i{} | {}S | P={}/3 S={}/3 | [{}]",
+        "{title} | {} | i{} | {}S | P={}/{max_p} S={}/{max_s} | [{}]",
         a.slot_key, a.ilvl, a.sockets, a.prefixes, a.suffixes, flags_str
     );
 
-    if a.projected_es > 0 {
+    if let Some(dps) = a.projected_dps {
+        let q_lbl = a.quality.max(20);
+        let _ = writeln!(
+            out,
+            "DPS:    {dps:.0} DPS proj (Q{q_lbl} + {}S runes)",
+            a.sockets.max(1)
+        );
+    } else if a.projected_es > 0 {
         let horror_str = match a.projected_es_with_horror {
             Some(he) => format!(" | w/ Horror: {he} ES"),
             None => String::new(),

@@ -772,6 +772,14 @@ impl CraftState {
         (mp.saturating_sub(p), ms.saturating_sub(s))
     }
 
+    /// Open `(prefixes, suffixes)` honoring implicit modifier cap overrides (e.g. Lament Amulet `-1 Prefix`).
+    #[inline]
+    pub fn open_ps_for(&self, meta: &ItemMeta) -> (u8, u8) {
+        let (p, s) = self.count_ps();
+        let (mp, ms) = meta.max_ps();
+        (mp.saturating_sub(p), ms.saturating_sub(s))
+    }
+
     #[inline]
     pub fn flags_union(&self) -> u8 {
         let mut f = 0u8;
@@ -1040,6 +1048,31 @@ pub struct ItemMeta {
     /// Preserved by `projected_defences` so already-socketed Perfect Iron runes never downgrade to `54%`.
     #[serde(default)]
     pub actual_rune_es_inc: i32,
+    /// Optional explicit Prefix cap override (`0` = use `slot_max_ps`; e.g. `2` for Lament Amulet `-1 Prefix Modifier allowed`).
+    #[serde(default)]
+    pub max_p_override: u8,
+    /// Optional explicit Suffix cap override (`0` = use `slot_max_ps`; e.g. `2` for `-1 Suffix Modifier allowed`).
+    #[serde(default)]
+    pub max_s_override: u8,
+}
+
+impl ItemMeta {
+    /// Effective `(max_prefixes, max_suffixes)` for this item, honoring implicit cap modifiers.
+    #[inline]
+    pub const fn max_ps(&self) -> (u8, u8) {
+        let (dp, ds) = slot_max_ps(self.slot_id);
+        let mp = if self.max_p_override > 0 {
+            self.max_p_override
+        } else {
+            dp
+        };
+        let ms = if self.max_s_override > 0 {
+            self.max_s_override
+        } else {
+            ds
+        };
+        (mp, ms)
+    }
 }
 
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.

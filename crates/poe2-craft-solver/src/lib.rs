@@ -5,6 +5,7 @@
 
 pub mod base_items;
 pub mod gbdt;
+pub mod orbs;
 pub mod parser;
 pub mod poe2db;
 pub mod solver;

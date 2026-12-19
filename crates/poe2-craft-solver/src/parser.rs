@@ -3329,6 +3329,38 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             .any(|m| m.text.to_ascii_lowercase().contains("additional crafted modifier"));
     let crafted_mod_cap = if has_extra_crafted_cap { 2 } else { 1 };
 
+    // Parse implicit Prefix/Suffix modifier cap adjustments (e.g. Lament Amulet `-1 Prefix Modifier allowed`)
+    let (def_max_p, def_max_s) = slot_max_ps(slot_id);
+    let mut eff_max_p = def_max_p as i32;
+    let mut eff_max_s = def_max_s as i32;
+    for imp in &it.implicits {
+        let low = imp.to_ascii_lowercase();
+        if low.contains("prefix modifier allowed") || low.contains("prefix modifiers allowed") {
+            if low.contains("-1") {
+                eff_max_p -= 1;
+            } else if low.contains("+1") {
+                eff_max_p += 1;
+            }
+        }
+        if low.contains("suffix modifier allowed") || low.contains("suffix modifiers allowed") {
+            if low.contains("-1") {
+                eff_max_s -= 1;
+            } else if low.contains("+1") {
+                eff_max_s += 1;
+            }
+        }
+    }
+    let max_p_override = if eff_max_p != def_max_p as i32 {
+        eff_max_p.clamp(1, 3) as u8
+    } else {
+        0
+    };
+    let max_s_override = if eff_max_s != def_max_s as i32 {
+        eff_max_s.clamp(1, 3) as u8
+    } else {
+        0
+    };
+
     // Track explicit non-crafted single-element Fire/Cold/Lightning resistances for PoE2 1.0 Fluxes:
     // bits 0..=2 = Fire/Cold/Lightning present; bits 4..=6 = unfractured Fire/Cold/Lightning present.
     let mut explicit_ele_mask = 0u8;
@@ -3404,6 +3436,8 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         crafted_mod_cap,
         explicit_ele_mask,
         actual_rune_es_inc: it.rune_es_inc,
+        max_p_override,
+        max_s_override,
     };
     (state, meta)
 }

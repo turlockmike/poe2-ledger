@@ -279,427 +279,184 @@ struct SurfaceQuerySpec {
     body: serde_json::Value,
 }
 
-fn boots_int_query_specs() -> Vec<SurfaceQuerySpec> {
-    let make_body = |min_es: u64,
-                     min_ms: Option<u64>,
-                     max_ms: Option<u64>,
-                     horror_mode: Option<bool>,
-                     min_ilvl: Option<u64>,
-                     fractured_false: bool|
-     -> serde_json::Value {
-        let mut equip_f = serde_json::Map::new();
-        equip_f.insert("rune_sockets".into(), serde_json::json!({ "min": 2 }));
-        if min_es > 0 {
-            equip_f.insert("es".into(), serde_json::json!({ "min": min_es }));
-        }
+/// Declarative Trade2 query builder replacing four 100-line per-slot JSON closures.
+struct SurfaceQueryBuilder {
+    category: &'static str,
+    pure_int: bool,
+    min_es: Option<u64>,
+    min_sockets: Option<u64>,
+    max_sockets: Option<u64>,
+    min_ilvl: Option<u64>,
+    min_quality: Option<u64>,
+    fractured_false: bool,
+    and_filters: Vec<serde_json::Value>,
+    extra_groups: Vec<serde_json::Value>,
+}
 
+impl SurfaceQueryBuilder {
+    fn new(category: &'static str) -> Self {
+        Self {
+            category,
+            pure_int: false,
+            min_es: None,
+            min_sockets: None,
+            max_sockets: None,
+            min_ilvl: None,
+            min_quality: None,
+            fractured_false: false,
+            and_filters: Vec::new(),
+            extra_groups: Vec::new(),
+        }
+    }
+
+    fn pure_int(mut self) -> Self { self.pure_int = true; self }
+    fn min_es(mut self, v: u64) -> Self { if v > 0 { self.min_es = Some(v); } self }
+    fn sockets(mut self, mn: u64, mx: Option<u64>) -> Self { self.min_sockets = Some(mn); self.max_sockets = mx; self }
+    fn min_ilvl(mut self, v: u64) -> Self { self.min_ilvl = Some(v); self }
+    fn min_quality(mut self, v: u64) -> Self { self.min_quality = Some(v); self }
+    fn unfractured(mut self) -> Self { self.fractured_false = true; self }
+
+    fn horror(mut self, mode: Option<bool>) -> Self {
+        match mode {
+            Some(true) => self.and_filters.push(serde_json::json!({ "id": STAT_HORROR_CRAFT, "value": { "min": 55 } })),
+            Some(false) => self.extra_groups.push(serde_json::json!({ "type": "not", "filters": [{ "id": STAT_HORROR_CRAFT }] })),
+            None => {}
+        }
+        self
+    }
+
+    fn stat_range(mut self, id: &str, mn: Option<u64>, mx: Option<u64>) -> Self {
+        if mn.is_some() || mx.is_some() {
+            let mut val = serde_json::Map::new();
+            if let Some(a) = mn { val.insert("min".into(), serde_json::json!(a)); }
+            if let Some(b) = mx { val.insert("max".into(), serde_json::json!(b)); }
+            self.and_filters.push(serde_json::json!({ "id": id, "value": serde_json::Value::Object(val) }));
+        }
+        self
+    }
+
+    fn group(mut self, g: serde_json::Value) -> Self { self.extra_groups.push(g); self }
+
+    fn build(self, tag: &'static str, max_fetch: usize) -> SurfaceQuerySpec {
+        let mut equip_f = serde_json::Map::new();
+        if self.pure_int {
+            equip_f.insert("ar".into(), serde_json::json!({ "max": 0 }));
+            equip_f.insert("ev".into(), serde_json::json!({ "max": 0 }));
+        }
+        if let Some(es) = self.min_es {
+            equip_f.insert("es".into(), serde_json::json!({ "min": es }));
+        }
+        if let Some(mn) = self.min_sockets {
+            let mut sock = serde_json::Map::new();
+            sock.insert("min".into(), serde_json::json!(mn));
+            if let Some(mx) = self.max_sockets {
+                sock.insert("max".into(), serde_json::json!(mx));
+            }
+            equip_f.insert("rune_sockets".into(), serde_json::Value::Object(sock));
+        }
         let mut misc_f = serde_json::Map::new();
         misc_f.insert("corrupted".into(), serde_json::json!({ "option": "false" }));
-        if fractured_false {
-            misc_f.insert(
-                "fractured_item".into(),
-                serde_json::json!({ "option": "false" }),
-            );
+        if self.fractured_false {
+            misc_f.insert("fractured_item".into(), serde_json::json!({ "option": "false" }));
         }
-        if let Some(il) = min_ilvl {
+        if let Some(il) = self.min_ilvl {
             misc_f.insert("ilvl".into(), serde_json::json!({ "min": il }));
         }
-
-        let mut and_filters: Vec<serde_json::Value> = Vec::new();
-        if min_ms.is_some() || max_ms.is_some() {
-            let mut val = serde_json::Map::new();
-            if let Some(mn) = min_ms {
-                val.insert("min".into(), serde_json::json!(mn));
-            }
-            if let Some(mx) = max_ms {
-                val.insert("max".into(), serde_json::json!(mx));
-            }
-            and_filters.push(serde_json::json!({
-                "id": STAT_MOVEMENT_SPEED,
-                "value": serde_json::Value::Object(val)
-            }));
+        if let Some(q) = self.min_quality {
+            misc_f.insert("quality".into(), serde_json::json!({ "min": q }));
         }
         let mut stat_groups: Vec<serde_json::Value> = Vec::new();
-        if horror_mode == Some(true) {
-            and_filters.push(serde_json::json!({
-                "id": STAT_HORROR_CRAFT,
-                "value": { "min": 55 }
-            }));
+        if !self.and_filters.is_empty() || self.extra_groups.is_empty() {
+            stat_groups.push(serde_json::json!({ "type": "and", "filters": self.and_filters }));
         }
-        stat_groups.push(serde_json::json!({
-            "type": "and",
-            "filters": and_filters
-        }));
-        if horror_mode == Some(false) {
-            stat_groups.push(serde_json::json!({
-                "type": "not",
-                "filters": [{ "id": STAT_HORROR_CRAFT }]
-            }));
-        }
+        stat_groups.extend(self.extra_groups);
 
-        serde_json::json!({
-            "query": {
-                "status": { "option": "securable" },
-                "stats": stat_groups,
-                "filters": {
-                    "type_filters": {
-                        "filters": {
-                            "category": { "option": "armour.boots" },
-                            "rarity": { "option": "nonunique" }
-                        }
-                    },
-                    "equipment_filters": {
-                        "filters": serde_json::Value::Object(equip_f)
-                    },
-                    "misc_filters": {
-                        "filters": serde_json::Value::Object(misc_f)
+        SurfaceQuerySpec {
+            tag,
+            max_fetch,
+            body: serde_json::json!({
+                "query": {
+                    "status": { "option": "securable" },
+                    "stats": stat_groups,
+                    "filters": {
+                        "type_filters": { "filters": { "category": { "option": self.category }, "rarity": { "option": "nonunique" } } },
+                        "equipment_filters": { "filters": serde_json::Value::Object(equip_f) },
+                        "misc_filters": { "filters": serde_json::Value::Object(misc_f) }
                     }
-                }
-            },
-            "sort": { "price": "asc" }
-        })
-    };
+                },
+                "sort": { "price": "asc" }
+            }),
+        }
+    }
+}
 
+fn boots_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let b = || SurfaceQueryBuilder::new("armour.boots").sockets(2, None);
     vec![
-        SurfaceQuerySpec {
-            tag: "s2_ms35_horror_es175",
-            max_fetch: 30,
-            body: make_body(175, Some(35), None, Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "s2_ms35_horror_es275",
-            max_fetch: 30,
-            body: make_body(275, Some(35), None, Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "s2_ms35_nohorror_es190",
-            max_fetch: 20,
-            body: make_body(190, Some(35), None, Some(false), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "s2_ms30_horror_es170",
-            max_fetch: 20,
-            body: make_body(170, Some(30), Some(34), Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "s2_ms25_horror_es170",
-            max_fetch: 20,
-            body: make_body(170, Some(25), Some(29), Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "s2_i82_base_floor",
-            max_fetch: 20,
-            body: {
-                let mut b = make_body(55, None, None, None, Some(82), true);
-                if let Some(ef) = b
-                    .get_mut("query")
-                    .and_then(|q| q.get_mut("filters"))
-                    .and_then(|f| f.get_mut("equipment_filters"))
-                    .and_then(|e| e.get_mut("filters"))
-                    .and_then(|m| m.as_object_mut())
-                {
-                    ef.insert("ar".into(), serde_json::json!({ "max": 0 }));
-                    ef.insert("ev".into(), serde_json::json!({ "max": 0 }));
-                }
-                b
-            },
-        },
+        b().min_es(175).stat_range(STAT_MOVEMENT_SPEED, Some(35), None).horror(Some(true)).build("s2_ms35_horror_es175", 30),
+        b().min_es(275).stat_range(STAT_MOVEMENT_SPEED, Some(35), None).horror(Some(true)).build("s2_ms35_horror_es275", 30),
+        b().min_es(190).stat_range(STAT_MOVEMENT_SPEED, Some(35), None).horror(Some(false)).build("s2_ms35_nohorror_es190", 20),
+        b().min_es(170).stat_range(STAT_MOVEMENT_SPEED, Some(30), Some(34)).horror(Some(true)).build("s2_ms30_horror_es170", 20),
+        b().min_es(170).stat_range(STAT_MOVEMENT_SPEED, Some(25), Some(29)).horror(Some(true)).build("s2_ms25_horror_es170", 20),
+        b().pure_int().min_es(55).min_ilvl(82).unfractured().build("s2_i82_base_floor", 20),
     ]
 }
 
 fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
-    let make_body = |min_es: u64,
-                     min_sockets: u64,
-                     max_sockets: Option<u64>,
-                     horror_mode: Option<bool>,
-                     min_ilvl: Option<u64>,
-                     fractured_false: bool|
-     -> serde_json::Value {
-        let mut sock_obj = serde_json::Map::new();
-        sock_obj.insert("min".into(), serde_json::json!(min_sockets));
-        if let Some(mx) = max_sockets {
-            sock_obj.insert("max".into(), serde_json::json!(mx));
-        }
-        let mut equip_f = serde_json::Map::new();
-        equip_f.insert("rune_sockets".into(), serde_json::Value::Object(sock_obj));
-        equip_f.insert("ar".into(), serde_json::json!({ "max": 0 }));
-        equip_f.insert("ev".into(), serde_json::json!({ "max": 0 }));
-        if min_es > 0 {
-            equip_f.insert("es".into(), serde_json::json!({ "min": min_es }));
-        }
-
-        let mut misc_f = serde_json::Map::new();
-        misc_f.insert("corrupted".into(), serde_json::json!({ "option": "false" }));
-        if fractured_false {
-            misc_f.insert(
-                "fractured_item".into(),
-                serde_json::json!({ "option": "false" }),
-            );
-        }
-        if let Some(il) = min_ilvl {
-            misc_f.insert("ilvl".into(), serde_json::json!({ "min": il }));
-        }
-
-        let mut and_filters: Vec<serde_json::Value> = Vec::new();
-        let mut stat_groups: Vec<serde_json::Value> = Vec::new();
-        if horror_mode == Some(true) {
-            and_filters.push(serde_json::json!({
-                "id": STAT_HORROR_CRAFT,
-                "value": { "min": 55 }
-            }));
-        }
-        stat_groups.push(serde_json::json!({
-            "type": "and",
-            "filters": and_filters
-        }));
-        if horror_mode == Some(false) {
-            stat_groups.push(serde_json::json!({
-                "type": "not",
-                "filters": [{ "id": STAT_HORROR_CRAFT }]
-            }));
-        }
-
-        serde_json::json!({
-            "query": {
-                "status": { "option": "securable" },
-                "stats": stat_groups,
-                "filters": {
-                    "type_filters": {
-                        "filters": {
-                            "category": { "option": "armour.gloves" },
-                            "rarity": { "option": "nonunique" }
-                        }
-                    },
-                    "equipment_filters": {
-                        "filters": serde_json::Value::Object(equip_f)
-                    },
-                    "misc_filters": {
-                        "filters": serde_json::Value::Object(misc_f)
-                    }
-                }
-            },
-            "sort": { "price": "asc" }
-        })
-    };
-
+    let g = || SurfaceQueryBuilder::new("armour.gloves").pure_int();
     vec![
-        SurfaceQuerySpec {
-            tag: "g2_horror_es140",
-            max_fetch: 30,
-            body: make_body(140, 2, None, Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "g2_horror_es240",
-            max_fetch: 30,
-            body: make_body(240, 2, None, Some(true), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "g2_nohorror_es160",
-            max_fetch: 20,
-            body: make_body(160, 2, None, Some(false), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "g1_nohorror_es160",
-            max_fetch: 20,
-            body: make_body(160, 1, Some(1), Some(false), None, false),
-        },
-        SurfaceQuerySpec {
-            tag: "g2_i80_base_floor",
-            max_fetch: 20,
-            body: make_body(40, 2, None, None, Some(80), true),
-        },
+        g().sockets(2, None).min_es(140).horror(Some(true)).build("g2_horror_es140", 30),
+        g().sockets(2, None).min_es(240).horror(Some(true)).build("g2_horror_es240", 30),
+        g().sockets(2, None).min_es(160).horror(Some(false)).build("g2_nohorror_es160", 20),
+        g().sockets(1, Some(1)).min_es(160).horror(Some(false)).build("g1_nohorror_es160", 20),
+        g().sockets(2, None).min_es(40).min_ilvl(80).unfractured().build("g2_i80_base_floor", 20),
     ]
 }
 
 fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
-    let make_body = |min_es: u64, stat_groups: Vec<serde_json::Value>| -> serde_json::Value {
-        let mut equip_f = serde_json::Map::new();
-        if min_es > 0 {
-            equip_f.insert("es".into(), serde_json::json!({ "min": min_es }));
-        }
-        serde_json::json!({
-            "query": {
-                "status": { "option": "securable" },
-                "stats": stat_groups,
-                "filters": {
-                    "type_filters": {
-                        "filters": {
-                            "category": { "option": "armour.focus" },
-                            "rarity": { "option": "nonunique" }
-                        }
-                    },
-                    "equipment_filters": {
-                        "filters": serde_json::Value::Object(equip_f)
-                    },
-                    "misc_filters": {
-                        "filters": {
-                            "corrupted": { "option": "false" }
-                        }
-                    }
-                }
-            },
-            "sort": { "price": "asc" }
-        })
-    };
-
-    let minion_group = || {
-        vec![serde_json::json!({
-            "type": "count",
-            "value": { "min": 1 },
-            "filters": [
-                { "id": STAT_MINION_LVL_DES, "value": { "min": 1 } },
-                { "id": STAT_MINION_LVL_EXP, "value": { "min": 1 } }
-            ]
-        })]
-    };
-
-    let noskill_group = || {
-        vec![
-            serde_json::json!({ "type": "and", "filters": [] }),
-            serde_json::json!({
-                "type": "not",
-                "filters": [
-                    { "id": STAT_MINION_LVL_DES },
-                    { "id": STAT_MINION_LVL_EXP },
-                    { "id": STAT_SPELL_LVL_EXP }
-                ]
-            }),
+    let f = || SurfaceQueryBuilder::new("armour.focus");
+    let minion = || serde_json::json!({
+        "type": "count", "value": { "min": 1 },
+        "filters": [
+            { "id": STAT_MINION_LVL_DES, "value": { "min": 1 } },
+            { "id": STAT_MINION_LVL_EXP, "value": { "min": 1 } }
         ]
-    };
-
+    });
+    let noskill = || serde_json::json!({
+        "type": "not",
+        "filters": [
+            { "id": STAT_MINION_LVL_DES },
+            { "id": STAT_MINION_LVL_EXP },
+            { "id": STAT_SPELL_LVL_EXP }
+        ]
+    });
     vec![
-        SurfaceQuerySpec {
-            tag: "f_m1_es200",
-            max_fetch: 30,
-            body: make_body(200, minion_group()),
-        },
-        SurfaceQuerySpec {
-            tag: "f_m1_es360",
-            max_fetch: 30,
-            body: make_body(360, minion_group()),
-        },
-        SurfaceQuerySpec {
-            tag: "f_s2_es200",
-            max_fetch: 20,
-            body: make_body(
-                200,
-                vec![serde_json::json!({
-                    "type": "and",
-                    "filters": [{ "id": STAT_SPELL_LVL_EXP, "value": { "min": 2 } }]
-                })],
-            ),
-        },
-        SurfaceQuerySpec {
-            tag: "f_s1_es200",
-            max_fetch: 20,
-            body: make_body(
-                200,
-                vec![serde_json::json!({
-                    "type": "and",
-                    "filters": [{ "id": STAT_SPELL_LVL_EXP, "value": { "min": 1, "max": 1 } }]
-                })],
-            ),
-        },
-        SurfaceQuerySpec {
-            tag: "f_es240_noskill",
-            max_fetch: 20,
-            body: make_body(240, noskill_group()),
-        },
-        SurfaceQuerySpec {
-            tag: "f_es400_noskill",
-            max_fetch: 20,
-            body: make_body(400, noskill_group()),
-        },
+        f().min_es(200).group(minion()).build("f_m1_es200", 30),
+        f().min_es(360).group(minion()).build("f_m1_es360", 30),
+        f().min_es(200).stat_range(STAT_SPELL_LVL_EXP, Some(2), None).build("f_s2_es200", 20),
+        f().min_es(200).stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1)).build("f_s1_es200", 20),
+        f().min_es(240).group(noskill()).build("f_es240_noskill", 20),
+        f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
     ]
 }
 
 fn body_armour_int_query_specs() -> Vec<SurfaceQuerySpec> {
-    let make_body = |min_es: u64,
-                     min_sockets: Option<u64>,
-                     min_qual: Option<u64>,
-                     stat_groups: Vec<serde_json::Value>|
-     -> serde_json::Value {
-        let mut equip_f = serde_json::Map::new();
-        equip_f.insert("ar".into(), serde_json::json!({ "max": 0 }));
-        equip_f.insert("ev".into(), serde_json::json!({ "max": 0 }));
-        if min_es > 0 {
-            equip_f.insert("es".into(), serde_json::json!({ "min": min_es }));
-        }
-        if let Some(s) = min_sockets {
-            equip_f.insert("rune_sockets".into(), serde_json::json!({ "min": s }));
-        }
-        let mut misc_f = serde_json::Map::new();
-        misc_f.insert("corrupted".into(), serde_json::json!({ "option": "false" }));
-        if let Some(q) = min_qual {
-            misc_f.insert("quality".into(), serde_json::json!({ "min": q }));
-            misc_f.insert("ilvl".into(), serde_json::json!({ "min": 79 }));
-        }
-        serde_json::json!({
-            "query": {
-                "status": { "option": "securable" },
-                "stats": stat_groups,
-                "filters": {
-                    "type_filters": {
-                        "filters": {
-                            "category": { "option": "armour.chest" },
-                            "rarity": { "option": "nonunique" }
-                        }
-                    },
-                    "equipment_filters": {
-                        "filters": serde_json::Value::Object(equip_f)
-                    },
-                    "misc_filters": {
-                        "filters": serde_json::Value::Object(misc_f)
-                    }
-                }
-            },
-            "sort": { "price": "asc" }
-        })
-    };
-
-    let spirit_group = |min_sp: u64| {
-        vec![serde_json::json!({
-            "type": "count",
-            "value": { "min": 1 },
-            "filters": [
-                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
-                { "id": STAT_SPIRIT_DES, "value": { "min": min_sp } },
-                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
-            ]
-        })]
-    };
-
+    let b = || SurfaceQueryBuilder::new("armour.chest").pure_int();
+    let spirit = |min_sp: u64| serde_json::json!({
+        "type": "count", "value": { "min": 1 },
+        "filters": [
+            { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+            { "id": STAT_SPIRIT_DES, "value": { "min": min_sp } },
+            { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+        ]
+    });
     vec![
-        SurfaceQuerySpec {
-            tag: "b_es920",
-            max_fetch: 20,
-            body: make_body(920, None, None, vec![]),
-        },
-        SurfaceQuerySpec {
-            tag: "b_es1050",
-            max_fetch: 30,
-            body: make_body(1050, None, None, vec![]),
-        },
-        SurfaceQuerySpec {
-            tag: "b_es1120",
-            max_fetch: 20,
-            body: make_body(1120, None, None, vec![]),
-        },
-        SurfaceQuerySpec {
-            tag: "b_spirit45_es800",
-            max_fetch: 20,
-            body: make_body(800, None, None, spirit_group(45)),
-        },
-        SurfaceQuerySpec {
-            tag: "b_spirit45_es860",
-            max_fetch: 20,
-            body: make_body(860, None, None, spirit_group(45)),
-        },
-        SurfaceQuerySpec {
-            tag: "b_3s_q25_base",
-            max_fetch: 20,
-            body: make_body(185, Some(3), Some(25), vec![]),
-        },
+        b().min_es(920).build("b_es920", 20),
+        b().min_es(1050).build("b_es1050", 30),
+        b().min_es(1120).build("b_es1120", 20),
+        b().min_es(800).group(spirit(45)).build("b_spirit45_es800", 20),
+        b().min_es(860).group(spirit(45)).build("b_spirit45_es860", 20),
+        b().min_es(185).sockets(3, None).min_quality(25).min_ilvl(79).build("b_3s_q25_base", 20),
     ]
 }
 
