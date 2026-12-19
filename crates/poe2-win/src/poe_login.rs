@@ -105,6 +105,28 @@ where
     run_poe_login_with_timeout(DEFAULT_LOGIN_TIMEOUT, verify_sid)
 }
 
+fn spawn_isolated_browser(
+    browser: &std::path::Path,
+    profile_dir: &std::path::Path,
+    port: u16,
+) -> Result<Child> {
+    Command::new(browser)
+        .arg(format!("--app={POE_LOGIN_URL}"))
+        .arg("--window-size=1100,780")
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg("--remote-allow-origins=*")
+        .arg("--disable-background-mode")
+        .arg("--disable-features=msEdgeStartupBoost")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed to launch {}", browser.display()))
+}
+
 /// Launch the isolated PoE sign-in window with a custom timeout.
 pub fn run_poe_login_with_timeout<F>(timeout: Duration, verify_sid: F) -> Result<String>
 where
@@ -114,7 +136,7 @@ where
         anyhow!("Could not find Microsoft Edge (msedge.exe) or Google Chrome (chrome.exe)")
     })?;
 
-    let profile_dir = isolated_login_profile_dir();
+    let mut profile_dir = isolated_login_profile_dir();
     std::fs::create_dir_all(&profile_dir).with_context(|| {
         format!(
             "failed to create isolated login profile dir {}",
@@ -123,57 +145,68 @@ where
     })?;
 
     let port = pick_ephemeral_loopback_port()?;
-
-    let child = Command::new(&browser)
-        .arg(format!("--app={POE_LOGIN_URL}"))
-        .arg("--window-size=1100,780")
-        .arg(format!("--user-data-dir={}", profile_dir.display()))
-        .arg(format!("--remote-debugging-port={port}"))
-        .arg("--remote-allow-origins=*")
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("failed to launch {}", browser.display()))?;
+    let child = spawn_isolated_browser(&browser, &profile_dir, port)?;
 
     let mut proc_guard = ChildCleanup { child };
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let deadline = started + timeout;
     let mut last_failed_sid: Option<(String, Instant)> = None;
+    let mut saw_cdp_ready = false;
+    let mut retried_fresh_profile = false;
+    let mut cdp_lost_since: Option<Instant> = None;
 
     while Instant::now() < deadline {
-        if let Ok(Some(_status)) = proc_guard.child.try_wait() {
-            bail!("Sign-in window closed");
-        }
+        let child_exited = matches!(proc_guard.child.try_wait(), Ok(Some(_)));
 
-        if let Ok(json_list) = http_get_loopback(port, "/json/list")
-            && let Some((ws_url, page_url)) = find_cdp_page_ws_url(&json_list)
-        {
-            match fetch_poesessid_via_cdp(&ws_url) {
-                Ok(Some(sid)) => {
-                    let should_check = match &last_failed_sid {
-                        Some((prev, at)) if prev == &sid => {
-                            at.elapsed() >= SAME_SID_RECHECK_INTERVAL
+        match http_get_loopback(port, "/json/list") {
+            Ok(json_list) => {
+                saw_cdp_ready = true;
+                cdp_lost_since = None;
+                if let Some((ws_url, page_url)) = find_cdp_page_ws_url(&json_list) {
+                    match fetch_poesessid_via_cdp(&ws_url) {
+                        Ok(Some(sid)) => {
+                            let should_check = match &last_failed_sid {
+                                Some((prev, at)) if prev == &sid => {
+                                    at.elapsed() >= SAME_SID_RECHECK_INTERVAL
+                                }
+                                _ => true,
+                            };
+                            if should_check {
+                                if verify_sid(&sid) {
+                                    write_poe_session(&sid)?;
+                                    proc_guard.kill_and_wait();
+                                    return Ok(sid);
+                                }
+                                tracing::debug!(
+                                    url = %page_url,
+                                    "PoE sign-in candidate POESESSID not yet authenticated"
+                                );
+                                last_failed_sid = Some((sid, Instant::now()));
+                            }
                         }
-                        _ => true,
-                    };
-                    if should_check {
-                        if verify_sid(&sid) {
-                            write_poe_session(&sid)?;
-                            proc_guard.kill_and_wait();
-                            return Ok(sid);
+                        Ok(None) => {}
+                        Err(err) => {
+                            tracing::debug!(error = %err, "CDP cookie read retry");
                         }
-                        tracing::debug!(
-                            url = %page_url,
-                            "PoE sign-in candidate POESESSID not yet authenticated"
-                        );
-                        last_failed_sid = Some((sid, Instant::now()));
                     }
                 }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::debug!(error = %err, "CDP cookie read retry");
+            }
+            Err(_) => {
+                if child_exited {
+                    if !saw_cdp_ready && !retried_fresh_profile && started.elapsed() < Duration::from_secs(5) {
+                        // Edge handed off to a stale background process on `login_profile` that
+                        // lacks our debugging port — fall back cleanly to a fresh session dir.
+                        retried_fresh_profile = true;
+                        profile_dir = isolated_login_profile_dir().with_file_name(format!("login_profile_{port}"));
+                        let _ = std::fs::create_dir_all(&profile_dir);
+                        proc_guard.child = spawn_isolated_browser(&browser, &profile_dir, port)?;
+                        std::thread::sleep(POLL_INTERVAL);
+                        continue;
+                    }
+                    let lost_at = *cdp_lost_since.get_or_insert_with(Instant::now);
+                    if saw_cdp_ready || lost_at.elapsed() >= Duration::from_secs(3) {
+                        bail!("Sign-in window closed");
+                    }
                 }
             }
         }
