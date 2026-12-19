@@ -728,6 +728,12 @@ impl LedgerApp {
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(GOLD_HI))
                                             .child("PoE2 Crafting Bench"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(MUTED))
+                                            .child(env!("POE2_BUILD_VERSION")),
                                     ),
                             )
                             .child(status_pill(

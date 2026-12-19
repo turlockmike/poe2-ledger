@@ -320,7 +320,8 @@ fn run_app(has_console: bool) -> Result<()> {
     if args.selftest {
         let engine = OverlayEngine::load(&data_dir, &state_dir, settings, None)?;
         println!(
-            "poe2-crafting-bench selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
+            "poe2-crafting-bench {} selftest OK: {} catalog items, {} stash tabs, {} runes, {} tablet kinds",
+            env!("POE2_BUILD_VERSION"),
             engine.catalog.items.len(),
             engine.stash_reader.tab_kinds().len(),
             engine.rune_book.len(),
