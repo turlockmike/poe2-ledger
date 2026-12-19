@@ -480,10 +480,11 @@ fn helmet_int_query_specs() -> Vec<SurfaceQuerySpec> {
         ]
     });
     vec![
-        h().min_es(300).group(minion2()).build("h_m2_es300", 30),
-        h().min_es(450).group(minion2()).build("h_m2_es450", 20),
-        h().min_es(380).group(no_minion()).build("h_es380_noskill", 30),
-        h().min_es(500).group(no_minion()).build("h_es500_noskill", 20),
+        h().sockets(2, None).min_es(300).group(minion2()).build("h_2s_m2_es300", 25),
+        h().min_es(300).group(minion2()).build("h_m2_es300", 25),
+        h().sockets(2, None).min_es(240).group(no_minion()).build("h_2s_es240_noskill", 25),
+        h().sockets(2, None).min_es(360).group(no_minion()).build("h_2s_es360_noskill", 25),
+        h().min_es(380).group(no_minion()).build("h_es380_noskill", 20),
         h().min_es(80).sockets(2, None).min_ilvl(80).unfractured().build("h_2s_i80_base", 20),
     ]
 }
@@ -544,14 +545,20 @@ fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
             .group(spirit_pair(35))
             .build("a_spell3_spirit", 25),
         a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
-            .build("a_spell3", 25),
+            .build("a_spell3", 20),
         a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
-            .build("a_melee3", 25),
+            .group(spirit_pair(35))
+            .build("a_melee3_spirit", 25),
+        a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
+            .build("a_melee3", 20),
         a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
-            .build("a_minion3", 25),
+            .group(spirit_pair(35))
+            .build("a_minion3_spirit", 25),
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
+            .build("a_minion3", 20),
         a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
-            .build("a_proj3", 25),
-        a().group(spirit_all(45)).build("a_spirit45", 25),
+            .build("a_proj3", 20),
+        a().group(spirit_all(45)).build("a_spirit45", 20),
     ]
 }
 
@@ -2049,6 +2056,7 @@ impl LiveSurfaceValuator {
                     }
                     if l.proj_es >= 180.0 {
                         let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
                             minion_skills: l.minion_skills.min(2),
                             ..Default::default()
                         };
@@ -2437,8 +2445,8 @@ impl LiveSurfaceValuator {
                     format!("{}S · {}", k.sockets, h_tag)
                 }
                 SLOT_HELMET => match k.minion_skills {
-                    m if m > 0 => format!("+{m} Minion"),
-                    _ => "Pure ES (0 Minion)".into(),
+                    m if m > 0 => format!("{}S · +{m} Minion", k.sockets),
+                    _ => format!("{}S · Pure ES (0 Minion)", k.sockets),
                 },
                 SLOT_FOCUS => match (k.minion_skills, k.spell_skills) {
                     (m, s) if m > 0 && s > 0 => format!("+{m} Minion · +{s} Spell"),
@@ -3071,25 +3079,28 @@ impl LiveSurfaceValuator {
 
     fn eval_helmet_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
         let is_clean_2s_base = !s.fractured && !s.crafted && meta.ilvl >= 80 && meta.sockets >= 2;
-        let mk = |m: u8| StratumKey {
+        let socks = meta.sockets.clamp(1, 2);
+        let mk = |sk: u8, m: u8| StratumKey {
+            sockets: sk,
             minion_skills: m,
             ..Default::default()
         };
-        let direct = mk(s.minion_skills);
-        let (mut q_fast, mut q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
-        } else if s.minion_skills >= 2 {
-            self.eval_in_stratum(mk(2), s.proj_es, s.eff_res)
-                .or_else(|| {
-                    self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
-                        .map(|(f, m)| (f * 2.20, m * 2.20))
-                })
+        let eval_for_m = |m: u8| -> Option<(f64, f64)> {
+            let direct = mk(socks, m);
+            if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+            } else {
+                let alt_sk = if socks >= 2 { 1 } else { 2 };
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                    .or_else(|| self.eval_in_stratum(mk(alt_sk, m), s.proj_es, s.eff_res))
+            }
+        };
+        let (mut q_fast, mut q_fair) = if s.minion_skills >= 2 {
+            eval_for_m(2)
+                .or_else(|| eval_for_m(0).map(|(f, m)| (f * 2.20, m * 2.20)))
                 .unwrap_or((0.0, 0.0))
         } else if s.minion_skills == 1 {
-            let p0 = self.eval_in_stratum(mk(0), s.proj_es, s.eff_res);
-            let p2 = self.eval_in_stratum(mk(2), s.proj_es, s.eff_res);
-            match (p0, p2) {
+            match (eval_for_m(0), eval_for_m(2)) {
                 (Some((f0, m0)), Some((f2, m2))) => (
                     (0.75 * f0 + 0.25 * f2).max(f0 * 1.15),
                     (0.75 * m0 + 0.25 * m2).max(m0 * 1.15),
@@ -3099,8 +3110,7 @@ impl LiveSurfaceValuator {
                 (None, None) => (0.0, 0.0),
             }
         } else {
-            self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
+            eval_for_m(0).unwrap_or((0.0, 0.0))
         };
 
         if is_clean_2s_base && self.clean_base_floor_div > 0.0 {
@@ -3371,19 +3381,26 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_HELMET => {
-                let mk = |m: u8| StratumKey {
+                let socks = meta.sockets.clamp(1, 2);
+                let alt_sk = if socks >= 2 { 1 } else { 2 };
+                let mk = |sk: u8, m: u8| StratumKey {
+                    sockets: sk,
                     minion_skills: m,
                     ..Default::default()
                 };
-                let direct = mk(s.minion_skills);
+                let direct = mk(socks, s.minion_skills);
                 if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
                     direct
+                } else if self.strata.get(&mk(alt_sk, s.minion_skills)).is_some_and(|v| !v.is_empty()) {
+                    mk(alt_sk, s.minion_skills)
                 } else if s.minion_skills >= 1
-                    && self.strata.get(&mk(2)).is_some_and(|v| !v.is_empty())
+                    && self.strata.get(&mk(socks, 2)).is_some_and(|v| !v.is_empty())
                 {
-                    mk(2)
+                    mk(socks, 2)
+                } else if self.strata.get(&mk(socks, 0)).is_some_and(|v| !v.is_empty()) {
+                    mk(socks, 0)
                 } else {
-                    mk(0)
+                    mk(alt_sk, 0)
                 }
             }
             SLOT_FOCUS => {
@@ -4282,9 +4299,9 @@ mod tests {
         assert!(is_live_surface_supported("helmet (int)"));
         assert!(is_live_surface_supported("helmet_int"));
 
-        // Verify query specs: 5 compact pure-INT queries, each <= 4 stat filters
+        // Verify query specs: 6 compact pure-INT queries (2S + 1S), each <= 4 stat filters
         let specs = helmet_int_query_specs();
-        assert_eq!(specs.len(), 5);
+        assert_eq!(specs.len(), 6);
         for spec in &specs {
             let eq = &spec.body["query"]["filters"]["equipment_filters"]["filters"];
             assert_eq!(eq["ar"]["max"], 0, "pure INT helmet query {} must set ar.max=0", spec.tag);
@@ -4416,11 +4433,13 @@ mod tests {
         let val = LiveSurfaceValuator::from_listings("Helmet (INT)", listings);
         assert!(val.clean_base_floor_div() >= 1.3, "clean 2S base floor should load from h_2s_i80_base");
 
-        // Verify strata_summaries lists +2 Minion before Pure ES (0 Minion)
+        // Verify strata_summaries lists 2S/1S +2 Minion before Pure ES (0 Minion)
         let summaries = val.strata_summaries();
-        assert_eq!(summaries.len(), 2);
-        assert_eq!(summaries[0].label, "+2 Minion");
-        assert_eq!(summaries[1].label, "Pure ES (0 Minion)");
+        assert_eq!(summaries.len(), 4);
+        assert_eq!(summaries[0].label, "2S · +2 Minion");
+        assert_eq!(summaries[1].label, "1S · +2 Minion");
+        assert_eq!(summaries[2].label, "2S · Pure ES (0 Minion)");
+        assert_eq!(summaries[3].label, "1S · Pure ES (0 Minion)");
 
         let meta_int = ItemMeta {
             slot_id: SLOT_HELMET,
@@ -4525,16 +4544,18 @@ mod tests {
         assert!(is_live_surface_supported("amulet"));
         assert!(is_live_surface_supported("amulets"));
 
-        // 1. Verify query specs: 6 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
+        // 1. Verify query specs: 8 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
         let specs = amulet_query_specs();
-        assert_eq!(specs.len(), 6);
+        assert_eq!(specs.len(), 8);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
         assert_eq!(
             tags,
             vec![
                 "a_spell3_spirit",
                 "a_spell3",
+                "a_melee3_spirit",
                 "a_melee3",
+                "a_minion3_spirit",
                 "a_minion3",
                 "a_proj3",
                 "a_spirit45",
@@ -4556,7 +4577,12 @@ mod tests {
         .into_iter()
         .collect();
         for spec in &specs {
-            assert_eq!(spec.max_fetch, 25, "amulet query {} max_fetch", spec.tag);
+            assert!(
+                (20..=25).contains(&spec.max_fetch),
+                "amulet query {} max_fetch={}",
+                spec.tag,
+                spec.max_fetch
+            );
             assert_eq!(spec.body["query"]["status"]["option"], "securable");
             assert_eq!(spec.body["sort"]["price"], "asc");
             assert_eq!(
