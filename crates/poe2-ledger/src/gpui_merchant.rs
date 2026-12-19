@@ -1100,6 +1100,9 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
 
         let toggle_key = key_id.clone();
         let mut card = div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .bg(linear_gradient(
                 180.0,
                 linear_color_stop(rgb(CARD_TOP), 0.0),
@@ -1111,9 +1114,15 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
             .flex()
             .flex_col();
 
+        let has_links = !strat.buy_url.trim().is_empty()
+            || !strat.exit_url.trim().is_empty()
+            || !strat.nocraft_url.trim().is_empty();
+
         card = card.child(
             div()
                 .id(("pb-card-hdr", idx))
+                .w_full()
+                .min_w_0()
                 .p(px(14.0))
                 .cursor_pointer()
                 .flex()
@@ -1131,6 +1140,8 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                 }))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_wrap()
                         .items_start()
@@ -1139,13 +1150,14 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(280.0))
+                                .min_w_0()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px(px(7.5))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
@@ -1166,6 +1178,7 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                                 })
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .font_family("Georgia")
                                         .text_size(px(14.5))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1178,7 +1191,8 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(px(6.0))
+                                .child(app.icon_raw("Divine Orb", 17.0))
                                 .child(
                                     div()
                                         .font_family("Consolas")
@@ -1197,8 +1211,11 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(px(12.0))
                         .text_size(px(11.5))
                         .when(!strat.roi_pct.is_empty(), |d| {
@@ -1214,12 +1231,71 @@ fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div
                 .when(!strat.exit_summary.is_empty(), |d| {
                     d.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_size(px(11.5))
                             .text_color(rgb(MUTED))
                             .child(strat.exit_summary.clone()),
                     )
                 }),
         );
+
+        if has_links {
+            let buy_url = strat.buy_url.trim().to_string();
+            let exit_url = strat.exit_url.trim().to_string();
+            let nocraft_url = strat.nocraft_url.trim().to_string();
+            let mut link_row = div()
+                .w_full()
+                .px(px(14.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(rgba(0x32291e99))
+                .bg(rgba(0x0d0b09aa))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0));
+            if !buy_url.is_empty() {
+                let url = buy_url.clone();
+                link_row = link_row.child(
+                    trade_link_btn(("pb-buy-url", idx), "Buy Base ↗", GOLD_HI, 0x261e12, GOLD)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match crate::build_worker::open_url_in_browser(&url) {
+                                Ok(()) => this.show_toast("Opened Buy Base Trade2 search", GOLD),
+                                Err(e) => this.show_toast(format!("Failed to open link: {e}"), RED_BRIGHT),
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            if !exit_url.is_empty() {
+                let url = exit_url.clone();
+                link_row = link_row.child(
+                    trade_link_btn(("pb-exit-url", idx), "Exit Comps ↗", GREEN, 0x132417, 0x2c663a)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match crate::build_worker::open_url_in_browser(&url) {
+                                Ok(()) => this.show_toast("Opened Exit Comps Trade2 search", GREEN),
+                                Err(e) => this.show_toast(format!("Failed to open link: {e}"), RED_BRIGHT),
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            if !nocraft_url.is_empty() {
+                let url = nocraft_url.clone();
+                link_row = link_row.child(
+                    trade_link_btn(("pb-nocraft-url", idx), "No-Craft ↗", BLUE, 0x121c26, 0x2f5373)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            match crate::build_worker::open_url_in_browser(&url) {
+                                Ok(()) => this.show_toast("Opened No-Craft Trade2 baseline", BLUE),
+                                Err(e) => this.show_toast(format!("Failed to open link: {e}"), RED_BRIGHT),
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            card = card.child(link_row);
+        }
 
         if is_expanded {
             let mut details = div()
@@ -1443,6 +1519,29 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
                 linear_color_stop(rgb(0x312617), 1.0),
             ))
         })
+        .child(SharedString::from(label.to_string()))
+}
+
+fn trade_link_btn(
+    id: impl Into<ElementId>,
+    label: &str,
+    fg: u32,
+    bg_hex: u32,
+    border_hex: u32,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .bg(rgb(bg_hex))
+        .border_1()
+        .border_color(rgb(border_hex))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(fg))
+        .hover(move |s| s.border_color(rgb(GOLD_HI)).text_color(rgb(GOLD_HI)))
         .child(SharedString::from(label.to_string()))
 }
 

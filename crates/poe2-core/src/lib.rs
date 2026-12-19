@@ -5,6 +5,7 @@
 pub mod client_log;
 pub mod craft_stash;
 pub mod engine;
+pub mod icons;
 pub mod market;
 pub mod market_browser;
 pub mod models;

@@ -116,6 +116,8 @@ pub mod win {
         d2d_ctx: ID2D1DeviceContext,
         dwrite: IDWriteFactory,
         div_bitmap: Option<ID2D1Bitmap1>,
+        icon_catalog: Option<poe2_core::icons::IconCatalog>,
+        icon_cache: std::collections::HashMap<String, Option<ID2D1Bitmap1>>,
         outline_brush: ID2D1SolidColorBrush,
         unit_brush: ID2D1SolidColorBrush,
         plate_bg_brush: ID2D1SolidColorBrush,
@@ -252,6 +254,18 @@ pub mod win {
                 let d2d_ctx = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
 
                 let div_bitmap = div_icon_path.and_then(|p| load_trimmed_d2d_bitmap(&d2d_ctx, p).ok());
+                let icon_catalog = div_icon_path.and_then(|p| {
+                    // div_icon_path is typically `<data_dir>/catalog/images/<hash>.webp`
+                    let mut cur = p.parent();
+                    for _ in 0..4 {
+                        let Some(dir) = cur else { break };
+                        if let Some(cat) = poe2_core::icons::IconCatalog::load_from_data_dir(dir) {
+                            return Some(cat);
+                        }
+                        cur = dir.parent();
+                    }
+                    None
+                });
 
                 // Pre-create static, theme, and radial vignette brushes once (zero COM churn per draw)
                 let outline_brush = d2d_ctx.CreateSolidColorBrush(
@@ -478,6 +492,8 @@ pub mod win {
                     d2d_ctx,
                     dwrite,
                     div_bitmap,
+                    icon_catalog,
+                    icon_cache: std::collections::HashMap::new(),
                     outline_brush,
                     unit_brush,
                     plate_bg_brush,
@@ -955,8 +971,17 @@ pub mod win {
                         .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 }
 
-                // Native PoE2-styled Direct2D Upgrade Card anchored near the Ctrl+C cursor position
+                // Native PoE2-styled Direct2D Upgrade Card / Option 2 Icon-First Craft HUD Card
                 if let Some(ref card) = scene.upgrade_card {
+                    if let Some(ref craft_hud) = card.craft_hud {
+                        self.draw_craft_hud_card(
+                            craft_hud,
+                            card.anchor_x,
+                            card.anchor_y,
+                            scene.screen,
+                            s,
+                        );
+                    } else {
                     let (verdict_label, accent_hex, header_tint_hex) = match card.verdict {
                         poe2_core::models::UpgradeVerdict::Upgrade => {
                             ("UPGRADE", "#84d99a", "#101c14")
@@ -1274,6 +1299,12 @@ pub mod win {
                             cur_y += 19.0 * s;
                         }
                     }
+                    }
+                }
+
+                // Passive Well of Souls Unveil Advisor Overlay Card
+                if let Some(ref unveil) = scene.unveil_card {
+                    self.draw_unveil_card(unveil, s);
                 }
 
                 let end_res = self.d2d_ctx.EndDraw(None, None);
@@ -1282,6 +1313,768 @@ pub mod win {
                 self.swap_chain.Present(0, Default::default()).ok()?;
                 self.dcomp.Commit()?;
                 Ok(())
+            }
+        }
+
+        /// Attach or replace the `IconCatalog` used to decode & cache official PoE2 WebP icons.
+        pub fn set_icon_catalog(&mut self, catalog: poe2_core::icons::IconCatalog) {
+            self.icon_catalog = Some(catalog);
+            self.icon_cache.clear();
+        }
+
+        /// Resolve a PoE2 currency/omen/bone icon by normalized name, decoding and caching
+        /// its `ID2D1Bitmap1` on first access (0ms per frame thereafter).
+        unsafe fn resolve_icon_bitmap(&mut self, name: &str) -> Option<ID2D1Bitmap1> {
+            let key = poe2_core::icons::normalize_icon_key(name);
+            if key.is_empty() {
+                return None;
+            }
+            if (key == "divine orb" || key == "divine")
+                && let Some(ref bmp) = self.div_bitmap
+            {
+                return Some(bmp.clone());
+            }
+            if let Some(cached) = self.icon_cache.get(&key) {
+                return cached.clone();
+            }
+            let loaded = self
+                .icon_catalog
+                .as_ref()
+                .and_then(|cat| cat.resolve(name))
+                .and_then(|path| unsafe { load_trimmed_d2d_bitmap(&self.d2d_ctx, &path).ok() });
+            self.icon_cache.insert(key, loaded.clone());
+            loaded
+        }
+
+        /// Draw Option 2 ("Wraeclast Altar") ultra-compact 3-band obsidian-and-gold Craft HUD tooltip
+        /// (~388px wide, zero prose, real `[Omen]` + `[Currency]` WebP icons, `P/S` pips, `HIGH/MED/LOW` dot).
+        unsafe fn draw_craft_hud_card(
+            &mut self,
+            ch: &poe2_core::models::HudCraftCard,
+            anchor_x: i32,
+            anchor_y: i32,
+            screen: PixelBox,
+            s: f32,
+        ) {
+            let has_runner_up = ch.runner_up_name.is_some();
+            let card_w = 388.0 * s;
+            let band1_h = 34.0 * s;
+            let band2_h = 74.0 * s;
+            let band3_h = if has_runner_up { 30.0 * s } else { 0.0 };
+            let card_h = band1_h + band2_h + band3_h;
+
+            let local_x = (anchor_x - screen.x) as f32;
+            let local_y = (anchor_y - screen.y) as f32;
+            let mut left = local_x + 28.0 * s;
+            if left + card_w + 14.0 * s > self.width as f32 {
+                left = (local_x - card_w - 28.0 * s).max(14.0 * s);
+            }
+            let top = (local_y - card_h * 0.5)
+                .clamp(14.0 * s, (self.height as f32 - card_h - 14.0 * s).max(14.0 * s));
+
+            let rect = D2D_RECT_F {
+                left,
+                top,
+                right: left + card_w,
+                bottom: top + card_h,
+            };
+
+            // Pre-resolve bitmaps before drawing (zero allocation after first frame)
+            let omen_bmp = ch
+                .omen_icon_name
+                .as_deref()
+                .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
+            let curr_bmp = ch
+                .currency_icon_name
+                .as_deref()
+                .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
+            let div_bmp = unsafe { self.resolve_icon_bitmap("Divine Orb") };
+            let chaos_bmp = unsafe { self.resolve_icon_bitmap("Chaos Orb") };
+            let runner_bmp = ch
+                .runner_up_icon_name
+                .as_deref()
+                .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
+
+            unsafe {
+                // Obsidian body + double antique-gold PoE2 frame + corner gold pips
+                self.dynamic_brush.SetColor(&parse_hex_color("#0a090c", 0.96));
+                self.d2d_ctx.FillRectangle(&rect, &self.dynamic_brush);
+
+                // Band 1 header plate
+                let hdr_plate = D2D_RECT_F {
+                    left: rect.left + 1.0 * s,
+                    top: rect.top + 1.0 * s,
+                    right: rect.right - 1.0 * s,
+                    bottom: rect.top + band1_h,
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#14110f", 0.98));
+                self.d2d_ctx.FillRectangle(&hdr_plate, &self.dynamic_brush);
+
+                // Outer & inner antique-gold borders
+                self.dynamic_brush.SetColor(&parse_hex_color("#9e7f42", 0.90));
+                self.d2d_ctx
+                    .DrawRectangle(&rect, &self.dynamic_brush, 1.3 * s, None);
+                let inner_rect = D2D_RECT_F {
+                    left: rect.left + 3.0 * s,
+                    top: rect.top + 3.0 * s,
+                    right: rect.right - 3.0 * s,
+                    bottom: rect.bottom - 3.0 * s,
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#3a2f1d", 0.78));
+                self.d2d_ctx
+                    .DrawRectangle(&inner_rect, &self.dynamic_brush, 0.85 * s, None);
+
+                let pip = 3.5 * s;
+                self.dynamic_brush.SetColor(&parse_hex_color("#e8c55a", 0.95));
+                for (px_c, py_c) in [
+                    (rect.left, rect.top),
+                    (rect.right - pip, rect.top),
+                    (rect.left, rect.bottom - pip),
+                    (rect.right - pip, rect.bottom - pip),
+                ] {
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: px_c,
+                            top: py_c,
+                            right: px_c + pip,
+                            bottom: py_c + pip,
+                        },
+                        &self.dynamic_brush,
+                    );
+                }
+
+                // Band 1 hairline separator
+                self.dynamic_brush.SetColor(&parse_hex_color("#6b522c", 0.85));
+                self.d2d_ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left: rect.left + 4.0 * s,
+                        top: rect.top + band1_h,
+                        right: rect.right - 4.0 * s,
+                        bottom: rect.top + band1_h + 1.0 * s,
+                    },
+                    &self.dynamic_brush,
+                );
+
+                // BAND 1: Item Name (left) | P/S pips + Comp Confidence dot (right)
+                let title_txt = if ch.item_name.is_empty() {
+                    ch.base_type.to_ascii_uppercase()
+                } else {
+                    ch.item_name.to_ascii_uppercase()
+                };
+                let title_w: Vec<u16> = title_txt.encode_utf16().collect();
+                let title_r = D2D_RECT_F {
+                    left: rect.left + 12.0 * s,
+                    top: rect.top + 2.0 * s,
+                    right: rect.right - 148.0 * s,
+                    bottom: rect.top + band1_h,
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#f0d394", 1.0));
+                self.d2d_ctx.DrawText(
+                    &title_w,
+                    &self.fmt_card_title,
+                    &title_r,
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+
+                // P/S visual pips (e.g. P ■■□  S ■■■)
+                let pip_sz = 6.0 * s;
+                let pip_gap = 2.5 * s;
+                let pip_y = rect.top + (band1_h - pip_sz) * 0.5;
+                let mut cur_x = rect.right - 142.0 * s;
+
+                let draw_ps_group =
+                    |ctx: &ID2D1DeviceContext,
+                     brush: &ID2D1SolidColorBrush,
+                     fmt: &IDWriteTextFormat,
+                     lbl: &str,
+                     filled: u8,
+                     max_slots: u8,
+                     is_target_side: bool,
+                     is_fill: bool,
+                     start_x: f32|
+                     -> f32 {
+                        let lw: Vec<u16> = lbl.encode_utf16().collect();
+                        brush.SetColor(&parse_hex_color("#8c877c", 0.95));
+                        ctx.DrawText(
+                            &lw,
+                            fmt,
+                            &D2D_RECT_F {
+                                left: start_x,
+                                top: rect.top + 2.0 * s,
+                                right: start_x + 12.0 * s,
+                                bottom: rect.top + band1_h,
+                            },
+                            brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                        let mut x = start_x + 12.0 * s;
+                        let n = max_slots.clamp(1, 3);
+                        for i in 0..n {
+                            let is_filled = i < filled;
+                            let col = if is_target_side && is_fill && i == filled {
+                                "#38d9c0"
+                            } else if is_target_side && !is_fill && i + 1 == filled {
+                                "#ff6b6b"
+                            } else if is_filled {
+                                "#c89d54"
+                            } else {
+                                "#2b241c"
+                            };
+                            brush.SetColor(&parse_hex_color(col, 0.95));
+                            let pr = D2D_RECT_F {
+                                left: x,
+                                top: pip_y,
+                                right: x + pip_sz,
+                                bottom: pip_y + pip_sz,
+                            };
+                            if is_filled || (is_target_side && is_fill && i == filled) {
+                                ctx.FillRectangle(&pr, brush);
+                            } else {
+                                ctx.DrawRectangle(&pr, brush, 1.0 * s, None);
+                            }
+                            x += pip_sz + pip_gap;
+                        }
+                        x
+                    };
+
+                cur_x = draw_ps_group(
+                    &self.d2d_ctx,
+                    &self.dynamic_brush,
+                    &self.fmt_card_note,
+                    "P",
+                    ch.p_filled,
+                    ch.p_max,
+                    ch.target_is_prefix == Some(true),
+                    ch.target_is_fill,
+                    cur_x,
+                );
+                cur_x += 5.0 * s;
+                cur_x = draw_ps_group(
+                    &self.d2d_ctx,
+                    &self.dynamic_brush,
+                    &self.fmt_card_note,
+                    "S",
+                    ch.s_filled,
+                    ch.s_max,
+                    ch.target_is_prefix == Some(false),
+                    ch.target_is_fill,
+                    cur_x,
+                );
+
+                // Comp confidence dot + count
+                let conf_col = match ch.comp_confidence.as_str() {
+                    "HIGH" => "#34d399",
+                    "MED" => "#f0b94a",
+                    _ => "#ff6b6b",
+                };
+                let dot_sz = 6.5 * s;
+                let dot_x = (cur_x + 8.0 * s).min(rect.right - 46.0 * s);
+                let dot_y = rect.top + (band1_h - dot_sz) * 0.5;
+                self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 1.0));
+                self.d2d_ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left: dot_x,
+                        top: dot_y,
+                        right: dot_x + dot_sz,
+                        bottom: dot_y + dot_sz,
+                    },
+                    &self.dynamic_brush,
+                );
+                let comp_lbl = if ch.local_k_comps > 0 {
+                    format!("{}", ch.local_k_comps)
+                } else {
+                    ch.comp_confidence.clone()
+                };
+                let comp_w: Vec<u16> = comp_lbl.encode_utf16().collect();
+                self.d2d_ctx.DrawText(
+                    &comp_w,
+                    &self.fmt_card_meta,
+                    &D2D_RECT_F {
+                        left: dot_x + dot_sz + 2.0 * s,
+                        top: rect.top + 2.0 * s,
+                        right: rect.right - 10.0 * s,
+                        bottom: rect.top + band1_h,
+                    },
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+
+                // BAND 2: HERO ROW — Recessed [Omen] + [Currency] sockets (left) | NET + EV/COST/LIST (right)
+                let b2_top = rect.top + band1_h + 1.0 * s;
+                let sock_sz = 44.0 * s;
+                let icon_sz = 36.0 * s;
+                let sock_y = b2_top + (band2_h - sock_sz) * 0.5;
+                let mut sx = rect.left + 12.0 * s;
+
+                // Omen socket (only when move uses an Omen)
+                if ch.omen_icon_name.is_some() {
+                    let srect = D2D_RECT_F {
+                        left: sx,
+                        top: sock_y,
+                        right: sx + sock_sz,
+                        bottom: sock_y + sock_sz,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color("#160e1c", 0.96));
+                    self.d2d_ctx.FillRectangle(&srect, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color("#b676e6", 0.80));
+                    self.d2d_ctx
+                        .DrawRectangle(&srect, &self.dynamic_brush, 1.1 * s, None);
+                    if let Some(ref bmp) = omen_bmp {
+                        let pad = (sock_sz - icon_sz) * 0.5;
+                        let ir = D2D_RECT_F {
+                            left: sx + pad,
+                            top: sock_y + pad,
+                            right: sx + pad + icon_sz,
+                            bottom: sock_y + pad + icon_sz,
+                        };
+                        self.d2d_ctx.DrawBitmap(
+                            bmp,
+                            Some(&ir),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    }
+                    sx += sock_sz + 4.0 * s;
+                    // "+" glyph
+                    let plus_w: Vec<u16> = "+".encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#9e7f42", 0.95));
+                    self.d2d_ctx.DrawText(
+                        &plus_w,
+                        &self.fmt_card_stat,
+                        &D2D_RECT_F {
+                            left: sx,
+                            top: sock_y,
+                            right: sx + 12.0 * s,
+                            bottom: sock_y + sock_sz,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    sx += 14.0 * s;
+                }
+
+                // Currency socket
+                let crect = D2D_RECT_F {
+                    left: sx,
+                    top: sock_y,
+                    right: sx + sock_sz,
+                    bottom: sock_y + sock_sz,
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#16120e", 0.96));
+                self.d2d_ctx.FillRectangle(&crect, &self.dynamic_brush);
+                let curr_bdr = if ch.is_stop {
+                    if ch.vendor_for_gold { "#f0b94a" } else { "#68d89b" }
+                } else {
+                    "#c89d54"
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color(curr_bdr, 0.85));
+                self.d2d_ctx
+                    .DrawRectangle(&crect, &self.dynamic_brush, 1.1 * s, None);
+                if let Some(ref bmp) = curr_bmp {
+                    let pad = (sock_sz - icon_sz) * 0.5;
+                    let ir = D2D_RECT_F {
+                        left: sx + pad,
+                        top: sock_y + pad,
+                        right: sx + pad + icon_sz,
+                        bottom: sock_y + pad + icon_sz,
+                    };
+                    self.d2d_ctx.DrawBitmap(
+                        bmp,
+                        Some(&ir),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                }
+                let text_left = sx + sock_sz + 10.0 * s;
+
+                // Top-right KPI: Move name + Hero NET (or LIST for STOP) with inline Divine/Chaos icon
+                let hero_col = if ch.is_stop {
+                    if ch.vendor_for_gold { "#f0b94a" } else { "#f0d394" }
+                } else if ch.net_positive {
+                    "#5ce8ab"
+                } else {
+                    "#ff7b7b"
+                };
+                let hero_lbl = if ch.is_stop {
+                    if ch.vendor_for_gold {
+                        format!("VENDOR  {}", ch.list_price)
+                    } else {
+                        format!("LIST  {}", ch.list_price)
+                    }
+                } else {
+                    format!("{}  {}", ch.move_name, ch.net_str)
+                };
+                let hero_orb = if (ch.is_stop && ch.list_is_div) || (!ch.is_stop && ch.net_is_div) {
+                    div_bmp.as_ref()
+                } else {
+                    chaos_bmp.as_ref()
+                };
+                let orb_sz = 16.0 * s;
+                let hero_right = if hero_orb.is_some() {
+                    rect.right - 12.0 * s - orb_sz - 4.0 * s
+                } else {
+                    rect.right - 12.0 * s
+                };
+                let hero_w: Vec<u16> = hero_lbl.encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color(hero_col, 1.0));
+                self.d2d_ctx.DrawText(
+                    &hero_w,
+                    &self.fmt_card_meta,
+                    &D2D_RECT_F {
+                        left: text_left,
+                        top: b2_top + 10.0 * s,
+                        right: hero_right,
+                        bottom: b2_top + 36.0 * s,
+                    },
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+                if let Some(orb) = hero_orb {
+                    let ir = D2D_RECT_F {
+                        left: rect.right - 12.0 * s - orb_sz,
+                        top: b2_top + 15.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: b2_top + 15.0 * s + orb_sz,
+                    };
+                    self.d2d_ctx.DrawBitmap(
+                        orb,
+                        Some(&ir),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                }
+
+                // Sub-row: EV · COST · LIST (concise, zero prose, zero repeated EV!)
+                let sub_txt = if ch.is_stop {
+                    format!("EV {}  ·  LIST {}", ch.ev_str, ch.list_price)
+                } else {
+                    format!("EV {}  ·  -{}  ·  LIST {}", ch.ev_str, ch.cost_str, ch.list_price)
+                };
+                let sub_w: Vec<u16> = sub_txt.encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color("#cfc6b6", 0.96));
+                self.d2d_ctx.DrawText(
+                    &sub_w,
+                    &self.fmt_card_meta,
+                    &D2D_RECT_F {
+                        left: text_left,
+                        top: b2_top + 40.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: b2_top + 64.0 * s,
+                    },
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+
+                // BAND 3: Compact #2 Runner-Up Row
+                if let Some(ref r2_name) = ch.runner_up_name {
+                    let b3_top = b2_top + band2_h;
+                    self.dynamic_brush.SetColor(&parse_hex_color("#0c0b10", 0.96));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: rect.left + 1.0 * s,
+                            top: b3_top,
+                            right: rect.right - 1.0 * s,
+                            bottom: rect.bottom - 1.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#3d3221", 0.85));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: rect.left + 6.0 * s,
+                            top: b3_top,
+                            right: rect.right - 6.0 * s,
+                            bottom: b3_top + 1.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+
+                    let mut rx = rect.left + 12.0 * s;
+                    let r2_tag: Vec<u16> = "#2".encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#7d6c53", 0.95));
+                    self.d2d_ctx.DrawText(
+                        &r2_tag,
+                        &self.fmt_card_note,
+                        &D2D_RECT_F {
+                            left: rx,
+                            top: b3_top + 2.0 * s,
+                            right: rx + 22.0 * s,
+                            bottom: rect.bottom - 2.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    rx += 22.0 * s;
+
+                    if let Some(ref bmp) = runner_bmp {
+                        let isz = 18.0 * s;
+                        let iy = b3_top + (band3_h - isz) * 0.5;
+                        self.d2d_ctx.DrawBitmap(
+                            bmp,
+                            Some(&D2D_RECT_F {
+                                left: rx,
+                                top: iy,
+                                right: rx + isz,
+                                bottom: iy + isz,
+                            }),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                        rx += isz + 6.0 * s;
+                    }
+
+                    let r2_w: Vec<u16> = r2_name.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#c9bea9", 0.95));
+                    self.d2d_ctx.DrawText(
+                        &r2_w,
+                        &self.fmt_card_note,
+                        &D2D_RECT_F {
+                            left: rx,
+                            top: b3_top + 2.0 * s,
+                            right: rect.right - 96.0 * s,
+                            bottom: rect.bottom - 2.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    if let Some(ref r2_net) = ch.runner_up_net {
+                        let r2_orb = if ch.runner_up_is_div {
+                            div_bmp.as_ref()
+                        } else {
+                            chaos_bmp.as_ref()
+                        };
+                        let r2_osz = 14.0 * s;
+                        let r2_right = if r2_orb.is_some() {
+                            rect.right - 12.0 * s - r2_osz - 4.0 * s
+                        } else {
+                            rect.right - 12.0 * s
+                        };
+                        let r2_nw: Vec<u16> = r2_net.encode_utf16().collect();
+                        let r2_col = if r2_net.starts_with('+') {
+                            "#5ce8ab"
+                        } else {
+                            "#8bc5ff"
+                        };
+                        self.dynamic_brush.SetColor(&parse_hex_color(r2_col, 0.96));
+                        self.d2d_ctx.DrawText(
+                            &r2_nw,
+                            &self.fmt_card_meta,
+                            &D2D_RECT_F {
+                                left: rect.right - 110.0 * s,
+                                top: b3_top + 2.0 * s,
+                                right: r2_right,
+                                bottom: rect.bottom - 2.0 * s,
+                            },
+                            &self.dynamic_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                        if let Some(orb) = r2_orb {
+                            let iy = b3_top + (band3_h - r2_osz) * 0.5;
+                            self.d2d_ctx.DrawBitmap(
+                                orb,
+                                Some(&D2D_RECT_F {
+                                    left: rect.right - 12.0 * s - r2_osz,
+                                    top: iy,
+                                    right: rect.right - 12.0 * s,
+                                    bottom: iy + r2_osz,
+                                }),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Draw the passive Well of Souls Unveil Advisor overlay card (dark obsidian & emerald/gold)
+        /// anchored neatly near top-center so it never obscures the 3 unveil choice buttons.
+        unsafe fn draw_unveil_card(
+            &mut self,
+            unveil: &poe2_core::models::HudUnveilCard,
+            s: f32,
+        ) {
+            let n = unveil.choices.len().clamp(1, 3);
+            let card_w = 468.0 * s;
+            let hdr_h = 44.0 * s;
+            let row_h = 38.0 * s;
+            let pad = 10.0 * s;
+            let card_h = hdr_h + (n as f32) * (row_h + 6.0 * s) + pad * 1.4;
+
+            let left = ((self.width as f32) - card_w) * 0.5;
+            let top = 44.0 * s;
+            let rect = D2D_RECT_F {
+                left,
+                top,
+                right: left + card_w,
+                bottom: top + card_h,
+            };
+
+            let rib_bmp = unsafe { self.resolve_icon_bitmap("Preserved Rib") };
+
+            unsafe {
+                // Dark stone obsidian frame + gold border
+                self.dynamic_brush.SetColor(&parse_hex_color("#0c0b10", 0.96));
+                self.d2d_ctx.FillRectangle(&rect, &self.dynamic_brush);
+                self.dynamic_brush.SetColor(&parse_hex_color("#9e7f42", 0.92));
+                self.d2d_ctx
+                    .DrawRectangle(&rect, &self.dynamic_brush, 1.4 * s, None);
+
+                // Header bar with Preserved Rib icon + Item Name + WELL OF SOULS
+                let mut hx = rect.left + 12.0 * s;
+                if let Some(ref bmp) = rib_bmp {
+                    let isz = 26.0 * s;
+                    let iy = rect.top + (hdr_h - isz) * 0.5;
+                    self.d2d_ctx.DrawBitmap(
+                        bmp,
+                        Some(&D2D_RECT_F {
+                            left: hx,
+                            top: iy,
+                            right: hx + isz,
+                            bottom: iy + isz,
+                        }),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    );
+                    hx += isz + 8.0 * s;
+                }
+                let title = if unveil.item_name.is_empty() {
+                    format!("WELL OF SOULS · {}", unveil.base_type.to_ascii_uppercase())
+                } else {
+                    format!("WELL OF SOULS · {}", unveil.item_name.to_ascii_uppercase())
+                };
+                let title_w: Vec<u16> = title.encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color("#f0d394", 1.0));
+                self.d2d_ctx.DrawText(
+                    &title_w,
+                    &self.fmt_card_title,
+                    &D2D_RECT_F {
+                        left: hx,
+                        top: rect.top + 4.0 * s,
+                        right: rect.right - 56.0 * s,
+                        bottom: rect.top + hdr_h,
+                    },
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+                let ms_w: Vec<u16> = format!("{}ms", unveil.elapsed_ms).encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color("#7d7363", 0.95));
+                self.d2d_ctx.DrawText(
+                    &ms_w,
+                    &self.fmt_card_meta,
+                    &D2D_RECT_F {
+                        left: rect.right - 56.0 * s,
+                        top: rect.top + 4.0 * s,
+                        right: rect.right - 12.0 * s,
+                        bottom: rect.top + hdr_h,
+                    },
+                    &self.dynamic_brush,
+                    Default::default(),
+                    Default::default(),
+                );
+
+                // Hairline gold rule
+                self.dynamic_brush.SetColor(&parse_hex_color("#6b522c", 0.85));
+                self.d2d_ctx.FillRectangle(
+                    &D2D_RECT_F {
+                        left: rect.left + 10.0 * s,
+                        top: rect.top + hdr_h,
+                        right: rect.right - 10.0 * s,
+                        bottom: rect.top + hdr_h + 1.0 * s,
+                    },
+                    &self.dynamic_brush,
+                );
+
+                // Choice rows (#1 TAKE glowing emerald, #2/#3 dimmed)
+                let mut cur_y = rect.top + hdr_h + 8.0 * s;
+                for c in unveil.choices.iter().take(3) {
+                    let rrect = D2D_RECT_F {
+                        left: rect.left + pad,
+                        top: cur_y,
+                        right: rect.right - pad,
+                        bottom: cur_y + row_h,
+                    };
+                    if c.is_best {
+                        self.dynamic_brush.SetColor(&parse_hex_color("#10241c", 0.96));
+                        self.d2d_ctx.FillRectangle(&rrect, &self.dynamic_brush);
+                        self.dynamic_brush.SetColor(&parse_hex_color("#34d399", 0.92));
+                        self.d2d_ctx
+                            .DrawRectangle(&rrect, &self.dynamic_brush, 1.3 * s, None);
+                    } else {
+                        self.dynamic_brush.SetColor(&parse_hex_color("#121116", 0.90));
+                        self.d2d_ctx.FillRectangle(&rrect, &self.dynamic_brush);
+                        self.dynamic_brush.SetColor(&parse_hex_color("#3a3228", 0.75));
+                        self.d2d_ctx
+                            .DrawRectangle(&rrect, &self.dynamic_brush, 0.9 * s, None);
+                    }
+
+                    let single_mod = c.mod_text.replace('\n', " / ");
+                    let mod_disp: String = single_mod.chars().take(42).collect();
+                    let mod_w: Vec<u16> = mod_disp.encode_utf16().collect();
+                    let mod_col = if c.is_best { "#f7f3e8" } else { "#9e9586" };
+                    self.dynamic_brush.SetColor(&parse_hex_color(mod_col, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &mod_w,
+                        &self.fmt_card_note,
+                        &D2D_RECT_F {
+                            left: rrect.left + 10.0 * s,
+                            top: rrect.top + 2.0 * s,
+                            right: rrect.right - 146.0 * s,
+                            bottom: rrect.bottom - 2.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    let rhs = if c.is_best {
+                        format!("#1 TAKE · {} ({})", c.list_price, c.delta_label)
+                    } else {
+                        format!("#{} · {}", c.rank, c.list_price)
+                    };
+                    let rhs_w: Vec<u16> = rhs.encode_utf16().collect();
+                    let rhs_col = if c.is_best { "#5ce8ab" } else { "#8a8070" };
+                    self.dynamic_brush.SetColor(&parse_hex_color(rhs_col, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &rhs_w,
+                        &self.fmt_card_meta,
+                        &D2D_RECT_F {
+                            left: rrect.right - 150.0 * s,
+                            top: rrect.top + 2.0 * s,
+                            right: rrect.right - 10.0 * s,
+                            bottom: rrect.bottom - 2.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+
+                    cur_y += row_h + 6.0 * s;
+                }
             }
         }
 

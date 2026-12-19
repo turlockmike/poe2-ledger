@@ -390,6 +390,74 @@ pub enum UpgradeVerdict {
     PriceCheck,
 }
 
+/// Structured Option 2 ("Wraeclast Altar") icon-first Craft Price Guide payload
+/// rendered by the Direct2D HUD overlay (~380px wide, 3-band obsidian & gold card).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudCraftCard {
+    pub item_name: String,
+    pub base_type: String,
+    pub slot_key: String,
+    pub p_filled: u8,
+    pub p_max: u8,
+    pub s_filled: u8,
+    pub s_max: u8,
+    /// `Some(true)` = targeting a prefix slot, `Some(false)` = suffix slot, `None` = none.
+    #[serde(default)]
+    pub target_is_prefix: Option<bool>,
+    /// `true` = fill/add highlight (cyan/emerald), `false` = strip/reroll target (crimson).
+    #[serde(default)]
+    pub target_is_fill: bool,
+    /// `"HIGH"`, `"MED"`, or `"LOW"`.
+    pub comp_confidence: String,
+    pub local_k_comps: u32,
+    #[serde(default)]
+    pub omen_icon_name: Option<String>,
+    #[serde(default)]
+    pub currency_icon_name: Option<String>,
+    pub move_name: String,
+    pub net_str: String,
+    pub net_is_div: bool,
+    pub net_positive: bool,
+    pub ev_str: String,
+    pub ev_is_div: bool,
+    pub cost_str: String,
+    pub cost_is_div: bool,
+    /// Strictly integer listable Trade2 buyout (e.g. `"5d"`, `"14c"`).
+    pub list_price: String,
+    pub list_is_div: bool,
+    pub is_stop: bool,
+    pub vendor_for_gold: bool,
+    #[serde(default)]
+    pub runner_up_name: Option<String>,
+    #[serde(default)]
+    pub runner_up_icon_name: Option<String>,
+    #[serde(default)]
+    pub runner_up_net: Option<String>,
+    #[serde(default)]
+    pub runner_up_is_div: bool,
+}
+
+/// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudUnveilChoice {
+    pub rank: usize,
+    pub is_best: bool,
+    pub mod_text: String,
+    pub list_price: String,
+    pub delta_label: String,
+    pub ev_div: f64,
+}
+
+/// Passive Well of Souls Unveil Advisor overlay card rendered by Direct2D.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudUnveilCard {
+    pub item_name: String,
+    pub base_type: String,
+    pub slot_key: String,
+    pub choices: Vec<HudUnveilChoice>,
+    pub elapsed_ms: u64,
+}
+
 /// Compact Direct2D upgrade / local price-check card rendered near the cursor after `Ctrl+C` or `Alt+C`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudUpgradeCard {
@@ -417,6 +485,9 @@ pub struct HudUpgradeCard {
     /// Optional secondary detail line for the local price/flip recommendation.
     #[serde(default)]
     pub price_detail: Option<String>,
+    /// Optional icon-first Option 2 Craft Price Guide payload (replaces verbose text card when present).
+    #[serde(default)]
+    pub craft_hud: Option<HudCraftCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -437,6 +508,9 @@ pub struct HudScene {
     /// Optional `Ctrl+C` `pob2-core` upgrade sim card anchored near the cursor.
     #[serde(default)]
     pub upgrade_card: Option<HudUpgradeCard>,
+    /// Optional passive Well of Souls Unveil Advisor overlay card.
+    #[serde(default)]
+    pub unveil_card: Option<HudUnveilCard>,
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,

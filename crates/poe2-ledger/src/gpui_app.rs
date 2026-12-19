@@ -181,6 +181,7 @@ impl SnapshotFingerprint {
 pub struct LedgerApp {
     snap_shared: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
+    item_icons_norm: HashMap<String, PathBuf>,
     pub(crate) state_dir: PathBuf,
     pub(crate) cmd_tx: mpsc::Sender<WebCmd>,
 
@@ -338,9 +339,17 @@ impl LedgerApp {
             .as_ref()
             .and_then(|c| c.history.first().map(|h| (h.id, h.at_utc.clone())));
 
+        let mut item_icons_norm = HashMap::with_capacity(item_icons.len());
+        for (k, v) in item_icons.iter() {
+            let nk = poe2_core::icons::normalize_icon_key(k);
+            if !nk.is_empty() {
+                item_icons_norm.entry(nk).or_insert_with(|| v.clone());
+            }
+        }
         Self {
             snap_shared,
             item_icons,
+            item_icons_norm,
             state_dir,
             cmd_tx,
             snap: initial_snap,
@@ -588,11 +597,35 @@ impl LedgerApp {
         }
     }
 
-    pub(crate) fn icon_raw(&self, item_name: &str, size_px: f32) -> AnyElement {
-        if let Some(path) = self.item_icons.get(item_name)
-            && path.is_file()
+    pub(crate) fn resolve_icon_path(&self, item_name: &str) -> Option<PathBuf> {
+        if let Some(p) = self.item_icons.get(item_name)
+            && p.is_file()
         {
-            img(path.clone())
+            return Some(p.clone());
+        }
+        let nk = poe2_core::icons::normalize_icon_key(item_name);
+        if nk.is_empty() {
+            return None;
+        }
+        if let Some(p) = self.item_icons_norm.get(&nk)
+            && p.is_file()
+        {
+            return Some(p.clone());
+        }
+        // Try prefixing "omen of " or suffixing " orb"
+        for candidate in [format!("omen of {nk}"), format!("{nk} orb")] {
+            if let Some(p) = self.item_icons_norm.get(&candidate)
+                && p.is_file()
+            {
+                return Some(p.clone());
+            }
+        }
+        None
+    }
+
+    pub(crate) fn icon_raw(&self, item_name: &str, size_px: f32) -> AnyElement {
+        if let Some(path) = self.resolve_icon_path(item_name) {
+            img(path)
                 .w(px(size_px))
                 .h(px(size_px))
                 .object_fit(ObjectFit::Contain)

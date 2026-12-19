@@ -838,6 +838,7 @@ pub fn build_reprice_scene(
         summary_anchor: Some(summary_anchor),
         cutouts: Vec::new(),
         upgrade_card: None,
+        unveil_card: None,
         theme: theme.clone(),
     };
     (scene, panel_screen_rect)

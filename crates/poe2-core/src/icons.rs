@@ -1,0 +1,419 @@
+//! Official PoE2 currency, omen, essence, bone, rune, and orb icon resolver
+//! backed by `data/catalog/catalog.json` + `data/catalog/images/*.webp`.
+//!
+//! Pure Rust, zero UI/OS coupling: resolves normalized item names and crafting
+//! move descriptions to local `.webp` paths for both GPUI (`gpui::img`) and
+//! Direct2D (`ID2D1Bitmap1` cache in `poe2-win`).
+
+use crate::models::Catalog;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Normalized name -> local `.webp` icon path index loaded from `data/catalog/catalog.json`.
+#[derive(Debug, Clone, Default)]
+pub struct IconCatalog {
+    catalog_dir: PathBuf,
+    by_key: HashMap<String, PathBuf>,
+}
+
+/// Normalize a PoE2 item / currency name into a lookup key:
+/// lowercase ASCII alphanumeric tokens separated by single spaces, stripping apostrophes/punctuation.
+pub fn normalize_icon_key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if ch == '\'' || ch == '’' {
+            // Strip apostrophes ("Blacksmith's" -> "blacksmiths") so both with/without match.
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Common crafting abbreviations and shorthand aliases -> canonical PoE2 catalog `nameEn`.
+fn alias_canonical(norm_key: &str) -> Option<&'static str> {
+    match norm_key {
+        "div" | "divine" | "d" => Some("Divine Orb"),
+        "chaos" | "c" => Some("Chaos Orb"),
+        "greater chaos" | "gchaos" => Some("Greater Chaos Orb"),
+        "perfect chaos" | "pchaos" => Some("Perfect Chaos Orb"),
+        "exalt" | "exalted" | "ex" => Some("Exalted Orb"),
+        "greater exalt" | "greater exalted" | "gexalt" => Some("Greater Exalted Orb"),
+        "perfect exalt" | "perfect exalted" | "pexalt" => Some("Perfect Exalted Orb"),
+        "annul" | "annulment" => Some("Orb of Annulment"),
+        "regal" => Some("Regal Orb"),
+        "greater regal" => Some("Greater Regal Orb"),
+        "perfect regal" => Some("Perfect Regal Orb"),
+        "transmute" | "transmutation" => Some("Orb of Transmutation"),
+        "greater transmute" | "greater transmutation" => Some("Greater Orb of Transmutation"),
+        "perfect transmute" | "perfect transmutation" => Some("Perfect Orb of Transmutation"),
+        "augment" | "augmentation" => Some("Orb of Augmentation"),
+        "greater augment" | "greater augmentation" => Some("Greater Orb of Augmentation"),
+        "perfect augment" | "perfect augmentation" => Some("Perfect Orb of Augmentation"),
+        "alchemy" | "alch" => Some("Orb of Alchemy"),
+        "vaal" => Some("Vaal Orb"),
+        "chance" => Some("Orb of Chance"),
+        "mirror" => Some("Mirror of Kalandra"),
+        "artificer" | "artificers" => Some("Artificer's Orb"),
+        "scrap" | "armourers scrap" => Some("Armourer's Scrap"),
+        "whetstone" | "blacksmiths whetstone" => Some("Blacksmith's Whetstone"),
+        "etcher" | "arcanists etcher" => Some("Arcanist's Etcher"),
+        "rib" | "desecrate rib" => Some("Preserved Rib"),
+        "jawbone" | "desecrate jawbone" => Some("Preserved Jawbone"),
+        "collarbone" | "desecrate collarbone" => Some("Preserved Collarbone"),
+        "ancient rib" => Some("Ancient Rib"),
+        "ancient jawbone" => Some("Ancient Jawbone"),
+        "ancient collarbone" => Some("Ancient Collarbone"),
+        "whittling" => Some("Omen of Whittling"),
+        "dextral crystallisation" | "dextral crystallization" | "dextral" => {
+            Some("Omen of Dextral Crystallisation")
+        }
+        "sinistral crystallisation" | "sinistral crystallization" | "sinistral" => {
+            Some("Omen of Sinistral Crystallisation")
+        }
+        "dextral erasure" => Some("Omen of Dextral Erasure"),
+        "sinistral erasure" => Some("Omen of Sinistral Erasure"),
+        "dextral annulment" => Some("Omen of Dextral Annulment"),
+        "sinistral annulment" => Some("Omen of Sinistral Annulment"),
+        "dextral exaltation" => Some("Omen of Dextral Exaltation"),
+        "sinistral exaltation" => Some("Omen of Sinistral Exaltation"),
+        "dextral necromancy" => Some("Omen of Dextral Necromancy"),
+        "sinistral necromancy" => Some("Omen of Sinistral Necromancy"),
+        "greater exaltation" => Some("Omen of Greater Exaltation"),
+        "homogenising exaltation" | "homogenizing exaltation" => {
+            Some("Omen of Homogenising Exaltation")
+        }
+        "abyssal echoes" => Some("Omen of Abyssal Echoes"),
+        "omen of light" | "light" => Some("Omen of Light"),
+        "iron rune" | "ironrune" => Some("Iron Rune"),
+        "greater iron rune" => Some("Greater Iron Rune"),
+        _ => None,
+    }
+}
+
+impl IconCatalog {
+    /// Load `catalog.json` from `<data_dir>/catalog/catalog.json`.
+    pub fn load_from_data_dir(data_dir: &Path) -> Option<Self> {
+        let catalog_dir = data_dir.join("catalog");
+        let catalog_json = catalog_dir.join("catalog.json");
+        if !catalog_json.is_file() {
+            return None;
+        }
+        let catalog = Catalog::load(&catalog_json).ok()?;
+        let mut by_key = HashMap::with_capacity(catalog.items.len() * 2);
+        for item in catalog.items {
+            let img_path = catalog_dir.join(&item.image);
+            if !img_path.is_file() {
+                continue;
+            }
+            let name_key = normalize_icon_key(&item.name_en);
+            if !name_key.is_empty() {
+                by_key.entry(name_key).or_insert_with(|| img_path.clone());
+            }
+            let id_key = normalize_icon_key(&item.id);
+            if !id_key.is_empty() {
+                by_key.entry(id_key).or_insert(img_path);
+            }
+        }
+        Some(Self {
+            catalog_dir,
+            by_key,
+        })
+    }
+
+    /// Number of indexed icon keys.
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+
+    pub fn catalog_dir(&self) -> &Path {
+        &self.catalog_dir
+    }
+
+    /// Resolve a currency, omen, essence, bone, rune, or orb name to its `.webp` path.
+    pub fn resolve(&self, name: &str) -> Option<PathBuf> {
+        let key = normalize_icon_key(name);
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(p) = self.by_key.get(&key) {
+            return Some(p.clone());
+        }
+        if let Some(canon) = alias_canonical(&key) {
+            let ck = normalize_icon_key(canon);
+            if let Some(p) = self.by_key.get(&ck) {
+                return Some(p.clone());
+            }
+        }
+        // Try prefixing "omen of " if it looks like a bare omen name
+        if !key.starts_with("omen of ") {
+            let with_omen = format!("omen of {key}");
+            if let Some(p) = self.by_key.get(&with_omen) {
+                return Some(p.clone());
+            }
+        }
+        // Try suffixing " orb" for bare orb names
+        if !key.ends_with(" orb") {
+            let with_orb = format!("{key} orb");
+            if let Some(p) = self.by_key.get(&with_orb) {
+                return Some(p.clone());
+            }
+        }
+        None
+    }
+
+    /// Resolve `(omen_icon_path, currency_icon_path)` for a solver crafting move.
+    pub fn resolve_move_icons(
+        &self,
+        action: &str,
+        short_name: &str,
+        kind: &str,
+    ) -> (Option<PathBuf>, Option<PathBuf>) {
+        let (omen_name, curr_name) = resolve_move_icon_names(action, short_name, kind);
+        let omen_path = omen_name.as_deref().and_then(|n| self.resolve(n));
+        let curr_path = curr_name.as_deref().and_then(|n| self.resolve(n));
+        (omen_path, curr_path)
+    }
+}
+
+/// Pure string heuristic mapping a crafting solver move (`action`, `short_name`, `kind`)
+/// into canonical `(omen_name, currency_name)` pairs for icon lookup.
+pub fn resolve_move_icon_names(
+    action: &str,
+    short_name: &str,
+    kind: &str,
+) -> (Option<String>, Option<String>) {
+    let combined = format!("{action} | {short_name}");
+    let low = combined.to_ascii_lowercase();
+    let kind_low = kind.to_ascii_lowercase();
+
+    if kind_low == "stop" || action.eq_ignore_ascii_case("stop") || low.contains("sell as-is") {
+        return (None, Some("Divine Orb".to_string()));
+    }
+    if low.contains("vendor for gold") {
+        return (None, Some("Chaos Orb".to_string()));
+    }
+
+    // 1. Detect Omen component
+    let omen = if low.contains("whittling") {
+        Some("Omen of Whittling".to_string())
+    } else if low.contains("dextral crystallisation") || low.contains("dextral crystallization") {
+        Some("Omen of Dextral Crystallisation".to_string())
+    } else if low.contains("sinistral crystallisation") || low.contains("sinistral crystallization")
+    {
+        Some("Omen of Sinistral Crystallisation".to_string())
+    } else if low.contains("dextral erasure") {
+        Some("Omen of Dextral Erasure".to_string())
+    } else if low.contains("sinistral erasure") {
+        Some("Omen of Sinistral Erasure".to_string())
+    } else if low.contains("dextral annulment") || low.contains("dextral annul") {
+        Some("Omen of Dextral Annulment".to_string())
+    } else if low.contains("sinistral annulment") || low.contains("sinistral annul") {
+        Some("Omen of Sinistral Annulment".to_string())
+    } else if low.contains("dextral exaltation") || low.contains("dextral exalt") {
+        Some("Omen of Dextral Exaltation".to_string())
+    } else if low.contains("sinistral exaltation") || low.contains("sinistral exalt") {
+        Some("Omen of Sinistral Exaltation".to_string())
+    } else if low.contains("dextral necromancy") {
+        Some("Omen of Dextral Necromancy".to_string())
+    } else if low.contains("sinistral necromancy") {
+        Some("Omen of Sinistral Necromancy".to_string())
+    } else if low.contains("homogenising") || low.contains("homogenizing") {
+        Some("Omen of Homogenising Exaltation".to_string())
+    } else if low.contains("abyssal echoes") {
+        Some("Omen of Abyssal Echoes".to_string())
+    } else if low.contains("omen of light") {
+        Some("Omen of Light".to_string())
+    } else if low.contains("greater exaltation") {
+        Some("Omen of Greater Exaltation".to_string())
+    } else {
+        None
+    };
+
+    // 2. Detect Currency / Essence / Bone / Orb component
+    let currency = if let Some(ess_idx) = low.find("perfect essence of ") {
+        let tail = &combined[ess_idx..];
+        let clean = extract_item_phrase(tail);
+        Some(clean)
+    } else if let Some(ess_idx) = low.find("greater essence of ") {
+        let tail = &combined[ess_idx..];
+        let clean = extract_item_phrase(tail);
+        Some(clean)
+    } else if let Some(ess_idx) = low.find("essence of ") {
+        let tail = &combined[ess_idx..];
+        let clean = extract_item_phrase(tail);
+        Some(clean)
+    } else if low.contains("ancient rib") {
+        Some("Ancient Rib".to_string())
+    } else if low.contains("ancient jawbone") {
+        Some("Ancient Jawbone".to_string())
+    } else if low.contains("ancient collarbone") {
+        Some("Ancient Collarbone".to_string())
+    } else if low.contains("preserved rib") || (low.contains("desecrat") && low.contains("rib")) {
+        Some("Preserved Rib".to_string())
+    } else if low.contains("preserved jawbone") || low.contains("jawbone") {
+        Some("Preserved Jawbone".to_string())
+    } else if low.contains("preserved collarbone") || low.contains("collarbone") {
+        Some("Preserved Collarbone".to_string())
+    } else if low.contains("desecrat") {
+        Some("Preserved Rib".to_string())
+    } else if low.contains("perfect chaos") {
+        Some("Perfect Chaos Orb".to_string())
+    } else if low.contains("greater chaos") {
+        Some("Greater Chaos Orb".to_string())
+    } else if low.contains("chaos") || low.contains("whittling") || low.contains("erasure") {
+        Some("Chaos Orb".to_string())
+    } else if low.contains("perfect exalt") {
+        Some("Perfect Exalted Orb".to_string())
+    } else if low.contains("greater exalt") {
+        Some("Greater Exalted Orb".to_string())
+    } else if low.contains("exalt") {
+        Some("Exalted Orb".to_string())
+    } else if low.contains("annul") {
+        Some("Orb of Annulment".to_string())
+    } else if low.contains("perfect regal") {
+        Some("Perfect Regal Orb".to_string())
+    } else if low.contains("greater regal") {
+        Some("Greater Regal Orb".to_string())
+    } else if low.contains("regal") {
+        Some("Regal Orb".to_string())
+    } else if low.contains("perfect transmute") || low.contains("perfect transmutation") {
+        Some("Perfect Orb of Transmutation".to_string())
+    } else if low.contains("greater transmute") || low.contains("greater transmutation") {
+        Some("Greater Orb of Transmutation".to_string())
+    } else if low.contains("transmut") {
+        Some("Orb of Transmutation".to_string())
+    } else if low.contains("perfect augment") || low.contains("perfect augmentation") {
+        Some("Perfect Orb of Augmentation".to_string())
+    } else if low.contains("greater augment") || low.contains("greater augmentation") {
+        Some("Greater Orb of Augmentation".to_string())
+    } else if low.contains("augment") {
+        Some("Orb of Augmentation".to_string())
+    } else if low.contains("alchemy") || low.contains("alch") {
+        Some("Orb of Alchemy".to_string())
+    } else if low.contains("vaal") || low.contains("corrupt") {
+        Some("Vaal Orb".to_string())
+    } else if low.contains("divine") {
+        Some("Divine Orb".to_string())
+    } else if low.contains("bloodvial of eldra") {
+        Some("Bloodvial of Eldra".to_string())
+    } else if low.contains("bloodvial of komaki") {
+        Some("Bloodvial of Komaki".to_string())
+    } else if low.contains("bloodvial of rithva") {
+        Some("Bloodvial of Rithva".to_string())
+    } else if low.contains("bloodvial of sevira") {
+        Some("Bloodvial of Sevira".to_string())
+    } else if low.contains("void flux") {
+        Some("Void Flux".to_string())
+    } else if low.contains("iron rune") {
+        Some("Iron Rune".to_string())
+    } else {
+        // Fallback: try short_name directly
+        let trimmed = short_name.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
+    (omen, currency)
+}
+
+fn extract_item_phrase(tail: &str) -> String {
+    let mut out = String::new();
+    for ch in tail.chars() {
+        if matches!(ch, '(' | ')' | '+' | '·' | '|' | '[' | ']' | ',' | '—' | '→') {
+            break;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_icon_key_strips_punctuation_and_lowercases() {
+        assert_eq!(normalize_icon_key("Artificer's Orb"), "artificers orb");
+        assert_eq!(
+            normalize_icon_key("  Omen of Dextral Crystallisation  "),
+            "omen of dextral crystallisation"
+        );
+        assert_eq!(normalize_icon_key("Preserved_Rib"), "preserved rib");
+    }
+
+    #[test]
+    fn resolve_move_icon_names_extracts_omen_and_currency() {
+        let (o1, c1) = resolve_move_icon_names(
+            "Omen of Whittling + Chaos Orb",
+            "Whittling + Chaos",
+            "chaos",
+        );
+        assert_eq!(o1.as_deref(), Some("Omen of Whittling"));
+        assert_eq!(c1.as_deref(), Some("Chaos Orb"));
+
+        let (o2, c2) = resolve_move_icon_names(
+            "Omen of Dextral Crystallisation + Perfect Essence of Haste",
+            "Dextral + Perfect Essence of Haste",
+            "essence",
+        );
+        assert_eq!(o2.as_deref(), Some("Omen of Dextral Crystallisation"));
+        assert_eq!(c2.as_deref(), Some("Perfect Essence of Haste"));
+
+        let (o3, c3) = resolve_move_icon_names("Desecrate (Preserved Rib)", "Preserved Rib", "desecrate");
+        assert_eq!(o3, None);
+        assert_eq!(c3.as_deref(), Some("Preserved Rib"));
+
+        let (o4, c4) = resolve_move_icon_names("STOP", "Sell As-Is", "stop");
+        assert_eq!(o4, None);
+        assert_eq!(c4.as_deref(), Some("Divine Orb"));
+    }
+
+    #[test]
+    fn icon_catalog_resolves_shipped_poe2_currencies_and_omens() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let cat = IconCatalog::load_from_data_dir(&data_dir)
+            .expect("shipped data/catalog/catalog.json should load");
+        assert!(cat.len() > 100, "expected >100 catalog icons, got {}", cat.len());
+
+        for name in [
+            "Divine Orb",
+            "Chaos Orb",
+            "Exalted Orb",
+            "Greater Exalted Orb",
+            "Orb of Annulment",
+            "Preserved Rib",
+            "Omen of Whittling",
+            "Omen of Dextral Crystallisation",
+            "Omen of Dextral Erasure",
+            "divine",
+            "whittling",
+            "rib",
+            "gexalt",
+        ] {
+            let resolved = cat.resolve(name);
+            assert!(
+                resolved.as_ref().is_some_and(|p| p.is_file()),
+                "expected catalog icon to resolve on disk for {name:?}, got {resolved:?}"
+            );
+        }
+    }
+}

@@ -340,6 +340,7 @@ fn run_build_worker(
                                     elapsed_ms: t0.elapsed().as_millis() as u64,
                                     price_headline: None,
                                     price_detail: None,
+                                    craft_hud: None,
                                 },
                                 raw_item_text: item_text,
                                 item_class: parsed.as_ref().map(|p| p.item_class.clone()).unwrap_or_default(),
@@ -572,7 +573,7 @@ fn sanitize_filename(name: &str) -> String {
     if s.is_empty() { "character".into() } else { s }
 }
 
-fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
+pub(crate) fn open_url_in_browser(url: &str) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::ShellExecuteW;

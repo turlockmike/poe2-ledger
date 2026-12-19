@@ -784,6 +784,7 @@ fn run_hud_worker(
 
         // Handle commands from Companion UI / System Tray
         let mut trigger_scan = false;
+        let mut trigger_unveil = false;
         let mut trigger_diag = false;
         while let Ok(cmd) = web_rx.try_recv() {
             match cmd {
@@ -1332,6 +1333,7 @@ fn run_hud_worker(
         for act in keys.poll() {
             match act {
                 HotkeyAction::ScanScreen if poe_in_front && enabled => trigger_scan = true,
+                HotkeyAction::UnveilScan if poe_in_front && enabled => trigger_unveil = true,
                 HotkeyAction::Diagnose if poe_in_front => trigger_diag = true,
                 HotkeyAction::ToggleOverlay if poe_attached => {
                     enabled = !enabled;
@@ -1765,6 +1767,7 @@ fn run_hud_worker(
                                         summary_anchor: None,
                                         cutouts: Vec::new(),
                                         upgrade_card: None,
+                                        unveil_card: None,
                                         theme: engine.settings.theme.clone(),
                                     }
                                 });
@@ -1923,6 +1926,7 @@ fn run_hud_worker(
                                 summary_anchor: None,
                                 cutouts: Vec::new(),
                                 upgrade_card: None,
+                                unveil_card: None,
                                 theme: engine.settings.theme.clone(),
                             }
                         });
@@ -2068,6 +2072,7 @@ fn run_hud_worker(
                         summary_anchor: None,
                         cutouts: Vec::new(),
                         upgrade_card: None,
+                        unveil_card: None,
                         theme: engine.settings.theme.clone(),
                     }
                 });
@@ -2179,8 +2184,9 @@ fn run_hud_worker(
         }
 
         // Strictly manual screen scan: runs ONLY once per physical rising-edge press of the
-        // configured scan hotkey (default `~`), in full compliance with GGG Developer Policy.
-        if trigger_scan
+        // configured scan hotkey (default `~`) or Well of Souls Unveil hotkey (`F8`),
+        // in full compliance with GGG Developer Policy.
+        if (trigger_scan || trigger_unveil)
             && enabled
             && let Some(ref win) = current_win
             && win.visible_unobstructed
@@ -2199,7 +2205,114 @@ fn run_hud_worker(
                 h.set_capture_visible(true);
             }
             match captured {
-                Ok(frame) => match engine.process_manual_scan(frame, win.client_box, &ocr) {
+                Ok(frame) => {
+                    let mut unveil_drawn = false;
+                    if trigger_unveil {
+                        let last_item_text = web_snap
+                            .lock()
+                            .ok()
+                            .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()));
+                        if let Some(item_text) = last_item_text {
+                            use poe2_core::engine::OcrProvider;
+                            if let Ok(lines) = ocr.recognize_lines(frame)
+                                && let Some(choices) = poe2_craft_solver::parse_well_of_souls_ocr(&lines)
+                            {
+                                let gbdt = load_gbdt_bank_cached(
+                                    &state_dir,
+                                    &data_dir,
+                                    &league,
+                                    &mut gbdt_bank_cache,
+                                );
+                                let poe2db = load_poe2db_cached(
+                                    &state_dir,
+                                    &data_dir,
+                                    &league,
+                                    &mut poe2db_cache,
+                                );
+                                let empty_db = Poe2Db::empty();
+                                let db_ref = poe2db.unwrap_or(&empty_db);
+                                let cpd = engine.price_book.chaos_per_div.max(1.0);
+                                let epd = engine.price_book.ex_per_div.max(1.0);
+                                let sprices =
+                                    poe2_craft_solver::SolverPrices::from_currency_rates(cpd, epd);
+                                if let Ok(urep) = poe2_craft_solver::rank_unveil_choices(
+                                    &item_text,
+                                    &choices,
+                                    gbdt,
+                                    db_ref,
+                                    &sprices,
+                                ) {
+                                    let ucard = poe2_core::models::HudUnveilCard {
+                                        item_name: urep.item_name,
+                                        base_type: urep.base_type,
+                                        slot_key: urep.slot_key,
+                                        choices: urep
+                                            .choices
+                                            .into_iter()
+                                            .map(|c| {
+                                                let delta_label = if c.delta_vs_second_div >= 0.0 {
+                                                    format!("+{}", fmt_hud_craft_val(c.delta_vs_second_div, cpd))
+                                                } else {
+                                                    format!("-{}", fmt_hud_craft_val(c.delta_vs_second_div.abs(), cpd))
+                                                };
+                                                poe2_core::models::HudUnveilChoice {
+                                                    rank: c.rank,
+                                                    is_best: c.is_best,
+                                                    mod_text: c.mod_text,
+                                                    list_price: c.list_price,
+                                                    delta_label,
+                                                    ev_div: c.ev_div,
+                                                }
+                                            })
+                                            .collect(),
+                                        elapsed_ms: t0.elapsed().as_millis() as u64,
+                                    };
+                                    let view = poe2_core::models::GameView::new(
+                                        win.client_box.width,
+                                        win.client_box.height,
+                                    );
+                                    let uscene = poe2_core::models::HudScene {
+                                        screen: win.client_box,
+                                        scale: view.scale,
+                                        crop_left: view.crop_left,
+                                        labels: Vec::new(),
+                                        summary_lines: Vec::new(),
+                                        summary_anchor: None,
+                                        cutouts: Vec::new(),
+                                        upgrade_card: None,
+                                        unveil_card: Some(ucard),
+                                        theme: engine.settings.theme.clone(),
+                                    };
+                                    if hud.is_none()
+                                        && hud_retry_after
+                                            .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                        && let Ok(created) = CompositionHud::create(
+                                            win.client_box,
+                                            div_icon_path.as_deref(),
+                                        )
+                                    {
+                                        hud = Some(created);
+                                        hud_retry_after = None;
+                                    }
+                                    if let Some(h) = &mut hud
+                                        && h.draw(&uscene).is_ok()
+                                    {
+                                        hud_visible = true;
+                                        unveil_drawn = true;
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        tracing::info!(
+                                            ms = t0.elapsed().as_millis() as u64,
+                                            "drew Well of Souls unveil advisor HUD"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !unveil_drawn && trigger_scan {
+                    match engine.process_manual_scan(frame, win.client_box, &ocr) {
                     FrameOutcome::Draw(scene) => {
                         if hud.is_none() {
                             let ready_to_create = hud_retry_after
@@ -2276,7 +2389,9 @@ fn run_hud_worker(
                     FrameOutcome::Unchanged => {
                         last_snap_sync = Instant::now() - Duration::from_secs(5);
                     }
-                },
+                    }
+                    }
+                }
                 Err(e) => tracing::warn!(error = %e, "screen capture failed"),
             }
         }
@@ -2523,6 +2638,115 @@ fn build_craft_solver_hud_card(
         extra_lines.push(short_w);
     }
 
+    let list_d = if is_stop {
+        report.current_value_d
+    } else {
+        top.map(|m| m.ev_d).unwrap_or(report.current_value_d)
+    };
+    let list_price = poe2_merchant::format_listable_price(list_d, cpd);
+    let list_is_div = list_price.ends_with('d');
+
+    let (omen_icon_name, currency_icon_name) = if let Some(m) = top {
+        poe2_core::icons::resolve_move_icon_names(&m.action, &m.short_name, &m.kind)
+    } else {
+        (None, Some("Divine Orb".to_string()))
+    };
+    let move_name = top
+        .map(|m| m.short_name.clone())
+        .unwrap_or_else(|| "Sell As-Is".to_string());
+    let net_d = top.map(|m| m.gain_d).unwrap_or(0.0);
+    let ev_d = top.map(|m| m.ev_d).unwrap_or(report.current_value_d);
+    let cost_d = top.map(|m| m.cost_d).unwrap_or(0.0);
+    let net_str = fmt_hud_craft_delta(net_d, cpd);
+    let ev_str = fmt_hud_craft_val(ev_d, cpd);
+    let cost_str = fmt_hud_craft_val(cost_d, cpd);
+
+    let p_filled = report
+        .visual_slots
+        .prefixes
+        .iter()
+        .filter(|s| !s.empty)
+        .count() as u8;
+    let p_max = report.visual_slots.prefixes.len().clamp(1, 3) as u8;
+    let s_filled = report
+        .visual_slots
+        .suffixes
+        .iter()
+        .filter(|s| !s.empty)
+        .count() as u8;
+    let s_max = report.visual_slots.suffixes.len().clamp(1, 3) as u8;
+
+    let (target_is_prefix, target_is_fill) = if let Some(m) = top {
+        let is_fill = m.target_mode == "add" || m.target_mode == "fill";
+        let side = if m.target_slot_id.starts_with('P') || m.target_slot_id.starts_with('p') {
+            Some(true)
+        } else if m.target_slot_id.starts_with('S') || m.target_slot_id.starts_with('s') {
+            Some(false)
+        } else {
+            None
+        };
+        (side, is_fill)
+    } else {
+        (None, false)
+    };
+
+    let comp_confidence = match report.comp_confidence {
+        poe2_craft_solver::CompConfidence::High => "HIGH",
+        poe2_craft_solver::CompConfidence::Medium => "MED",
+        poe2_craft_solver::CompConfidence::Low => "LOW",
+    }
+    .to_string();
+
+    let (runner_up_name, runner_up_icon_name, runner_up_net, runner_up_is_div) =
+        if let Some(m2) = report.ranked_lines.get(1)
+            && top.is_none_or(|m1| m2.short_name != m1.short_name)
+        {
+            let (_, r2_icon) =
+                poe2_core::icons::resolve_move_icon_names(&m2.action, &m2.short_name, &m2.kind);
+            let r2_is_stop = m2.kind == "stop" || m2.action == "STOP";
+            let r2_val = if r2_is_stop {
+                poe2_merchant::format_listable_price(m2.ev_d, cpd)
+            } else {
+                fmt_hud_craft_delta(m2.gain_d, cpd)
+            };
+            let r2_div = r2_val.ends_with('d');
+            (Some(m2.short_name.clone()), r2_icon, Some(r2_val), r2_div)
+        } else {
+            (None, None, None, false)
+        };
+
+    let craft_hud = poe2_core::models::HudCraftCard {
+        item_name: item_title.clone(),
+        base_type: report.base_type.clone(),
+        slot_key: report.slot_key.clone(),
+        p_filled,
+        p_max,
+        s_filled,
+        s_max,
+        target_is_prefix,
+        target_is_fill,
+        comp_confidence,
+        local_k_comps: report.local_k_comps,
+        omen_icon_name,
+        currency_icon_name,
+        move_name,
+        net_is_div: net_str.ends_with('d'),
+        net_positive: net_d >= 0.0,
+        net_str,
+        ev_is_div: ev_str.ends_with('d'),
+        ev_str,
+        cost_is_div: cost_str.ends_with('d'),
+        cost_str,
+        list_price,
+        list_is_div,
+        is_stop,
+        vendor_for_gold: report.vendor_for_gold,
+        runner_up_name,
+        runner_up_icon_name,
+        runner_up_net,
+        runner_up_is_div,
+    };
+
     poe2_core::models::HudUpgradeCard {
         anchor_x,
         anchor_y,
@@ -2539,6 +2763,7 @@ fn build_craft_solver_hud_card(
         elapsed_ms: report.elapsed_ms.round().max(0.0) as u64,
         price_headline: Some(headline),
         price_detail: Some(detail),
+        craft_hud: Some(craft_hud),
     }
 }
 
@@ -2645,6 +2870,7 @@ fn build_instant_price_card(
             elapsed_ms: t0.elapsed().as_millis() as u64,
             price_headline: Some(m.headline),
             price_detail: Some(m.detail),
+            craft_hud: None,
         });
     }
     // For craftable gear slots with no rule or comp hit, still show parsed ES20 / Res / mod count if craft_prices.json exists
@@ -2674,6 +2900,7 @@ fn build_instant_price_card(
         elapsed_ms: t0.elapsed().as_millis() as u64,
         price_headline: Some("BELOW GUIDE FLOOR (No rule match)".to_string()),
         price_detail: if summary.is_empty() { None } else { Some(summary) },
+        craft_hud: None,
     })
 }
 

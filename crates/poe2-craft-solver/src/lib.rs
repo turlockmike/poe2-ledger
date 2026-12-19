@@ -10,6 +10,7 @@ pub mod poe2db;
 pub mod solver;
 pub mod state;
 pub mod train;
+pub mod unveil;
 
 use std::collections::HashMap;
 use std::fs;
@@ -55,6 +56,10 @@ pub use state::{
 pub use train::{
     HistGbdtConfig, NUM_CANONICAL_SLOTS, SlotTrainMetrics, TrainReport, TrainRow,
     slot_monotonic_cst, train_bank, train_bank_with_db, verify_bank_monotonicity,
+};
+pub use unveil::{
+    UnveilChoiceRank, UnveilReport, format_listable_price_div, parse_well_of_souls_ocr,
+    rank_unveil_choices, strip_veiled_placeholder,
 };
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
@@ -259,6 +264,21 @@ impl CraftSolverEngine {
     /// Parse a pasted PoE2 item using this engine's loaded `Poe2Db`.
     pub fn parse_item(&self, item_text: &str) -> Result<ParsedItem, String> {
         parse_poe2_item(item_text, &self.poe2db)
+    }
+
+    /// Rank candidate Well of Souls unveil choices against `base_item_text` in `<1ms`.
+    pub fn rank_unveil(
+        &self,
+        base_item_text: &str,
+        choices: &[String],
+    ) -> Result<UnveilReport, String> {
+        rank_unveil_choices(
+            base_item_text,
+            choices,
+            self.bank.as_ref(),
+            &self.poe2db,
+            &self.prices,
+        )
     }
 
     /// Parse a pasted PoE2 item into its canonical 28-feature vector and `(q30_d, q50_d)` GBDT estimate

@@ -12,6 +12,7 @@ mod market_cmd;
 mod merchant;
 mod trades;
 mod train;
+mod unveil;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -30,6 +31,7 @@ use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
 use trades::{TradesArgs, run_trades};
 use train::{TrainArgs, run_train};
+use unveil::{UnveilArgs, run_unveil};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
 use poe2_core::models::PixelBox;
@@ -213,6 +215,8 @@ enum Cmd {
     Featurize(FeaturizeArgs),
     /// Train the 20-slot strictly-monotonic Histogram GBDT (`POE2TR02`) natively in Rust.
     Train(TrainArgs),
+    /// Rank 2–3 Well of Souls unveil choices against a PoE2 item in <1ms.
+    Unveil(UnveilArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -598,6 +602,11 @@ fn main() -> Result<()> {
         Cmd::Train(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_train(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
+        Cmd::Unveil(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_unveil(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
         Cmd::LegalMoves {

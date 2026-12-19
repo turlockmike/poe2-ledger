@@ -198,6 +198,12 @@ pub struct PlaybookStrategy {
     #[serde(default, alias = "notes")]
     pub pitfalls: String,
     #[serde(default)]
+    pub buy_url: String,
+    #[serde(default)]
+    pub exit_url: String,
+    #[serde(default)]
+    pub nocraft_url: String,
+    #[serde(default)]
     pub updated_utc: String,
 }
 

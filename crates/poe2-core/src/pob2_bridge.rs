@@ -822,6 +822,7 @@ impl Pob2Client {
                     elapsed_ms: t0.elapsed().as_millis() as u64,
                     price_headline: None,
                     price_detail: None,
+                    craft_hud: None,
                 },
                 raw_item_text: item_text.to_string(),
                 item_class: parsed.item_class,
@@ -910,6 +911,7 @@ impl Pob2Client {
                 elapsed_ms: t0.elapsed().as_millis() as u64,
                 price_headline: None,
                 price_detail: None,
+                craft_hud: None,
             };
             if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
                 best = Some((score, card));

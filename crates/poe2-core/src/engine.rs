@@ -994,6 +994,7 @@ impl OverlayEngine {
             summary_anchor,
             cutouts,
             upgrade_card: None,
+            unveil_card: None,
             theme: self.settings.theme.clone(),
         };
         if self.last_scene.as_ref() == Some(&scene) {
@@ -1153,6 +1154,7 @@ mod tests {
             summary_anchor: None,
             cutouts: Vec::new(),
             upgrade_card: None,
+            unveil_card: None,
             theme: engine.settings.theme.clone(),
         });
         engine.last_stash_cache = Some(CachedStashRender {
