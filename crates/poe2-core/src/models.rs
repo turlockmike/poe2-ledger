@@ -435,6 +435,18 @@ pub struct HudCraftCard {
     pub runner_up_net: Option<String>,
     #[serde(default)]
     pub runner_up_is_div: bool,
+    /// `true` when this card reflects a live/cached `agy` Gemini Neon Judge verdict.
+    #[serde(default)]
+    pub is_neon_verdict: bool,
+    /// Neon verdict pill (`"CRAFT"`, `"WHITTLE"`, `"LIST"`, `"VENDOR"`, `"HOLD"`).
+    #[serde(default)]
+    pub neon_verdict_tag: Option<String>,
+    /// Optional integer post-craft exit buyout from Neon (e.g. `"49d"`).
+    #[serde(default)]
+    pub neon_exit_price: Option<String>,
+    /// Concise 1-line Neon justification / live comps summary rendered in Band 3.
+    #[serde(default)]
+    pub neon_reason: Option<String>,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.

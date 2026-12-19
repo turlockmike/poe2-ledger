@@ -4077,6 +4077,7 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "chrono",
+ "poe2-craft-solver",
  "serde",
  "serde_json",
  "ureq",

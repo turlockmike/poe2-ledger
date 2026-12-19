@@ -6,6 +6,7 @@ license.workspace = true
 description = "Shared PoE2 Merchant Reprice Sheet, Craft Playbook, done-state persistence, and league data path resolution"
 
 [dependencies]
+poe2-craft-solver.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true

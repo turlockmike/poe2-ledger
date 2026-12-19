@@ -22,7 +22,9 @@ use gpui::{
 use poe2_craft_solver::{
     CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
 };
-use poe2_merchant::LiveCompsResult;
+use poe2_merchant::{
+    BriefCompSummary, LiveCompsResult, NEON_MODEL_LOW, NEON_MODEL_MEDIUM, NeonJudgeResult,
+};
 
 // PoE2 Obsidian & Antique-Gold Palette (Option 2 — Wraeclast Altar)
 const OBSIDIAN: u32 = 0x0b0a0d;
@@ -183,10 +185,15 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         };
         let selected_move = report.ranked_lines.get(clamped_idx);
 
-        // Inline Live Trade2 Comps Strip (when loading / errored / populated)
+        // Inline Live Trade2 Comps Strip (when loading / errored / populated / from Neon brief)
+        let brief_as_is = craft_snap
+            .neon_brief
+            .as_ref()
+            .and_then(|b| b.as_is_comps.as_ref());
         if craft_snap.live_comps_loading
             || craft_snap.live_comps_error.is_some()
             || craft_snap.live_comps.is_some()
+            || brief_as_is.is_some()
         {
             root = root.child(render_live_comps_strip(app, &craft_snap, cpd, cx));
         }
@@ -212,6 +219,7 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .child(render_item_card_left(report, selected_move))
                 .child(render_currency_pedestal_right(
                     app,
+                    &craft_snap,
                     report,
                     clamped_idx,
                     selected_move,
@@ -378,9 +386,102 @@ fn render_top_bar(
                 .child(app.icon_raw("Exalted Orb", 15.0)),
         );
 
-    // Right: Comp Confidence Badge + 1-Click Live Trade2 Comps button
-    let mut right = div().flex().items_center().gap(px(8.0));
+    // Right: Neon Auto toggle + Low/Med selector + Ask Neon + Flag + Comp badge + Live Trade2 Comps
+    let mut right = div().flex().flex_wrap().items_center().gap(px(8.0));
+
+    let neon_auto_on = craft_snap.neon_auto;
+    let mut auto_btn = poe_btn("cl-neon-auto")
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let next = !neon_auto_on;
+            let _ = this.cmd_tx.send(WebCmd::SetNeonAuto(next));
+            this.show_toast(
+                if next {
+                    "Neon Auto: ON (auto-judges on Ctrl+C)"
+                } else {
+                    "Neon Auto: OFF (manual Ask Neon)"
+                },
+                if next { CYAN } else { MUTED },
+            );
+            cx.notify();
+        }))
+        .child(if neon_auto_on {
+            "Neon Auto: ON"
+        } else {
+            "Neon Auto: OFF"
+        });
+    if neon_auto_on {
+        auto_btn = auto_btn
+            .bg(rgb(0x0c2128))
+            .border_color(rgb(CYAN))
+            .text_color(rgb(CYAN));
+    }
+    right = right.child(auto_btn);
+
+    let is_med = craft_snap.neon_model == NEON_MODEL_MEDIUM;
+    right = right.child(
+        poe_seg()
+            .child(
+                seg_btn("cl-neon-low", "Low", !is_med).on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this
+                        .cmd_tx
+                        .send(WebCmd::SetNeonModel(NEON_MODEL_LOW.to_string()));
+                    this.show_toast("Neon model: gemini-4-neon-low", CYAN);
+                    cx.notify();
+                })),
+            )
+            .child(
+                seg_btn("cl-neon-med", "Med", is_med).on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this
+                        .cmd_tx
+                        .send(WebCmd::SetNeonModel(NEON_MODEL_MEDIUM.to_string()));
+                    this.show_toast("Neon model: gemini-4-neon-medium", CYAN);
+                    cx.notify();
+                })),
+            ),
+    );
+
     if let Some(ref rep) = craft_snap.report {
+        let ask_lbl = if craft_snap.neon_loading {
+            "Asking Neon…"
+        } else {
+            "Ask Neon"
+        };
+        let mut ask_btn = poe_btn("cl-ask-neon")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let _ = this.cmd_tx.send(WebCmd::AskNeonJudge { no_cache: true });
+                this.show_toast("Asking Gemini Neon…", CYAN);
+                cx.notify();
+            }))
+            .child(ask_lbl);
+        if craft_snap.neon_loading {
+            ask_btn = ask_btn.border_color(rgb(CYAN)).text_color(rgb(CYAN));
+        }
+        right = right.child(ask_btn);
+
+        if craft_snap.neon_verdict.is_some() {
+            if craft_snap.neon_flagged {
+                right = right.child(status_pill(
+                    "Flagged for daily recalibration",
+                    Some(AMBER),
+                    AMBER,
+                    0x241b0c,
+                    0x664e22,
+                ));
+            } else {
+                right = right.child(
+                    poe_btn("cl-neon-flag")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.cmd_tx.send(WebCmd::FlagNeonVerdict {
+                                note: "Flagged from Craft Lab UI".to_string(),
+                            });
+                            this.show_toast("Flagged for daily recalibration", AMBER);
+                            cx.notify();
+                        }))
+                        .child("👎 Flag"),
+                );
+            }
+        }
+
         let (lbl, dot, fg, bg, bdr) = match rep.comp_confidence {
             CompConfidence::High => (
                 format!("HIGH COMP · {}", rep.local_k_comps),
@@ -796,6 +897,7 @@ fn render_mod_row(
 /// Right Column of Option 2 ("Wraeclast Altar"): Dark-Iron Currency Pedestal.
 fn render_currency_pedestal_right(
     app: &LedgerApp,
+    craft_snap: &CraftLabSnapshot,
     report: &SolveReport,
     selected_idx: usize,
     selected_move: Option<&RankedMove>,
@@ -815,19 +917,47 @@ fn render_currency_pedestal_right(
         .flex_col()
         .gap(px(12.0));
 
-    if let Some(m) = selected_move {
+    // Neon loading or non-blocking fallback notice
+    if craft_snap.neon_loading {
+        col = col.child(status_pill(
+            "Asking Gemini Neon… (showing Offline Est.)",
+            Some(CYAN),
+            CYAN,
+            0x0c2128,
+            0x245d6d,
+        ));
+    } else if craft_snap.neon_error.is_some() && craft_snap.neon_verdict.is_none() {
+        col = col.child(status_pill(
+            "Neon unavailable — showing live comps + legal moves",
+            Some(AMBER),
+            MUTED,
+            0x18130d,
+            0x4a3922,
+        ));
+    }
+
+    if let Some(ref neon_res) = craft_snap.neon_verdict
+        && selected_idx == 0
+    {
+        col = col.child(render_neon_verdict_pedestal(app, neon_res));
+    } else if let Some(m) = selected_move {
         let is_stop = m.kind == "stop" || m.action == "STOP";
         let (omen_name, curr_name) =
             poe2_core::icons::resolve_move_icon_names(&m.action, &m.short_name, &m.kind);
 
-        // Pedestal Title
+        // Pedestal Title (explicitly tagged Offline Est. when Neon isn't active)
+        let title_kicker = if craft_snap.neon_verdict.is_none() {
+            format!("OFFLINE EST. · MOVE #{}", selected_idx + 1)
+        } else {
+            format!("OFFLINE MOVE #{}", selected_idx + 1)
+        };
         col = col.child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(section_kicker(&format!("OPTIMAL MOVE #{}", selected_idx + 1)))
+                .child(section_kicker(&title_kicker))
                 .child(
                     div()
                         .font_family("Consolas")
@@ -1200,8 +1330,314 @@ fn render_live_comps_strip(
 
     if let Some(ref res) = craft_snap.live_comps {
         card = card.child(render_live_comps_body(app, res, cpd, cx));
+    } else if let Some(ref brief) = craft_snap.neon_brief
+        && let Some(ref as_is) = brief.as_is_comps
+    {
+        card = card.child(render_brief_comps_body(
+            app,
+            as_is,
+            brief.outcome_comps.as_ref(),
+            cpd,
+            cx,
+        ));
     }
     card
+}
+
+fn render_neon_verdict_pedestal(app: &LedgerApp, res: &NeonJudgeResult) -> Div {
+    let v = &res.verdict;
+    let (v_fg, v_bg, v_bdr) = match v.verdict.as_str() {
+        "CRAFT" | "WHITTLE" => (GREEN, 0x0d2219, 0x1f5940),
+        "VENDOR" => (AMBER, 0x241b0c, 0x664e22),
+        "HOLD" => (CYAN, 0x0c2128, 0x245d6d),
+        _ => (GOLD_HI, 0x21190d, GOLD_BORDER),
+    };
+    let conf_col = match v.confidence.as_str() {
+        "HIGH" => GREEN,
+        "MEDIUM" => AMBER,
+        _ => RED,
+    };
+    let timing_lbl = if res.from_cache {
+        "0ms cached".to_string()
+    } else {
+        format!("{:.1}s", res.latency_ms as f64 / 1000.0)
+    };
+    let model_short = if res.model.ends_with("medium") {
+        "Neon Med"
+    } else {
+        "Neon Low"
+    };
+
+    let (fb_omen, fb_curr) = poe2_core::icons::resolve_move_icon_names(
+        &v.recommended_move,
+        &v.recommended_move,
+        if v.is_craft_action() { "craft" } else { "stop" },
+    );
+    let omen_name = v.omen.clone().or(fb_omen);
+    let curr_name = v
+        .currency
+        .clone()
+        .or(fb_curr)
+        .unwrap_or_else(|| {
+            if v.list_price.ends_with('d') {
+                "Divine Orb".to_string()
+            } else {
+                "Chaos Orb".to_string()
+            }
+        });
+
+    let mut box_col = div().w_full().flex().flex_col().gap(px(10.0));
+
+    // Header: NEON VERDICT pill + confidence/timing
+    box_col = box_col.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(status_pill(
+                &format!("NEON VERDICT · {}", v.verdict),
+                Some(v_fg),
+                v_fg,
+                v_bg,
+                v_bdr,
+            ))
+            .child(status_pill(
+                &format!("{} · {} · {}", v.confidence, model_short, timing_lbl),
+                Some(conf_col),
+                TEXT_SOFT,
+                RECESS_BG,
+                BORDER,
+            )),
+    );
+
+    // Official PoE2 [Omen] + [Currency] WebP icon sockets
+    let mut sockets = div()
+        .w_full()
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0));
+    if let Some(ref on) = omen_name {
+        sockets = sockets.child(pedestal_socket(app, on, true)).child(
+            div()
+                .font_family("Georgia")
+                .text_size(px(18.0))
+                .text_color(rgb(GOLD))
+                .child("+"),
+        );
+    }
+    sockets = sockets.child(pedestal_socket(app, &curr_name, false));
+    box_col = box_col.child(sockets);
+
+    // Recommended Move Name
+    box_col = box_col.child(
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .font_family("Georgia")
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(v_fg))
+                    .child(v.recommended_move.clone()),
+            ),
+    );
+
+    // Integer LIST & optional EXIT buyouts with Divine/Chaos orb icons
+    let mut buyout_row = div()
+        .w_full()
+        .flex()
+        .gap(px(8.0))
+        .child(kpi_tile(
+            app,
+            "LIST",
+            &v.list_price,
+            GOLD_HI,
+            0x1a150e,
+            GOLD_BORDER,
+        ));
+    if let Some(ref exit_p) = v.target_exit {
+        buyout_row = buyout_row.child(kpi_tile(
+            app,
+            "EXIT",
+            exit_p,
+            GREEN,
+            0x0b1d16,
+            0x246b50,
+        ));
+    }
+    box_col = box_col.child(buyout_row);
+
+    // Concise 1-line reason + live comps summary
+    if !v.reason.is_empty() {
+        box_col = box_col.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(4.0))
+                .bg(rgb(RECESS_BG))
+                .border_1()
+                .border_color(rgb(0x28363e))
+                .text_size(px(11.5))
+                .text_color(rgb(TEXT))
+                .child(v.reason.clone()),
+        );
+    }
+    if !v.live_comps_summary.is_empty() {
+        box_col = box_col.child(
+            div()
+                .w_full()
+                .text_size(px(10.5))
+                .text_color(rgb(MUTED))
+                .child(format!("Comps: {}", v.live_comps_summary)),
+        );
+    }
+
+    box_col
+}
+
+fn render_brief_comps_body(
+    app: &LedgerApp,
+    as_is: &BriefCompSummary,
+    outcome: Option<&BriefCompSummary>,
+    cpd: f64,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
+    let floor_str = as_is
+        .floor_div
+        .map(|d| fmt_craft_value(d, cpd))
+        .unwrap_or_else(|| "—".to_string());
+    let med_str = as_is
+        .median_div
+        .map(|d| fmt_craft_value(d, cpd))
+        .unwrap_or_else(|| "—".to_string());
+    let trade_url = as_is.trade_url.clone();
+
+    let mut hdr = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.0))
+                .child(section_kicker("LIVE TRADE2 COMPS (BRIEF)"))
+                .child(status_pill(
+                    &format!("{} comps ({} total)", as_is.comp_count, as_is.total_matches),
+                    Some(GREEN),
+                    TEXT_SOFT,
+                    0x0d2219,
+                    0x1f5940,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Floor"))
+                        .child(value_with_orb(app, &floor_str, GOLD_HI, 12.0, 14.0)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Med"))
+                        .child(value_with_orb(app, &med_str, GREEN, 12.0, 14.0)),
+                ),
+        );
+
+    let mut actions = div().flex().items_center().gap(px(6.0));
+    if !trade_url.is_empty() {
+        actions = actions.child(
+            poe_btn("cl-brief-comps-url")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = crate::build_worker::open_url_in_browser(&trade_url);
+                    this.show_toast("Opened Trade2 comps in browser", GOLD);
+                    cx.notify();
+                }))
+                .child("Open Trade2 ↗"),
+        );
+    }
+    hdr = hdr.child(actions);
+
+    let mut body = div().flex().flex_col().gap(px(5.0)).child(hdr);
+    for l in as_is.listings.iter().take(4) {
+        let stats = if l.key_stats.is_empty() {
+            format!("{} (i{})", l.base_type, l.ilvl)
+        } else {
+            l.key_stats.clone()
+        };
+        let age = if l.age_label.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", l.age_label)
+        };
+        body = body.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .px(px(8.0))
+                .py(px(3.5))
+                .rounded(px(4.0))
+                .bg(rgb(RECESS_BG))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(11.0))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child(format!("{stats}{age}")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family("Consolas")
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(GOLD_HI))
+                        .child(l.price_label.clone()),
+                ),
+        );
+    }
+    if let Some(oc) = outcome {
+        let oc_floor = oc
+            .floor_div
+            .map(|d| fmt_craft_value(d, cpd))
+            .unwrap_or_else(|| "—".to_string());
+        let oc_med = oc
+            .median_div
+            .map(|d| fmt_craft_value(d, cpd))
+            .unwrap_or_else(|| "—".to_string());
+        body = body.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(CYAN))
+                .child(format!(
+                    "Post-Craft ({}): n={} · Floor {} · Med {}",
+                    oc.move_tested.as_deref().unwrap_or("Outcome"),
+                    oc.total_matches,
+                    oc_floor,
+                    oc_med
+                )),
+        );
+    }
+    body
 }
 
 fn render_live_comps_body(
