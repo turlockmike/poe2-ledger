@@ -116,6 +116,7 @@ fn spawn_isolated_browser(
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg(format!("--remote-debugging-port={port}"))
         .arg("--remote-allow-origins=*")
+        .arg("--edge-skip-compat-layer-relaunch")
         .arg("--disable-background-mode")
         .arg("--disable-features=msEdgeStartupBoost")
         .arg("--no-first-run")
@@ -174,6 +175,7 @@ where
                             if should_check {
                                 if verify_sid(&sid) {
                                     write_poe_session(&sid)?;
+                                    let _ = close_browser_via_cdp(&ws_url);
                                     proc_guard.kill_and_wait();
                                     return Ok(sid);
                                 }
@@ -193,19 +195,26 @@ where
             }
             Err(_) => {
                 if child_exited {
-                    if !saw_cdp_ready && !retried_fresh_profile && started.elapsed() < Duration::from_secs(5) {
-                        // Edge handed off to a stale background process on `login_profile` that
-                        // lacks our debugging port — fall back cleanly to a fresh session dir.
-                        retried_fresh_profile = true;
-                        profile_dir = isolated_login_profile_dir().with_file_name(format!("login_profile_{port}"));
-                        let _ = std::fs::create_dir_all(&profile_dir);
-                        proc_guard.child = spawn_isolated_browser(&browser, &profile_dir, port)?;
-                        std::thread::sleep(POLL_INTERVAL);
-                        continue;
-                    }
                     let lost_at = *cdp_lost_since.get_or_insert_with(Instant::now);
-                    if saw_cdp_ready || lost_at.elapsed() >= Duration::from_secs(3) {
+                    if saw_cdp_ready && lost_at.elapsed() >= Duration::from_secs(2) {
                         bail!("Sign-in window closed");
+                    }
+                    if !saw_cdp_ready && started.elapsed() >= Duration::from_secs(12) {
+                        if !retried_fresh_profile {
+                            // Edge handed off to a stale background process on `login_profile` that
+                            // lacks our debugging port — fall back cleanly to a fresh session dir.
+                            retried_fresh_profile = true;
+                            cdp_lost_since = None;
+                            profile_dir = isolated_login_profile_dir()
+                                .with_file_name(format!("login_profile_{port}"));
+                            let _ = std::fs::create_dir_all(&profile_dir);
+                            proc_guard.child = spawn_isolated_browser(&browser, &profile_dir, port)?;
+                            std::thread::sleep(POLL_INTERVAL);
+                            continue;
+                        }
+                        if lost_at.elapsed() >= Duration::from_secs(12) {
+                            bail!("Sign-in window closed");
+                        }
                     }
                 }
             }
@@ -637,6 +646,37 @@ fn fetch_poesessid_via_cdp(ws_url: &str) -> Result<Option<String>> {
     }
 
     Ok(None)
+}
+
+fn close_browser_via_cdp(ws_url: &str) -> Result<()> {
+    let (host_port, path) = parse_ws_url(ws_url)?;
+    let mut stream = TcpStream::connect(&host_port)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let upgrade_req = format!(
+        "GET {path} HTTP/1.1\r\n\
+         Host: {host_port}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(upgrade_req.as_bytes())?;
+    stream.flush()?;
+    let mut hdr_buf = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    loop {
+        stream.read_exact(&mut byte)?;
+        hdr_buf.push(byte[0]);
+        if hdr_buf.ends_with(b"\r\n\r\n") || hdr_buf.len() > 16 * 1024 {
+            break;
+        }
+    }
+    let cmd = r#"{"id":2,"method":"Browser.close"}"#;
+    let frame = encode_ws_client_frame(WS_OP_TEXT, cmd.as_bytes(), make_mask_key());
+    let _ = stream.write_all(&frame);
+    let _ = stream.flush();
+    Ok(())
 }
 
 #[cfg(test)]
