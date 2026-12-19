@@ -1103,18 +1103,19 @@ pub fn classify_universal_mod(
             }
             return ("SpellDmg", val);
         }
+        let primary = low.split(" + ").next().unwrap_or(low);
         if cat == CAT_ARMOUR
-            && low.contains("increased")
-            && !low.contains("recharge")
-            && !low.contains("spell damage")
-            && !low.contains("damage while")
-            && !low.contains("armour break")
-            && !low.contains("applies to")
-            && !low.contains("from equipped")
+            && primary.contains("increased")
+            && !primary.contains("recharge")
+            && !primary.contains("spell damage")
+            && !primary.contains("damage while")
+            && !primary.contains("armour break")
+            && !primary.contains("applies to")
+            && !primary.contains("from equipped")
         {
-            let has_ar = low.contains("armour");
-            let has_ev = low.contains("evasion");
-            let has_es = low.contains("energy shield");
+            let has_ar = primary.contains("armour");
+            let has_ev = primary.contains("evasion");
+            let has_es = primary.contains("energy shield");
             if has_ar && has_ev && has_es {
                 return ("PctAREVES", val);
             }
@@ -1128,10 +1129,10 @@ pub fn classify_universal_mod(
                 return ("PctAREV", val);
             }
         }
-        if low.contains("energy shield")
-            && !low.contains("recharge")
-            && !low.contains("spell damage")
-            && !low.contains("damage while")
+        if primary.contains("energy shield")
+            && !primary.contains("recharge")
+            && !primary.contains("spell damage")
+            && !primary.contains("damage while")
         {
             if cat == CAT_ARMOUR {
                 if low.contains("stun threshold") {
@@ -1140,25 +1141,25 @@ pub fn classify_universal_mod(
                         if val > 0 { val } else { hyb_es_by_tier(tier) },
                     );
                 }
-                if low.contains("maximum life") && low.contains("increased") {
+                if low.contains("maximum life") && primary.contains("increased") {
                     return (
                         "BaseLocalDefencesAndLife",
                         if val > 0 { val } else { hyb_es_by_tier(tier) },
                     );
                 }
-                if low.contains("maximum mana") && low.contains("increased") {
+                if low.contains("maximum mana") && primary.contains("increased") {
                     return (
                         "BaseLocalDefencesAndMana",
                         if val > 0 { val } else { hyb_es_by_tier(tier) },
                     );
                 }
-                if low.contains("increased") {
+                if primary.contains("increased") {
                     return (
                         "DefencesPercent",
                         if val > 0 { val } else { pct_es_by_tier(tier) },
                     );
                 }
-                if low.contains("to maximum energy shield") {
+                if primary.contains("to maximum energy shield") {
                     let v = if val > 0 {
                         val
                     } else {
@@ -1166,25 +1167,25 @@ pub fn classify_universal_mod(
                     };
                     return ("BaseLocalDefences", v);
                 }
-            } else if low.contains("increased maximum energy shield") {
+            } else if primary.contains("increased maximum energy shield") {
                 return ("DefencesPercent", val);
             }
         }
-        if cat == CAT_ARMOUR && low.contains("evasion") && !low.contains("from equipped") {
-            if low.contains("increased") {
+        if cat == CAT_ARMOUR && primary.contains("evasion") && !primary.contains("from equipped") {
+            if primary.contains("increased") {
                 return ("PctEV", val);
             }
-            if low.contains("to evasion") {
+            if primary.contains("to evasion") {
                 return ("FlatEV", val);
             }
         }
         if cat == CAT_ARMOUR
-            && (low.contains("to armour") || low.contains("increased armour"))
-            && !low.contains("armour break")
-            && !low.contains("applies to")
-            && !low.contains("from equipped")
+            && (primary.contains("to armour") || primary.contains("increased armour"))
+            && !primary.contains("armour break")
+            && !primary.contains("applies to")
+            && !primary.contains("from equipped")
         {
-            if low.contains("increased") {
+            if primary.contains("increased") {
                 return ("PctAR", val);
             }
             return ("FlatAR", val);
@@ -2870,6 +2871,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let mut parsed_ev_inc = 0i32;
     let mut parsed_ar_flat = 0i32;
     let mut parsed_ar_inc = 0i32;
+    let mut extra_flat_es = 0i32;
+    let mut extra_flat_ev = 0i32;
+    let mut extra_flat_ar = 0i32;
     let mut parsed_phys_pct = 0i32;
     let mut parsed_flat_phys = 0i32;
     let mut parsed_flat_ele = 0i32;
@@ -2970,9 +2974,35 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             }
         }
 
-        // Secondary lines of merged 2-line hybrid mods (e.g. "+40 to maximum Life", "+35 to maximum Mana")
+        // Secondary lines of merged 2-line hybrid mods (e.g. "+40 to maximum Life", "+35 to maximum Mana",
+        // or flat hybrid armour/evasion/ES prefixes like "+69 to Evasion Rating + +23 to maximum Energy Shield")
         if m.text.contains(" + ") {
             for sub in m.text.split(" + ").skip(1) {
+                if cat == CAT_ARMOUR && tok.side == 0 {
+                    let sl = sub.to_ascii_lowercase();
+                    if !sl.contains("increased")
+                        && !sl.contains("recharge")
+                        && !sl.contains("spell damage")
+                        && !sl.contains("damage while")
+                        && !sl.contains("from equipped")
+                        && !sl.contains("armour break")
+                        && !sl.contains("applies to")
+                    {
+                        if sl.contains("to maximum energy shield") {
+                            let sv = extract_midpoint_int(sub) as i32;
+                            extra_flat_es += sv;
+                            parsed_es_flat += sv;
+                        } else if sl.contains("to evasion") {
+                            let sv = extract_midpoint_int(sub) as i32;
+                            extra_flat_ev += sv;
+                            parsed_ev_flat += sv;
+                        } else if sl.contains("to armour") {
+                            let sv = extract_midpoint_int(sub) as i32;
+                            extra_flat_ar += sv;
+                            parsed_ar_flat += sv;
+                        }
+                    }
+                }
                 accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
             }
         }
@@ -3244,6 +3274,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         actual_sockets,
         actual_quality,
         extra_bonus,
+        extra_flat_es,
+        extra_flat_ev,
+        extra_flat_ar,
     };
     (state, meta)
 }

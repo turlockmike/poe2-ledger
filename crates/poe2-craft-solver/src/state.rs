@@ -914,6 +914,15 @@ pub struct ItemMeta {
     /// fractional adjustments, hybrid secondary lines, and >6 overflow explicit modifiers.
     #[serde(default)]
     pub extra_bonus: [f64; N_FEATURES],
+    /// Secondary flat Energy Shield from merged 2-line hybrid flat-defence prefixes (e.g. `+X EV + +Y ES`).
+    #[serde(default)]
+    pub extra_flat_es: i32,
+    /// Secondary flat Evasion Rating from merged 2-line hybrid flat-defence prefixes (e.g. `+X AR + +Y EV`).
+    #[serde(default)]
+    pub extra_flat_ev: i32,
+    /// Secondary flat Armour from merged 2-line hybrid flat-defence prefixes.
+    #[serde(default)]
+    pub extra_flat_ar: i32,
 }
 
 #[inline]
@@ -973,11 +982,11 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
         }
     }
 
-    let mut flat_es = 0i32;
+    let mut flat_es = meta.extra_flat_es;
     let mut inc_es = 0i32;
-    let mut flat_ev = 0i32;
+    let mut flat_ev = meta.extra_flat_ev;
     let mut inc_ev = 0i32;
-    let mut flat_ar = 0i32;
+    let mut flat_ar = meta.extra_flat_ar;
     let mut inc_ar = 0i32;
     let mut has_horror = false;
     for i in 0..n {

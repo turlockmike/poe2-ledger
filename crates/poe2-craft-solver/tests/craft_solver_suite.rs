@@ -1067,3 +1067,170 @@ fn test_quiver_cycle22_features_and_ulaman_double_dip() {
         ("Desec_CB", 1)
     );
 }
+
+#[test]
+fn test_hybrid_armour_flat_defence_no_cross_contamination() {
+    let pdb = build_synthetic_poe2db();
+
+    // 1. Direct classify_universal_mod unit checks: primary clause governs family (never cross-contaminates)
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+69 to evasion rating + +23 to maximum energy shield",
+            "",
+            0,
+            69,
+            "Gloves (DEX/INT)"
+        ),
+        ("FlatEV", 69)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+149 to armour + +37 to maximum energy shield",
+            "",
+            0,
+            149,
+            "Shield"
+        ),
+        ("FlatAR", 149)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+80 to armour + +60 to evasion rating",
+            "",
+            0,
+            80,
+            "Body Armour"
+        ),
+        ("FlatAR", 80)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+23 to maximum energy shield + +69 to evasion rating",
+            "",
+            0,
+            23,
+            "Gloves (DEX/INT)"
+        ),
+        ("BaseLocalDefences", 23)
+    );
+
+    // 2. Real Vaal Wraps (EV/ES gloves, 8-line plain Ctrl+C -> merges +69 EV / +23 ES & 37% EV+ES / +38 Life)
+    //    Before fix: ES inflated 130->270 (2.08x) and EV collapsed 412->253!
+    let vaal_wraps = concat!(
+        "Item Class: Gloves\nRarity: Rare\nHorror Clutches\nVaal Wraps\n--------\n",
+        "Quality: +20% (augmented)\nEvasion Rating: 412 (augmented)\nEnergy Shield: 130 (augmented)\n--------\n",
+        "Sockets: S\n--------\nItem Level: 82\n--------\n",
+        "20% increased Magnitude of Damaging Ailments you inflict (rune)\n",
+        "Bonded: 15% increased Duration of Damaging Ailments on Enemies (rune)\n--------\n",
+        "37% increased Evasion and Energy Shield (fractured)\n",
+        "+38 to maximum Life (fractured)\n",
+        "+69 to Evasion Rating\n",
+        "+23 to maximum Energy Shield\n",
+        "79% increased Evasion and Energy Shield\n",
+        "+42% to Cold Resistance\n",
+        "+26% to Lightning Resistance\n",
+        "Gain Deflection Rating equal to 20% of Evasion Rating\n--------\nFractured Item\n",
+    );
+    let p_vw = parse_poe2_item(vaal_wraps, &pdb).expect("parse Vaal Wraps");
+    let (st_vw, meta_vw) = state_from_parsed(&p_vw);
+    assert_eq!(meta_vw.extra_flat_es, 23, "Vaal Wraps secondary +23 ES captured");
+    assert_eq!(meta_vw.extra_flat_ev, 0);
+    let (vw_es, vw_ev, vw_ar) = projected_defences(&st_vw, &meta_vw, false);
+    assert!(
+        (130..=150).contains(&vw_es),
+        "Vaal Wraps projected ES should be ~141 (130 * 2.34/2.16), NOT 270; got {vw_es}"
+    );
+    assert!(
+        (420..=470).contains(&vw_ev),
+        "Vaal Wraps projected EV should be ~446 (412 * 2.34/2.16), NOT 253; got {vw_ev}"
+    );
+    assert_eq!(vw_ar, 0);
+
+    // 3. Real Sleek Jacket (EV/ES body, 7-line plain Ctrl+C -> merges +150 EV / +45 ES)
+    //    Before fix: ES inflated 343->640 (1.87x) and EV collapsed 1127->702!
+    let sleek_jacket = concat!(
+        "Item Class: Body Armours\nRarity: Rare\nCarrion Salvation\nSleek Jacket\n--------\n",
+        "Evasion Rating: 939 (augmented)\nEnergy Shield: 286 (augmented)\n--------\n",
+        "Sockets: S S\n--------\nItem Level: 80\n--------\n",
+        "36% increased Armour, Evasion and Energy Shield (rune)\n",
+        "Bonded: +40 to maximum Life (rune)\n",
+        "Bonded: +40 to maximum Mana (rune)\n--------\n",
+        "+267 to Stun Threshold (fractured)\n",
+        "+150 to Evasion Rating\n",
+        "+45 to maximum Energy Shield\n",
+        "+186 to maximum Life\n",
+        "+36% to Cold Resistance\n",
+        "100% increased Evasion and Energy Shield (desecrated)\n",
+        "+35% to Lightning Resistance (crafted)\n--------\nFractured Item\n",
+    );
+    let p_sj = parse_poe2_item(sleek_jacket, &pdb).expect("parse Sleek Jacket");
+    let (st_sj, meta_sj) = state_from_parsed(&p_sj);
+    assert_eq!(meta_sj.extra_flat_es, 45, "Sleek Jacket secondary +45 ES captured");
+    let (sj_es, sj_ev, sj_ar) = projected_defences(&st_sj, &meta_sj, false);
+    assert!(
+        (330..=360).contains(&sj_es),
+        "Sleek Jacket projected ES should match Q20 ~343, NOT 640; got {sj_es}"
+    );
+    assert!(
+        (1080..=1180).contains(&sj_ev),
+        "Sleek Jacket projected EV should match Q20 ~1127, NOT 702; got {sj_ev}"
+    );
+    assert_eq!(sj_ar, 0);
+
+    // 4. Real Deified Crest Shield (AR/ES shield, 7-line plain Ctrl+C -> merges +149 AR / +37 ES)
+    //    Before fix: ES inflated 163->478 (2.93x) and AR collapsed 628->282!
+    let crest_shield = concat!(
+        "Item Class: Shields\nRarity: Rare\nRapture Sanctuary\nDeified Crest Shield\n--------\n",
+        "Quality: +20% (augmented)\nBlock chance: 25%\n",
+        "Armour: 628 (augmented)\nEnergy Shield: 163 (augmented)\n--------\n",
+        "Sockets: S\n--------\nItem Level: 77\n--------\n",
+        "+18% to Cold Resistance (rune)\n--------\n",
+        "+149 to Armour\n",
+        "+37 to maximum Energy Shield\n",
+        "106% increased Armour and Energy Shield\n",
+        "+125 to maximum Life\n",
+        "+15% to all Elemental Resistances\n",
+        "+32% to Fire Resistance\n",
+        "+23% to Chaos Resistance\n",
+    );
+    let p_cs = parse_poe2_item(crest_shield, &pdb).expect("parse Deified Crest Shield");
+    let (st_cs, meta_cs) = state_from_parsed(&p_cs);
+    assert_eq!(meta_cs.extra_flat_es, 37, "Deified Crest Shield secondary +37 ES captured");
+    let (cs_es, cs_ev, cs_ar) = projected_defences(&st_cs, &meta_cs, false);
+    assert!(
+        (165..=190).contains(&cs_es),
+        "Deified Crest Shield projected ES should be ~177 (163 * 2.24/2.06), NOT 478; got {cs_es}"
+    );
+    assert_eq!(cs_ev, 0);
+    assert!(
+        (650..=710).contains(&cs_ar),
+        "Deified Crest Shield projected AR should be ~683 (628 * 2.24/2.06), NOT 282; got {cs_ar}"
+    );
+
+    // 5. Unknown base fallback + Advanced Ctrl+Alt+C 2-line hybrid: base back-compute must NOT double-subtract!
+    //    True base: ES=40, EV=120. Hybrid prefix: +60 EV / +20 ES. Inc: 100% EV/ES. Q20, 0 sockets (projects 1S=+18%).
+    //    Header Q20 observed: ES = (40+20)*2.0*1.2 = 144, EV = (120+60)*2.0*1.2 = 432.
+    //    Projected (+18% rune): ES = (40+20)*2.18*1.2 = 157, EV = (120+60)*2.18*1.2 = 471.
+    let unknown_adv = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Clutches\nSynthetic Unknown Wraps\n--------\n",
+        "Quality: +20% (augmented)\nEvasion Rating: 432 (augmented)\nEnergy Shield: 144 (augmented)\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Prefix Modifier \"Mysterious\" (Tier: 1) }\n",
+        "+60 to Evasion Rating\n",
+        "+20 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n",
+        "100% increased Evasion and Energy Shield\n",
+    );
+    let p_unk = parse_poe2_item(unknown_adv, &pdb).expect("parse unknown adv hybrid");
+    let (st_unk, meta_unk) = state_from_parsed(&p_unk);
+    assert_eq!(meta_unk.base_es, 40, "unknown base ES back-computed without double-subtract");
+    assert_eq!(meta_unk.base_ev, 120, "unknown base EV back-computed without double-subtract");
+    assert_eq!(meta_unk.extra_flat_es, 20);
+    let (u_es, u_ev, _) = projected_defences(&st_unk, &meta_unk, false);
+    assert!((u_es - 157).abs() <= 1, "unknown base projected ES ~157, got {u_es}");
+    assert!((u_ev - 471).abs() <= 1, "unknown base projected EV ~471, got {u_ev}");
+}
