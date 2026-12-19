@@ -2,15 +2,18 @@
 
 This guide documents the workspace architecture, testing workflow, and key invariants for anyone picking up development.
 
-## Workspace Layout (5 Crates)
+## Workspace Layout (8 Crates)
 
 | Crate | Path | Responsibility |
 |---|---|---|
 | `poe2-cv` | `crates/poe2-cv` | Pure-Rust image/CV primitives (`ImageBgr`, `ImageGray`, resize, connected components, direct + `rustfft` 2D normalized cross-correlation). |
-| `poe2-core` | `crates/poe2-core` | Recognition & domain logic: `StashTabReader` (`stash.rs`), `StackDigitReader` (`stack_digits.rs`), `OccluderDetector` (`occluder.rs`), `OverlayEngine` (`engine.rs`), `PriceBook` / `NinjaClient` (`market.rs`), `PlayerState` / `HudTheme` / `Settings` / `MapRunTracker` (`state.rs`), `ClientLogTailer` (`client_log.rs`). |
-| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `ScanKey` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
-| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary: native GPU-accelerated GPUI companion window (`gpui_app.rs`, `gpui_charts.rs`, `theme_presets.rs`), dedicated Win32 System Tray thread (`tray-icon`), single-instance mutex, background scan worker (`main.rs`), and loopback HTTP API (`web.rs`). |
-| `poe2-ledger-cli` | `crates/poe2-ledger-cli` | Offline developer & inspection CLI (`scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`). |
+| `poe2-craft-solver` | `crates/poe2-craft-solver` | Headless PoE2 1.0 crafting engine: item parser, feature extractor (`Actual`/`Projected`), strictly-monotonic Histogram GBDT inference & pure-Rust trainer (`POE2TR02`), Expectimax, and infinite-horizon MDP policy iteration. |
+| `poe2-craft-sim` | `crates/poe2-craft-sim` | Headless crafting math: single-step odds/CI, ilvl sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels. |
+| `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` shared filesystem data models & atomic sidecars: `RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, and league path resolution. |
+| `poe2-core` | `crates/poe2-core` | Recognition & headless domain logic: `StashTabReader` (`stash.rs`), `StackDigitReader` (`stack_digits.rs`), `OccluderDetector` (`occluder.rs`), `OverlayEngine` (`engine.rs`), `PriceBook` / `NinjaClient` / `TradeClient` (`market.rs`, `market_browser.rs`), `reprice.rs`, `craft_stash.rs`, `PlayerState` / `HudTheme` / `Settings` / `MapRunTracker` (`state.rs`), `ClientLogTailer` (`client_log.rs`). |
+| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `RegisterHotKey` `F6`/`F7` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
+| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary (`poe2-crafting-bench.exe`): thin native GPUI view (`gpui_app.rs`, `gpui_craft_lab.rs`, `gpui_merchant.rs`, `gpui_craft_stash.rs`, `gpui_market.rs`, `gpui_sim.rs`, `gpui_charts.rs`, `theme_presets.rs`), Win32 System Tray (`tray-icon`), single-instance mutex, and background workers (`main.rs`). |
+| `poe2-ledger-cli` | `crates/poe2-ledger-cli` | Scriptable CLI binary (`pcb.exe`) over the exact same headless crates & files: `craft-solve`, `featurize`, `train`, `craft-stash`, `merchant`, `market`, `prices`, `odds`, `sweetspot`, `markov`, `funnel`, `history`, `scan-stash`, `simulate-hud`, `state`, `runs`, `price-item`. |
 
 ## Testing Rule: Every Fix Gets a Regression Test
 
@@ -70,3 +73,10 @@ Do not regress these verified constraints:
    - Workspace release uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, with `[profile.release.package.poe2-cv]` and `[profile.release.package.poe2-core]` pinned to `opt-level = 3` for full SIMD/FFT speed.
    - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-ledger.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-ledger.exe --selftest`, and writes `SHA256SUMS.txt`.
    - Never rewrite or force-push an already-pushed release tag; fix forward with a new patch version.
+9. **Data Outlives Software — Filesystem-First Decoupling (All Crates):**
+   - **Software is ephemeral; files and data last longer.** Every persistent artifact must stay decoupled from any specific UI, binary, or internal struct layout so another program (`jq`, DuckDB, Python, or a future rewrite) can read it years later without this codebase.
+   - **Durable raw facts vs. ephemeral derived views:**
+     - **Durable user & event data** (`state.json`, `runs.jsonl`, `craft_history.jsonl`, `trades.jsonl`, `market_favorites.json`, `craft_stash_config.json`, `reprice_done.json`, `craft_stash_done.json`) MUST be stored as plain, human-readable, self-describing, `schema_version`-tagged JSON or append-only JSONL under `%LOCALAPPDATA%\poe2-ledger\leagues\<slug>\` using atomic `tmp -> rename` writes. Preserve raw source facts (e.g., raw log lines, item text, timestamps, exchange rates at event time), never only lossy UI state.
+     - **Ephemeral derived views & compiled caches** (`reprice_sheet.json`, `craft_stash_sheet.json`, `market_cache/*.json`, `*_item_cache.json`, `eval_trees_1_0.bin`) MUST live in separate files from durable user state/sidecars so regenerating a view, retraining a model, or replacing the UI can never clobber user history, settings, or `done_ids`.
+   - **Headless core, thin frontends:** Domain logic, parsers, solvers, and file I/O belong strictly in headless library crates (`poe2-craft-solver`, `poe2-craft-sim`, `poe2-merchant`, `poe2-core`, `poe2-cv`) with zero UI/OS coupling. Both `poe2-crafting-bench.exe` (GPUI + Direct2D) and `pcb.exe` (CLI with `--json` / JSONL streams) must remain thin, interchangeable views over those libraries and on-disk files.
+   - **Forward-compatible schemas:** Always use `#[serde(default)]` on additive fields, preserve unknown fields where appropriate, and bump `schema_version` only on breaking changes with clean legacy migration tests.
