@@ -18,4 +18,5 @@ pub mod runes;
 pub mod stack_digits;
 pub mod stash;
 pub mod state;
+pub mod trades;
 pub mod waystones;

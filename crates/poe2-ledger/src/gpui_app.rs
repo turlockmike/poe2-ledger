@@ -123,6 +123,9 @@ struct SnapshotFingerprint {
     merchant_refreshing: bool,
     merchant_status: Option<String>,
     merchant_seq: u64,
+    trades_scanning: bool,
+    trades_status: Option<String>,
+    trades_seq: u64,
 }
 
 impl SnapshotFingerprint {
@@ -168,6 +171,9 @@ impl SnapshotFingerprint {
             merchant_refreshing: s.merchant_refreshing,
             merchant_status: s.merchant_status.clone(),
             merchant_seq: s.merchant_seq,
+            trades_scanning: s.trades_scanning,
+            trades_status: s.trades_status.clone(),
+            trades_seq: s.trades_seq,
         }
     }
 }
@@ -187,6 +193,8 @@ pub struct LedgerApp {
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
     pub(crate) market_ui: crate::gpui_market::MarketUiState,
     pub(crate) market_search_focus: FocusHandle,
+    pub(crate) trades_ui: crate::gpui_trades::TradesUiState,
+    pub(crate) trades_search_focus: FocusHandle,
 
     // Stash Tracker state (rendered in gpui_ledger.rs)
     pub(crate) stash_mode: StashViewMode,
@@ -267,6 +275,7 @@ impl LedgerApp {
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let search_focus = cx.focus_handle();
         let market_search_focus = cx.focus_handle();
+        let trades_search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
         let build_code_focus = cx.focus_handle();
         let oauth_client_id_focus = cx.focus_handle();
@@ -343,6 +352,8 @@ impl LedgerApp {
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
             market_ui: crate::gpui_market::MarketUiState::default(),
             market_search_focus,
+            trades_ui: crate::gpui_trades::TradesUiState::default(),
+            trades_search_focus,
             stash_mode: StashViewMode::List,
             sort_col: StashSortCol::Total,
             sort_asc: false,

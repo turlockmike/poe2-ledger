@@ -116,6 +116,7 @@ pub enum WebCmd {
     ScanCraftStash,
     ToggleCraftStashDone { id: String },
     MarkCraftStashBatchDone { ids: Vec<String> },
+    ScanClientLogTrades,
     SetHudPob2Mode(bool),
     Quit,
 }
@@ -159,6 +160,9 @@ pub struct CompanionSnapshot {
     pub merchant_refreshing: bool,
     pub merchant_status: Option<String>,
     pub merchant_seq: u64,
+    pub trades_scanning: bool,
+    pub trades_status: Option<String>,
+    pub trades_seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

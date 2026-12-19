@@ -11,6 +11,7 @@ pub mod history;
 pub mod paths;
 pub mod playbook;
 pub mod sheet;
+pub mod trades;
 
 pub use craft_stash::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashCache, CraftStashConfig, CraftStashItem,
@@ -26,11 +27,12 @@ pub use history::{
 pub use paths::{
     CRAFT_HISTORY_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
-    PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME,
-    craft_history_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
-    league_dir_under, league_slug, playbook_path, reprice_done_path, reprice_sheet_path,
+    MERCHANT_SALES_FILENAME, PLAYBOOK_FILENAME, PRIMARY_APP_DIR_NAME, REPRICE_DONE_FILENAME,
+    REPRICE_SHEET_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME, craft_history_path,
+    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, league_dir_under,
+    league_slug, merchant_sales_path, playbook_path, reprice_done_path, reprice_sheet_path,
     resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
-    resolve_playbook_path,
+    resolve_playbook_path, trades_export_csv_path, trades_path, trades_path_in_league_dir,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
@@ -44,6 +46,12 @@ pub use sheet::{
     SUPPORTED_SHEET_SCHEMA_VERSION, TabRepriceSummary, coord_compact, coord_label, is_quad_grid,
     item_cell_bounds, item_in_bounds, normalize_grid_dim, ordered_tabs, tile_rect_in_canvas,
     tile_rect_in_grid, toggle_sheet_done_atomic,
+};
+pub use trades::{
+    DEFAULT_TRADES_POLL_COOLDOWN, TRADES_SCHEMA_VERSION, TradeDayGroup, TradeDisplayUnit,
+    TradeRecord, TradeSide, TradeSource, TradeSummary, TradeTimeWindow, TradesCache,
+    append_trade_records_dedup, export_trades_csv, format_trades_csv, read_trades,
+    summarize_trades,
 };
 
 #[cfg(test)]
@@ -932,5 +940,193 @@ mod tests {
                 "kind={kind} mv={mv}"
             );
         }
+    }
+
+    #[test]
+    fn trades_dedup_append_csv_day_grouping_window_and_cache() {
+        use chrono::{TimeZone, Utc};
+        let tmp = TempDir::new("trades-ledger");
+        let league = "Conquerors of Wraeclast";
+        let path = trades_path(&tmp.path, league);
+        assert!(path.ends_with(TRADES_FILENAME));
+
+        // Missing file reads empty
+        assert!(read_trades(&path).is_empty());
+
+        let make_trade = |ts: &str,
+                          side: TradeSide,
+                          source: TradeSource,
+                          player: &str,
+                          item: &str,
+                          qty: u32,
+                          amt: f64,
+                          curr: &str,
+                          div_val: f64,
+                          dur: Option<u32>| {
+            let id = TradeRecord::deterministic_id(ts, side, source, player, item, qty, amt, curr);
+            TradeRecord {
+                schema_version: TRADES_SCHEMA_VERSION,
+                id,
+                ts_utc: ts.to_string(),
+                side,
+                source,
+                player: player.to_string(),
+                item_name: item.to_string(),
+                item_qty: qty,
+                price_amount: amt,
+                price_currency: curr.to_string(),
+                div_value: div_val,
+                chaos_per_div_at_time: 25.0,
+                ex_per_div_at_time: 100.0,
+                duration_secs: dur,
+                raw_line: format!("raw {item}"),
+            }
+        };
+
+        let t_today_sell = make_trade(
+            "2026-12-18T14:30:00Z",
+            TradeSide::Sell,
+            TradeSource::Whisper,
+            "TraderAlpha",
+            "Woe Spur, Lattice Vest",
+            1,
+            2.0,
+            "Divine Orb",
+            2.0,
+            Some(32),
+        );
+        let t_today_buy = make_trade(
+            "2026-12-18T12:15:00Z",
+            TradeSide::Buy,
+            TradeSource::Whisper,
+            "TraderBeta",
+            "Enfolding Dawn, Robe",
+            1,
+            15.0,
+            "Chaos Orb",
+            0.6,
+            Some(42),
+        );
+        let t_week_sell = make_trade(
+            "2026-12-13T18:00:00Z",
+            TradeSide::Sell,
+            TradeSource::Merchant,
+            "Ange",
+            "Ghoul Nail, Iron Ring",
+            1,
+            1.5,
+            "Divine Orb",
+            1.5,
+            None,
+        );
+        let t_old_buy = make_trade(
+            "2026-11-01T09:00:00Z",
+            TradeSide::Buy,
+            TradeSource::Manual,
+            "OldSeller",
+            "Astramentis",
+            1,
+            10.0,
+            "Divine Orb",
+            10.0,
+            Some(95),
+        );
+
+        // Append batch with an in-batch duplicate -> writes 4 unique records
+        let appended = append_trade_records_dedup(
+            &path,
+            &[
+                t_today_sell.clone(),
+                t_today_sell.clone(),
+                t_today_buy.clone(),
+                t_week_sell.clone(),
+                t_old_buy.clone(),
+            ],
+        )
+        .expect("append initial trades");
+        assert_eq!(appended, 4);
+
+        // Re-appending exact same batch is 100% idempotent
+        let appended_again = append_trade_records_dedup(
+            &path,
+            &[t_today_sell.clone(), t_today_buy.clone(), t_week_sell.clone()],
+        )
+        .expect("idempotent append");
+        assert_eq!(appended_again, 0);
+
+        let all_read = read_trades(&path);
+        assert_eq!(all_read.len(), 4);
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 18, 0, 0).unwrap();
+
+        // Today window: only the 2 trades from 2026-12-18
+        let sum_today = summarize_trades(&all_read, TradeTimeWindow::Today, "", now);
+        assert_eq!(sum_today.trade_count, 2);
+        assert!((sum_today.total_earned_div - 2.0).abs() < 1e-6);
+        assert!((sum_today.total_spent_div - 0.6).abs() < 1e-6);
+        assert!((sum_today.profit_div - 1.4).abs() < 1e-6);
+        assert_eq!(sum_today.by_day.len(), 1);
+        assert_eq!(sum_today.by_day[0].label, "Today");
+        assert_eq!(sum_today.by_day[0].trades[0].id, t_today_sell.id); // newest first
+
+        // 7d window: includes today + 5 days ago (3 trades)
+        let sum_7d = summarize_trades(&all_read, TradeTimeWindow::Days7, "", now);
+        assert_eq!(sum_7d.trade_count, 3);
+        assert_eq!(sum_7d.by_day.len(), 2);
+        assert_eq!(sum_7d.by_day[0].label, "Today");
+        assert_eq!(sum_7d.by_day[1].label, "5 Days Ago");
+        assert!((sum_7d.profit_div - (2.0 + 1.5 - 0.6)).abs() < 1e-6);
+
+        // 30d window: excludes Nov 1 (47 days ago)
+        let sum_30d = summarize_trades(&all_read, TradeTimeWindow::Days30, "", now);
+        assert_eq!(sum_30d.trade_count, 3);
+
+        // All window: includes all 4 trades
+        let sum_all = summarize_trades(&all_read, TradeTimeWindow::All, "", now);
+        assert_eq!(sum_all.trade_count, 4);
+        assert_eq!(sum_all.by_day.len(), 3);
+        assert_eq!(sum_all.by_day[2].date_key, "2026-11-01");
+        assert_eq!(sum_all.by_day[2].label, "2026-11-01");
+
+        // Search filter matches item name, player, or source
+        let sum_search = summarize_trades(&all_read, TradeTimeWindow::All, "lattice", now);
+        assert_eq!(sum_search.trade_count, 1);
+        assert_eq!(sum_search.by_day[0].trades[0].player, "TraderAlpha");
+
+        let sum_player = summarize_trades(&all_read, TradeTimeWindow::All, "traderbeta", now);
+        assert_eq!(sum_player.trade_count, 1);
+        assert_eq!(sum_player.by_day[0].trades[0].side, TradeSide::Buy);
+
+        // CSV export escapes commas cleanly and leaves no temp files
+        let csv_path = trades_export_csv_path(&tmp.path, league);
+        let exported = export_trades_csv(&csv_path, &all_read).expect("export csv");
+        assert_eq!(exported, 4);
+        let csv_text = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(csv_text.starts_with("id,ts_utc,side,source,player,item_name,"));
+        assert!(csv_text.contains("\"Woe Spur, Lattice Vest\""));
+        assert!(csv_text.contains("\"Ghoul Nail, Iron Ring\""));
+
+        // TradesCache mtime + cooldown check
+        let mut cache = TradesCache::with_cooldown(Duration::from_secs(60));
+        assert!(cache.ensure_loaded(&tmp.path, league, false));
+        assert_eq!(cache.count(), 4);
+        // Idle check hits cooldown -> false
+        assert!(!cache.ensure_loaded(&tmp.path, league, false));
+        // Append 1 more trade and force reload -> picks up 5
+        let t_extra = make_trade(
+            "2026-12-18T16:00:00Z",
+            TradeSide::Sell,
+            TradeSource::Whisper,
+            "TraderGamma",
+            "Breach Ring",
+            1,
+            3.0,
+            "Divine Orb",
+            3.0,
+            Some(18),
+        );
+        assert_eq!(append_trade_records_dedup(&path, &[t_extra]).unwrap(), 1);
+        assert!(cache.ensure_loaded(&tmp.path, league, true));
+        assert_eq!(cache.count(), 5);
     }
 }

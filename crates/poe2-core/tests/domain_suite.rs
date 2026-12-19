@@ -742,3 +742,168 @@ fn settings_scan_key_defaults_to_tilde_and_migrates_legacy_json() {
     assert_eq!(parsed.league.as_deref(), Some("Dawn"));
     assert!(parsed.auto_stash);
 }
+
+#[test]
+fn trade_whisper_parser_pairs_standard_bulk_duration_and_currency_conversion() {
+    use poe2_core::market::{Price, PriceBook};
+    use poe2_core::trades::{
+        TradeWhisperMatcher, convert_price_to_div, is_trade_accepted_line,
+        parse_trade_whisper_line,
+    };
+    use poe2_merchant::trades::{TradeSide, TradeSource};
+
+    let mut book = PriceBook::new("Conquerors of Wraeclast");
+    book.chaos_per_div = 25.0;
+    book.ex_per_div = 120.0;
+    book.by_name.insert(
+        "Orb of Annulment".to_string(),
+        Price {
+            divine: 0.2,
+            exalted: 24.0,
+            chaos: 5.0,
+            listings: Some(100),
+            category: "Currency".to_string(),
+        },
+    );
+
+    // 1) Standard @From sell whisper with guild tag + stash position
+    let w_sell = "2026/12/18 21:42:15 100001 cff945b9 [INFO Client 1234] @From <GUILD> ExileBuyer: Hi, I would like to buy your Woe Spur, Lattice Studded Vest listed for 1 chaos in Conquerors of Wraeclast (stash tab \"Sell\"; position: left 1, top 1)";
+    let parsed_sell = parse_trade_whisper_line(w_sell).expect("parse @From sell whisper");
+    assert_eq!(parsed_sell.side, TradeSide::Sell);
+    assert_eq!(parsed_sell.player, "ExileBuyer");
+    assert_eq!(parsed_sell.item_name, "Woe Spur, Lattice Studded Vest");
+    assert_eq!(parsed_sell.item_qty, 1);
+    assert!((parsed_sell.price_amount - 1.0).abs() < 1e-6);
+    assert_eq!(parsed_sell.price_currency, "chaos");
+    assert_eq!(parsed_sell.league.as_deref(), Some("Conquerors of Wraeclast"));
+
+    // 2) Standard @To buy whisper
+    let w_buy = "2026/12/18 21:43:00 100046 cff945b9 [INFO Client 1234] @To ExileSeller: Hi, I would like to buy your Enfolding Dawn, Pilgrim Vestments listed for 3 chaos in Conquerors of Wraeclast (stash tab \"B\"; position: left 3, top 2)";
+    let parsed_buy = parse_trade_whisper_line(w_buy).expect("parse @To buy whisper");
+    assert_eq!(parsed_buy.side, TradeSide::Buy);
+    assert_eq!(parsed_buy.player, "ExileSeller");
+    assert_eq!(parsed_buy.item_name, "Enfolding Dawn, Pilgrim Vestments");
+    assert!((parsed_buy.price_amount - 3.0).abs() < 1e-6);
+
+    // 3) Bulk exchange whisper
+    let w_bulk = "2026/12/18 21:45:00 100166 cff945b9 [INFO Client 1234] @To BulkTrader: Hi, I'd like to buy your 10 Chaos Orb for my 48 exalted in Conquerors of Wraeclast";
+    let parsed_bulk = parse_trade_whisper_line(w_bulk).expect("parse bulk whisper");
+    assert_eq!(parsed_bulk.side, TradeSide::Buy);
+    assert_eq!(parsed_bulk.player, "BulkTrader");
+    assert_eq!(parsed_bulk.item_qty, 10);
+    assert_eq!(parsed_bulk.item_name, "Chaos Orb");
+    assert!((parsed_bulk.price_amount - 48.0).abs() < 1e-6);
+    assert_eq!(parsed_bulk.price_currency, "exalted");
+
+    // 4) Trade accepted detection rejects spoofed whispers
+    let accept_ok = "2026/12/18 21:42:47 100033 cff945b9 [INFO Client 1234] : Trade accepted.";
+    let accept_spoof = "2026/12/18 21:42:47 100033 cff945b9 [INFO Client 1234] @From Faker: Trade accepted.";
+    assert!(is_trade_accepted_line(accept_ok));
+    assert!(!is_trade_accepted_line(accept_spoof));
+
+    // 5) Stateful pairing & duration calculation
+    let mut matcher = TradeWhisperMatcher::new(Some("Conquerors of Wraeclast"));
+    assert!(matcher.feed_line(w_sell, &book).is_none());
+    let rec1 = matcher
+        .feed_line(accept_ok, &book)
+        .expect("pair sell whisper with accept");
+    assert_eq!(rec1.side, TradeSide::Sell);
+    assert_eq!(rec1.source, TradeSource::Whisper);
+    assert_eq!(rec1.player, "ExileBuyer");
+    assert_eq!(rec1.duration_secs, Some(32));
+    assert_eq!(rec1.price_currency, "Chaos Orb");
+    assert!((rec1.div_value - (1.0 / 25.0)).abs() < 1e-6);
+    assert!((rec1.chaos_per_div_at_time - 25.0).abs() < 1e-6);
+    assert!((rec1.ex_per_div_at_time - 120.0).abs() < 1e-6);
+
+    // Bulk trade pair + exalted conversion (48 ex / 120 ex_per_div = 0.4 div)
+    assert!(matcher.feed_line(w_bulk, &book).is_none());
+    let accept_bulk = "2026/12/18 21:45:42 100208 cff945b9 [INFO Client 1234] : Trade accepted.";
+    let rec_bulk = matcher
+        .feed_line(accept_bulk, &book)
+        .expect("pair bulk whisper");
+    assert_eq!(rec_bulk.side, TradeSide::Buy);
+    assert_eq!(rec_bulk.item_qty, 10);
+    assert_eq!(rec_bulk.item_name, "Chaos Orb");
+    assert_eq!(rec_bulk.duration_secs, Some(42));
+    assert_eq!(rec_bulk.price_currency, "Exalted Orb");
+    assert!((rec_bulk.div_value - 0.4).abs() < 1e-6);
+
+    // Expired whisper (> 10 minutes) does not pair
+    let w_old = "2026/12/18 22:00:00 101000 cff945b9 [INFO Client 1234] @From SlowBuyer: Hi, I would like to buy your Ring listed for 2 divine in Conquerors of Wraeclast";
+    let accept_late = "2026/12/18 22:15:01 101901 cff945b9 [INFO Client 1234] : Trade accepted.";
+    assert!(matcher.feed_line(w_old, &book).is_none());
+    assert!(matcher.feed_line(accept_late, &book).is_none());
+
+    // Wrong league whisper is ignored
+    let w_std = "2026/12/18 22:20:00 102000 cff945b9 [INFO Client 1234] @From StdBuyer: Hi, I would like to buy your Ring listed for 2 divine in Standard";
+    let accept_std = "2026/12/18 22:20:10 102010 cff945b9 [INFO Client 1234] : Trade accepted.";
+    assert!(matcher.feed_line(w_std, &book).is_none());
+    assert!(matcher.feed_line(accept_std, &book).is_none());
+
+    // PriceBook currency lookup for Orb of Annulment
+    let (curr, div_v, _, _) = convert_price_to_div(5.0, "annul", &book);
+    assert_eq!(curr, "Orb of Annulment");
+    assert!((div_v - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn sync_trades_from_client_log_is_idempotent_and_imports_merchant_sales() {
+    use poe2_core::market::PriceBook;
+    use poe2_core::trades::sync_trades_from_client_log;
+    use poe2_merchant::paths::merchant_sales_path;
+    use poe2_merchant::trades::{TradeSide, TradeSource, read_trades};
+
+    let dir = std::env::temp_dir().join(format!("poe2_ledger_trades_sync_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let league = "Conquerors of Wraeclast";
+    let log_path = dir.join("Client.txt");
+    let log_body = "\
+2026/12/18 20:00:00 1000 1 [INFO Client 1] @From BuyerOne: Hi, I would like to buy your Storm Loop, Sapphire Ring listed for 2 divine in Conquerors of Wraeclast (stash tab \"S\"; position: left 1, top 1)
+2026/12/18 20:00:25 1025 1 [INFO Client 1] : Trade accepted.
+2026/12/18 20:05:00 1300 1 [INFO Client 1] @To SellerTwo: Hi, I would like to buy your Headhunter listed for 50 chaos in Conquerors of Wraeclast
+2026/12/18 20:06:10 1370 1 [INFO Client 1] : Trade accepted.
+";
+    std::fs::write(&log_path, log_body).unwrap();
+
+    // Optional Merchant / Ange sales JSONL
+    let ms_path = merchant_sales_path(&dir, league);
+    std::fs::create_dir_all(ms_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &ms_path,
+        r#"{"ts_utc":"2026-12-18T19:00:00Z","item_name":"Sekhema Sandals","price_amount":4.5,"price_currency":"divine","player":"Ange"}"#,
+    )
+    .unwrap();
+
+    let mut book = PriceBook::new(league);
+    book.chaos_per_div = 25.0;
+    book.ex_per_div = 100.0;
+
+    let rep1 = sync_trades_from_client_log(&log_path, league, &dir, &book).expect("first sync");
+    assert_eq!(rep1.matched_trades, 2);
+    assert_eq!(rep1.merchant_imported, 1);
+    assert_eq!(rep1.newly_appended, 3);
+    assert_eq!(rep1.total_trades, 3);
+
+    // Second sync is 100% idempotent
+    let rep2 = sync_trades_from_client_log(&log_path, league, &dir, &book).expect("second sync");
+    assert_eq!(rep2.newly_appended, 0);
+    assert_eq!(rep2.total_trades, 3);
+
+    let all = read_trades(&rep1.trades_path);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        all.iter().filter(|t| t.source == TradeSource::Whisper).count(),
+        2
+    );
+    assert_eq!(
+        all.iter().filter(|t| t.source == TradeSource::Merchant).count(),
+        1
+    );
+    assert_eq!(all.iter().filter(|t| t.side == TradeSide::Sell).count(), 2);
+    assert_eq!(all.iter().filter(|t| t.side == TradeSide::Buy).count(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

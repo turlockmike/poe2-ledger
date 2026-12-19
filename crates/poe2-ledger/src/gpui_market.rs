@@ -36,8 +36,16 @@ const COL_HIST_W: f32 = 186.0;
 const COL_FAV_W: f32 = 44.0;
 const DEFAULT_ROW_LIMIT: usize = 150;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarketSubTab {
+    #[default]
+    Exchange,
+    TradeTracker,
+}
+
 #[derive(Debug)]
 pub struct MarketUiState {
+    pub sub_tab: MarketSubTab,
     pub active_category: MarketCategory,
     pub unit: MarketPriceUnit,
     pub sort_col: MarketSort,
@@ -55,6 +63,7 @@ pub struct MarketUiState {
 impl Default for MarketUiState {
     fn default() -> Self {
         Self {
+            sub_tab: MarketSubTab::Exchange,
             active_category: MarketCategory::Currency,
             unit: MarketPriceUnit::All,
             sort_col: MarketSort::Price,
@@ -368,6 +377,65 @@ impl LedgerApp {
     }
 
     pub(crate) fn render_market_tab(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.ensure_trades_ready();
+        let sub_tab = self.market_ui.sub_tab;
+        let trade_count = self.trades_ui.count();
+        let trades_lbl = format!("Trade Tracker · {trade_count}");
+
+        let sub_tab_bar = poe_card()
+            .py(px(10.0))
+            .px(px(16.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                poe_seg()
+                    .child(
+                        seg_btn(
+                            "mkt-sub-exchange",
+                            "Exchange",
+                            sub_tab == MarketSubTab::Exchange,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.market_ui.sub_tab = MarketSubTab::Exchange;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        seg_btn(
+                            "mkt-sub-trades",
+                            &trades_lbl,
+                            sub_tab == MarketSubTab::TradeTracker,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.market_ui.sub_tab = MarketSubTab::TradeTracker;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(MUTED))
+                    .child(if sub_tab == MarketSubTab::Exchange {
+                        "Live poe.ninja Exchange & Uniques · 100% ad-free"
+                    } else {
+                        "Append-only trades.jsonl ledger · live Client.txt whisper pairing"
+                    }),
+            );
+
+        if sub_tab == MarketSubTab::TradeTracker {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(sub_tab_bar)
+                .child(self.render_trades_view(window, cx));
+        }
+
         self.ensure_market_ready(cx);
 
         let active_cat = self.market_ui.active_category;
@@ -740,13 +808,21 @@ impl LedgerApp {
                     .child(body_rows),
             );
 
-        div()
+        let exchange_body = div()
             .w_full()
             .flex()
             .items_start()
             .gap(px(14.0))
             .child(sidebar)
-            .child(main_panel)
+            .child(main_panel);
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(sub_tab_bar)
+            .child(exchange_body)
     }
 
     fn render_market_sidebar(

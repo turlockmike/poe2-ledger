@@ -3,6 +3,7 @@
 //! diffing, and atomic `state.json` / `runs.jsonl` persistence.
 
 use crate::client_log::{ClientLogTailer, LogEvent};
+use crate::trades::TradeWhisperMatcher;
 use crate::market::PriceBook;
 use crate::models::{
     Catalog, GameConfig, GameView, HudLabel, HudScene, PixelBox, UiMode,
@@ -71,6 +72,9 @@ pub struct OverlayEngine {
     pub state_path: PathBuf,
     pub history_path: PathBuf,
     pub runs_path: PathBuf,
+    pub trades_path: PathBuf,
+    pub trade_matcher: TradeWhisperMatcher,
+    pub trades_logged_count: u64,
     pub stash_history: Vec<StashHistoryPoint>,
     pub state: PlayerState,
     pub run_tracker: MapRunTracker,
@@ -226,6 +230,8 @@ impl OverlayEngine {
             state.league = league.clone();
         }
         let run_tracker = MapRunTracker::new(&runs_path, league.clone());
+        let trades_path = poe2_merchant::paths::trades_path(&base_state_dir, &league);
+        let trade_matcher = TradeWhisperMatcher::new((!league.trim().is_empty()).then_some(league.as_str()));
         let client_log = client_txt.map(ClientLogTailer::new);
         if let Some(ref log) = client_log
             && let Some(ref area) = log.current_area
@@ -259,6 +265,9 @@ impl OverlayEngine {
             state_path,
             history_path,
             runs_path,
+            trades_path,
+            trade_matcher,
+            trades_logged_count: 0,
             stash_history,
             state,
             run_tracker,
@@ -311,6 +320,9 @@ impl OverlayEngine {
         self.state_path = league_dir.join("state.json");
         self.history_path = league_dir.join("history.jsonl");
         self.runs_path = league_dir.join("runs.jsonl");
+        self.trades_path = poe2_merchant::paths::trades_path(&self.base_state_dir, &new_league);
+        self.trade_matcher
+            .set_league_filter((!new_league.trim().is_empty()).then_some(new_league.as_str()));
         self.stash_history = load_stash_history(&self.history_path);
         let prev_zone = self.state.current_zone.clone();
         let mut state = PlayerState::load_or_default(&self.state_path);
@@ -423,6 +435,41 @@ impl OverlayEngine {
                 .run_tracker
                 .active_map_identity()
                 .map(|(n, s)| (n.to_string(), s));
+            if let LogEvent::TradeWhisper(ref whisper) = ev {
+                self.trade_matcher.on_whisper(whisper.clone());
+                continue;
+            }
+            if let LogEvent::TradeAccepted {
+                timestamp,
+                ref raw_line,
+            } = ev
+            {
+                if let Some(record) =
+                    self.trade_matcher
+                        .on_trade_accepted(timestamp, raw_line, &self.price_book)
+                {
+                    match poe2_merchant::trades::append_trade_records_dedup(
+                        &self.trades_path,
+                        std::slice::from_ref(&record),
+                    ) {
+                        Ok(added) if added > 0 => {
+                            self.trades_logged_count = self.trades_logged_count.wrapping_add(1);
+                            tracing::info!(
+                                side = %record.side,
+                                player = %record.player,
+                                item = %record.item_name,
+                                div_value = record.div_value,
+                                "confirmed trade appended to trades.jsonl"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(error = %err, "failed to append confirmed trade");
+                        }
+                    }
+                }
+                continue;
+            }
             if let LogEvent::Area(ref area) = ev {
                 area_changed = true;
                 self.state.current_zone = Some(area.area_name.clone());

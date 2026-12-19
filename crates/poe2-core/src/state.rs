@@ -434,7 +434,9 @@ impl MapRunTracker {
                 }
                 None
             }
-            LogEvent::GameVersion(_) => None,
+            LogEvent::GameVersion(_)
+            | LogEvent::TradeWhisper(_)
+            | LogEvent::TradeAccepted { .. } => None,
             LogEvent::Area(area) => {
                 if area.is_haven {
                     if self.active_area.is_some() {

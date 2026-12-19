@@ -4058,6 +4058,7 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "chrono",
  "clap",
  "poe2-core",
  "poe2-craft-sim",
@@ -4075,6 +4076,7 @@ name = "poe2-merchant"
 version = "2.0.0-alpha.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "serde",
  "serde_json",
 ]

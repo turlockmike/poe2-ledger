@@ -44,6 +44,15 @@ pub const CRAFT_STASH_SHEET_FILENAME: &str = "craft_stash_sheet.json";
 /// Canonical filename for the atomic per-league Craft Stash completed-item sidecar.
 pub const CRAFT_STASH_DONE_FILENAME: &str = "craft_stash_done.json";
 
+/// Canonical filename for the per-league append-only trade ledger (`trades.jsonl`).
+pub const TRADES_FILENAME: &str = "trades.jsonl";
+
+/// Canonical filename for per-league CSV trade exports (`trades_export.csv`).
+pub const TRADES_EXPORT_CSV_FILENAME: &str = "trades_export.csv";
+
+/// Optional per-league completed Merchant / Ange sales JSONL file (`merchant_sales.jsonl`).
+pub const MERCHANT_SALES_FILENAME: &str = "merchant_sales.jsonl";
+
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
 ///
@@ -113,6 +122,26 @@ pub fn craft_stash_sheet_path(root: &Path, league: &str) -> PathBuf {
 /// Path to `craft_stash_done.json` under an explicit application data root.
 pub fn craft_stash_done_path(root: &Path, league: &str) -> PathBuf {
     league_dir_under(root, league).join(CRAFT_STASH_DONE_FILENAME)
+}
+
+/// Path to `trades.jsonl` under an explicit application data root.
+pub fn trades_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(TRADES_FILENAME)
+}
+
+/// Path to `trades.jsonl` inside an already-resolved per-league directory.
+pub fn trades_path_in_league_dir(league_dir: &Path) -> PathBuf {
+    league_dir.join(TRADES_FILENAME)
+}
+
+/// Path to `trades_export.csv` under an explicit application data root.
+pub fn trades_export_csv_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(TRADES_EXPORT_CSV_FILENAME)
+}
+
+/// Path to optional `merchant_sales.jsonl` under an explicit application data root.
+pub fn merchant_sales_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(MERCHANT_SALES_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

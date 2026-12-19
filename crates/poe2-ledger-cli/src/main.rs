@@ -10,6 +10,7 @@ mod featurize;
 mod history;
 mod market_cmd;
 mod merchant;
+mod trades;
 mod train;
 
 use anyhow::Result;
@@ -24,6 +25,7 @@ use featurize::{FeaturizeArgs, run_featurize};
 use history::{HistoryArgs, run_history};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
+use trades::{TradesArgs, run_trades};
 use train::{TrainArgs, run_train};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
@@ -163,6 +165,8 @@ enum Cmd {
     CraftStash(CraftStashArgs),
     /// Inspect live PoE2 Market / Currency Exchange & Unique prices (ad-free poe.ninja browser).
     Market(MarketArgs),
+    /// Inspect per-league Trade Tracker P&L (`trades.jsonl`), scan `Client.txt`, or export CSV.
+    Trades(TradesArgs),
     /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
     Featurize(FeaturizeArgs),
     /// Train the 20-slot strictly-monotonic Histogram GBDT (`POE2TR02`) natively in Rust.
@@ -538,6 +542,11 @@ fn main() -> Result<()> {
         Cmd::Market(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_market(&args, &lg, &state_dir)?;
+            print_output(&out);
+        }
+        Cmd::Trades(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_trades(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
             print_output(&out);
         }
         Cmd::Featurize(args) => {
@@ -1092,6 +1101,54 @@ mod tests {
                 assert!(args.json);
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert_eq!(args.poe2db, Some(PathBuf::from("poe2db_1_0.json")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_trades_args_defaults_and_flags() {
+        let def = Cli::try_parse_from(["pcb", "trades"]).expect("parse pcb trades defaults");
+        match def.cmd {
+            Cmd::Trades(args) => {
+                assert_eq!(args.window, trades::TradeWindowArg::Days30);
+                assert_eq!(args.unit, trades::TradeUnitArg::Div);
+                assert!(args.search.is_none());
+                assert!(args.scan_log.is_none());
+                assert!(args.export_csv.is_none());
+                assert!(args.league.is_none());
+                assert!(!args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let full = Cli::try_parse_from([
+            "pcb",
+            "trades",
+            "--window",
+            "7d",
+            "--unit",
+            "ex",
+            "--search",
+            "ring",
+            "--scan-log",
+            "Client.txt",
+            "--export-csv",
+            "out.csv",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb trades full");
+        match full.cmd {
+            Cmd::Trades(args) => {
+                assert_eq!(args.window, trades::TradeWindowArg::Days7);
+                assert_eq!(args.unit, trades::TradeUnitArg::Ex);
+                assert_eq!(args.search.as_deref(), Some("ring"));
+                assert_eq!(args.scan_log, Some(PathBuf::from("Client.txt")));
+                assert_eq!(args.export_csv, Some(PathBuf::from("out.csv")));
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }

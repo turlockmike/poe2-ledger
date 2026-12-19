@@ -1,5 +1,9 @@
 //! PoE2 `Client.txt` tailer for map/hideout/AFK tracking and Expedition/Logbook boundaries.
 
+use crate::trades::{
+    ParsedTradeWhisper, is_trade_accepted_line, parse_client_log_timestamp,
+    parse_trade_whisper_line,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -16,11 +20,16 @@ pub struct AreaEvent {
     pub is_logbook: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LogEvent {
     Area(AreaEvent),
     GameVersion(String),
     AfkChanged(bool),
+    TradeWhisper(ParsedTradeWhisper),
+    TradeAccepted {
+        timestamp: DateTime<Utc>,
+        raw_line: String,
+    },
 }
 
 pub struct ClientLogTailer {
@@ -105,6 +114,7 @@ impl ClientLogTailer {
                     LogEvent::Area(a) => self.current_area = Some(a.clone()),
                     LogEvent::GameVersion(v) => self.game_version = Some(v.clone()),
                     LogEvent::AfkChanged(afk) => self.is_afk = *afk,
+                    LogEvent::TradeWhisper(_) | LogEvent::TradeAccepted { .. } => {}
                 }
                 events.push(ev);
             }
@@ -126,6 +136,16 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
     }
     if line.contains("AFK mode is now OFF") {
         return Some(LogEvent::AfkChanged(false));
+    }
+    if let Some(whisper) = parse_trade_whisper_line(line) {
+        return Some(LogEvent::TradeWhisper(whisper));
+    }
+    if is_trade_accepted_line(line) {
+        let timestamp = parse_client_log_timestamp(line).unwrap_or_else(Utc::now);
+        return Some(LogEvent::TradeAccepted {
+            timestamp,
+            raw_line: line.trim().to_string(),
+        });
     }
     // `Generating level 82 area "MapMire" with seed 123456789`
     let g_idx = line.find("Generating level ")?;
