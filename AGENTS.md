@@ -45,7 +45,8 @@ target\release\poe2-ledger-cli.exe --data-dir data simulate-hud --league "Standa
 ## Non-Negotiable Rules & Invariants
 
 1. **100% passive:** Never inject keystrokes, mouse clicks, or game memory reads.
-2. **Every fix gets a regression test:** Add tests in `crates/poe2-core/tests/` (`domain_suite.rs`, `stash_parity.rs`, `stack_digits_regression.rs`), `crates/poe2-win`, or `crates/poe2-ledger`.
+2. **Fix-on-Sight Bug Rule:** Whenever you discover ANY bug in the solver, valuator, parser, UI, CLI, or live surface — fix it immediately without waiting to be asked, add a regression test, verify zero warnings (`clippy`) and passing release tests, and report the fix.
+3. **Every fix gets a regression test:** Add tests in `crates/poe2-core/tests/` (`domain_suite.rs`, `stash_parity.rs`, `stack_digits_regression.rs`), `crates/poe2-win`, or `crates/poe2-ledger`.
 3. **Zero WebView2:** Keep the Companion UI 100% native GPUI (`gpui` must keep `features = ["windows-manifest"]` on Windows or launch fails with `0xC0000139`).
 4. **Zero in-map captures:** When `engine.is_in_map()` is true and no HUD scene is active, skip all screen captures and only tail `Client.txt` (`INITIAL_TAIL_BYTES >= 2 MB`, seeding `state.current_zone` on load/attach).
 5. **Preserve vision invariants:** `StackDigitReader` uses `Connectivity::Eight` + capline/baseline alignment + `s <= 1.0`; `find_tooltips_fast` crops BGR before grayscale and stays `<= 980×980`; `overlay.rs` ignores `SC_MINIMIZE` and uses HWND title `poe2-ledger-overlay`.

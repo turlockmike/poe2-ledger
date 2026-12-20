@@ -1491,12 +1491,19 @@ pub fn build_feature_vec_into(
         }
     }
 
-    // Universal item metadata features (28..31): unscaled raw values
+    // Universal item metadata features (28..31): craftability metadata (ilvl, open_p, open_s).
+    // Corrupted / Unique items cannot be crafted, so their craftability metadata is strictly 0.
     if target_len >= N_BASE_FEATURES {
-        let (open_p, open_s) = st.open_ps(meta.slot_id);
-        out[28] = meta.ilvl as f64;
-        out[29] = open_p as f64;
-        out[30] = open_s as f64;
+        if meta.corrupted || st.is_unique() {
+            out[28] = 0.0;
+            out[29] = 0.0;
+            out[30] = 0.0;
+        } else {
+            let (open_p, open_s) = st.open_ps(meta.slot_id);
+            out[28] = meta.ilvl as f64;
+            out[29] = open_p as f64;
+            out[30] = open_s as f64;
+        }
     }
 
     // Dynamic per-slot poe2db_1_0.json mod-family features (31..target_len)

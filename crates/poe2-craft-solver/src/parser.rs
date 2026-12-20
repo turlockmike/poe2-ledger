@@ -3827,13 +3827,16 @@ pub fn build_visual_plan(
             .collect();
         cands.sort_by_key(|x| {
             let tier_neg = -(parse_tier_num(&x.tier, 1) as i16);
+            // Only protect ilvl<=1 crafted chase mods (e.g. Essence of Horror), NOT weak T5 crafted resists
+            // like +9% Chaos Res (i30) — matching `orbs::emit_forgemarks` which picks lowest tier (`tier >= 4`).
+            let protect_crafted_chase = u8::from(x.crafted && x.ilvl <= 1);
             if x.keep {
-                (1u8, 10u8, u8::from(x.crafted), tier_neg, x.val)
+                (1u8, 10u8, protect_crafted_chase, tier_neg, x.val)
             } else {
                 (
                     0u8,
                     visual_dead_rank(x),
-                    u8::from(x.crafted),
+                    protect_crafted_chase,
                     x.val as i16,
                     parse_tier_num(&x.tier, 9) as u16,
                 )
@@ -4227,4 +4230,60 @@ pub fn build_item_warnings(
         ));
     }
     warnings
+}
+
+#[cfg(test)]
+mod target_highlight_tests {
+    use super::*;
+
+    #[test]
+    fn forgemark_target_highlights_t5_crafted_chaos_over_t3_fire_res() {
+        let clip = "\
+Item Class: Boots
+Rarity: Rare
+Dusk Spark
+Sekhema Sandals
+--------
+Energy Shield: 209 (augmented)
+--------
+Requires: Level 80, 108 Int
+--------
+Sockets: S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+95(92-100)% increased Energy Shield
+{ Prefix Modifier \"Virile\" (Tier: 2) — Life }
++127(120-139) to maximum Life
+{ Desecrated Prefix Modifier \"Shining\" (Tier: 7) — Energy Shield }
++15(10-17) to maximum Energy Shield
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++31(31-35)% to Fire Resistance
+{ Suffix Modifier \"of the Lightning\" (Tier: 2) — Elemental, Lightning, Resistance }
++40(36-40)% to Lightning Resistance
+{ Crafted Suffix Modifier \"of Banishment\" (Tier: 5) — Chaos, Resistance }
++9(8-11)% to Chaos Resistance
+";
+        let parsed = parse_poe2_item(clip, &crate::poe2db::Poe2Db::empty()).expect("parse Dusk Spark");
+        let (_root, meta) = state_from_parsed(&parsed);
+        let raw_lines = vec![RawRankedLine {
+            action: "Bloodvial of Eldra".into(),
+            kind: "ELDRA".into(),
+            cost_d: 0.3,
+            ev_d: 1.0,
+            floor_ev_d: Some(0.5),
+            gain_d: 0.7,
+            exp_total_spend_d: Some(0.3),
+            std_d: Some(0.2),
+            outcomes: Vec::new(),
+        }];
+        let (_slots, ranked) = build_visual_plan(&parsed, &meta, &raw_lines, 23.0, 2.0);
+        assert_eq!(ranked.len(), 1);
+        assert!(
+            ranked[0].target_mod_text.contains("Chaos") && ranked[0].target_mod_text.contains("T5"),
+            "Bloodvial target highlight must pick T5 Crafted +9% Chaos Res (matching orbs::emit_forgemarks), got: {}",
+            ranked[0].target_mod_text
+        );
+    }
 }

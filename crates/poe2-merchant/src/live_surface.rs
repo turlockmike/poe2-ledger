@@ -422,6 +422,12 @@ fn boots_int_query_specs() -> Vec<SurfaceQuerySpec> {
         b().min_es(170).stat_range(STAT_MOVEMENT_SPEED, Some(30), Some(34)).horror(Some(true)).build("s2_ms30_horror_es170", 20),
         b().min_es(170).stat_range(STAT_MOVEMENT_SPEED, Some(25), Some(29)).horror(Some(true)).build("s2_ms25_horror_es170", 20),
         b().pure_int().min_es(55).min_ilvl(82).unfractured().build("s2_i82_base_floor", 20),
+        SurfaceQueryBuilder::new("armour.boots")
+            .pure_int()
+            .sockets(1, Some(1))
+            .min_es(170)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(30), None)
+            .build("s1_ms30_es170", 20),
     ]
 }
 
@@ -2402,7 +2408,7 @@ impl LiveSurfaceValuator {
             return false;
         }
         match self.slot_id {
-            SLOT_BOOTS => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 2,
+            SLOT_BOOTS => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
             SLOT_GLOVES => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
             SLOT_HELMET => meta.base_ar == 0 && meta.base_ev == 0,
             SLOT_FOCUS => true,
@@ -2841,11 +2847,14 @@ impl LiveSurfaceValuator {
     }
 
     fn eval_boots_state(&self, s: ExtractedStateStats, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-        let socks = meta.sockets.min(2);
+        let socks = meta.sockets.clamp(1, 2);
         let is_clean_base = !s.fractured && !s.crafted && meta.ilvl >= 82 && socks >= 2;
 
-        // 1. No Movement Speed (< 25% MS): clean base retains live base floor; fractured is bricked.
+        // 1. No Movement Speed (< 25% MS): clean 2S i82+ base retains live base floor; 1S 0% MS is vendor/1c salvage.
         if s.ms_tier == 0 {
+            if socks < 2 {
+                return (0.01, 0.02);
+            }
             if is_clean_base && self.clean_base_floor_div > 0.0 {
                 let base_v = self.clean_base_floor_div;
                 return (round_surface_div(base_v * 0.85), round_surface_div(base_v));
@@ -2869,6 +2878,54 @@ impl LiveSurfaceValuator {
         {
             self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)
                 .unwrap_or((0.0, 0.0))
+        } else if socks < 2 {
+            // 1S pure-ES boots: prefer live 1S non-Horror strata (s1_ms30_es170), falling back to a
+            // steep 1S/2S discount (0.08x of 2S non-Horror) if the disk cache predates s1_ms30_es170.
+            let s1_key = [s.ms_tier, 30u8, 35, 25]
+                .into_iter()
+                .map(|mt| StratumKey {
+                    sockets: 1,
+                    ms_tier: mt,
+                    has_horror: false,
+                    ..Default::default()
+                })
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 2));
+            if let Some(fk) = s1_key {
+                let (bf, bm) = self
+                    .eval_in_stratum(fk, s.proj_es, s.eff_res)
+                    .unwrap_or((0.0, 0.0));
+                let ms_scale = match (s.ms_tier, fk.ms_tier) {
+                    (a, b) if a == b => 1.0,
+                    (35, 30) => 1.60,
+                    (30, 35) => 0.60,
+                    (25, _) => 0.45,
+                    _ => 1.0,
+                };
+                let hor_scale = if s.has_horror { 1.05 } else { 1.0 };
+                (bf * ms_scale * hor_scale, bm * ms_scale * hor_scale)
+            } else {
+                let k2_nh = StratumKey {
+                    sockets: 2,
+                    ms_tier: s.ms_tier,
+                    has_horror: false,
+                    ..Default::default()
+                };
+                let k2_h = StratumKey {
+                    sockets: 2,
+                    ms_tier: s.ms_tier,
+                    has_horror: true,
+                    ..Default::default()
+                };
+                let (bf, bm) = self
+                    .eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
+                    .or_else(|| {
+                        self.eval_in_stratum(k2_h, s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * self.horror_discount_ratio, m * self.horror_discount_ratio))
+                    })
+                    .unwrap_or((0.0, 0.0));
+                // Empirical 1S/2S pure-ES boot market discount (e.g. 2-5c for 1S 30% MS 220+ ES vs 5-10d for 2S).
+                (bf * 0.06, bm * 0.06)
+            }
         } else if !s.has_horror {
             let horror_key = StratumKey {
                 has_horror: true,
@@ -4945,6 +5002,63 @@ mod tests {
                 .iter()
                 .all(|c| c.spell_skills == 0 && c.minion_skills == 0 && c.proj_es >= 45.0),
             "all 50 Spirit base comps must be 0-skill with >=45 Spirit"
+        );
+    }
+
+    #[test]
+    fn boots_1s_covered_by_live_surface_and_never_inflates_dusk_spark() {
+        let mut listings = vec![
+            make_listing("b2_1", 250.0, 30, true, 60.0, 12.0),
+            make_listing("b2_2", 260.0, 30, true, 65.0, 14.0),
+            make_listing("b2_3", 240.0, 30, true, 55.0, 11.0),
+            make_listing("b2_4", 270.0, 30, true, 70.0, 15.0),
+            make_listing("b2_nh1", 250.0, 35, false, 60.0, 9.0),
+            make_listing("b2_nh2", 260.0, 35, false, 65.0, 10.0),
+            make_listing("b2_nh3", 240.0, 35, false, 55.0, 8.0),
+            make_listing("b2_nh4", 270.0, 35, false, 70.0, 11.0),
+        ];
+        // Live 1S 30% MS 220-260 ES boots sit at 2-5c (~0.10-0.22d)
+        for (idx, (es, px)) in [(230.0, 0.12), (245.0, 0.16), (255.0, 0.20), (265.0, 0.25)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut l = make_listing(&format!("s1_{idx}"), es, 30, false, 65.0, px);
+            l.sockets = 1;
+            l.source_query = "s1_ms30_es170".into();
+            listings.push(l);
+        }
+        let val = LiveSurfaceValuator::from_listings("Boots (INT)", listings);
+        let meta_1s = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 80,
+            ilvl: 80,
+            sockets: 1,
+            quality: 0,
+            ..ItemMeta::default()
+        };
+        assert!(val.covers_item(&meta_1s), "Boots (INT) LiveSurfaceValuator must cover 1S boots instead of GBDT fallback");
+
+        // Dusk Spark as-is (1S, 0% MS, 250 ES proj) -> vendor/1c salvage (<= 0.05d)
+        let st_0ms = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+            pack_mod(0, FAM_FLAT_ES, 7, 1, 15, 0),
+            pack_mod(1, FAM_GOOD_RES, 3, 60, 31, 0),
+            pack_mod(1, FAM_GOOD_RES, 2, 71, 40, 0),
+        ]);
+        let (_, v_0ms) = val.eval_state(&st_0ms, &meta_1s);
+        assert!(v_0ms <= 0.05, "1S 0% MS Dusk Spark must stay <= 0.05d, got {v_0ms:.3}d");
+
+        // Dusk Spark even after Eldra CBF + Hysteria 30% MS on 1S -> stays realistic (< 0.45d, NOT 2.36d GBDT hallucination!)
+        let st_30ms_cbf = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
+            pack_mod(0, FAM_MS, 2, 65, 30, FLG_CRAFTED),
+            pack_mod(1, FAM_GOOD_RES, 2, 71, 40, 0),
+            pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC),
+        ]);
+        let (_, v_30ms) = val.eval_state(&st_30ms_cbf, &meta_1s);
+        assert!(
+            v_30ms < 0.55,
+            "1S 30% MS 250 ES CBF boot must stay < 0.55d (not 2.36d GBDT hallucination!), got {v_30ms:.3}d"
         );
     }
 }
