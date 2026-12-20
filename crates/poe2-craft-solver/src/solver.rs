@@ -2681,11 +2681,6 @@ impl<'a> ExpectimaxEngine<'a> {
             if trans.is_empty() {
                 continue;
             }
-            if d >= 3 && trans.len() > 6 {
-                prune_states_top_k(&mut trans, 6);
-            } else if d >= 2 && trans.len() > 8 {
-                prune_states_top_k(&mut trans, 8);
-            }
             let next_d = d - 1;
             let mut ev = -act.cost_d;
             if next_d == 0 {
@@ -2698,8 +2693,29 @@ impl<'a> ExpectimaxEngine<'a> {
                     }
                 }
             } else {
-                for &(pr, ns) in &trans {
-                    let (sv, _) = self.solve(ns, next_d);
+                // Keep exact probabilities across ALL outcomes: recurse into the top-K highest-leverage
+                // branches and value the remaining tail at exact terminal `eval_q50` (never renormalizing
+                // surviving probabilities to 1.0, which distorts EV and breaks Bellman monotonicity!).
+                let max_rec = if d >= 3 {
+                    6
+                } else if d >= 2 {
+                    8
+                } else {
+                    trans.len()
+                };
+                if trans.len() > max_rec {
+                    trans.sort_by(|a, b| {
+                        b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal)
+                    });
+                }
+                for (i, &(pr, ns)) in trans.iter().enumerate() {
+                    let sv = if i < max_rec {
+                        self.solve(ns, next_d).0
+                    } else if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                        self.solve(ns, 0).0
+                    } else {
+                        self.eval_q50(&ns)
+                    };
                     ev += pr * sv;
                 }
             }

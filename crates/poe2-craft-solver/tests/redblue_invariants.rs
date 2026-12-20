@@ -3705,3 +3705,190 @@ fn red_team_round1_fixes_collarbone_omen_merged_runes_annul_bloodvials_and_ilvl(
         );
     }
 }
+
+#[test]
+fn inv_13_exhaustive_poe2db_mod_classification_audit() {
+    let Some((_, dp)) = find_live_artifacts() else {
+        return;
+    };
+    let raw = std::fs::read_to_string(&dp).expect("read live poe2db_1_0.json");
+    let v: serde_json::Value = serde_json::from_str(&raw).expect("parse poe2db_1_0.json");
+    let Some(obj) = v.as_object() else {
+        panic!("poe2db_1_0.json root must be object");
+    };
+
+    const OFFENSIVE_FAMS: &[&str] = &[
+        "AttackSpeed",
+        "CastSpeed",
+        "SpellDmg",
+        "PhysPct",
+        "CritChance",
+        "CritMulti",
+        "FlatAtkDmg",
+        "FlatEleDmg",
+        "BowProjDmg",
+    ];
+    const PLAYER_DEF_FAMS: &[&str] = &[
+        "Good_Res",
+        "Good_Res_T1",
+        "Good_ChaosRes",
+        "Good_Life",
+        "Good_Mana",
+        "BaseLocalDefences",
+        "DefencesPercent",
+    ];
+
+    let mut violations: Vec<String> = Vec::new();
+    let mut checked = 0usize;
+
+    for (slot_key, slot_val) in obj {
+        let Some(slot_obj) = slot_val.as_object() else {
+            continue;
+        };
+        // Collect (side, raw_fam, mod_text) across ALL sections in poe2db_1_0.json
+        let mut entries: Vec<(u8, &str, &str)> = Vec::new();
+        for (sec, side) in [
+            ("prefix", 0u8),
+            ("suffix", 1u8),
+            ("desecrated_prefix", 0u8),
+            ("desecrated_suffix", 1u8),
+        ] {
+            if let Some(arr) = slot_obj.get(sec).and_then(|x| x.as_array()) {
+                for fam in arr {
+                    let rf = fam.get("family").and_then(|x| x.as_str()).unwrap_or("");
+                    if let Some(tiers) = fam.get("tiers").and_then(|x| x.as_array()) {
+                        for t in tiers {
+                            if let Some(s) = t.get("str").and_then(|x| x.as_str()) {
+                                entries.push((side, rf, s));
+                            }
+                        }
+                    } else if let Some(s) = fam.get("str").and_then(|x| x.as_str()) {
+                        entries.push((side, rf, s));
+                    }
+                }
+            }
+        }
+        for sec in ["essence", "perfect_essence", "bloodmark", "breach"] {
+            if let Some(arr) = slot_obj.get(sec).and_then(|x| x.as_array()) {
+                for m in arr {
+                    let side = if m.get("gen").and_then(|x| x.as_str()) == Some("prefix") {
+                        0u8
+                    } else {
+                        1u8
+                    };
+                    let rf = m.get("family").and_then(|x| x.as_str()).unwrap_or("");
+                    if let Some(s) = m.get("str").and_then(|x| x.as_str()) {
+                        entries.push((side, rf, s));
+                    }
+                }
+            }
+        }
+
+        for (side, rf, text) in entries {
+            checked += 1;
+            let low = text.to_ascii_lowercase();
+            let (cfam, _) = poe2_craft_solver::parser::classify_universal_mod(
+                side, &low, rf, 1, 20, slot_key,
+            );
+            // Rule 1: Runic Ward / "while missing" conditional mods must NEVER map to unconditional offense
+            if (low.contains("runic ward") || low.contains("while missing") || low.contains("while you are missing"))
+                && OFFENSIVE_FAMS.contains(&cfam)
+            {
+                violations.push(format!("[RunicWard] {slot_key} ({rf}) -> {cfam}: {text}"));
+            }
+            // Rule 2: Defensive "hits against you" / "reduced critical" / "damage taken" must NEVER map to offense
+            if (low.contains("hits against you") || low.contains("reduced critical") || low.contains("damage taken"))
+                && OFFENSIVE_FAMS.contains(&cfam)
+            {
+                violations.push(format!("[DefensiveCrit] {slot_key} ({rf}) -> {cfam}: {text}"));
+            }
+            // Rule 3: Totem / Companion / Ballista mods must NEVER map to player AttackSpeed/CastSpeed/MS
+            if (low.contains("totem") || low.contains("companion") || low.contains("ballista"))
+                && matches!(cfam, "AttackSpeed" | "CastSpeed" | "MovementVelocity")
+            {
+                violations.push(format!("[TotemCompanion] {slot_key} ({rf}) -> {cfam}: {text}"));
+            }
+            // Rule 4: Minion-only mods must NEVER leak into player resistances/life/mana/ES
+            if low.contains("minion") && PLAYER_DEF_FAMS.contains(&cfam) {
+                violations.push(format!("[MinionLeak] {slot_key} ({rf}) -> {cfam}: {text}"));
+            }
+            // Rule 5: Negative "reduced ..." mods must NEVER map to positive AttackSpeed/CastSpeed/Crit/MS/Rarity
+            if low.contains("reduced ")
+                && matches!(
+                    cfam,
+                    "AttackSpeed" | "CastSpeed" | "CritChance" | "CritMulti" | "MovementVelocity" | "Good_Rarity"
+                )
+            {
+                violations.push(format!("[ReducedPositive] {slot_key} ({rf}) -> {cfam}: {text}"));
+            }
+        }
+    }
+
+    assert!(checked > 1000, "Expected to audit >1000 poe2db mods, checked {checked}");
+    assert!(
+        violations.is_empty(),
+        "Exhaustive poe2db_1_0.json mod-classification audit found {} violation(s):\n{}",
+        violations.len(),
+        violations.iter().take(25).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn inv_14_bellman_monotonicity_and_forgemark_tier_dominance() {
+    let Some((gp, dp)) = find_live_artifacts() else {
+        return;
+    };
+    let mut eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+    eng.set_prices(SolverPrices::test_fixture());
+
+    let sorrow_nails = concat!(
+        "Item Class: Gloves\nRarity: Rare\nSorrow Nails\nAdherent Cuffs\n--------\n",
+        "Armour: 213 (augmented)\nEnergy Shield: 65 (augmented)\n--------\n",
+        "Sockets: S S\nItem Level: 81\n--------\n",
+        "{ Prefix Modifier \"Inspired\" (Tier: 1) — Armour, Energy Shield }\n97(92-100)% increased Armour and Energy Shield\n",
+        "{ Prefix Modifier \"Sparking\" (Tier: 5) — Damage, Elemental, Lightning, Attack }\nAdds 1 to 32(28-32) Lightning damage to Attacks\n",
+        "{ Prefix Modifier \"Blessed\" (Tier: 4) — Armour, Energy Shield }\n+10(9-16) to Armour\n+6(5-8) to maximum Energy Shield\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 2) — Elemental, Fire, Resistance }\n+39(36-40)% to Fire Resistance\n",
+        "{ Desecrated Suffix Modifier \"of the Yeti\" (Tier: 5) — Elemental, Cold, Resistance }\n+21(21-25)% to Cold Resistance\n",
+        "{ Suffix Modifier \"of the Maelstrom\" (Tier: 3) — Elemental, Lightning, Resistance }\n+33(31-35)% to Lightning Resistance\n",
+    );
+
+    let r1 = eng.solve_item(sorrow_nails, 1, false).expect("d=1");
+    let r2 = eng.solve_item(sorrow_nails, 2, false).expect("d=2");
+    let r3 = eng.solve_item(sorrow_nails, 3, false).expect("d=3");
+
+    // 1. Bellman monotonicity: increasing depth MUST NOT reduce EV for any shared root action
+    for (label, lo, hi) in [("d1->d2", &r1, &r2), ("d2->d3", &r2, &r3)] {
+        for a in &lo.ranked_lines {
+            if let Some(b) = hi.ranked_lines.iter().find(|x| x.action == a.action) {
+                assert!(
+                    b.ev_d + 0.02 >= a.ev_d,
+                    "Bellman monotonicity violated ({label}) on '{}': ev dropped {:.3}d -> {:.3}d",
+                    a.action,
+                    a.ev_d,
+                    b.ev_d
+                );
+            }
+        }
+    }
+
+    // 2. Forgemark tier dominance: Incurable Hide (i35+) gross EV MUST be >= Scarlet Hide (i1+) gross EV
+    for (d_lbl, rep) in [("d1", &r1), ("d2", &r2), ("d3", &r3)] {
+        let h1 = rep.ranked_lines.iter().find(|x| x.kind == "HIDE_1");
+        let h35 = rep.ranked_lines.iter().find(|x| x.kind == "HIDE_35");
+        if let (Some(s1), Some(s35)) = (h1, h35) {
+            let gross1 = s1.ev_d + s1.cost_d;
+            let gross35 = s35.ev_d + s35.cost_d;
+            assert!(
+                gross35 + 0.05 >= gross1,
+                "Forgemark tier dominance violated ({d_lbl}): HIDE_35 gross={gross35:.3}d < HIDE_1 gross={gross1:.3}d"
+            );
+        }
+    }
+
+    // 3. Adaptive Alloy (Runic Ward conditional) MUST NEVER appear as a recommended move on Sorrow Nails
+    assert!(
+        !r3.ranked_lines.iter().any(|x| x.action.contains("Adaptive Alloy")),
+        "Adaptive Alloy (while missing Runic Ward) must not be ranked as unconditional Attack Speed"
+    );
+}

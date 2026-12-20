@@ -1249,7 +1249,7 @@ pub fn classify_universal_mod(
         if is_spell_ele_dmg_line(low) {
             return ("SpellDmg", val);
         }
-        if low.contains("gain ") && low.contains("damage as extra") {
+        if low.contains("gain ") && low.contains("damage as extra") && !low.contains("runic ward") {
             return ("SpellDmg", ((val as f64) * 1.5).round() as u16);
         }
         if is_bow_proj_minion_dmg_line(low) {
@@ -1315,10 +1315,12 @@ pub fn classify_universal_mod(
         return ("CastSpeed", val);
     }
     let first_part = low.split(" + ").next().unwrap_or(low);
-    if first_part.contains("increased attack speed") && !first_part.contains("companion") {
+    if first_part.contains("increased attack speed")
+        && !contains_any(first_part, &["companion", "runic ward"])
+    {
         return ("AttackSpeed", val);
     }
-    if !low.contains("minion") {
+    if !low.contains("minion") && !contains_any(low, &["against you", "reduced critical"]) {
         if low.contains("critical hit chance") || low.contains("critical strike chance") {
             return ("CritChance", val);
         }
@@ -2484,7 +2486,7 @@ const EXTRA_SIMPLE_RULES: &[(&str, &[&str], usize, f64)] = &[
     ("increased spirit", &["reservation"], 5, 1.2),
     ("increased rarity of items", &[], 12, 1.0),
     ("increased cast speed", &[], 7, 1.0),
-    ("increased attack speed", &["companion"], 8, 1.0),
+    ("increased attack speed", &["companion", "runic ward"], 8, 1.0),
     ("increased physical damage", &[], 19, 1.0),
     ("increased maximum energy shield", &[], 0, 1.0),
 ];
@@ -2657,6 +2659,7 @@ fn accumulate_extra_line(
         }
         if low.contains("gain ")
             && low.contains("damage as extra")
+            && !low.contains("runic ward")
             && !(slot_id == SLOT_STAFF && is_rune)
         {
             extra[18] += 1.5 * v;
@@ -2696,7 +2699,7 @@ fn accumulate_extra_line(
         {
             extra[if slot_id == SLOT_JEWEL && low.contains("minion") { 14 } else { 21 }] += v;
         }
-        if !low.contains("minion") {
+        if !low.contains("minion") && !contains_any(&low, &["against you", "reduced critical"]) {
             if contains_any(&low, INC_CRIT_CHANCE_NEEDLES) {
                 extra[22] += v;
             }
@@ -4284,6 +4287,56 @@ Item Level: 80
             ranked[0].target_mod_text.contains("Chaos") && ranked[0].target_mod_text.contains("T5"),
             "Bloodvial target highlight must pick T5 Crafted +9% Chaos Res (matching orbs::emit_forgemarks), got: {}",
             ranked[0].target_mod_text
+        );
+    }
+
+    #[test]
+    fn conditional_alloy_and_defensive_crit_essence_never_inflate_offensive_features() {
+        // Adaptive Alloy (Gloves) — conditional Runic Ward Attack Speed must NOT map to unconditional AttackSpeed
+        let (fam_as, _) = classify_universal_mod(
+            1,
+            "(10—15)% increased attack speed while missing runic ward",
+            "IncreasedAttackSpeed",
+            1,
+            13,
+            "Gloves (STR/INT)",
+        );
+        assert_eq!(fam_as, "Dead_S", "Adaptive Alloy Runic Ward AS must not map to AttackSpeed");
+
+        // Adaptive Alloy (Weapon/Prefix) — conditional Runic Ward Extra Fire must NOT map to SpellDmg
+        let (fam_ef, _) = classify_universal_mod(
+            0,
+            "gain (21—26)% of damage as extra fire damage while you are missing runic ward",
+            "FireDamage",
+            1,
+            24,
+            "Wand",
+        );
+        assert_eq!(fam_ef, "Dead_P", "Adaptive Alloy Runic Ward extra fire must not map to SpellDmg");
+
+        // Perfect Essence of Seeking (Armour) — defensive reduced crit dmg taken must NOT map to offensive CritMulti
+        let (fam_cm, _) = classify_universal_mod(
+            1,
+            "hits against you have (40—50)% reduced critical damage bonus",
+            "ReducedExtraDamageFromCriticals",
+            1,
+            45,
+            "Body Armour (INT)",
+        );
+        assert_eq!(fam_cm, "Dead_S", "Essence of Seeking defensive crit reduction must not map to CritMulti");
+
+        // Genuine unconditional mods MUST still classify normally
+        assert_eq!(
+            classify_universal_mod(1, "13% increased attack speed", "IncreasedAttackSpeed", 1, 13, "Gloves (STR/INT)").0,
+            "AttackSpeed"
+        );
+        assert_eq!(
+            classify_universal_mod(0, "gain 15% of damage as extra cold damage", "ExtraCold", 1, 15, "Wand").0,
+            "SpellDmg"
+        );
+        assert_eq!(
+            classify_universal_mod(1, "+35% to critical damage bonus", "CriticalStrikeMultiplier", 1, 35, "Gloves (STR/INT)").0,
+            "CritMulti"
         );
     }
 }
