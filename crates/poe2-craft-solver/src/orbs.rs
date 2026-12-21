@@ -20,8 +20,8 @@ use crate::solver::{
     ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_ECHO, ACT_UNVEIL_FM,
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
     ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS, ModPools,
-    SlotCapabilities, SolverPrices, add_trans, describe_mod_token, prune_states_top_k,
-    resolve_caps,
+    SlotCapabilities, SolverPrices, add_trans, coalesce_trans, describe_mod_token,
+    prune_states_top_k, resolve_caps,
 };
 use crate::state::{
     CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DESEC_RES_T1, FAM_DESEC_S,
@@ -568,8 +568,9 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
 
 /// Add ONE random modifier from `pools` onto `base` according to `side`, `min_ilvl`, optional `catalyst_bit`,
 /// and `fractured` flag, scaling all emitted probabilities by `prob_scale`.
+/// When `dedup_linear` is false, entries are pushed directly (caller MUST call `coalesce_trans(out)`).
 #[allow(clippy::too_many_arguments)]
-fn roll_one_mod_into(
+fn roll_one_mod_raw_into(
     base: &CraftState,
     meta: &ItemMeta,
     pools: &ModPools,
@@ -578,10 +579,19 @@ fn roll_one_mod_into(
     fractured: bool,
     catalyst_bit: u16,
     prob_scale: f64,
+    dedup_linear: bool,
     pbuf: &mut Vec<(f64, u64)>,
     pbuf2: &mut Vec<(f64, u64)>,
     out: &mut Vec<(f64, CraftState)>,
 ) {
+    #[inline]
+    fn push_one(out: &mut Vec<(f64, CraftState)>, p: f64, ns: CraftState, dedup_linear: bool) {
+        if dedup_linear {
+            add_trans(out, p, ns);
+        } else if p > 1e-12 {
+            out.push((p, ns));
+        }
+    }
     match side {
         SideFilter::Prefix => {
             let blk = base.prefix_blocked_mask();
@@ -591,7 +601,7 @@ fn roll_one_mod_into(
                 pools.prefix_outcomes(min_ilvl, blk, fractured, pbuf);
             }
             for &(pr, tok) in pbuf.iter() {
-                add_trans(out, prob_scale * pr, base.with_added(tok));
+                push_one(out, prob_scale * pr, base.with_added(tok), dedup_linear);
             }
         }
         SideFilter::Suffix => {
@@ -602,7 +612,7 @@ fn roll_one_mod_into(
                 pools.suffix_outcomes(min_ilvl, sblk, fractured, pbuf);
             }
             for &(pr, tok) in pbuf.iter() {
-                add_trans(out, prob_scale * pr, base.with_added(tok));
+                push_one(out, prob_scale * pr, base.with_added(tok), dedup_linear);
             }
         }
         SideFilter::Any => {
@@ -643,16 +653,56 @@ fn roll_one_mod_into(
             };
             if p_share > 0.0 {
                 for &(pr, tok) in pbuf.iter() {
-                    add_trans(out, prob_scale * p_share * pr, base.with_added(tok));
+                    push_one(
+                        out,
+                        prob_scale * p_share * pr,
+                        base.with_added(tok),
+                        dedup_linear,
+                    );
                 }
             }
             if 1.0 - p_share > 0.0 {
                 for &(pr, tok) in pbuf2.iter() {
-                    add_trans(out, prob_scale * (1.0 - p_share) * pr, base.with_added(tok));
+                    push_one(
+                        out,
+                        prob_scale * (1.0 - p_share) * pr,
+                        base.with_added(tok),
+                        dedup_linear,
+                    );
                 }
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn roll_one_mod_into(
+    base: &CraftState,
+    meta: &ItemMeta,
+    pools: &ModPools,
+    side: SideFilter,
+    min_ilvl: u8,
+    fractured: bool,
+    catalyst_bit: u16,
+    prob_scale: f64,
+    pbuf: &mut Vec<(f64, u64)>,
+    pbuf2: &mut Vec<(f64, u64)>,
+    out: &mut Vec<(f64, CraftState)>,
+) {
+    roll_one_mod_raw_into(
+        base,
+        meta,
+        pools,
+        side,
+        min_ilvl,
+        fractured,
+        catalyst_bit,
+        prob_scale,
+        true,
+        pbuf,
+        pbuf2,
+        out,
+    );
 }
 
 // =========================================================================
@@ -743,18 +793,27 @@ pub fn apply_orb_op(
                 .and_then(|ci| CATALYST_SPECS.get(ci))
                 .map_or(0, |&(b, _)| b);
             if count <= 1 {
-                roll_one_mod_into(
-                    st, meta, pools, side, min_i, false, cat_bit, 1.0, pbuf, pbuf2, out,
+                roll_one_mod_raw_into(
+                    st, meta, pools, side, min_i, false, cat_bit, 1.0, false, pbuf, pbuf2, out,
                 );
+                coalesce_trans(out);
             } else {
-                let mut step1 = Vec::with_capacity(28);
-                roll_one_mod_into(
-                    st, meta, pools, side, min_i, false, cat_bit, 1.0, pbuf, pbuf2, &mut step1,
+                let mut step1 = Vec::with_capacity(32);
+                roll_one_mod_raw_into(
+                    st, meta, pools, side, min_i, false, cat_bit, 1.0, false, pbuf, pbuf2, &mut step1,
                 );
+                coalesce_trans(&mut step1);
+                if step1.len() > 24 {
+                    prune_states_top_k(&mut step1, 24);
+                }
                 for &(pr1, ns1) in &step1 {
-                    roll_one_mod_into(
-                        &ns1, meta, pools, side, min_i, false, cat_bit, pr1, pbuf, pbuf2, out,
+                    roll_one_mod_raw_into(
+                        &ns1, meta, pools, side, min_i, false, cat_bit, pr1, false, pbuf, pbuf2, out,
                     );
+                }
+                coalesce_trans(out);
+                if out.len() > 28 {
+                    prune_states_top_k(out, 28);
                 }
             }
         }
@@ -770,7 +829,7 @@ pub fn apply_orb_op(
             let p_rem = 1.0 / (cnt as f64);
             for &idx in idxs.iter().take(cnt) {
                 let tmp = st.with_removed(idx);
-                roll_one_mod_into(
+                roll_one_mod_raw_into(
                     &tmp,
                     meta,
                     pools,
@@ -779,12 +838,14 @@ pub fn apply_orb_op(
                     false,
                     0,
                     p_rem,
+                    false,
                     pbuf,
                     pbuf2,
                     out,
                 );
             }
-            if matches!(remove, RemoveSelector::AnyUnfrac(SideFilter::Any)) && out.len() > 28 {
+            coalesce_trans(out);
+            if out.len() > 28 {
                 prune_states_top_k(out, 28);
             }
         }

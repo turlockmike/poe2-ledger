@@ -3580,6 +3580,10 @@ impl LeafValuator for LiveSurfaceValuator {
         }
     }
 
+    fn uses_flags_in_eval(&self) -> bool {
+        true
+    }
+
     fn label(&self) -> &str {
         "Live Trade2 Surface"
     }

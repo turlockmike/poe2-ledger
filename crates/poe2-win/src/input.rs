@@ -11,6 +11,20 @@ pub fn read_clipboard_text() -> Option<String> {
     cb.get_text().ok()
 }
 
+/// Non-blocking OS clipboard change counter (zero `OpenClipboard` lock contention).
+/// Increments every time any application writes to the clipboard, allowing `Ctrl+C` handlers
+/// to detect when PoE2 has finished writing the item text within ~3–10ms instead of sleeping 45ms.
+pub fn clipboard_sequence_number() -> u32 {
+    #[cfg(windows)]
+    unsafe {
+        windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 /// Configurable manual screen-scan hotkey (default `~` / `VK_OEM_3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScanKey {

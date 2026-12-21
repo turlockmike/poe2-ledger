@@ -275,14 +275,43 @@ pub struct TreeNode {
     pub feat: u16,
 }
 
+/// Compact 16-byte L2-cache-friendly tree node (`4` nodes per 64-byte cache line) for slots with `<= 65535` nodes.
+#[derive(Clone, Copy, Debug)]
+pub struct CompactNode {
+    pub val_or_thr: f64,
+    pub left: u16,
+    pub right: u16,
+    pub feat: u16,
+    pub is_leaf: u8,
+    pub _pad: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct SingleGbdt {
     pub baseline: f64,
     pub tree_offsets: Vec<u32>,
     pub nodes: Vec<TreeNode>,
+    pub compact_nodes: Vec<CompactNode>,
 }
 
 impl SingleGbdt {
+    pub fn build_compact_nodes(nodes: &[TreeNode]) -> Vec<CompactNode> {
+        if nodes.len() > u16::MAX as usize {
+            return Vec::new();
+        }
+        nodes
+            .iter()
+            .map(|nd| CompactNode {
+                val_or_thr: nd.val_or_thr,
+                left: nd.left as u16,
+                right: nd.right as u16,
+                feat: nd.feat,
+                is_leaf: nd.is_leaf,
+                _pad: 0,
+            })
+            .collect()
+    }
+
     /// Fuse `K` bagged GBDTs into one flat `SingleGbdt` whose `predict_log(x)` equals the exact
     /// arithmetic average of all `K` models (matching `eval_model.py::export_trees_binary`).
     pub fn fuse_bagged(models: &[SingleGbdt]) -> Self {
@@ -291,6 +320,7 @@ impl SingleGbdt {
                 baseline: 0.0,
                 tree_offsets: Vec::new(),
                 nodes: Vec::new(),
+                compact_nodes: Vec::new(),
             };
         }
         let scale = 1.0 / (models.len() as f64);
@@ -324,10 +354,12 @@ impl SingleGbdt {
                 }
             }
         }
+        let compact_nodes = Self::build_compact_nodes(&nodes);
         Self {
             baseline,
             tree_offsets,
             nodes,
+            compact_nodes,
         }
     }
 
@@ -344,6 +376,86 @@ impl SingleGbdt {
                     break;
                 }
                 let fv = x.get(nd.feat as usize).copied().unwrap_or(0.0);
+                idx = if fv <= nd.val_or_thr {
+                    nd.left as usize
+                } else {
+                    nd.right as usize
+                };
+            }
+        }
+        sum
+    }
+
+    /// Fast L2-cache-resident evaluation against a fixed `[f64; MAX_SLOT_FEATURES]` stack buffer
+    /// using 16-byte `CompactNode`s and 4-tree interleaved traversal to hide L2 latency & branch stalls.
+    #[inline]
+    pub fn predict_log_256(&self, x: &[f64; MAX_SLOT_FEATURES]) -> f64 {
+        if self.compact_nodes.is_empty() {
+            return self.predict_log(x);
+        }
+        let nodes = self.compact_nodes.as_slice();
+        let mut s0 = self.baseline;
+        let mut s1 = 0.0f64;
+        let mut s2 = 0.0f64;
+        let mut s3 = 0.0f64;
+        let mut chunks = self.tree_offsets.chunks_exact(4);
+        for ch in &mut chunks {
+            let mut i0 = ch[0] as usize;
+            let mut i1 = ch[1] as usize;
+            let mut i2 = ch[2] as usize;
+            let mut i3 = ch[3] as usize;
+            loop {
+                let n0 = nodes[i0];
+                let n1 = nodes[i1];
+                let n2 = nodes[i2];
+                let n3 = nodes[i3];
+                if (n0.is_leaf & n1.is_leaf & n2.is_leaf & n3.is_leaf) != 0 {
+                    s0 += n0.val_or_thr;
+                    s1 += n1.val_or_thr;
+                    s2 += n2.val_or_thr;
+                    s3 += n3.val_or_thr;
+                    break;
+                }
+                if n0.is_leaf == 0 {
+                    i0 = if x[(n0.feat as usize) & (MAX_SLOT_FEATURES - 1)] <= n0.val_or_thr {
+                        n0.left as usize
+                    } else {
+                        n0.right as usize
+                    };
+                }
+                if n1.is_leaf == 0 {
+                    i1 = if x[(n1.feat as usize) & (MAX_SLOT_FEATURES - 1)] <= n1.val_or_thr {
+                        n1.left as usize
+                    } else {
+                        n1.right as usize
+                    };
+                }
+                if n2.is_leaf == 0 {
+                    i2 = if x[(n2.feat as usize) & (MAX_SLOT_FEATURES - 1)] <= n2.val_or_thr {
+                        n2.left as usize
+                    } else {
+                        n2.right as usize
+                    };
+                }
+                if n3.is_leaf == 0 {
+                    i3 = if x[(n3.feat as usize) & (MAX_SLOT_FEATURES - 1)] <= n3.val_or_thr {
+                        n3.left as usize
+                    } else {
+                        n3.right as usize
+                    };
+                }
+            }
+        }
+        let mut sum = (s0 + s1) + (s2 + s3);
+        for &root in chunks.remainder() {
+            let mut idx = root as usize;
+            loop {
+                let nd = nodes[idx];
+                if nd.is_leaf != 0 {
+                    sum += nd.val_or_thr;
+                    break;
+                }
+                let fv = x[(nd.feat as usize) & (MAX_SLOT_FEATURES - 1)];
                 idx = if fv <= nd.val_or_thr {
                     nd.left as usize
                 } else {
@@ -506,10 +618,12 @@ impl GbdtBank {
                         feat,
                     });
                 }
+                let compact_nodes = SingleGbdt::build_compact_nodes(&nodes);
                 pair.push(SingleGbdt {
                     baseline,
                     tree_offsets,
                     nodes,
+                    compact_nodes,
                 });
             }
             let knn = if has_knn {
@@ -660,10 +774,12 @@ impl GbdtBank {
                         feat,
                     });
                 }
+                let compact_nodes = SingleGbdt::build_compact_nodes(&nodes);
                 pair.push(SingleGbdt {
                     baseline,
                     tree_offsets,
                     nodes,
+                    compact_nodes,
                 });
             }
             if slot_id < MAX_SLOTS {
@@ -824,6 +940,22 @@ impl GbdtBank {
         Some((p30, p50))
     }
 
+    #[inline]
+    pub fn predict_256(&self, slot_id: usize, x: &[f64; MAX_SLOT_FEATURES]) -> Option<(f64, f64)> {
+        let entry = self.slots.get(slot_id)?.as_ref()?;
+        let p30 = entry.q25.predict_log_256(x).clamp(0.0, 7.0).exp_m1();
+        let p50_raw = entry.q50.predict_log_256(x).clamp(0.0, 7.0).exp_m1();
+        let p50 = if p50_raw > p30 { p50_raw } else { p30 };
+        Some((p30, p50))
+    }
+
+    /// Fast median-only prediction for inner Expectimax leaves (skips `q25` 150-tree ensemble).
+    #[inline]
+    pub fn predict_q50_256(&self, slot_id: usize, x: &[f64; MAX_SLOT_FEATURES]) -> Option<f64> {
+        let entry = self.slots.get(slot_id)?.as_ref()?;
+        Some(entry.q50.predict_log_256(x).clamp(0.0, 7.0).exp_m1())
+    }
+
     /// Fast `<0.5ms` feature-space k-NN local comp density query for `(slot_id, feat_vec)`.
     pub fn local_comp_density(&self, slot_id: usize, x: &[f64]) -> LocalCompDensity {
         self.slots
@@ -887,32 +1019,35 @@ mod tests {
     use super::*;
 
     fn sample_single_gbdt(base: f64, feat: u16, thr: f64, left_v: f64, right_v: f64) -> SingleGbdt {
+        let nodes = vec![
+            TreeNode {
+                val_or_thr: thr,
+                left: 1,
+                right: 2,
+                is_leaf: 0,
+                feat,
+            },
+            TreeNode {
+                val_or_thr: left_v,
+                left: 0,
+                right: 0,
+                is_leaf: 1,
+                feat: 0,
+            },
+            TreeNode {
+                val_or_thr: right_v,
+                left: 0,
+                right: 0,
+                is_leaf: 1,
+                feat: 0,
+            },
+        ];
+        let compact_nodes = SingleGbdt::build_compact_nodes(&nodes);
         SingleGbdt {
             baseline: base,
             tree_offsets: vec![0],
-            nodes: vec![
-                TreeNode {
-                    val_or_thr: thr,
-                    left: 1,
-                    right: 2,
-                    is_leaf: 0,
-                    feat,
-                },
-                TreeNode {
-                    val_or_thr: left_v,
-                    left: 0,
-                    right: 0,
-                    is_leaf: 1,
-                    feat: 0,
-                },
-                TreeNode {
-                    val_or_thr: right_v,
-                    left: 0,
-                    right: 0,
-                    is_leaf: 1,
-                    feat: 0,
-                },
-            ],
+            nodes,
+            compact_nodes,
         }
     }
 

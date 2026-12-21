@@ -3331,6 +3331,7 @@ fn wave2_pure_gbdt_zero_overrides_and_dynamic_all_mods_armageddon_band() {
             right: 0,
             val_or_thr: 0.0,
         }],
+        compact_nodes: Vec::new(),
     };
     let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
     let fnames: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
@@ -3479,6 +3480,7 @@ fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
             right: 0,
             val_or_thr: 0.0,
         }],
+        compact_nodes: Vec::new(),
     };
     slots[SLOT_FOCUS as usize] = Some(SlotGbdt {
         n_features: N_BASE_FEATURES,
@@ -4277,4 +4279,236 @@ fn inv_16_currency_ilvl_caps_damnation_slicer_and_zero_cost_guard() {
         "0.07c Scarlet Hide must preserve positive cost_d (>0), got {}",
         scarlet.cost_d
     );
+}
+
+#[test]
+fn inv_17_solver_latency_under_100ms_worst_case_items() {
+    // Real worst-case branching items covering Rings (3P/1S, open_s=2 + 12 Catalysts + 2x Exalt),
+    // Two-Hand Swords (3P/3S Depth-4 auto-bump + 13 Essences + Lord Desecration), Wands (Depth-4),
+    // and Gloves (INT) (1P/3S Fractured, open_p=2).
+    const HATE_GYRE_RING: &str = "\
+Item Class: Rings
+Rarity: Rare
+Hate Gyre
+Iron Ring
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Damage, Physical, Attack }
+Adds 1 to 4 Physical Damage to Attacks
+--------
+{ Prefix Modifier \"Malignant\" (Tier: 2) — Damage, Chaos }
+32(29-34)% increased Chaos Damage
+{ Prefix Modifier \"Gleaming\" (Tier: 5) — Damage, Physical, Attack }
+Adds 7(5-7) to 11(9-13) Physical Damage to Attacks
+{ Prefix Modifier \"Crystalline\" (Tier: 1) — Damage, Elemental, Cold }
+36(35-40)% increased Cold Damage
+{ Suffix Modifier \"of the Philosopher\" (Tier: 4) — Attribute }
++22(21-24) to Intelligence";
+
+    const HONOUR_STINGER_BATTLE: &str = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Honour Stinger
+Balanced Longsword
+--------
+Quality: +20% (augmented)
+Physical Damage: 393-549 (augmented)
+Critical Hit Chance: 8.25% (augmented)
+Attacks per Second: 1.45 (augmented)
+--------
+Requires: Level 79, 100 (augmented) Str, 71 (augmented) Dex
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+36% increased Physical Damage (rune)
+--------
+Grants Skill: Parry
+--------
+{ Prefix Modifier \"Gleaming\" (Tier: 5) — Damage, Physical, Attack }
+Adds 16(13-20) to 27(23-34) Physical Damage
+{ Prefix Modifier \"Amazon's\" (Tier: 1) — Attack }
++535(451-550) to Accuracy Rating
+{ Prefix Modifier \"Tyrannical\" (Tier: 2) — Damage, Physical, Attack }
+167(155-169)% increased Physical Damage
+{ Suffix Modifier \"of Fame\" (Tier: 3) — Attack, Speed }
+21(20-22)% increased Attack Speed
+{ Suffix Modifier \"of Unmaking\" (Tier: 1) — Attack, Critical }
+65(57-66)% increased Critical Hit Chance
+{ Suffix Modifier \"of Valour\" (Tier: 3) — Life }
+Gain 43(41-53) Life per enemy killed";
+
+    const HONOUR_STINGER_SANGUINE: &str = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Honour Stinger
+Balanced Longsword
+--------
+Quality: +20% (augmented)
+Physical Damage: 393-549 (augmented)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.45 (augmented)
+--------
+Requires: Level 79, 100 (augmented) Str, 71 (augmented) Dex
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+36% increased Physical Damage (rune)
+--------
+Grants Skill: Parry
+--------
+{ Prefix Modifier \"Gleaming\" (Tier: 5) — Damage, Physical, Attack }
+Adds 16(13-20) to 27(23-34) Physical Damage
+{ Prefix Modifier \"Amazon's\" (Tier: 1) — Attack }
++535(451-550) to Accuracy Rating
+{ Prefix Modifier \"Tyrannical\" (Tier: 2) — Damage, Physical, Attack }
+167(155-169)% increased Physical Damage
+{ Suffix Modifier \"of Fame\" (Tier: 3) — Attack, Speed }
+21(20-22)% increased Attack Speed
+{ Suffix Modifier \"of Valour\" (Tier: 3) — Life }
+Gain 43(41-53) Life per enemy killed
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) — Attack }
++3 to Level of all Attack Skills";
+
+    const DAMNATION_SLICER: &str = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Damnation Slicer
+Ornate Longsword
+--------
+Quality: +20% (augmented)
+Physical Damage: 115-239 (augmented)
+Elemental Damage: 129-202 (fire), 37-58 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.25
+--------
+Requires: Level 74, 89 (augmented) Str, 63 (augmented) Dex
+--------
+Sockets: J
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
+Bejewelled
+--------
+{ Prefix Modifier \"Carbonising\" (Tier: 1) — Damage, Elemental, Fire, Attack }
+Adds 129(123-143) to 202(187-216) Fire Damage
+{ Prefix Modifier \"Champion's\" (Tier: 4) — Damage, Physical, Attack }
+50(45-54)% increased Physical Damage
++109(98-123) to Accuracy Rating
+{ Prefix Modifier \"Frozen\" (Tier: 5) — Damage, Elemental, Cold, Attack }
+Adds 37(29-40) to 58(45-61) Cold Damage
+{ Suffix Modifier \"of Vanquishing\" (Tier: 4) — Life }
+Gain 31(29-40) Life per enemy killed
+{ Desecrated Suffix Modifier \"of Rage\" (Tier: 4) — Damage, Attack, Critical }
++14(14-16)% to Critical Damage Bonus
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) — Attack }
++3 to Level of all Attack Skills";
+
+    const CORRUPTION_SONG_WAND: &str = "\
+Item Class: Wands
+Rarity: Rare
+Corruption Song
+Attuned Wand
+--------
+Requires: Level 64
+--------
+Item Level: 82
+--------
+Grants Skill: Level 18 Mana Drain
+--------
+{ Prefix Modifier \"Stormbound\" (Tier: 1) — Damage, Elemental, Lightning }
+Gain 29(28-30)% of Damage as Extra Lightning Damage
+{ Prefix Modifier \"Cataclysmic\" (Tier: 2) — Chaos, Caster, Gem }
++3 to Level of all Chaos Spell Skills
+{ Prefix Modifier \"Blue\" (Tier: 1) — Mana }
++155(150-164) to maximum Mana
+{ Suffix Modifier \"of Splintering\" (Tier: 2) — Caster }
+13(10-15)% chance for Spell Skills to fire 2 additional Projectiles
+{ Suffix Modifier \"of the Skilled\" (Tier: 2) }
+30% reduced Attribute Requirements
+{ Suffix Modifier \"of Ruin\" (Tier: 2) — Caster, Critical }
+58(54-59)% increased Critical Hit Chance for Spells";
+
+    const MIRACLE_GRIP_GLOVES: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Grip
+Sirenscale Gloves
+--------
+Energy Shield: 113 (augmented)
+--------
+Requires: Level 80, 67 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }
++59(48-60) to maximum Energy Shield
+{ Fractured Suffix Modifier \"of the Jaguar\" (Tier: 3) — Attribute }
++29(28-30) to Dexterity
+{ Suffix Modifier \"of Legend\" (Tier: 1) — Life }
+Gain 71(69-84) Life per enemy killed
+{ Suffix Modifier \"of the Skilled\" (Tier: 2) }
+30% reduced Attribute Requirements
+--------
+Fractured Item";
+
+    // 1. Always verify synthetic self-contained path (zero skips in CI)
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::test_fixture(),
+    );
+    let synth_rep = synth_eng
+        .solve_item(HATE_GYRE_RING, DEFAULT_SOLVE_DEPTH, false)
+        .expect("synthetic Hate Gyre solve");
+    assert!(!synth_rep.ranked_lines.is_empty());
+
+    // 2. When live artifacts (`eval_trees_1_0.bin` + `poe2db_1_0.json`) are present in release mode,
+    //    assert warm Expectimax latency stays well under 100ms across every real worst-case item!
+    if !cfg!(debug_assertions)
+        && let Some((gp, dp)) = find_live_artifacts()
+    {
+        let mut eng = CraftSolverEngine::load_optional(Some(&gp), Some(&dp));
+        eng.set_prices(SolverPrices::test_fixture());
+
+        let cases: &[(&str, &str, f64)] = &[
+            ("Hate Gyre (Ring d3)", HATE_GYRE_RING, 100.0),
+            ("Honour Stinger Battle (2H Sword d4)", HONOUR_STINGER_BATTLE, 95.0),
+            ("Honour Stinger Sanguine (2H Sword d4)", HONOUR_STINGER_SANGUINE, 80.0),
+            ("Damnation Slicer (2H Sword d3)", DAMNATION_SLICER, 50.0),
+            ("Corruption Song (Wand d4)", CORRUPTION_SONG_WAND, 60.0),
+            ("Miracle Grip (Gloves INT d3)", MIRACLE_GRIP_GLOVES, 60.0),
+        ];
+
+        // Warm pool_cache once (mirrors long-lived desktop HUD worker)
+        for &(_, txt, _) in cases {
+            let _ = eng.solve_item(txt, 1, false).expect("warmup solve");
+        }
+
+        for &(label, txt, max_ms) in cases {
+            let rep = eng
+                .solve_item(txt, DEFAULT_SOLVE_DEPTH, false)
+                .expect("live latency solve");
+            let top = rep.ranked_lines.first().expect("non-empty ranked_lines");
+            eprintln!(
+                "[LATENCY] {label:40} | d={} | {:6.2}ms (cap {:.0}ms) | states={:5} | top={} ({:.2}d)",
+                rep.depth, rep.elapsed_ms, max_ms, rep.states_evaluated, top.short_name, top.ev_d
+            );
+            assert!(
+                rep.elapsed_ms <= max_ms,
+                "{label} took {:.2}ms (exceeded {:.0}ms HUD latency regression cap!)",
+                rep.elapsed_ms,
+                max_ms
+            );
+        }
+    }
 }

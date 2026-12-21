@@ -510,7 +510,7 @@ pub mod win {
                 )?;
                 let _ = fmt_hud_pill.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
-                Ok(Self {
+                let mut hud = Self {
                     hwnd,
                     width: w as u32,
                     height: h as u32,
@@ -552,7 +552,9 @@ pub mod win {
                     fmt_hud_mod,
                     fmt_hud_pill,
                     fmt_cache: std::collections::HashMap::new(),
-                })
+                };
+                hud.prewarm_common_icons();
+                Ok(hud)
             }
         }
 
@@ -1389,6 +1391,59 @@ pub mod win {
         pub fn set_icon_catalog(&mut self, catalog: poe2_core::icons::IconCatalog) {
             self.icon_catalog = Some(catalog);
             self.icon_cache.clear();
+            unsafe { self.prewarm_common_icons() };
+        }
+
+        /// Pre-decode frequently used Craft Solver currency, omen, bone, and forgemark icons
+        /// into `icon_cache` so the first `Ctrl+C` HUD render has 0ms synchronous WebP decode stall.
+        unsafe fn prewarm_common_icons(&mut self) {
+            if self.icon_catalog.is_none() {
+                return;
+            }
+            const COMMON_ICONS: &[&str] = &[
+                "Divine Orb",
+                "Chaos Orb",
+                "Exalted Orb",
+                "Greater Exalted Orb",
+                "Perfect Exalted Orb",
+                "Greater Chaos Orb",
+                "Perfect Chaos Orb",
+                "Orb of Annulment",
+                "Fracturing Orb",
+                "Void Flux",
+                "Essence of Horror",
+                "Perfect Essence of Battle",
+                "Perfect Essence of Alacrity",
+                "Perfect Essence of Sorcery",
+                "Perfect Essence of Haste",
+                "Sovereign Alloy",
+                "Omen of Greater Exaltation",
+                "Omen of Sinistral Exaltation",
+                "Omen of Dextral Exaltation",
+                "Omen of Sinistral Necromancy",
+                "Omen of Dextral Necromancy",
+                "Omen of Abyssal Echoes",
+                "Omen of Sinistral Crystallisation",
+                "Omen of Dextral Crystallisation",
+                "Omen of Whittling",
+                "Omen of the Sovereign",
+                "Omen of the Liege",
+                "Omen of the Blackblooded",
+                "Preserved Rib",
+                "Preserved Collarbone",
+                "Preserved Jawbone",
+                "Ancient Rib",
+                "Incurable Hide",
+                "Sanguine Iron",
+                "Auric Gold",
+                "Bloodvial of Eldra",
+                "Bloodvial of Rithva",
+                "Bloodvial of Sevira",
+                "Bloodvial of Komaki",
+            ];
+            for &name in COMMON_ICONS {
+                let _ = unsafe { self.resolve_icon_bitmap(name) };
+            }
         }
 
         /// Resolve a PoE2 currency/omen/bone icon by normalized name, decoding and caching

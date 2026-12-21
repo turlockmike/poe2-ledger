@@ -48,7 +48,9 @@ use poe2_core::rare::{
 };
 use poe2_core::state::{Settings, league_state_dir, migrate_legacy_app_dir};
 use poe2_craft_solver::{GbdtBank, Poe2Db, SolveReport};
-use poe2_win::input::{HotkeyAction, ScanKey, read_clipboard_text};
+use poe2_win::input::{
+    HotkeyAction, ScanKey, clipboard_sequence_number, read_clipboard_text,
+};
 use poe2_win::ocr::WinRtOcr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -689,8 +691,10 @@ fn run_hud_worker(
     let mut last_tray_status: Option<(bool, bool)> = None;
     let mut last_draw_ms: Option<u64> = None;
     let mut diag_seq: u64 = 0;
-    let mut pending_ctrl_c: Option<(Instant, i32, i32)> = None;
-    let mut pending_craft_hud: Option<(String, i32, i32)> = None;
+    // Pending Ctrl+C capture: (pressed_at, clipboard_seq_before, cursor_x, cursor_y)
+    let mut pending_ctrl_c: Option<(Instant, u32, i32, i32)> = None;
+    // Pending Craft HUD card draw: (raw_item_text, cursor_x, cursor_y, ctrl_c_started)
+    let mut pending_craft_hud: Option<(String, i32, i32, Instant)> = None;
     let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
@@ -1882,9 +1886,9 @@ fn run_hud_worker(
                     }
                 }
                 HotkeyAction::CopyItemObserved { x, y } if poe_in_front => {
-                    // Allow ~45ms for PoE2 to finish writing the copied item to the clipboard,
-                    // then read the clipboard strictly ONCE for this manual Ctrl+C press.
-                    pending_ctrl_c = Some((Instant::now() + Duration::from_millis(45), x, y));
+                    // Snapshot OS clipboard sequence counter (0 lock contention); poll it every 2ms
+                    // so we read the clipboard strictly ONCE the instant PoE2 finishes writing (~4–10ms).
+                    pending_ctrl_c = Some((Instant::now(), clipboard_sequence_number(), x, y));
                 }
                 HotkeyAction::EquipClipboardItem { x, y }
                     if poe_in_front && enabled && engine.settings.enable_ctrl_c_sim =>
@@ -1975,31 +1979,36 @@ fn run_hud_worker(
             craft_stash_panel_rect = None;
         }
 
-        // Fire delayed single clipboard read after manual Ctrl+C in PoE2 (strictly 1 read/press)
-        if let Some((due, cx, cy)) = pending_ctrl_c
-            && Instant::now() >= due
-        {
-            pending_ctrl_c = None;
-            if poe_in_front
-                && let Some(txt) = read_clipboard_text()
-                && is_poe2_clipboard_item(&txt)
-            {
-                let trimmed_txt = txt.trim().to_string();
-                // 0) Always forward every manual Ctrl+C PoE2 item (Normal / Magic / Rare / Unique)
-                //    to the native Craft Lab solver (~15ms depth-3 Expectimax + MDP).
-                let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
-                    item_text: trimmed_txt.clone(),
-                    depth: 3,
-                    include_mdp: true,
-                    auto_triggered: true,
-                });
+        // Fire single clipboard read as soon as PoE2 updates the OS clipboard sequence counter
+        // (typically 4–10ms, falling back after 48ms; strictly 1 clipboard read per manual Ctrl+C).
+        if let Some((started, seq_before, cx, cy)) = pending_ctrl_c {
+            let seq_changed = {
+                let cur_seq = clipboard_sequence_number();
+                cur_seq != 0 && cur_seq != seq_before
+            };
+            let fallback_due = started.elapsed() >= Duration::from_millis(48);
+            if seq_changed || fallback_due {
+                pending_ctrl_c = None;
+                if poe_in_front
+                    && let Some(txt) = read_clipboard_text()
+                    && is_poe2_clipboard_item(&txt)
+                {
+                    let trimmed_txt = txt.trim().to_string();
+                    // 0) Always forward every manual Ctrl+C PoE2 item (Normal / Magic / Rare / Unique)
+                    //    to the native Craft Lab solver (fast Expectimax; skip heavy MDP on live HUD path).
+                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                        item_text: trimmed_txt.clone(),
+                        depth: 3,
+                        include_mdp: false,
+                        auto_triggered: true,
+                    });
 
-                if !hud_pob2_upgrade_enabled {
-                    // Default mode: Live Craft Solver Direct2D HUD card (pops when CraftLabEvt::Snapshot returns)
-                    if enabled {
-                        pending_craft_hud = Some((trimmed_txt, cx, cy));
-                    }
-                } else {
+                    if !hud_pob2_upgrade_enabled {
+                        // Default mode: Live Craft Solver Direct2D HUD card (pops when CraftLabEvt::Snapshot returns)
+                        if enabled {
+                            pending_craft_hud = Some((trimmed_txt, cx, cy, started));
+                        }
+                    } else {
                     // Explicit opt-in PoB2 DPS/EHP HUD mode: instant unified price card + PoB2 comparison
                     if let Some(item) = parse_clipboard_item(&trimmed_txt) {
                         if enabled
@@ -2123,6 +2132,7 @@ fn run_hud_worker(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -2284,7 +2294,7 @@ fn run_hud_worker(
             craft_evt_rx.try_recv()
         {
             let craft_card_to_draw = if !craft_snap.solving
-                && let Some((raw_txt, cx, cy)) = pending_craft_hud.take()
+                && let Some((raw_txt, cx, cy, ctrl_c_started)) = pending_craft_hud.take()
             {
                 let cpd = if craft_snap.chaos_per_div > 0.0 {
                     craft_snap.chaos_per_div
@@ -2310,7 +2320,7 @@ fn run_hud_worker(
                             .map(|p| p.rarity.clone())
                             .unwrap_or_else(|| "Rare".to_string()),
                     };
-                    Some((card, outcome))
+                    Some((card, outcome, ctrl_c_started))
                 } else if let Some(item) = parse_clipboard_item(&raw_txt) {
                     let craft_book =
                         load_craft_prices_cached(&state_dir, &league, &mut craft_price_cache);
@@ -2338,7 +2348,7 @@ fn run_hud_worker(
                             item_class: item.item_class.clone(),
                             rarity: item.rarity.clone(),
                         };
-                        (card, outcome)
+                        (card, outcome, ctrl_c_started)
                     })
                 } else {
                     None
@@ -2349,12 +2359,12 @@ fn run_hud_worker(
 
             if let Ok(mut snap) = web_snap.lock() {
                 snap.craft_lab = Some(*craft_snap);
-                if let Some((_, ref outcome)) = craft_card_to_draw {
+                if let Some((_, ref outcome, _)) = craft_card_to_draw {
                     snap.last_item_sim = Some(outcome.clone());
                 }
             }
 
-            if let Some((craft_card, _)) = craft_card_to_draw
+            if let Some((craft_card, _, ctrl_c_started)) = craft_card_to_draw
                 && enabled
                 && poe_in_front
                 && let Some(ref win) = current_win
@@ -2402,13 +2412,16 @@ fn run_hud_worker(
                         hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
                     } else {
                         hud_visible = true;
+                        let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
+                        last_draw_ms = Some(e2e_ms);
                         if let Ok(mut snap) = web_snap.lock() {
                             snap.hud_visible = true;
                         }
                         tracing::info!(
                             slot = %craft_card.slot,
                             headline = ?craft_card.price_headline,
-                            ms = craft_card.elapsed_ms,
+                            solve_ms = craft_card.elapsed_ms,
+                            e2e_ms,
                             "drew live Ctrl+C Craft Solver HUD card"
                         );
                     }
@@ -2735,7 +2748,13 @@ fn run_hud_worker(
             }
         }
 
-        let sleep_ms = if poe_in_front { 16 } else { 50 };
+        let sleep_ms = if pending_ctrl_c.is_some() || pending_craft_hud.is_some() {
+            2
+        } else if poe_in_front {
+            8
+        } else {
+            50
+        };
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
 }

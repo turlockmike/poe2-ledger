@@ -518,6 +518,39 @@ pub const fn mod_dead_priority(m: u64, slot_id: u8) -> u8 {
 pub trait LeafValuator: Sync {
     fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64);
 
+    /// Optional fast path when the caller already built the projected feature vector `x`.
+    #[inline]
+    fn eval_state_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        _x: &[f64; MAX_SLOT_FEATURES],
+        _len: usize,
+    ) -> (f64, f64) {
+        self.eval_state(st, meta)
+    }
+
+    /// Fast median-only (`q50`) leaf evaluation for inner Expectimax nodes (skips `q25` on GBDT).
+    #[inline]
+    fn eval_q50_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        x: &[f64; MAX_SLOT_FEATURES],
+        len: usize,
+    ) -> f64 {
+        self.eval_state_with_features(st, meta, x, len).1
+    }
+
+    /// True if valuation depends on `FLG_FRAC` / `FLG_CRAFTED` / `rarity` flags beyond the
+    /// numeric feature vector (e.g. Live Trade2 Surface base floors & Horror lockout penalties).
+    /// Pure GBDT evaluators depend strictly on the numeric feature vector, allowing fractured
+    /// and crafted states to share `eval_cache` entries with identical unfractured states.
+    #[inline]
+    fn uses_flags_in_eval(&self) -> bool {
+        false
+    }
+
     fn label(&self) -> &str {
         "Monotonic Quantile GBDT"
     }
@@ -530,6 +563,49 @@ impl LeafValuator for GbdtValuator<'_> {
     #[inline]
     fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
         eval_gbdt(st, meta, self.0)
+    }
+
+    #[inline]
+    fn eval_state_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        x: &[f64; MAX_SLOT_FEATURES],
+        _len: usize,
+    ) -> (f64, f64) {
+        if st.is_chaos_cont() {
+            return (0.0, 0.0);
+        }
+        let Some(b) = self.0 else {
+            return (0.0, 0.0);
+        };
+        match b.predict_256(meta.slot_id as usize, x) {
+            Some((q30, q50)) => (
+                (q30 * 100.0).round() * 0.01,
+                (q50 * 100.0).round() * 0.01,
+            ),
+            None => (0.0, 0.0),
+        }
+    }
+
+    #[inline]
+    fn eval_q50_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        x: &[f64; MAX_SLOT_FEATURES],
+        _len: usize,
+    ) -> f64 {
+        if st.is_chaos_cont() {
+            return 0.0;
+        }
+        let Some(b) = self.0 else {
+            return 0.0;
+        };
+        match b.predict_q50_256(meta.slot_id as usize, x) {
+            Some(q50) => (q50 * 100.0).round() * 0.01,
+            None => 0.0,
+        }
     }
 }
 

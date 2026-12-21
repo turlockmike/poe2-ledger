@@ -493,6 +493,7 @@ pub fn fit_single_gbdt(
             baseline: 0.0,
             tree_offsets: Vec::new(),
             nodes: Vec::new(),
+            compact_nodes: Vec::new(),
         };
     }
 
@@ -765,10 +766,12 @@ pub fn fit_single_gbdt(
         }
     }
 
+    let compact_nodes = SingleGbdt::build_compact_nodes(&all_nodes);
     SingleGbdt {
         baseline,
         tree_offsets,
         nodes: all_nodes,
+        compact_nodes,
     }
 }
 

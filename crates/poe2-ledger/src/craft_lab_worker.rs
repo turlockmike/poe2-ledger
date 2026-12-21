@@ -22,6 +22,7 @@ use poe2_merchant::live_comps::{LiveCompsResult, fetch_live_comps};
 use poe2_merchant::live_surface::{LiveSurfaceValuator, SurfaceCompMatch, load_live_surface};
 use poe2_merchant::paths::{craft_history_path, live_surface_path};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -558,6 +559,25 @@ pub fn seed_history_from_disk(league_dir: &Path, next_id: &mut u64) -> Vec<Craft
         .collect()
 }
 
+/// Load a [`LiveSurfaceValuator`] from disk ONLY when the file's `mtime` has changed since
+/// the last solve (`0.0ms` JSON parse overhead on repeated `Ctrl+C` presses).
+pub(crate) fn load_live_surface_valuator_cached<'a>(
+    surf_path: &Path,
+    cache: &'a mut HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)>,
+) -> Option<&'a LiveSurfaceValuator> {
+    let mtime = std::fs::metadata(surf_path).ok()?.modified().ok()?;
+    let needs_reload = match cache.get(surf_path) {
+        Some((cached_mtime, _)) => *cached_mtime != mtime,
+        None => true,
+    };
+    if needs_reload {
+        let surf = load_live_surface(surf_path)?;
+        let valuator = LiveSurfaceValuator::from_surface(surf);
+        cache.insert(surf_path.to_path_buf(), (mtime, valuator));
+    }
+    cache.get(surf_path).map(|(_, v)| v)
+}
+
 fn run_craft_lab_worker(
     state_dir: PathBuf,
     initial_league: String,
@@ -568,6 +588,7 @@ fn run_craft_lab_worker(
     let mut league = initial_league;
     let initial_prices = solver_prices_from_book(&initial_price_book);
     let mut engine = load_engine_for_league(&state_dir, &league, initial_prices);
+    let mut surface_cache: HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)> = HashMap::new();
     let mut next_history_id: u64 = 0;
 
     let mut snap = CraftLabSnapshot {
@@ -599,6 +620,7 @@ fn run_craft_lab_worker(
                 let prev_pr = engine.prices().clone();
                 league = new_league;
                 engine = load_engine_for_league(&state_dir, &league, prev_pr);
+                surface_cache.clear();
                 snap.league = league.clone();
                 let new_league_dir = league_state_dir(&state_dir, &league);
                 snap.history = seed_history_from_disk(&new_league_dir, &mut next_history_id);
@@ -664,11 +686,11 @@ fn run_craft_lab_worker(
                 }
                 sync_engine_meta(&mut snap, &engine);
 
-                snap.solving = true;
                 if !auto_triggered {
+                    snap.solving = true;
                     snap.last_error = None;
+                    push_snapshot(&mut snap, &evt_tx);
                 }
-                push_snapshot(&mut snap, &evt_tx);
 
                 let clamped_depth = if depth == 0 {
                     DEFAULT_SOLVE_DEPTH
@@ -687,10 +709,12 @@ fn run_craft_lab_worker(
                 let solve_res = if let Ok(parsed) = engine.parse_item(trimmed) {
                     let (root, meta) = state_from_parsed(&parsed);
                     let surf_path = live_surface_path(&league_dir, &parsed.slot_key);
-                    if let Some(surf) = load_live_surface(&surf_path) {
-                        let age_s = now_s.saturating_sub(surf.fetched_at_epoch_s);
-                        let n_listings = surf.listings.len();
-                        let valuator = LiveSurfaceValuator::from_surface(surf);
+                    if let Some(valuator) =
+                        load_live_surface_valuator_cached(&surf_path, &mut surface_cache)
+                    {
+                        let surf_meta = valuator.surface();
+                        let age_s = now_s.saturating_sub(surf_meta.fetched_at_epoch_s);
+                        let n_listings = surf_meta.listings.len();
                         if valuator.covers_item(&meta) {
                             let comps = valuator.matching_comps(&root, &meta, 5);
                             telem = build_telemetry_from_parsed(
@@ -700,7 +724,7 @@ fn run_craft_lab_worker(
                                 n_listings,
                                 &comps,
                             );
-                            engine.solve_item_with_valuator(trimmed, clamped_depth, &valuator)
+                            engine.solve_item_with_valuator(trimmed, clamped_depth, valuator)
                         } else {
                             telem = build_telemetry_from_parsed(
                                 &parsed,
@@ -718,6 +742,7 @@ fn run_craft_lab_worker(
                 } else {
                     engine.solve_item(trimmed, clamped_depth, include_mdp)
                 };
+                let mut pending_hist_rec = None;
                 match solve_res {
                     Ok(report) => {
                         record_history_entry(
@@ -727,15 +752,9 @@ fn run_craft_lab_worker(
                             trimmed,
                             auto_triggered,
                         );
-                        let hist_path = craft_history_path(&league_dir);
-                        let rec = build_history_record_v2(&league, &report, trimmed, &telem);
-                        if let Err(err) = append_history_record(&hist_path, &rec) {
-                            tracing::warn!(
-                                error = %err,
-                                path = %hist_path.display(),
-                                "best-effort craft_history.jsonl append failed"
-                            );
-                        }
+                        pending_hist_rec = Some(build_history_record_v2(
+                            &league, &report, trimmed, &telem,
+                        ));
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
                         snap.surface_used = telem.surface_used;
@@ -755,7 +774,28 @@ fn run_craft_lab_worker(
                     }
                 }
                 snap.solving = false;
-                push_snapshot(&mut snap, &evt_tx);
+                let write_history = |rec: CraftHistoryRecord| {
+                    let hist_path = craft_history_path(&league_dir);
+                    if let Err(err) = append_history_record(&hist_path, &rec) {
+                        tracing::warn!(
+                            error = %err,
+                            path = %hist_path.display(),
+                            "best-effort craft_history.jsonl append failed"
+                        );
+                    }
+                };
+                if auto_triggered {
+                    // Push live HUD snapshot BEFORE disk history append so JSONL I/O never delays overlay!
+                    push_snapshot(&mut snap, &evt_tx);
+                    if let Some(rec) = pending_hist_rec {
+                        write_history(rec);
+                    }
+                } else {
+                    if let Some(rec) = pending_hist_rec {
+                        write_history(rec);
+                    }
+                    push_snapshot(&mut snap, &evt_tx);
+                }
             }
             CraftLabReq::FetchLiveComps { no_cache } => {
                 let Some(raw) = snap.last_raw_text.clone() else {
@@ -1281,6 +1321,97 @@ Item Level: 82
         assert_eq!(srep.ranked_lines[0].kind, "STOP");
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn live_surface_valuator_cache_hits_memory_and_reloads_on_mtime_change() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_ledger_surface_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let surf_path = tmp.join("live_surface_boots_int.json");
+
+        let sample_listing = poe2_merchant::live_surface::SurfaceListing {
+            id: "b1".into(),
+            name: "Sample Boot".into(),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 35,
+            has_horror: true,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            listed_es: 260.0,
+            proj_es: 260.0,
+            ele_res: 40.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: 40.0,
+            fractured: false,
+            crafted: true,
+            desecrated: false,
+            corrupted: false,
+            price_amount: 15.0,
+            price_currency: "divine".into(),
+            price_div: 15.0,
+            price_label: "15d".into(),
+            indexed_utc: String::new(),
+            key_stats: String::new(),
+            source_query: "test".into(),
+        };
+        let mut surf = poe2_merchant::live_surface::LiveSlotSurface {
+            schema_version: poe2_merchant::live_surface::LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Standard".to_string(),
+            slot_key: "Boots (INT)".to_string(),
+            slot_id: SLOT_BOOTS,
+            fetched_at_utc: "2026-12-21T00:00:00Z".to_string(),
+            fetched_at_epoch_s: 1_766_275_200,
+            chaos_per_div: 22.5,
+            ex_per_div: 250.0,
+            queries: Vec::new(),
+            listings: vec![sample_listing],
+        };
+        poe2_merchant::live_surface::save_live_surface_atomic(&surf_path, &surf).unwrap();
+
+        let mut cache: HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)> = HashMap::new();
+        {
+            let v1 = load_live_surface_valuator_cached(&surf_path, &mut cache)
+                .expect("first load parses from disk");
+            assert_eq!(v1.surface().fetched_at_epoch_s, 1_766_275_200);
+        }
+        assert_eq!(cache.len(), 1);
+        // Second call with unchanged mtime hits in-memory cache (0ms disk/JSON parse)
+        let ptr_before = cache.get(&surf_path).unwrap().1.surface() as *const _;
+        let ptr_after = load_live_surface_valuator_cached(&surf_path, &mut cache)
+            .expect("cached hit")
+            .surface() as *const _;
+        assert_eq!(ptr_before, ptr_after, "unchanged mtime must reuse cached LiveSurfaceValuator");
+
+        // Update file with a bumped mtime and new timestamp -> cache must reload cleanly
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        surf.fetched_at_epoch_s = 1_766_275_999;
+        poe2_merchant::live_surface::save_live_surface_atomic(&surf_path, &surf).unwrap();
+        let v2 = load_live_surface_valuator_cached(&surf_path, &mut cache)
+            .expect("reloaded after mtime change");
+        assert_eq!(v2.surface().fetched_at_epoch_s, 1_766_275_999);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

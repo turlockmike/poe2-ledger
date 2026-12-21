@@ -123,11 +123,32 @@ impl SolverPrices {
 
     /// Look up a currency's Chaos price by canonical PoE2 name (case-insensitive).
     /// Returns `None` if unpriced (except `"Chaos Orb"` which is `1.0` Chaos by definition).
+    /// Zero-allocation stack path for ASCII currency names `<= 96` bytes.
+    #[inline]
     pub fn price_chaos(&self, name: &str) -> Option<f64> {
-        let key = normalize_price_key(name);
-        if key.is_empty() {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
             return None;
         }
+        let bytes = trimmed.as_bytes();
+        if bytes.len() <= 96 && bytes.is_ascii() {
+            let mut buf = [0u8; 96];
+            for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            let key = std::str::from_utf8(&buf[..bytes.len()]).ok()?;
+            if let Some(&v) = self.prices_chaos.get(key)
+                && v.is_finite()
+                && v > 0.0
+            {
+                return Some(v);
+            }
+            if key == "chaos orb" {
+                return Some(1.0);
+            }
+            return None;
+        }
+        let key = normalize_price_key(trimmed);
         if let Some(&v) = self.prices_chaos.get(&key)
             && v.is_finite()
             && v > 0.0
@@ -2024,76 +2045,153 @@ pub fn legal_actions_with_pools(
 /// Dynamically prune high-branching data-driven action families (`ACT_ESSENCE_RARE`, `ACT_G_ESSENCE`,
 /// `ACT_CATALYSE_P`, `ACT_CATALYSE_S`) using live 1-step ΔEV from the active [`LeafValuator`]
 /// so all slot-legal `poe2db_1_0.json` Essences/Alloys and Catalysts compete on merit.
+///
+/// Uses a 1-pass dot-product scorer for Catalysts (evaluates each unique pool outcome ONCE
+/// instead of 12×) and skips redundant Essence pruning when `prune_essences == false` (e.g. `d == 1`).
 #[allow(clippy::too_many_arguments)]
 fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
-    pr: &SolverPrices,
     pools: &ModPools,
     valuator: &dyn LeafValuator,
+    finishing_cost_div: f64,
+    mut state_eval_cache: Option<&mut FastMap<CraftState, f64>>,
     mut eval_cache: Option<&mut FastMap<(u64, u64), f64>>,
     is_root: bool,
+    prune_essences: bool,
     acts: &mut Vec<Action>,
 ) {
     let ess_limit = if is_root { 6usize } else { 1usize };
     let cat_limit = if is_root { 2usize } else { 1usize };
 
-    let ess_cnt = acts
-        .iter()
-        .filter(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE))
-        .count();
+    let ess_cnt = if prune_essences {
+        acts.iter()
+            .filter(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE))
+            .count()
+    } else {
+        0
+    };
     let cat_p_cnt = acts.iter().filter(|a| a.kind == ACT_CATALYSE_P).count();
     let cat_s_cnt = acts.iter().filter(|a| a.kind == ACT_CATALYSE_S).count();
     if ess_cnt <= ess_limit && cat_p_cnt <= cat_limit && cat_s_cnt <= cat_limit {
         return;
     }
 
+    let include_flags = valuator.uses_flags_in_eval();
     let mut eval_cached = |s: &CraftState| -> f64 {
-        if let Some(cache) = eval_cache.as_deref_mut() {
-            let fh = eval_feature_hash(s, meta);
-            if let Some(&v) = cache.get(fh, fh.0) {
-                return v;
-            }
-            let (_, q50) = eval_terminal_net_with_valuator(s, meta, valuator, pr);
-            cache.insert(fh, fh.0, q50, |k| k.0);
-            q50
-        } else {
-            valuator.eval_state(s, meta).1
+        if let Some(scache) = state_eval_cache.as_deref_mut()
+            && let Some(&v) = scache.get(*s, s.fx_hash())
+        {
+            return v;
         }
+        let q50 = if let Some(cache) = eval_cache.as_deref_mut() {
+            let mut x = [0.0f64; MAX_SLOT_FEATURES];
+            let (fh, len) = eval_feature_hash_and_vec(s, meta, include_flags, &mut x);
+            if let Some(&v) = cache.get(fh, fh.0) {
+                v
+            } else {
+                let raw_q50 = valuator.eval_q50_with_features(s, meta, &x, len);
+                let net_q50 = ((raw_q50 - finishing_cost_div).max(0.0) * 100.0).round() * 0.01;
+                cache.insert(fh, fh.0, net_q50, |k| k.0);
+                net_q50
+            }
+        } else {
+            let (_, raw_q50) = valuator.eval_state(s, meta);
+            ((raw_q50 - finishing_cost_div).max(0.0) * 100.0).round() * 0.01
+        };
+        if let Some(scache) = state_eval_cache.as_deref_mut() {
+            scache.insert(*s, s.fx_hash(), q50, |k| k.fx_hash());
+        }
+        q50
     };
 
     let base_q50 = eval_cached(st);
-    let mut pbuf = Vec::with_capacity(28);
-    let mut pbuf2 = Vec::with_capacity(28);
-    let mut trans = Vec::with_capacity(32);
 
-    let mut score_action = |act: &Action| -> f64 {
-        transitions(st, act, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
-        if trans.is_empty() {
-            return f64::NEG_INFINITY;
-        }
-        let mut ev = -act.cost_d;
-        for &(p, ns) in &trans {
-            ev += p * eval_cached(&ns);
-        }
-        ev - base_q50
-    };
-
-    let mut ess_scored: Vec<(usize, f64)> = Vec::new();
+    // 1-pass Catalyst scorer: all 12 catalysts on a side roll the EXACT same unblocked pool entries;
+    // only the weights change (5× for matching `catalyst_mask`). Evaluate each outcome state ONCE!
     let mut cat_p_scored: Vec<(usize, f64)> = Vec::new();
     let mut cat_s_scored: Vec<(usize, f64)> = Vec::new();
-    for (i, a) in acts.iter().enumerate() {
-        match a.kind {
-            ACT_ESSENCE_RARE | ACT_G_ESSENCE if ess_cnt > ess_limit => {
-                ess_scored.push((i, score_action(a)));
+    for &(side, act_kind, cnt) in &[
+        (0u8, ACT_CATALYSE_P, cat_p_cnt),
+        (1u8, ACT_CATALYSE_S, cat_s_cnt),
+    ] {
+        if cnt <= cat_limit {
+            continue;
+        }
+        let (src, dead_fam, blk) = if side == 0 {
+            (pools.prefix_slice(35), FAM_DEAD_P, st.prefix_blocked_mask())
+        } else {
+            (pools.suffix_slice(35), FAM_DEAD_S, st.suffix_blocked_mask())
+        };
+        let mut items: Vec<(f64, u16, f64)> = Vec::with_capacity(src.len());
+        let mut base_w_sum = 0.0f64;
+        let mut base_wv_sum = 0.0f64;
+        for e in src {
+            let fam = mod_fam(e.mod_u64);
+            if fam == dead_fam || (blk & (1u64 << fam)) == 0 {
+                let ns = st.with_added(e.mod_u64);
+                let v = eval_cached(&ns);
+                items.push((e.weight, e.catalyst_mask, v));
+                base_w_sum += e.weight;
+                base_wv_sum += e.weight * v;
             }
-            ACT_CATALYSE_P if cat_p_cnt > cat_limit => {
-                cat_p_scored.push((i, score_action(a)));
+        }
+        let dst = if side == 0 {
+            &mut cat_p_scored
+        } else {
+            &mut cat_s_scored
+        };
+        let boost_delta = CATALYST_20Q_WEIGHT_MULT - 1.0;
+        for (i, a) in acts.iter().enumerate() {
+            if a.kind != act_kind {
+                continue;
             }
-            ACT_CATALYSE_S if cat_s_cnt > cat_limit => {
-                cat_s_scored.push((i, score_action(a)));
+            if items.is_empty() {
+                dst.push((i, f64::NEG_INFINITY));
+                continue;
             }
-            _ => {}
+            let cat_bit = CATALYST_SPECS
+                .get(a.target_idx.max(0) as usize)
+                .map_or(0, |&(b, _)| b);
+            let mut tot_w = base_w_sum;
+            let mut tot_wv = base_wv_sum;
+            if cat_bit != 0 {
+                for &(w, mask, v) in &items {
+                    if (mask & cat_bit) != 0 {
+                        let dw = w * boost_delta;
+                        tot_w += dw;
+                        tot_wv += dw * v;
+                    }
+                }
+            }
+            let ev = if tot_w > 0.0 {
+                (tot_wv / tot_w) - a.cost_d - base_q50
+            } else {
+                f64::NEG_INFINITY
+            };
+            dst.push((i, ev));
+        }
+    }
+
+    let mut ess_scored: Vec<(usize, f64)> = Vec::new();
+    if ess_cnt > ess_limit {
+        let mut pbuf = Vec::with_capacity(28);
+        let mut pbuf2 = Vec::with_capacity(28);
+        let mut trans = Vec::with_capacity(16);
+        for (i, a) in acts.iter().enumerate() {
+            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) {
+                transitions(st, a, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
+                let score = if trans.is_empty() {
+                    f64::NEG_INFINITY
+                } else {
+                    let mut ev = -a.cost_d;
+                    for &(p, ns) in &trans {
+                        ev += p * eval_cached(&ns);
+                    }
+                    ev - base_q50
+                };
+                ess_scored.push((i, score));
+            }
         }
     }
 
@@ -2131,7 +2229,10 @@ fn prune_dynamic_actions_by_gbdt(
     acts: &mut Vec<Action>,
 ) {
     let v = GbdtValuator(bank);
-    prune_dynamic_actions_with_valuator(st, meta, pr, pools, &v, None, is_root, acts);
+    let fin = compute_finishing_cost(meta, pr).total_div;
+    prune_dynamic_actions_with_valuator(
+        st, meta, pools, &v, fin, None, None, is_root, true, acts,
+    );
 }
 
 #[inline]
@@ -2146,6 +2247,38 @@ pub(crate) fn add_trans(out: &mut Vec<(f64, CraftState)>, p: f64, ns: CraftState
         }
     }
     out.push((p, ns));
+}
+
+/// Sort-and-merge duplicate `CraftState`s in `O(N log N)` instead of `O(N^2)` linear scans.
+/// Preserves exact probability sums and drops entries with `p <= 1e-12`.
+pub(crate) fn coalesce_trans(out: &mut Vec<(f64, CraftState)>) {
+    if out.len() <= 1 {
+        if out.first().is_some_and(|&(p, _)| p <= 1e-12) {
+            out.clear();
+        }
+        return;
+    }
+    out.sort_unstable_by(|a, b| {
+        a.1.len
+            .cmp(&b.1.len)
+            .then_with(|| a.1.rarity.cmp(&b.1.rarity))
+            .then_with(|| a.1.is_magic.cmp(&b.1.is_magic))
+            .then_with(|| a.1.mods.cmp(&b.1.mods))
+    });
+    let mut w = 0usize;
+    for r in 0..out.len() {
+        let (p, st) = out[r];
+        if p <= 1e-12 {
+            continue;
+        }
+        if w > 0 && out[w - 1].1 == st {
+            out[w - 1].0 += p;
+        } else {
+            out[w] = (p, st);
+            w += 1;
+        }
+    }
+    out.truncate(w);
 }
 
 /// Priority tier for chase-preserving transition pruning (`0` = regular, `1` = T1 primary /
@@ -2479,21 +2612,33 @@ pub fn eval_terminal_net(
 }
 
 #[inline]
-pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) {
+pub(crate) fn eval_feature_hash_and_vec(
+    st: &CraftState,
+    meta: &ItemMeta,
+    include_flags: bool,
+    x: &mut [f64; MAX_SLOT_FEATURES],
+) -> ((u64, u64), usize) {
     if st.is_chaos_cont() {
         return (
-            (1u64 << 63) | (mod_val(st.mods[0]) as u64),
-            0xdeadbeefcafebabe,
+            (
+                (1u64 << 63) | (mod_val(st.mods[0]) as u64),
+                0xdeadbeefcafebabe,
+            ),
+            0,
         );
     }
-    let mut x = [0.0f64; MAX_SLOT_FEATURES];
-    let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut x);
-    let flg = ((st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) as u64)
-        | ((st.rarity as u64) << 8)
-        | (if st.is_magic() { 1u64 << 12 } else { 0 });
+    let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, x);
+    let flg = if include_flags {
+        ((st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) as u64)
+            | ((st.rarity as u64) << 8)
+            | (if st.is_magic() { 1u64 << 12 } else { 0 })
+    } else {
+        0u64
+    };
     let mut h1: u64 = 0x243f6a8885a308d3u64 ^ flg.wrapping_mul(0x517cc1b727220a95);
     let mut h2: u64 = 0x13198a2e03707344u64 ^ flg.wrapping_mul(0x94d049bb133111eb);
-    for (i, &val) in x.iter().enumerate().take(len.max(N_BASE_FEATURES)) {
+    let eff_len = len.max(N_BASE_FEATURES);
+    for (i, &val) in x.iter().enumerate().take(eff_len) {
         let bits = (val as i64) as u64;
         if bits != 0 {
             let mut z = bits
@@ -2507,7 +2652,13 @@ pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) 
             .wrapping_mul(0x9e3779b97f4a7c15);
         }
     }
-    (h1 ^ (h1 >> 32), h2 ^ (h2 >> 32))
+    ((h1 ^ (h1 >> 32), h2 ^ (h2 >> 32)), eff_len)
+}
+
+#[inline]
+pub(crate) fn eval_feature_hash(st: &CraftState, meta: &ItemMeta) -> (u64, u64) {
+    let mut x = [0.0f64; MAX_SLOT_FEATURES];
+    eval_feature_hash_and_vec(st, meta, true, &mut x).0
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -2524,25 +2675,95 @@ impl ExpKey {
     }
 }
 
+type UnveilCacheKey = (u8, u64, bool, u8, Option<usize>);
+type UnveilCache = HashMap<UnveilCacheKey, Vec<(f64, u64)>>;
+
 struct ExpectimaxEngine<'a> {
     meta: ItemMeta,
     pr: &'a SolverPrices,
     pools: &'a ModPools,
     valuator: &'a dyn LeafValuator,
+    finishing_cost_div: f64,
+    /// Bitmask of top-ranked `caps.essences` indices allowed at inner nodes (`u128::MAX` = all).
+    inner_essence_mask: u128,
+    state_eval_cache: FastMap<CraftState, f64>,
     eval_cache: FastMap<(u64, u64), f64>,
+    unveil_cache: UnveilCache,
     memo: FastMap<ExpKey, (f64, Action)>,
 }
 
 impl<'a> ExpectimaxEngine<'a> {
     #[inline]
     fn eval_q50(&mut self, st: &CraftState) -> f64 {
-        let fh = eval_feature_hash(st, &self.meta);
-        if let Some(&v) = self.eval_cache.get(fh, fh.0) {
+        let sh = st.fx_hash();
+        if let Some(&v) = self.state_eval_cache.get(*st, sh) {
             return v;
         }
-        let (_, p50) = eval_terminal_net_with_valuator(st, &self.meta, self.valuator, self.pr);
-        self.eval_cache.insert(fh, fh.0, p50, |k| k.0);
+        let mut x = [0.0f64; MAX_SLOT_FEATURES];
+        let (fh, len) =
+            eval_feature_hash_and_vec(st, &self.meta, self.valuator.uses_flags_in_eval(), &mut x);
+        let p50 = if let Some(&v) = self.eval_cache.get(fh, fh.0) {
+            v
+        } else {
+            let raw_q50 = self.valuator.eval_q50_with_features(st, &self.meta, &x, len);
+            let net_q50 =
+                ((raw_q50 - self.finishing_cost_div).max(0.0) * 100.0).round() * 0.01;
+            self.eval_cache.insert(fh, fh.0, net_q50, |k| k.0);
+            net_q50
+        };
+        self.state_eval_cache.insert(*st, sh, p50, |k| k.fx_hash());
         p50
+    }
+
+    /// Cached transitions for `ACT_UNVEIL_NO_ECHO` / `ACT_UNVEIL_ECHO` (avoids recomputing
+    /// `C(M, 3)` without-replacement Well-of-Souls combinations for repeated `(side, blocked_mask)`).
+    fn transitions_cached(
+        &mut self,
+        st: &CraftState,
+        act: &Action,
+        pbuf: &mut Vec<(f64, u64)>,
+        pbuf2: &mut Vec<(f64, u64)>,
+        out: &mut Vec<(f64, CraftState)>,
+    ) {
+        if matches!(act.kind, ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO) {
+            out.clear();
+            let Some(v_idx) =
+                (0..(st.len as usize)).find(|&i| (mod_flags(st.mods[i]) & FLG_VEILED) != 0)
+            else {
+                return;
+            };
+            let vm = st.mods[v_idx];
+            let base = st.with_removed(v_idx);
+            let side = mod_side(vm);
+            let (min_ilvl, lord_idx) = match mod_fam(vm) {
+                FAM_DESEC_VEIL_ANC_P | FAM_DESEC_VEIL_ANC_S => (40u8, None),
+                FAM_LORD_ULAMAN_VEIL => (0u8, Some(0usize)),
+                FAM_LORD_AMANAMU_VEIL => (0u8, Some(1usize)),
+                FAM_LORD_KURGAL_VEIL => (0u8, Some(2usize)),
+                _ => (0u8, None),
+            };
+            let blk = if side == 0 {
+                base.prefix_blocked_mask()
+            } else {
+                base.suffix_blocked_mask()
+            };
+            let echo = act.kind == ACT_UNVEIL_ECHO;
+            let key = (side, blk, echo, min_ilvl, lord_idx);
+            let outcomes = self.unveil_cache.entry(key).or_insert_with(|| {
+                let mut v = Vec::with_capacity(28);
+                self.pools
+                    .unveil_outcomes_with_opts(side, blk, &self.meta, echo, min_ilvl, lord_idx, &mut v);
+                v
+            });
+            for &(pr, tok) in outcomes.iter() {
+                if pr > 1e-12 {
+                    out.push((pr, base.with_added(tok)));
+                }
+            }
+            coalesce_trans(out);
+            return;
+        }
+        transitions(st, act, &self.meta, self.pools, pbuf, pbuf2, out);
     }
 
     fn solve(&mut self, st: CraftState, d: u8) -> (f64, Action) {
@@ -2555,6 +2776,11 @@ impl<'a> ExpectimaxEngine<'a> {
             // and has 0 stats while veiled — resolve its expected unveiled value instead of valuing the placeholder as 0!
             let flg = st.flags_union();
             if (flg & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                let ek = ExpKey { st, d: 0 };
+                let eh = ek.hash();
+                if let Some(&res) = self.memo.get(ek, eh) {
+                    return res;
+                }
                 let reveal_act = Action {
                     kind: if (flg & FLG_VEILED) != 0 {
                         ACT_UNVEIL_NO_ECHO
@@ -2568,15 +2794,15 @@ impl<'a> ExpectimaxEngine<'a> {
                 let mut pbuf = Vec::with_capacity(28);
                 let mut pbuf2 = Vec::with_capacity(28);
                 let mut trans = Vec::with_capacity(32);
-                transitions(
-                    &st, &reveal_act, &self.meta, self.pools, &mut pbuf, &mut pbuf2, &mut trans,
-                );
+                self.transitions_cached(&st, &reveal_act, &mut pbuf, &mut pbuf2, &mut trans);
                 if !trans.is_empty() {
                     let mut ev = 0.0f64;
                     for &(pr, ns) in &trans {
                         ev += pr * self.eval_q50(&ns);
                     }
-                    return (ev, reveal_act);
+                    let res = (ev, reveal_act);
+                    self.memo.insert(ek, eh, res, |k| k.hash());
+                    return res;
                 }
             }
             return (self.eval_q50(&st), stop_act);
@@ -2600,7 +2826,10 @@ impl<'a> ExpectimaxEngine<'a> {
         if os >= 2 {
             acts.retain(|a| a.kind != ACT_EXALT_S);
         }
-        // Keep deep branching fast: prune symmetric ele-to-ele Fluxes, extra Chaos grades, and duplicate low-tier inner actions
+        // Keep deep branching fast across ALL inner plies (`d >= 1`): prune symmetric ele-to-ele Fluxes,
+        // extra Chaos grades, Abyssal Lord Omens, and expensive secondary gambles (all of which still
+        // compete freely at ROOT!) while preserving EVERY core multi-step continuation line
+        // (Horror/Essences, stacked Hides, Eldra, Preserved & Ancient Ribs, Unveil, Exalt, Annul, Void Flux).
         let has_rib_p = acts.iter().any(|a| a.kind == ACT_RIB_P);
         let has_rib_s = acts.iter().any(|a| a.kind == ACT_RIB_S);
         let has_reg_chaos = acts
@@ -2609,7 +2838,25 @@ impl<'a> ExpectimaxEngine<'a> {
         acts.retain(|a| {
             if matches!(
                 a.kind,
-                ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX | ACT_ALCHEMY
+                ACT_BLAZING_FLUX
+                    | ACT_CHILLING_FLUX
+                    | ACT_CRACKLING_FLUX
+                    | ACT_ALCHEMY
+                    | ACT_LORD_DESEC
+                    | ACT_CATALYSE_P
+                    | ACT_CATALYSE_S
+                    | ACT_WHITTLE_G
+                    | ACT_WHITTLE_P
+                    | ACT_ERASURE_P
+                    | ACT_ERASURE_S
+                    | ACT_WHITTLE_ERASURE_P
+                    | ACT_WHITTLE_ERASURE_S
+                    | ACT_FRACTURE
+                    | ACT_HIDE_50
+                    | ACT_HIDE_S_50
+                    | ACT_ANNUL_P
+                    | ACT_ANNUL_S
+                    | ACT_OMEN_LIGHT
             ) {
                 return false;
             }
@@ -2619,38 +2866,28 @@ impl<'a> ExpectimaxEngine<'a> {
             if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
                 return false;
             }
+            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) && self.inner_essence_mask != u128::MAX {
+                let idx = a.target_idx.max(0) as u32;
+                if idx >= 128 || (self.inner_essence_mask & (1u128 << idx)) == 0 {
+                    return false;
+                }
+            }
+            // Skip expensive Ancient Bones at inner nodes when Preserved Bone is already available
+            // and the Ancient Bone alone costs more than 25% of current state value (still competes freely at ROOT!).
+            if has_rib_p && a.kind == ACT_ANCIENT_RIB_P && a.cost_d > (best_v * 0.25).max(1.2) {
+                return false;
+            }
+            if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (best_v * 0.25).max(1.2) {
+                return false;
+            }
             // Greater / Perfect Chaos compete cleanly at root without tripling inner-node branching!
             if has_reg_chaos && a.kind == ACT_CHAOS_1C && a.target_idx > 0 {
                 return false;
             }
-            if a.kind == ACT_LORD_DESEC && d >= 2 {
+            if st.len >= 3 && a.kind == ACT_CHAOS_1C {
                 return false;
             }
-            if st.len >= 3 && d >= 2 && a.kind == ACT_CHAOS_1C {
-                return false;
-            }
-            // At inner depth >= 2, skip expensive high-branching secondary gambles while preserving
-            // EVERY core multi-step line (Horror/Essences, stacked Hides, Eldra, Preserved & Ancient Ribs, Unveil, Exalt, Annul, Void Flux)
-            if d >= 2
-                && matches!(
-                    a.kind,
-                    ACT_WHITTLE_G
-                        | ACT_WHITTLE_P
-                        | ACT_ERASURE_P
-                        | ACT_ERASURE_S
-                        | ACT_WHITTLE_ERASURE_P
-                        | ACT_WHITTLE_ERASURE_S
-                        | ACT_FRACTURE
-                        | ACT_HIDE_50
-                        | ACT_HIDE_S_50
-                        | ACT_ANNUL_P
-                        | ACT_ANNUL_S
-                        | ACT_OMEN_LIGHT
-                )
-            {
-                return false;
-            }
-            // At Depth-4 inner top ply (`d >= 3`), also skip plain Annul & Void Flux so Horror -> Ancient Rib / Hide / Eldra stays <150ms
+            // At Depth-4 inner top ply (`d >= 3`), also skip plain Annul & Void Flux so Horror -> Ancient Rib / Hide / Eldra stays fast
             if d >= 3 && matches!(a.kind, ACT_ANNUL | ACT_VOID_FLUX) {
                 return false;
             }
@@ -2659,11 +2896,13 @@ impl<'a> ExpectimaxEngine<'a> {
         prune_dynamic_actions_with_valuator(
             &st,
             &self.meta,
-            self.pr,
             self.pools,
             self.valuator,
+            self.finishing_cost_div,
+            Some(&mut self.state_eval_cache),
             Some(&mut self.eval_cache),
             false,
+            d >= 2,
             &mut acts,
         );
 
@@ -2675,9 +2914,7 @@ impl<'a> ExpectimaxEngine<'a> {
             if act.kind == ACT_STOP {
                 continue;
             }
-            transitions(
-                &st, &act, &self.meta, self.pools, &mut pbuf, &mut pbuf2, &mut trans,
-            );
+            self.transitions_cached(&st, &act, &mut pbuf, &mut pbuf2, &mut trans);
             if trans.is_empty() {
                 continue;
             }
@@ -2694,18 +2931,20 @@ impl<'a> ExpectimaxEngine<'a> {
                 }
             } else {
                 // Keep exact probabilities across ALL outcomes: recurse into the top-K highest-leverage
-                // branches and value the remaining tail at exact terminal `eval_q50` (never renormalizing
-                // surviving probabilities to 1.0, which distorts EV and breaks Bellman monotonicity!).
+                // branches (chase jackpots first, then highest probability) and value the remaining tail
+                // at exact terminal `eval_q50` (never renormalizing surviving probabilities to 1.0).
                 let max_rec = if d >= 3 {
-                    6
+                    3
                 } else if d >= 2 {
-                    8
+                    4
                 } else {
                     trans.len()
                 };
                 if trans.len() > max_rec {
                     trans.sort_by(|a, b| {
-                        b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal)
+                        state_chase_priority(&b.1)
+                            .cmp(&state_chase_priority(&a.1))
+                            .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
                     });
                 }
                 for (i, &(pr, ns)) in trans.iter().enumerate() {
@@ -2862,12 +3101,17 @@ pub fn run_expectimax_with_valuator(
     depth: u8,
 ) -> ExpectimaxOutput {
     let t0 = std::time::Instant::now();
+    let finishing_cost_div = compute_finishing_cost(&meta, pr).total_div;
     let mut eng = ExpectimaxEngine {
         meta,
         pr,
         pools,
         valuator,
+        finishing_cost_div,
+        inner_essence_mask: u128::MAX,
+        state_eval_cache: FastMap::with_capacity(4096, CraftState::empty().with_rarity(255), 0.0),
         eval_cache: FastMap::with_capacity(4096, (u64::MAX, u64::MAX), 0.0),
+        unveil_cache: HashMap::with_capacity(32),
         memo: FastMap::with_capacity(
             16384,
             ExpKey {
@@ -2883,32 +3127,178 @@ pub fn run_expectimax_with_valuator(
 
     let mut root_acts = Vec::with_capacity(28);
     legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
+    let root_ess_before = root_acts
+        .iter()
+        .filter(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE))
+        .count();
     prune_dynamic_actions_with_valuator(
         &root,
         &meta,
-        pr,
         pools,
         valuator,
+        finishing_cost_div,
+        Some(&mut eng.state_eval_cache),
         Some(&mut eng.eval_cache),
+        true,
         true,
         &mut root_acts,
     );
+    // Restrict inner nodes to the top root-pruned Essences/Alloys (plus Horror/Sovereign Alloy if present)
+    // whenever the slot has > 6 legal Essences, preventing 13x redundant inner Essence evaluations.
+    if root_ess_before > 6 {
+        let mut mask = 0u128;
+        for a in &root_acts {
+            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) {
+                let idx = a.target_idx.max(0) as u32;
+                if idx < 128 {
+                    mask |= 1u128 << idx;
+                }
+            }
+        }
+        if mask != 0 {
+            eng.inner_essence_mask = mask;
+        }
+    }
 
     let mut pbuf = Vec::with_capacity(28);
     let mut pbuf2 = Vec::with_capacity(28);
     let mut trans = Vec::with_capacity(64);
     let mut ranked: Vec<RawRankedLine> = Vec::with_capacity(root_acts.len());
 
-    for act in root_acts {
+    // 2-Pass Iterative Deepening Root Beam for `depth >= 3`:
+    // Screen all root actions quickly at `child_d = 1` (2-ply total, warming `eval_cache`, `unveil_cache`,
+    // and `memo`), then promote top contenders to full `depth = 3/4` search. Hopeless -3d..-7d
+    // gambles keep their honest 2-ply EV without burning 150ms on dead 3/4-ply subtrees.
+    let use_root_beam = depth >= 3 && root_acts.len() > 8;
+    let mut promote_depth: Vec<u8> = vec![depth.saturating_sub(1); root_acts.len()];
+    if use_root_beam {
+        let mut screen_scores: Vec<(usize, f64)> = Vec::with_capacity(root_acts.len());
+        let mut best_screen = cur_val;
+        for (idx, act) in root_acts.iter().enumerate() {
+            if act.kind == ACT_STOP {
+                screen_scores.push((idx, cur_val));
+                continue;
+            }
+            eng.transitions_cached(&root, act, &mut pbuf, &mut pbuf2, &mut trans);
+            if trans.is_empty() {
+                screen_scores.push((idx, f64::NEG_INFINITY));
+                continue;
+            }
+            // Fast screen pass: 1-ply (`d=0`) for wide/expensive surgical gambles and wide Exalt/Catalyst
+            // tails, and 2-ply (`d=1`) for compact multi-step lines (<= 10 outcomes, plus top-8 of wider
+            // lines) so screening takes <10ms while spotting every multi-step contender accurately.
+            let screen_d = if matches!(
+                act.kind,
+                ACT_VOID_FLUX
+                    | ACT_BLAZING_FLUX
+                    | ACT_CHILLING_FLUX
+                    | ACT_CRACKLING_FLUX
+                    | ACT_WHITTLE_G
+                    | ACT_WHITTLE_P
+                    | ACT_ERASURE_P
+                    | ACT_ERASURE_S
+                    | ACT_WHITTLE_ERASURE_P
+                    | ACT_WHITTLE_ERASURE_S
+                    | ACT_FRACTURE
+            ) {
+                0
+            } else {
+                1
+            };
+            let screen_rec = if screen_d >= 1 && trans.len() > 8 {
+                trans.sort_by(|a, b| {
+                    state_chase_priority(&b.1)
+                        .cmp(&state_chase_priority(&a.1))
+                        .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+                });
+                8usize
+            } else {
+                trans.len()
+            };
+            let mut sev = -act.cost_d;
+            for (ti, &(p, ns)) in trans.iter().enumerate() {
+                let sv = if ti < screen_rec {
+                    eng.solve(ns, screen_d).0
+                } else {
+                    eng.solve(ns, 0).0
+                };
+                sev += p * sv;
+            }
+            if sev > best_screen {
+                best_screen = sev;
+            }
+            screen_scores.push((idx, sev));
+        }
+        promote_depth.fill(1);
+        let mut sorted = screen_scores.clone();
+        sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+        let band_d3 = (best_screen.max(cur_val) * 0.20).clamp(0.35, 2.5);
+        let full_d = depth.saturating_sub(1);
+        let d3_cap = full_d.min(2);
+        // Promote top 5 + contention band to at least depth-3 (`child_d = 2`)
+        for (rank, &(idx, sc)) in sorted.iter().enumerate() {
+            if rank < 5 || (best_screen - sc) <= band_d3 {
+                promote_depth[idx] = promote_depth[idx].max(d3_cap);
+            }
+        }
+        // For depth-4 (`full_d >= 3`), promote ONLY top 3 overall + top representative of each
+        // multi-step core family (`Essence`, `Rib P`, `Rib S`, `Lord`, `Forgemark/Bloodvial`) to `child_d = 3`.
+        let mut seen_core_bucket = [false; 8];
+        for (rank, &(idx, sc)) in sorted.iter().enumerate() {
+            if !sc.is_finite() {
+                continue;
+            }
+            if depth >= 4 && rank < 3 {
+                promote_depth[idx] = full_d;
+            }
+            let act = root_acts[idx];
+            let bucket = match act.kind {
+                ACT_STOP => Some(0),
+                ACT_ESSENCE_RARE | ACT_G_ESSENCE => Some(1),
+                ACT_RIB_P | ACT_ANCIENT_RIB_P => Some(2),
+                ACT_RIB_S | ACT_ANCIENT_RIB_S => Some(3),
+                ACT_LORD_DESEC => Some(4),
+                ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_S_1 | ACT_HIDE_S_35 | ACT_ELDRA => Some(5),
+                ACT_EXALT_P | ACT_EXALT_P2 => Some(6),
+                ACT_EXALT_S | ACT_EXALT_S2 => Some(7),
+                _ => None,
+            };
+            if let Some(b) = bucket
+                && !seen_core_bucket[b]
+            {
+                seen_core_bucket[b] = true;
+                promote_depth[idx] = promote_depth[idx].max(full_d);
+            }
+        }
+        // Keep competitive Greater vs Perfect Exalt sibling grades at identical depth (zero asymmetric bias),
+        // without promoting hopeless -1.5d Perfect Exalts on 0.2d bases.
+        let sib_band = (best_screen.max(cur_val) * 0.35).max(1.0);
+        for k in [ACT_EXALT_P, ACT_EXALT_S, ACT_EXALT_P2, ACT_EXALT_S2] {
+            let max_d_k = root_acts
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.kind == k)
+                .map(|(i, _)| promote_depth[i])
+                .max()
+                .unwrap_or(1);
+            if max_d_k > 1 {
+                for (i, a) in root_acts.iter().enumerate() {
+                    if a.kind == k && (best_screen - screen_scores[i].1) <= sib_band {
+                        promote_depth[i] = promote_depth[i].max(max_d_k);
+                    }
+                }
+            }
+        }
+    }
+
+    for (act_idx, act) in root_acts.into_iter().enumerate() {
         let lbl = action_label_with_pools(&root, &act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
         if act.kind == ACT_STOP {
             ranked.push(stop_ranked_line(lbl, &root, &meta, cur_val, cur_q30, false));
             continue;
         }
-        transitions(
-            &root, &act, &meta, pools, &mut pbuf, &mut pbuf2, &mut trans,
-        );
+        eng.transitions_cached(&root, &act, &mut pbuf, &mut pbuf2, &mut trans);
         if trans.is_empty() {
             continue;
         }
@@ -2917,7 +3307,7 @@ pub fn run_expectimax_with_valuator(
         if depth >= 3 && matches!(act.kind, ACT_EXALT_P2 | ACT_EXALT_S2) && trans.len() > 24 {
             prune_states_top_k(&mut trans, 24);
         }
-        let root_next_d = if matches!(
+        let full_root_next_d = if matches!(
             act.kind,
             ACT_VOID_FLUX | ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX
         ) {
@@ -2926,6 +3316,19 @@ pub fn run_expectimax_with_valuator(
         } else if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
             // Magic prep step: give Augment/Transmute fair Rare lookahead alongside direct Regal/Essence
             depth.min(3)
+        } else if depth >= 3
+            && matches!(
+                act.kind,
+                ACT_WHITTLE_G
+                    | ACT_WHITTLE_P
+                    | ACT_ERASURE_P
+                    | ACT_ERASURE_S
+                    | ACT_WHITTLE_ERASURE_P
+                    | ACT_WHITTLE_ERASURE_S
+                    | ACT_FRACTURE
+            )
+        {
+            1
         } else if depth >= 4
             && !matches!(
                 act.kind,
@@ -2939,12 +3342,42 @@ pub fn run_expectimax_with_valuator(
                     | ACT_RIB_S
                     | ACT_ANCIENT_RIB_P
                     | ACT_ANCIENT_RIB_S
+                    | ACT_LORD_DESEC
             )
         {
             2
         } else {
             depth.saturating_sub(1)
         };
+        let root_next_d = if use_root_beam {
+            full_root_next_d.min(promote_depth[act_idx])
+        } else {
+            full_root_next_d
+        };
+        // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
+        // Greater vs Perfect Exalt never suffer asymmetric truncation; cap only wide (>24-bucket, e.g. Rings/Amulets)
+        // or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
+        let max_root_rec = if root_next_d >= 2 {
+            if matches!(
+                act.kind,
+                ACT_CHAOS_1C | ACT_EXALT_P2 | ACT_EXALT_S2 | ACT_CATALYSE_P | ACT_CATALYSE_S
+            ) {
+                10usize
+            } else if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_S) && trans.len() > 24 {
+                12usize
+            } else {
+                trans.len()
+            }
+        } else {
+            trans.len()
+        };
+        if trans.len() > max_root_rec {
+            trans.sort_by(|a, b| {
+                state_chase_priority(&b.1)
+                    .cmp(&state_chase_priority(&a.1))
+                    .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+            });
+        }
         let mut ev = -act.cost_d;
         let mut chaos_pvs: Vec<(f64, f64)> = if act.kind == ACT_CHAOS_1C {
             Vec::with_capacity(trans.len())
@@ -2955,8 +3388,13 @@ pub fn run_expectimax_with_valuator(
         let mut step2_pbuf = Vec::with_capacity(28);
         let mut step2_pbuf2 = Vec::with_capacity(28);
         let mut step2_trans = Vec::with_capacity(32);
-        for &(p, ns) in &trans {
-            let (sv, sa) = eng.solve(ns, root_next_d);
+        for (ti, &(p, ns)) in trans.iter().enumerate() {
+            let eff_child_d = if ti < max_root_rec {
+                root_next_d
+            } else {
+                root_next_d.saturating_sub(1)
+            };
+            let (sv, sa) = eng.solve(ns, eff_child_d);
             ev += p * sv;
             if act.kind == ACT_CHAOS_1C {
                 chaos_pvs.push((p, sv));
@@ -2971,22 +3409,46 @@ pub fn run_expectimax_with_valuator(
                 next_steps.push("Sell As-Is".to_string());
             } else {
                 next_steps.push(concise_action_label(&ns, &sa, &meta, Some(pools)));
-                // Look up dominant 2nd continuation step (already memoized in `eng.memo`!)
-                if root_next_d >= 1 && (trans.len() <= 8 || p >= 0.03) {
-                    transitions(
+                // Look up dominant 2nd continuation step strictly from already-memoized `eng.memo`
+                // (never launching new unmemoized recursive subtrees during report formatting!).
+                if eff_child_d >= 1 && (trans.len() <= 8 || p >= 0.03) {
+                    eng.transitions_cached(
                         &ns,
                         &sa,
-                        &meta,
-                        pools,
                         &mut step2_pbuf,
                         &mut step2_pbuf2,
                         &mut step2_trans,
                     );
                     if !step2_trans.is_empty() {
-                        let d2 = root_next_d.saturating_sub(1);
+                        let d2 = eff_child_d.saturating_sub(1);
                         let mut step2_weights: Vec<(String, f64)> = Vec::new();
                         for &(p2, ns2) in &step2_trans {
-                            let (_, sa2) = eng.solve(ns2, d2);
+                            let sa2 = if d2 == 0 {
+                                let flg2 = ns2.flags_union();
+                                if (flg2 & FLG_VEILED) != 0 {
+                                    Action {
+                                        kind: ACT_UNVEIL_NO_ECHO,
+                                        grade_perfect: false,
+                                        target_idx: -1,
+                                        cost_d: 0.0,
+                                    }
+                                } else if (flg2 & FLG_FM_VEILED) != 0 {
+                                    Action {
+                                        kind: ACT_UNVEIL_FM,
+                                        grade_perfect: false,
+                                        target_idx: -1,
+                                        cost_d: 0.0,
+                                    }
+                                } else {
+                                    Action::stop()
+                                }
+                            } else {
+                                let ek2 = ExpKey { st: ns2, d: d2 };
+                                eng.memo
+                                    .get(ek2, ek2.hash())
+                                    .map(|&(_, a)| a)
+                                    .unwrap_or_else(Action::stop)
+                            };
                             if sa2.kind != ACT_STOP {
                                 add_weighted_key(
                                     &mut step2_weights,
