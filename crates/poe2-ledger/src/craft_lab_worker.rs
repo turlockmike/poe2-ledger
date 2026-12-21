@@ -101,6 +101,12 @@ pub struct CraftLabSnapshot {
     pub last_raw_text: Option<String>,
     pub report: Option<SolveReport>,
     #[serde(default)]
+    pub surface_used: bool,
+    #[serde(default)]
+    pub surface_age_secs: Option<u64>,
+    #[serde(default)]
+    pub surface_listings: usize,
+    #[serde(default)]
     pub live_comps_loading: bool,
     #[serde(default)]
     pub live_comps_error: Option<String>,
@@ -732,6 +738,9 @@ fn run_craft_lab_worker(
                         }
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
+                        snap.surface_used = telem.surface_used;
+                        snap.surface_age_secs = telem.surface_age_secs;
+                        snap.surface_listings = telem.surface_listings;
                         snap.live_comps = None;
                         snap.live_comps_error = None;
                         snap.live_comps_loading = false;
@@ -1243,6 +1252,33 @@ Item Level: 82
         assert!(!rec.alternatives.is_empty(), "must log top alternatives");
         assert!(!rec.plan_steps.is_empty(), "must log plan_steps");
         assert!(rec.projected_es.is_some(), "must log projected_es");
+
+        // 3. Sanctified item MUST be permanently locked (STOP only) in desktop_ui worker just like pcb.exe
+        let sanctified = "Item Class: Body Armours\nRarity: Rare\nDread Curtain\nVile Robe\n--------\nQuality: +29% (augmented)\nEnergy Shield: 973 (augmented)\n--------\nSockets: S S S\nItem Level: 79\n--------\n{ Fractured Prefix Modifier \"Exarch's\" (Tier: 2) }\n38% increased Energy Shield\n+35 to maximum Life\n{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n90% increased Energy Shield\n--------\nSanctified\n--------\nFractured Item";
+        req_tx
+            .send(CraftLabReq::SolveText {
+                item_text: sanctified.into(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+        let mut sanc_snap = None;
+        for _ in 0..5 {
+            if let Ok(CraftLabEvt::Snapshot(s)) =
+                evt_rx.recv_timeout(std::time::Duration::from_secs(10))
+                && !s.solving
+                && s.report.as_ref().is_some_and(|r| r.item.contains("Dread Curtain"))
+            {
+                sanc_snap = Some(s);
+                break;
+            }
+        }
+        let ss = sanc_snap.expect("worker must solve Sanctified Dread Curtain");
+        let srep = ss.report.expect("sanctified report");
+        assert!(srep.corrupted, "Sanctified item must set corrupted/locked flag");
+        assert_eq!(srep.ranked_lines.len(), 1, "Sanctified item must allow STOP only");
+        assert_eq!(srep.ranked_lines[0].kind, "STOP");
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
         let _ = std::fs::remove_dir_all(&tmp);

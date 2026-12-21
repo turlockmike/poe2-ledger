@@ -209,7 +209,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .flex()
                 .flex_row()
                 .overflow_hidden()
-                .child(render_item_card_left(report, selected_move))
+                .child(render_item_card_left(
+                    report,
+                    selected_move,
+                    craft_snap.last_raw_text.as_deref().unwrap_or(""),
+                ))
                 .child(render_currency_pedestal_right(
                     app,
                     report,
@@ -322,12 +326,15 @@ fn render_top_bar(
                 ))),
         )
         .child(status_pill(
-            &if craft_snap.gbdt_loaded {
+            &if craft_snap.surface_used {
+                let age_m = craft_snap.surface_age_secs.unwrap_or(0) / 60;
+                format!("Live Surface · {}m ({})", age_m, craft_snap.surface_listings)
+            } else if craft_snap.gbdt_loaded {
                 format!("GBDT {}s", craft_snap.gbdt_slots)
             } else {
                 "Fallback".to_string()
             },
-            Some(if craft_snap.gbdt_loaded { GREEN } else { AMBER }),
+            Some(if craft_snap.surface_used || craft_snap.gbdt_loaded { GREEN } else { AMBER }),
             TEXT_SOFT,
             0x111014,
             0x2d261d,
@@ -437,7 +444,11 @@ fn render_top_bar(
 }
 
 /// Left Column of Option 2 ("Wraeclast Altar"): Authentic PoE2 Rare Item Card.
-fn render_item_card_left(report: &SolveReport, selected_move: Option<&RankedMove>) -> Div {
+fn render_item_card_left(
+    report: &SolveReport,
+    selected_move: Option<&RankedMove>,
+    raw_text: &str,
+) -> Div {
     let title = if report.item_name.is_empty() {
         report.base_type.to_ascii_uppercase()
     } else {
@@ -511,7 +522,11 @@ fn render_item_card_left(report: &SolveReport, selected_move: Option<&RankedMove
         ));
     }
     if report.corrupted {
-        stat_chips = stat_chips.child(meta_tag("CORRUPTED", RED));
+        let is_sanctified = raw_text.lines().any(|l| l.trim() == "Sanctified");
+        stat_chips = stat_chips.child(meta_tag(
+            if is_sanctified { "SANCTIFIED · LOCKED" } else { "CORRUPTED" },
+            RED,
+        ));
     }
 
     // Visual P ■■□  S ■■■ pips
@@ -569,6 +584,48 @@ fn render_item_card_left(report: &SolveReport, selected_move: Option<&RankedMove
         ));
     }
 
+    let mut body = div()
+        .w_full()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(stat_chips)
+        .child(pips_row)
+        .child(gold_hairline())
+        .child(mod_list);
+
+    if !report.warnings.is_empty() {
+        let mut warn_box = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .pt(px(4.0));
+        for w in report.warnings.iter().take(4) {
+            let is_danger = w.contains("DO NOT") || w.contains("WARN") || w.contains("Sanctified");
+            let (bg, bdr, col) = if is_danger {
+                (rgba(0xb92a2a22), rgba(0xd6454588), 0xffb4b4)
+            } else {
+                (rgba(0xc8aa6e18), rgba(0xc8aa6e66), GOLD_HI)
+            };
+            warn_box = warn_box.child(
+                div()
+                    .w_full()
+                    .px(px(9.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(bdr)
+                    .text_size(px(11.0))
+                    .text_color(rgb(col))
+                    .child(w.clone()),
+            );
+        }
+        body = body.child(warn_box);
+    }
+
     div()
         .flex_1()
         .min_w_0()
@@ -578,18 +635,7 @@ fn render_item_card_left(report: &SolveReport, selected_move: Option<&RankedMove
         .flex()
         .flex_col()
         .child(header_plaque)
-        .child(
-            div()
-                .w_full()
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(stat_chips)
-                .child(pips_row)
-                .child(gold_hairline())
-                .child(mod_list),
-        )
+        .child(body)
 }
 
 fn render_ps_pips(
@@ -817,7 +863,7 @@ fn render_currency_pedestal_right(
         .gap(px(12.0));
 
     if let Some(m) = selected_move {
-        let is_stop = m.kind == "stop" || m.action == "STOP";
+        let is_stop = m.kind.eq_ignore_ascii_case("stop") || m.action == "STOP";
         let (omen_name, curr_name) =
             poe2_core::icons::resolve_move_icon_names(&m.action, &m.short_name, &m.kind);
 
@@ -889,7 +935,8 @@ fn render_currency_pedestal_right(
         let net_str = fmt_craft_delta(m.gain_d, cpd);
         let ev_str = fmt_craft_value(m.ev_d, cpd);
         let cost_str = fmt_craft_value(m.cost_d, cpd);
-        let list_d = if is_stop { report.current_value_d } else { m.ev_d };
+        let list_label = if is_stop { "LIST" } else { "AS-IS" };
+        let list_d = report.current_value_d;
         let list_str = poe2_merchant::format_listable_price(list_d, cpd);
         let net_col = if m.gain_d >= 0.0 { GREEN } else { RED };
 
@@ -935,7 +982,7 @@ fn render_currency_pedestal_right(
                     ))
                     .child(kpi_tile(
                         app,
-                        "LIST",
+                        list_label,
                         &list_str,
                         GOLD_HI,
                         0x1a150e,
@@ -953,7 +1000,7 @@ fn render_currency_pedestal_right(
         let mut list = div().w_full().flex().flex_col().gap(px(6.0));
         for (idx, mv) in report.ranked_lines.iter().take(4).enumerate() {
             let active = idx == selected_idx;
-            let is_stop = mv.kind == "stop" || mv.action == "STOP";
+            let is_stop = mv.kind.eq_ignore_ascii_case("stop") || mv.action == "STOP";
             let (omen_name, curr_name) =
                 poe2_core::icons::resolve_move_icon_names(&mv.action, &mv.short_name, &mv.kind);
             let val_str = if is_stop {
