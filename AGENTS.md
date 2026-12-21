@@ -31,7 +31,7 @@ cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\A
 powershell -ExecutionPolicy Bypass -File tools/package-release.ps1 -SkipBuild
 ```
 
-Note: `poe2-ledger.exe` uses `windows_subsystem = "windows"`, so wait for `--selftest` using `Start-Process -Wait -PassThru -NoNewWindow` when timing or checking exit codes from PowerShell.
+Note: `poe2-crafting-bench.exe` / `poe2-ledger.exe` uses `windows_subsystem = "windows"`, so wait for `--selftest` using `Start-Process -Wait -PassThru -NoNewWindow` when timing or checking exit codes from PowerShell. When launching the desktop GUI to stay open after a command exits, **never** rely on bare `Start-Process` inside a short-lived shell (Windows Job Objects tear down child processes when the shell exits); launch detached outside the job object (e.g. `explorer.exe "<exe>"` or `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"<exe>"'; CurrentDirectory = '<dir>' }`) and verify `Get-Process` in a **separate** subsequent command.
 
 ## Fast Offline Verification Loop
 
@@ -47,7 +47,7 @@ target\release\poe2-ledger-cli.exe --data-dir data simulate-hud --league "Standa
 1. **100% passive:** Never inject keystrokes, mouse clicks, or game memory reads.
 2. **Fix-on-Sight Bug Rule:** Whenever you discover ANY bug in the solver, valuator, parser, UI, CLI, or live surface — fix it immediately without waiting to be asked, add a regression test, verify zero warnings (`clippy`) and passing release tests, and report the fix.
 3. **Every fix gets a regression test:** Add tests in `crates/poe2-core/tests/` (`domain_suite.rs`, `stash_parity.rs`, `stack_digits_regression.rs`), `crates/poe2-win`, or `crates/poe2-ledger`.
-3. **Zero WebView2:** Keep the Companion UI 100% native GPUI (`gpui` must keep `features = ["windows-manifest"]` on Windows or launch fails with `0xC0000139`).
-4. **Zero in-map captures:** When `engine.is_in_map()` is true and no HUD scene is active, skip all screen captures and only tail `Client.txt` (`INITIAL_TAIL_BYTES >= 2 MB`, seeding `state.current_zone` on load/attach).
-5. **Preserve vision invariants:** `StackDigitReader` uses `Connectivity::Eight` + capline/baseline alignment + `s <= 1.0`; `find_tooltips_fast` crops BGR before grayscale and stays `<= 980×980`; `overlay.rs` ignores `SC_MINIMIZE` and uses HWND title `poe2-ledger-overlay`.
-6. **Public repo hygiene:** Keep `README.md` free of changelog history (put history in `CHANGELOG.md`), never commit personal paths/LAN details, and never rewrite or force-push published release tags.
+4. **Zero WebView2:** Keep the Companion UI 100% native GPUI (`gpui` must keep `features = ["windows-manifest"]` on Windows or launch fails with `0xC0000139`).
+5. **Zero in-map captures:** When `engine.is_in_map()` is true and no HUD scene is active, skip all screen captures and only tail `Client.txt` (`INITIAL_TAIL_BYTES >= 2 MB`, seeding `state.current_zone` on load/attach).
+6. **Preserve vision invariants:** `StackDigitReader` uses `Connectivity::Eight` + capline/baseline alignment + `s <= 1.0`; `find_tooltips_fast` crops BGR before grayscale and stays `<= 980×980`; `overlay.rs` ignores `SC_MINIMIZE` and uses HWND title `poe2-ledger-overlay`.
+7. **Public repo hygiene:** Keep `README.md` free of changelog history (put history in `CHANGELOG.md`), never commit personal paths/LAN details, and never rewrite or force-push published release tags.
