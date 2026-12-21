@@ -3892,3 +3892,43 @@ fn inv_14_bellman_monotonicity_and_forgemark_tier_dominance() {
         "Adaptive Alloy (while missing Runic Ward) must not be ranked as unconditional Attack Speed"
     );
 }
+
+#[test]
+fn inv_15_sanctified_locked_and_aura_magnitude_protected() {
+    let mut eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        build_redblue_poe2db(),
+        SolverPrices::test_fixture(),
+    );
+
+    // 1. Sanctified item (Dread Curtain) MUST be permanently locked — zero crafting actions, STOP only!
+    let sanctified_chest = concat!(
+        "Item Class: Body Armours\nRarity: Rare\nDread Curtain\nVile Robe\n--------\n",
+        "Quality: +29% (augmented)\nEnergy Shield: 973 (augmented)\n--------\n",
+        "Sockets: S S S\nItem Level: 79\n--------\n",
+        "{ Fractured Prefix Modifier \"Exarch's\" (Tier: 2) }\n38% increased Energy Shield\n+35 to maximum Life\n",
+        "{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n90% increased Energy Shield\n",
+        "{ Prefix Modifier \"Incandescent\" (Tier: 2) }\n+91 to maximum Energy Shield\n",
+        "{ Suffix Modifier \"of the Ice\" (Tier: 2) }\n+31% to Cold Resistance\n",
+        "{ Suffix Modifier \"of Dousing\" (Tier: 1) }\n61% reduced Ignite Duration on you\n",
+        "{ Suffix Modifier \"of the Volcano\" (Tier: 3) }\n+33% to Fire Resistance\n",
+        "--------\nSanctified\n--------\nFractured Item\n",
+    );
+    let rep = eng.solve_item(sanctified_chest, 2, false).expect("solve sanctified");
+    assert!(rep.corrupted, "Sanctified item must set corrupted/locked flag");
+    assert_eq!(rep.ranked_lines.len(), 1, "Sanctified item must only allow STOP / Sell As-Is");
+    assert_eq!(rep.ranked_lines[0].kind, "STOP");
+
+    // 2. Aura Magnitude on Sceptre/Amulet must NOT classify as Trash/Other
+    let (fam, eff) = poe2_craft_solver::parser::classify_universal_mod(
+        1,
+        "aura skills have 20% increased magnitudes",
+        "AuraEffect",
+        1,
+        20,
+        "Sceptre",
+    );
+    assert_ne!(fam, "Trash");
+    assert_ne!(fam, "Other");
+    assert!(eff >= 15);
+}

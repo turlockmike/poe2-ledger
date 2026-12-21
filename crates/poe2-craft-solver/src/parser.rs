@@ -1020,6 +1020,9 @@ pub fn classify_universal_mod(
     if low.contains("increased effect of prefixes") || low.contains("increased effect of suffixes") {
         return ("Desec_CB", val);
     }
+    if low.contains("aura skills have") && low.contains("increased magnitude") {
+        return ("Desec_CB", val.max(15));
+    }
     if slot_id == SLOT_JEWEL && low.contains("to maximum rage") {
         return ("MeleeSkills", val.max(1));
     }
@@ -1636,6 +1639,7 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || ln.starts_with("Place into")
         || ln.starts_with("Right click")
         || ln == "Corrupted"
+        || ln == "Sanctified"
         || ln == "Fractured Item"
         || ln == "Unidentified"
         || ln == "Mirrored"
@@ -1988,7 +1992,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 .filter(|c| matches!(c, 'S' | 'R' | 'G' | 'B' | 'W'))
                 .count()
                 .min(6) as u8;
-        } else if ln == "Corrupted" || ln == "Mirrored" || ln == "Unidentified" {
+        } else if ln == "Corrupted" || ln == "Sanctified" || ln == "Mirrored" || ln == "Unidentified" {
             it.corrupted = true;
         } else if ln == "Fractured Item" {
             it.fractured_item = true;
@@ -2105,6 +2109,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     || nxt.starts_with('{')
                     || nxt == "Fractured Item"
                     || nxt == "Corrupted"
+                    || nxt == "Sanctified"
                     || nxt == "Mirrored"
                     || nxt == "Unidentified"
                 {
