@@ -3005,7 +3005,7 @@ fn build_craft_solver_hud_card(
         {
             let (_, r2_icon) =
                 poe2_core::icons::resolve_move_icon_names(&m2.action, &m2.short_name, &m2.kind);
-            let r2_is_stop = m2.kind == "stop" || m2.action == "STOP";
+            let r2_is_stop = m2.kind.eq_ignore_ascii_case("stop") || m2.action == "STOP";
             let r2_val = if r2_is_stop {
                 poe2_merchant::format_listable_price(m2.ev_d, cpd)
             } else {
@@ -3024,6 +3024,75 @@ fn build_craft_solver_hud_card(
         m.target_mod_text.chars().take(42).collect()
     } else {
         String::new()
+    };
+
+    let build_mod_row = |slot_tag: String,
+                         is_prefix: bool,
+                         slot: &poe2_craft_solver::VisualModSlot|
+     -> poe2_core::models::HudCraftModRow {
+        let is_target = !is_stop
+            && top.is_some_and(|m| {
+                if !m.target_slot_id.is_empty() && m.target_slot_id.eq_ignore_ascii_case(&slot.id) {
+                    return true;
+                }
+                let side_ok = if is_prefix {
+                    m.target_slot_id.starts_with('P') || m.target_slot_id.starts_with('p')
+                } else {
+                    m.target_slot_id.starts_with('S') || m.target_slot_id.starts_with('s')
+                };
+                if !side_ok {
+                    return false;
+                }
+                if slot.empty {
+                    m.target_mode == "add" || m.target_mode == "fill"
+                } else if !m.target_mod_text.is_empty() {
+                    slot.text.eq_ignore_ascii_case(&m.target_mod_text)
+                } else {
+                    false
+                }
+            });
+        let is_fill = is_target && slot.empty;
+        let text = if slot.empty {
+            if is_prefix {
+                "Open Prefix".to_string()
+            } else {
+                "Open Suffix".to_string()
+            }
+        } else {
+            slot.text.chars().take(28).collect()
+        };
+        poe2_core::models::HudCraftModRow {
+            slot_tag,
+            is_prefix,
+            text,
+            tier: if slot.empty { String::new() } else { slot.tier.clone() },
+            empty: slot.empty,
+            fractured: slot.fractured,
+            desecrated: slot.desecrated,
+            crafted: slot.crafted,
+            is_target,
+            is_fill,
+        }
+    };
+
+    let mut mod_rows: Vec<poe2_core::models::HudCraftModRow> = Vec::with_capacity(6);
+    for (idx, slot) in report.visual_slots.prefixes.iter().take(3).enumerate() {
+        mod_rows.push(build_mod_row(format!("P{}", idx + 1), true, slot));
+    }
+    for (idx, slot) in report.visual_slots.suffixes.iter().take(3).enumerate() {
+        mod_rows.push(build_mod_row(format!("S{}", idx + 1), false, slot));
+    }
+
+    let warning_short = if report.corrupted {
+        Some("LOCKED · UNCRAFTABLE".to_string())
+    } else if report.warnings.iter().any(|w| w.contains("DO NOT Omen of Whittling")) {
+        Some("DO NOT Whittle (Horror i1)".to_string())
+    } else {
+        report
+            .warnings
+            .iter()
+            .find(|w| w.contains("DO NOT"))
+            .map(|w| w.chars().take(34).collect())
     };
 
     let craft_hud = poe2_core::models::HudCraftCard {
@@ -3057,6 +3126,8 @@ fn build_craft_solver_hud_card(
         runner_up_icon_name,
         runner_up_net,
         runner_up_is_div,
+        mod_rows,
+        warning_short,
     };
 
     poe2_core::models::HudUpgradeCard {

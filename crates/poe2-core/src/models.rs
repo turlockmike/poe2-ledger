@@ -390,8 +390,30 @@ pub enum UpgradeVerdict {
     PriceCheck,
 }
 
-/// Structured Option 2 ("Wraeclast Altar") icon-first Craft Price Guide payload
-/// rendered by the Direct2D HUD overlay (~380px wide, 3-band obsidian & gold card).
+/// One prefix/suffix mod row rendered in the Option C ("Mod-Linked Split Panel") HUD target map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudCraftModRow {
+    pub slot_tag: String,
+    pub is_prefix: bool,
+    pub text: String,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub empty: bool,
+    #[serde(default)]
+    pub fractured: bool,
+    #[serde(default)]
+    pub desecrated: bool,
+    #[serde(default)]
+    pub crafted: bool,
+    #[serde(default)]
+    pub is_target: bool,
+    #[serde(default)]
+    pub is_fill: bool,
+}
+
+/// Structured Option C ("Mod-Linked Split Panel") icon-first Craft Price Guide payload
+/// rendered by the Direct2D HUD overlay with real PoE2 WebP icons and live P1-S3 target highlighting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudCraftCard {
     pub item_name: String,
@@ -438,6 +460,12 @@ pub struct HudCraftCard {
     pub runner_up_net: Option<String>,
     #[serde(default)]
     pub runner_up_is_div: bool,
+    /// Visual P1-P3 / S1-S3 mod target map for Option C ("Mod-Linked Split Panel").
+    #[serde(default)]
+    pub mod_rows: Vec<HudCraftModRow>,
+    /// Concise high-priority warning badge (e.g. `"DO NOT Whittle (Horror i1)"` or `"LOCKED · UNCRAFTABLE"`).
+    #[serde(default)]
+    pub warning_short: Option<String>,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.
