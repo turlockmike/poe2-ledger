@@ -3027,7 +3027,11 @@ pub fn run_expectimax_with_valuator(
         ranked.push(RawRankedLine {
             action: lbl,
             kind: kstr,
-            cost_d: (act.cost_d * 100.0).round() * 0.01,
+            cost_d: if act.cost_d > 0.0 {
+                ((act.cost_d * 10_000.0).round() * 0.0001).max(0.0001)
+            } else {
+                0.0
+            },
             ev_d: (ev * 100.0).round() * 0.01,
             floor_ev_d: None,
             gain_d: ((ev - cur_val) * 100.0).round() * 0.01,
@@ -3779,7 +3783,11 @@ pub fn run_mdp(
         ranked.push(RawRankedLine {
             action: lbl,
             kind: kstr,
-            cost_d: (act.cost_d * 1000.0).round() * 0.001,
+            cost_d: if act.cost_d > 0.0 {
+                ((act.cost_d * 10_000.0).round() * 0.0001).max(0.0001)
+            } else {
+                0.0
+            },
             ev_d: (q_ev * 100.0).round() * 0.01,
             floor_ev_d: Some((q_fl.min(q_ev) * 100.0).round() * 0.01),
             gain_d: ((q_ev - cur_val) * 100.0).round() * 0.01,
@@ -3917,7 +3925,11 @@ pub fn compute_legal_moves(
     for act in &acts {
         let desc = crate::orbs::describe_orb_move(st, act, meta, pr, Some(pools));
         let kind = action_kind_str(act.kind).to_string();
-        let step_cost_d = (act.cost_d * 1000.0).round() / 1000.0;
+        let step_cost_d = if act.cost_d > 0.0 {
+            ((act.cost_d * 10_000.0).round() / 10_000.0).max(0.0001)
+        } else {
+            0.0
+        };
         let step_cost_c = (act.cost_d * cpd * 10.0).round() / 10.0;
 
         let ev_1step_d = if act.kind == ACT_STOP {
@@ -4109,6 +4121,24 @@ pub fn compute_legal_moves(
             );
         }
         if !has_fractured {
+            if slot_category(meta.slot_id) != CAT_JEWEL && meta.ilvl > 64 {
+                push_reason(
+                    "Base Forgemarks (Crimson Iron / Scarlet Hide / Vermilion Gold)",
+                    format!(
+                        "Item Level {} exceeds Maximum Item Level 64 — use Greater (min mod i35) or Perfect (min mod i50) Forgemarks instead",
+                        meta.ilvl
+                    ),
+                );
+            }
+            if slot_category(meta.slot_id) != CAT_JEWEL && meta.ilvl > 35 {
+                push_reason(
+                    "Upgrading Forgemarks (Sanguar Thread / Oil / Resin)",
+                    format!(
+                        "Item Level {} exceeds Maximum Item Level 35 — Upgrading Forgemarks only apply to items up to ilvl 35",
+                        meta.ilvl
+                    ),
+                );
+            }
             if pools.caps.bloodmark_count == 0 {
                 push_reason(
                     "Bloodvials",
@@ -4123,6 +4153,15 @@ pub fn compute_legal_moves(
                     ),
                 );
             }
+        }
+        if !has_desecrated && slot_category(meta.slot_id) != CAT_JEWEL && meta.ilvl > 64 {
+            push_reason(
+                "Gnawed Abyssal Bones (Gnawed Rib / Collarbone / Jawbone)",
+                format!(
+                    "Item Level {} exceeds Maximum Item Level 64 — use Preserved or Ancient Bones instead",
+                    meta.ilvl
+                ),
+            );
         }
     }
 
@@ -5793,13 +5832,14 @@ Corrupted Blood cannot be inflicted on you\n";
         assert!(!acts.iter().any(|a| a.kind == ACT_AUGMENT && a.grade_perfect));
         assert!(acts.iter().any(|a| a.kind == ACT_REGAL && a.grade_perfect));
 
-        // 3. Rare ilvl gates: Ancient Rib >= 40, Gnawed Rib <= 64, Hide35 >= 35, Hide50 >= 50, Scarlet Hide >= 1
+        // 3. Rare ilvl gates: Ancient Rib >= 40, Gnawed Rib <= 64, Scarlet Hide <= 64, Hide35 >= 35, Hide50 >= 50
         let rare = CraftState::empty()
             .with_added(pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0))
             .with_added(pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0));
         meta.ilvl = 30;
         legal_actions(&rare, &meta, &pr, &mut acts);
         assert!(acts.iter().any(|a| a.kind == ACT_HIDE_1), "Scarlet Hide legal at ilvl 30");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_1), "Suffix Scarlet Hide legal at ilvl 30");
         assert!(!acts.iter().any(|a| matches!(a.kind, ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_35 | ACT_HIDE_S_50)));
         assert!(!acts.iter().any(|a| matches!(a.kind, ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S)), "Ancient Rib blocked < 40");
         assert!(acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_P), "Gnawed Rib legal <= 64");
@@ -5807,12 +5847,16 @@ Corrupted Blood cannot be inflicted on you\n";
 
         meta.ilvl = 64;
         legal_actions(&rare, &meta, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_1), "Scarlet Hide legal at ilvl 64");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_1), "Suffix Scarlet Hide legal at ilvl 64");
         assert!(acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P), "Ancient Rib legal at ilvl 64");
         assert!(acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_P), "Gnawed Rib legal at ilvl 64");
         assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_50), "Suffix Undying Hide legal at ilvl 64");
 
         meta.ilvl = 65;
         legal_actions(&rare, &meta, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_S_1)), "Scarlet Hide blocked >= 65");
+        assert!(acts.iter().any(|a| a.kind == ACT_HIDE_35), "Incurable Hide legal at ilvl 65");
         assert!(acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P), "Ancient Rib legal at ilvl 65");
         assert!(!acts.iter().any(|a| matches!(a.kind, ACT_GNAWED_RIB_P | ACT_GNAWED_RIB_S)), "Gnawed Rib blocked >= 65");
 

@@ -1220,4 +1220,61 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn solver_prices_from_book_maps_forgemarks_and_rejects_zero_or_missing() {
+        use crate::market::{Price, PriceBook};
+
+        let mut book = PriceBook::new("Conquerors of Wraeclast");
+        book.chaos_per_div = 26.13;
+        book.ex_per_div = 260.0;
+        book.by_name.insert(
+            "Crimson Iron".into(),
+            Price {
+                divine: 0.00417,
+                exalted: 1.08,
+                chaos: 0.109,
+                listings: None,
+                category: "Forgemarks".into(),
+            },
+        );
+        book.by_name.insert(
+            "Sanguine Iron".into(),
+            Price {
+                divine: 0.7895,
+                exalted: 205.0,
+                chaos: 0.0, // fallback to divine * cpd when chaos==0
+                listings: None,
+                category: "Forgemarks".into(),
+            },
+        );
+        book.by_name.insert(
+            "Broken Zero Orb".into(),
+            Price {
+                divine: 0.0,
+                exalted: 0.0,
+                chaos: 0.0,
+                listings: None,
+                category: "Forgemarks".into(),
+            },
+        );
+
+        let pr = solver_prices_from_book(&book);
+        assert!(
+            (pr.price_chaos("Crimson Iron").unwrap() - 0.109).abs() < 1e-6,
+            "Crimson Iron chaos price preserved"
+        );
+        assert!(
+            (pr.price_chaos("Sanguine Iron").unwrap() - 0.7895 * 26.13).abs() < 1e-4,
+            "Sanguine Iron falls back cleanly to divine * cpd"
+        );
+        assert!(
+            pr.price_chaos("Broken Zero Orb").is_none(),
+            "Zero-priced entries MUST NOT be inserted as 0.00d"
+        );
+        assert!(
+            pr.price_chaos("Undying Hide").is_none(),
+            "Missing entries MUST return None (never 0.00d)"
+        );
+    }
 }

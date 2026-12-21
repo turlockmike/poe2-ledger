@@ -3872,19 +3872,50 @@ fn inv_14_bellman_monotonicity_and_forgemark_tier_dominance() {
         }
     }
 
-    // 2. Forgemark tier dominance: Incurable Hide (i35+) gross EV MUST be >= Scarlet Hide (i1+) gross EV
+    // 2. Forgemark ilvl cap & tier dominance:
+    //    - On ilvl 81 Sorrow Nails, Scarlet Hide (HIDE_1 / HIDE_S_1, max_ilvl 64) MUST NOT be emitted,
+    //      and Undying Hide (i50+) gross EV MUST be >= Incurable Hide (i35+) gross EV.
     for (d_lbl, rep) in [("d1", &r1), ("d2", &r2), ("d3", &r3)] {
-        let h1 = rep.ranked_lines.iter().find(|x| x.kind == "HIDE_1");
+        assert!(
+            !rep.ranked_lines.iter().any(|x| matches!(x.kind.as_str(), "HIDE_1" | "HIDE_S_1")),
+            "ilvl 81 item ({d_lbl}) MUST NOT emit Scarlet Hide (max_ilvl=64)"
+        );
         let h35 = rep.ranked_lines.iter().find(|x| x.kind == "HIDE_35");
-        if let (Some(s1), Some(s35)) = (h1, h35) {
-            let gross1 = s1.ev_d + s1.cost_d;
+        let h50 = rep.ranked_lines.iter().find(|x| x.kind == "HIDE_50");
+        if let (Some(s35), Some(s50)) = (h35, h50) {
             let gross35 = s35.ev_d + s35.cost_d;
+            let gross50 = s50.ev_d + s50.cost_d;
             assert!(
-                gross35 + 0.05 >= gross1,
-                "Forgemark tier dominance violated ({d_lbl}): HIDE_35 gross={gross35:.3}d < HIDE_1 gross={gross1:.3}d"
+                gross50 + 0.05 >= gross35,
+                "Forgemark tier dominance violated ({d_lbl}): HIDE_50 gross={gross50:.3}d < HIDE_35 gross={gross35:.3}d"
             );
         }
     }
+    //    - On an ilvl 64 clone where BOTH Scarlet Hide (i<=64) and Incurable Hide (i35+) are legal,
+    //      Incurable Hide gross EV MUST be >= Scarlet Hide gross EV.
+    let sorrow_nails_i64 = sorrow_nails.replace("Item Level: 81", "Item Level: 64");
+    let r2_i64 = eng.solve_item(&sorrow_nails_i64, 2, false).expect("d=2 i64");
+    let s1_i64 = r2_i64
+        .ranked_lines
+        .iter()
+        .find(|x| x.kind == "HIDE_1")
+        .expect("Scarlet Hide MUST be legal at ilvl 64");
+    let s35_i64 = r2_i64
+        .ranked_lines
+        .iter()
+        .find(|x| x.kind == "HIDE_35")
+        .expect("Incurable Hide MUST be legal at ilvl 64");
+    assert!(
+        s1_i64.cost_d > 0.0,
+        "Paid Scarlet Hide must never truncate to 0.00d cost, got {}",
+        s1_i64.cost_d
+    );
+    assert!(
+        (s35_i64.ev_d + s35_i64.cost_d) + 0.05 >= (s1_i64.ev_d + s1_i64.cost_d),
+        "Forgemark tier dominance at i64 violated: HIDE_35 gross={:.3}d < HIDE_1 gross={:.3}d",
+        s35_i64.ev_d + s35_i64.cost_d,
+        s1_i64.ev_d + s1_i64.cost_d
+    );
 
     // 3. Adaptive Alloy (Runic Ward conditional) MUST NEVER appear as a recommended move on Sorrow Nails
     assert!(
@@ -3931,4 +3962,319 @@ fn inv_15_sanctified_locked_and_aura_magnitude_protected() {
     assert_ne!(fam, "Trash");
     assert_ne!(fam, "Other");
     assert!(eff >= 15);
+}
+
+// ============================================================================
+// INVARIANT 16: PoE2 1.0 Currency Item-Level Caps & Zero-Cost Guard
+// ============================================================================
+
+#[test]
+fn inv_16_currency_ilvl_caps_damnation_slicer_and_zero_cost_guard() {
+    use poe2_craft_solver::solver::{
+        ACT_ANCIENT_RIB_P, ACT_ANCIENT_RIB_S, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1,
+        ACT_HIDE_S_1, ACT_HIDE_S_50,
+    };
+
+    // 1. Exact live regression: Mike's i82 Two-Hand Sword (`Damnation Slicer`, Ornate Longsword)
+    //    MUST NEVER recommend `Crimson Iron` (max_ilvl 64), `Sanguar Resin` (max_ilvl 35),
+    //    or `Gnawed Jawbone` (max_ilvl 64), and NO paid move may EVER report `cost_d <= 0.0`.
+    let damnation_slicer = concat!(
+        "Item Class: Two Hand Swords\n",
+        "Rarity: Rare\n",
+        "Damnation Slicer\n",
+        "Ornate Longsword\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Physical Damage: 115-239 (augmented)\n",
+        "Elemental Damage: 129-202 (fire), 37-58 (cold)\n",
+        "Critical Hit Chance: 5.00%\n",
+        "Attacks per Second: 1.25\n",
+        "--------\n",
+        "Requires: Level 74, 89 (augmented) Str, 63 (augmented) Dex\n",
+        "--------\n",
+        "Sockets: J\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "Bejewelled\n",
+        "--------\n",
+        "{ Prefix Modifier \"Carbonising\" (Tier: 1) — Damage, Elemental, Fire, Attack }\n",
+        "Adds 129(123-143) to 202(187-216) Fire Damage\n",
+        "{ Prefix Modifier \"Champion's\" (Tier: 4) — Damage, Physical, Attack }\n",
+        "50(45-54)% increased Physical Damage\n",
+        "+109(98-123) to Accuracy Rating\n",
+        "{ Prefix Modifier \"Frozen\" (Tier: 5) — Damage, Elemental, Cold, Attack }\n",
+        "Adds 37(29-40) to 58(45-61) Cold Damage\n",
+        "{ Suffix Modifier \"of Vanquishing\" (Tier: 4) — Life }\n",
+        "Gain 31(29-40) Life per enemy killed\n",
+        "{ Desecrated Suffix Modifier \"of Rage\" (Tier: 4) — Damage, Attack, Critical }\n",
+        "+14(14-16)% to Critical Damage Bonus\n",
+        "{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) — Attack }\n",
+        "+3 to Level of all Attack Skills\n",
+    );
+
+    let pdb = build_redblue_poe2db();
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb.clone(), pr.clone());
+
+    let parsed = parse_poe2_item(damnation_slicer, &pdb).expect("parse Damnation Slicer");
+    assert_eq!(parsed.slot_key, "Two-Hand Sword");
+    assert_eq!(parsed.ilvl, 82);
+    let (st, meta) = state_from_parsed(&parsed);
+    let mut acts = Vec::new();
+    legal_actions(&st, &meta, &pr, &mut acts);
+
+    for forbidden in [
+        ACT_HIDE_1,
+        ACT_HIDE_S_1,
+        ACT_UPGRADE_FM,
+        ACT_GNAWED_RIB_P,
+        ACT_GNAWED_RIB_S,
+    ] {
+        assert!(
+            !acts.iter().any(|a| a.kind == forbidden),
+            "i82 Damnation Slicer emitted forbidden max_ilvl-exceeded action kind={forbidden}"
+        );
+    }
+    assert!(
+        acts.iter().any(|a| matches!(a.kind, ACT_HIDE_35 | ACT_HIDE_S_35)),
+        "i82 Damnation Slicer should still allow Greater Forgemark (Sanguine Iron)"
+    );
+    assert!(
+        acts.iter().any(|a| matches!(a.kind, ACT_HIDE_50 | ACT_HIDE_S_50)),
+        "i82 Damnation Slicer should still allow Perfect Forgemark (Sovereign Iron)"
+    );
+
+    let rep = eng
+        .solve_item(damnation_slicer, 3, true)
+        .expect("solve Damnation Slicer (synthetic)");
+    for mv in &rep.ranked_lines {
+        let low = mv.action.to_ascii_lowercase();
+        assert!(
+            !low.contains("crimson iron")
+                && !low.contains("scarlet hide")
+                && !low.contains("vermilion gold")
+                && !low.contains("sanguar")
+                && !low.contains("gnawed"),
+            "i82 Damnation Slicer leaked illegal currency in ranked_lines: {:?}",
+            mv
+        );
+        if !matches!(mv.kind.as_str(), "STOP" | "UNVEIL_NO_ECHO" | "UNVEIL_FM") {
+            assert!(
+                mv.cost_d > 0.0,
+                "Paid move '{}' must have cost_d > 0.0 (never 0.00d), got {}",
+                mv.action,
+                mv.cost_d
+            );
+        }
+    }
+    let legal_rep = eng
+        .list_legal_moves(damnation_slicer)
+        .expect("list_legal_moves Damnation Slicer");
+    assert!(
+        legal_rep
+            .illegal_reasons
+            .iter()
+            .any(|r| r.category.contains("Base Forgemarks") && r.reason.contains("64")),
+        "list_legal_moves must explain Base Forgemarks max_ilvl=64 block on i82"
+    );
+
+    // Also run against live artifacts when installed on disk!
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(pr.clone());
+        let live_rep = live_eng
+            .solve_item(damnation_slicer, 3, true)
+            .expect("solve Damnation Slicer (live)");
+        for mv in &live_rep.ranked_lines {
+            let low = mv.action.to_ascii_lowercase();
+            assert!(
+                !low.contains("crimson iron") && !low.contains("sanguar") && !low.contains("gnawed"),
+                "Live solve of i82 Damnation Slicer leaked illegal currency: {:?}",
+                mv
+            );
+            if !matches!(mv.kind.as_str(), "STOP" | "UNVEIL_NO_ECHO" | "UNVEIL_FM") {
+                assert!(
+                    mv.cost_d > 0.0,
+                    "Live paid move '{}' must have cost_d > 0.0, got {}",
+                    mv.action,
+                    mv.cost_d
+                );
+            }
+        }
+        if let Some(mdp) = &live_rep.mdp {
+            for mv in &mdp.ranked_lines {
+                assert!(
+                    !mv.action.to_ascii_lowercase().contains("crimson iron"),
+                    "Live MDP leaked Crimson Iron on i82: {}",
+                    mv.action
+                );
+            }
+        }
+    }
+
+    // 2. Exhaustive ilvl boundary matrix across Weapons (Sword), Armour (Boots),
+    //    Jewellery (Ring, Amulet, Belt), and Jewels (Sapphire Jewel):
+    //    - Base Forgemarks (`Crimson Iron`, `Scarlet Hide`, `Vermilion Gold`): legal <= 64, blocked >= 65
+    //    - Upgrading Forgemarks (`Sanguar Resin/Thread/Oil`): legal <= 35, blocked >= 36
+    //    - Gnawed Bones (`Gnawed Jawbone/Rib/Collarbone`): legal <= 64, blocked >= 65
+    //    - Ancient Bones (`Ancient Jawbone/Rib/Collarbone`): blocked <= 39, legal >= 40
+    //    - Bloodvials (`Komaki`/`Eldra`/`Rithva`/`Sevira`): blocked <= 64, legal >= 65 (Belt Sevira >= 75)
+    //    - Raw Bloodstone (Jewel): NO max_ilvl cap -> still legal at ilvl 82!
+    let base_rare = CraftState::empty()
+        .with_added(pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0))
+        .with_added(pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0));
+
+    for &(slot_id, slot_nm) in &[
+        (SLOT_SWORD, "Two-Hand Sword"),
+        (SLOT_BOOTS, "Boots (INT)"),
+        (SLOT_RING, "Ring"),
+        (SLOT_AMULET, "Amulet"),
+        (SLOT_BELT, "Belt"),
+    ] {
+        // ilvl 35 vs 36: Upgrading Forgemarks (Sanguar) boundary (requires a tier>=2 good mod)
+        let upg_st = CraftState::empty()
+            .with_added(pack_mod(0, FAM_GOOD_LIFE, 2, 20, 50, 0))
+            .with_added(pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0));
+        let mut m = ItemMeta { slot_id, ilvl: 35, ..ItemMeta::default() };
+        let upg_pools = ModPools {
+            tier_table: vec![(0, FAM_GOOD_LIFE, 1, 50, 80), (0, FAM_GOOD_LIFE, 2, 20, 50)],
+            ..ModPools::default()
+        };
+        legal_actions_with_pools(&upg_st, &m, &pr, Some(&upg_pools), &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+            "{slot_nm}: Upgrading Forgemark (Sanguar) MUST be legal at ilvl 35"
+        );
+        m.ilvl = 36;
+        legal_actions_with_pools(&upg_st, &m, &pr, Some(&upg_pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+            "{slot_nm}: Upgrading Forgemark (Sanguar) MUST be blocked at ilvl 36"
+        );
+
+        // ilvl 64 vs 65: Base Forgemarks (`Crimson Iron`/`Scarlet Hide`/`Vermilion Gold`),
+        // Gnawed Bones, and Bloodvials boundary
+        m.ilvl = 64;
+        legal_actions(&base_rare, &m, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_HIDE_1) && acts.iter().any(|a| a.kind == ACT_HIDE_S_1),
+            "{slot_nm}: Base Forgemark MUST be legal at ilvl 64"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_P)
+                && acts.iter().any(|a| a.kind == ACT_GNAWED_RIB_S),
+            "{slot_nm}: Gnawed Bone MUST be legal at ilvl 64"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P),
+            "{slot_nm}: Ancient Bone MUST be legal at ilvl 64"
+        );
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "{slot_nm}: Bloodvial MUST be blocked at ilvl 64"
+        );
+
+        m.ilvl = 65;
+        legal_actions(&base_rare, &m, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_S_1)),
+            "{slot_nm}: Base Forgemark MUST be blocked at ilvl 65"
+        );
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_GNAWED_RIB_P | ACT_GNAWED_RIB_S)),
+            "{slot_nm}: Gnawed Bone MUST be blocked at ilvl 65"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_HIDE_35) && acts.iter().any(|a| a.kind == ACT_HIDE_50),
+            "{slot_nm}: Greater & Perfect Forgemarks MUST be legal at ilvl 65"
+        );
+        if slot_id == SLOT_BELT {
+            assert!(
+                !acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "Belt Bloodvial of Sevira (DropLevel 75) gated until ilvl 75"
+            );
+            m.ilvl = 75;
+            legal_actions(&base_rare, &m, &pr, &mut acts);
+            assert!(
+                acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "Belt Bloodvial of Sevira MUST be legal at ilvl 75"
+            );
+        } else {
+            assert!(
+                acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "{slot_nm}: Bloodvial MUST be legal at ilvl 65"
+            );
+        }
+
+        // ilvl 39 vs 40: Ancient Bone boundary
+        m.ilvl = 39;
+        legal_actions(&base_rare, &m, &pr, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S)),
+            "{slot_nm}: Ancient Bone MUST be blocked at ilvl 39"
+        );
+        m.ilvl = 40;
+        legal_actions(&base_rare, &m, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ANCIENT_RIB_P),
+            "{slot_nm}: Ancient Bone MUST be legal at ilvl 40"
+        );
+    }
+
+    // Jewels: Raw Bloodstone has NO max_ilvl=64 cap -> legal even at ilvl 82!
+    let jewel_meta = ItemMeta { slot_id: SLOT_JEWEL, ilvl: 82, ..ItemMeta::default() };
+    legal_actions(&base_rare, &jewel_meta, &pr, &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_HIDE_35),
+        "Raw Bloodstone MUST remain legal on ilvl 82 Rare Jewels (no max_ilvl=64 cap)"
+    );
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_UPGRADE_FM)),
+        "Jewels must not emit Scarlet/Crimson/Vermilion or Sanguar Forgemarks"
+    );
+
+    // 3. Unpriced-currency zero-cost guard:
+    //    Missing Forgemarks/Bloodvials/Bones from `SolverPrices` MUST be omitted (NEVER cost_d == 0.0!),
+    //    while tiny priced currencies (e.g. 0.07c Scarlet Hide at ilvl 64) preserve cost_d > 0.0.
+    let sparse_pr = SolverPrices::from_iter(26.13, 250.0, [("Orb of Annulment", 10.0)]);
+    let sw_i64 = ItemMeta { slot_id: SLOT_SWORD, ilvl: 64, ..ItemMeta::default() };
+    legal_actions(&base_rare, &sw_i64, &sparse_pr, &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_ELDRA)),
+        "Unpriced Forgemarks/Bloodvials MUST be skipped rather than emitted at 0.00d!"
+    );
+    for a in &acts {
+        if !matches!(a.kind, ACT_STOP) {
+            assert!(
+                a.cost_d.is_finite() && a.cost_d > 0.0,
+                "Sparse-price action kind={} emitted non-positive cost_d={}",
+                a.kind,
+                a.cost_d
+            );
+        }
+    }
+
+    // Cheap 0.07c Scarlet Hide on ilvl 64 Boots: must retain positive cost_d in SolveReport (NOT 0.00d!)
+    let cheap_pr = SolverPrices::from_iter(26.13, 250.0, [("Scarlet Hide", 0.07)]);
+    let mut cheap_eng =
+        CraftSolverEngine::from_parts(Some(build_redblue_gbdt()), pdb, cheap_pr);
+    let boots_i64 = concat!(
+        "Item Class: Boots\nRarity: Rare\nTest Boots\nSekhema Sandals\n--------\n",
+        "Energy Shield: 80\nItem Level: 64\n--------\n",
+        "{ Prefix Modifier \"Shining\" (Tier: 3) }\n+16 to maximum Energy Shield\n",
+        "{ Suffix Modifier \"of the Newt\" (Tier: 1) }\n5 Life Regeneration per second\n",
+    );
+    let cheap_rep = cheap_eng.solve_item(boots_i64, 1, false).expect("solve i64 boots");
+    let scarlet = cheap_rep
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "HIDE_1" || m.kind == "HIDE_S_1")
+        .expect("Scarlet Hide emitted at ilvl 64");
+    assert!(
+        scarlet.cost_d > 0.0,
+        "0.07c Scarlet Hide must preserve positive cost_d (>0), got {}",
+        scarlet.cost_d
+    );
 }

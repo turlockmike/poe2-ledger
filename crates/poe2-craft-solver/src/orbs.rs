@@ -833,7 +833,7 @@ pub fn apply_orb_op(
             let m = st.mods[idx];
             match kind {
                 ForgemarkKind::Upgrade => {
-                    if mod_tier(m) < 2 {
+                    if meta.ilvl > 35 || mod_tier(m) < 2 {
                         return;
                     }
                     let (side, fam) = (mod_side(m), mod_fam(m));
@@ -858,6 +858,9 @@ pub fn apply_orb_op(
                     out.push((1.0, st.with_replaced(idx, veil)));
                 }
                 ForgemarkKind::Tier1 | ForgemarkKind::Tier35 | ForgemarkKind::Tier50 => {
+                    if kind == ForgemarkKind::Tier1 && meta.ilvl > 64 {
+                        return;
+                    }
                     let fam = match kind {
                         ForgemarkKind::Tier1 => FAM_HIDE1_VEIL,
                         ForgemarkKind::Tier50 => FAM_HIDE50_VEIL,
@@ -879,6 +882,9 @@ pub fn apply_orb_op(
             side,
             lord_idx,
         } => {
+            if bone == BoneGrade::Gnawed && meta.ilvl > 64 {
+                return;
+            }
             let vfam = match lord_idx {
                 Some(0) => FAM_LORD_ULAMAN_VEIL,
                 Some(1) => FAM_LORD_AMANAMU_VEIL,
@@ -1521,6 +1527,8 @@ pub fn describe_orb_move(
                     };
                     let label = if cat == CAT_JEWEL && kind == ForgemarkKind::Tier35 {
                         format!("{nm} (veil dead {target_side_word} — NOT fractured until unveiled!)")
+                    } else if kind == ForgemarkKind::Tier1 {
+                        format!("{nm} (i<=64, veil dead {target_side_word} — NOT fractured until unveiled!)")
                     } else {
                         format!("{nm} (i{mi}+, veil dead {target_side_word} — NOT fractured until unveiled!)")
                     };
@@ -1528,12 +1536,12 @@ pub fn describe_orb_move(
                         || nm.to_string(),
                         |tok| format!("{nm} ({})", describe_mod_token(tok, meta.slot_id)),
                     );
-                    OrbMoveDesc::new(
-                        "NONE",
-                        label,
-                        concise,
-                        format!("Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={mi})"),
-                    )
+                    let summary = if kind == ForgemarkKind::Tier1 {
+                        "Choose target mod to veil with Forgemark (ilvl<=64 base; stackable before 1 Reveal)".to_string()
+                    } else {
+                        format!("Choose target mod to veil with Forgemark (stackable before 1 Reveal; ilvl>={mi})")
+                    };
+                    OrbMoveDesc::new("NONE", label, concise, summary)
                 }
             }
         }
@@ -1691,46 +1699,49 @@ pub fn generate_legal_actions(
 
     if st.is_normal() {
         emit_normal_actions(meta, pr, cpd, out);
-        return;
-    }
-    if st.is_magic() {
+    } else if st.is_magic() {
         emit_magic_actions(st, meta, pr, &caps, cpd, out);
-        return;
-    }
+    } else {
+        let flg = st.flags_union();
+        let has_veiled = (flg & FLG_VEILED) != 0;
+        let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
+        let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
+        let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
 
-    let flg = st.flags_union();
-    let has_veiled = (flg & FLG_VEILED) != 0;
-    let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
-    let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
-    let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
+        if has_veiled {
+            out.push(Action { kind: ACT_UNVEIL_NO_ECHO, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
+            if let Some(echoes_c) = pr.price_chaos("Omen of Abyssal Echoes") {
+                out.push(Action { kind: ACT_UNVEIL_ECHO, grade_perfect: false, target_idx: -1, cost_d: echoes_c / cpd });
+            }
+        } else {
+            if has_fm_veiled {
+                out.push(Action { kind: ACT_UNVEIL_FM, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
+            }
 
-    if has_veiled {
-        out.push(Action { kind: ACT_UNVEIL_NO_ECHO, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
-        if let Some(echoes_c) = pr.price_chaos("Omen of Abyssal Echoes") {
-            out.push(Action { kind: ACT_UNVEIL_ECHO, grade_perfect: false, target_idx: -1, cost_d: echoes_c / cpd });
+            let (open_p, open_s) = st.open_ps_for(meta);
+            emit_exalt_side(st, meta, pr, pools, 0, open_p, open_s, has_fm_veiled, cpd, out);
+            emit_exalt_side(st, meta, pr, pools, 1, open_s, open_p, has_fm_veiled, cpd, out);
+            emit_rare_essences(st, meta, pr, &caps, open_p, open_s, cpd, out);
+            if !fractured {
+                emit_forgemarks(st, meta, pr, pools, &caps, cpd, out);
+            }
+            if !has_desecrated {
+                emit_desecration(st, meta, pr, pools, &caps, open_p, open_s, cpd, out);
+            }
+            if !has_fm_veiled {
+                emit_res_fluxes(st, meta, pr, cpd, out);
+            }
+            emit_chaos_and_omens(st, meta, pr, fractured, has_fm_veiled, cpd, out);
+            emit_annul_and_omens(st, pr, has_fm_veiled, cpd, out);
+            emit_fracture(st, meta, pr, fractured, has_fm_veiled, cpd, out);
         }
-        return;
-    }
-    if has_fm_veiled {
-        out.push(Action { kind: ACT_UNVEIL_FM, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
     }
 
-    let (open_p, open_s) = st.open_ps_for(meta);
-    emit_exalt_side(st, meta, pr, pools, 0, open_p, open_s, has_fm_veiled, cpd, out);
-    emit_exalt_side(st, meta, pr, pools, 1, open_s, open_p, has_fm_veiled, cpd, out);
-    emit_rare_essences(st, meta, pr, &caps, open_p, open_s, cpd, out);
-    if !fractured {
-        emit_forgemarks(st, meta, pr, pools, &caps, cpd, out);
-    }
-    if !has_desecrated {
-        emit_desecration(st, meta, pr, pools, &caps, open_p, open_s, cpd, out);
-    }
-    if !has_fm_veiled {
-        emit_res_fluxes(st, meta, pr, cpd, out);
-    }
-    emit_chaos_and_omens(st, meta, pr, fractured, has_fm_veiled, cpd, out);
-    emit_annul_and_omens(st, pr, has_fm_veiled, cpd, out);
-    emit_fracture(st, meta, pr, fractured, has_fm_veiled, cpd, out);
+    // Hard invariant: NO paid currency move may ever be emitted with missing/zero/non-finite cost.
+    out.retain(|a| {
+        matches!(a.kind, ACT_STOP | ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_FM)
+            || (a.cost_d.is_finite() && a.cost_d > 0.0)
+    });
 }
 
 fn emit_normal_actions(meta: &ItemMeta, pr: &SolverPrices, cpd: f64, out: &mut Vec<Action>) {
@@ -2017,7 +2028,10 @@ fn emit_forgemarks(
         if tidx < 0 {
             continue;
         }
+        // PoE2 1.0: Base Forgemarks (`Crimson Iron` / `Scarlet Hide` / `Vermilion Gold`)
+        // have Maximum Item Level 64 (illegal on ilvl 65+ items; use Greater/Perfect Forgemarks).
         if !fm1_nm.is_empty()
+            && meta.ilvl <= 64
             && let Some(c1) = pr.price_chaos(fm1_nm)
         {
             out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
