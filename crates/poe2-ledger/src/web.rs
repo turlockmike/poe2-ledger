@@ -112,6 +112,7 @@ pub enum WebCmd {
     SolveCraftClipboard { depth: u8 },
     SolveCraftText { text: String, depth: u8 },
     FetchCraftLiveComps { no_cache: bool },
+    WarmCraftSurface { slot_key: String },
     MarkRepriceDone { id: String },
     RefreshMerchantSheet { force: bool },
     RefreshLiveMerchantTabs,

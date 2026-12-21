@@ -37,6 +37,12 @@ impl AffixSide {
     }
 }
 
+/// Maximum item level for PoE2 1.0 Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`).
+pub const FORGEMARK_BASE_MAX_ILVL: u8 = 64;
+
+/// Maximum item level for PoE2 1.0 Upgrading Forgemarks (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`).
+pub const FORGEMARK_UPGRADE_MAX_ILVL: u8 = 35;
+
 /// PoE2 1.0 Minimum Modifier Level currency grade.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,8 +56,10 @@ pub enum CurrencyGrade {
     Perfect,
     /// Ancient Abyssal Bone (`min_ilvl = 40`).
     AncientBone,
-    /// Base Forgemark (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`, `min_ilvl = 1`).
+    /// Base Forgemark (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`, `min_ilvl = 1`, `ilvl <= 64`).
     ForgemarkBase,
+    /// Upgrading Forgemark (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`, `ilvl <= 35`).
+    ForgemarkUpgrade,
     /// Explicit custom minimum modifier level floor.
     Custom(u8),
 }
@@ -61,11 +69,24 @@ impl CurrencyGrade {
     pub const fn min_ilvl(self) -> u8 {
         match self {
             Self::Normal => 0,
-            Self::ForgemarkBase => 1,
+            Self::ForgemarkBase | Self::ForgemarkUpgrade => 1,
             Self::Greater => 35,
             Self::AncientBone => 40,
             Self::Perfect => 50,
             Self::Custom(lvl) => lvl,
+        }
+    }
+
+    /// Maximum item level cap when used with [`CraftMechanic::Forgemark`]:
+    /// - Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`): `Some(64)`
+    /// - Upgrading Forgemarks (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`): `Some(35)`
+    /// - Greater (`i35+`) / Perfect (`i50+`) Forgemarks: `None` (no upper `ilvl` cap)
+    pub const fn forgemark_max_ilvl(self) -> Option<u8> {
+        match self {
+            Self::ForgemarkUpgrade => Some(FORGEMARK_UPGRADE_MAX_ILVL),
+            Self::ForgemarkBase | Self::Normal => Some(FORGEMARK_BASE_MAX_ILVL),
+            Self::Custom(lvl) if lvl < 35 => Some(FORGEMARK_BASE_MAX_ILVL),
+            Self::Greater | Self::AncientBone | Self::Perfect | Self::Custom(_) => None,
         }
     }
 }
@@ -350,7 +371,9 @@ pub fn estimate_attempt_cost_div(
             greater_exalt_omen,
         } => {
             let orb = match grade {
-                CurrencyGrade::Normal | CurrencyGrade::ForgemarkBase => ex_chaos,
+                CurrencyGrade::Normal
+                | CurrencyGrade::ForgemarkBase
+                | CurrencyGrade::ForgemarkUpgrade => ex_chaos,
                 CurrencyGrade::Greater | CurrencyGrade::AncientBone => {
                     p_or_zero("Greater Exalted Orb")
                 }
@@ -394,33 +417,41 @@ pub fn estimate_attempt_cost_div(
             bone + side_omen + (*echoes as f64) * p_or_zero("Omen of Abyssal Echoes")
         }
         CraftMechanic::Forgemark { grade } => {
-            let min_lvl = grade.min_ilvl();
-            match cat {
-                CAT_ARMOUR => {
-                    if min_lvl >= 50 {
-                        p_or_zero("Undying Hide")
-                    } else if min_lvl >= 35 {
-                        p_or_zero("Incurable Hide")
-                    } else {
-                        p_any_or_zero(&["Sanguar Thread", "Crimson Leather"])
-                    }
+            if *grade == CurrencyGrade::ForgemarkUpgrade {
+                match cat {
+                    CAT_ARMOUR => p_any_or_zero(&["Sanguar Thread", "Crimson Leather"]),
+                    CAT_JEWELLERY => p_any_or_zero(&["Sanguar Oil", "Crimson Silver"]),
+                    _ => p_any_or_zero(&["Sanguar Resin", "Crimson Copper"]),
                 }
-                CAT_JEWELLERY => {
-                    if min_lvl >= 50 {
-                        p_or_zero("Eternal Gold")
-                    } else if min_lvl >= 35 {
-                        p_or_zero("Auric Gold")
-                    } else {
-                        p_any_or_zero(&["Sanguar Oil", "Crimson Silver"])
+            } else {
+                let min_lvl = grade.min_ilvl();
+                match cat {
+                    CAT_ARMOUR => {
+                        if min_lvl >= 50 {
+                            p_or_zero("Undying Hide")
+                        } else if min_lvl >= 35 {
+                            p_or_zero("Incurable Hide")
+                        } else {
+                            p_or_zero("Scarlet Hide")
+                        }
                     }
-                }
-                _ => {
-                    if min_lvl >= 50 {
-                        p_or_zero("Sovereign Iron")
-                    } else if min_lvl >= 35 {
-                        p_or_zero("Sanguine Iron")
-                    } else {
-                        p_any_or_zero(&["Sanguar Resin", "Crimson Copper"])
+                    CAT_JEWELLERY => {
+                        if min_lvl >= 50 {
+                            p_or_zero("Eternal Gold")
+                        } else if min_lvl >= 35 {
+                            p_or_zero("Auric Gold")
+                        } else {
+                            p_or_zero("Vermilion Gold")
+                        }
+                    }
+                    _ => {
+                        if min_lvl >= 50 {
+                            p_or_zero("Sovereign Iron")
+                        } else if min_lvl >= 35 {
+                            p_or_zero("Sanguine Iron")
+                        } else {
+                            p_or_zero("Crimson Iron")
+                        }
                     }
                 }
             }
@@ -705,6 +736,21 @@ pub fn validate_odds_request_with_slots(
     match &req.mechanic {
         CraftMechanic::Desecrate { choices: 0, .. } => {
             return Err("Invalid --choices value (0): must be >= 1 for Desecrate.".to_string());
+        }
+        CraftMechanic::Forgemark { grade } => {
+            if let Some(max_ilvl) = grade.forgemark_max_ilvl()
+                && req.ilvl > max_ilvl
+            {
+                let label = if *grade == CurrencyGrade::ForgemarkUpgrade {
+                    "Upgrading Forgemarks (Sanguar Thread / Oil / Resin)"
+                } else {
+                    "Base Forgemarks (Scarlet Hide / Vermilion Gold / Crimson Iron)"
+                };
+                return Err(format!(
+                    "Invalid ilvl ({}): {label} are capped at ilvl <= {max_ilvl}.",
+                    req.ilvl
+                ));
+            }
         }
         CraftMechanic::Bloodvial {
             total_candidates: 0,
@@ -1621,6 +1667,20 @@ fn evaluate_mechanic(
             eval_desecrate_pool(&pool, matcher, *choices, *echoes)
         }
         CraftMechanic::Forgemark { grade } => {
+            if grade
+                .forgemark_max_ilvl()
+                .is_some_and(|max_ilvl| req.ilvl > max_ilvl)
+            {
+                return EvaluatedPool {
+                    hit_prob: 0.0,
+                    draw1_prob: 0.0,
+                    draw2_conditional_prob: None,
+                    target_weight: 0.0,
+                    total_weight: 0.0,
+                    unknown_weights: 0,
+                    matched_mods: Vec::new(),
+                };
+            }
             // PoE2 1.0 Forgemark replaces one non-fractured mod on the target side and
             // rolls a Fractured replacement with `grade.min_ilvl()`.
             let pool = fetch_side_pools(
@@ -2124,5 +2184,137 @@ mod tests {
         let err_bv_gt =
             try_compute_odds(&db, &req_bv_gt).expect_err("bloodvial hits > total must fail");
         assert!(err_bv_gt.contains("--bloodvial-hits"), "err: {err_bv_gt}");
+    }
+
+    #[test]
+    fn forgemark_base_vs_upgrade_name_mapping_and_ilvl_caps() {
+        let prices = SolverPrices::from_iter(
+            20.0,
+            200.0,
+            [
+                ("Scarlet Hide", 4.0),
+                ("Vermilion Gold", 8.0),
+                ("Crimson Iron", 6.0),
+                ("Sanguar Thread", 40.0),
+                ("Sanguar Oil", 60.0),
+                ("Sanguar Resin", 50.0),
+                ("Incurable Hide", 12.0),
+                ("Auric Gold", 16.0),
+                ("Sanguine Iron", 14.0),
+                ("Undying Hide", 24.0),
+                ("Eternal Gold", 30.0),
+                ("Sovereign Iron", 28.0),
+            ],
+        );
+
+        // 1. Base Forgemarks (`ForgemarkBase`) MUST price as Scarlet Hide / Vermilion Gold / Crimson Iron (NEVER Sanguar!)
+        let base_fm = CraftMechanic::Forgemark {
+            grade: CurrencyGrade::ForgemarkBase,
+        };
+        assert!(
+            (estimate_attempt_cost_div(&base_fm, "Boots (INT)", AffixSide::Prefix, &prices)
+                - 4.0 / 20.0)
+                .abs()
+                < 1e-9,
+            "Armour Base Forgemark must use Scarlet Hide (4c = 0.20d)"
+        );
+        assert!(
+            (estimate_attempt_cost_div(&base_fm, "Amulet", AffixSide::Suffix, &prices)
+                - 8.0 / 20.0)
+                .abs()
+                < 1e-9,
+            "Jewellery Base Forgemark must use Vermilion Gold (8c = 0.40d)"
+        );
+        assert!(
+            (estimate_attempt_cost_div(&base_fm, "Two-Hand Sword", AffixSide::Prefix, &prices)
+                - 6.0 / 20.0)
+                .abs()
+                < 1e-9,
+            "Weapon Base Forgemark must use Crimson Iron (6c = 0.30d)"
+        );
+
+        // 2. Upgrading Forgemarks (`ForgemarkUpgrade`) MUST price as Sanguar Thread / Oil / Resin
+        let upg_fm = CraftMechanic::Forgemark {
+            grade: CurrencyGrade::ForgemarkUpgrade,
+        };
+        assert!(
+            (estimate_attempt_cost_div(&upg_fm, "Boots (INT)", AffixSide::Prefix, &prices)
+                - 40.0 / 20.0)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (estimate_attempt_cost_div(&upg_fm, "Ring", AffixSide::Suffix, &prices) - 60.0 / 20.0)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (estimate_attempt_cost_div(&upg_fm, "Crossbow", AffixSide::Prefix, &prices)
+                - 50.0 / 20.0)
+                .abs()
+                < 1e-9
+        );
+
+        // 3. Enforce exact PoE2 1.0 ilvl caps:
+        //    - Base Forgemarks: legal <= 64, blocked >= 65
+        //    - Upgrading Forgemarks (Sanguar): legal <= 35, blocked >= 36
+        //    - Greater (i35+) & Perfect (i50+): legal at ilvl 82
+        let json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {
+                        "family": "IncreasedLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(10-19) to maximum Life", "name": "Hale"},
+                            {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(60-79) to maximum Life", "name": "Virile"}
+                        ]
+                    },
+                    {
+                        "family": "IncreasedMana",
+                        "tags": ["mana"],
+                        "tiers": [
+                            {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(10-19) to maximum Mana", "name": "Beryl"}
+                        ]
+                    }
+                ],
+                "suffix": []
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load forgemark cap db");
+
+        // Base Forgemark at ilvl 64 -> legal (hit_prob > 0)
+        let mut req_b64 = OddsRequest::exalt("Boots (INT)", 64, AffixSide::Prefix, vec!["life".into()]);
+        req_b64.mechanic = base_fm.clone();
+        let rep_b64 = try_compute_odds(&db, &req_b64).expect("Base Forgemark legal at ilvl 64");
+        assert!(rep_b64.hit_prob > 0.0);
+
+        // Base Forgemark at ilvl 65 -> rejected by validation AND zeroed by compute_odds
+        let mut req_b65 = req_b64.clone();
+        req_b65.ilvl = 65;
+        let err_b65 = try_compute_odds(&db, &req_b65).expect_err("Base Forgemark blocked at ilvl 65");
+        assert!(err_b65.contains("64") && err_b65.contains("Scarlet Hide"), "err: {err_b65}");
+        assert_eq!(compute_odds(&db, &req_b65).hit_prob, 0.0);
+
+        // Upgrading Forgemark (Sanguar) at ilvl 35 -> legal
+        let mut req_u35 = OddsRequest::exalt("Boots (INT)", 35, AffixSide::Prefix, vec!["life".into()]);
+        req_u35.mechanic = upg_fm.clone();
+        let rep_u35 = try_compute_odds(&db, &req_u35).expect("Sanguar legal at ilvl 35");
+        assert!(rep_u35.hit_prob > 0.0);
+
+        // Upgrading Forgemark (Sanguar) at ilvl 36 -> rejected by validation AND zeroed by compute_odds
+        let mut req_u36 = req_u35.clone();
+        req_u36.ilvl = 36;
+        let err_u36 = try_compute_odds(&db, &req_u36).expect_err("Sanguar blocked at ilvl 36");
+        assert!(err_u36.contains("35") && err_u36.contains("Sanguar"), "err: {err_u36}");
+        assert_eq!(compute_odds(&db, &req_u36).hit_prob, 0.0);
+
+        // Greater (i35+) & Perfect (i50+) Forgemarks remain uncapped at ilvl 82
+        for grade in [CurrencyGrade::Greater, CurrencyGrade::Perfect] {
+            let mut req_hi = OddsRequest::exalt("Boots (INT)", 82, AffixSide::Prefix, vec!["life".into()]);
+            req_hi.mechanic = CraftMechanic::Forgemark { grade };
+            let rep_hi = try_compute_odds(&db, &req_hi).expect("Greater/Perfect legal at ilvl 82");
+            assert!(rep_hi.hit_prob > 0.0);
+        }
     }
 }

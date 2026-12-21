@@ -4921,3 +4921,171 @@ Gain 35(28-35) Mana per enemy killed";
         );
     }
 }
+
+#[test]
+fn inv_19_es_cliff_breakpoint_tip_q21_q22_perfect_iron_and_never_q29_to_q30() {
+    let pdb = build_redblue_poe2db();
+    let bank = build_redblue_gbdt();
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, pr);
+
+    // 1. Brimstone Knuckle: Sirenscale Gloves (base ES 54) + 49 flat ES = 103, +86% ES + 56% Horror 2x Greater Iron = 142%
+    //    Q20: round(103 * 2.42 * 1.20) = 299 ES -> Q21: round(103 * 2.42 * 1.21) = 302 ES (crosses 300+ ES cliff!)
+    let brimstone_knuckle = "\
+Item Class: Gloves
+Rarity: Rare
+Brimstone Knuckle
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 299 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Glimmering\" (Tier: 2) — Energy Shield }
++49 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+86% increased Energy Shield
+{ Suffix Modifier \"of the Tempest\" (Tier: 1) — Elemental, Lightning, Resistance }
++43% to Lightning Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items";
+
+    let rep_bk = eng
+        .solve_item(brimstone_knuckle, 1, false)
+        .expect("solve Brimstone Knuckle");
+    assert_eq!(rep_bk.projected_es_greater, 299);
+    let bk_tip = rep_bk
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("ES CLIFF TIP:"))
+        .expect("Brimstone Knuckle (299 -> 302 ES) must emit ES CLIFF TIP");
+    assert!(
+        bk_tip.contains("300+") && bk_tip.contains("299 -> 302 ES"),
+        "Brimstone Knuckle ES CLIFF TIP mismatch: {bk_tip}"
+    );
+
+    // 2. Miracle Grip: Sirenscale Gloves (base ES 54) + 75 flat ES = 129, +102% ES + 56% Horror 2x Greater Iron = 158%
+    //    Q20: round(129 * 2.58 * 1.20) = 399 ES -> Q21: round(129 * 2.58 * 1.21) = 403 ES (crosses 400+ ES cliff!)
+    let miracle_grip = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Grip
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 399 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Dazzling\" (Tier: 1) — Energy Shield }
++75 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+70% increased Energy Shield
+{ Prefix Modifier \"Seraphim's\" (Tier: 1) — Energy Shield }
+32% increased Energy Shield
++25 to Stun Threshold
+{ Suffix Modifier \"of the Tempest\" (Tier: 1) — Elemental, Lightning, Resistance }
++43% to Lightning Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items";
+
+    let rep_mg = eng
+        .solve_item(miracle_grip, 1, false)
+        .expect("solve Miracle Grip");
+    assert_eq!(rep_mg.projected_es_greater, 399);
+    let mg_tip = rep_mg
+        .warnings
+        .iter()
+        .find(|w| w.starts_with("ES CLIFF TIP:"))
+        .expect("Miracle Grip (399 -> 403 ES) must emit ES CLIFF TIP");
+    assert!(
+        mg_tip.contains("400+") && mg_tip.contains("399 -> 403 ES"),
+        "Miracle Grip ES CLIFF TIP mismatch: {mg_tip}"
+    );
+
+    // 3. Q29% item sitting at 399 ES MUST NEVER emit an ES CLIFF TIP (pushing Q29 -> Q30 is risky!)
+    let q29_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Risky Grip
+Sirenscale Gloves
+--------
+Quality: +29% (augmented)
+Energy Shield: 399 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Dazzling\" (Tier: 1) — Energy Shield }
++61 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+84% increased Energy Shield
+{ Suffix Modifier \"of the Tempest\" (Tier: 1) — Elemental, Lightning, Resistance }
++43% to Lightning Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items";
+
+    let rep_q29 = eng
+        .solve_item(q29_gloves, 1, false)
+        .expect("solve Q29 gloves");
+    assert_eq!(rep_q29.quality, 29);
+    assert!(
+        !rep_q29.warnings.iter().any(|w| w.starts_with("ES CLIFF TIP:")),
+        "Q29% item must NEVER suggest pushing Q29 -> Q30%: {:?}",
+        rep_q29.warnings
+    );
+
+    // 4. High-value (>= 25d) item where Q22% Greater Iron falls short of 400 ES, but Q22% + 2x Perfect Iron crosses 400+ ES
+    let (st_hi, meta_hi) = {
+        let p = parse_poe2_item(
+            "\
+Item Class: Gloves
+Rarity: Rare
+Aether Clasp
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 390 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Dazzling\" (Tier: 1) — Energy Shield }
++75 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+96% increased Energy Shield
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items",
+            &Poe2Db::empty(),
+        )
+        .unwrap();
+        state_from_parsed(&p)
+    };
+    let es_hi_g = projected_es(&st_hi, &meta_hi, false);
+    assert_eq!(es_hi_g, 390, "Q20 Greater Iron = round(129 * 2.52 * 1.20) = 390");
+    // Q22 Greater Iron = round(129 * 2.52 * 1.22) = 397 (< 400); Q22 Perfect Iron = round(129 * 2.60 * 1.22) = 409 (>= 400!)
+    assert!(
+        poe2_craft_solver::es_cliff_breakpoint_tip("Gloves (INT)", &st_hi, &meta_hi, es_hi_g, 12.0)
+            .is_none(),
+        "Sub-25d item must NOT suggest expensive Perfect Iron cliff push"
+    );
+    let hi_tip = poe2_craft_solver::es_cliff_breakpoint_tip(
+        "Gloves (INT)",
+        &st_hi,
+        &meta_hi,
+        es_hi_g,
+        30.0,
+    )
+    .expect(">= 25d item should emit Q22% + 2x Perfect Iron cliff tip");
+    assert!(
+        hi_tip.contains("Q22%") && hi_tip.contains("2x Perfect Iron") && hi_tip.contains("400+"),
+        "Unexpected Perfect Iron cliff tip: {hi_tip}"
+    );
+}

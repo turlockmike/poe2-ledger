@@ -285,7 +285,7 @@ pub struct VisualModSlot {
 }
 
 /// Exact P1-P3 / S1-S3 visual mod slots matching the pasted item's display order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualSlots {
     pub prefixes: Vec<VisualModSlot>,
     pub suffixes: Vec<VisualModSlot>,

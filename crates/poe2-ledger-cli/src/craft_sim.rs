@@ -50,6 +50,7 @@ pub enum GradeArg {
     Greater,
     Perfect,
     Forgemark,
+    ForgemarkUpgrade,
     Ancient,
 }
 
@@ -60,6 +61,7 @@ impl From<GradeArg> for CurrencyGrade {
             GradeArg::Greater => Self::Greater,
             GradeArg::Perfect => Self::Perfect,
             GradeArg::Forgemark => Self::ForgemarkBase,
+            GradeArg::ForgemarkUpgrade => Self::ForgemarkUpgrade,
             GradeArg::Ancient => Self::AncientBone,
         }
     }
@@ -443,7 +445,8 @@ fn build_mechanic(args: &OddsArgs) -> CraftMechanic {
 fn format_grade_label(grade: CurrencyGrade) -> String {
     match grade {
         CurrencyGrade::Normal => "Normal (min 0)".to_string(),
-        CurrencyGrade::ForgemarkBase => "Forgemark Base (min 1)".to_string(),
+        CurrencyGrade::ForgemarkBase => "Forgemark Base (min 1, ilvl <= 64)".to_string(),
+        CurrencyGrade::ForgemarkUpgrade => "Forgemark Upgrade (Sanguar, ilvl <= 35)".to_string(),
         CurrencyGrade::Greater => "Greater (min 35)".to_string(),
         CurrencyGrade::AncientBone => "Ancient Bone (min 40)".to_string(),
         CurrencyGrade::Perfect => "Perfect (min 50)".to_string(),

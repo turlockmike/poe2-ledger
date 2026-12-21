@@ -65,6 +65,75 @@ pub use unveil::{
     rank_unveil_choices, strip_veiled_placeholder,
 };
 
+/// Major PoE2 1.0 Trade2 Energy Shield filter cliffs where safe over-quality (`Q21–Q22%`)
+/// or `Perfect Iron Runes` unlock a higher search tier without risking `Q29 -> Q30%`.
+const ES_CLIFF_BREAKPOINTS: &[i32] = &[200, 250, 300, 350, 400, 450, 500, 1000, 1100, 1200];
+
+/// Compute an exact `ES CLIFF TIP` warning when an uncorrupted ES armour item (`quality < 22`)
+/// sits just below a major Trade2 filter cliff and bumping to `Q21–Q22%` (or `Q22% + Perfect Iron`
+/// on `>= 25d` items) crosses that cliff. Never recommends pushing `Q29% -> Q30%`.
+pub fn es_cliff_breakpoint_tip(
+    slot_key: &str,
+    root: &CraftState,
+    meta: &ItemMeta,
+    es_g: i32,
+    sell_d: f64,
+) -> Option<String> {
+    if meta.corrupted || es_g <= 0 || meta.actual_quality >= 22 || meta.quality >= 22 {
+        return None;
+    }
+    if !matches!(
+        slot_key,
+        "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
+    ) {
+        return None;
+    }
+
+    let mut meta_q21 = *meta;
+    meta_q21.quality = 21;
+    let es_q21_g = projected_es(root, &meta_q21, false);
+
+    let mut meta_q22 = *meta;
+    meta_q22.quality = 22;
+    let es_q22_g = projected_es(root, &meta_q22, false);
+    let es_q22_p = projected_es(root, &meta_q22, true);
+
+    // 1. Safe Q21-Q22% with Greater Iron crosses a major Trade2 ES cliff
+    if let Some(&cliff) = ES_CLIFF_BREAKPOINTS
+        .iter()
+        .rev()
+        .find(|&&c| es_g < c && es_q22_g >= c)
+    {
+        let tip = if meta.quality < 21 && es_q21_g >= cliff {
+            format!(
+                "ES CLIFF TIP: Quality to Q21% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q21_g} ES; Q22% -> {es_q22_g} ES)."
+            )
+        } else {
+            format!(
+                "ES CLIFF TIP: Quality to Q22% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_g} ES)."
+            )
+        };
+        return Some(tip);
+    }
+
+    // 2. High-value item (>= 25d): Q22% + Perfect Iron crosses a major Trade2 ES cliff
+    if sell_d >= 25.0
+        && meta.sockets >= 1
+        && es_q22_p > es_q22_g
+        && let Some(&cliff) = ES_CLIFF_BREAKPOINTS
+            .iter()
+            .rev()
+            .find(|&&c| es_g < c && es_q22_p >= c)
+    {
+        return Some(format!(
+            "ES CLIFF TIP: Quality to Q22% + {}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_p} ES on {sell_d:.1}d item).",
+            meta.sockets
+        ));
+    }
+
+    None
+}
+
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
 pub const DEFAULT_VENDOR_MIN_CHAOS: f64 = 2.0;
 
@@ -543,6 +612,12 @@ impl CraftSolverEngine {
             &self.prices,
             unk_weights,
         ));
+        let sell_ref_d = exp.current_value_d.max(exp.current_median_q50_d);
+        if let Some(cliff_tip) =
+            es_cliff_breakpoint_tip(&parsed.slot_key, &root, &meta, es_g, sell_ref_d)
+        {
+            warnings.push(cliff_tip);
+        }
 
         let x = build_feature_vec(&root, &meta);
         let eval_attribution = self

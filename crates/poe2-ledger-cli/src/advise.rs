@@ -458,17 +458,23 @@ pub fn run_warm_surface(
     );
     let _ = writeln!(out, "Cache:    {}", report.path);
     let _ = writeln!(out);
+    let (col_hdr, unit_lbl) = match report.slot_key.as_str() {
+        "Amulet" => ("Spirit", "Sp"),
+        "Two-Hand Sword" => ("pDPS", "pDPS"),
+        "Crossbow" => ("DPS", "DPS"),
+        _ => ("Proj ES", "ES"),
+    };
     let _ = writeln!(
         out,
-        "  {:<24} {:>5}  {:>11}  {:>8}  {:>8}",
-        "Stratum", "Count", "Proj ES", "Fast q25", "Fair Med"
+        "  {:<24} {:>5}  {:>13}  {:>8}  {:>8}",
+        "Stratum", "Count", col_hdr, "Fast q25", "Fair Med"
     );
-    let _ = writeln!(out, "  {}", "-".repeat(64));
+    let _ = writeln!(out, "  {}", "-".repeat(66));
     for s in &report.strata {
         let _ = writeln!(
             out,
-            "  {:<24} {:>5}  {:>4}..{:<4} ES  {:>7.2}d  {:>7.2}d",
-            s.label, s.count, s.min_es, s.max_es, s.q25_div, s.median_div
+            "  {:<24} {:>5}  {:>4}..{:<4} {:<4} {:>7.2}d  {:>7.2}d",
+            s.label, s.count, s.min_es, s.max_es, unit_lbl, s.q25_div, s.median_div
         );
     }
     Ok(out)

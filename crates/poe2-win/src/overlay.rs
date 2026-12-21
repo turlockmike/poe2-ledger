@@ -144,6 +144,7 @@ pub mod win {
         fmt_hud_action: IDWriteTextFormat,
         fmt_hud_mod: IDWriteTextFormat,
         fmt_hud_pill: IDWriteTextFormat,
+        fmt_hud_badge: IDWriteTextFormat,
         fmt_cache: std::collections::HashMap<(u32, bool), IDWriteTextFormat>,
     }
 
@@ -509,6 +510,13 @@ pub mod win {
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 )?;
                 let _ = fmt_hud_pill.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let fmt_hud_badge = mk_fmt(
+                    10.5,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                )?;
+                let _ = fmt_hud_badge.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
                 let mut hud = Self {
                     hwnd,
@@ -551,6 +559,7 @@ pub mod win {
                     fmt_hud_action,
                     fmt_hud_mod,
                     fmt_hud_pill,
+                    fmt_hud_badge,
                     fmt_cache: std::collections::HashMap::new(),
                 };
                 hud.prewarm_common_icons();
@@ -708,7 +717,7 @@ pub mod win {
                             self.fmt_card_stat = fcs;
                             self.fmt_card_note = fcn;
                         }
-                        if let (Ok(fhh), Ok(fha), Ok(fhm), Ok(fhp)) = (
+                        if let (Ok(fhh), Ok(fha), Ok(fhm), Ok(fhp), Ok(fhb)) = (
                             mk(
                                 (23.0 * s).max(12.0),
                                 DWRITE_FONT_WEIGHT_BOLD,
@@ -733,14 +742,22 @@ pub mod win {
                                 DWRITE_TEXT_ALIGNMENT_LEADING,
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                             ),
+                            mk(
+                                (10.5 * s).max(8.0),
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                DWRITE_TEXT_ALIGNMENT_CENTER,
+                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                            ),
                         ) {
                             let _ = fhh.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                             let _ = fhm.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                             let _ = fhp.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                            let _ = fhb.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                             self.fmt_hud_hero = fhh;
                             self.fmt_hud_action = fha;
                             self.fmt_hud_mod = fhm;
                             self.fmt_hud_pill = fhp;
+                            self.fmt_hud_badge = fhb;
                         }
                         self.cached_theme_sizes = want_theme;
                         self.cached_format_key = want_key;
@@ -1481,17 +1498,21 @@ pub mod win {
             screen: PixelBox,
             s: f32,
         ) {
-            let has_footer = ch.runner_up_name.is_some() || ch.warning_short.is_some();
+            let has_odds = ch.hit_miss_line.as_deref().is_some_and(|l| !l.trim().is_empty());
+            let has_cliff = ch.cliff_tip.as_deref().is_some_and(|l| !l.trim().is_empty());
+            let has_footer = ch.runner_up_name.is_some()
+                || ch.runner_up2_name.is_some()
+                || ch.warning_short.is_some();
             let prefixes: Vec<&poe2_core::models::HudCraftModRow> =
                 ch.mod_rows.iter().filter(|r| r.is_prefix).take(3).collect();
             let suffixes: Vec<&poe2_core::models::HudCraftModRow> =
                 ch.mod_rows.iter().filter(|r| !r.is_prefix).take(3).collect();
             let has_mod_map = !prefixes.is_empty() || !suffixes.is_empty();
 
-            let left_w = 212.0 * s;
-            let right_w = if has_mod_map { 338.0 * s } else { 0.0 };
+            let left_w = 226.0 * s;
+            let right_w = if has_mod_map { 344.0 * s } else { 0.0 };
             let card_w = left_w + right_w;
-            let hdr_h = 34.0 * s;
+            let hdr_h = 36.0 * s;
             let mod_row_h = 30.0 * s;
             let mod_gap = 6.0 * s;
             let div_h = 22.0 * s;
@@ -1508,9 +1529,11 @@ pub mod win {
             } else {
                 0.0
             };
-            let body_h = right_content_h.max(246.0 * s);
-            let footer_h = if has_footer { 32.0 * s } else { 0.0 };
-            let card_h = hdr_h + body_h + footer_h;
+            let left_min_h = if has_cliff { 268.0 * s } else { 246.0 * s };
+            let body_h = right_content_h.max(left_min_h);
+            let odds_h = if has_odds { 26.0 * s } else { 0.0 };
+            let footer_h = if has_footer { 34.0 * s } else { 0.0 };
+            let card_h = hdr_h + body_h + odds_h + footer_h;
 
             // Keep exact existing overlay anchor/position logic
             let local_x = (anchor_x - screen.x) as f32;
@@ -1544,14 +1567,34 @@ pub mod win {
                 .runner_up_icon_name
                 .as_deref()
                 .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
+            let runner2_bmp = ch
+                .runner_up2_icon_name
+                .as_deref()
+                .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
 
             unsafe {
-                // Obsidian body + antique-gold PoE2 frame + corner gold pips
+                // Optional molten-gold outer glow halo for high-value Jackpot items
+                if ch.is_jackpot {
+                    let halo = D2D_RECT_F {
+                        left: rect.left - 2.5 * s,
+                        top: rect.top - 2.5 * s,
+                        right: rect.right + 2.5 * s,
+                        bottom: rect.bottom + 2.5 * s,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ffd466", 0.36));
+                    self.d2d_ctx
+                        .DrawRectangle(&halo, &self.dynamic_brush, 3.2 * s, None);
+                }
+
+                // Obsidian body + antique-gold (or molten-gold Jackpot) PoE2 frame + corner pips
                 self.dynamic_brush.SetColor(&parse_hex_color("#0a090d", 0.97));
                 self.d2d_ctx.FillRectangle(&rect, &self.dynamic_brush);
 
-                // Header bar plate
-                self.dynamic_brush.SetColor(&parse_hex_color("#14110f", 0.98));
+                // Header bar plate (warm molten-gold tint when Jackpot)
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#261c0c" } else { "#14110f" },
+                    0.98,
+                ));
                 self.d2d_ctx.FillRectangle(
                     &D2D_RECT_F {
                         left: rect.left + 1.0 * s,
@@ -1562,11 +1605,21 @@ pub mod win {
                     &self.dynamic_brush,
                 );
 
-                // Outer & inner antique-gold borders
-                self.dynamic_brush.SetColor(&parse_hex_color("#b39150", 0.92));
-                self.d2d_ctx
-                    .DrawRectangle(&rect, &self.dynamic_brush, 1.4 * s, None);
-                self.dynamic_brush.SetColor(&parse_hex_color("#3a2f1d", 0.80));
+                // Outer & inner borders
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#ffd466" } else { "#b39150" },
+                    if ch.is_jackpot { 1.0 } else { 0.92 },
+                ));
+                self.d2d_ctx.DrawRectangle(
+                    &rect,
+                    &self.dynamic_brush,
+                    if ch.is_jackpot { 2.0 * s } else { 1.4 * s },
+                    None,
+                );
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#e6b440" } else { "#3a2f1d" },
+                    if ch.is_jackpot { 0.85 } else { 0.80 },
+                ));
                 self.d2d_ctx.DrawRectangle(
                     &D2D_RECT_F {
                         left: rect.left + 3.0 * s,
@@ -1579,8 +1632,11 @@ pub mod win {
                     None,
                 );
 
-                let pip = 4.0 * s;
-                self.dynamic_brush.SetColor(&parse_hex_color("#e8c55a", 0.96));
+                let pip = if ch.is_jackpot { 5.0 * s } else { 4.0 * s };
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#ffe48a" } else { "#e8c55a" },
+                    0.98,
+                ));
                 for (px_c, py_c) in [
                     (rect.left, rect.top),
                     (rect.right - pip, rect.top),
@@ -1599,7 +1655,10 @@ pub mod win {
                 }
 
                 // Header hairline
-                self.dynamic_brush.SetColor(&parse_hex_color("#6b522c", 0.85));
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#ffd466" } else { "#6b522c" },
+                    if ch.is_jackpot { 0.92 } else { 0.85 },
+                ));
                 self.d2d_ctx.FillRectangle(
                     &D2D_RECT_F {
                         left: rect.left + 4.0 * s,
@@ -1610,21 +1669,29 @@ pub mod win {
                     &self.dynamic_brush,
                 );
 
-                // HEADER: Item Name (left) | Slot + Comp Confidence dot (right)
+                // HEADER: Item Name (left) | Optional "★ JACKPOT" gold pill | Slot + Comp Confidence dot (right)
+                let title_right_reserve = if ch.is_jackpot {
+                    if has_mod_map { 268.0 * s } else { 104.0 * s }
+                } else {
+                    156.0 * s
+                };
                 let title_txt = if ch.item_name.is_empty() {
                     ch.base_type.to_ascii_uppercase()
                 } else {
                     ch.item_name.to_ascii_uppercase()
                 };
                 let title_w: Vec<u16> = title_txt.encode_utf16().collect();
-                self.dynamic_brush.SetColor(&parse_hex_color("#f2d596", 1.0));
+                self.dynamic_brush.SetColor(&parse_hex_color(
+                    if ch.is_jackpot { "#ffe8a3" } else { "#f2d596" },
+                    1.0,
+                ));
                 self.d2d_ctx.DrawText(
                     &title_w,
                     &self.fmt_card_title,
                     &D2D_RECT_F {
                         left: rect.left + 12.0 * s,
                         top: rect.top + 1.0 * s,
-                        right: rect.right - 150.0 * s,
+                        right: (rect.right - title_right_reserve).max(rect.left + 90.0 * s),
                         bottom: rect.top + hdr_h,
                     },
                     &self.dynamic_brush,
@@ -1632,45 +1699,93 @@ pub mod win {
                     Default::default(),
                 );
 
-                let conf_col = match ch.comp_confidence.as_str() {
-                    "HIGH" => "#34d399",
-                    "MED" | "MEDIUM" => "#f0b94a",
-                    _ => "#ff6b6b",
-                };
-                let conf_lbl = if ch.local_k_comps > 0 {
-                    format!("{} · {} comps", ch.slot_key, ch.local_k_comps)
-                } else {
-                    format!("{} · {}", ch.slot_key, ch.comp_confidence)
-                };
-                let conf_w: Vec<u16> = conf_lbl.encode_utf16().collect();
-                self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 0.96));
-                self.d2d_ctx.DrawText(
-                    &conf_w,
-                    &self.fmt_card_meta,
-                    &D2D_RECT_F {
-                        left: rect.right - 180.0 * s,
-                        top: rect.top + 1.0 * s,
-                        right: rect.right - 22.0 * s,
-                        bottom: rect.top + hdr_h,
-                    },
-                    &self.dynamic_brush,
-                    Default::default(),
-                    Default::default(),
-                );
-                let dot_sz = 7.0 * s;
-                self.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: rect.right - 16.0 * s,
-                            top: rect.top + (hdr_h - dot_sz) * 0.5,
-                            right: rect.right - 16.0 * s + dot_sz,
-                            bottom: rect.top + (hdr_h + dot_sz) * 0.5,
+                if ch.is_jackpot {
+                    let jp_w = 88.0 * s;
+                    let jp_h = 20.0 * s;
+                    let jp_left = if has_mod_map {
+                        rect.right - 262.0 * s
+                    } else {
+                        rect.right - jp_w - 10.0 * s
+                    };
+                    let jp_rect = D2D_RECT_F {
+                        left: jp_left,
+                        top: rect.top + (hdr_h - jp_h) * 0.5,
+                        right: jp_left + jp_w,
+                        bottom: rect.top + (hdr_h + jp_h) * 0.5,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color("#3d2a09", 0.98));
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: jp_rect,
+                            radiusX: 4.0 * s,
+                            radiusY: 4.0 * s,
                         },
-                        radiusX: dot_sz * 0.5,
-                        radiusY: dot_sz * 0.5,
-                    },
-                    &self.dynamic_brush,
-                );
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ffd466", 1.0));
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: jp_rect,
+                            radiusX: 4.0 * s,
+                            radiusY: 4.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        1.2 * s,
+                        None,
+                    );
+                    let jp_txt: Vec<u16> = "★ JACKPOT".encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ffe89e", 1.0));
+                    self.d2d_ctx.DrawText(
+                        &jp_txt,
+                        &self.fmt_hud_badge,
+                        &jp_rect,
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                }
+
+                if has_mod_map || !ch.is_jackpot {
+                    let conf_col = match ch.comp_confidence.as_str() {
+                        "HIGH" => "#34d399",
+                        "MED" | "MEDIUM" => "#f0b94a",
+                        _ => "#ff6b6b",
+                    };
+                    let conf_lbl = if ch.local_k_comps > 0 {
+                        format!("{} · {} comps", ch.slot_key, ch.local_k_comps)
+                    } else {
+                        format!("{} · {}", ch.slot_key, ch.comp_confidence)
+                    };
+                    let conf_w: Vec<u16> = conf_lbl.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 0.96));
+                    self.d2d_ctx.DrawText(
+                        &conf_w,
+                        &self.fmt_card_meta,
+                        &D2D_RECT_F {
+                            left: rect.right - 172.0 * s,
+                            top: rect.top + 1.0 * s,
+                            right: rect.right - 22.0 * s,
+                            bottom: rect.top + hdr_h,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    let dot_sz = 7.0 * s;
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: rect.right - 16.0 * s,
+                                top: rect.top + (hdr_h - dot_sz) * 0.5,
+                                right: rect.right - 16.0 * s + dot_sz,
+                                bottom: rect.top + (hdr_h + dot_sz) * 0.5,
+                            },
+                            radiusX: dot_sz * 0.5,
+                            radiusY: dot_sz * 0.5,
+                        },
+                        &self.dynamic_brush,
+                    );
+                }
 
                 // BODY SPLIT: Left Action Pedestal | Right Visual Mod Target Map
                 let body_top = rect.top + hdr_h + 1.0 * s;
@@ -2020,6 +2135,55 @@ pub mod win {
                     "#f2d596",
                 );
 
+                // Optional bright cyan/gold ES Cliff pill under EV/AS-IS pills
+                if let Some(ref tip) = ch.cliff_tip
+                    && !tip.trim().is_empty()
+                {
+                    let cy = p2_y + pill_h + 7.0 * s;
+                    let ch_h = 22.0 * s;
+                    let cr = D2D_RECT_F {
+                        left: pill_x,
+                        top: cy,
+                        right: pill_x + pill_w,
+                        bottom: cy + ch_h,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color("#0b2733", 0.98));
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: cr,
+                            radiusX: 4.5 * s,
+                            radiusY: 4.5 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#4be8ff", 0.95));
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: cr,
+                            radiusX: 4.5 * s,
+                            radiusY: 4.5 * s,
+                        },
+                        &self.dynamic_brush,
+                        1.2 * s,
+                        None,
+                    );
+                    let cw: Vec<u16> = format!("▲ {tip}").encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#b8f9ff", 1.0));
+                    self.d2d_ctx.DrawText(
+                        &cw,
+                        &self.fmt_hud_badge,
+                        &D2D_RECT_F {
+                            left: cr.left + 4.0 * s,
+                            top: cr.top,
+                            right: cr.right - 4.0 * s,
+                            bottom: cr.bottom,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                }
+
                 // RIGHT COLUMN: Live P1-P3 / S1-S3 Visual Mod Target Map
                 if has_mod_map {
                     let rx = col_div_x + 14.0 * s;
@@ -2261,9 +2425,104 @@ pub mod win {
                     }
                 }
 
-                // FOOTER: #2 Runner-Up (left, with real WebP icon) + Optional Warning Badge (right)
+                // HIT / MISS ODDS SUB-BAND (probabilistic moves when !is_stop)
+                let odds_top = body_bot;
+                if let Some(ref odds) = ch.hit_miss_line
+                    && !odds.trim().is_empty()
+                {
+                    let odds_bot = odds_top + odds_h;
+                    self.dynamic_brush.SetColor(&parse_hex_color("#10131a", 0.98));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: rect.left + 4.0 * s,
+                            top: odds_top,
+                            right: rect.right - 4.0 * s,
+                            bottom: odds_bot,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#3d3324", 0.88));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: rect.left + 4.0 * s,
+                            top: odds_top,
+                            right: rect.right - 4.0 * s,
+                            bottom: odds_top + 1.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+
+                    if let Some((left_part, right_part)) = odds.split_once("·") {
+                        let mid = rect.left + card_w * 0.5;
+                        let lw: Vec<u16> = left_part.trim().encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#5ce8ab", 1.0));
+                        self.d2d_ctx.DrawText(
+                            &lw,
+                            &self.fmt_card_meta,
+                            &D2D_RECT_F {
+                                left: rect.left + 10.0 * s,
+                                top: odds_top + 1.0 * s,
+                                right: mid - 12.0 * s,
+                                bottom: odds_bot,
+                            },
+                            &self.dynamic_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+
+                        let sep_w: Vec<u16> = "·".encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#8f826c", 0.95));
+                        self.d2d_ctx.DrawText(
+                            &sep_w,
+                            &self.fmt_hud_badge,
+                            &D2D_RECT_F {
+                                left: mid - 10.0 * s,
+                                top: odds_top + 1.0 * s,
+                                right: mid + 10.0 * s,
+                                bottom: odds_bot,
+                            },
+                            &self.dynamic_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+
+                        let rw: Vec<u16> = right_part.trim().encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ffae6b", 1.0));
+                        self.d2d_ctx.DrawText(
+                            &rw,
+                            &self.fmt_card_note,
+                            &D2D_RECT_F {
+                                left: mid + 12.0 * s,
+                                top: odds_top + 1.0 * s,
+                                right: rect.right - 10.0 * s,
+                                bottom: odds_bot,
+                            },
+                            &self.dynamic_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    } else {
+                        let ow: Vec<u16> = odds.trim().encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#e8e0cf", 0.98));
+                        self.d2d_ctx.DrawText(
+                            &ow,
+                            &self.fmt_hud_badge,
+                            &D2D_RECT_F {
+                                left: rect.left + 10.0 * s,
+                                top: odds_top + 1.0 * s,
+                                right: rect.right - 10.0 * s,
+                                bottom: odds_bot,
+                            },
+                            &self.dynamic_brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    }
+                }
+
+                // FOOTER: #2 + #3 Runner-Up Icon Chips (real shipped WebP icons) + Optional Warning Badge (right)
                 if has_footer {
-                    let f_top = body_bot;
+                    let f_top = odds_top + odds_h;
                     self.dynamic_brush.SetColor(&parse_hex_color("#0c0b10", 0.98));
                     self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
@@ -2285,34 +2544,77 @@ pub mod win {
                         &self.dynamic_brush,
                     );
 
-                    if let Some(ref r2_name) = ch.runner_up_name {
-                        let mut fx = rect.left + 12.0 * s;
-                        let r2_tag: Vec<u16> = "#2".encode_utf16().collect();
-                        self.dynamic_brush.SetColor(&parse_hex_color("#8f7c5c", 0.95));
-                        self.d2d_ctx.DrawText(
-                            &r2_tag,
-                            &self.fmt_hud_pill,
-                            &D2D_RECT_F {
-                                left: fx,
-                                top: f_top + 2.0 * s,
-                                right: fx + 24.0 * s,
-                                bottom: rect.bottom - 2.0 * s,
+                    let has_warn = ch.warning_short.is_some();
+                    let warn_reserve = if has_warn { 174.0 * s } else { 0.0 };
+                    let chips_left = rect.left + 10.0 * s;
+                    let chips_avail = (card_w - 20.0 * s - warn_reserve).max(120.0 * s);
+                    let show_r3 = ch.runner_up2_name.is_some() && (has_mod_map || !has_warn);
+                    let chip_gap = 6.0 * s;
+
+                    let draw_runner_chip = |ctx: &ID2D1DeviceContext,
+                                            brush: &ID2D1SolidColorBrush,
+                                            fmt_tag: &IDWriteTextFormat,
+                                            fmt_lbl: &IDWriteTextFormat,
+                                            x0: f32,
+                                            w: f32,
+                                            rank_lbl: &str,
+                                            bmp: Option<&ID2D1Bitmap1>,
+                                            name: &str,
+                                            net: Option<&str>| {
+                        let cr = D2D_RECT_F {
+                            left: x0,
+                            top: f_top + 4.0 * s,
+                            right: x0 + w,
+                            bottom: rect.bottom - 4.0 * s,
+                        };
+                        brush.SetColor(&parse_hex_color("#15131b", 0.96));
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: cr,
+                                radiusX: 4.0 * s,
+                                radiusY: 4.0 * s,
                             },
-                            &self.dynamic_brush,
+                            brush,
+                        );
+                        brush.SetColor(&parse_hex_color("#3a3023", 0.88));
+                        ctx.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: cr,
+                                radiusX: 4.0 * s,
+                                radiusY: 4.0 * s,
+                            },
+                            brush,
+                            0.9 * s,
+                            None,
+                        );
+
+                        let mut cx = cr.left + 5.0 * s;
+                        let rtag: Vec<u16> = rank_lbl.encode_utf16().collect();
+                        brush.SetColor(&parse_hex_color("#a18b64", 0.96));
+                        ctx.DrawText(
+                            &rtag,
+                            fmt_tag,
+                            &D2D_RECT_F {
+                                left: cx,
+                                top: cr.top,
+                                right: cx + 20.0 * s,
+                                bottom: cr.bottom,
+                            },
+                            brush,
                             Default::default(),
                             Default::default(),
                         );
-                        fx += 24.0 * s;
+                        cx += 21.0 * s;
 
-                        if let Some(ref bmp) = runner_bmp {
-                            let isz = 20.0 * s;
-                            let iy = f_top + (footer_h - isz) * 0.5;
-                            self.d2d_ctx.DrawBitmap(
-                                bmp,
+                        if let Some(icon) = bmp {
+                            let isz = 18.0 * s;
+                            let iy = cr.top + ((cr.bottom - cr.top) - isz) * 0.5;
+                            ctx.DrawBitmap(
+                                icon,
                                 Some(&D2D_RECT_F {
-                                    left: fx,
+                                    left: cx,
                                     top: iy,
-                                    right: fx + isz,
+                                    right: cx + isz,
                                     bottom: iy + isz,
                                 }),
                                 1.0,
@@ -2320,33 +2622,82 @@ pub mod win {
                                 None,
                                 None,
                             );
-                            fx += isz + 6.0 * s;
+                            cx += isz + 5.0 * s;
                         }
 
-                        let r2_txt = if let Some(ref r2_net) = ch.runner_up_net {
-                            format!("{r2_name}  {r2_net}")
+                        let txt = if let Some(n) = net {
+                            format!("{name} {n}")
                         } else {
-                            r2_name.clone()
+                            name.to_string()
                         };
-                        let r2_w: Vec<u16> = r2_txt.encode_utf16().collect();
-                        let r2_col = if ch.runner_up_net.as_deref().is_some_and(|n| n.starts_with('+')) {
+                        let tw: Vec<u16> = txt.encode_utf16().collect();
+                        let tcol = if net.is_some_and(|n| n.starts_with('+')) {
                             "#8ee6c2"
                         } else {
                             "#cfc5b2"
                         };
-                        self.dynamic_brush.SetColor(&parse_hex_color(r2_col, 0.96));
-                        self.d2d_ctx.DrawText(
-                            &r2_w,
-                            &self.fmt_hud_pill,
+                        brush.SetColor(&parse_hex_color(tcol, 0.96));
+                        ctx.DrawText(
+                            &tw,
+                            fmt_lbl,
                             &D2D_RECT_F {
-                                left: fx,
-                                top: f_top + 2.0 * s,
-                                right: rect.left + card_w * 0.58,
-                                bottom: rect.bottom - 2.0 * s,
+                                left: cx,
+                                top: cr.top,
+                                right: cr.right - 5.0 * s,
+                                bottom: cr.bottom,
                             },
+                            brush,
+                            Default::default(),
+                            Default::default(),
+                        );
+                    };
+
+                    if let Some(ref r2_name) = ch.runner_up_name {
+                        let r2_w = if show_r3 {
+                            (chips_avail - chip_gap) * 0.5
+                        } else {
+                            chips_avail
+                        };
+                        draw_runner_chip(
+                            &self.d2d_ctx,
                             &self.dynamic_brush,
-                            Default::default(),
-                            Default::default(),
+                            &self.fmt_hud_badge,
+                            &self.fmt_card_note,
+                            chips_left,
+                            r2_w,
+                            "#2",
+                            runner_bmp.as_ref(),
+                            r2_name,
+                            ch.runner_up_net.as_deref(),
+                        );
+                        if show_r3
+                            && let Some(ref r3_name) = ch.runner_up2_name
+                        {
+                            draw_runner_chip(
+                                &self.d2d_ctx,
+                                &self.dynamic_brush,
+                                &self.fmt_hud_badge,
+                                &self.fmt_card_note,
+                                chips_left + r2_w + chip_gap,
+                                r2_w,
+                                "#3",
+                                runner2_bmp.as_ref(),
+                                r3_name,
+                                ch.runner_up2_net.as_deref(),
+                            );
+                        }
+                    } else if let Some(ref r3_name) = ch.runner_up2_name {
+                        draw_runner_chip(
+                            &self.d2d_ctx,
+                            &self.dynamic_brush,
+                            &self.fmt_hud_badge,
+                            &self.fmt_card_note,
+                            chips_left,
+                            chips_avail,
+                            "#3",
+                            runner2_bmp.as_ref(),
+                            r3_name,
+                            ch.runner_up2_net.as_deref(),
                         );
                     }
 
@@ -2357,9 +2708,9 @@ pub mod win {
                             &ww,
                             &self.fmt_card_meta,
                             &D2D_RECT_F {
-                                left: rect.left + card_w * 0.48,
+                                left: rect.right - warn_reserve - 6.0 * s,
                                 top: f_top + 2.0 * s,
-                                right: rect.right - 12.0 * s,
+                                right: rect.right - 10.0 * s,
                                 bottom: rect.bottom - 2.0 * s,
                             },
                             &self.dynamic_brush,

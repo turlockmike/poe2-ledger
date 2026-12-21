@@ -16,8 +16,8 @@ use crate::craft_lab_worker::{CraftHistoryEntry, CraftLabSnapshot};
 use crate::gpui_app::LedgerApp;
 use crate::web::WebCmd;
 use gpui::{
-    AnyElement, BoxShadow, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
+    AnyElement, BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString,
+    Stateful, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
 };
 use poe2_craft_solver::{
     CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
@@ -99,6 +99,74 @@ pub fn fmt_craft_delta(delta_d: f64, cpd: f64) -> String {
     }
     let sign = if delta_d >= 0.0 { "+" } else { "-" };
     format!("{sign}{}", fmt_craft_value(delta_d.abs(), cpd))
+}
+
+/// Build a compact 3-line clipboard brief for the currently solved Craft Lab item.
+pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
+    let title = if report.item_name.is_empty() {
+        report.base_type.clone()
+    } else if report.base_type.is_empty() {
+        report.item_name.clone()
+    } else {
+        format!("{} ({})", report.item_name, report.base_type)
+    };
+    let top = report.ranked_lines.first();
+    let top_ev = top.map(|m| m.ev_d).unwrap_or(report.current_value_d);
+    let top_net = top.map(|m| m.gain_d).unwrap_or(0.0);
+    let top_move = top
+        .map(|m| m.short_name.as_str())
+        .unwrap_or("Sell As-Is");
+    let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, top_ev);
+    let es_or_dps = if report.projected_es_greater > 0 {
+        format!(" | {} ES", report.projected_es_greater)
+    } else if report.total_dps > 0.0 {
+        format!(" | {:.0} DPS", report.total_dps)
+    } else {
+        String::new()
+    };
+    let jp_tag = if is_jackpot { " | ★ JACKPOT" } else { "" };
+    let line1 = format!(
+        "{title} | {} i{}{es_or_dps}{jp_tag}",
+        report.slot_key, report.ilvl
+    );
+    let line2 = format!(
+        "#1 {top_move} | EV {} | Net {} | Sell {}",
+        fmt_craft_value(top_ev, cpd),
+        fmt_craft_delta(top_net, cpd),
+        poe2_merchant::format_listable_price(report.current_value_d, cpd)
+    );
+    let mut line3_parts: Vec<String> = Vec::new();
+    if let Some(m) = top
+        && !m.target_mod_text.is_empty()
+    {
+        line3_parts.push(format!("Target: {}", m.target_mod_text));
+    }
+    if let Some(tip) = poe2_core::models::detect_es_cliff_tip(
+        report.projected_es_greater,
+        report.projected_es_perfect,
+        report.quality,
+        report.corrupted,
+    ) {
+        line3_parts.push(format!("ES Cliff: {tip}"));
+    }
+    if let Some(m2) = report.ranked_lines.get(1)
+        && top.is_none_or(|m1| m2.short_name != m1.short_name)
+    {
+        line3_parts.push(format!(
+            "#2 {} ({})",
+            m2.short_name,
+            fmt_craft_delta(m2.gain_d, cpd)
+        ));
+    }
+    if line3_parts.is_empty() {
+        line3_parts.push(format!(
+            "Floor q30 {} | {} comps ({})",
+            fmt_craft_value(report.current_floor_q30_d, cpd),
+            report.local_k_comps,
+            report.slots
+        ));
+    }
+    format!("{line1}\n{line2}\n{}", line3_parts.join(" | "))
 }
 
 fn value_with_orb(app: &LedgerApp, val_str: &str, text_col: u32, font_px: f32, orb_px: f32) -> Div {
@@ -192,6 +260,12 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         }
 
         // Option 2 Two-Column "Wraeclast Altar": Left PoE2 Item Card | Right Currency Pedestal
+        let top_ev = report
+            .ranked_lines
+            .first()
+            .map(|m| m.ev_d)
+            .unwrap_or(report.current_value_d);
+        let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, top_ev);
         root = root.child(
             div()
                 .w_full()
@@ -199,10 +273,10 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .rounded(px(6.0))
                 .bg(rgb(OBSIDIAN))
                 .border_1()
-                .border_color(rgb(GOLD_BORDER))
+                .border_color(rgb(if is_jackpot { 0xffd466 } else { GOLD_BORDER }))
                 .shadow(vec![BoxShadow {
-                    color: rgba(0x00000080).into(),
-                    offset: point(px(0.0), px(8.0)),
+                    color: rgba(if is_jackpot { 0xffd46638 } else { 0x00000080 }).into(),
+                    offset: point(px(0.0), px(if is_jackpot { 0.0 } else { 8.0 })),
                     blur_radius: px(24.0),
                     spread_radius: px(0.0),
                 }])
@@ -276,8 +350,8 @@ fn render_top_bar(
         .justify_between()
         .gap(px(10.0));
 
-    // Left: Solve CTA + Depth toggle + GBDT dot
-    let left = div()
+    // Left: Solve CTA + Depth toggle + GBDT/Surface pill + optional 1-Click Warm button
+    let mut left = div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -339,6 +413,29 @@ fn render_top_bar(
             0x111014,
             0x2d261d,
         ));
+
+    if let Some(ref rep) = craft_snap.report
+        && poe2_merchant::live_surface::is_live_surface_supported(&rep.slot_key)
+    {
+        let warm_slot = rep.slot_key.clone();
+        let warm_toast = format!("Warming {} surface in background…", rep.slot_key);
+        left = left.child(
+            poe_btn("cl-warm-surface")
+                .px(px(8.0))
+                .py(px(3.0))
+                .text_size(px(10.5))
+                .border_color(rgb(0x285c6b))
+                .text_color(rgb(CYAN))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
+                        slot_key: warm_slot.clone(),
+                    });
+                    this.show_toast(warm_toast.clone(), CYAN);
+                    cx.notify();
+                }))
+                .child("Warm"),
+        );
+    }
 
     // Center: Currency Rate Pill (1 [Div] = X [Chaos] · Y [Exalt])
     let rate_pill = div()
@@ -437,6 +534,17 @@ fn render_top_bar(
                 .text_color(rgb(AMBER));
         }
         right = right.child(live_btn);
+
+        let brief_text = format_craft_brief_clipboard(rep, cpd);
+        right = right.child(
+            poe_btn("cl-copy-brief")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(brief_text.clone()));
+                    this.show_toast("Copied craft brief to clipboard", GREEN);
+                    cx.notify();
+                }))
+                .child("Copy Brief"),
+        );
     }
 
     bar = bar.child(left).child(rate_pill).child(right);
@@ -456,29 +564,55 @@ fn render_item_card_left(
     };
     let base_up = report.base_type.to_ascii_uppercase();
 
-    // Header Plaque (Dark-Gold Serif)
+    let top_ev = report
+        .ranked_lines
+        .first()
+        .map(|m| m.ev_d)
+        .unwrap_or(report.current_value_d);
+    let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, top_ev);
+
+    // Header Plaque (Dark-Gold Serif, gleaming antique-gold highlight on Jackpot items)
     let header_plaque = div()
         .w_full()
         .px(px(16.0))
         .py(px(10.0))
         .bg(linear_gradient(
             180.0,
-            linear_color_stop(rgb(0x302414), 0.0),
-            linear_color_stop(rgb(0x16110b), 1.0),
+            linear_color_stop(rgb(if is_jackpot { 0x453112 } else { 0x302414 }), 0.0),
+            linear_color_stop(rgb(if is_jackpot { 0x1e160a } else { 0x16110b }), 1.0),
         ))
         .border_b_1()
-        .border_color(rgb(GOLD_BORDER))
+        .border_color(rgb(if is_jackpot { 0xffd466 } else { GOLD_BORDER }))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(2.0))
+        .gap(px(3.0))
         .child(
             div()
-                .font_family("Georgia")
-                .text_size(px(16.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(GOLD_HI))
-                .child(title),
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family("Georgia")
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(if is_jackpot { 0xffe89e } else { GOLD_HI }))
+                        .child(title),
+                )
+                .when(is_jackpot, |d| {
+                    d.child(
+                        badge_chip("★ JACKPOT", 0xffe89e, 0x3b2a0b, 0xffd466).shadow(vec![
+                            BoxShadow {
+                                color: rgba(0xffd46655).into(),
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(8.0),
+                                spread_radius: px(0.0),
+                            },
+                        ]),
+                    )
+                }),
         )
         .when(!report.item_name.is_empty(), |d| {
             d.child(
@@ -515,6 +649,19 @@ fn render_item_card_left(
             &format!("ES {} (proj)", report.projected_es_greater),
             POE_MOD,
         ));
+        if let Some(tip) = poe2_core::models::detect_es_cliff_tip(
+            report.projected_es_greater,
+            report.projected_es_perfect,
+            report.quality,
+            report.corrupted,
+        ) {
+            stat_chips = stat_chips.child(badge_chip(
+                &format!("ES CLIFF · {tip}"),
+                0xa8f7ff,
+                0x0b2733,
+                CYAN,
+            ));
+        }
     } else if report.total_dps > 0.0 {
         stat_chips = stat_chips.child(meta_tag(
             &format!("DPS {:.0}", report.total_dps),
@@ -1902,5 +2049,72 @@ mod tests {
         assert_eq!(fmt_craft_value(12.34, 22.0), "12.34d");
         assert_eq!(fmt_craft_delta(1.5, 22.0), "+1.50d");
         assert_eq!(fmt_craft_delta(-0.25, 20.0), "-5.0c");
+    }
+
+    #[test]
+    fn format_craft_brief_clipboard_returns_three_compact_lines() {
+        let rep = SolveReport {
+            engine: "Live Trade2 Surface".to_string(),
+            item: "Dread Stride".to_string(),
+            item_name: "Dread Stride".to_string(),
+            base_type: "Sekhema Sandals".to_string(),
+            item_class: "Boots".to_string(),
+            slot_key: "Boots (INT)".to_string(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            slots: "3P / 2S".to_string(),
+            visual_slots: Default::default(),
+            chaos_per_div: 22.0,
+            vendor_for_gold: false,
+            projected_es_greater: 396,
+            projected_es_perfect: 401,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: 32.0,
+            current_floor_q30_d: 28.0,
+            current_median_q50_d: 32.0,
+            comp_confidence: CompConfidence::High,
+            local_k_comps: 15,
+            knn_median_div: Some(32.0),
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 80,
+            elapsed_ms: 5.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![RankedMove {
+                action: "Exalted Orb".to_string(),
+                short_name: "Exalt Suffix".to_string(),
+                kind: "EXALT_S".to_string(),
+                badge: "HIGH EV".to_string(),
+                ev_d: 42.5,
+                floor_ev_d: None,
+                cost_d: 0.05,
+                gain_d: 10.45,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "S3".to_string(),
+                target_mod_text: "Open Suffix".to_string(),
+                target_mode: "add".to_string(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            }],
+            mdp: None,
+        };
+        let brief = format_craft_brief_clipboard(&rep, 22.0);
+        let lines: Vec<&str> = brief.lines().collect();
+        assert_eq!(lines.len(), 3, "brief must be 3 lines: {brief}");
+        assert!(lines[0].contains("Dread Stride (Sekhema Sandals)"));
+        assert!(lines[0].contains("Boots (INT) i82"));
+        assert!(lines[0].contains("JACKPOT"));
+        assert!(lines[1].contains("#1 Exalt Suffix"));
+        assert!(lines[1].contains("EV 42.50d"));
+        assert!(lines[1].contains("Net +10.45d"));
+        assert!(lines[1].contains("Sell 32d"));
+        assert!(lines[2].contains("400+ cliff"));
     }
 }

@@ -31,9 +31,10 @@ pub use markov::{
     MarkovTransition, StopCounterfactual, invert_matrix, solve_linear_system,
 };
 pub use odds::{
-    AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade, MatchedMod, OddsReport,
-    OddsRequest, compute_odds, compute_odds_with_prices, confidence_tries,
-    estimate_attempt_cost_div, exact_desecrate_hit_prob, tries_for_confidence, two_draw_hit_prob,
+    AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade,
+    FORGEMARK_BASE_MAX_ILVL, FORGEMARK_UPGRADE_MAX_ILVL, MatchedMod, OddsReport, OddsRequest,
+    compute_odds, compute_odds_with_prices, confidence_tries, estimate_attempt_cost_div,
+    exact_desecrate_hit_prob, tries_for_confidence, two_draw_hit_prob,
 };
 pub use rng::{SimRng, SplitMix64};
 pub use sweetspot::{

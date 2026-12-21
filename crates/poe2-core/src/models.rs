@@ -412,6 +412,59 @@ pub struct HudCraftModRow {
     pub is_fill: bool,
 }
 
+/// Major PoE2 Trade2 Energy Shield filter cliffs where crossing the threshold
+/// unlocks a higher buyer search bracket (e.g. `400+ ES` Boots/Helmet/Focus, `1000+ ES` Body).
+pub const ES_CLIFFS: &[i32] = &[200, 250, 300, 350, 400, 500, 1000, 1100, 1200];
+
+/// Returns `true` when an item's current valuation (`>= 30d`) or top crafting move EV (`>= 40d`)
+/// qualifies for high-value Jackpot highlighting on the Direct2D HUD and GPUI Craft Lab.
+pub fn is_jackpot_craft(current_value_d: f64, top_ev_d: f64) -> bool {
+    (current_value_d.is_finite() && current_value_d >= 30.0)
+        || (top_ev_d.is_finite() && top_ev_d >= 40.0)
+}
+
+/// Detect when an uncorrupted ES armour piece's `Q20 + Greater Iron` projected ES sits
+/// within `1..=15` below a major Trade2 ES cliff (`ES_CLIFFS`), and compute a crisp callout
+/// showing whether `Q22%` quality or `Perfect Iron` runes push it over the breakpoint.
+pub fn detect_es_cliff_tip(
+    projected_es_greater: i32,
+    projected_es_perfect: i32,
+    quality: u8,
+    corrupted: bool,
+) -> Option<String> {
+    if corrupted || projected_es_greater <= 0 {
+        return None;
+    }
+    let cliff = ES_CLIFFS.iter().copied().find(|&c| {
+        let gap = c - projected_es_greater;
+        (1..=15).contains(&gap)
+    })?;
+    let gap = cliff - projected_es_greater;
+    let base_q = f64::from(quality.max(20));
+    let q22_scale = 1.22 / (1.0 + base_q * 0.01);
+    let q22_es = if quality < 22 {
+        ((projected_es_greater as f64) * q22_scale).round() as i32
+    } else {
+        projected_es_greater
+    };
+    let perf_es = projected_es_perfect.max(projected_es_greater);
+    let q22_perf_es = if quality < 22 {
+        ((perf_es as f64) * q22_scale).round() as i32
+    } else {
+        perf_es
+    };
+
+    if quality < 22 && q22_es >= cliff {
+        Some(format!("Q22% -> {q22_es} ES ({cliff}+ cliff!)"))
+    } else if perf_es >= cliff {
+        Some(format!("Perf Iron -> {perf_es} ES ({cliff}+ cliff!)"))
+    } else if quality < 22 && q22_perf_es >= cliff {
+        Some(format!("Q22%+Perf -> {q22_perf_es} ES ({cliff}+ cliff!)"))
+    } else {
+        Some(format!("{gap} ES to {cliff}+ cliff (Q22 -> {q22_es})"))
+    }
+}
+
 /// Structured Option C ("Mod-Linked Split Panel") icon-first Craft Price Guide payload
 /// rendered by the Direct2D HUD overlay with real PoE2 WebP icons and live P1-S3 target highlighting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -460,12 +513,30 @@ pub struct HudCraftCard {
     pub runner_up_net: Option<String>,
     #[serde(default)]
     pub runner_up_is_div: bool,
+    /// `#3` runner-up move name for the Option C footer.
+    #[serde(default)]
+    pub runner_up2_name: Option<String>,
+    /// `#3` runner-up real WebP icon name for the Option C footer.
+    #[serde(default)]
+    pub runner_up2_icon_name: Option<String>,
+    /// `#3` runner-up net delta or list price string for the Option C footer.
+    #[serde(default)]
+    pub runner_up2_net: Option<String>,
     /// Visual P1-P3 / S1-S3 mod target map for Option C ("Mod-Linked Split Panel").
     #[serde(default)]
     pub mod_rows: Vec<HudCraftModRow>,
     /// Concise high-priority warning badge (e.g. `"DO NOT Whittle (Horror i1)"` or `"LOCKED · UNCRAFTABLE"`).
     #[serde(default)]
     pub warning_short: Option<String>,
+    /// Compact HIT/MISS odds strip for probabilistic moves (e.g. `"52% HIT -> 50d · 48% MISS -> 16d"`).
+    #[serde(default)]
+    pub hit_miss_line: Option<String>,
+    /// Optional Trade2 ES cliff callout (e.g. `"Q22% -> 403 ES (400+ cliff!)"`).
+    #[serde(default)]
+    pub cliff_tip: Option<String>,
+    /// High-value jackpot flag (`current_value_d >= 30d` or top move `ev_d >= 40d`).
+    #[serde(default)]
+    pub is_jackpot: bool,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.
@@ -545,4 +616,88 @@ pub struct HudScene {
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_es_cliff_tip_handles_q22_perfect_iron_and_bounds() {
+        // 396 ES at Q20 -> Q22% scales to (396 * 1.22 / 1.20).round() = 403 >= 400
+        assert_eq!(
+            detect_es_cliff_tip(396, 401, 20, false).as_deref(),
+            Some("Q22% -> 403 ES (400+ cliff!)")
+        );
+        // 399 ES at Q20 -> Q22% = 406 >= 400
+        assert_eq!(
+            detect_es_cliff_tip(399, 404, 20, false).as_deref(),
+            Some("Q22% -> 406 ES (400+ cliff!)")
+        );
+        // 390 ES: Q22% = 397 (<400), but Perfect Iron hits 402 (>=400)
+        assert_eq!(
+            detect_es_cliff_tip(390, 402, 20, false).as_deref(),
+            Some("Perf Iron -> 402 ES (400+ cliff!)")
+        );
+        // 388 ES: Q22% = 394, Perf = 396, Q22%+Perf = 403 (>=400)
+        assert_eq!(
+            detect_es_cliff_tip(388, 396, 20, false).as_deref(),
+            Some("Q22%+Perf -> 403 ES (400+ cliff!)")
+        );
+        // Exact boundary: 15 below 1000 cliff (985 -> Q22% = 1001 >= 1000)
+        assert_eq!(
+            detect_es_cliff_tip(985, 995, 20, false).as_deref(),
+            Some("Q22% -> 1001 ES (1000+ cliff!)")
+        );
+        // Outside 1..=15 window (0 below or 16 below) -> None
+        assert_eq!(detect_es_cliff_tip(400, 405, 20, false), None);
+        assert_eq!(detect_es_cliff_tip(384, 390, 20, false), None);
+        // Corrupted or zero ES -> None
+        assert_eq!(detect_es_cliff_tip(396, 401, 20, true), None);
+        assert_eq!(detect_es_cliff_tip(0, 0, 20, false), None);
+    }
+
+    #[test]
+    fn is_jackpot_craft_thresholds_and_nan_safety() {
+        assert!(!is_jackpot_craft(29.9, 39.9));
+        assert!(is_jackpot_craft(30.0, 30.0));
+        assert!(is_jackpot_craft(12.0, 40.0));
+        assert!(!is_jackpot_craft(f64::NAN, f64::INFINITY));
+    }
+
+    #[test]
+    fn hud_craft_card_serde_backwards_compatible_with_legacy_json() {
+        let legacy_json = serde_json::json!({
+            "item_name": "Dread Stride",
+            "base_type": "Sekhema Sandals",
+            "slot_key": "Boots (INT)",
+            "p_filled": 3,
+            "p_max": 3,
+            "s_filled": 2,
+            "s_max": 3,
+            "comp_confidence": "HIGH",
+            "local_k_comps": 18,
+            "move_name": "Exalt Suffix",
+            "net_str": "+4.20d",
+            "net_is_div": true,
+            "net_positive": true,
+            "ev_str": "18.50d",
+            "ev_is_div": true,
+            "cost_str": "1.0c",
+            "cost_is_div": false,
+            "list_price": "14d",
+            "list_is_div": true,
+            "is_stop": false,
+            "vendor_for_gold": false
+        });
+        let card: HudCraftCard =
+            serde_json::from_value(legacy_json).expect("legacy HudCraftCard JSON must deserialize");
+        assert_eq!(card.item_name, "Dread Stride");
+        assert_eq!(card.hit_miss_line, None);
+        assert_eq!(card.cliff_tip, None);
+        assert!(!card.is_jackpot);
+        assert_eq!(card.runner_up2_name, None);
+        assert_eq!(card.runner_up2_icon_name, None);
+        assert_eq!(card.runner_up2_net, None);
+    }
 }

@@ -19,13 +19,13 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use poe2_craft_solver::parser::extract_midpoint_int;
 use poe2_craft_solver::state::{
-    CraftState, FAM_ATK_SPEED, FAM_CAST_SPEED, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DESEC_CB,
-    FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE,
-    FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1,
-    FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PROJ_LVL, FAM_SPELL_DMG,
-    FAM_SPELL_LVL, FLG_CRAFTED, FLG_FRAC, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BODY,
-    SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, mod_fam, mod_side, mod_val, projected_es,
-    slot_key_to_id,
+    CraftState, FAM_ATK_SPEED, FAM_BOW_PROJ_DMG, FAM_CAST_SPEED, FAM_CRIT_CHANCE, FAM_CRIT_MULTI,
+    FAM_DESEC_CB, FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK,
+    FAM_FLAT_ELE, FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_RARITY, FAM_GOOD_RES,
+    FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PROJ_LVL,
+    FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED, FLG_FRAC, ItemMeta, LeafValuator, SLOT_AMULET,
+    SLOT_BODY, SLOT_BOOTS, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_SWORD,
+    mod_fam, mod_side, mod_val, projected_defences, projected_es, slot_key_to_id,
 };
 use poe2_craft_solver::lookup_base;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,21 @@ pub const LIVE_SURFACE_TTL_SECS: u64 = 1800;
 
 const SURFACE_USER_AGENT: &str = "poe2-crafting-bench/2.0 (live-surface)";
 
+/// Canonical slot ID alias for `Two-Hand Sword` Live Trade2 Surfaces (`SLOT_SWORD`).
+pub const SLOT_TWO_HAND_SWORD: u8 = SLOT_SWORD;
+
+/// All 8 canonical PoE2 1.0 slots with configured Live Trade2 Slot Surfaces.
+pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
+    "Boots (INT)",
+    "Gloves (INT)",
+    "Helmet (INT)",
+    "Focus",
+    "Body Armour (INT)",
+    "Amulet",
+    "Two-Hand Sword",
+    "Crossbow",
+];
+
 // Verified PoE2 1.0 Trade2 stat IDs
 const STAT_MOVEMENT_SPEED: &str = "pseudo.pseudo_increased_movement_speed";
 const STAT_HORROR_CRAFT: &str = "crafted.stat_2081918629";
@@ -52,6 +67,8 @@ const STAT_SPELL_LVL_EXP: &str = "explicit.stat_124131830";
 const STAT_SPELL_LVL_FRAC: &str = "fractured.stat_124131830";
 const STAT_MELEE_LVL_EXP: &str = "explicit.stat_9187492";
 const STAT_MELEE_LVL_FRAC: &str = "fractured.stat_9187492";
+const STAT_ATTACK_LVL_EXP: &str = "explicit.stat_3035140377";
+const STAT_ATTACK_LVL_CRAFT: &str = "crafted.stat_3035140377";
 const STAT_PROJ_LVL_EXP: &str = "explicit.stat_1202301673";
 const STAT_PROJ_LVL_FRAC: &str = "fractured.stat_1202301673";
 const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
@@ -67,12 +84,16 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
         "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
         "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
         "amulet" | "amulets" => Some(("Amulet", SLOT_AMULET)),
+        "two-hand sword" | "two_hand_sword" | "two hand sword" | "two-hand swords"
+        | "twohand_sword" | "2h sword" => Some(("Two-Hand Sword", SLOT_TWO_HAND_SWORD)),
+        "crossbow" | "crossbows" | "xbow" => Some(("Crossbow", SLOT_CROSSBOW)),
         _ => None,
     }
 }
 
 /// True if `slot_key` has a configured Live Trade2 Slot Surface profile
-/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Helmet (INT)"`, `"Focus"`, `"Body Armour (INT)"`, `"Amulet"`).
+/// (`"Boots (INT)"`, `"Gloves (INT)"`, `"Helmet (INT)"`, `"Focus"`, `"Body Armour (INT)"`,
+/// `"Amulet"`, `"Two-Hand Sword"`, `"Crossbow"`).
 pub fn is_live_surface_supported(slot_key: &str) -> bool {
     resolve_supported_surface_slot(slot_key).is_some()
 }
@@ -133,6 +154,24 @@ pub struct SurfaceListing {
     pub key_stats: String,
     #[serde(default)]
     pub source_query: String,
+}
+
+impl SurfaceListing {
+    /// True if this Crossbow listing carries a high-impact Grenade modifier
+    /// (Grenade Cooldown Use, Double-Grenade detonation chance, or Grenade Damage).
+    #[inline]
+    pub fn has_grenade_mod(&self) -> bool {
+        self.flat_atk_dmg >= 45.0 || self.key_stats.to_ascii_lowercase().contains("grenade")
+    }
+
+    /// True if this Two-Hand Sword listing carries a Ready Stance / Buried Blades Abyssal modifier.
+    #[inline]
+    pub fn has_ready_stance(&self) -> bool {
+        let low = self.key_stats.to_ascii_lowercase();
+        self.flat_atk_dmg >= 40.0
+            || low.contains("ready stance")
+            || low.contains("buried blades")
+    }
 }
 
 /// Summary metadata for one Trade2 query executed while warming a slot surface.
@@ -295,11 +334,14 @@ struct SurfaceQueryBuilder {
     category: &'static str,
     pure_int: bool,
     min_es: Option<u64>,
+    min_dps: Option<u64>,
+    min_pdps: Option<u64>,
     min_sockets: Option<u64>,
     max_sockets: Option<u64>,
     min_ilvl: Option<u64>,
     min_quality: Option<u64>,
     fractured_false: bool,
+    desecrated_opt: Option<&'static str>,
     and_filters: Vec<serde_json::Value>,
     extra_groups: Vec<serde_json::Value>,
 }
@@ -310,11 +352,14 @@ impl SurfaceQueryBuilder {
             category,
             pure_int: false,
             min_es: None,
+            min_dps: None,
+            min_pdps: None,
             min_sockets: None,
             max_sockets: None,
             min_ilvl: None,
             min_quality: None,
             fractured_false: false,
+            desecrated_opt: None,
             and_filters: Vec::new(),
             extra_groups: Vec::new(),
         }
@@ -322,10 +367,13 @@ impl SurfaceQueryBuilder {
 
     fn pure_int(mut self) -> Self { self.pure_int = true; self }
     fn min_es(mut self, v: u64) -> Self { if v > 0 { self.min_es = Some(v); } self }
+    fn min_dps(mut self, v: u64) -> Self { if v > 0 { self.min_dps = Some(v); } self }
+    fn min_pdps(mut self, v: u64) -> Self { if v > 0 { self.min_pdps = Some(v); } self }
     fn sockets(mut self, mn: u64, mx: Option<u64>) -> Self { self.min_sockets = Some(mn); self.max_sockets = mx; self }
     fn min_ilvl(mut self, v: u64) -> Self { self.min_ilvl = Some(v); self }
     fn min_quality(mut self, v: u64) -> Self { self.min_quality = Some(v); self }
     fn unfractured(mut self) -> Self { self.fractured_false = true; self }
+    fn desecrated(mut self, opt: &'static str) -> Self { self.desecrated_opt = Some(opt); self }
 
     fn horror(mut self, mode: Option<bool>) -> Self {
         match mode {
@@ -357,6 +405,12 @@ impl SurfaceQueryBuilder {
         if let Some(es) = self.min_es {
             equip_f.insert("es".into(), serde_json::json!({ "min": es }));
         }
+        if let Some(dps) = self.min_dps {
+            equip_f.insert("dps".into(), serde_json::json!({ "min": dps }));
+        }
+        if let Some(pdps) = self.min_pdps {
+            equip_f.insert("pdps".into(), serde_json::json!({ "min": pdps }));
+        }
         if let Some(mn) = self.min_sockets {
             let mut sock = serde_json::Map::new();
             sock.insert("min".into(), serde_json::json!(mn));
@@ -369,6 +423,9 @@ impl SurfaceQueryBuilder {
         misc_f.insert("corrupted".into(), serde_json::json!({ "option": "false" }));
         if self.fractured_false {
             misc_f.insert("fractured_item".into(), serde_json::json!({ "option": "false" }));
+        }
+        if let Some(des) = self.desecrated_opt {
+            misc_f.insert("desecrated".into(), serde_json::json!({ "option": des }));
         }
         if let Some(il) = self.min_ilvl {
             misc_f.insert("ilvl".into(), serde_json::json!({ "min": il }));
@@ -568,6 +625,108 @@ fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
     ]
 }
 
+fn two_hand_sword_query_specs() -> Vec<SurfaceQuerySpec> {
+    let sw = || SurfaceQueryBuilder::new("weapon.twosword");
+    // 4 stat filters (strictly <= GGG unauth cap): +3 Attack (exp/crafted Battle) OR +4-5 Melee (exp/frac)
+    let skill_2h = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_ATTACK_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_CRAFT, "value": { "min": 3 } },
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    let no_skill_2h = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_ATTACK_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_CRAFT, "value": { "min": 3 } },
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    vec![
+        sw().sockets(2, Some(2))
+            .min_pdps(550)
+            .group(skill_2h())
+            .build("tws_2s_pdps550_skill", 25),
+        sw().sockets(2, Some(2))
+            .min_pdps(700)
+            .group(skill_2h())
+            .build("tws_2s_pdps700_skill", 25),
+        sw().sockets(2, None)
+            .min_pdps(850)
+            .build("tws_2s_pdps850", 25),
+        sw().sockets(3, None)
+            .min_pdps(700)
+            .build("tws_3s_pdps700", 25),
+        sw().sockets(2, Some(2))
+            .min_pdps(550)
+            .group(no_skill_2h())
+            .build("tws_2s_pdps550_noskill", 20),
+        sw().sockets(2, None)
+            .min_pdps(700)
+            .min_ilvl(82)
+            .unfractured()
+            .build("tws_2s_pdps700_base", 20),
+    ]
+}
+
+fn crossbow_query_specs() -> Vec<SurfaceQuerySpec> {
+    let xb = || SurfaceQueryBuilder::new("weapon.crossbow");
+    let proj5 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 5 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 5 } }
+            ]
+        })
+    };
+    let no_proj5 = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 5 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 5 } }
+            ]
+        })
+    };
+    vec![
+        xb().sockets(2, None)
+            .min_dps(450)
+            .group(proj5())
+            .build("xb_2s_dps450_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .group(proj5())
+            .build("xb_2s_dps600_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(750)
+            .group(proj5())
+            .build("xb_2s_dps750_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .desecrated("true")
+            .group(proj5())
+            .build("xb_2s_dps600_proj5_desec", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .group(no_proj5())
+            .build("xb_2s_dps600_noproj", 20),
+        xb().sockets(2, None)
+            .min_dps(450)
+            .min_ilvl(81)
+            .unfractured()
+            .build("xb_2s_i81_base", 20),
+    ]
+}
+
 fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
     let retry_after = headers
         .get("retry-after")
@@ -743,6 +902,24 @@ pub fn parse_trade2_surface_entry(
         .and_then(|e| e.get("ar"))
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
+    let listed_dps = item
+        .get("extended")
+        .and_then(|e| e.get("dps"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let listed_pdps = item
+        .get("extended")
+        .and_then(|e| e.get("pdps"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let subcat_low = item
+        .get("extended")
+        .and_then(|e| e.get("subcategories"))
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     // Keep pure ES items for pure-ES surfaces (skip hybrid AR/ES or EV/ES bases)
     let is_pure_es_query = source_query.starts_with("s2_")
         || source_query.starts_with("g1_")
@@ -773,6 +950,17 @@ pub fn parse_trade2_surface_entry(
         || bt_low.contains("mantle")
         || bt_low.contains("vestment");
     let is_amulet = source_query.starts_with("a_") || bt_low.contains("amulet");
+    let is_crossbow =
+        source_query.starts_with("xb_") || subcat_low == "crossbow" || bt_low.contains("crossbow");
+    let is_2h_sword = source_query.starts_with("tws_")
+        || subcat_low == "twosword"
+        || bt_low.contains("greatsword")
+        || bt_low.contains("claymore")
+        || bt_low.contains("flamberge")
+        || bt_low.contains("zweihander")
+        || bt_low.contains("broadblade")
+        || bt_low.contains("two-hand sword")
+        || bt_low.contains("two hand sword");
 
     // Collect explicit / desecrated / fractured / crafted mod lines (EXCLUDING runeMods so
     // socketed Resistance Runes do not inflate eff_res_score or distort projected ES!).
@@ -866,14 +1054,58 @@ pub fn parse_trade2_surface_entry(
                     spell_skills = spell_skills.max((v.round() as u8).clamp(1, 5));
                     continue;
                 }
-                if low.contains("to level of all melee skills")
-                    || low.contains("to level of all attack skills")
-                {
+                if low.contains("to level of all attack skills") {
+                    if is_crossbow {
+                        proj_skills = proj_skills.max((v.round() as u8).clamp(1, 5));
+                    } else {
+                        melee_skills = melee_skills.max((v.round() as u8).clamp(1, 5));
+                    }
+                    continue;
+                }
+                if low.contains("to level of all melee skills") {
                     melee_skills = melee_skills.max((v.round() as u8).clamp(1, 5));
                     continue;
                 }
                 if low.contains("to level of all projectile skills") {
                     proj_skills = proj_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
+                // Crossbow & Two-Hand Sword Abyssal / Desecrated chase modifiers
+                if is_crossbow {
+                    if low.contains("grenade skills have") && low.contains("cooldown use") {
+                        flat_atk_dmg += v.max(1.0) * 60.0;
+                        continue;
+                    }
+                    if low.contains("grenades have") && low.contains("activate a second time") {
+                        flat_atk_dmg += v.max(15.0) * 3.0;
+                        continue;
+                    }
+                    if low.contains("increased grenade damage") {
+                        flat_atk_dmg += v * 0.55;
+                        continue;
+                    }
+                    if low.contains("increased reload speed")
+                        || (low.contains("reload") && low.contains("immediate"))
+                    {
+                        flat_atk_dmg += v;
+                        continue;
+                    }
+                }
+                if is_2h_sword
+                    && (low.contains("from ready stance")
+                        || low.contains("buried blades are in your presence")
+                        || low.contains("empowered attacks deal"))
+                    && low.contains("increased damage")
+                {
+                    flat_atk_dmg += v.max(45.0);
+                    continue;
+                }
+                if (is_2h_sword || is_crossbow)
+                    && low.contains("gain ")
+                    && low.contains("damage as extra")
+                    && !low.contains("runic ward")
+                {
+                    more_spell_dmg += v;
                     continue;
                 }
                 if low.contains("increased movement speed") && !low.contains("minion") {
@@ -1059,25 +1291,59 @@ pub fn parse_trade2_surface_entry(
     let per_rune = if has_horror && !is_focus { 28 } else { 18 };
     let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
     let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
-    let proj_es = if is_amulet {
-        spirit.round()
+    let (listed_stat_out, proj_es) = if is_2h_sword {
+        let pdps_v = if listed_pdps > 0.0 {
+            listed_pdps
+        } else {
+            listed_dps
+        };
+        (pdps_v.round(), pdps_v.round())
+    } else if is_crossbow {
+        let dps_v = if listed_dps > 0.0 {
+            listed_dps
+        } else {
+            listed_pdps
+        };
+        (dps_v.round(), dps_v.round())
+    } else if is_amulet {
+        (listed_es.round(), spirit.round())
     } else if let Some(spec) = lookup_base(&base_type).filter(|s| s.es > 0.0) {
         let base_es = spec.es.round() as i32;
-        (((base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
-            .round()
+        (
+            listed_es.round(),
+            (((base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
+                .round(),
+        )
     } else if listed_es > 0.0 {
         let denom = 1.0 + ((inc_es + obs_rune_es) as f64) * 0.01;
         let numer = 1.0 + ((inc_es + rune_inc) as f64) * 0.01;
-        if denom > 0.1 {
+        let p = if denom > 0.1 {
             (listed_es * numer / denom).round()
         } else {
             listed_es.round()
-        }
+        };
+        (listed_es.round(), p)
     } else {
-        0.0
+        (listed_es.round(), 0.0)
     };
 
-    let eff_res_score = if is_amulet {
+    let eff_res_score = if is_2h_sword {
+        compute_two_hand_sword_suffix_score(
+            atk_speed,
+            crit_score,
+            int_attr,
+            flat_atk_dmg,
+            more_spell_dmg,
+        )
+    } else if is_crossbow {
+        compute_crossbow_suffix_score(
+            atk_speed,
+            crit_score,
+            int_attr,
+            flat_atk_dmg,
+            more_spell_dmg,
+        )
+    } else if is_amulet {
         compute_amulet_suffix_score(
             pct_max_es,
             ele_res,
@@ -1137,7 +1403,7 @@ pub fn parse_trade2_surface_entry(
         has_cbf,
         has_chill_imm,
         has_cb_imm,
-        listed_es: listed_es.round(),
+        listed_es: listed_stat_out,
         proj_es,
         ele_res,
         chaos_res,
@@ -1292,6 +1558,65 @@ fn compute_amulet_suffix_score(
         + 0.75 * flat_es
 }
 
+#[inline]
+fn compute_two_hand_sword_suffix_score(
+    atk_speed: f64,
+    crit_score: f64,
+    int_attr: f64,
+    ready_stance_score: f64,
+    extra_dmg: f64,
+) -> f64 {
+    2.00 * atk_speed
+        + 0.90 * crit_score
+        + 0.45 * int_attr
+        + 1.00 * ready_stance_score
+        + 1.20 * extra_dmg
+}
+
+#[inline]
+fn compute_crossbow_suffix_score(
+    atk_speed: f64,
+    crit_score: f64,
+    int_attr: f64,
+    grenade_score: f64,
+    extra_dmg: f64,
+) -> f64 {
+    1.80 * atk_speed
+        + 0.80 * crit_score
+        + 0.40 * int_attr
+        + 1.00 * grenade_score
+        + 1.20 * extra_dmg
+}
+
+/// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Two-Hand Sword"`.
+pub fn warm_two_hand_sword_surface(
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    force: bool,
+) -> Result<LiveSlotSurface> {
+    warm_slot_surface(
+        "Two-Hand Sword",
+        league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        force,
+    )
+}
+
+/// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Crossbow"`.
+pub fn warm_crossbow_surface(
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    force: bool,
+) -> Result<LiveSlotSurface> {
+    warm_slot_surface("Crossbow", league, league_dir, chaos_per_div, ex_per_div, force)
+}
+
 /// Warm (or load fresh from disk cache) the Live Trade2 Slot Surface for `"Amulet"`.
 pub fn warm_amulet_surface(
     league: &str,
@@ -1386,7 +1711,7 @@ pub fn warm_slot_surface(
 ) -> Result<LiveSlotSurface> {
     let Some((canon_key, slot_id)) = resolve_supported_surface_slot(slot_key) else {
         bail!(
-            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Helmet (INT), Focus, Body Armour (INT), Amulet)"
+            "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (currently supported: Boots (INT), Gloves (INT), Helmet (INT), Focus, Body Armour (INT), Amulet, Two-Hand Sword, Crossbow)"
         );
     };
     let specs = match slot_id {
@@ -1396,6 +1721,8 @@ pub fn warm_slot_surface(
         SLOT_FOCUS => focus_query_specs(),
         SLOT_BODY => body_armour_int_query_specs(),
         SLOT_AMULET => amulet_query_specs(),
+        SLOT_TWO_HAND_SWORD => two_hand_sword_query_specs(),
+        SLOT_CROSSBOW => crossbow_query_specs(),
         _ => unreachable!(),
     };
 
@@ -1698,6 +2025,7 @@ struct StratumKey {
     melee_skills: u8,
     proj_skills: u8,
     spirit_tier: u8,
+    has_grenade: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -1710,9 +2038,32 @@ struct ExtractedStateStats {
     melee_skills: u8,
     proj_skills: u8,
     spirit_tier: u8,
+    has_grenade: bool,
     eff_res: f64,
     fractured: bool,
     crafted: bool,
+}
+
+#[inline]
+fn bucket_sword_skill(melee_skills: u8) -> u8 {
+    if melee_skills >= 4 {
+        4
+    } else if melee_skills >= 3 {
+        3
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn bucket_xbow_proj(proj_skills: u8) -> u8 {
+    if proj_skills >= 5 {
+        5
+    } else if proj_skills >= 3 {
+        3
+    } else {
+        0
+    }
 }
 
 #[inline]
@@ -1958,6 +2309,20 @@ fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8) -> f64 {
             l.crit_score,
             0.0,
         )),
+        SLOT_TWO_HAND_SWORD => l.eff_res_score.max(compute_two_hand_sword_suffix_score(
+            l.atk_speed,
+            l.crit_score,
+            l.int_attr,
+            l.flat_atk_dmg,
+            l.more_spell_dmg,
+        )),
+        SLOT_CROSSBOW => l.eff_res_score.max(compute_crossbow_suffix_score(
+            l.atk_speed,
+            l.crit_score,
+            l.int_attr,
+            l.flat_atk_dmg,
+            l.more_spell_dmg,
+        )),
         _ => l.eff_res_score,
     }
 }
@@ -2134,6 +2499,57 @@ impl LiveSurfaceValuator {
                         listing_idx: idx,
                     });
                 }
+                SLOT_TWO_HAND_SWORD => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 82
+                        && l.sockets >= 2
+                        && (l.source_query == "tws_2s_pdps700_base" || l.melee_skills < 3)
+                    {
+                        base_prices.push((l.price_div, 1.0));
+                    }
+                    if l.proj_es >= 350.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(2, 3),
+                            melee_skills: bucket_sword_skill(l.melee_skills),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res: listing_eff_score_for_slot(l, SLOT_TWO_HAND_SWORD),
+                            price_div: l.price_div,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_CROSSBOW => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 81
+                        && l.sockets >= 2
+                        && (l.source_query == "xb_2s_i81_base" || l.proj_skills < 5)
+                    {
+                        base_prices.push((l.price_div, 1.0));
+                    }
+                    if l.proj_es >= 300.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            proj_skills: bucket_xbow_proj(l.proj_skills),
+                            has_grenade: l.has_grenade_mod(),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res: listing_eff_score_for_slot(l, SLOT_CROSSBOW),
+                            price_div: l.price_div,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -2154,16 +2570,20 @@ impl LiveSurfaceValuator {
                     SLOT_HELMET => 220.0,
                     SLOT_BODY => 750.0,
                     SLOT_AMULET => 0.0,
+                    SLOT_TWO_HAND_SWORD => 450.0,
+                    SLOT_CROSSBOW => 350.0,
                     _ => 150.0,
                 };
                 stratum_min_es.insert(*key, pts[lo_idx].proj_es.max(floor_anchor));
             }
-            // Compute empirical log-price slope across ES (or Spirit on Amulets) from lower third vs upper third
+            // Compute empirical log-price slope across ES / Spirit / DPS from lower third vs upper third
             let (min_es_slope, max_es_slope, default_es_slope, min_d_es) = match slot_id {
                 SLOT_FOCUS => (0.002, 0.018, 0.006, 20.0),
                 SLOT_HELMET => (0.002, 0.020, 0.006, 20.0),
                 SLOT_BODY => (0.002, 0.024, 0.006, 20.0),
                 SLOT_AMULET => (0.008, 0.065, 0.028, 12.0),
+                SLOT_TWO_HAND_SWORD => (0.002, 0.018, 0.007, 40.0),
+                SLOT_CROSSBOW => (0.002, 0.020, 0.008, 40.0),
                 _ => (0.002, 0.015, 0.006, 20.0),
             };
             if pts.len() >= 8 {
@@ -2193,9 +2613,17 @@ impl LiveSurfaceValuator {
                 stratum_es_slope.insert(*key, default_es_slope);
             }
 
-            // For Focus, Helmet (INT), Body Armour (INT), and Amulet, also compute empirical log-price slope
-            // across suffix/secondary quality (`eff_res`) inside the upper half so finished items outprice junk.
-            if matches!(slot_id, SLOT_FOCUS | SLOT_BODY | SLOT_HELMET | SLOT_AMULET) {
+            // For Focus, Helmet (INT), Body Armour (INT), Amulet, Two-Hand Sword, and Crossbow,
+            // also compute empirical log-price slope across suffix/secondary quality (`eff_res`).
+            if matches!(
+                slot_id,
+                SLOT_FOCUS
+                    | SLOT_BODY
+                    | SLOT_HELMET
+                    | SLOT_AMULET
+                    | SLOT_TWO_HAND_SWORD
+                    | SLOT_CROSSBOW
+            ) {
                 if pts.len() >= 10 {
                     let mut hi_slice: Vec<CompactPoint> = pts[pts.len() / 2..].to_vec();
                     hi_slice.sort_by(|a, b| a.eff_res.total_cmp(&b.eff_res));
@@ -2414,6 +2842,8 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => true,
             SLOT_BODY => meta.base_ar == 0 && meta.base_ev == 0,
             SLOT_AMULET => true,
+            SLOT_TWO_HAND_SWORD => true,
+            SLOT_CROSSBOW => true,
             _ => false,
         }
     }
@@ -2431,6 +2861,7 @@ impl LiveSurfaceValuator {
                 std::cmp::Reverse(k.sockets),
                 std::cmp::Reverse(k.ms_tier),
                 std::cmp::Reverse(k.has_horror),
+                std::cmp::Reverse(k.has_grenade),
             )
         });
         let mut out = Vec::with_capacity(keys.len());
@@ -2485,6 +2916,19 @@ impl LiveSurfaceValuator {
                         parts.join(" · ")
                     }
                 }
+                SLOT_TWO_HAND_SWORD => match k.melee_skills {
+                    4.. => format!("{}S · +4-5 Melee", k.sockets),
+                    3 => format!("{}S · +3 Attack/Melee", k.sockets),
+                    _ => format!("{}S · Pure pDPS", k.sockets),
+                },
+                SLOT_CROSSBOW => {
+                    let g_tag = if k.has_grenade { " · Grenade" } else { "" };
+                    match k.proj_skills {
+                        5.. => format!("{}S · +5 Proj{g_tag}", k.sockets),
+                        3..=4 => format!("{}S · +3-4 Proj{g_tag}", k.sockets),
+                        _ => format!("{}S · Pure DPS{g_tag}", k.sockets),
+                    }
+                }
                 _ => format!("{}S", k.sockets),
             };
             out.push(StratumSummary {
@@ -2524,9 +2968,12 @@ impl LiveSurfaceValuator {
         let mut crit_score = 0.0f64;
         let mut more_spell_dmg = 0.0f64;
         let mut flat_atk_dmg = 0.0f64;
+        let mut bow_proj_dmg = 0.0f64;
+        let mut weapon_extra_dmg = 0.0f64;
         let mut spirit = 0.0f64;
         let mut has_cbf = false;
         let mut has_cb = false;
+        let is_weapon_surface = matches!(meta.slot_id, SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW);
 
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
@@ -2555,9 +3002,15 @@ impl LiveSurfaceValuator {
                 FAM_ATK_SPEED => atk_speed += v,
                 FAM_ES_RECHARGE => es_recharge += v,
                 FAM_CRIT_CHANCE | FAM_CRIT_MULTI => crit_score += v,
-                // Prefix `% more Spell Damage` counts on Focus; Suffix MCE (`Perfect Essence of Alacrity`) does NOT!
-                FAM_SPELL_DMG if s == 0 => more_spell_dmg += v,
+                // Prefix `% more Spell Damage` counts on Focus; on Weapons, Extra Ele Damage maps here too.
+                FAM_SPELL_DMG if s == 0 => {
+                    more_spell_dmg += v;
+                    if is_weapon_surface {
+                        weapon_extra_dmg += v;
+                    }
+                }
                 FAM_FLAT_ATK | FAM_FLAT_ELE => flat_atk_dmg += v,
+                FAM_BOW_PROJ_DMG => bow_proj_dmg += v,
                 FAM_ELDRA_S if mod_val(m) == 1 => ele_res += 12.0,
                 FAM_ELDRA_S => has_cbf = true,
                 FAM_DESEC_CB => has_cb = true,
@@ -2579,6 +3032,16 @@ impl LiveSurfaceValuator {
 
         let proj_es = if meta.slot_id == SLOT_AMULET {
             spirit
+        } else if meta.slot_id == SLOT_TWO_HAND_SWORD {
+            let (tot_dps, phys_dps, _) = projected_defences(st, meta, false);
+            if phys_dps > 0 {
+                phys_dps as f64
+            } else {
+                tot_dps as f64
+            }
+        } else if meta.slot_id == SLOT_CROSSBOW {
+            let (tot_dps, _, _) = projected_defences(st, meta, false);
+            tot_dps as f64
         } else {
             projected_es(st, meta, false) as f64
         };
@@ -2629,6 +3092,20 @@ impl LiveSurfaceValuator {
                 crit_score,
                 flat_es,
             ),
+            SLOT_TWO_HAND_SWORD => compute_two_hand_sword_suffix_score(
+                atk_speed,
+                crit_score,
+                int_attr,
+                bow_proj_dmg,
+                weapon_extra_dmg,
+            ),
+            SLOT_CROSSBOW => compute_crossbow_suffix_score(
+                atk_speed,
+                crit_score,
+                int_attr,
+                bow_proj_dmg,
+                weapon_extra_dmg,
+            ),
             _ => compute_boots_suffix_score(
                 ele_res,
                 chaos_res,
@@ -2639,7 +3116,12 @@ impl LiveSurfaceValuator {
             ),
         };
 
-        let skill_cap = if meta.slot_id == SLOT_AMULET { 3 } else { 2 };
+        let skill_cap = match meta.slot_id {
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => 5,
+            SLOT_AMULET => 3,
+            _ => 2,
+        };
+        let has_grenade = meta.slot_id == SLOT_CROSSBOW && bow_proj_dmg >= 45.0;
         ExtractedStateStats {
             proj_es,
             ms_tier: bucket_ms(ms),
@@ -2649,6 +3131,7 @@ impl LiveSurfaceValuator {
             melee_skills: melee_skills.min(skill_cap),
             proj_skills: proj_skills.min(skill_cap),
             spirit_tier: bucket_spirit(spirit),
+            has_grenade,
             eff_res,
             fractured,
             crafted,
@@ -2668,6 +3151,8 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => 260.0,
             SLOT_BODY => 800.0,
             SLOT_AMULET => 0.0,
+            SLOT_TWO_HAND_SWORD => 450.0,
+            SLOT_CROSSBOW => 350.0,
             _ => 170.0,
         };
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
@@ -2680,6 +3165,9 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => ((query_es * 0.08).max(32.0), (query_es * 0.16).max(65.0)),
             SLOT_BODY => ((query_es * 0.06).max(50.0), (query_es * 0.14).max(120.0)),
             SLOT_AMULET => (14.0, 28.0),
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => {
+                ((query_es * 0.10).max(55.0), (query_es * 0.22).max(120.0))
+            }
             _ => ((query_es * 0.14).max(32.0), (query_es * 0.25).max(65.0)),
         };
 
@@ -2715,6 +3203,7 @@ impl LiveSurfaceValuator {
             SLOT_BODY => (32.0, 32.0, 0.90),
             SLOT_GLOVES => (34.0, 44.0, 0.50),
             SLOT_AMULET => (10.0, 34.0, 0.75),
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.55),
             _ => (28.0, 48.0, 0.45),
         };
 
@@ -2789,11 +3278,25 @@ impl LiveSurfaceValuator {
         // Inside the observed slice `[slice_min_es..slice_max_es]`, the Gaussian ES kernel already
         // centers weights on `query_es`, so dampen residual negative centroid drift to avoid
         // double-discounting lower-boundary items (e.g. 184-198 ES Boots when listings start at 184 ES).
-        let default_slope = if self.slot_id == SLOT_AMULET { 0.028 } else { 0.006 };
+        let default_slope = match self.slot_id {
+            SLOT_AMULET => 0.028,
+            SLOT_TWO_HAND_SWORD => 0.007,
+            SLOT_CROSSBOW => 0.008,
+            _ => 0.006,
+        };
         let slope = *self.stratum_es_slope.get(&key).unwrap_or(&default_slope);
         let (es_delta, es_mult) = if self.slot_id == SLOT_AMULET {
             let d = (query_es - mean_es).clamp(-45.0, 45.0);
             (d, (slope * d).exp().clamp(0.35, 2.50))
+        } else if matches!(self.slot_id, SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW) {
+            let d = (query_es - mean_es).clamp(-180.0, 220.0);
+            let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+            let eff_slope = if inside_slice && d < 0.0 {
+                slope * 0.40
+            } else {
+                slope
+            };
+            (d, (eff_slope * d).exp().clamp(0.35, 3.00))
         } else {
             let d = (query_es - mean_es).clamp(-80.0, 90.0);
             let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
@@ -2806,10 +3309,15 @@ impl LiveSurfaceValuator {
         };
         let _ = es_delta;
 
-        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus/Helmet/Body/Amulet empirical log-slope!)
+        // Suffix-quality adjustment (Boots/Gloves gentle linear; Focus/Helmet/Body/Amulet/Weapons empirical log-slope!)
         let res_mult = if matches!(
             self.slot_id,
-            SLOT_FOCUS | SLOT_BODY | SLOT_HELMET | SLOT_AMULET
+            SLOT_FOCUS
+                | SLOT_BODY
+                | SLOT_HELMET
+                | SLOT_AMULET
+                | SLOT_TWO_HAND_SWORD
+                | SLOT_CROSSBOW
         ) {
             let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
             let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
@@ -3370,6 +3878,175 @@ impl LiveSurfaceValuator {
         (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
+    fn eval_two_hand_sword_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+        let socks = meta.sockets.clamp(1, 3);
+        let sock_key = socks.clamp(2, 3);
+        let skill_b = bucket_sword_skill(s.melee_skills);
+        let mk = |sk: u8, sk_b: u8| StratumKey {
+            sockets: sk,
+            melee_skills: sk_b,
+            ..Default::default()
+        };
+        let eval_at_sock = |sk: u8, sb: u8| -> Option<(f64, f64)> {
+            let direct = mk(sk, sb);
+            if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+                return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
+            }
+            if sb >= 4 {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 3), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 1.20, m * 1.20))
+                    })
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 0), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 1.65, m * 1.65))
+                    })
+            } else if sb == 3 {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 4), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 0.85, m * 0.85))
+                    })
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 0), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 1.40, m * 1.40))
+                    })
+            } else {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 3), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 0.65, m * 0.65))
+                    })
+                    .or_else(|| {
+                        self.eval_in_stratum(mk(sk, 4), s.proj_es, s.eff_res)
+                            .map(|(f, m)| (f * 0.55, m * 0.55))
+                    })
+            }
+        };
+
+        let (mut q_fast, mut q_fair) = if socks >= 3 {
+            eval_at_sock(3, skill_b)
+                .or_else(|| eval_at_sock(2, skill_b).map(|(f, m)| (f * 1.35, m * 1.35)))
+                .unwrap_or((0.0, 0.0))
+        } else if socks == 2 {
+            eval_at_sock(2, skill_b)
+                .or_else(|| eval_at_sock(3, skill_b).map(|(f, m)| (f * 0.72, m * 0.72)))
+                .unwrap_or((0.0, 0.0))
+        } else {
+            eval_at_sock(2, skill_b)
+                .map(|(f, m)| (f * 0.50, m * 0.50))
+                .unwrap_or((0.0, 0.0))
+        };
+
+        // Monotonicity floor: +3 Attack / +4-5 Melee never drops below 0-skill at same pDPS & sockets
+        if skill_b >= 3
+            && let Some((f0, m0)) = self.eval_in_stratum(mk(sock_key, 0), s.proj_es, s.eff_res)
+        {
+            let floor_mult = if skill_b >= 4 { 1.15 } else { 1.05 };
+            if q_fair < m0 * floor_mult {
+                q_fair = m0 * floor_mult;
+                q_fast = q_fast.max(f0 * floor_mult);
+            }
+        }
+
+        // Clean unfractured, uncrafted 2S+ i82+ high-pDPS base floor
+        if !s.fractured
+            && !s.crafted
+            && meta.ilvl >= 82
+            && socks >= 2
+            && s.proj_es >= 680.0
+            && self.clean_base_floor_div > 0.0
+        {
+            q_fair = q_fair.max(self.clean_base_floor_div);
+            q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
+        }
+
+        (round_surface_div(q_fast), round_surface_div(q_fair))
+    }
+
+    fn eval_crossbow_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+        let socks = meta.sockets.clamp(1, 2);
+        let proj_b = bucket_xbow_proj(s.proj_skills);
+        let mk = |sk: u8, pb: u8, gr: bool| StratumKey {
+            sockets: sk,
+            proj_skills: pb,
+            has_grenade: gr,
+            ..Default::default()
+        };
+
+        let eval_proj = |sk: u8, pb: u8, gr: bool| -> Option<(f64, f64)> {
+            let direct = mk(sk, pb, gr);
+            if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+                return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
+            }
+            if gr {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res).or_else(|| {
+                    self.eval_in_stratum(mk(sk, pb, false), s.proj_es, s.eff_res)
+                        .map(|(f, m)| {
+                            let mult = if pb >= 5 && s.proj_es >= 550.0 { 1.35 } else { 1.15 };
+                            (f * mult, m * mult)
+                        })
+                })
+            } else {
+                self.eval_in_stratum(direct, s.proj_es, s.eff_res).or_else(|| {
+                    self.eval_in_stratum(mk(sk, pb, true), s.proj_es, s.eff_res)
+                        .map(|(f, m)| (f * 0.72, m * 0.72))
+                })
+            }
+        };
+
+        let eval_at_sock = |sk: u8| -> Option<(f64, f64)> {
+            if proj_b >= 5 {
+                eval_proj(sk, 5, s.has_grenade).or_else(|| {
+                    eval_proj(sk, 0, s.has_grenade).map(|(f, m)| (f * 1.85, m * 1.85))
+                })
+            } else if proj_b >= 3 {
+                match (eval_proj(sk, 0, s.has_grenade), eval_proj(sk, 5, s.has_grenade)) {
+                    (Some((f0, m0)), Some((f5, m5))) => Some((
+                        (0.60 * f0 + 0.40 * f5).min(f5 * 0.70),
+                        (0.60 * m0 + 0.40 * m5).min(m5 * 0.70),
+                    )),
+                    (Some((f0, m0)), None) => Some((f0 * 1.25, m0 * 1.25)),
+                    (None, Some((f5, m5))) => Some((f5 * 0.45, m5 * 0.45)),
+                    (None, None) => None,
+                }
+            } else {
+                eval_proj(sk, 0, s.has_grenade).or_else(|| {
+                    eval_proj(sk, 5, false).map(|(f, m)| (f * 0.45, m * 0.45))
+                })
+            }
+        };
+
+        let (mut q_fast, mut q_fair) = if socks >= 2 {
+            eval_at_sock(2).or_else(|| eval_at_sock(1)).unwrap_or((0.0, 0.0))
+        } else {
+            eval_at_sock(1)
+                .or_else(|| eval_at_sock(2).map(|(f, m)| (f * 0.45, m * 0.45)))
+                .unwrap_or((0.0, 0.0))
+        };
+
+        // Monotonicity floor: +5 Proj never drops below 0-Proj at same DPS & sockets
+        if proj_b >= 5
+            && let Some((f0, m0)) = eval_proj(socks.max(2), 0, false)
+            && q_fair < m0 * 1.15
+        {
+            q_fair = m0 * 1.15;
+            q_fast = q_fast.max(f0 * 1.15);
+        }
+
+        // Monotonicity floor: Grenade-modded +5 Proj Crossbow never drops below non-Grenade +5 Proj
+        if s.has_grenade
+            && let Some((fn_g, mn_g)) = self.eval_in_stratum(mk(socks.max(2), proj_b, false), s.proj_es, s.eff_res)
+            && q_fair < mn_g * 1.05
+        {
+            q_fair = mn_g * 1.05;
+            q_fast = q_fast.max(fn_g * 1.05);
+        }
+
+        (round_surface_div(q_fast), round_surface_div(q_fair))
+    }
+
     /// Return the top `limit` closest live Trade2 listings matching `st`.
     pub fn matching_comps(
         &self,
@@ -3519,6 +4196,47 @@ impl LiveSurfaceValuator {
                     mk(0, 0, 0, 0)
                 }
             }
+            SLOT_TWO_HAND_SWORD => {
+                let socks = meta.sockets.clamp(2, 3);
+                let sb = bucket_sword_skill(s.melee_skills);
+                let mk = |sk: u8, b: u8| StratumKey {
+                    sockets: sk,
+                    melee_skills: b,
+                    ..Default::default()
+                };
+                let direct = mk(socks, sb);
+                if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
+                    direct
+                } else if self.strata.get(&mk(2, sb)).is_some_and(|v| !v.is_empty()) {
+                    mk(2, sb)
+                } else if sb >= 3 && self.strata.get(&mk(2, 3)).is_some_and(|v| !v.is_empty()) {
+                    mk(2, 3)
+                } else if sb >= 3 && self.strata.get(&mk(2, 4)).is_some_and(|v| !v.is_empty()) {
+                    mk(2, 4)
+                } else {
+                    mk(2, 0)
+                }
+            }
+            SLOT_CROSSBOW => {
+                let socks = meta.sockets.clamp(1, 2);
+                let pb = bucket_xbow_proj(s.proj_skills);
+                let mk = |sk: u8, b: u8, gr: bool| StratumKey {
+                    sockets: sk,
+                    proj_skills: b,
+                    has_grenade: gr,
+                    ..Default::default()
+                };
+                let direct = mk(socks, pb, s.has_grenade);
+                if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
+                    direct
+                } else if self.strata.get(&mk(socks, pb, false)).is_some_and(|v| !v.is_empty()) {
+                    mk(socks, pb, false)
+                } else if self.strata.get(&mk(2, pb, false)).is_some_and(|v| !v.is_empty()) {
+                    mk(2, pb, false)
+                } else {
+                    mk(2, 0, false)
+                }
+            }
             _ => return Vec::new(),
         };
 
@@ -3530,6 +4248,7 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => (26.0, 24.0, 0.90),
             SLOT_HELMET => (28.0, 30.0, 0.65),
             SLOT_AMULET => (10.0, 34.0, 0.60),
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.50),
             _ => (25.0, 45.0, 0.35),
         };
 
@@ -3576,6 +4295,8 @@ impl LeafValuator for LiveSurfaceValuator {
             SLOT_FOCUS => self.eval_focus_state(s),
             SLOT_BODY => self.eval_body_state(s, meta),
             SLOT_AMULET => self.eval_amulet_state(s),
+            SLOT_TWO_HAND_SWORD => self.eval_two_hand_sword_state(s, meta),
+            SLOT_CROSSBOW => self.eval_crossbow_state(s, meta),
             _ => (0.0, 0.0),
         }
     }
@@ -5064,5 +5785,439 @@ mod tests {
             v_30ms < 0.55,
             "1S 30% MS 250 ES CBF boot must stay < 0.55d (not 2.36d GBDT hallucination!), got {v_30ms:.3}d"
         );
+    }
+
+    #[test]
+    fn two_hand_sword_surface_queries_parsing_covers_and_monotonic_valuation() {
+        assert!(is_live_surface_supported("Two-Hand Sword"));
+        assert!(is_live_surface_supported("two_hand_sword"));
+        assert!(is_live_surface_supported("2h sword"));
+        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 8);
+
+        // 1. Verify Trade2 query construction: weapon.twosword, securable, price asc, <= 4 verified stat filters
+        let specs = two_hand_sword_query_specs();
+        assert_eq!(specs.len(), 6);
+        let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "tws_2s_pdps550_skill",
+                "tws_2s_pdps700_skill",
+                "tws_2s_pdps850",
+                "tws_3s_pdps700",
+                "tws_2s_pdps550_noskill",
+                "tws_2s_pdps700_base",
+            ]
+        );
+        let allowed_ids: HashSet<&str> = [
+            "explicit.stat_3035140377",
+            "crafted.stat_3035140377",
+            "explicit.stat_9187492",
+            "fractured.stat_9187492",
+        ]
+        .into_iter()
+        .collect();
+        for spec in &specs {
+            assert_eq!(spec.body["query"]["status"]["option"], "securable");
+            assert_eq!(spec.body["sort"]["price"], "asc");
+            assert_eq!(
+                spec.body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+                "weapon.twosword"
+            );
+            assert_eq!(
+                spec.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+                "nonunique"
+            );
+            assert!(
+                spec.body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+                    .as_u64()
+                    .is_some_and(|v| v >= 550)
+            );
+            let mut n_stat_filters = 0usize;
+            if let Some(groups) = spec.body["query"]["stats"].as_array() {
+                for g in groups {
+                    if let Some(fs) = g["filters"].as_array() {
+                        n_stat_filters += fs.len();
+                        for f in fs {
+                            let id = f["id"].as_str().unwrap_or("");
+                            assert!(
+                                allowed_ids.contains(id),
+                                "2H Sword query {} used unverified stat id '{}'",
+                                spec.tag,
+                                id
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                n_stat_filters <= 4,
+                "2H Sword query {} exceeded 4 unauth stat filters: {}",
+                spec.tag,
+                n_stat_filters
+            );
+        }
+
+        // 2. Verify Trade2 JSON parsing on a 2H Sword with pDPS, 2S, +3 Attack (crafted Battle), and Ready Stance
+        let entry = serde_json::json!({
+            "id": "tws_1",
+            "item": {
+                "name": "Brimstone Edge",
+                "baseType": "Vicious Greatsword",
+                "ilvl": 82,
+                "sockets": [{"group": 0, "type": "rune"}, {"group": 0, "type": "rune"}],
+                "corrupted": false,
+                "extended": { "dps": 765.0, "pdps": 740.0, "subcategories": ["twosword"] },
+                "explicitMods": [
+                    { "description": "182% increased Physical Damage", "domain": "explicit" },
+                    { "description": "22% increased Attack Speed", "domain": "explicit" },
+                    { "description": "+3 to Level of all Attack Skills", "domain": "crafted" },
+                    { "description": "Attacks from Ready Stance deal 95% increased Damage", "domain": "desecrated" }
+                ]
+            },
+            "listing": { "indexed": "2026-12-21T10:00:00Z", "price": { "amount": 38.0, "currency": "divine" } }
+        });
+        let parsed = parse_trade2_surface_entry(&entry, 22.5, 250.0, "tws_2s_pdps700_skill")
+            .expect("parse 2H Sword entry");
+        assert_eq!(parsed.sockets, 2);
+        assert_eq!(parsed.proj_es, 740.0);
+        assert_eq!(parsed.melee_skills, 3);
+        assert!(parsed.has_ready_stance());
+        assert!(parsed.eff_res_score >= 120.0);
+
+        // 3. Build offline Two-Hand Sword surface across pDPS 550..900, 2S/3S, and +0/+3/+5 skills
+        let mk_sw = |id: &str, socks: u8, pdps: f64, skill: u8, ready: f64, price: f64, q: &str| {
+            let eff = compute_two_hand_sword_suffix_score(18.0, 20.0, 0.0, ready, 0.0);
+            SurfaceListing {
+                id: id.into(),
+                name: format!("Sword {id}"),
+                base_type: "Vicious Greatsword".into(),
+                ilvl: 82,
+                sockets: socks,
+                ms: 0,
+                has_horror: false,
+                has_cbf: false,
+                has_chill_imm: false,
+                has_cb_imm: false,
+                listed_es: pdps,
+                proj_es: pdps,
+                ele_res: 0.0,
+                chaos_res: 0.0,
+                int_attr: 0.0,
+                rarity: 0.0,
+                minion_skills: 0,
+                spell_skills: 0,
+                melee_skills: skill,
+                proj_skills: 0,
+                cast_speed: 0.0,
+                atk_speed: 18.0,
+                es_recharge: 0.0,
+                crit_score: 20.0,
+                more_spell_dmg: 0.0,
+                flat_atk_dmg: ready,
+                spirit: 0.0,
+                quality: 20,
+                eff_res_score: eff,
+                fractured: false,
+                crafted: skill == 3,
+                desecrated: ready > 0.0,
+                corrupted: false,
+                price_amount: price,
+                price_currency: "divine".into(),
+                price_div: price,
+                price_label: format!("{price:.1}d"),
+                indexed_utc: String::new(),
+                key_stats: format!("{pdps:.0} pDPS · {socks}S · +{skill} Melee"),
+                source_query: q.into(),
+            }
+        };
+        let listings = vec![
+            // 2S +3 Attack across 550..850 pDPS
+            mk_sw("s1", 2, 560.0, 3, 0.0, 4.0, "tws_2s_pdps550_skill"),
+            mk_sw("s2", 2, 600.0, 3, 0.0, 6.0, "tws_2s_pdps550_skill"),
+            mk_sw("s3", 2, 700.0, 3, 0.0, 18.0, "tws_2s_pdps700_skill"),
+            mk_sw("s4", 2, 740.0, 3, 0.0, 24.0, "tws_2s_pdps700_skill"),
+            mk_sw("s5", 2, 820.0, 3, 0.0, 38.0, "tws_2s_pdps850"),
+            mk_sw("s6", 2, 870.0, 3, 0.0, 52.0, "tws_2s_pdps850"),
+            // 2S +5 Melee
+            mk_sw("m1", 2, 700.0, 5, 0.0, 26.0, "tws_2s_pdps700_skill"),
+            mk_sw("m2", 2, 730.0, 5, 0.0, 32.0, "tws_2s_pdps700_skill"),
+            mk_sw("m3", 2, 760.0, 5, 0.0, 38.0, "tws_2s_pdps700_skill"),
+            mk_sw("m4", 2, 810.0, 5, 0.0, 50.0, "tws_2s_pdps850"),
+            // 3S +3 Attack
+            mk_sw("t1", 3, 710.0, 3, 0.0, 36.0, "tws_3s_pdps700"),
+            mk_sw("t2", 3, 740.0, 3, 0.0, 44.0, "tws_3s_pdps700"),
+            mk_sw("t3", 3, 780.0, 3, 0.0, 56.0, "tws_3s_pdps700"),
+            mk_sw("t4", 3, 820.0, 3, 0.0, 70.0, "tws_3s_pdps700"),
+            // 2S 0-Skill
+            mk_sw("n1", 2, 580.0, 0, 0.0, 1.5, "tws_2s_pdps550_noskill"),
+            mk_sw("n2", 2, 660.0, 0, 0.0, 4.0, "tws_2s_pdps550_noskill"),
+            mk_sw("n3", 2, 720.0, 0, 0.0, 9.0, "tws_2s_pdps550_noskill"),
+            mk_sw("n4", 2, 760.0, 0, 0.0, 12.0, "tws_2s_pdps550_noskill"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Two-Hand Sword", listings);
+
+        let meta_low = ItemMeta {
+            slot_id: SLOT_TWO_HAND_SWORD,
+            base_es: 580,
+            base_ev: 580,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_hi = ItemMeta {
+            base_es: 760,
+            base_ev: 760,
+            ..meta_low
+        };
+        let meta_3s = ItemMeta {
+            sockets: 3,
+            ..meta_hi
+        };
+        assert!(val.covers_item(&meta_low));
+        assert!(val.covers_item(&meta_3s));
+
+        let st_atk3 = CraftState::from_slice(&[
+            pack_mod(1, FAM_MELEE_LVL, 1, 82, 3, FLG_CRAFTED),
+            pack_mod(1, FAM_ATK_SPEED, 1, 77, 18, 0),
+        ]);
+        let st_melee5 = CraftState::from_slice(&[
+            pack_mod(1, FAM_MELEE_LVL, 1, 82, 5, 0),
+            pack_mod(1, FAM_ATK_SPEED, 1, 77, 18, 0),
+        ]);
+
+        let (_, v_580_atk3) = val.eval_state(&st_atk3, &meta_low);
+        let (_, v_760_atk3) = val.eval_state(&st_atk3, &meta_hi);
+        let (_, v_760_melee5) = val.eval_state(&st_melee5, &meta_hi);
+        let (_, v_760_3s) = val.eval_state(&st_atk3, &meta_3s);
+
+        assert!(
+            v_760_atk3 > v_580_atk3 + 10.0,
+            "760 pDPS +3 Atk ({v_760_atk3}d) must strongly outprice 580 pDPS +3 Atk ({v_580_atk3}d)"
+        );
+        assert!(
+            v_760_melee5 > v_760_atk3,
+            "760 pDPS +5 Melee ({v_760_melee5}d) must beat +3 Attack ({v_760_atk3}d)"
+        );
+        assert!(
+            v_760_3s > v_760_atk3 + 10.0,
+            "3S 760 pDPS ({v_760_3s}d) must strongly beat 2S 760 pDPS ({v_760_atk3}d)"
+        );
+        assert!(!val.matching_comps(&st_atk3, &meta_hi, 3).is_empty());
+        assert!(!val.strata_summaries().is_empty());
+    }
+
+    #[test]
+    fn crossbow_surface_queries_parsing_covers_and_monotonic_650_vs_450_dps_proj5() {
+        assert!(is_live_surface_supported("Crossbow"));
+        assert!(is_live_surface_supported("crossbows"));
+        assert!(is_live_surface_supported("xbow"));
+
+        // 1. Verify Trade2 query construction: weapon.crossbow, securable, price asc, <= 4 verified stat filters
+        let specs = crossbow_query_specs();
+        assert_eq!(specs.len(), 6);
+        let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
+        assert_eq!(
+            tags,
+            vec![
+                "xb_2s_dps450_proj5",
+                "xb_2s_dps600_proj5",
+                "xb_2s_dps750_proj5",
+                "xb_2s_dps600_proj5_desec",
+                "xb_2s_dps600_noproj",
+                "xb_2s_i81_base",
+            ]
+        );
+        let allowed_ids: HashSet<&str> = [
+            "explicit.stat_1202301673",
+            "fractured.stat_1202301673",
+        ]
+        .into_iter()
+        .collect();
+        for spec in &specs {
+            assert_eq!(spec.body["query"]["status"]["option"], "securable");
+            assert_eq!(spec.body["sort"]["price"], "asc");
+            assert_eq!(
+                spec.body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+                "weapon.crossbow"
+            );
+            assert_eq!(
+                spec.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+                "nonunique"
+            );
+            assert!(
+                spec.body["query"]["filters"]["equipment_filters"]["filters"]["dps"]["min"]
+                    .as_u64()
+                    .is_some_and(|v| v >= 450)
+            );
+            let mut n_stat_filters = 0usize;
+            if let Some(groups) = spec.body["query"]["stats"].as_array() {
+                for g in groups {
+                    if let Some(fs) = g["filters"].as_array() {
+                        n_stat_filters += fs.len();
+                        for f in fs {
+                            let id = f["id"].as_str().unwrap_or("");
+                            assert!(
+                                allowed_ids.contains(id),
+                                "Crossbow query {} used unverified stat id '{}'",
+                                spec.tag,
+                                id
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                n_stat_filters <= 4,
+                "Crossbow query {} exceeded 4 unauth stat filters: {}",
+                spec.tag,
+                n_stat_filters
+            );
+        }
+
+        // 2. Verify Trade2 JSON parsing on a Crossbow with 670 DPS, 2S, +5 Proj, and Grenade Cooldown
+        let entry = serde_json::json!({
+            "id": "xb_1",
+            "item": {
+                "name": "Honour Core",
+                "baseType": "Infernal Crossbow",
+                "ilvl": 82,
+                "sockets": [{"group": 0, "type": "rune"}, {"group": 0, "type": "rune"}],
+                "corrupted": false,
+                "extended": { "dps": 672.0, "pdps": 280.0, "subcategories": ["crossbow"] },
+                "explicitMods": [
+                    { "description": "Adds 117 to 182 Fire Damage", "domain": "explicit" },
+                    { "description": "+5 to Level of all Projectile Skills", "domain": "explicit" },
+                    { "description": "Grenade Skills have +1 Cooldown Uses", "domain": "desecrated" }
+                ]
+            },
+            "listing": { "indexed": "2026-12-21T10:00:00Z", "price": { "amount": 28.0, "currency": "divine" } }
+        });
+        let parsed = parse_trade2_surface_entry(&entry, 22.5, 250.0, "xb_2s_dps600_proj5_desec")
+            .expect("parse Crossbow entry");
+        assert_eq!(parsed.sockets, 2);
+        assert_eq!(parsed.proj_es, 672.0);
+        assert_eq!(parsed.proj_skills, 5);
+        assert!(parsed.has_grenade_mod());
+        assert!(parsed.eff_res_score >= 60.0);
+
+        // 3. Build offline Crossbow surface matching live PoE2 1.0 market cliff:
+        //    450-500 DPS +5 Proj (~1-2d) vs 650+ DPS +5 Proj (~15-22d) vs +Grenade (~30-42d)
+        let mk_xb = |id: &str, dps: f64, proj: u8, grenade: f64, price: f64, q: &str| {
+            let eff = compute_crossbow_suffix_score(0.0, 0.0, 20.0, grenade, 0.0);
+            SurfaceListing {
+                id: id.into(),
+                name: format!("Xbow {id}"),
+                base_type: "Infernal Crossbow".into(),
+                ilvl: 82,
+                sockets: 2,
+                ms: 0,
+                has_horror: false,
+                has_cbf: false,
+                has_chill_imm: false,
+                has_cb_imm: false,
+                listed_es: dps,
+                proj_es: dps,
+                ele_res: 0.0,
+                chaos_res: 0.0,
+                int_attr: 20.0,
+                rarity: 0.0,
+                minion_skills: 0,
+                spell_skills: 0,
+                melee_skills: 0,
+                proj_skills: proj,
+                cast_speed: 0.0,
+                atk_speed: 0.0,
+                es_recharge: 0.0,
+                crit_score: 0.0,
+                more_spell_dmg: 0.0,
+                flat_atk_dmg: grenade,
+                spirit: 0.0,
+                quality: 20,
+                eff_res_score: eff,
+                fractured: false,
+                crafted: false,
+                desecrated: grenade > 0.0,
+                corrupted: false,
+                price_amount: price,
+                price_currency: "divine".into(),
+                price_div: price,
+                price_label: format!("{price:.1}d"),
+                indexed_utc: String::new(),
+                key_stats: if grenade > 0.0 {
+                    format!("{dps:.0} DPS · +{proj} Proj · Grenade")
+                } else {
+                    format!("{dps:.0} DPS · +{proj} Proj")
+                },
+                source_query: q.into(),
+            }
+        };
+        let listings = vec![
+            // 450..780 DPS +5 Proj (no Grenade)
+            mk_xb("x1", 450.0, 5, 0.0, 1.0, "xb_2s_dps450_proj5"),
+            mk_xb("x2", 470.0, 5, 0.0, 1.4, "xb_2s_dps450_proj5"),
+            mk_xb("x3", 500.0, 5, 0.0, 2.2, "xb_2s_dps450_proj5"),
+            mk_xb("x4", 620.0, 5, 0.0, 13.0, "xb_2s_dps600_proj5"),
+            mk_xb("x5", 660.0, 5, 0.0, 17.0, "xb_2s_dps600_proj5"),
+            mk_xb("x6", 700.0, 5, 0.0, 22.0, "xb_2s_dps600_proj5"),
+            mk_xb("x7", 760.0, 5, 0.0, 34.0, "xb_2s_dps750_proj5"),
+            mk_xb("x8", 800.0, 5, 0.0, 44.0, "xb_2s_dps750_proj5"),
+            // 620..760 DPS +5 Proj + Grenade
+            mk_xb("g1", 630.0, 5, 65.0, 26.0, "xb_2s_dps600_proj5_desec"),
+            mk_xb("g2", 665.0, 5, 65.0, 32.0, "xb_2s_dps600_proj5_desec"),
+            mk_xb("g3", 700.0, 5, 65.0, 38.0, "xb_2s_dps600_proj5_desec"),
+            mk_xb("g4", 750.0, 5, 65.0, 48.0, "xb_2s_dps600_proj5_desec"),
+            // 0-Proj baseline
+            mk_xb("n1", 620.0, 0, 0.0, 2.5, "xb_2s_dps600_noproj"),
+            mk_xb("n2", 660.0, 0, 0.0, 4.0, "xb_2s_dps600_noproj"),
+            mk_xb("n3", 710.0, 0, 0.0, 6.0, "xb_2s_dps600_noproj"),
+            mk_xb("n4", 760.0, 0, 0.0, 9.0, "xb_2s_dps600_noproj"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Crossbow", listings);
+
+        let meta_450 = ItemMeta {
+            slot_id: SLOT_CROSSBOW,
+            base_es: 450,
+            base_ev: 220,
+            base_ar: 230,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_660 = ItemMeta {
+            base_es: 660,
+            base_ev: 300,
+            base_ar: 360,
+            ..meta_450
+        };
+        assert!(val.covers_item(&meta_450));
+        assert!(val.covers_item(&meta_660));
+
+        let st_proj5 = CraftState::from_slice(&[
+            pack_mod(1, FAM_PROJ_LVL, 1, 81, 5, 0),
+            pack_mod(1, FAM_GOOD_INT, 2, 66, 20, 0),
+        ]);
+        let st_proj5_grenade = CraftState::from_slice(&[
+            pack_mod(0, FAM_BOW_PROJ_DMG, 1, 65, 60, 0),
+            pack_mod(1, FAM_PROJ_LVL, 1, 81, 5, 0),
+            pack_mod(1, FAM_GOOD_INT, 2, 66, 20, 0),
+        ]);
+
+        let (_, v_450_p5) = val.eval_state(&st_proj5, &meta_450);
+        let (_, v_660_p5) = val.eval_state(&st_proj5, &meta_660);
+        let (_, v_660_p5_grenade) = val.eval_state(&st_proj5_grenade, &meta_660);
+
+        assert!(
+            v_660_p5 > v_450_p5 + 10.0,
+            "660 DPS +5 Proj ({v_660_p5}d) MUST strongly outprice 450 DPS +5 Proj ({v_450_p5}d)"
+        );
+        assert!(
+            v_660_p5_grenade > v_660_p5 + 8.0,
+            "660 DPS +5 Proj + Grenade ({v_660_p5_grenade}d) MUST outprice raw 660 DPS +5 Proj ({v_660_p5}d)"
+        );
+        assert!(!val.matching_comps(&st_proj5, &meta_660, 3).is_empty());
+        assert!(!val.strata_summaries().is_empty());
     }
 }

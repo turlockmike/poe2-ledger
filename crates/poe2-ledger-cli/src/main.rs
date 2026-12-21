@@ -13,6 +13,7 @@ mod history;
 mod market_cmd;
 mod merchant;
 mod sales;
+mod session;
 mod trades;
 mod train;
 mod unveil;
@@ -35,6 +36,7 @@ use history::{HistoryArgs, LastArgs, run_history, run_last};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
+use session::{SessionArgs, run_session};
 use trades::{TradesArgs, run_trades};
 use train::{TrainArgs, run_train};
 use unveil::{UnveilArgs, run_unveil};
@@ -238,6 +240,8 @@ enum Cmd {
     Advise(AdviseArgs),
     /// Warm (or refresh) the disk-cached Live Trade2 Slot Surface (`live_surface_<slot>.json`).
     WarmSurface(WarmSurfaceArgs),
+    /// Ultra-compact (~15ms, zero network) session cockpit: Bankroll, Ange Sales, Craft Lab latency, & 8-slot Surface health.
+    Session(SessionArgs),
 }
 
 fn resolve_league(league: Option<String>, state_dir: &Path) -> String {
@@ -660,6 +664,11 @@ fn main() -> Result<()> {
         Cmd::WarmSurface(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_warm_surface(&args, &lg, &state_dir)?;
+            print_output(&out);
+        }
+        Cmd::Session(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_session(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
             print_output(&out);
         }
         Cmd::LegalMoves {
@@ -1359,6 +1368,34 @@ mod tests {
         .expect("parse pcb login");
         match login.cmd {
             Cmd::Login(args) => {
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_session_defaults_and_flags() {
+        let def = Cli::try_parse_from(["pcb", "session"]).expect("parse pcb session defaults");
+        match def.cmd {
+            Cmd::Session(args) => {
+                assert!(args.league.is_none());
+                assert!(!args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let full = Cli::try_parse_from([
+            "pcb",
+            "session",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb session full");
+        match full.cmd {
+            Cmd::Session(args) => {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
             }
