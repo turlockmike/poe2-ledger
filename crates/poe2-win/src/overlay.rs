@@ -1357,9 +1357,10 @@ pub mod win {
             s: f32,
         ) {
             let has_runner_up = ch.runner_up_name.is_some();
+            let has_target = !ch.is_stop && !ch.target_mod_text.trim().is_empty();
             let card_w = 388.0 * s;
             let band1_h = 34.0 * s;
-            let band2_h = 74.0 * s;
+            let band2_h = if has_target { 94.0 * s } else { 74.0 * s };
             let band3_h = if has_runner_up { 30.0 * s } else { 0.0 };
             let card_h = band1_h + band2_h + band3_h;
 
@@ -1756,6 +1757,31 @@ pub mod win {
                     );
                 }
 
+                // Optional Target Mod Row: explicit mod/slot to click (never guess from pips!)
+                let sub_top = if has_target {
+                    let prefix = if ch.target_is_fill { "Fill: " } else { "Target: " };
+                    let tgt_txt = format!("{prefix}{}", ch.target_mod_text.trim());
+                    let tgt_col = if ch.target_is_fill { "#7ee8fa" } else { "#ffb4b4" };
+                    let tgt_w: Vec<u16> = tgt_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(tgt_col, 0.98));
+                    self.d2d_ctx.DrawText(
+                        &tgt_w,
+                        &self.fmt_card_meta,
+                        &D2D_RECT_F {
+                            left: text_left,
+                            top: b2_top + 37.0 * s,
+                            right: rect.right - 12.0 * s,
+                            bottom: b2_top + 59.0 * s,
+                        },
+                        &self.dynamic_brush,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    b2_top + 61.0 * s
+                } else {
+                    b2_top + 40.0 * s
+                };
+
                 // Sub-row: EV · COST · LIST (concise, zero prose, zero repeated EV!)
                 let sub_txt = if ch.is_stop {
                     format!("EV {}  ·  LIST {}", ch.ev_str, ch.list_price)
@@ -1769,9 +1795,9 @@ pub mod win {
                     &self.fmt_card_meta,
                     &D2D_RECT_F {
                         left: text_left,
-                        top: b2_top + 40.0 * s,
+                        top: sub_top,
                         right: rect.right - 12.0 * s,
-                        bottom: b2_top + 64.0 * s,
+                        bottom: sub_top + 24.0 * s,
                     },
                     &self.dynamic_brush,
                     Default::default(),

@@ -407,6 +407,9 @@ pub struct HudCraftCard {
     /// `true` = fill/add highlight (cyan/emerald), `false` = strip/reroll target (crimson).
     #[serde(default)]
     pub target_is_fill: bool,
+    /// Human-readable mod or slot to click (e.g. `"8.4 Life Regen/s (T4)"` or `"Open Prefix Slot"`).
+    #[serde(default)]
+    pub target_mod_text: String,
     /// `"HIGH"`, `"MED"`, or `"LOW"`.
     pub comp_confidence: String,
     pub local_k_comps: u32,

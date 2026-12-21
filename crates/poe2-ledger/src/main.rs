@@ -3017,6 +3017,15 @@ fn build_craft_solver_hud_card(
             (None, None, None, false)
         };
 
+    let target_mod_text = if let Some(m) = top
+        && !is_stop
+        && !m.target_mod_text.is_empty()
+    {
+        m.target_mod_text.chars().take(42).collect()
+    } else {
+        String::new()
+    };
+
     let craft_hud = poe2_core::models::HudCraftCard {
         item_name: item_title.clone(),
         base_type: report.base_type.clone(),
@@ -3027,6 +3036,7 @@ fn build_craft_solver_hud_card(
         s_max,
         target_is_prefix,
         target_is_fill,
+        target_mod_text,
         comp_confidence,
         local_k_comps: report.local_k_comps,
         omen_icon_name,
