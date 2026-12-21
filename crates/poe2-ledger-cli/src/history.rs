@@ -26,6 +26,17 @@ pub struct HistoryArgs {
     pub full: bool,
 }
 
+/// Arguments for `pcb last` — ultra-compact, low-token inspection of the latest Ctrl+C item(s).
+#[derive(Args, Debug, Clone)]
+pub struct LastArgs {
+    /// Number of most recent Ctrl+C solves to show (newest first).
+    #[arg(default_value_t = 1)]
+    pub count: usize,
+    /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+    #[arg(long)]
+    pub league: Option<String>,
+}
+
 /// Top-level JSON payload emitted by `pcb history --json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryReport {
@@ -64,6 +75,253 @@ pub fn run_history(
     } else {
         Ok(format_history_terminal(league, &path, &records, args.full))
     }
+}
+
+/// Execute `pcb last [N]` (~10ms, ~70 tokens/item): compact header, P/S mods, verdict, alts & warnings.
+pub fn run_last(
+    args: &LastArgs,
+    league: &str,
+    explicit_state_dir: Option<&Path>,
+) -> Result<String> {
+    let path = resolve_history_file(explicit_state_dir, league);
+    let records = read_history_tail(&path, args.count.max(1));
+    Ok(format_last_brief(&records))
+}
+
+fn extract_compact_mods(raw_text: &str) -> (String, Vec<String>, Vec<String>, Vec<String>) {
+    let mut quality = String::new();
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut suffixes: Vec<String> = Vec::new();
+    let mut plain_mods: Vec<String> = Vec::new();
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Side {
+        None,
+        Prefix,
+        Suffix,
+    }
+    let mut cur_side = Side::None;
+    let mut cur_tag = String::new();
+    let mut cur_lines: Vec<String> = Vec::new();
+    let flush = |side: Side, tag: &str, lines: &mut Vec<String>, p: &mut Vec<String>, s: &mut Vec<String>| {
+        if lines.is_empty() {
+            return;
+        }
+        let body = lines.join(" / ");
+        let entry = if tag.is_empty() {
+            body
+        } else {
+            format!("{tag} {body}")
+        };
+        match side {
+            Side::Prefix => p.push(entry),
+            Side::Suffix => s.push(entry),
+            Side::None => {}
+        }
+        lines.clear();
+    };
+
+    let mut saw_tagged_header = false;
+    let mut section_idx = 0usize;
+    for raw_ln in raw_text.lines() {
+        let ln = raw_ln.trim();
+        if ln.is_empty() {
+            continue;
+        }
+        if ln.starts_with("--------") {
+            flush(cur_side, &cur_tag, &mut cur_lines, &mut prefixes, &mut suffixes);
+            cur_side = Side::None;
+            cur_tag.clear();
+            section_idx += 1;
+            continue;
+        }
+        if let Some(rest) = ln.strip_prefix("Quality:") {
+            let q = rest.split_whitespace().next().unwrap_or("");
+            if !q.is_empty() {
+                quality = format!("Q{}", q.trim_start_matches('+'));
+            }
+            continue;
+        }
+        if ln.starts_with('{') && ln.contains("Modifier") {
+            flush(cur_side, &cur_tag, &mut cur_lines, &mut prefixes, &mut suffixes);
+            saw_tagged_header = true;
+            cur_side = if ln.contains("Prefix Modifier") {
+                Side::Prefix
+            } else if ln.contains("Suffix Modifier") {
+                Side::Suffix
+            } else {
+                Side::None
+            };
+            let mut flags = String::new();
+            if ln.contains("Fractured") {
+                flags.push('F');
+            }
+            if ln.contains("Desecrated") {
+                flags.push('D');
+            }
+            if ln.contains("Crafted") {
+                flags.push('C');
+            }
+            let tier = ln
+                .find("(Tier: ")
+                .and_then(|i| {
+                    let tail = &ln[i + 7..];
+                    tail.find(')').map(|j| format!("T{}", tail[..j].trim()))
+                })
+                .unwrap_or_default();
+            cur_tag = match (flags.is_empty(), tier.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => format!("[{flags}]"),
+                (true, false) => tier,
+                (false, false) => format!("[{flags},{tier}]"),
+            };
+            continue;
+        }
+        if cur_side != Side::None {
+            let clean = ln.replace(" — Unscalable Value", "");
+            cur_lines.push(clean);
+        } else if !saw_tagged_header
+            && section_idx >= 3
+            && !ln.starts_with("Item ")
+            && !ln.starts_with("Rarity:")
+            && !ln.starts_with("Requires:")
+            && !ln.starts_with("Sockets:")
+            && !ln.starts_with("Energy Shield:")
+            && !ln.starts_with("Armour:")
+            && !ln.starts_with("Evasion")
+            && !ln.starts_with("Note:")
+            && !matches!(ln, "Fractured Item" | "Corrupted" | "Sanctified" | "Mirrored")
+        {
+            plain_mods.push(ln.replace(" — Unscalable Value", ""));
+        }
+    }
+    flush(cur_side, &cur_tag, &mut cur_lines, &mut prefixes, &mut suffixes);
+    (quality, prefixes, suffixes, plain_mods)
+}
+
+/// Format recent `CraftHistoryRecord`s in ultra-compact, low-token form for rapid chat/agent checks.
+pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
+    if records.is_empty() {
+        return "No Ctrl+C solves in craft_history.jsonl yet.\n".to_string();
+    }
+    let mut out = String::new();
+    for (idx, rec) in records.iter().enumerate() {
+        let title = {
+            let t = rec.display_title();
+            if t.is_empty() {
+                rec.slot_key.clone()
+            } else {
+                t
+            }
+        };
+        let (qual, prefixes, suffixes, plain_mods) = extract_compact_mods(&rec.raw_text);
+        let is_sanctified = rec.raw_text.lines().any(|l| l.trim() == "Sanctified");
+        let mut flags: Vec<&str> = Vec::new();
+        if is_sanctified {
+            flags.push("Sanctified");
+        } else if rec.is_corrupted {
+            flags.push("Corrupted");
+        }
+        if rec.is_fractured {
+            flags.push("Frac");
+        }
+        if rec.is_desecrated {
+            flags.push("Desec");
+        }
+        if rec.has_horror {
+            flags.push("Horror");
+        }
+        let es_bit = match (rec.observed_es, rec.projected_es) {
+            (Some(o), Some(p)) if o > 0.0 && (p - o).abs() >= 1.0 => {
+                format!(" | ES {:.0}->{:.0}", o.round(), p.round())
+            }
+            (_, Some(p)) if p > 0.0 => format!(" | ES {:.0}", p.round()),
+            (Some(o), _) if o > 0.0 => format!(" | ES {:.0}", o.round()),
+            _ => String::new(),
+        };
+        let qual_bit = if qual.is_empty() {
+            String::new()
+        } else {
+            format!(" {qual}")
+        };
+        let sock_bit = if rec.sockets > 0 {
+            format!(" {}S", rec.sockets)
+        } else {
+            String::new()
+        };
+        let flag_bit = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", flags.join(","))
+        };
+        let _ = writeln!(
+            out,
+            "#{} {} | {} i{}{}{}{} | P{}/S{}{} ({})",
+            idx + 1,
+            title,
+            rec.slot_key,
+            rec.ilvl,
+            sock_bit,
+            qual_bit,
+            es_bit,
+            rec.n_prefixes,
+            rec.n_suffixes,
+            flag_bit,
+            compact_timestamp(&rec.timestamp_utc),
+        );
+        if !prefixes.is_empty() {
+            let _ = writeln!(out, "  P: {}", prefixes.join(" | "));
+        }
+        if !suffixes.is_empty() {
+            let _ = writeln!(out, "  S: {}", suffixes.join(" | "));
+        }
+        if prefixes.is_empty() && suffixes.is_empty() && !plain_mods.is_empty() {
+            let _ = writeln!(out, "  M: {}", plain_mods.join(" | "));
+        }
+        let act = if !rec.top_short_action.trim().is_empty() {
+            rec.top_short_action.trim()
+        } else if !rec.top_action.trim().is_empty() {
+            rec.top_action.trim()
+        } else {
+            "Sell As-Is"
+        };
+        let tgt = if !rec.click_target.trim().is_empty() {
+            format!(" -> {}", rec.click_target.trim())
+        } else {
+            String::new()
+        };
+        let surf_bit = match (rec.surface_age_secs, rec.surface_listings) {
+            (Some(age), n) if n > 0 => format!(" | LS {}m/{}c", age / 60, n),
+            _ => format!(" | {}/d{}", rec.engine, rec.depth),
+        };
+        let _ = writeln!(
+            out,
+            "  #1 {act}{tgt} | Sell {:.2}d | EV {:.2}d | Net {:+.2}d | Cost {:.2}d{surf_bit}",
+            rec.sell_div, rec.top_ev_div, rec.top_net_div, rec.top_cost_div
+        );
+        if rec.alternatives.len() > 1 {
+            let alts: Vec<String> = rec
+                .alternatives
+                .iter()
+                .skip(1)
+                .take(2)
+                .enumerate()
+                .map(|(i, a)| {
+                    let nm = if !a.short_action.is_empty() {
+                        a.short_action.as_str()
+                    } else {
+                        a.action.as_str()
+                    };
+                    format!("#{} {} ({:.2}d, {:+.2}d)", i + 2, nm, a.ev_div, a.net_div)
+                })
+                .collect();
+            let _ = writeln!(out, "  Alts: {}", alts.join(" | "));
+        }
+        if !rec.warnings.is_empty() {
+            let _ = writeln!(out, "  Warn: {}", rec.warnings.join(" | "));
+        }
+    }
+    out
 }
 
 fn compact_timestamp(ts: &str) -> String {
@@ -379,6 +637,17 @@ mod tests {
         assert_eq!(parsed.records[0].item_name, "Grim Tread");
         assert_eq!(parsed.records[1].item_name, "Junk Sole");
         assert!(parsed.records[0].raw_text.contains("Sekhema Sandals"));
+
+        // `pcb last` ultra-compact brief output
+        let last_out = run_last(
+            &LastArgs { count: 1, league: None },
+            "Conquerors of Wraeclast",
+            Some(&tmp),
+        )
+        .expect("run last");
+        assert!(last_out.contains("Grim Tread"));
+        assert!(last_out.contains("Sell 5.50d | EV 8.20d | Net +2.70d"));
+        assert!(!last_out.contains("Junk Sole"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

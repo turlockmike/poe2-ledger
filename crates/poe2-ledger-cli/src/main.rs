@@ -31,7 +31,7 @@ use craft_solve::{
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
 use brief::{BriefArgs, run_brief};
-use history::{HistoryArgs, run_history};
+use history::{HistoryArgs, LastArgs, run_history, run_last};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
@@ -214,6 +214,8 @@ enum Cmd {
     Funnel(FunnelArgs),
     /// Inspect persisted Craft Lab solve history (`craft_history.jsonl`) for a league.
     History(HistoryArgs),
+    /// Ultra-compact, low-token brief of the latest Ctrl+C item(s) solved by PoE2 Crafting Bench.
+    Last(LastArgs),
     /// Inspect Craft Stash (Wisdom-priced tabs): 12x12/24x24 ASCII map (C/S/J) + ranked craft triage.
     CraftStash(CraftStashArgs),
     /// Inspect live PoE2 Market / Currency Exchange & Unique prices (ad-free poe.ninja browser).
@@ -599,6 +601,11 @@ fn main() -> Result<()> {
         Cmd::History(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_history(&args, &lg, explicit_state_dir.as_deref())?;
+            print_output(&out);
+        }
+        Cmd::Last(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_last(&args, &lg, explicit_state_dir.as_deref())?;
             print_output(&out);
         }
         Cmd::CraftStash(args) => {
