@@ -4512,3 +4512,412 @@ Fractured Item";
         }
     }
 }
+
+// ============================================================================
+// INVARIANT 18: Crossbow / Weapon / Abyssal Lord Solver Fixes (PoE2 1.0)
+// ============================================================================
+
+#[test]
+fn inv_18a_ctrl_alt_c_flat_added_damage_midpoint_and_zero_phantom_base_ele() {
+    use poe2_craft_solver::parser::{extract_added_range_midpoint_f64, extract_midpoint_int};
+
+    let fire_line = "adds 117(93-119) to 182(142-182) fire damage";
+    let cold_line = "adds 31(29-40) to 54(45-61) cold damage";
+    let tmpl_line = "adds (93—119) to (142—182) fire damage";
+    let plain_line = "adds 117 to 182 fire damage";
+
+    let fire_mid = extract_added_range_midpoint_f64(fire_line).expect("parse Ctrl+Alt+C fire");
+    let cold_mid = extract_added_range_midpoint_f64(cold_line).expect("parse Ctrl+Alt+C cold");
+    let tmpl_mid = extract_added_range_midpoint_f64(tmpl_line).expect("parse template fire");
+    let plain_mid = extract_added_range_midpoint_f64(plain_line).expect("parse plain fire");
+
+    assert!((fire_mid - 149.5).abs() < 1e-9, "expected 149.5, got {fire_mid}");
+    assert!((cold_mid - 42.5).abs() < 1e-9, "expected 42.5, got {cold_mid}");
+    assert!((tmpl_mid - 134.0).abs() < 1e-9, "expected 134.0, got {tmpl_mid}");
+    assert!((plain_mid - 149.5).abs() < 1e-9, "expected 149.5, got {plain_mid}");
+    assert_eq!(extract_midpoint_int("Adds 117(93-119) to 182(142-182) Fire Damage"), 150);
+    assert_eq!(extract_midpoint_int("Adds 31(29-40) to 54(45-61) Cold Damage"), 43);
+
+    // Full Ctrl+Alt+C Crossbow whose Elemental Damage header equals explicit Fire + Cold rolls:
+    // base_ele_avg_dmg must back-compute to ~0 (not +44/+77.5 phantom elemental damage!).
+    let xbow = "\
+Item Class: Crossbows
+Rarity: Rare
+Test Bolt
+Dyad Crossbow
+--------
+Physical Damage: 25-100
+Elemental Damage: 117-182 (fire), 31-54 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.50
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Cremating\" (Tier: 2) — Damage, Elemental, Fire, Attack }
+Adds 117(93-119) to 182(142-182) Fire Damage
+{ Prefix Modifier \"Frozen\" (Tier: 5) — Damage, Elemental, Cold, Attack }
+Adds 31(29-40) to 54(45-61) Cold Damage";
+
+    let parsed = parse_poe2_item(xbow, &Poe2Db::empty()).expect("parse xbow");
+    let (_st, meta) = state_from_parsed(&parsed);
+    assert!(
+        meta.base_ele_avg_dmg.abs() < 1.5,
+        "Ctrl+Alt+C flat added damage must leave base_ele_avg_dmg ≈ 0, got {}",
+        meta.base_ele_avg_dmg
+    );
+}
+
+#[test]
+fn inv_18b_removing_proj_skills_zeroes_both_base_and_dynamic_mod_feature() {
+    // Minimal Crossbow Poe2Db with dynamic mod schema (`mod:IncreaseSocketedGemLevel` +
+    // `mod:AddedFireDamage` + `mod:AddedColdDamage`) to test both live and synthetic paths.
+    let xbow_json = r#"{
+      "_meta": {"version": "inv18b-1.0"},
+      "Crossbow": {
+        "prefix": [
+          {"family": "AddedFireDamage", "tiers": [{"ilvl": 74, "weight": 1000, "weight_known": true, "str": "Adds (93—119) to (142—182) Fire Damage", "name": "Cremating"}]},
+          {"family": "AddedColdDamage", "tiers": [{"ilvl": 44, "weight": 1000, "weight_known": true, "str": "Adds (29—40) to (45—61) Cold Damage", "name": "Frozen"}]}
+        ],
+        "suffix": [
+          {"family": "IncreaseSocketedGemLevel", "tiers": [{"ilvl": 81, "weight": 500, "weight_known": true, "str": "+5 to Level of all Projectile Skills", "name": "of the Sniper"}]},
+          {"family": "Strength", "tiers": [{"ilvl": 66, "weight": 1000, "weight_known": true, "str": "+(28—30) to Strength", "name": "of the Leviathan"}]}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(xbow_json).expect("load xbow poe2db");
+    let schema = pdb
+        .slot_feature_schema(SLOT_CROSSBOW)
+        .expect("crossbow dynamic schema");
+    let fi_gem = schema
+        .feature_names
+        .iter()
+        .position(|s| s == "mod:IncreaseSocketedGemLevel")
+        .expect("mod:IncreaseSocketedGemLevel feature idx");
+    let fi_fire = schema
+        .feature_names
+        .iter()
+        .position(|s| s == "mod:AddedFireDamage")
+        .expect("mod:AddedFireDamage feature idx");
+    let fi_cold = schema
+        .feature_names
+        .iter()
+        .position(|s| s == "mod:AddedColdDamage")
+        .expect("mod:AddedColdDamage feature idx");
+
+    let item = "\
+Item Class: Crossbows
+Rarity: Rare
+Honour Core
+Infernal Crossbow
+--------
+Physical Damage: 25-149 (augmented)
+Elemental Damage: 127-239 (fire), 31-54 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.50
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Cremating\" (Tier: 2) — Damage, Elemental, Fire, Attack }
+Adds 117(93-119) to 182(142-182) Fire Damage
+{ Prefix Modifier \"Frozen\" (Tier: 5) — Damage, Elemental, Cold, Attack }
+Adds 31(29-40) to 54(45-61) Cold Damage
+{ Suffix Modifier \"of the Sniper\" (Tier: 1) }
++5 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Leviathan\" (Tier: 2) — Attribute }
++28(28-30) to Strength";
+
+    let parsed = parse_poe2_item(item, &pdb).expect("parse item");
+    let (root, meta) = state_from_parsed(&parsed);
+
+    let v_root = build_feature_vec(&root, &meta);
+    assert!((v_root[16] - 5.0).abs() < 1e-9, "root proj_lvl must be 5.0");
+    assert!(
+        (v_root[fi_gem] - 5.0).abs() < 1e-9,
+        "root mod:IncreaseSocketedGemLevel must be 5.0, got {}",
+        v_root[fi_gem]
+    );
+    assert!((v_root[fi_fire] - 149.5).abs() < 1e-6);
+    assert!((v_root[fi_cold] - 42.5).abs() < 1e-6);
+
+    // 1. Delete `+5 to Level of all Projectile Skills` -> BOTH out[16] AND mod:IncreaseSocketedGemLevel MUST drop to 0!
+    let proj_idx = (0..(root.len as usize))
+        .find(|&i| mod_fam(root.mods[i]) == FAM_PROJ_LVL)
+        .expect("proj skills token present");
+    let st_no_proj = root.with_removed(proj_idx);
+    let v_no_proj = build_feature_vec(&st_no_proj, &meta);
+    assert_eq!(v_no_proj[16], 0.0, "removing +5 Proj Skills must zero out[16]");
+    assert_eq!(
+        v_no_proj[fi_gem], 0.0,
+        "removing +5 Proj Skills must ALSO zero dynamic mod:IncreaseSocketedGemLevel, got {}",
+        v_no_proj[fi_gem]
+    );
+    assert!((v_no_proj[fi_fire] - 149.5).abs() < 1e-6, "untouched Fire dynamic mod stays");
+
+    // 2. Delete T2 Fire (while T5 Cold stays — BOTH share FAM_FLAT_ELE!) -> ONLY Fire zeroes, Cold stays!
+    let fire_idx = (0..(root.len as usize))
+        .find(|&i| mod_fam(root.mods[i]) == FAM_FLAT_ELE && mod_val(root.mods[i]) == 150)
+        .expect("T2 Fire token present");
+    let st_no_fire = root.with_removed(fire_idx);
+    let v_no_fire = build_feature_vec(&st_no_fire, &meta);
+    assert_eq!(
+        v_no_fire[fi_fire], 0.0,
+        "removing T2 Fire must zero mod:AddedFireDamage even when T5 Cold stays"
+    );
+    assert!(
+        (v_no_fire[fi_cold] - 42.5).abs() < 1e-6,
+        "keeping T5 Cold must preserve mod:AddedColdDamage"
+    );
+
+    // 3. Also verify on live poe2db_1_0.json when present on disk
+    if let Some((_gp, dp)) = find_live_artifacts() {
+        let live_pdb = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+        if let Some(live_schema) = live_pdb.slot_feature_schema(SLOT_CROSSBOW)
+            && let Some(live_fi_gem) = live_schema
+                .feature_names
+                .iter()
+                .position(|s| s == "mod:IncreaseSocketedGemLevel")
+        {
+            let lp = parse_poe2_item(item, &live_pdb).expect("live parse");
+            let (lroot, lmeta) = state_from_parsed(&lp);
+            let lv_root = build_feature_vec(&lroot, &lmeta);
+            assert!((lv_root[16] - 5.0).abs() < 1e-9);
+            assert!((lv_root[live_fi_gem] - 5.0).abs() < 1e-9);
+            let lp_idx = (0..(lroot.len as usize))
+                .find(|&i| mod_fam(lroot.mods[i]) == FAM_PROJ_LVL)
+                .expect("live proj idx");
+            let lv_del = build_feature_vec(&lroot.with_removed(lp_idx), &lmeta);
+            assert_eq!(lv_del[16], 0.0);
+            assert_eq!(lv_del[live_fi_gem], 0.0);
+        }
+    }
+}
+
+#[test]
+fn inv_18c_abyssal_lord_omen_unveil_no_dilution_classification_and_honour_core() {
+    use poe2_craft_solver::parser::{build_visual_plan, classify_universal_mod};
+    use poe2_craft_solver::solver::RawRankedLine;
+
+    // 1. All Crossbow/Weapon Abyssal Lord mods classify into real non-dead families
+    for &(side, text) in &[
+        (0u8, "grenade skills have +1 cooldown uses"),
+        (0u8, "projectiles deal (85—109)% increased damage with hits against enemies within 2m"),
+        (0u8, "hits with this weapon penetrate (15—25)% fire resistance"),
+        (0u8, "+1 to ballista totem limit"),
+        (1u8, "grenades have (15—25)% chance to activate a second time"),
+        (1u8, "(17—25)% increased reload speed"),
+        (1u8, "(15—20)% chance when you reload a crossbow to be immediate"),
+        (1u8, "attacks chain 1 additional times"),
+    ] {
+        let (fam, val) = classify_universal_mod(side, text, "", 1, 20, "Crossbow");
+        assert!(
+            fam != "Dead_P" && fam != "Dead_S" && val > 0,
+            "Crossbow Abyssal Lord mod `{text}` must not classify as Dead, got ({fam}, {val})"
+        );
+    }
+
+    // 2. build_visual_plan splits LORD_DESEC cleanly by Prefix vs Suffix
+    let honour_core_3p3s = "\
+Item Class: Crossbows
+Rarity: Rare
+Honour Core
+Infernal Crossbow
+--------
+Physical Damage: 25-149 (augmented)
+Elemental Damage: 127-239 (fire), 31-54 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.50
+Reload Time: 0.85
+--------
+Requires: Level 77, 85 (augmented) Str, 85 (augmented) Dex
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
+20% more Ignite duration
+--------
+{ Prefix Modifier \"Cremating\" (Tier: 2) — Damage, Elemental, Fire, Attack }
+Adds 117(93-119) to 182(142-182) Fire Damage
+{ Prefix Modifier \"Frozen\" (Tier: 5) — Damage, Elemental, Cold, Attack }
+Adds 31(29-40) to 54(45-61) Cold Damage
+{ Prefix Modifier \"Mercenary's\" (Tier: 5) — Damage, Physical, Attack }
+41(35-44)% increased Physical Damage
++74(73-97) to Accuracy Rating
+{ Suffix Modifier \"of the Sniper\" (Tier: 1) }
++5 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Leviathan\" (Tier: 2) — Attribute }
++28(28-30) to Strength
+{ Suffix Modifier \"of Devouring\" (Tier: 2) — Mana }
+Gain 35(28-35) Mana per enemy killed";
+
+    let parsed_hc = parse_poe2_item(honour_core_3p3s, &Poe2Db::empty()).expect("parse honour core");
+    let (_st_hc, meta_hc) = state_from_parsed(&parsed_hc);
+    let raw_lords = vec![
+        RawRankedLine {
+            action: "Omen of the Liege + Preserved Jawbone (Amanamu Prefix Desecration)".into(),
+            kind: "LORD_DESEC".into(),
+            cost_d: 0.1,
+            ev_d: 2.0,
+            floor_ev_d: None,
+            gain_d: 0.5,
+            exp_total_spend_d: None,
+            std_d: None,
+            outcomes: Vec::new(),
+        },
+        RawRankedLine {
+            action: "Omen of the Blackblooded + Preserved Jawbone (Kurgal Suffix Desecration)".into(),
+            kind: "LORD_DESEC".into(),
+            cost_d: 0.1,
+            ev_d: 1.0,
+            floor_ev_d: None,
+            gain_d: -0.5,
+            exp_total_spend_d: None,
+            std_d: None,
+            outcomes: Vec::new(),
+        },
+    ];
+    let (_vs, moves) = build_visual_plan(&parsed_hc, &meta_hc, &raw_lords, 22.5, 2.0);
+    assert_eq!(moves[0].target_slot_id, "RAND_P");
+    assert!(moves[0].target_mod_text.contains("Prefix"));
+    assert_eq!(moves[1].target_slot_id, "RAND_S");
+    assert!(moves[1].target_mod_text.contains("Suffix"));
+
+    // 3. Synthetic Lord Omen zero-dilution proof: a 100%-dead Kurgal Suffix pool MUST NOT
+    //    inherit normal suffix rolls (`+5 Proj Skills`, `Attack Speed`) from `reg_src`!
+    let lord_json = r#"{
+      "_meta": {"version": "inv18c-lord-1.0"},
+      "Crossbow": {
+        "prefix": [
+          {"family": "AddedFireDamage", "tiers": [{"ilvl": 74, "weight": 1000, "weight_known": true, "str": "Adds (93—119) to (142—182) Fire Damage", "name": "Cremating"}]},
+          {"family": "AddedColdDamage", "tiers": [{"ilvl": 44, "weight": 1000, "weight_known": true, "str": "Adds (29—40) to (45—61) Cold Damage", "name": "Frozen"}]},
+          {"family": "LocalIncreasedPhysicalDamagePercentAndAccuracyRating", "tiers": [{"ilvl": 35, "weight": 1000, "weight_known": true, "str": "(35—44)% increased Physical Damage + +(73—97) to Accuracy Rating", "name": "Mercenary's"}]}
+        ],
+        "suffix": [
+          {"family": "IncreaseSocketedGemLevel", "tiers": [{"ilvl": 81, "weight": 1000, "weight_known": true, "str": "+5 to Level of all Projectile Skills", "name": "of the Sniper"}]},
+          {"family": "LocalIncreasedAttackSpeed", "tiers": [{"ilvl": 77, "weight": 1000, "weight_known": true, "str": "(20—24)% increased Attack Speed", "name": "of Celebration"}]},
+          {"family": "Strength", "tiers": [{"ilvl": 66, "weight": 1000, "weight_known": true, "str": "+(28—30) to Strength", "name": "of the Leviathan"}]},
+          {"family": "ManaGainedOnKill", "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "Gain (28—35) Mana per enemy killed", "name": "of Devouring"}]}
+        ],
+        "desecrated_prefix": [
+          {"lord": "Amanamu's", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "GrenadeCooldownUse", "str": "Grenade Skills have +1 Cooldown Uses"},
+          {"lord": "Amanamu's", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "GrenadeDamage", "str": "(101—121)% increased Grenade Damage"}
+        ],
+        "desecrated_suffix": [
+          {"lord": "of Kurgal", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "ManaCostEfficiency", "str": "(8—15)% increased Cost Efficiency of Attacks"},
+          {"lord": "of Amanamu", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "GrenadeAdditionalDetonationChance", "str": "Grenades have (15—25)% chance to activate a second time"},
+          {"lord": "of Amanamu", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "SpiritReservationEfficiency", "str": "(5—10)% increased Spirit Reservation Efficiency of Skills"}
+        ],
+        "essence": [],
+        "perfect_essence": [],
+        "bloodmark": []
+      }
+    }"#;
+    let lord_pdb = Poe2Db::load_from_str(lord_json).expect("load lord poe2db");
+    let (lord_pools, _) = lord_pdb.build_mod_pools("Crossbow", 82);
+    let pr = SolverPrices::test_fixture();
+
+    // Unveil a Kurgal Suffix veil -> MUST be 100% Dead_S (never diluted with AttackSpeed/ProjSkills from reg_src!)
+    let st_kurgal_veil = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ELE, 2, 74, 150, 0),
+        pack_mod(1, FAM_LORD_KURGAL_VEIL, 0, 65, 0, FLG_DESEC | FLG_VEILED),
+    ]);
+    let unveil_act = Action {
+        kind: poe2_craft_solver::solver::ACT_UNVEIL_NO_ECHO,
+        grade_perfect: false,
+        target_idx: -1,
+        cost_d: 0.0,
+    };
+    let mut pb1 = Vec::new();
+    let mut pb2 = Vec::new();
+    let mut trans = Vec::new();
+    transitions(&st_kurgal_veil, &unveil_act, &meta_hc, &lord_pools, &mut pb1, &mut pb2, &mut trans);
+    assert!(
+        !trans.is_empty()
+            && trans.iter().all(|(_, ns)| {
+                (0..(ns.len as usize))
+                    .filter(|&i| mod_side(ns.mods[i]) == 1)
+                    .all(|i| mod_fam(ns.mods[i]) == FAM_DEAD_S)
+            }),
+        "100%-dead Kurgal Suffix pool MUST NOT be diluted with regular AttackSpeed/ProjSkills mods: {trans:?}"
+    );
+
+    // Unveil an Amanamu Suffix veil -> picks Grenades activate 2nd time (BowProjDmg) OVER Spirit Res Eff (Desec_CB)!
+    let st_amanamu_veil = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ELE, 2, 74, 150, 0),
+        pack_mod(1, FAM_LORD_AMANAMU_VEIL, 0, 65, 0, FLG_DESEC | FLG_VEILED),
+    ]);
+    transitions(&st_amanamu_veil, &unveil_act, &meta_hc, &lord_pools, &mut pb1, &mut pb2, &mut trans);
+    assert!(
+        !trans.is_empty()
+            && trans.iter().all(|(_, ns)| {
+                (0..(ns.len as usize))
+                    .any(|i| mod_side(ns.mods[i]) == 1 && mod_fam(ns.mods[i]) == FAM_BOW_PROJ_DMG)
+            }),
+        "Amanamu Suffix on Crossbow must prefer Grenade double-detonation over Spirit Res Eff: {trans:?}"
+    );
+
+    // 4. On Honour Core (synthetic GBDT rewarding DPS + ProjSkills + BowProjDmg), Kurgal Suffix
+    //    MUST NOT outrank Prefix Desecration / targeted Sanguine Iron!
+    let xbow_stumps = [
+        Stump { feat: 0, thr: 420.0, left_v: 0.0, right_v: 0.90 },
+        Stump { feat: 16, thr: 4.5, left_v: 0.0, right_v: 1.40 },
+        Stump { feat: 21, thr: 40.0, left_v: 0.0, right_v: 0.80 },
+    ];
+    let g_bytes = build_synthetic_poe2tr02(&[(SLOT_CROSSBOW as u32, 0.20, 0.30, &xbow_stumps)]);
+    let g_bank = GbdtBank::load_from_bytes(&g_bytes).expect("synthetic crossbow gbdt");
+    let mut synth_eng = CraftSolverEngine::from_parts(Some(g_bank), lord_pdb, pr.clone());
+    let synth_rep = synth_eng
+        .solve_item(honour_core_3p3s, 3, false)
+        .expect("solve synthetic honour core");
+    let synth_top = synth_rep.ranked_lines.first().expect("non-empty ranked_lines");
+    assert!(
+        !synth_top.action.contains("Kurgal Suffix"),
+        "Kurgal Suffix must NOT win #1 on Honour Core (synthetic), got: {} (EV {:.2}d)",
+        synth_top.action,
+        synth_top.ev_d
+    );
+
+    // 5. On live artifacts (`eval_trees_1_0.bin` + `poe2db_1_0.json`), verify Honour Core 3P/3S:
+    //    `Omen of the Blackblooded` (Kurgal Suffix) MUST NOT outrank Prefix Desecration / Sanguine Iron!
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load_optional(Some(&gp), Some(&dp));
+        live_eng.set_prices(pr);
+        let live_rep = live_eng
+            .solve_item(honour_core_3p3s, DEFAULT_SOLVE_DEPTH, false)
+            .expect("solve live honour core");
+        let kurgal_pos = live_rep
+            .ranked_lines
+            .iter()
+            .position(|m| m.action.contains("Kurgal Suffix"));
+        let best_prefix_or_sanguine_pos = live_rep.ranked_lines.iter().position(|m| {
+            m.action.contains("Prefix Desecration")
+                || m.action.contains("Desecrate Prefix")
+                || m.action.contains("Sanguine Iron")
+        });
+        if let (Some(kp), Some(bp)) = (kurgal_pos, best_prefix_or_sanguine_pos) {
+            assert!(
+                bp < kp,
+                "On Honour Core (live), Prefix Desecration / Sanguine Iron (rank #{}) must outrank Kurgal Suffix (rank #{}): top={:?}",
+                bp + 1,
+                kp + 1,
+                live_rep.ranked_lines.iter().take(5).map(|m| (&m.action, m.ev_d)).collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            !live_rep
+                .ranked_lines
+                .first()
+                .is_some_and(|m| m.action.contains("Kurgal Suffix")),
+            "Kurgal Suffix must NEVER be #1 on Honour Core (live): {:?}",
+            live_rep.ranked_lines.first()
+        );
+    }
+}

@@ -1750,6 +1750,7 @@ mod tests {
                     val_or_thr: 1.5,
                 },
             ],
+            compact_nodes: Vec::new(),
         };
         let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
         let fnames: Vec<String> = poe2_craft_solver::FEATURE_NAMES

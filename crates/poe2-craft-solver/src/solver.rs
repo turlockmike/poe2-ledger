@@ -633,7 +633,13 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
     }
     let pure_es_armour = meta.base_es > 0 && meta.base_ev == 0 && meta.base_ar == 0;
     let base: u32 = match f {
-        FAM_DESEC_CB => 9000,
+        FAM_DESEC_CB => {
+            if is_attack_weapon_slot(meta.slot_id) {
+                4500 + v * 10
+            } else {
+                9000
+            }
+        }
         FAM_MINION | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL => 8500 + v * 200,
         FAM_MS => {
             if v >= 35 {
@@ -1052,22 +1058,27 @@ impl ModPools {
         }
 
         let mut reg_tot = 0.0f64;
-        for e in reg_src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
-                let tok = e.mod_u64 | (FLG_DESEC as u64);
-                let gkey = if e.group_id > 0 {
-                    e.group_id
-                } else {
-                    (fam as u16) + 1
-                };
-                reg_tot += e.weight;
-                push_entry(gkey, e.weight, tok);
+        // In PoE2 1.0, an Abyssal Lord Omen (`Omen of the Sovereign` / `Liege` / `Blackblooded`)
+        // guarantees unveiling a modifier from that Abyssal Lord's exclusive desecrated pool —
+        // do NOT dilute with normal `reg_src` modifiers!
+        if lord_idx.is_none() {
+            for e in reg_src {
+                let fam = mod_fam(e.mod_u64);
+                if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                    let tok = e.mod_u64 | (FLG_DESEC as u64);
+                    let gkey = if e.group_id > 0 {
+                        e.group_id
+                    } else {
+                        (fam as u16) + 1
+                    };
+                    reg_tot += e.weight;
+                    push_entry(gkey, e.weight, tok);
+                }
             }
         }
 
-        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl, ~33% of total unveil pool weight;
-        // when an Abyssal Lord Omen is active, restrict the desecrated slice to that lord's exclusive mods).
+        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl, ~33% of total unveil
+        // pool weight for normal bones, or 100% of that Abyssal Lord's pool when a Lord Omen is active).
         if desec_raw_tot > 0.0 {
             let desec_scale = if reg_tot > 0.0 {
                 (0.50 * reg_tot) / desec_raw_tot // 0.50 / 1.50 = 33.3% desecrated-exclusive share

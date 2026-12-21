@@ -1119,6 +1119,14 @@ pub struct ItemMeta {
     /// Dynamic per-slot `poe2db_1_0.json` mod-family `(feature_idx, rolled_value)` pairs.
     #[serde(default)]
     pub dynamic_mods: [(u16, f32); 16],
+    /// Originating root modifier key for each `dynamic_mods[k]` entry:
+    /// `(origin_side_tag, fam, val_with_dup_bit)` where `origin_side_tag == 0` denotes an
+    /// implicit/overflow/legacy entry (always emitted), `1` = root Prefix (`mod_side == 0`),
+    /// `2` = root Suffix (`mod_side == 1`). Bit 15 (`0x8000`) of the `u16` marks whether
+    /// another kept root mod shares `(side, fam)` (requiring exact `val` match); bits `0..10`
+    /// hold the root token's `val`.
+    #[serde(default)]
+    pub dynamic_mod_origins: [(u8, u8, u16); 16],
     /// Number of valid entries in `dynamic_mods` (`0..=16`).
     #[serde(default)]
     pub dynamic_mods_len: u8,
@@ -1584,11 +1592,33 @@ pub fn build_feature_vec_into(
 
     // Dynamic per-slot poe2db_1_0.json mod-family features (31..target_len)
     let dyn_n = (meta.dynamic_mods_len as usize).min(meta.dynamic_mods.len());
-    for &(fi, val) in &meta.dynamic_mods[..dyn_n] {
+    for k in 0..dyn_n {
+        let (fi, val) = meta.dynamic_mods[k];
         let idx = fi as usize;
-        if idx >= N_BASE_FEATURES && idx < target_len {
-            out[idx] += val as f64;
+        if idx < N_BASE_FEATURES || idx >= target_len {
+            continue;
         }
+        let (orig_side_tag, orig_fam, orig_val_packed) = meta.dynamic_mod_origins[k];
+        if orig_side_tag != 0 {
+            let want_side = orig_side_tag - 1;
+            let has_dup = (orig_val_packed & 0x8000) != 0;
+            let want_val = orig_val_packed & 0x3FF;
+            let mut present = false;
+            for i in 0..n {
+                let m = st.mods[i];
+                if mod_side(m) == want_side && mod_fam(m) == orig_fam {
+                    let mv = mod_val(m);
+                    if mv == want_val || (!has_dup && mv > want_val) {
+                        present = true;
+                        break;
+                    }
+                }
+            }
+            if !present {
+                continue;
+            }
+        }
+        out[idx] += val as f64;
     }
 
     target_len

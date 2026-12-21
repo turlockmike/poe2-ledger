@@ -3,6 +3,9 @@
 
 use anyhow::{Context, Result};
 use clap::Args;
+use poe2_craft_solver::state::{
+    SLOT_SCEPTRE, SLOT_STAFF, SLOT_WAND, is_attack_weapon_slot, slot_key_to_id,
+};
 use poe2_merchant::history::{CraftHistoryRecord, read_history_tail};
 use poe2_merchant::paths::{craft_history_path, league_dir_under, resolve_league_dir};
 use serde::{Deserialize, Serialize};
@@ -199,6 +202,19 @@ fn extract_compact_mods(raw_text: &str) -> (String, Vec<String>, Vec<String>, Ve
     (quality, prefixes, suffixes, plain_mods)
 }
 
+fn is_caster_weapon_slot(slot_id: u8) -> bool {
+    matches!(slot_id, SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE)
+}
+
+fn extract_weapon_dps(raw_text: &str) -> Option<f64> {
+    if raw_text.trim().is_empty() {
+        return None;
+    }
+    let parsed = poe2_craft_solver::parse_poe2_item(raw_text, &poe2_craft_solver::Poe2Db::empty())
+        .ok()?;
+    (parsed.total_dps > 0.0).then_some(parsed.total_dps)
+}
+
 /// Format recent `CraftHistoryRecord`s in ultra-compact, low-token form for rapid chat/agent checks.
 pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
     if records.is_empty() {
@@ -231,13 +247,23 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
         if rec.has_horror {
             flags.push("Horror");
         }
-        let es_bit = match (rec.observed_es, rec.projected_es) {
-            (Some(o), Some(p)) if o > 0.0 && (p - o).abs() >= 1.0 => {
-                format!(" | ES {:.0}->{:.0}", o.round(), p.round())
+        let slot_id = slot_key_to_id(&rec.slot_key);
+        let stat_bit = if is_attack_weapon_slot(slot_id) {
+            extract_weapon_dps(&rec.raw_text)
+                .or_else(|| rec.projected_es.filter(|v| *v > 0.0))
+                .map(|dps| format!(" | DPS {:.0}", dps.round()))
+                .unwrap_or_default()
+        } else if is_caster_weapon_slot(slot_id) {
+            String::new()
+        } else {
+            match (rec.observed_es, rec.projected_es) {
+                (Some(o), Some(p)) if o > 0.0 && (p - o).abs() >= 1.0 => {
+                    format!(" | ES {:.0}->{:.0}", o.round(), p.round())
+                }
+                (_, Some(p)) if p > 0.0 => format!(" | ES {:.0}", p.round()),
+                (Some(o), _) if o > 0.0 => format!(" | ES {:.0}", o.round()),
+                _ => String::new(),
             }
-            (_, Some(p)) if p > 0.0 => format!(" | ES {:.0}", p.round()),
-            (Some(o), _) if o > 0.0 => format!(" | ES {:.0}", o.round()),
-            _ => String::new(),
         };
         let qual_bit = if qual.is_empty() {
             String::new()
@@ -263,7 +289,7 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
             rec.ilvl,
             sock_bit,
             qual_bit,
-            es_bit,
+            stat_bit,
             rec.n_prefixes,
             rec.n_suffixes,
             flag_bit,
@@ -383,10 +409,10 @@ pub fn format_history_terminal(
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "  {:>2}  {:<14}  {:<24}  {:<12}  {:>4}  {:>5}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
-        "#", "Time (UTC)", "Item", "Slot", "iLvl", "ES", "Eng/D/Src", "Sell", "Verdict", "Top Action", "EV", "Net", "Alt #2"
+        "  {:>2}  {:<14}  {:<24}  {:<12}  {:>4}  {:>7}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
+        "#", "Time (UTC)", "Item", "Slot", "iLvl", "ES/DPS", "Eng/D/Src", "Sell", "Verdict", "Top Action", "EV", "Net", "Alt #2"
     );
-    let _ = writeln!(out, "  {}", "-".repeat(156));
+    let _ = writeln!(out, "  {}", "-".repeat(158));
 
     for (idx, rec) in records.iter().enumerate() {
         let title = {
@@ -411,12 +437,21 @@ pub fn format_history_terminal(
         } else {
             "Sell As-Is"
         };
-        let es_col = rec
-            .projected_es
-            .or(rec.observed_es)
-            .filter(|v| *v > 0.0)
-            .map(|v| format!("{:.0}", v.round()))
-            .unwrap_or_else(|| "-".to_string());
+        let slot_id = slot_key_to_id(&rec.slot_key);
+        let es_col = if is_attack_weapon_slot(slot_id) {
+            extract_weapon_dps(&rec.raw_text)
+                .or_else(|| rec.projected_es.filter(|v| *v > 0.0))
+                .map(|dps| format!("{:.0}dps", dps.round()))
+                .unwrap_or_else(|| "-".to_string())
+        } else if is_caster_weapon_slot(slot_id) {
+            "-".to_string()
+        } else {
+            rec.projected_es
+                .or(rec.observed_es)
+                .filter(|v| *v > 0.0)
+                .map(|v| format!("{:.0}", v.round()))
+                .unwrap_or_else(|| "-".to_string())
+        };
         let eng_short = match rec.engine.as_str() {
             "LiveSurface" => "LS",
             "GBDT" => "GB",
@@ -451,7 +486,7 @@ pub fn format_history_terminal(
 
         let _ = writeln!(
             out,
-            "  {:>2}  {:<14}  {:<24}  {:<12}  i{:<3}  {:>5}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
+            "  {:>2}  {:<14}  {:<24}  {:<12}  i{:<3}  {:>7}  {:<11}  {:>7}  {:<8}  {:<16}  {:>7}  {:>8}  {:<18}",
             idx + 1,
             compact_timestamp(&rec.timestamp_utc),
             truncate_chars(&title, 24),
@@ -650,5 +685,80 @@ mod tests {
         assert!(!last_out.contains("Junk Sole"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn format_last_brief_and_history_never_print_es_for_attack_or_caster_weapons() {
+        let xbow_raw = "\
+Item Class: Crossbows
+Rarity: Rare
+Honour Core
+Infernal Crossbow
+--------
+Physical Damage: 25-149 (augmented)
+Elemental Damage: 127-239 (fire), 31-54 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.50
+--------
+Sockets: S S
+--------
+Item Level: 82";
+
+        let mut xbow_rec = sample_record(
+            "2026-12-21T10:00:00Z",
+            "Honour Core",
+            "Infernal Crossbow",
+            1.50,
+            2.80,
+            false,
+        );
+        xbow_rec.slot_key = "Crossbow".into();
+        xbow_rec.projected_es = Some(495.0); // legacy JSONL row that stored DPS in projected_es
+        xbow_rec.raw_text = xbow_raw.into();
+
+        let mut sword_rec = sample_record(
+            "2026-12-21T10:05:00Z",
+            "Honour Stinger",
+            "Balanced Longsword",
+            4.00,
+            6.50,
+            false,
+        );
+        sword_rec.slot_key = "Two-Hand Sword".into();
+        sword_rec.projected_es = Some(495.0);
+        sword_rec.raw_text = "Item Class: Two Hand Swords\nRarity: Rare\nHonour Stinger\nBalanced Longsword\nItem Level: 82".into();
+
+        let mut wand_rec = sample_record(
+            "2026-12-21T10:10:00Z",
+            "Corruption Song",
+            "Attuned Wand",
+            2.00,
+            3.00,
+            false,
+        );
+        wand_rec.slot_key = "Wand".into();
+        wand_rec.projected_es = Some(495.0);
+        wand_rec.raw_text = "Item Class: Wands\nRarity: Rare\nCorruption Song\nAttuned Wand\nItem Level: 82".into();
+
+        let brief = format_last_brief(&[xbow_rec.clone(), sword_rec.clone(), wand_rec.clone()]);
+        assert!(
+            !brief.contains("ES 495") && !brief.contains("| ES "),
+            "weapon brief must NEVER print ES 495, got:\n{brief}"
+        );
+        assert!(
+            brief.contains("| DPS "),
+            "attack weapon brief should display DPS, got:\n{brief}"
+        );
+
+        let table = format_history_terminal(
+            "Conquerors of Wraeclast",
+            Path::new("craft_history.jsonl"),
+            &[xbow_rec, sword_rec, wand_rec],
+            false,
+        );
+        assert!(
+            table.contains("dps") && !table.contains("ES 495"),
+            "history table should label attack weapon DPS cleanly, got:\n{table}"
+        );
     }
 }

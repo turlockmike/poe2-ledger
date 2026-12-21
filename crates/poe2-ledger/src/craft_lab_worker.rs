@@ -8,7 +8,10 @@
 use chrono::Utc;
 use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, FLG_DESEC, FLG_FRAC, FLG_VEILED, SLOT_BOOTS, SLOT_GLOVES, mod_side, pack_mod};
+use poe2_craft_solver::state::{
+    FAM_HORROR, FLG_CRAFTED, FLG_DESEC, FLG_FRAC, FLG_VEILED, SLOT_BOOTS, SLOT_GLOVES,
+    is_attack_weapon_slot, mod_side, pack_mod,
+};
 use poe2_craft_solver::{
     CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, SolveReport, SolverPrices, projected_es,
     state_from_parsed,
@@ -285,7 +288,11 @@ fn build_telemetry_from_parsed(
     let is_fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
     let is_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
     let has_horror = root.has_horror();
-    let proj_es_i = projected_es(&root, &meta, false);
+    let proj_es_i = if is_attack_weapon_slot(meta.slot_id) || meta.base_es <= 0 {
+        0
+    } else {
+        projected_es(&root, &meta, false)
+    };
     let proj_es_with_horror = if !has_horror
         && (flg & FLG_CRAFTED) == 0
         && !meta.corrupted
@@ -1413,5 +1420,36 @@ Item Level: 82
         assert_eq!(v2.surface().fetched_at_epoch_s, 1_766_275_999);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn attack_weapon_telemetry_never_sets_projected_es() {
+        let xbow = "\
+Item Class: Crossbows
+Rarity: Rare
+Honour Core
+Infernal Crossbow
+--------
+Physical Damage: 25-149 (augmented)
+Elemental Damage: 127-239 (fire), 31-54 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.50
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Cremating\" (Tier: 2) — Damage, Elemental, Fire, Attack }
+Adds 117(93-119) to 182(142-182) Fire Damage
+{ Suffix Modifier \"of the Sniper\" (Tier: 1) }
++5 to Level of all Projectile Skills";
+        let engine = CraftSolverEngine::load_optional(None, None);
+        let parsed = engine.parse_item(xbow).expect("parse crossbow");
+        let telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
+        assert_eq!(
+            telem.projected_es, None,
+            "attack weapon telemetry must NOT populate projected_es with weapon DPS"
+        );
+        assert_eq!(telem.observed_es, None);
     }
 }

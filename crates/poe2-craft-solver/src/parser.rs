@@ -205,6 +205,10 @@ pub struct ParsedItem {
     pub filled_rune_sockets: u8,
     #[serde(default)]
     pub dynamic_mods: Vec<(u16, f32)>,
+    /// Per-source dynamic mod entries `(mod_idx_or_neg1, feature_idx, val)` where `>= 0`
+    /// identifies `self.mods[mod_idx]` and `-1` denotes an implicit modifier.
+    #[serde(default)]
+    pub dynamic_mod_entries: Vec<(i8, u16, f32)>,
     #[serde(default)]
     pub slot_n_features: u16,
     pub mods: Vec<ParsedMod>,
@@ -243,6 +247,7 @@ impl Default for ParsedItem {
             runes: Vec::new(),
             filled_rune_sockets: 0,
             dynamic_mods: Vec::new(),
+            dynamic_mod_entries: Vec::new(),
             slot_n_features: crate::gbdt::N_BASE_FEATURES as u16,
             mods: Vec::new(),
         }
@@ -473,8 +478,10 @@ fn parse_num_or_range(chars: &[char], start: usize) -> Option<(f64, f64, usize)>
     Some((a, b, i))
 }
 
-/// Extract exact midpoint `f64` for `"Adds X to Y ..."` or `"deal X to Y added ..."` lines.
-fn extract_added_range_midpoint_f64(low: &str) -> Option<f64> {
+/// Extract exact midpoint `f64` for `"Adds X to Y ..."` or `"deal X to Y added ..."` lines,
+/// supporting plain (`Adds 117 to 182`), `poe2db` templates (`Adds (93—119) to (142—182)`),
+/// and `Ctrl+Alt+C` inline tier ranges (`Adds 117(93-119) to 182(142-182)`).
+pub fn extract_added_range_midpoint_f64(low: &str) -> Option<f64> {
     for (needle, require_added) in [("adds ", false), ("deal ", true)] {
         if let Some(pos) = low.find(needle) {
             let after = &low[pos + needle.len()..];
@@ -486,7 +493,15 @@ fn extract_added_range_midpoint_f64(low: &str) -> Option<f64> {
             while i < rest.len() && rest[i].is_whitespace() {
                 i += 1;
             }
+            let a_wrapped = i < rest.len() && rest[i] == '(';
             if let Some((a1, a2, mut j)) = parse_num_or_range(&rest, i) {
+                if !a_wrapped
+                    && j < rest.len()
+                    && rest[j] == '('
+                    && let Some((_, _, end_j)) = parse_num_or_range(&rest, j)
+                {
+                    j = end_j;
+                }
                 while j < rest.len() && rest[j].is_whitespace() {
                     j += 1;
                 }
@@ -499,7 +514,16 @@ fn extract_added_range_midpoint_f64(low: &str) -> Option<f64> {
                     while j < rest.len() && rest[j].is_whitespace() {
                         j += 1;
                     }
-                    if let Some((b1, b2, _)) = parse_num_or_range(&rest, j) {
+                    let b_wrapped = j < rest.len() && rest[j] == '(';
+                    if let Some((b1, b2, mut k)) = parse_num_or_range(&rest, j) {
+                        if !b_wrapped
+                            && k < rest.len()
+                            && rest[k] == '('
+                            && let Some((_, _, end_k)) = parse_num_or_range(&rest, k)
+                        {
+                            k = end_k;
+                        }
+                        let _ = k;
                         return Some((0.25 * (a1 + a2 + b1 + b2)).max(0.0));
                     }
                 }
@@ -622,6 +646,9 @@ fn is_spell_ele_dmg_line(low: &str) -> bool {
 }
 
 fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
+    if low.contains("while on low life") || low.contains("when on low life") {
+        return false;
+    }
     if low.contains("allies in your presence deal") && low.contains("increased damage") {
         return true;
     }
@@ -1261,6 +1288,44 @@ pub fn classify_universal_mod(
             }
             return ("BowProjDmg", val);
         }
+        // Crossbow & Attack-Weapon Abyssal Lord / Desecrated Prefix modifiers
+        if low.contains("grenade skills have") && low.contains("cooldown use") {
+            return ("BowProjDmg", val.max(1).saturating_mul(60));
+        }
+        if low.contains("projectiles deal") && low.contains("increased damage") {
+            return ("BowProjDmg", val);
+        }
+        if low.contains("penetrate") && low.contains("resistance") {
+            return ("BowProjDmg", val.saturating_mul(2));
+        }
+        if low.contains("ballista totem")
+            || (is_attack_weapon_slot(slot_id)
+                && low.contains("to maximum number of summoned totems"))
+        {
+            return ("BowProjDmg", val.max(1).saturating_mul(50));
+        }
+        if low.contains("increased bonuses gained from equipped quiver") {
+            return ("BowProjDmg", val.saturating_mul(2));
+        }
+        if low.contains("chain") && low.contains("additional time") {
+            return ("BowProjDmg", if val <= 5 { val.max(1).saturating_mul(45) } else { val });
+        }
+        if is_attack_weapon_slot(slot_id)
+            && contains_any(
+                low,
+                &[
+                    "channelling skills deal",
+                    "empowered attacks deal",
+                    "buried blades are in your presence",
+                    "from ready stance",
+                    "while you have a totem",
+                    "against enemies with fully broken armour",
+                ],
+            )
+            && low.contains("increased damage")
+        {
+            return ("BowProjDmg", val);
+        }
         if is_minion_util_line(low) && matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
             return ("BowProjDmg", (((val as f64) * 0.5).round() as u16).max(1));
         }
@@ -1400,6 +1465,24 @@ pub fn classify_universal_mod(
         return classify_spell_ele_dmg(low, val, slot_id);
     }
     if is_bow_proj_minion_dmg_line(low) {
+        return ("BowProjDmg", val);
+    }
+    // Crossbow & Attack-Weapon Abyssal Lord / Desecrated Suffix modifiers
+    if low.contains("grenades have") && low.contains("activate a second time") {
+        return ("BowProjDmg", val.saturating_mul(3));
+    }
+    if low.contains("increased reload speed")
+        || (low.contains("reload") && low.contains("immediate"))
+    {
+        return ("BowProjDmg", val);
+    }
+    if low.contains("attacks chain") || (low.contains("chain") && low.contains("additional time")) {
+        return ("BowProjDmg", if val <= 5 { val.max(1).saturating_mul(45) } else { val });
+    }
+    if low.contains("fire") && low.contains("additional projectile") {
+        return ("BowProjDmg", val.saturating_mul(3));
+    }
+    if is_attack_weapon_slot(slot_id) && low.contains("chance to pierce") {
         return ("BowProjDmg", val);
     }
     ("Dead_S", 0)
@@ -2242,11 +2325,15 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     it.slot_n_features = pdb.slot_n_features(slot_id) as u16;
     if pdb.slot_feature_schema(slot_id).is_some() {
         let mut dyn_map: HashMap<u16, f64> = HashMap::new();
-        let mut record_mod_line = |family: &str, text: &str| {
+        let mut dyn_entries: Vec<(i8, u16, f32)> = Vec::new();
+        let mut record_mod_line = |src_idx: i8, family: &str, text: &str| {
             // Try full text first (handles multi-line / exact hybrid templates)
             if let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, family, text) {
                 let val = crate::poe2db::extract_mod_rolled_value(text);
-                *dyn_map.entry(fi).or_insert(0.0) += val;
+                if val.is_finite() && val != 0.0 {
+                    *dyn_map.entry(fi).or_insert(0.0) += val;
+                    dyn_entries.push((src_idx, fi, val as f32));
+                }
                 return;
             }
             // If merged 2-line hybrid (`a + b`), try each half independently
@@ -2257,16 +2344,24 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                         && let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, "", p)
                     {
                         let val = crate::poe2db::extract_mod_rolled_value(p);
-                        *dyn_map.entry(fi).or_insert(0.0) += val;
+                        if val.is_finite() && val != 0.0 {
+                            *dyn_map.entry(fi).or_insert(0.0) += val;
+                            dyn_entries.push((src_idx, fi, val as f32));
+                        }
                     }
                 }
             }
         };
-        for m in &it.mods {
-            record_mod_line(&m.family, &m.text);
+        for (mi, m) in it.mods.iter().enumerate() {
+            let src_idx = if mi <= i8::MAX as usize {
+                mi as i8
+            } else {
+                -1
+            };
+            record_mod_line(src_idx, &m.family, &m.text);
         }
         for imp in &it.implicits {
-            record_mod_line("", imp);
+            record_mod_line(-1, "", imp);
         }
         let mut dyn_vec: Vec<(u16, f32)> = dyn_map
             .into_iter()
@@ -2275,6 +2370,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             .collect();
         dyn_vec.sort_by_key(|&(fi, _)| fi);
         it.dynamic_mods = dyn_vec;
+        it.dynamic_mod_entries = dyn_entries;
     }
 
     Ok(it)
@@ -3183,8 +3279,53 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     };
 
     let mut dynamic_mods = [(0u16, 0.0f32); 16];
-    let dyn_len = it.dynamic_mods.len().min(16);
-    dynamic_mods[..dyn_len].copy_from_slice(&it.dynamic_mods[..dyn_len]);
+    let mut dynamic_mod_origins = [(0u8, 0u8, 0u16); 16];
+    let dyn_len = if !it.dynamic_mod_entries.is_empty() {
+        // Count kept root mods sharing `(side, fam)` so multi-element mods (e.g. T2 Fire + T5 Cold)
+        // disambiguate cleanly by `val` when one is removed during Expectimax.
+        let mut side_fam_counts: HashMap<(u8, u8), u8> = HashMap::new();
+        for tk in &toks {
+            *side_fam_counts.entry((tk.side, tk.fam)).or_insert(0) += 1;
+        }
+        let mut grouped: HashMap<((u8, u8, u16), u16), f64> = HashMap::new();
+        for &(src_idx, fi, val) in &it.dynamic_mod_entries {
+            if !val.is_finite() || val == 0.0 {
+                continue;
+            }
+            let origin = if src_idx >= 0 && (src_idx as usize) < toks.len() {
+                let tk = toks[src_idx as usize];
+                let dup_bit = if side_fam_counts.get(&(tk.side, tk.fam)).copied().unwrap_or(0) > 1 {
+                    0x8000u16
+                } else {
+                    0u16
+                };
+                (
+                    if tk.side == 0 { 1u8 } else { 2u8 },
+                    tk.fam,
+                    (tk.val & 0x3FF) | dup_bit,
+                )
+            } else {
+                (0u8, 0u8, 0u16)
+            };
+            *grouped.entry((origin, fi)).or_insert(0.0) += val as f64;
+        }
+        let mut rows: Vec<(u16, (u8, u8, u16), f32)> = grouped
+            .into_iter()
+            .filter(|(_, v)| v.is_finite() && *v != 0.0)
+            .map(|((origin, fi), v)| (fi, origin, v as f32))
+            .collect();
+        rows.sort_by_key(|&(fi, origin, _)| (fi, origin));
+        let n_take = rows.len().min(16);
+        for (idx, &(fi, origin, val)) in rows.iter().take(n_take).enumerate() {
+            dynamic_mods[idx] = (fi, val);
+            dynamic_mod_origins[idx] = origin;
+        }
+        n_take
+    } else {
+        let n_take = it.dynamic_mods.len().min(16);
+        dynamic_mods[..n_take].copy_from_slice(&it.dynamic_mods[..n_take]);
+        n_take
+    };
 
     let has_extra_crafted_cap = it
         .runes
@@ -3295,6 +3436,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         extra_flat_ar,
         filled_rune_sockets: it.filled_rune_sockets,
         dynamic_mods,
+        dynamic_mod_origins,
         dynamic_mods_len: dyn_len as u8,
         slot_n_features: it
             .slot_n_features
@@ -3977,9 +4119,29 @@ pub fn build_visual_plan(
                     t_mode = "random".to_string();
                 }
             }
-            "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" | "ANCIENT_RIB_S" | "GNAWED_RIB_S"
-            | "LORD_DESEC" => {
+            "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" | "ANCIENT_RIB_S" | "GNAWED_RIB_S" => {
                 if let Some(open_s) = s_slots.iter().find(|x| x.empty) {
+                    t_id = open_s.id.clone();
+                    t_txt = "Open Suffix Slot".to_string();
+                    t_mode = "add".to_string();
+                } else {
+                    t_id = "RAND_S".to_string();
+                    t_txt = "1 random Suffix (3/3 full)".to_string();
+                    t_mode = "random".to_string();
+                }
+            }
+            "LORD_DESEC" => {
+                if ln.action.to_ascii_lowercase().contains("prefix desecration") {
+                    if let Some(open_p) = p_slots.iter().find(|x| x.empty) {
+                        t_id = open_p.id.clone();
+                        t_txt = "Open Prefix Slot".to_string();
+                        t_mode = "add".to_string();
+                    } else {
+                        t_id = "RAND_P".to_string();
+                        t_txt = "1 random Prefix (3/3 full)".to_string();
+                        t_mode = "random".to_string();
+                    }
+                } else if let Some(open_s) = s_slots.iter().find(|x| x.empty) {
                     t_id = open_s.id.clone();
                     t_txt = "Open Suffix Slot".to_string();
                     t_mode = "add".to_string();
