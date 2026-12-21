@@ -15,8 +15,9 @@ use crate::solver::{
     ACT_AUGMENT, ACT_BLAZING_FLUX, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
     ACT_CHILLING_FLUX, ACT_CRACKLING_FLUX, ACT_ELDRA, ACT_ERASURE_P, ACT_ERASURE_S,
     ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE,
-    ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50,
-    ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_REGAL,
+    ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1, ACT_HIDE_2X_P, ACT_HIDE_2X_S,
+    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_LORD_DESEC,
+    ACT_OMEN_LIGHT, ACT_REGAL,
     ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_ECHO, ACT_UNVEIL_FM,
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
     ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS, ModPools,
@@ -265,6 +266,13 @@ pub enum OrbOp {
         kind: ForgemarkKind,
         target_idx: i8,
     },
+    /// Stacked 2x Forgemark on 2 distinct non-fractured, non-desecrated mods on the same side
+    /// before Single Reveal (cost = `2x` orb price, fractures both simultaneously at 0% risk to kept mods).
+    ForgemarkStacked2 {
+        kind: ForgemarkKind,
+        target_idx1: i8,
+        target_idx2: i8,
+    },
     RevealForgemarks,
     Desecrate {
         bone: BoneGrade,
@@ -372,6 +380,18 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
                 _ => ForgemarkKind::Tier35,
             };
             OrbOp::Forgemark { kind, target_idx: act.target_idx }
+        }
+        ACT_HIDE_2X_P | ACT_HIDE_2X_S => {
+            let kind = if act.grade_perfect {
+                ForgemarkKind::Tier50
+            } else {
+                ForgemarkKind::Tier35
+            };
+            OrbOp::ForgemarkStacked2 {
+                kind,
+                target_idx1: (act.target_idx >> 3) & 7,
+                target_idx2: act.target_idx & 7,
+            }
         }
         ACT_ELDRA => OrbOp::Forgemark {
             kind: ForgemarkKind::Bloodvial {
@@ -933,8 +953,46 @@ pub fn apply_orb_op(
             }
         }
 
+        OrbOp::ForgemarkStacked2 {
+            kind,
+            target_idx1,
+            target_idx2,
+        } => {
+            if target_idx1 < 0
+                || target_idx2 < 0
+                || target_idx1 == target_idx2
+                || (target_idx1 as usize) >= (st.len as usize)
+                || (target_idx2 as usize) >= (st.len as usize)
+            {
+                return;
+            }
+            let (i1, i2) = (target_idx1 as usize, target_idx2 as usize);
+            let (m1, m2) = (st.mods[i1], st.mods[i2]);
+            let locked_mask = FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED;
+            if (mod_flags(m1) & locked_mask) != 0 || (mod_flags(m2) & locked_mask) != 0 {
+                return;
+            }
+            let vfam = match kind {
+                ForgemarkKind::Tier50 => FAM_HIDE50_VEIL,
+                _ => FAM_HIDE35_VEIL,
+            };
+            let v1 = pack_mod(mod_side(m1), vfam, 0, 65, 0, FLG_FM_VEILED);
+            let v2 = pack_mod(mod_side(m2), vfam, 0, 65, 0, FLG_FM_VEILED);
+            let mut st_veiled = CraftState::empty();
+            for i in 0..(st.len as usize) {
+                if i == i1 {
+                    st_veiled = st_veiled.with_added(v1);
+                } else if i == i2 {
+                    st_veiled = st_veiled.with_added(v2);
+                } else {
+                    st_veiled = st_veiled.with_added(st.mods[i]);
+                }
+            }
+            apply_forgemark_reveal(&st_veiled, cat, pools, &caps, true, pbuf, out);
+        }
+
         OrbOp::RevealForgemarks => {
-            apply_forgemark_reveal(st, cat, pools, &caps, pbuf, out);
+            apply_forgemark_reveal(st, cat, pools, &caps, false, pbuf, out);
         }
 
         // ONE unified Desecration transition handles Preserved/Ancient/Gnawed + Prefix/Suffix + Abyssal Lords!
@@ -1141,6 +1199,7 @@ fn apply_forgemark_reveal(
     cat: u8,
     pools: &ModPools,
     caps: &SlotCapabilities,
+    exact_two_mod: bool,
     pbuf: &mut Vec<(f64, u64)>,
     out: &mut Vec<(f64, CraftState)>,
 ) {
@@ -1161,7 +1220,7 @@ fn apply_forgemark_reveal(
     }
     let mut cur: Vec<(f64, CraftState)> = vec![(1.0, base)];
     let mut nxt: Vec<(f64, CraftState)> = Vec::new();
-    for &vm in fm_mods.iter().take(fm_cnt) {
+    for (step, &vm) in fm_mods.iter().take(fm_cnt).enumerate() {
         nxt.clear();
         let vfam = mod_fam(vm);
         if vfam == FAM_ELDRA_VEIL || vfam == FAM_SEVIRA_VEIL {
@@ -1203,8 +1262,18 @@ fn apply_forgemark_reveal(
                 }
             }
         }
-        if fm_cnt >= 2 {
-            prune_states_top_k(&mut nxt, 24);
+        if fm_cnt == 2 {
+            let cap = if exact_two_mod {
+                if step == 0 { 40 } else { 180 }
+            } else if step == 0 {
+                24
+            } else {
+                48
+            };
+            prune_states_top_k(&mut nxt, cap);
+        } else if fm_cnt >= 3 {
+            let cap = if step + 1 < fm_cnt { 20 } else { 32 };
+            prune_states_top_k(&mut nxt, cap);
         }
         std::mem::swap(&mut cur, &mut nxt);
     }
@@ -1605,6 +1674,45 @@ pub fn describe_orb_move(
                     OrbMoveDesc::new("NONE", label, concise, summary)
                 }
             }
+        }
+
+        OrbOp::ForgemarkStacked2 {
+            kind,
+            target_idx1,
+            target_idx2,
+        } => {
+            let t1 = (target_idx1 >= 0 && (target_idx1 as usize) < (st.len as usize))
+                .then(|| st.mods[target_idx1 as usize]);
+            let t2 = (target_idx2 >= 0 && (target_idx2 as usize) < (st.len as usize))
+                .then(|| st.mods[target_idx2 as usize]);
+            let side_plural = t1.map_or("Prefixes", |m| {
+                if mod_side(m) == 0 {
+                    "Prefixes"
+                } else {
+                    "Suffixes"
+                }
+            });
+            let (nm, mi) = match kind {
+                ForgemarkKind::Tier50 => (fm50, 50u8),
+                _ => (fm35, 35u8),
+            };
+            let label = if cat == CAT_JEWEL && kind == ForgemarkKind::Tier35 {
+                format!("2x {nm} (stack 2 dead {side_plural} -> 1 Reveal & Fracture, 0% risk to kept mods)")
+            } else {
+                format!("2x {nm} (i{mi}+, stack 2 dead {side_plural} -> 1 Reveal & Fracture, 0% risk to kept mods)")
+            };
+            let concise = match (t1, t2) {
+                (Some(a), Some(b)) => format!(
+                    "2x {nm} ({} + {})",
+                    describe_mod_token(a, meta.slot_id),
+                    describe_mod_token(b, meta.slot_id)
+                ),
+                _ => format!("2x {nm}"),
+            };
+            let summary = format!(
+                "Stack 2x {nm} onto 2 distinct bad {side_plural} before 1 Reveal (ilvl>={mi}; fractures both at 0% risk to kept mods)"
+            );
+            OrbMoveDesc::new("NONE", label, concise, summary)
         }
 
         OrbOp::RevealForgemarks => OrbMoveDesc::new(
@@ -2040,16 +2148,20 @@ fn emit_forgemarks(
     let sevira_min_ilvl = if caps.sevira_bloodmark_min_ilvl > 0 { caps.sevira_bloodmark_min_ilvl } else { 65 };
     let has_amulet_sevira = meta.slot_id == SLOT_AMULET && caps.sevira_bloodmark_count > 0 && meta.ilvl >= sevira_min_ilvl;
 
-    let mut dead_idx = [-1i8; 2];
-    let mut dead_key = [(u8::MAX, u16::MAX, i16::MAX); 2];
-    let mut weak_idx = [-1i8; 2];
-    let mut weak_key = [(i16::MAX, u16::MAX); 2];
+    // Collect all replaceable (dead first, then weak tier >= 4 non-chase) unfractured non-desecrated mods per side.
+    // Tuple order: `(is_weak: u8, dead_prio_or_neg_tier: i16, val: u16, neg_tier: i16, idx: i8)`.
+    type ForgemarkCand = (u8, i16, u16, i16, i8);
+    let mut side_cands: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
     let mut has_bv_veil = false;
+    let mut has_any_fm_veil = false;
 
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
         let mf = mod_flags(m);
         let mfam = mod_fam(m);
+        if (mf & FLG_FM_VEILED) != 0 {
+            has_any_fm_veil = true;
+        }
         if mfam == FAM_ELDRA_VEIL || mfam == FAM_SEVIRA_VEIL {
             has_bv_veil = true;
         }
@@ -2060,31 +2172,31 @@ fn emit_forgemarks(
         if mod_is_good_for_slot(m, meta.slot_id) {
             let mt = mod_tier(m);
             if mt >= 4 && !is_chase_family(mfam) {
-                let wkey = (-(mt as i16), mod_val(m));
-                if weak_idx[s] < 0 || wkey < weak_key[s] {
-                    weak_idx[s] = i as i8;
-                    weak_key[s] = wkey;
-                }
+                side_cands[s].push((1u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
             }
             continue;
         }
-        let key = (mod_dead_priority(m, meta.slot_id), mod_val(m), -(mod_tier(m) as i16));
-        if dead_idx[s] < 0 || key < dead_key[s] {
-            dead_idx[s] = i as i8;
-            dead_key[s] = key;
-        }
+        side_cands[s].push((
+            0u8,
+            mod_dead_priority(m, meta.slot_id) as i16,
+            mod_val(m),
+            -(mod_tier(m) as i16),
+            i as i8,
+        ));
     }
+    let mut dead_idx = [-1i8; 2];
     for s in 0..2 {
-        if dead_idx[s] < 0 {
-            dead_idx[s] = weak_idx[s];
+        side_cands[s].sort_unstable();
+        if let Some(&first) = side_cands[s].first() {
+            dead_idx[s] = first.4;
         }
     }
 
     let side_acts = [
-        (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50),
-        (1usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50),
+        (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
+        (1usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_HIDE_2X_S),
     ];
-    for &(s, k1, k35, k50) in &side_acts {
+    for &(s, k1, k35, k50, k2x) in &side_acts {
         let tidx = dead_idx[s];
         if tidx < 0 {
             continue;
@@ -2101,6 +2213,18 @@ fn emit_forgemarks(
             && let Some(c35) = pr.price_chaos(fm35_nm)
         {
             out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
+            // Stacked 2x Forgemark before Single Reveal when >= 2 bad/weak mods exist on this side
+            if !has_any_fm_veil && side_cands[s].len() >= 2 {
+                let idx1 = side_cands[s][0].4;
+                let idx2 = side_cands[s][1].4;
+                let packed_pair = (idx1 << 3) | idx2;
+                out.push(Action {
+                    kind: k2x,
+                    grade_perfect: false,
+                    target_idx: packed_pair,
+                    cost_d: (2.0 * c35) / cpd,
+                });
+            }
         }
         if has_i50
             && meta.ilvl >= 50

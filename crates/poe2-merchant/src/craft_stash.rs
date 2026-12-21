@@ -242,8 +242,8 @@ impl OrbBucket {
             | "CHILLING_FLUX" | "CRACKLING_FLUX" => return Self::ExaltOmen,
             "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P"
             | "GNAWED_RIB_S" | "LORD_DESEC" | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1"
-            | "HIDE_S_35" | "HIDE_S_50" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM"
-            | "UPGRADE_FM" => {
+            | "HIDE_S_35" | "HIDE_S_50" | "HIDE_2X_P" | "HIDE_2X_S" | "UNVEIL_NO_ECHO"
+            | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => {
                 return Self::Desecrate;
             }
             "ANNUL" | "ANNUL_P" | "ANNUL_S" | "CHAOS_LOOP" | "CHAOS_1C" | "WHITTLE"
@@ -366,7 +366,8 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
         "LORD_DESEC" => "LORD",
         "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P" | "GNAWED_RIB_S"
         | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
-        | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM" | "UPGRADE_FM" => "DESEC",
+        | "HIDE_2X_P" | "HIDE_2X_S" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" | "UNVEIL_FM"
+        | "UPGRADE_FM" => "DESEC",
         "ANNUL" | "ANNUL_P" | "ANNUL_S" => "ANNUL",
         "CHAOS_LOOP" | "CHAOS_1C" => "CHAOS",
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" | "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {

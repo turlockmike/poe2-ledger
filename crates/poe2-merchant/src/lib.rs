@@ -64,6 +64,7 @@ pub use live_surface::{
 };
 pub use outcomes::{
     MoveOutcomeSummary, OutcomeBranch, build_outcome_branches, summarize_move_outcomes,
+    summarize_move_outcomes_for_slot,
 };
 pub use paths::{
     ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME, CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME,

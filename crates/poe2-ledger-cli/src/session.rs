@@ -442,6 +442,7 @@ mod tests {
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
+            has_grenade: false,
             listed_es: 200.0,
             proj_es: 200.0,
             ele_res: 0.0,

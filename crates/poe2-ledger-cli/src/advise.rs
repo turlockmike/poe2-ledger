@@ -12,14 +12,14 @@ use poe2_core::state::league_state_dir;
 use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, SLOT_BOOTS, pack_mod};
 use poe2_craft_solver::{
     CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, RankedMove, SolveReport,
-    is_attack_weapon_slot, projected_es, state_from_parsed,
+    is_attack_weapon_slot, projected_defences, projected_es, state_from_parsed,
 };
 use poe2_merchant::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, LIVE_SURFACE_TTL_SECS,
     LiveSurfaceValuator, OutcomeBranch, StratumSummary, SurfaceCompMatch, append_history_record,
     craft_history_path, format_listable_price, hash_item_text, is_craftable_clipboard_item,
     is_live_surface_supported, live_surface_path, load_fresh_live_surface, load_live_surface,
-    summarize_move_outcomes, warm_slot_surface,
+    summarize_move_outcomes_for_slot, warm_slot_surface,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -240,6 +240,8 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
             }
         }
         "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => "incurable_hide_suffix".into(),
+        "HIDE_2X_P" => "forgemark_2x_prefix".into(),
+        "HIDE_2X_S" => "forgemark_2x_suffix".into(),
         "ELDRA" => "bloodvial_eldra".into(),
         "RIB_P" => {
             if act_low.contains("sinistral") {
@@ -393,8 +395,9 @@ fn summarize_hit_miss(
     sell_as_is_d: f64,
     cpd: f64,
     sockets: u8,
+    slot_key: &str,
 ) -> (Vec<String>, String, String, Vec<OutcomeBranch>) {
-    let summary = summarize_move_outcomes(mv, sell_as_is_d, cpd, sockets);
+    let summary = summarize_move_outcomes_for_slot(mv, sell_as_is_d, cpd, sockets, slot_key);
     (
         summary.plan_steps,
         summary.hit_summary,
@@ -595,7 +598,18 @@ pub fn run_advise(
     } else {
         projected_es(&root, &meta, false)
     };
-    let projected_dps = (is_atk && report.total_dps > 0.0).then_some(report.total_dps);
+    let projected_dps = if is_atk {
+        let (tot_dps, _, _) = projected_defences(&root, &meta, false);
+        if tot_dps > 0 {
+            Some(tot_dps as f64)
+        } else if report.total_dps > 0.0 {
+            Some(report.total_dps)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let proj_es_with_horror = if !root.has_horror()
         && !flags.crafted
         && !meta.corrupted
@@ -647,7 +661,7 @@ pub fn run_advise(
         branches,
     ) = if let Some(mv) = top {
         let (steps, hit_s, miss_s, br) =
-            summarize_hit_miss(mv, report.current_value_d, cpd, meta.sockets);
+            summarize_hit_miss(mv, report.current_value_d, cpd, meta.sockets, &parsed.slot_key);
         (
             mv.kind.clone(),
             canonical_move_id(mv),
@@ -1475,7 +1489,29 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         let _ = writeln!(out);
         let _ = writeln!(out, "LIVE COMPS (Trade2 Surface):");
         for c in &a.live_comps {
-            if a.slot_key.eq_ignore_ascii_case("Focus") {
+            if is_attack_weapon_slot(poe2_craft_solver::slot_key_to_id(&a.slot_key)) {
+                let metric_lbl = if a.slot_key.eq_ignore_ascii_case("Two-Hand Sword") {
+                    "pDPS"
+                } else {
+                    "DPS"
+                };
+                let _ = writeln!(
+                    out,
+                    "  {:>6} | {:>4.0} {metric_lbl} ({:.0} listed) | {}S | Score {:>4.0} | {}",
+                    c.price_label,
+                    c.proj_es,
+                    c.listed_es,
+                    c.sockets.max(1),
+                    c.eff_res_score,
+                    c.key_stats
+                );
+            } else if a.slot_key.eq_ignore_ascii_case("Amulet") {
+                let _ = writeln!(
+                    out,
+                    "  {:>6} | {:>3.0} Spirit | Score {:>4.0} | {}",
+                    c.price_label, c.proj_es, c.eff_res_score, c.key_stats
+                );
+            } else if a.slot_key.eq_ignore_ascii_case("Focus") {
                 let sk_tag = match (c.minion_skills, c.spell_skills) {
                     (m, s) if m > 0 && s > 0 => format!("+{m}M/+{s}S"),
                     (m, 0) if m > 0 => format!("+{m} Min"),
@@ -1859,5 +1895,346 @@ Adds 21(21-29) to 41(41-54) Physical Damage
         non_es_meta.base_es = 0;
         fake_parsed.slot_key = "Ring".into();
         assert!(build_es_hiding_warnings(&fake_parsed, &non_es_meta, 400, None).is_empty());
+    }
+
+    #[test]
+    fn inv_20_crossbow_grenade_live_surface_and_stacked_forgemark() {
+        use poe2_craft_solver::solver::{ACT_HIDE_2X_P, SolverPrices, transitions};
+        use poe2_craft_solver::state::{
+            FAM_BOW_PROJ_DMG, FAM_FLAT_ELE, FAM_PROJ_LVL, FLG_FRAC, mod_fam, mod_flags, mod_tier,
+            mod_val,
+        };
+        use poe2_merchant::live_surface::{
+            LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing,
+        };
+
+        const DREAD_CORE: &str = concat!(
+            "Item Class: Crossbows\n",
+            "Rarity: Rare\n",
+            "Dread Core\n",
+            "Desolate Crossbow\n",
+            "--------\n",
+            "Physical Damage: 47-146 (augmented)\n",
+            "Elemental Damage: 111-167 (cold), 5-97 (lightning)\n",
+            "Critical Hit Chance: 5.00%\n",
+            "Attacks per Second: 1.55\n",
+            "Reload Time: 1.00\n",
+            "--------\n",
+            "Requires: Level 75, 89 Str, 89 Dex\n",
+            "--------\n",
+            "Sockets: S S \n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "{ Implicit Modifier }\n",
+            "20(15-25)% increased Cooldown Recovery Rate\n",
+            "--------\n",
+            "{ Prefix Modifier \"Crystalising\" (Tier: 1) — Damage, Elemental, Cold, Attack }\n",
+            "Adds 111(102-114) to 167(154-173) Cold Damage\n",
+            "{ Prefix Modifier \"Gleaming\" (Tier: 5) — Damage, Physical, Attack }\n",
+            "Adds 19(13-20) to 33(23-34) Physical Damage\n",
+            "{ Prefix Modifier \"Arcing\" (Tier: 5) — Damage, Elemental, Lightning, Attack }\n",
+            "Adds 5(1-6) to 97(85-112) Lightning Damage\n",
+            "{ Suffix Modifier \"of the Leviathan\" (Tier: 2) — Attribute }\n",
+            "+30(28-30) to Strength\n",
+            "{ Suffix Modifier \"of the Sniper\" (Tier: 1) }\n",
+            "+5 to Level of all Projectile Skills\n",
+            "{ Desecrated Suffix Modifier \"of Amanamu\" (Tier: 1) }\n",
+            "Grenades have 16(15-25)% chance to activate a second time\n",
+        );
+
+        let pdb_json = r#"{
+          "Crossbow": {
+            "prefix": [
+              {
+                "family": "LocalPhysicalDamagePercent",
+                "tags": ["damage", "physical", "attack"],
+                "tiers": [
+                  {"ilvl": 82, "weight": 200, "str": "(155-169)% increased Physical Damage"},
+                  {"ilvl": 73, "weight": 350, "str": "(135-154)% increased Physical Damage"},
+                  {"ilvl": 60, "weight": 550, "str": "(110-134)% increased Physical Damage"},
+                  {"ilvl": 46, "weight": 800, "str": "(85-109)% increased Physical Damage"}
+                ]
+              },
+              {
+                "family": "PhysicalDamage",
+                "tags": ["damage", "physical", "attack"],
+                "tiers": [
+                  {"ilvl": 77, "weight": 400, "str": "Adds (40-54) to (72-92) Physical Damage"},
+                  {"ilvl": 65, "weight": 600, "str": "Adds (31-42) to (55-71) Physical Damage"},
+                  {"ilvl": 46, "weight": 1000, "str": "Adds (13-20) to (23-34) Physical Damage"}
+                ]
+              },
+              {
+                "family": "FireDamage",
+                "tags": ["damage", "elemental", "fire", "attack"],
+                "tiers": [
+                  {"ilvl": 79, "weight": 400, "str": "Adds (112-135) to (172-205) Fire Damage"},
+                  {"ilvl": 67, "weight": 600, "str": "Adds (88-108) to (135-165) Fire Damage"},
+                  {"ilvl": 45, "weight": 1000, "str": "Adds (45-62) to (72-95) Fire Damage"}
+                ]
+              },
+              {
+                "family": "LightningDamage",
+                "tags": ["damage", "elemental", "lightning", "attack"],
+                "tiers": [
+                  {"ilvl": 79, "weight": 400, "str": "Adds (15-25) to (220-265) Lightning Damage"},
+                  {"ilvl": 45, "weight": 1000, "str": "Adds (1-6) to (85-112) Lightning Damage"}
+                ]
+              },
+              {
+                "family": "IncreasedAccuracy",
+                "tags": ["attack"],
+                "tiers": [
+                  {"ilvl": 40, "weight": 1200, "str": "+250 to Accuracy Rating"}
+                ]
+              }
+            ],
+            "suffix": [
+              {
+                "family": "AttackSpeed",
+                "tags": ["attack", "speed"],
+                "tiers": [
+                  {"ilvl": 77, "weight": 600, "str": "(16-19)% increased Attack Speed"}
+                ]
+              },
+              {
+                "family": "Strength",
+                "tags": ["attribute"],
+                "tiers": [
+                  {"ilvl": 66, "weight": 1000, "str": "+(28-30) to Strength"}
+                ]
+              }
+            ]
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(pdb_json).expect("parse Crossbow poe2db");
+        let parsed = parse_poe2_item(DREAD_CORE, &pdb).expect("parse Dread Core");
+        let (root, meta) = state_from_parsed(&parsed);
+
+        // 0. Q0% 2S Dread Core projects Q20% + 2x Greater Iron (~539 DPS, not raw 444 or 474)
+        let (proj_dps, _, _) = projected_defences(&root, &meta, false);
+        assert!(
+            (535..=545).contains(&proj_dps),
+            "Q0% 2S Dread Core must project Q20 + 2x Greater Iron (~539 DPS), got {proj_dps}"
+        );
+
+        // 1. Live Crossbow surface matching + valuation (offline fixture mirroring live_surface_crossbow.json)
+        let mk_xb = |id: &str, dps: f64, flat_gr: f64, eff: f64, price: f64, q: &str| SurfaceListing {
+            id: id.into(),
+            name: format!("Core {id}"),
+            base_type: "Siege Crossbow".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false, // Intentionally false to test source_query.contains("desec") + flat_atk_dmg fallback!
+            listed_es: dps,
+            proj_es: dps,
+            ele_res: 0.0,
+            chaos_res: 0.0,
+            int_attr: 25.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 5,
+            cast_speed: 0.0,
+            atk_speed: 15.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: flat_gr,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: eff,
+            fractured: false,
+            crafted: false,
+            desecrated: true,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.0}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{dps:.0} DPS · i82 · +5 to Level of all Projectile Skills"),
+            source_query: q.into(),
+        };
+        let surface = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Crossbow".into(),
+            slot_id: meta.slot_id,
+            fetched_at_utc: "2026-12-21T23:00:00Z".into(),
+            fetched_at_epoch_s: 1_797_894_000,
+            chaos_per_div: 28.0,
+            ex_per_div: 350.0,
+            queries: Vec::new(),
+            listings: vec![
+                mk_xb("snipe", 496.0, 60.0, 72.0, 1.0, "xb_2s_dps450_proj5"),
+                mk_xb("d1", 606.0, 0.0, 10.0, 25.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("p1", 611.0, 66.0, 91.0, 5.0, "xb_2s_dps600_proj5"),
+                mk_xb("d2", 617.0, 0.0, 27.0, 21.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("p2", 617.0, 63.0, 63.0, 7.0, "xb_2s_dps600_proj5"),
+                mk_xb("d3", 651.0, 75.0, 104.0, 23.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("p3", 666.0, 48.0, 73.0, 13.0, "xb_2s_dps600_proj5"),
+                mk_xb("d4", 673.0, 51.0, 78.0, 25.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("d5", 682.0, 72.0, 99.0, 25.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("d6", 720.0, 75.0, 102.0, 23.0, "xb_2s_dps600_proj5_desec"),
+                mk_xb("h1", 801.0, 66.0, 93.0, 66.0, "xb_2s_dps750_proj5"),
+                mk_xb("h2", 828.0, 75.0, 100.0, 105.0, "xb_2s_dps750_proj5"),
+            ],
+        };
+        let valuator = LiveSurfaceValuator::from_surface(surface);
+        assert!(valuator.covers_item(&meta));
+        let comps = valuator.matching_comps(&root, &meta, 5);
+        assert!(
+            !comps.is_empty(),
+            "Dread Core must match live Crossbow comps (got 0)"
+        );
+
+        let prices = SolverPrices::test_fixture();
+        let mut eng = CraftSolverEngine::from_parts(None, pdb.clone(), prices.clone());
+        let rep = eng
+            .solve_item_with_valuator(DREAD_CORE, 3, &valuator)
+            .expect("solve Dread Core with live surface");
+        assert!(
+            rep.current_value_d >= 7.0 && rep.current_value_d <= 15.0,
+            "Dread Core (~539 proj DPS, +5 Proj, Double Grenade) must value realistically ~8-12d (>> 2.16d), got {:.2}d",
+            rep.current_value_d
+        );
+
+        // 2. Stacked 2x Sanguine Iron action generated, priced at exact 2x Sanguine Iron cost,
+        //    names BOTH T5 Phys + T5 Light targets, and preserves T1 Cold / +5 Proj / Double Grenade at 0% risk!
+        let fm2 = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_2X_P" && m.short_name == "2x Sanguine Iron")
+            .expect("2x Sanguine Iron stacked Forgemark action must be emitted on Dread Core");
+        let fm1 = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_35" && m.short_name == "Sanguine Iron")
+            .expect("1x Sanguine Iron action must also be present");
+        assert!(
+            (fm2.cost_d - 2.0 * fm1.cost_d).abs() < 0.02,
+            "2x Sanguine Iron cost ({:.3}d) must equal 2x 1x Sanguine Iron cost ({:.3}d)",
+            fm2.cost_d,
+            fm1.cost_d
+        );
+        assert!(
+            fm2.target_mod_text.contains("Physical Damage")
+                && fm2.target_mod_text.contains("Lightning Damage"),
+            "2x Sanguine Iron must name both bad prefixes, got '{}'",
+            fm2.target_mod_text
+        );
+        assert!(
+            fm2.ev_d > rep.current_value_d,
+            "2x Sanguine Iron EV ({:.2}d) should beat Sell As-Is ({:.2}d) on Dread Core",
+            fm2.ev_d,
+            rep.current_value_d
+        );
+
+        // Verify transition invariant: 0% risk to T1 Cold, +5 Proj, Double Grenade, and fractures both newly unveiled prefixes!
+        let (pools, _) = pdb.build_mod_pools("Crossbow", 82);
+        let mut acts = Vec::new();
+        poe2_craft_solver::solver::legal_actions_with_pools(
+            &root,
+            &meta,
+            &prices,
+            Some(&pools),
+            &mut acts,
+        );
+        let act_2x = acts
+            .iter()
+            .copied()
+            .find(|a| a.kind == ACT_HIDE_2X_P && !a.grade_perfect)
+            .expect("ACT_HIDE_2X_P must be in legal_actions");
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        transitions(&root, &act_2x, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert!(!trans.is_empty(), "2x Sanguine Iron transitions must be non-empty");
+        let sum_p: f64 = trans.iter().map(|&(p, _)| p).sum();
+        assert!(
+            (sum_p - 1.0).abs() < 1e-4,
+            "2x Sanguine Iron probabilities must sum to 1.0, got {sum_p}"
+        );
+        for &(_, ns) in &trans {
+            let mut has_t1_cold = false;
+            let mut has_proj5 = false;
+            let mut has_grenade = false;
+            let mut frac_prefix_cnt = 0usize;
+            for i in 0..(ns.len as usize) {
+                let m = ns.mods[i];
+                if mod_fam(m) == FAM_FLAT_ELE && mod_tier(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0 {
+                    has_t1_cold = true;
+                }
+                if mod_fam(m) == FAM_PROJ_LVL && mod_val(m) >= 5 {
+                    has_proj5 = true;
+                }
+                if mod_fam(m) == FAM_BOW_PROJ_DMG && mod_val(m) >= 45 {
+                    has_grenade = true;
+                }
+                if poe2_craft_solver::state::mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) != 0 {
+                    frac_prefix_cnt += 1;
+                }
+            }
+            assert!(has_t1_cold, "2x Sanguine Iron must preserve T1 Cold at 0% risk");
+            assert!(has_proj5, "2x Sanguine Iron must preserve +5 Proj Skills at 0% risk");
+            assert!(has_grenade, "2x Sanguine Iron must preserve Double Grenade at 0% risk");
+            assert_eq!(
+                frac_prefix_cnt, 2,
+                "Single Reveal of 2x Sanguine Iron must fracture BOTH new prefixes"
+            );
+        }
+
+        // 3. Weapon advise terminal output prints DPS everywhere (never "ES proj" or " ES)")
+        let top = rep.ranked_lines.first().expect("non-empty ranked_lines");
+        let (steps, hit_s, miss_s, branches) =
+            summarize_hit_miss(top, rep.current_value_d, prices.cpd, meta.sockets, &parsed.slot_key);
+        let mut advise = dummy_report();
+        advise.item_name = parsed.name;
+        advise.base_type = parsed.base_type;
+        advise.slot_key = parsed.slot_key;
+        advise.ilvl = meta.ilvl;
+        advise.quality = meta.actual_quality;
+        advise.sockets = meta.actual_sockets;
+        advise.projected_dps = Some(proj_dps as f64);
+        advise.verdict_kind = top.kind.clone();
+        advise.verdict_move_id = canonical_move_id(top);
+        advise.verdict_move = top.short_name.clone();
+        advise.verdict_action = top.action.clone();
+        advise.verdict_badge = top.badge.clone();
+        advise.target_slot = top.target_slot_id.clone();
+        advise.target_mod = top.target_mod_text.clone();
+        advise.plan_steps = steps;
+        advise.cost_d = top.cost_d;
+        advise.ev_d = top.ev_d;
+        advise.net_d = top.gain_d;
+        advise.sell_as_is_d = rep.current_value_d;
+        advise.hit_summary = hit_s;
+        advise.miss_summary = miss_s;
+        advise.branches = branches;
+        advise.live_comps = comps;
+        advise.surface_used = true;
+
+        let rendered = format_advise_terminal(&advise);
+        assert!(
+            rendered.contains("DPS:    539 DPS proj (Q20 + 2S runes)")
+                || rendered.contains("DPS proj (Q20 + 2S runes)"),
+            "expected projected weapon DPS header, got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("LIVE COMPS (Trade2 Surface):") && rendered.contains(" DPS ("),
+            "Crossbow LIVE COMPS must print DPS, got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("ES proj") && !rendered.contains(" ES)"),
+            "Crossbow advise output must NEVER print 'ES proj' or ' ES)', got:\n{rendered}"
+        );
     }
 }

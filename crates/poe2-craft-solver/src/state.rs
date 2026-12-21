@@ -1288,8 +1288,22 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                     _ => {}
                 }
             }
+            let per_rune = if meta.corrupted {
+                0
+            } else if perfect_runes {
+                20
+            } else {
+                18
+            };
+            let project_iron_runes = !meta.corrupted
+                && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
+            let rune_phys_inc = if project_iron_runes {
+                ((meta.sockets as i32) * per_rune).max(meta.weapon_rune_phys_inc)
+            } else {
+                meta.weapon_rune_phys_inc
+            };
             let phys_avg = (meta.base_phys_avg_dmg + flat_phys as f64)
-                * (1.0 + ((phys_pct + meta.weapon_rune_phys_inc) as f64) * 0.01)
+                * (1.0 + ((phys_pct + rune_phys_inc) as f64) * 0.01)
                 * q_mult;
             let ele_avg = meta.base_ele_avg_dmg + flat_ele as f64;
             let eff_aps = meta.base_aps * (1.0 + (atk_speed as f64) * 0.01);

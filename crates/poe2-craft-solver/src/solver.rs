@@ -1303,6 +1303,12 @@ pub const ACT_WHITTLE_ERASURE_P: u8 = 49;
 /// Stacked `Omen of Whittling` + `Omen of Dextral Erasure` (`grade_perfect`: false=Greater Chaos i35, true=Perfect Chaos i50).
 /// Targets strictly the lowest-`ilvl` unfractured Suffix while ignoring lower-`ilvl` Prefixes (verified live 1.0).
 pub const ACT_WHITTLE_ERASURE_S: u8 = 50;
+/// Stacked 2x Forgemark on 2 distinct non-fractured, non-desecrated Prefixes before Single Reveal
+/// (`grade_perfect`: false=Greater i35+ `Sanguine Iron`/`Incurable Hide`/`Auric Gold`, true=Perfect i50+ `Sovereign Iron`/`Undying Hide`/`Eternal Gold`;
+/// `target_idx`: `(idx1 << 3) | idx2`). Cost = `2x` orb price, reveals & fractures both simultaneously at 0% risk to kept mods.
+pub const ACT_HIDE_2X_P: u8 = 51;
+/// Stacked 2x Forgemark on 2 distinct non-fractured, non-desecrated Suffixes before Single Reveal.
+pub const ACT_HIDE_2X_S: u8 = 52;
 
 /// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
 pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
@@ -1376,6 +1382,8 @@ pub fn action_kind_str(kind: u8) -> &'static str {
         ACT_ERASURE_S => "ERASURE_S",
         ACT_WHITTLE_ERASURE_P => "WHITTLE_ERASURE_P",
         ACT_WHITTLE_ERASURE_S => "WHITTLE_ERASURE_S",
+        ACT_HIDE_2X_P => "HIDE_2X_P",
+        ACT_HIDE_2X_S => "HIDE_2X_S",
         ACT_UPGRADE_FM => "UPGRADE_FM",
         ACT_AUGMENT => "AUGMENT",
         ACT_REGAL => "REGAL",
@@ -1730,6 +1738,18 @@ fn describe_single_transition(
                 format!("Veils {}", describe_mod_token(rem, meta.slot_id))
             } else {
                 "Applies Forgemark Veil".into()
+            }
+        }
+        ACT_HIDE_2X_P | ACT_HIDE_2X_S => {
+            if !added.is_empty() {
+                let names: Vec<String> = added
+                    .iter()
+                    .take(2)
+                    .map(|&m| describe_mod_token(m, meta.slot_id))
+                    .collect();
+                format!("Reveals {} (Frac)", names.join(" + "))
+            } else {
+                "Reveals 2x Forgemark (Frac)".into()
             }
         }
         _ => {
@@ -2325,6 +2345,7 @@ fn state_chase_priority(st: &CraftState) -> u8 {
                     | FAM_GOOD_SPIRIT
                     | FAM_PHYS_PCT
                     | FAM_FLAT_ATK
+                    | FAM_FLAT_ELE
                     | FAM_GOOD_CHAOS_RES
                     | FAM_GOOD_RARITY
             )
@@ -2865,6 +2886,8 @@ impl<'a> ExpectimaxEngine<'a> {
                     | ACT_FRACTURE
                     | ACT_HIDE_50
                     | ACT_HIDE_S_50
+                    | ACT_HIDE_2X_P
+                    | ACT_HIDE_2X_S
                     | ACT_ANNUL_P
                     | ACT_ANNUL_S
                     | ACT_OMEN_LIGHT
@@ -3022,21 +3045,21 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
             match kind {
                 "ESSENCE_RARE" | "HORROR" => 0,
                 "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 1,
-                "HIDE_35" | "HIDE_50" | "HIDE_1" => 2,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 2,
                 "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 3,
                 "STOP" => 4,
-                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" => 5,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 5,
                 "ELDRA" => 6,
                 _ => 7,
             }
         } else {
             match kind {
                 "ESSENCE_RARE" | "HORROR" => 0,
-                "HIDE_35" | "HIDE_50" | "HIDE_1" => 1,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 1,
                 "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
                 | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 2,
                 "STOP" => 3,
-                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" => 4,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 4,
                 "ELDRA" => 5,
                 _ => 6,
             }
@@ -3085,7 +3108,8 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
     if root_unfrac_undesec
         && matches!(
             ranked[0].kind.as_str(),
-            "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" | "ELDRA"
+            "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
+            | "HIDE_2X_P" | "HIDE_2X_S" | "ELDRA"
         )
         && let Some(rib_idx) = ranked.iter().enumerate().skip(1).find_map(|(i, line)| {
             if matches!(
@@ -3211,6 +3235,8 @@ pub fn run_expectimax_with_valuator(
                     | ACT_WHITTLE_ERASURE_P
                     | ACT_WHITTLE_ERASURE_S
                     | ACT_FRACTURE
+                    | ACT_HIDE_2X_P
+                    | ACT_HIDE_2X_S
             ) {
                 0
             } else {
@@ -3327,6 +3353,10 @@ pub fn run_expectimax_with_valuator(
         } else if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
             // Magic prep step: give Augment/Transmute fair Rare lookahead alongside direct Regal/Essence
             depth.min(3)
+        } else if depth >= 2 && matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) {
+            // 2x Forgemark reveals & fractures both mods immediately; 1 post-reveal ply captures
+            // optimal follow-up while staying <5ms and preserving Bellman monotonicity.
+            1
         } else if depth >= 3
             && matches!(
                 act.kind,
@@ -3368,10 +3398,17 @@ pub fn run_expectimax_with_valuator(
         // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
         // Greater vs Perfect Exalt never suffer asymmetric truncation; cap only wide (>24-bucket, e.g. Rings/Amulets)
         // or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
-        let max_root_rec = if root_next_d >= 2 {
+        let max_root_rec = if matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1
+        {
+            6usize
+        } else if root_next_d >= 2 {
             if matches!(
                 act.kind,
-                ACT_CHAOS_1C | ACT_EXALT_P2 | ACT_EXALT_S2 | ACT_CATALYSE_P | ACT_CATALYSE_S
+                ACT_CHAOS_1C
+                    | ACT_EXALT_P2
+                    | ACT_EXALT_S2
+                    | ACT_CATALYSE_P
+                    | ACT_CATALYSE_S
             ) {
                 10usize
             } else if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_S) && trans.len() > 24 {

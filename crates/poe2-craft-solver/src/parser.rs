@@ -3587,6 +3587,25 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             .into(),
             "VEIL i50".into(),
         ),
+        "HIDE_2X_P" | "HIDE_2X_S" => {
+            let is_i50 = low.contains("i50")
+                || low.contains("sovereign")
+                || low.contains("undying")
+                || low.contains("eternal");
+            let nm = pick_by_keyword(
+                &low,
+                &[
+                    ("sovereign", "2x Sovereign Iron"),
+                    ("sanguine", "2x Sanguine Iron"),
+                    ("eternal", "2x Eternal Gold"),
+                    ("auric", "2x Auric Gold"),
+                    ("undying", "2x Undying Hide"),
+                    ("bloodstone", "2x Raw Bloodstone"),
+                ],
+                "2x Incurable Hide",
+            );
+            (nm.into(), if is_i50 { "2x VEIL i50" } else { "2x VEIL" }.into())
+        }
         "ESSENCE_RARE" => {
             let core = strip_bracket_tags(raw_label);
             let after_plus = core.rsplit(" + ").next().unwrap_or(&core);
@@ -3970,7 +3989,7 @@ pub fn build_visual_plan(
         2
     }
 
-    fn pick_worst(side_slots: &[VisualModSlot]) -> Option<&VisualModSlot> {
+    fn sorted_worst(side_slots: &[VisualModSlot]) -> Vec<&VisualModSlot> {
         let mut cands: Vec<&VisualModSlot> = side_slots
             .iter()
             .filter(|x| !x.empty && !x.fractured && !x.desecrated && !x.veiled)
@@ -3992,7 +4011,19 @@ pub fn build_visual_plan(
                 )
             }
         });
-        cands.first().copied()
+        cands
+    }
+
+    fn pick_worst(side_slots: &[VisualModSlot]) -> Option<&VisualModSlot> {
+        sorted_worst(side_slots).first().copied()
+    }
+
+    fn fmt_visual_target(tgt: &VisualModSlot) -> String {
+        if tgt.tier.is_empty() {
+            tgt.text.clone()
+        } else {
+            format!("{} ({})", tgt.text, tgt.tier)
+        }
     }
 
     let pick_whittle = || -> Option<&VisualModSlot> {
@@ -4035,21 +4066,28 @@ pub fn build_visual_plan(
             "HIDE_1" | "HIDE_35" | "HIDE_50" => {
                 if let Some(tgt) = pick_worst(&p_slots) {
                     t_id = tgt.id.clone();
-                    t_txt = if tgt.tier.is_empty() {
-                        tgt.text.clone()
-                    } else {
-                        format!("{} ({})", tgt.text, tgt.tier)
-                    };
+                    t_txt = fmt_visual_target(tgt);
                 }
             }
             "ELDRA" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => {
                 if let Some(tgt) = pick_worst(&s_slots) {
                     t_id = tgt.id.clone();
-                    t_txt = if tgt.tier.is_empty() {
-                        tgt.text.clone()
-                    } else {
-                        format!("{} ({})", tgt.text, tgt.tier)
-                    };
+                    t_txt = fmt_visual_target(tgt);
+                }
+            }
+            "HIDE_2X_P" | "HIDE_2X_S" => {
+                let side_slice = if k == "HIDE_2X_P" { &p_slots } else { &s_slots };
+                let worst = sorted_worst(side_slice);
+                if worst.len() >= 2 {
+                    t_id = format!("{}+{}", worst[0].id, worst[1].id);
+                    t_txt = format!(
+                        "{} + {}",
+                        fmt_visual_target(worst[0]),
+                        fmt_visual_target(worst[1])
+                    );
+                } else if let Some(tgt) = worst.first() {
+                    t_id = tgt.id.clone();
+                    t_txt = fmt_visual_target(tgt);
                 }
             }
             "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => {

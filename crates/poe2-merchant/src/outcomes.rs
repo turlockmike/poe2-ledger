@@ -85,6 +85,25 @@ pub fn summarize_move_outcomes(
     cpd: f64,
     sockets: u8,
 ) -> MoveOutcomeSummary {
+    summarize_move_outcomes_for_slot(mv, sell_as_is_d, cpd, sockets, "")
+}
+
+/// Slot-aware variant of [`summarize_move_outcomes`] that labels weapon projections in `DPS`
+/// instead of `ES` (e.g. `(~539 DPS)` on Crossbows / Two-Hand Swords / Bows).
+pub fn summarize_move_outcomes_for_slot(
+    mv: &RankedMove,
+    sell_as_is_d: f64,
+    cpd: f64,
+    sockets: u8,
+    slot_key: &str,
+) -> MoveOutcomeSummary {
+    let metric_unit = if poe2_craft_solver::is_attack_weapon_slot(
+        poe2_craft_solver::slot_key_to_id(slot_key),
+    ) {
+        "DPS"
+    } else {
+        "ES"
+    };
     let mut plan_steps = vec![if mv.target_mod_text.is_empty() {
         format!("{} [{}]", mv.short_name, mv.badge)
     } else {
@@ -135,7 +154,7 @@ pub fn summarize_move_outcomes(
             b.next_steps.join(" -> ")
         };
         let es_part = if sorted[0].es_proj > 0 {
-            format!(" (~{} ES)", sorted[0].es_proj)
+            format!(" (~{} {metric_unit})", sorted[0].es_proj)
         } else {
             String::new()
         };
@@ -235,7 +254,7 @@ pub fn summarize_move_outcomes(
     let hit_summary = if hit_p > 0.0 {
         let avg_hit = hit_ev_sum / hit_p;
         let es_part = if hit_es_max > 0 {
-            format!(" (~{hit_es_max} ES)")
+            format!(" (~{hit_es_max} {metric_unit})")
         } else {
             String::new()
         };
@@ -533,6 +552,7 @@ mod tests {
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
+            has_grenade: false,
             listed_es: proj_es,
             proj_es,
             ele_res: 0.0,

@@ -1684,8 +1684,8 @@ fn move_action_family(kind: &str) -> &'static str {
             "DESEC"
         }
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S" => "EXALT",
-        "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" | "ELDRA"
-        | "UPGRADE_FM" | "UNVEIL_FM" => "FORGEMARK",
+        "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
+        | "HIDE_2X_P" | "HIDE_2X_S" | "ELDRA" | "UPGRADE_FM" | "UNVEIL_FM" => "FORGEMARK",
         "FRACTURE" => "FRACTURE",
         "ESSENCE_RARE" | "G_ESSENCE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
             "ESSENCE"

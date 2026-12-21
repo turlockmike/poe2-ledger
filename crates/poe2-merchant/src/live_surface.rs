@@ -71,6 +71,8 @@ const STAT_ATTACK_LVL_EXP: &str = "explicit.stat_3035140377";
 const STAT_ATTACK_LVL_CRAFT: &str = "crafted.stat_3035140377";
 const STAT_PROJ_LVL_EXP: &str = "explicit.stat_1202301673";
 const STAT_PROJ_LVL_FRAC: &str = "fractured.stat_1202301673";
+const STAT_GRENADE_DOUBLE_DES: &str = "desecrated.stat_538981065";
+const STAT_GRENADE_CD_DES: &str = "desecrated.stat_2250681686";
 const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
 const STAT_SPIRIT_DES: &str = "desecrated.stat_3981240776";
 const STAT_SPIRIT_FRAC: &str = "fractured.stat_3981240776";
@@ -111,6 +113,8 @@ pub struct SurfaceListing {
     pub has_cbf: bool,
     pub has_chill_imm: bool,
     pub has_cb_imm: bool,
+    #[serde(default)]
+    pub has_grenade: bool,
     pub listed_es: f64,
     pub proj_es: f64,
     pub ele_res: f64,
@@ -158,10 +162,15 @@ pub struct SurfaceListing {
 
 impl SurfaceListing {
     /// True if this Crossbow listing carries a high-impact Grenade modifier
-    /// (Grenade Cooldown Use, Double-Grenade detonation chance, or Grenade Damage).
+    /// (Grenade Cooldown Use, Double-Grenade detonation chance, or Grenade Damage),
+    /// or came from a Desecrated / Grenade Crossbow surface query.
     #[inline]
     pub fn has_grenade_mod(&self) -> bool {
-        self.flat_atk_dmg >= 45.0 || self.key_stats.to_ascii_lowercase().contains("grenade")
+        self.has_grenade
+            || self.flat_atk_dmg >= 45.0
+            || self.key_stats.to_ascii_lowercase().contains("grenade")
+            || (self.source_query.starts_with("xb_")
+                && (self.source_query.contains("desec") || self.source_query.contains("grenade")))
     }
 
     /// True if this Two-Hand Sword listing carries a Ready Stance / Buried Blades Abyssal modifier.
@@ -697,11 +706,25 @@ fn crossbow_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let grenade_desec = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_GRENADE_DOUBLE_DES, "value": { "min": 15 } },
+                { "id": STAT_GRENADE_CD_DES, "value": { "min": 1 } }
+            ]
+        })
+    };
     vec![
         xb().sockets(2, None)
             .min_dps(450)
             .group(proj5())
             .build("xb_2s_dps450_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(450)
+            .group(proj5())
+            .group(grenade_desec())
+            .build("xb_2s_dps450_proj5_grenade", 25),
         xb().sockets(2, None)
             .min_dps(600)
             .group(proj5())
@@ -973,6 +996,8 @@ pub fn parse_trade2_surface_entry(
     let mut has_cbf = false;
     let mut has_chill_imm = false;
     let mut has_cb_imm = false;
+    let mut has_grenade = is_crossbow
+        && (source_query.contains("desec") || source_query.contains("grenade"));
     let mut ele_res = 0.0f64;
     let mut chaos_res = 0.0f64;
     let mut int_attr = 0.0f64;
@@ -1074,14 +1099,17 @@ pub fn parse_trade2_surface_entry(
                 if is_crossbow {
                     if low.contains("grenade skills have") && low.contains("cooldown use") {
                         flat_atk_dmg += v.max(1.0) * 60.0;
+                        has_grenade = true;
                         continue;
                     }
                     if low.contains("grenades have") && low.contains("activate a second time") {
                         flat_atk_dmg += v.max(15.0) * 3.0;
+                        has_grenade = true;
                         continue;
                     }
                     if low.contains("increased grenade damage") {
                         flat_atk_dmg += v * 0.55;
+                        has_grenade = true;
                         continue;
                     }
                     if low.contains("increased reload speed")
@@ -1391,6 +1419,9 @@ pub fn parse_trade2_surface_entry(
         .unwrap_or("")
         .to_string();
     let key_stats = extract_listing_key_stats(item, ilvl);
+    if is_crossbow && key_stats.to_ascii_lowercase().contains("grenade") {
+        has_grenade = true;
+    }
 
     Some(SurfaceListing {
         id,
@@ -1403,6 +1434,7 @@ pub fn parse_trade2_surface_entry(
         has_cbf,
         has_chill_imm,
         has_cb_imm,
+        has_grenade,
         listed_es: listed_stat_out,
         proj_es,
         ele_res,
@@ -3268,7 +3300,7 @@ impl LiveSurfaceValuator {
             robust_weighted_quantiles_cfg(&weighted[..wn], true, 0.46)
         } else if self.slot_id == SLOT_AMULET && an >= 1 {
             robust_weighted_quantiles_cfg(&active[..an], false, 0.42)
-        } else if self.slot_id == SLOT_BOOTS {
+        } else if matches!(self.slot_id, SLOT_BOOTS | SLOT_CROSSBOW | SLOT_TWO_HAND_SWORD) {
             robust_weighted_quantiles_cfg(&weighted[..wn], false, 0.50)
         } else {
             robust_weighted_quantiles(&weighted[..wn])
@@ -3339,6 +3371,13 @@ impl LiveSurfaceValuator {
                 } else {
                     (proj_es / min_es_anchor).clamp(0.10, 1.0).powf(2.2)
                 }
+            } else if matches!(self.slot_id, SLOT_CROSSBOW | SLOT_TWO_HAND_SWORD) {
+                let exp = if key.has_grenade || key.proj_skills >= 5 || key.melee_skills >= 4 {
+                    1.75
+                } else {
+                    2.20
+                };
+                (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
             } else {
                 let exp = if self.slot_id == SLOT_GLOVES { 2.0 } else { 2.5 };
                 (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp)
@@ -4334,6 +4373,7 @@ mod tests {
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
+            has_grenade: false,
             listed_es: proj_es,
             proj_es,
             ele_res: eff_res,
@@ -4387,6 +4427,7 @@ mod tests {
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
+            has_grenade: false,
             listed_es: proj_es,
             proj_es,
             ele_res,
@@ -4450,6 +4491,7 @@ mod tests {
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
+            has_grenade: false,
             listed_es: proj_es,
             proj_es,
             ele_res,
@@ -4952,6 +4994,7 @@ mod tests {
                 has_cbf: false,
                 has_chill_imm: false,
                 has_cb_imm: false,
+                has_grenade: false,
                 listed_es: es,
                 proj_es: es,
                 ele_res,
@@ -5155,6 +5198,7 @@ mod tests {
                 has_cbf: false,
                 has_chill_imm: false,
                 has_cb_imm: false,
+                has_grenade: false,
                 listed_es: es,
                 proj_es: es,
                 ele_res,
@@ -5482,6 +5526,7 @@ mod tests {
                 has_cbf: false,
                 has_chill_imm: false,
                 has_cb_imm: false,
+                has_grenade: false,
                 listed_es: 0.0,
                 proj_es: spirit,
                 ele_res,
@@ -5899,6 +5944,7 @@ mod tests {
                 has_cbf: false,
                 has_chill_imm: false,
                 has_cb_imm: false,
+                has_grenade: false,
                 listed_es: pdps,
                 proj_es: pdps,
                 ele_res: 0.0,
@@ -6016,12 +6062,13 @@ mod tests {
 
         // 1. Verify Trade2 query construction: weapon.crossbow, securable, price asc, <= 4 verified stat filters
         let specs = crossbow_query_specs();
-        assert_eq!(specs.len(), 6);
+        assert_eq!(specs.len(), 7);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
         assert_eq!(
             tags,
             vec![
                 "xb_2s_dps450_proj5",
+                "xb_2s_dps450_proj5_grenade",
                 "xb_2s_dps600_proj5",
                 "xb_2s_dps750_proj5",
                 "xb_2s_dps600_proj5_desec",
@@ -6032,6 +6079,8 @@ mod tests {
         let allowed_ids: HashSet<&str> = [
             "explicit.stat_1202301673",
             "fractured.stat_1202301673",
+            "desecrated.stat_538981065",
+            "desecrated.stat_2250681686",
         ]
         .into_iter()
         .collect();
@@ -6117,6 +6166,7 @@ mod tests {
                 has_cbf: false,
                 has_chill_imm: false,
                 has_cb_imm: false,
+                has_grenade: grenade > 0.0,
                 listed_es: dps,
                 proj_es: dps,
                 ele_res: 0.0,
