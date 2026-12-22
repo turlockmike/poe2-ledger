@@ -31,7 +31,7 @@ cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\A
 powershell -ExecutionPolicy Bypass -File tools/package-release.ps1 -SkipBuild
 ```
 
-Note: `poe2-crafting-bench.exe` / `poe2-ledger.exe` uses `windows_subsystem = "windows"`, so wait for `--selftest` using `Start-Process -Wait -PassThru -NoNewWindow` when timing or checking exit codes from PowerShell. When launching the desktop GUI to stay open after a command exits, **never** rely on bare `Start-Process` inside a short-lived shell (Windows Job Objects tear down child processes when the shell exits); launch detached outside the job object (e.g. `explorer.exe "<exe>"` or `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '"<exe>"'; CurrentDirectory = '<dir>' }`) and verify `Get-Process` in a **separate** subsequent command.
+Note: `poe2-crafting-bench.exe` / `poe2-ledger.exe` uses `windows_subsystem = "windows"`, so wait for `--selftest` using `Start-Process -Wait -PassThru -NoNewWindow` when timing or checking exit codes from PowerShell. When launching the desktop GUI to stay open after a command exits, **never** rely on bare `Start-Process` inside a short-lived shell (Windows Job Objects tear down child processes when the shell exits) and **avoid** `Win32_Process.Create` (which spawns with a hidden/blank `MainWindowTitle` window); instead launch interactively detached via `explorer.exe "<exe>"` and verify in a **separate** subsequent command that `Get-Process` shows BOTH `Responding -eq $true` AND a non-zero `MainWindowHandle` / non-empty `MainWindowTitle`.
 
 ## Fast Offline Verification Loop
 
