@@ -628,6 +628,7 @@ mod tests {
             ex_per_div: 250.0,
             queries: Vec::new(),
             listings,
+            clean_base_floor_by_base: Default::default(),
         }
     }
 

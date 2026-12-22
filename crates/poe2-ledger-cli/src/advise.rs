@@ -15,10 +15,11 @@ use poe2_craft_solver::{
     is_attack_weapon_slot, projected_defences, projected_es, state_from_parsed,
 };
 use poe2_merchant::{
-    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, LIVE_SURFACE_TTL_SECS,
-    LiveSurfaceValuator, OutcomeBranch, StratumSummary, SurfaceCompMatch, append_history_record,
-    craft_history_path, format_listable_price, hash_item_text, is_craftable_clipboard_item,
-    is_live_surface_supported, live_surface_path, load_fresh_live_surface, load_live_surface,
+    CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord,
+    LIVE_SURFACE_STALE_WARN_SECS, LIVE_SURFACE_TTL_SECS, LiveSurfaceValuator, OutcomeBranch,
+    StratumSummary, SurfaceCompMatch, append_history_record, craft_history_path,
+    format_listable_price, hash_item_text, is_craftable_clipboard_item, is_live_surface_supported,
+    live_surface_path, load_fresh_live_surface, load_live_surface, non_craftable_reason,
     summarize_move_outcomes_for_slot, warm_slot_surface,
 };
 use serde::{Deserialize, Serialize};
@@ -354,10 +355,16 @@ fn build_es_hiding_warnings(
         .filter(|r| {
             let rl = r.to_ascii_lowercase();
             !(rl.contains("increased") && rl.contains("energy shield"))
+                && !rl.contains("additional crafted modifier")
+                && !rl.contains("astrid")
+                && !rl.trim_start().starts_with("bonded:")
         })
         .collect();
+    let locked_non_iron_sockets = meta.astrids_rune_sockets;
+    let total_sockets = parsed.sockets.max(1);
+    let usable_iron_sockets = total_sockets.saturating_sub(locked_non_iron_sockets);
     let missing_q = parsed.quality < 20;
-    let missing_runes = parsed.filled_rune_sockets < parsed.sockets.max(1);
+    let missing_runes = parsed.filled_rune_sockets < total_sockets && usable_iron_sockets > 0;
     let delta_es = proj_es - parsed.energy_shield;
     if (!non_es_runes.is_empty() || missing_q || missing_runes) && delta_es >= 25 {
         let mut reasons: Vec<String> = Vec::new();
@@ -367,24 +374,28 @@ fn build_es_hiding_warnings(
         if !non_es_runes.is_empty() {
             reasons.push(format!("non-ES runes ({})", non_es_runes.join(", ")));
         } else if missing_runes {
-            let eff_s = parsed.sockets.max(1);
             reasons.push(format!(
                 "{}/{} empty rune socket(s)",
-                eff_s.saturating_sub(parsed.filled_rune_sockets),
-                eff_s
+                total_sockets.saturating_sub(parsed.filled_rune_sockets),
+                total_sockets
             ));
         }
         let horror_part = match proj_es_horror {
             Some(he) if he > proj_es => format!(" ({he} ES w/ Horror)"),
             _ => String::new(),
         };
+        let finish_tail = if usable_iron_sockets > 0 {
+            format!("Q20 + {usable_iron_sockets}× Greater Iron Rune!")
+        } else {
+            "Q20!".to_string()
+        };
         out.push(format!(
-            "{} hide true {} ES{} as {} ES — finish with Q20 + {}× Greater Iron Rune!",
+            "{} hide true {} ES{} as {} ES — finish with {}",
             reasons.join(" + "),
             proj_es,
             horror_part,
             parsed.energy_shield,
-            parsed.sockets.max(1)
+            finish_tail
         ));
     }
     out
@@ -462,9 +473,12 @@ pub fn run_warm_surface(
     let _ = writeln!(out, "Cache:    {}", report.path);
     let _ = writeln!(out);
     let (col_hdr, unit_lbl) = match report.slot_key.as_str() {
-        "Amulet" => ("Spirit", "Sp"),
-        "Two-Hand Sword" => ("pDPS", "pDPS"),
-        "Crossbow" => ("DPS", "DPS"),
+        "Amulet" | "Sceptre" => ("Spirit", "Sp"),
+        "Two-Hand Sword" | "Quarterstaff" => ("pDPS", "pDPS"),
+        "Crossbow" | "Bow" => ("DPS", "DPS"),
+        "Ring" | "Belt" | "Wand" | "Quiver" | "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" => {
+            ("Score", "pts")
+        }
         _ => ("Proj ES", "ES"),
     };
     let _ = writeln!(
@@ -501,13 +515,20 @@ pub fn run_advise(
         ItemInputSource::Auto
     };
     let item_text = read_item_text(&input)?;
+    if let Some(reason) = non_craftable_reason(&item_text) {
+        anyhow::bail!("{reason}");
+    }
 
     let gbdt_path = resolve_solver_artifact(state_dir, data_dir, league, "eval_trees_1_0.bin");
     let poe2db_path = resolve_solver_artifact(state_dir, data_dir, league, "poe2db_1_0.json");
     let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
 
     let ninja = NinjaClient::new(state_dir.join("ninja"));
-    let book = ninja.load_cached_book(league);
+    let book = if args.no_warm {
+        ninja.load_cached_book(league)
+    } else {
+        ninja.load_or_refresh_exchange(league, 1800)
+    };
     let prices = solver_prices_from_book(&book);
     engine.set_prices(prices.clone());
 
@@ -572,7 +593,7 @@ pub fn run_advise(
             let rep = engine
                 .solve_item(&item_text, args.depth, false)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-            (rep, Vec::new(), false, Some(age), n_listings)
+            (rep, Vec::new(), false, None, 0)
         }
     } else {
         let rep = engine
@@ -637,6 +658,17 @@ pub fn run_advise(
     };
 
     let mut warnings = build_es_hiding_warnings(&parsed, &meta, proj_es, proj_es_with_horror);
+    if surface_used
+        && let Some(age) = surface_age_secs
+        && age > LIVE_SURFACE_STALE_WARN_SECS
+    {
+        warnings.push(format!(
+            "Live Trade2 Surface for {} is stale ({:.1}h old > 6h) — run `pcb warm-surface --slot \"{}\" --force` to refresh.",
+            parsed.slot_key,
+            age as f64 / 3600.0,
+            parsed.slot_key
+        ));
+    }
     for w in &report.warnings {
         if !warnings.contains(w) {
             warnings.push(w.clone());
@@ -2031,7 +2063,7 @@ Adds 21(21-29) to 41(41-54) Physical Damage
             has_cbf: false,
             has_chill_imm: false,
             has_cb_imm: false,
-            has_grenade: false, // Intentionally false to test source_query.contains("desec") + flat_atk_dmg fallback!
+            has_grenade: false, // Intentionally false to test source_query.contains("desec") stratification (and verify non-grenade flat_atk_dmg does NOT false-positive!)
             listed_es: dps,
             proj_es: dps,
             ele_res: 0.0,
@@ -2087,6 +2119,7 @@ Adds 21(21-29) to 41(41-54) Physical Damage
                 mk_xb("h1", 801.0, 66.0, 93.0, 66.0, "xb_2s_dps750_proj5"),
                 mk_xb("h2", 828.0, 75.0, 100.0, 105.0, "xb_2s_dps750_proj5"),
             ],
+            clean_base_floor_by_base: Default::default(),
         };
         let valuator = LiveSurfaceValuator::from_surface(surface);
         assert!(valuator.covers_item(&meta));
@@ -2102,8 +2135,8 @@ Adds 21(21-29) to 41(41-54) Physical Damage
             .solve_item_with_valuator(DREAD_CORE, 3, &valuator)
             .expect("solve Dread Core with live surface");
         assert!(
-            rep.current_value_d >= 7.0 && rep.current_value_d <= 15.0,
-            "Dread Core (~539 proj DPS, +5 Proj, Double Grenade) must value realistically ~8-12d (>> 2.16d), got {:.2}d",
+            rep.current_value_d >= 10.0 && rep.current_value_d <= 19.0,
+            "Dread Core (~539 proj DPS, +5 Proj, Double Grenade) must value realistically in the Grenade stratum (~12-18d, unpolluted by 5-7d non-grenade comps), got {:.2}d",
             rep.current_value_d
         );
 

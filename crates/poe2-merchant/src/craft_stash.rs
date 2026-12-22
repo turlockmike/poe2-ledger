@@ -57,6 +57,7 @@ pub fn is_corrupted_item_text(text: &str) -> bool {
                     let lt = l.trim();
                     !lt.is_empty()
                         && lt != "Corrupted"
+                        && lt != "Sanctified"
                         && lt != "Fractured Item"
                         && lt != "Mirrored"
                         && lt != "Unidentified"

@@ -316,9 +316,15 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
         } else {
             String::new()
         };
-        let surf_bit = match (rec.surface_age_secs, rec.surface_listings) {
-            (Some(age), n) if n > 0 => format!(" | LS {}m/{}c", age / 60, n),
-            _ => format!(" | {}/d{}", rec.engine, rec.depth),
+        let surf_bit = if rec.engine == "LiveSurface" {
+            match (rec.surface_age_secs, rec.surface_listings) {
+                (Some(age), n) if n > 0 => {
+                    format!(" | LS {}m/{}m ({}c)", age / 60, rec.live_comps_count, n)
+                }
+                _ => format!(" | LS ({}m)", rec.live_comps_count),
+            }
+        } else {
+            format!(" | {}/d{}", rec.engine, rec.depth)
         };
         let _ = writeln!(
             out,

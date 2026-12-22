@@ -43,7 +43,7 @@ pub use craft_stash::{
 
 pub use history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
-    hash_item_text, is_craftable_clipboard_item, read_history_tail,
+    hash_item_text, is_craftable_clipboard_item, non_craftable_reason, read_history_tail,
 };
 pub use live_comps::{
     BuiltLiveCompQuery, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
@@ -55,12 +55,13 @@ pub use live_comps::{
     save_trade2_rate_limit, slot_key_to_trade2_category, split_mod_clauses, strip_poe2_markup,
 };
 pub use live_surface::{
-    LIVE_SURFACE_SCHEMA_VERSION, LIVE_SURFACE_TTL_SECS, LiveSlotSurface, LiveSurfaceValuator,
-    StratumSummary, SurfaceCompMatch, SurfaceListing, SurfaceQueryMeta, is_live_surface_supported,
-    load_fresh_live_surface, load_live_surface, parse_trade2_surface_entry,
-    save_live_surface_atomic, warm_body_armour_int_surface, warm_boots_int_surface,
-    warm_focus_surface, warm_gloves_int_surface,
-    warm_slot_surface,
+    LIVE_SURFACE_SCHEMA_VERSION, LIVE_SURFACE_STALE_WARN_SECS, LIVE_SURFACE_TTL_SECS,
+    LiveSlotSurface, LiveSurfaceValuator, SUPPORTED_SURFACE_SLOTS, StratumSummary,
+    SurfaceCompMatch, SurfaceListing, SurfaceQueryMeta, is_live_surface_supported,
+    load_fresh_live_surface, load_live_surface, merge_surface_with_previous,
+    parse_rate_limit_header_pairs, parse_trade2_surface_entry, save_live_surface_atomic,
+    warm_body_armour_int_surface, warm_boots_int_surface, warm_focus_surface,
+    warm_gloves_int_surface, warm_slot_surface,
 };
 pub use outcomes::{
     MoveOutcomeSummary, OutcomeBranch, build_outcome_branches, summarize_move_outcomes,

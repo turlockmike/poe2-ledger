@@ -2146,13 +2146,16 @@ fn prune_dynamic_actions_with_valuator(
                 v
             } else {
                 let raw_q50 = valuator.eval_q50_with_features(s, meta, &x, len);
-                let net_q50 = ((raw_q50 - finishing_cost_div).max(0.0) * 100.0).round() * 0.01;
+                let floor = valuator.base_floor_d(s, meta);
+                let net_q50 =
+                    ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01;
                 cache.insert(fh, fh.0, net_q50, |k| k.0);
                 net_q50
             }
         } else {
             let (_, raw_q50) = valuator.eval_state(s, meta);
-            ((raw_q50 - finishing_cost_div).max(0.0) * 100.0).round() * 0.01
+            let floor = valuator.base_floor_d(s, meta);
+            ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01
         };
         if let Some(scache) = state_eval_cache.as_deref_mut() {
             scache.insert(*s, s.fx_hash(), q50, |k| k.fx_hash());
@@ -2651,9 +2654,12 @@ pub fn eval_terminal_net_with_valuator(
 ) -> (f64, f64) {
     let (q30, q50) = valuator.eval_state(st, meta);
     let fin = compute_finishing_cost(meta, pr).total_div;
+    let floor = valuator.base_floor_d(st, meta);
+    let net_q30 = (q30 - fin).max(floor * 0.85).max(0.0);
+    let net_q50 = (q50 - fin).max(floor).max(0.0);
     (
-        ((q30 - fin).max(0.0) * 100.0).round() * 0.01,
-        ((q50 - fin).max(0.0) * 100.0).round() * 0.01,
+        (net_q30 * 100.0).round() * 0.01,
+        (net_q50 * 100.0).round() * 0.01,
     )
 }
 
@@ -2684,7 +2690,7 @@ pub(crate) fn eval_feature_hash_and_vec(
         );
     }
     let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, x);
-    let flg = if include_flags {
+    let flg = if include_flags || st.is_normal() || st.is_magic() {
         ((st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) as u64)
             | ((st.rarity as u64) << 8)
             | (if st.is_magic() { 1u64 << 12 } else { 0 })
@@ -2762,8 +2768,10 @@ impl<'a> ExpectimaxEngine<'a> {
             v
         } else {
             let raw_q50 = self.valuator.eval_q50_with_features(st, &self.meta, &x, len);
-            let net_q50 =
-                ((raw_q50 - self.finishing_cost_div).max(0.0) * 100.0).round() * 0.01;
+            let floor = self.valuator.base_floor_d(st, &self.meta);
+            let net_q50 = ((raw_q50 - self.finishing_cost_div).max(floor).max(0.0) * 100.0)
+                .round()
+                * 0.01;
             self.eval_cache.insert(fh, fh.0, net_q50, |k| k.0);
             net_q50
         };
@@ -3032,6 +3040,13 @@ impl<'a> ExpectimaxEngine<'a> {
                 // at exact terminal `eval_q50` (never renormalizing surviving probabilities to 1.0).
                 let max_rec = if d >= 3 {
                     3
+                } else if d == 2
+                    && st.is_magic()
+                    && matches!(act.kind, ACT_REGAL | ACT_G_ESSENCE)
+                {
+                    // Symmetric lookahead with root REGAL/G_ESSENCE: don't asymmetrically truncate
+                    // AUGMENT -> REGAL/G_ESSENCE at 4 outcomes while root REGAL evaluates all outcomes.
+                    trans.len()
                 } else if d >= 2 {
                     4
                 } else {
@@ -7404,5 +7419,72 @@ Fractured Item";
             root_chaos_cnt, 3,
             "Root Expectimax must evaluate Regular, Greater, and Perfect Chaos grades cleanly"
         );
+    }
+
+    #[test]
+    fn wave2b_normal_and_magic_crafting_base_floors_are_positive_and_respect_corruption() {
+        let pr = SolverPrices::default();
+        let norm = CraftState::empty().with_rarity(RARITY_NORMAL);
+
+        let vile_robe = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 202,
+            ilvl: 82,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 26,
+            actual_quality: 26,
+            ..ItemMeta::default()
+        };
+        let (_, v_robe) = eval_terminal_net(&norm, &vile_robe, None, &pr);
+        assert!(v_robe >= 1.0, "i82 3S Q26% Vile Robe floor must be >= 1.0d, got {v_robe}");
+
+        let slippers = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 73,
+            ilvl: 82,
+            sockets: 2,
+            actual_sockets: 2,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let (_, v_boot) = eval_terminal_net(&norm, &slippers, None, &pr);
+        assert!(v_boot >= 0.15, "i82 2S Luxurious Slippers floor must be >= 0.15d, got {v_boot}");
+
+        let xbow_meta = ItemMeta {
+            slot_id: SLOT_CROSSBOW,
+            ilvl: 82,
+            sockets: 2,
+            actual_sockets: 2,
+            ..ItemMeta::default()
+        };
+        let (_, v_xbow) = eval_terminal_net(&norm, &xbow_meta, None, &pr);
+        assert!(v_xbow >= 0.10, "i82 2S Crossbow base floor must be >= 0.10d, got {v_xbow}");
+
+        let magic_proj5 = CraftState::from_slice(&[pack_mod(1, FAM_PROJ_LVL, 1, 81, 5, 0)])
+            .with_rarity(RARITY_MAGIC);
+        let (_, v_m_xbow) = eval_terminal_net(&magic_proj5, &xbow_meta, None, &pr);
+        assert!(
+            v_m_xbow >= 0.50 && v_m_xbow > v_xbow,
+            "Magic +5 Proj Crossbow ({v_m_xbow}d) must exceed white base ({v_xbow}d)"
+        );
+
+        let mut solar_meta = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        solar_meta.extra_bonus[5] = 15.0;
+        let (_, v_solar) = eval_terminal_net(&norm, &solar_meta, None, &pr);
+        assert!(v_solar >= 0.05, "i82 Solar Amulet floor must be >= 0.05d, got {v_solar}");
+
+        // Corrupted Normal base MUST NOT receive an uncorrupted crafting-base floor!
+        let corr_robe = ItemMeta {
+            corrupted: true,
+            ..vile_robe
+        };
+        let (_, v_corr) = eval_terminal_net(&norm, &corr_robe, None, &pr);
+        assert_eq!(v_corr, 0.0, "corrupted white base must have 0.0 crafting base floor");
     }
 }

@@ -49,11 +49,20 @@ fn input_source_from_flags(file: Option<PathBuf>, stdin: bool, clipboard: bool) 
     }
 }
 
-fn build_engine_for_brief(state_dir: &Path, data_dir: &Path, league: &str) -> CraftSolverEngine {
+fn build_engine_for_brief(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    offline: bool,
+) -> CraftSolverEngine {
     let poe2db_path = resolve_solver_artifact(state_dir, data_dir, league, "poe2db_1_0.json");
     let mut engine = CraftSolverEngine::load_optional(None, poe2db_path.as_deref());
     let ninja = NinjaClient::new(state_dir.join("ninja"));
-    let book = ninja.load_cached_book(league);
+    let book = if offline {
+        ninja.load_cached_book(league)
+    } else {
+        ninja.load_or_refresh_exchange(league, 1800)
+    };
     engine.set_prices(solver_prices_from_book(&book));
     engine
 }
@@ -63,7 +72,7 @@ pub fn run_brief(args: &BriefArgs, league: &str, state_dir: &Path, data_dir: &Pa
     let league_dir = league_state_dir(state_dir, league);
     let source = input_source_from_flags(args.file.clone(), args.stdin, args.clipboard);
     let item_text = read_item_text(&source)?;
-    let mut engine = build_engine_for_brief(state_dir, data_dir, league);
+    let mut engine = build_engine_for_brief(state_dir, data_dir, league, args.offline);
 
     let opts = CraftBriefOptions {
         league: league.to_string(),

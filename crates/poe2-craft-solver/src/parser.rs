@@ -2137,6 +2137,76 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
     }
 }
 
+/// Ensure plain `Ctrl+C` Rare items whose total modifier count is within `(max_p + max_s)`
+/// never violate per-side slot caps (`p_cnt > max_p` or `s_cnt > max_s`) due to ambiguous or
+/// non-canonical plain-text side inference (e.g. dual-side Rarity/Attribute mods or plain Jewels).
+fn rebalance_plain_overflow_sides(it: &mut ParsedItem, pdb: &Poe2Db) {
+    if !it.rarity.eq_ignore_ascii_case("rare") {
+        return;
+    }
+    let slot_id = slot_key_to_id(&it.slot_key);
+    let (max_p, max_s) = implicit_max_ps(slot_id, &it.implicits);
+    if it.mods.len() > (max_p + max_s) as usize {
+        return;
+    }
+    loop {
+        let p_cnt = it.mods.iter().filter(|m| m.side == "prefix").count();
+        let s_cnt = it.mods.iter().filter(|m| m.side == "suffix").count();
+        let (from_side, to_side) = if s_cnt > max_s as usize && p_cnt < max_p as usize {
+            ("suffix", "prefix")
+        } else if p_cnt > max_p as usize && s_cnt < max_s as usize {
+            ("prefix", "suffix")
+        } else {
+            break;
+        };
+        // Pick the best overflow candidate:
+        // 1. First, any mod that is NOT recognized on `from_side` in `poe2db_1_0.json` (so real
+        //    canonical mods like Amulet Rarity are never flipped before non-canonical lines).
+        // 2. Next, Movement Speed on prefix-starved plain Jewels, then dual-side mods.
+        let pick_idx = it
+            .mods
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.side == from_side)
+            .max_by_key(|(idx, m)| {
+                let low = m.text.to_ascii_lowercase();
+                let in_from_db = !pdb
+                    .lookup_mod_meta_with_tier(&it.slot_key, from_side, "", &m.text, m.desecrated)
+                    .0
+                    .is_empty();
+                let pref = if !in_from_db {
+                    5u8
+                } else if to_side == "prefix" && low.contains("movement speed") {
+                    4u8
+                } else if is_dual_side_plain_mod(&low) {
+                    3u8
+                } else if infer_plain_mod_side(&low, &it.slot_key) == to_side {
+                    2u8
+                } else {
+                    1u8
+                };
+                (pref, *idx)
+            })
+            .map(|(idx, _)| idx);
+        let Some(idx) = pick_idx else {
+            break;
+        };
+        let m = &mut it.mods[idx];
+        m.side = to_side.to_string();
+        let (fam, ilvl, tier) =
+            pdb.lookup_mod_meta_with_tier(&it.slot_key, &m.side, "", &m.text, m.desecrated);
+        if !fam.is_empty() {
+            m.family = fam;
+            if ilvl > 0 {
+                m.ilvl = ilvl;
+            }
+            if tier > 0 {
+                m.tier = tier;
+            }
+        }
+    }
+}
+
 fn resolve_magic_plain_sides(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) {
     if !it.rarity.eq_ignore_ascii_case("magic") || it.mods.is_empty() {
         return;
@@ -2602,6 +2672,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             });
         }
         merge_plain_hybrid_mods(&mut it, &raw_magic_header, pdb);
+        rebalance_plain_overflow_sides(&mut it, pdb);
         resolve_magic_plain_sides(&mut it, &raw_magic_header, pdb);
     }
 

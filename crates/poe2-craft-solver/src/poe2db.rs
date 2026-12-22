@@ -1034,6 +1034,23 @@ impl Poe2Db {
         let val_a = extract_mod_rolled_value(a);
         let val_b = extract_mod_rolled_value(b);
 
+        let fits_template_ranges = |tmpl_text: &str| -> bool {
+            let ranges = parse_all_tier_ranges(tmpl_text);
+            if ranges.len() >= 2 {
+                let (r0, r1) = (ranges[0], ranges[1]);
+                let fit_direct = (val_a >= r0.0 - 1e-6 && val_a <= r0.1 + 1e-6)
+                    && (val_b >= r1.0 - 1e-6 && val_b <= r1.1 + 1e-6);
+                let fit_swapped = (val_b >= r0.0 - 1e-6 && val_b <= r0.1 + 1e-6)
+                    && (val_a >= r1.0 - 1e-6 && val_a <= r1.1 + 1e-6);
+                fit_direct || fit_swapped
+            } else if let Some((lo, hi)) = parse_tier_first_range(tmpl_text) {
+                (val_a >= lo - 1e-6 && val_a <= hi + 1e-6)
+                    || (val_b >= lo - 1e-6 && val_b <= hi + 1e-6)
+            } else {
+                true
+            }
+        };
+
         let check_fams = |fams: &[ModFamily]| -> Option<bool> {
             let mut matched_tmpl = false;
             for fam in fams {
@@ -1043,20 +1060,7 @@ impl Poe2Db {
                         continue;
                     }
                     matched_tmpl = true;
-                    let ranges = parse_all_tier_ranges(&t.text);
-                    if ranges.len() >= 2 {
-                        let (r0, r1) = (ranges[0], ranges[1]);
-                        let fit_direct = (val_a >= r0.0 - 1e-6 && val_a <= r0.1 + 1e-6)
-                            && (val_b >= r1.0 - 1e-6 && val_b <= r1.1 + 1e-6);
-                        let fit_swapped = (val_b >= r0.0 - 1e-6 && val_b <= r0.1 + 1e-6)
-                            && (val_a >= r1.0 - 1e-6 && val_a <= r1.1 + 1e-6);
-                        if fit_direct || fit_swapped {
-                            return Some(true);
-                        }
-                    } else if let Some((lo, hi)) = parse_tier_first_range(&t.text)
-                        && ((val_a >= lo - 1e-6 && val_a <= hi + 1e-6)
-                            || (val_b >= lo - 1e-6 && val_b <= hi + 1e-6))
-                    {
+                    if fits_template_ranges(&t.text) {
                         return Some(true);
                     }
                 }
@@ -1070,17 +1074,27 @@ impl Poe2Db {
         if let Some(fit) = check_fams(&slot.suffix) {
             return Some(("suffix", fit));
         }
+        let mut matched_desec: Option<&'static str> = None;
         for d in &slot.desecrated_prefix {
             let nt = normalize_mod_template(&d.text);
             if nt == norm_ab || nt == norm_ba {
-                return Some(("prefix", true));
+                if fits_template_ranges(&d.text) {
+                    return Some(("prefix", true));
+                }
+                matched_desec.get_or_insert("prefix");
             }
         }
         for d in &slot.desecrated_suffix {
             let nt = normalize_mod_template(&d.text);
             if nt == norm_ab || nt == norm_ba {
-                return Some(("suffix", true));
+                if fits_template_ranges(&d.text) {
+                    return Some(("suffix", true));
+                }
+                matched_desec.get_or_insert("suffix");
             }
+        }
+        if let Some(side) = matched_desec {
+            return Some((side, false));
         }
         for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
             let nt = normalize_mod_template(&e.text);
@@ -1090,7 +1104,7 @@ impl Poe2Db {
                 } else {
                     "suffix"
                 };
-                return Some((s, true));
+                return Some((s, fits_template_ranges(&e.text)));
             }
         }
         None

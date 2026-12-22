@@ -2,13 +2,15 @@
 //! - Bankroll (`state.json`: Total Stash / Orbs / Ritual / Essence / Abyss)
 //! - Ange Sales (`ange_sales.json`: Today rev & count, 24h rev & count, Top 3 recent sales)
 //! - Craft Lab Telemetry (`craft_history.jsonl`: today's solves, p50/p95/max ms latency health, top item)
-//! - Live Surface Health (all 8 configured slots: age, listing count, `[STALE]` if > 60m or missing)
+//! - Live Surface Health (all 16 configured slots: age, listing count, `[STALE]` if > 6h or missing)
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use clap::Args;
 use poe2_core::state::PlayerState;
-use poe2_merchant::live_surface::{SUPPORTED_SURFACE_SLOTS, load_live_surface};
+use poe2_merchant::live_surface::{
+    LIVE_SURFACE_STALE_WARN_SECS, SUPPORTED_SURFACE_SLOTS, load_live_surface,
+};
 use poe2_merchant::{
     CraftHistoryRecord, ange_sales_path, craft_history_path, league_dir_under,
     live_surface_path, load_ange_sales_cache, resolve_league_dir,
@@ -17,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// Surface staleness threshold for `pcb session` `[STALE]` badge (60 minutes).
-pub const SESSION_SURFACE_STALE_SECS: u64 = 3600;
+/// Surface staleness threshold for `pcb session` `[STALE]` badge (6 hours).
+pub const SESSION_SURFACE_STALE_SECS: u64 = LIVE_SURFACE_STALE_WARN_SECS;
 
 /// Arguments for `pcb session`.
 #[derive(Args, Debug, Clone)]
@@ -103,6 +105,14 @@ fn short_surface_label(slot_key: &str) -> &'static str {
         "Amulet" => "Amulet",
         "Two-Hand Sword" => "2H-Sword",
         "Crossbow" => "Crossbow",
+        "Sceptre" => "Sceptre",
+        "Ring" => "Ring",
+        "Belt" => "Belt",
+        "Wand" => "Wand",
+        "Quarterstaff" => "QStaff",
+        "Bow" => "Bow",
+        "Quiver" => "Quiver",
+        "Sapphire Jewel" => "Jewel",
         _ => "Slot",
     }
 }
@@ -574,8 +584,8 @@ mod tests {
             .unwrap();
         }
 
-        // 4. Write 1 fresh surface (Boots, 15m old) and 1 stale surface (Crossbow, 90m old); remaining 6 missing -> [STALE]
-        for (slot, age_s, count) in [("Boots (INT)", 900u64, 3usize), ("Crossbow", 5400u64, 2usize)]
+        // 4. Write 1 fresh surface (Boots, 15m old) and 1 stale surface (Crossbow, 390m > 6h old); remaining 14 missing -> [STALE]
+        for (slot, age_s, count) in [("Boots (INT)", 900u64, 3usize), ("Crossbow", 23_400u64, 2usize)]
         {
             let surf = LiveSlotSurface {
                 schema_version: LIVE_SURFACE_SCHEMA_VERSION,
@@ -588,6 +598,7 @@ mod tests {
                 ex_per_div: 250.0,
                 queries: Vec::new(),
                 listings: (0..count).map(|i| dummy_listing(&format!("{slot}_{i}"))).collect(),
+                clean_base_floor_by_base: Default::default(),
             };
             save_live_surface_atomic(&live_surface_path(&lg_dir, slot), &surf).unwrap();
         }
@@ -613,11 +624,11 @@ mod tests {
         assert_eq!(rep.craft_lab.max_ms, 74.0);
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
-        assert_eq!(rep.surfaces.len(), 8);
+        assert_eq!(rep.surfaces.len(), 16);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
-        assert!(xbow.stale && xbow.listings == 2 && xbow.age_mins == Some(90));
+        assert!(xbow.stale && xbow.listings == 2 && xbow.age_mins == Some(390));
         let sword = rep.surfaces.iter().find(|s| s.slot_key == "Two-Hand Sword").unwrap();
         assert!(sword.stale && !sword.present);
 
@@ -629,7 +640,7 @@ mod tests {
         assert!(txt.contains("Craft Lab: 3 solves today"));
         assert!(txt.contains("[OK <100ms]"));
         assert!(txt.contains("Boots 15m/3"));
-        assert!(txt.contains("Crossbow 90m/2 [STALE]"));
+        assert!(txt.contains("Crossbow 390m/2 [STALE]"));
         assert!(txt.contains("2H-Sword -- [STALE]"));
 
         let _ = std::fs::remove_dir_all(&dir);

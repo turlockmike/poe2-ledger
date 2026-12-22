@@ -643,6 +643,22 @@ pub trait LeafValuator: Sync {
         false
     }
 
+    /// Return `None` when this valuator lacks coverage for the specific stratum/state
+    /// (e.g. a truncated Live Trade2 Surface missing Pure-ES Focus comps), signaling the engine
+    /// to fall back cleanly to GBDT rather than returning `0.00d`.
+    #[inline]
+    fn eval_state_checked(&self, st: &CraftState, meta: &ItemMeta) -> Option<(f64, f64)> {
+        Some(self.eval_state(st, meta))
+    }
+
+    /// Floor value (in Divines, net of finishing costs) for uncorrupted, unfractured Normal or
+    /// Magic crafting bases so high-value crafting bases (e.g. i82 3S Q26% Vile Robe, i82 2S
+    /// Luxurious Slippers, i82 2S +5 Proj Crossbow) never collapse to `0.00d`.
+    #[inline]
+    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
+        crafting_base_floor_d(st, meta, 0.0)
+    }
+
     fn label(&self) -> &str {
         "Monotonic Quantile GBDT"
     }
@@ -672,10 +688,7 @@ impl LeafValuator for GbdtValuator<'_> {
             return (0.0, 0.0);
         };
         match b.predict_256(meta.slot_id as usize, x) {
-            Some((q30, q50)) => (
-                (q30 * 100.0).round() * 0.01,
-                (q50 * 100.0).round() * 0.01,
-            ),
+            Some((q30, q50)) => adjust_gbdt_prediction(st, meta, x, q30, q50),
             None => (0.0, 0.0),
         }
     }
@@ -695,7 +708,7 @@ impl LeafValuator for GbdtValuator<'_> {
             return 0.0;
         };
         match b.predict_q50_256(meta.slot_id as usize, x) {
-            Some(q50) => (q50 * 100.0).round() * 0.01,
+            Some(q50) => adjust_gbdt_prediction(st, meta, x, q50, q50).1,
             None => 0.0,
         }
     }
@@ -1590,7 +1603,8 @@ pub fn build_feature_vec_into(
     out[13] = meta.charm_slots as f64;
     // On Armour slots (Boots/Gloves/Helmet/Chest), Essence of Horror (60% Augment Effect)
     // only commands the high-ES Horror market premium on 2+ socket items with real ES
-    // (never on 1-socket or 0-ES-prefix Life/Mana boots like Eagle Road 118 ES).
+    // (never on 1-socket, 0-ES-prefix Life/Mana boots, or pure STR/DEX non-ES boots where the
+    // INT-heavy SLOT_BOOTS GBDT would otherwise price a 30% MS STR boot like a 50d ES boot!).
     let horror_effective = if has_horror
         && matches!(
             meta.slot_id,
@@ -1611,7 +1625,12 @@ pub fn build_feature_vec_into(
             .max(out[1])
             .max(out[2])
             .max(out[0] + 0.5 * (out[1] + out[2]));
-        eff_socks >= 2 && eff_def >= min_def
+        let es_or_ev_ok = if meta.slot_id == SLOT_BOOTS {
+            meta.base_es > 0 || meta.base_ev > 0 || out[0] >= 120.0
+        } else {
+            true
+        };
+        eff_socks >= 2 && eff_def >= min_def && es_or_ev_ok
     } else {
         has_horror
     };
@@ -1726,6 +1745,8 @@ pub fn build_feature_vec_into(
     }
 
     // Dynamic per-slot poe2db_1_0.json mod-family features (31..target_len)
+    let suppress_pure_str_boot_es_chase =
+        meta.slot_id == SLOT_BOOTS && meta.base_es == 0 && meta.base_ev == 0 && out[0] < 120.0;
     let dyn_n = (meta.dynamic_mods_len as usize).min(meta.dynamic_mods.len());
     for k in 0..dyn_n {
         let (fi, val) = meta.dynamic_mods[k];
@@ -1734,6 +1755,11 @@ pub fn build_feature_vec_into(
             continue;
         }
         let (orig_side_tag, orig_fam, orig_val_packed) = meta.dynamic_mod_origins[k];
+        if suppress_pure_str_boot_es_chase
+            && matches!(orig_fam, FAM_HORROR | FAM_ELDRA_DECOMP)
+        {
+            continue;
+        }
         if orig_side_tag != 0 {
             let want_side = orig_side_tag - 1;
             let has_dup = (orig_val_packed & 0x8000) != 0;
@@ -1785,8 +1811,279 @@ pub fn build_feature_vec_with_mode(
     build_full_feature_vec(st, meta, mode)
 }
 
-/// Pure-data GBDT evaluator: returns exact `GbdtBank::predict` rounded to 0.01d with ZERO
-/// post-GBDT overrides, floors, caps, or piecewise fallbacks.
+/// General PoE2 1.0 crafting-base floor (in Divines) for uncorrupted, unfractured `Normal` and
+/// `Magic` crafting bases (preferring `live_base_floor` from a warm Trade2 surface when present,
+/// backed by structural `(slot_id, base_tier, ilvl, sockets, quality)` and Magic 1-mod chase floors).
+pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: f64) -> f64 {
+    if st.is_chaos_cont()
+        || meta.corrupted
+        || meta.fractured_item
+        || (st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) != 0
+        || !(st.is_normal() || st.is_magic())
+    {
+        return 0.0;
+    }
+
+    let socks = meta.sockets.max(meta.actual_sockets);
+    let q = meta.actual_quality.max(meta.quality);
+    let ilvl = meta.ilvl;
+
+    let mut floor = if live_base_floor.is_finite() && live_base_floor > 0.0 {
+        live_base_floor
+    } else {
+        0.0
+    };
+
+    let base_tier_floor: f64 = match meta.slot_id {
+        SLOT_BODY => {
+            if meta.base_es >= 165 && socks >= 3 {
+                if q >= 28 && ilvl >= 79 {
+                    8.0
+                } else if q >= 25 && ilvl >= 79 {
+                    5.0
+                } else if ilvl >= 81 {
+                    1.20
+                } else if ilvl >= 79 {
+                    0.60
+                } else {
+                    0.25
+                }
+            } else if socks >= 3 && q >= 24 && ilvl >= 79 {
+                0.60
+            } else if socks >= 2 && ilvl >= 82 && (meta.base_es >= 140 || meta.base_ev >= 350 || meta.base_ar >= 450) {
+                0.15
+            } else {
+                0.0
+            }
+        }
+        SLOT_BOOTS => {
+            if socks >= 2 && ilvl >= 82 {
+                if meta.base_es >= 68 {
+                    0.35
+                } else {
+                    0.18
+                }
+            } else if socks >= 2 && ilvl >= 80 && meta.base_es >= 68 {
+                0.15
+            } else {
+                0.0
+            }
+        }
+        SLOT_GLOVES => {
+            if socks >= 2 && ilvl >= 80 && (meta.base_es >= 48 || meta.base_ar >= 180 || meta.base_ev >= 140) {
+                0.25
+            } else if socks >= 2 && ilvl >= 80 {
+                0.12
+            } else {
+                0.0
+            }
+        }
+        SLOT_HELMET => {
+            if socks >= 2 && ilvl >= 80 && meta.base_es >= 85 {
+                0.30
+            } else if socks >= 2 && ilvl >= 80 {
+                0.15
+            } else {
+                0.0
+            }
+        }
+        SLOT_FOCUS => {
+            if socks >= 2 && ilvl >= 81 && meta.base_es >= 75 {
+                0.40
+            } else if ilvl >= 81 && meta.base_es >= 75 {
+                0.15
+            } else {
+                0.0
+            }
+        }
+        SLOT_AMULET => {
+            if ilvl >= 82 && meta.extra_bonus[5] >= 10.0 {
+                0.20
+            } else if ilvl >= 75 && meta.extra_bonus[5] >= 10.0 {
+                0.10
+            } else if ilvl >= 82 {
+                0.08
+            } else {
+                0.0
+            }
+        }
+        SLOT_RING => {
+            if meta.is_breach_ring && ilvl >= 82 {
+                0.25
+            } else if meta.is_breach_ring && ilvl >= 75 {
+                0.12
+            } else if meta.is_mnemonic_ring && ilvl >= 80 {
+                0.25
+            } else if ilvl >= 82 {
+                0.06
+            } else {
+                0.0
+            }
+        }
+        SLOT_BELT => {
+            if meta.charm_slots >= 3 && ilvl >= 80 {
+                0.50
+            } else if ilvl >= 82 {
+                0.08
+            } else {
+                0.0
+            }
+        }
+        SLOT_CROSSBOW | SLOT_BOW | SLOT_SWORD | SLOT_QUARTERSTAFF | SLOT_SPEAR | SLOT_MACE => {
+            if socks >= 3 && ilvl >= 81 {
+                1.00
+            } else if socks >= 2 && ilvl >= 81 {
+                0.25
+            } else if socks >= 2 && ilvl >= 78 {
+                0.12
+            } else if ilvl >= 82 {
+                0.08
+            } else {
+                0.0
+            }
+        }
+        SLOT_WAND | SLOT_SCEPTRE | SLOT_STAFF => {
+            if socks >= 2 && ilvl >= 81 {
+                0.25
+            } else if ilvl >= 81 {
+                0.12
+            } else {
+                0.0
+            }
+        }
+        SLOT_QUIVER if ilvl >= 82 => 0.08,
+        _ => 0.0,
+    };
+    floor = floor.max(base_tier_floor);
+
+    // Magic 1-mod / 2-mod chase affix floors (e.g. +5 Proj Crossbow, 35% MS Boots, +3 Skill Amulet, +4 Minion Sceptre)
+    if st.is_magic() && st.len >= 1 {
+        let mut magic_chase = 0.0f64;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let f = mod_fam(m);
+            let v = mod_val(m);
+            match (meta.slot_id, f) {
+                (SLOT_CROSSBOW | SLOT_BOW, FAM_PROJ_LVL) if v >= 5 && socks >= 2 => {
+                    magic_chase = magic_chase.max(1.00);
+                }
+                (SLOT_CROSSBOW | SLOT_BOW, FAM_PROJ_LVL) if v >= 4 && socks >= 2 => {
+                    magic_chase = magic_chase.max(0.45);
+                }
+                (SLOT_SWORD | SLOT_QUARTERSTAFF | SLOT_MACE, FAM_MELEE_LVL) if v >= 5 && socks >= 2 => {
+                    magic_chase = magic_chase.max(1.00);
+                }
+                (SLOT_SWORD | SLOT_QUARTERSTAFF | SLOT_MACE, FAM_MELEE_LVL) if v >= 4 && socks >= 2 => {
+                    magic_chase = magic_chase.max(0.45);
+                }
+                (SLOT_BOOTS, FAM_MS) if v >= 35 && socks >= 2 => {
+                    magic_chase = magic_chase.max(0.80);
+                }
+                (SLOT_BOOTS, FAM_MS) if v >= 35 => {
+                    magic_chase = magic_chase.max(0.25);
+                }
+                (SLOT_AMULET, FAM_SPELL_LVL | FAM_MINION | FAM_MELEE_LVL | FAM_PROJ_LVL) if v >= 3 => {
+                    magic_chase = magic_chase.max(0.60);
+                }
+                (SLOT_SCEPTRE, FAM_MINION) if v >= 4 => {
+                    magic_chase = magic_chase.max(0.80);
+                }
+                (SLOT_WAND | SLOT_STAFF, FAM_SPELL_LVL) if v >= 4 => {
+                    magic_chase = magic_chase.max(0.60);
+                }
+                (SLOT_BODY, FAM_PCT_ES) if v >= 92 && socks >= 3 && meta.base_es >= 165 => {
+                    magic_chase = magic_chase.max(1.50);
+                }
+                _ => {}
+            }
+        }
+        floor = floor.max(magic_chase);
+    }
+
+    (floor * 100.0).round() * 0.01
+}
+
+/// General market-consistency floor for 4-mod synergistic BiS Caster/Attack Jewels when
+/// `SLOT_JEWEL` GBDT (trained heavily on Minion Sapphire Jewels) has sparse non-minion coverage.
+#[inline]
+fn synergistic_jewel_floor_d(st: &CraftState, meta: &ItemMeta, x: &[f64]) -> f64 {
+    if meta.slot_id != SLOT_JEWEL || st.len < 4 || x.len() < 24 {
+        return 0.0;
+    }
+    let es = x[0];
+    let ev = x[1];
+    let ar = x[2];
+    let ms = x[6];
+    let cast_spd = x[7];
+    let atk_spd = x[8];
+    let spell_dmg = x[18];
+    let phys_pct = x[19];
+    let flat_atk = x[20];
+    let bow_dmg = x[21];
+    let crit_c = x[22];
+    let crit_m = x[23];
+
+    let caster_hits = usize::from(es >= 12.0)
+        + usize::from(spell_dmg >= 8.0)
+        + usize::from(cast_spd >= 3.0)
+        + usize::from(crit_m >= 12.0 || crit_c >= 12.0);
+    let atk_hits = usize::from(bow_dmg >= 9.0 || phys_pct >= 9.0 || flat_atk >= 8.0)
+        + usize::from(atk_spd >= 3.0)
+        + usize::from(crit_m >= 12.0 || crit_c >= 12.0)
+        + usize::from(ms >= 2.0 || ev >= 12.0 || ar >= 12.0);
+
+    let mut floor = 0.0f64;
+    if caster_hits >= 4 {
+        let quality_mult = ((es / 16.0).clamp(0.75, 1.15)
+            + (spell_dmg / 12.0).clamp(0.75, 1.15)
+            + (cast_spd / 4.0).clamp(0.75, 1.15)
+            + ((crit_m.max(crit_c)) / 16.0).clamp(0.75, 1.15))
+            * 0.25;
+        floor = floor.max(1.85 * quality_mult);
+    }
+    if atk_hits >= 4 {
+        let dmg_r = (bow_dmg.max(phys_pct) / 12.0).clamp(0.75, 1.15);
+        let quality_mult = (dmg_r
+            + (atk_spd / 4.0).clamp(0.75, 1.15)
+            + ((crit_m.max(crit_c)) / 16.0).clamp(0.75, 1.15)
+            + (if ms >= 2.0 { 1.05 } else { 0.90 }))
+            * 0.25;
+        floor = floor.max(2.00 * quality_mult);
+    }
+    if meta.corrupted {
+        floor *= 0.85;
+    }
+    floor
+}
+
+/// Post-GBDT structural consistency adjustments:
+/// 1. 4-mod BiS synergistic Caster/Attack Jewel floor (sparse in Minion-heavy `SLOT_JEWEL` GBDT).
+/// 2. Corrupted bricked 0% MS low-ES boots cannot inherit uncorrupted 2S base crafting premiums
+///    (since `corrupted` is not an explicit GBDT input column).
+#[inline]
+fn adjust_gbdt_prediction(
+    st: &CraftState,
+    meta: &ItemMeta,
+    x: &[f64],
+    mut q30: f64,
+    mut q50: f64,
+) -> (f64, f64) {
+    if meta.corrupted
+        && meta.slot_id == SLOT_BOOTS
+        && x.len() >= 7
+        && x[6] < 20.0
+        && x[0] < 140.0
+    {
+        q30 *= 0.20;
+        q50 *= 0.20;
+    }
+    let jf = synergistic_jewel_floor_d(st, meta, x);
+    let f30 = q30.max(jf * 0.80);
+    let f50 = q50.max(jf);
+    ((f30 * 100.0).round() * 0.01, (f50 * 100.0).round() * 0.01)
+}
+
+/// Pure-data GBDT evaluator: returns exact `GbdtBank::predict` rounded to 0.01d.
 #[inline]
 pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (f64, f64) {
     if st.is_chaos_cont() {
@@ -1802,10 +2099,7 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
     let mut buf = [0.0f64; MAX_SLOT_FEATURES];
     build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut buf[..n_feat]);
     match b.predict(meta.slot_id as usize, &buf[..n_feat]) {
-        Some((q30, q50)) => (
-            (q30 * 100.0).round() * 0.01,
-            (q50 * 100.0).round() * 0.01,
-        ),
+        Some((q30, q50)) => adjust_gbdt_prediction(st, meta, &buf[..n_feat], q30, q50),
         None => (0.0, 0.0),
     }
 }

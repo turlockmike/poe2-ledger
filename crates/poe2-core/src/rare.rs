@@ -35,6 +35,16 @@ pub struct UpgradeDelta {
     pub summary: String,
 }
 
+fn strip_base_quality_prefix(s: &str) -> &str {
+    let mut t = s.trim();
+    for pref in ["Exceptional ", "Superior "] {
+        if let Some(rest) = t.strip_prefix(pref) {
+            t = rest.trim();
+        }
+    }
+    t
+}
+
 /// Strip Alt+Ctrl+C roll brackets like `+132(120-139) to maximum Life` or `12(10–14)` -> `+132`,
 /// preserving all non-ASCII UTF-8 characters (`—`, `–`, German umlauts, etc.) and single negative
 /// parenthetical values like `10(-5)`.
@@ -124,17 +134,22 @@ pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
     }
     if name_lines.len() >= 2 {
         item.name = name_lines[0].to_string();
-        item.base_type = name_lines[1].to_string();
+        item.base_type = strip_base_quality_prefix(name_lines[1]).to_string();
     } else if name_lines.len() == 1 {
-        item.base_type = name_lines[0].to_string();
+        item.base_type = strip_base_quality_prefix(name_lines[0]).to_string();
     }
     if item.rarity.is_empty() {
         return None;
     }
 
     for sec in sections.iter().skip(1) {
-        if sec.len() == 1 && sec[0] == "Corrupted" {
+        if sec.len() == 1
+            && matches!(sec[0], "Corrupted" | "Sanctified" | "Mirrored" | "Unidentified")
+        {
             item.corrupted = true;
+            continue;
+        }
+        if sec.len() == 1 && matches!(sec[0], "Fractured Item" | "Split") {
             continue;
         }
         if let Some(ilvl_line) = sec.iter().find(|l| l.starts_with("Item Level:")) {
@@ -151,20 +166,31 @@ pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
                 || l.starts_with("Requires:")
                 || l.starts_with("Sockets:")
                 || l.starts_with("Quality:")
+                || l.starts_with("Quality (")
                 || l.starts_with("Physical Damage:")
                 || l.starts_with("Armour:")
                 || l.starts_with("Evasion Rating:")
                 || l.starts_with("Energy Shield:")
                 || l.starts_with("Spirit:")
                 || l.starts_with("Block chance:")
+                || l.starts_with("Chance to Block:")
                 || l.starts_with("Critical Hit Chance:")
                 || l.starts_with("Attacks per Second:")
-                || l.starts_with("Grants Skill:")
+                || l.starts_with("Grants Skill: Level ")
+                || *l == "Grants Skill: Raise Shield"
+                || *l == "Grants Skill: Parry"
+                || l.starts_with("Radius:")
+                || l.starts_with("Limited to:")
                 || l.starts_with("Note:")
         });
         if is_meta {
             for &l in sec {
                 if let Some(rest) = l.strip_prefix("Quality:")
+                    && let Some(v) = first_int(rest)
+                {
+                    item.quality = v;
+                } else if l.starts_with("Quality (")
+                    && let Some((_, rest)) = l.split_once(':')
                     && let Some(v) = first_int(rest)
                 {
                     item.quality = v;
@@ -203,10 +229,21 @@ pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
                 };
                 continue;
             }
+            if matches!(l, "Corrupted" | "Sanctified" | "Mirrored" | "Unidentified") {
+                item.corrupted = true;
+                continue;
+            }
+            let low_l = l.to_ascii_lowercase();
             if l.starts_with("Place into ")
                 || l.starts_with("Right click ")
-                || l.starts_with("Unidentified")
-                || l.starts_with("Mirrored")
+                || l.starts_with("Radius:")
+                || l.starts_with("Limited to:")
+                || l == "Fractured Item"
+                || low_l == "unscalable value"
+                || low_l == "— unscalable value"
+                || low_l == "– unscalable value"
+                || low_l == "- unscalable value"
+                || low_l == "(unscalable value)"
             {
                 continue;
             }
@@ -1856,5 +1893,74 @@ mod tests {
         )
         .expect("rule should win over GBDT");
         assert_eq!(unified_rule.rule_id, "boots_custom");
+    }
+
+    #[test]
+    fn parses_sanctified_grants_skill_catalyst_quality_and_exceptional_base() {
+        let raw = "\
+Item Class: Boots
+Rarity: Rare
+Rift Pace
+Exceptional Totemic Greaves
+--------
+Quality (Defence Modifiers): +50% (augmented)
+Armour: 987 (augmented)
+--------
+Requires: Level 61, 78 Str
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+Grants Skill: Level 18 Decompose
+--------
+{ Prefix Modifier \"Cheetah's\" (Tier: 2) — Speed }
+30% increased Movement Speed
+{ Fractured Suffix Modifier \"of Blood\" (Tier: 1) }
+Grants Skill: Decompose — Unscalable Value
+--------
+Sanctified
+--------
+Fractured Item
+";
+        let item = parse_clipboard_item(raw).expect("parse Rift Pace");
+        assert_eq!(item.base_type, "Totemic Greaves");
+        assert_eq!(item.quality, 50);
+        assert!(item.corrupted, "Sanctified must set corrupted=true");
+        assert!(
+            item.explicits.iter().any(|m| m.contains("30% increased Movement Speed")),
+            "must preserve explicit mods after Grants Skill section: {:?}",
+            item.explicits
+        );
+        assert!(
+            item.explicits.iter().any(|m| m.contains("Grants Skill: Decompose")),
+            "must preserve explicit Grants Skill: Decompose mod: {:?}",
+            item.explicits
+        );
+        assert!(
+            !item.explicits.iter().any(|m| m == "Fractured Item" || m == "Sanctified"),
+            "must not leak footer tags into explicits: {:?}",
+            item.explicits
+        );
+
+        let jewel_raw = "\
+Item Class: Jewels
+Rarity: Rare
+Echoes of Time
+Superior Time-Lost Sapphire
+--------
+Radius: Medium
+Limited to: 1
+--------
+Item Level: 82
+--------
+Small Passive Skills in Radius also grant 3% increased maximum Energy Shield
+--------
+Mirrored
+";
+        let jw = parse_clipboard_item(jewel_raw).expect("parse Time-Lost Jewel");
+        assert_eq!(jw.base_type, "Time-Lost Sapphire");
+        assert!(jw.corrupted, "Mirrored must set corrupted=true");
+        assert_eq!(jw.explicits.len(), 1, "Radius:/Limited to: must be skipped: {:?}", jw.explicits);
     }
 }

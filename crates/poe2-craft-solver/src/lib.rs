@@ -542,7 +542,73 @@ impl CraftSolverEngine {
         // Unified depth policy (shared by UI & CLI): caps Normal at 2, auto-bumps 3 -> 4 on full 3P/3S Rare items.
         let eff_depth = recommended_search_depth(&root, &meta, depth);
         let exp = match custom_valuator {
-            Some(val) => run_expectimax_with_valuator(root, meta, &self.prices, pools, val, eff_depth),
+            Some(val) => {
+                struct SurfaceWithGbdtFallback<'a> {
+                    primary: &'a dyn LeafValuator,
+                    fallback: Option<&'a GbdtBank>,
+                }
+                impl LeafValuator for SurfaceWithGbdtFallback<'_> {
+                    #[inline]
+                    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+                        self.primary
+                            .eval_state_checked(st, meta)
+                            .unwrap_or_else(|| eval_gbdt(st, meta, self.fallback))
+                    }
+                    #[inline]
+                    fn eval_state_with_features(
+                        &self,
+                        st: &CraftState,
+                        meta: &ItemMeta,
+                        x: &[f64; gbdt::MAX_SLOT_FEATURES],
+                        len: usize,
+                    ) -> (f64, f64) {
+                        self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
+                            state::GbdtValuator(self.fallback)
+                                .eval_state_with_features(st, meta, x, len)
+                        })
+                    }
+                    #[inline]
+                    fn eval_q50_with_features(
+                        &self,
+                        st: &CraftState,
+                        meta: &ItemMeta,
+                        x: &[f64; gbdt::MAX_SLOT_FEATURES],
+                        len: usize,
+                    ) -> f64 {
+                        self.primary
+                            .eval_state_checked(st, meta)
+                            .map(|(_, q50)| q50)
+                            .unwrap_or_else(|| {
+                                state::GbdtValuator(self.fallback)
+                                    .eval_q50_with_features(st, meta, x, len)
+                            })
+                    }
+                    #[inline]
+                    fn eval_state_checked(
+                        &self,
+                        st: &CraftState,
+                        meta: &ItemMeta,
+                    ) -> Option<(f64, f64)> {
+                        Some(self.eval_state(st, meta))
+                    }
+                    #[inline]
+                    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
+                        self.primary.base_floor_d(st, meta)
+                    }
+                    #[inline]
+                    fn uses_flags_in_eval(&self) -> bool {
+                        self.primary.uses_flags_in_eval()
+                    }
+                    fn label(&self) -> &str {
+                        self.primary.label()
+                    }
+                }
+                let wrapped = SurfaceWithGbdtFallback {
+                    primary: val,
+                    fallback: self.bank.as_ref(),
+                };
+                run_expectimax_with_valuator(root, meta, &self.prices, pools, &wrapped, eff_depth)
+            }
             None => run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth),
         };
 

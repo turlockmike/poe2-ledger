@@ -733,13 +733,7 @@ fn run_craft_lab_worker(
                             );
                             engine.solve_item_with_valuator(trimmed, clamped_depth, valuator)
                         } else {
-                            telem = build_telemetry_from_parsed(
-                                &parsed,
-                                false,
-                                Some(age_s),
-                                n_listings,
-                                &[],
-                            );
+                            telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
                             engine.solve_item(trimmed, clamped_depth, include_mdp)
                         }
                     } else {
@@ -1119,6 +1113,7 @@ Item Level: 82
                 mk_focus("f3", 425.0, 84.0, 50.0),
                 mk_focus("f4", 435.0, 85.0, 54.0),
             ],
+            clean_base_floor_by_base: Default::default(),
         };
         save_live_surface_atomic(&live_surface_path(&league_dir, "Focus"), &focus_surf).unwrap();
 
@@ -1396,6 +1391,7 @@ Item Level: 82
             ex_per_div: 250.0,
             queries: Vec::new(),
             listings: vec![sample_listing],
+            clean_base_floor_by_base: Default::default(),
         };
         poe2_merchant::live_surface::save_live_surface_atomic(&surf_path, &surf).unwrap();
 

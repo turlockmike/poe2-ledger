@@ -10,6 +10,7 @@ use poe2_craft_solver::{
 };
 use poe2_merchant::{
     LiveCompQueryInput, LiveCompsResult, fetch_live_comps, format_listable_price,
+    non_craftable_reason,
 };
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
@@ -100,6 +101,9 @@ pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
 /// Execute `craft-solve` and return the formatted stdout string (JSON or terminal readout).
 pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
     let item_text = read_item_text(&args.input)?;
+    if let Some(reason) = non_craftable_reason(&item_text) {
+        bail!("{reason}");
+    }
 
     let gbdt_path = resolve_solver_artifact(
         &args.state_dir,
@@ -117,9 +121,9 @@ pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
     let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
 
     // Apply live cached poe.ninja prices for all crafting currencies + Divine/Exalted rates
-    // via SolverPrices::from_lookup (falls back cleanly to defaults when cache is absent).
+    // via SolverPrices::from_lookup (auto-refreshes exchange categories only when stale > 30m).
     let ninja = NinjaClient::new(args.state_dir.join("ninja"));
-    let book = ninja.load_cached_book(&args.league);
+    let book = ninja.load_or_refresh_exchange(&args.league, 1800);
     engine.set_prices(solver_prices_from_book(&book));
 
     let report = engine
@@ -351,6 +355,9 @@ pub struct LegalMovesArgs {
 /// Execute `legal-moves` and return deterministic Stockfish legal-move listing (JSON or terminal).
 pub fn run_legal_moves(args: &LegalMovesArgs) -> Result<String> {
     let item_text = read_item_text(&args.input)?;
+    if let Some(reason) = non_craftable_reason(&item_text) {
+        bail!("{reason}");
+    }
 
     let gbdt_path = resolve_solver_artifact(
         &args.state_dir,

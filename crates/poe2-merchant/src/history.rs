@@ -51,30 +51,55 @@ const NON_CRAFTABLE_ITEM_CLASSES: &[&str] = &[
     "inscribed ultimatums",
     "pinnacle keys",
     "map fragments",
+    "life flasks",
+    "life flask",
+    "mana flasks",
+    "mana flask",
+    "hybrid flasks",
+    "hybrid flask",
+    "flasks",
+    "flask",
+    "charms",
+    "charm",
+    "relics",
+    "relic",
+    "sanctum relics",
+    "sanctum relic",
+    "traps",
+    "trap",
+    "socketable",
+    "socketables",
 ];
 
-/// Return `true` iff raw PoE2 clipboard text (`Ctrl+C` / `Ctrl+Alt+C`) represents a craftable
-/// equipment/jewel item rather than currency, gems, maps, waystones, tablets, omens, runes, etc.
-pub fn is_craftable_clipboard_item(raw: &str) -> bool {
+/// Return `Some(reason)` when raw PoE2 clipboard text (`Ctrl+C` / `Ctrl+Alt+C`) is non-craftable
+/// (e.g. Flask, Charm, Relic, Currency, Gem, Map, Waystone, Tablet, Omen, Rune, Trap, Socketable),
+/// or `None` when it is a craftable equipment/jewel item.
+pub fn non_craftable_reason(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return false;
+        return Some("Non-craftable item: empty clipboard text".to_string());
     }
     let mut saw_header = false;
+    let mut item_class_raw: Option<String> = None;
     let mut item_class_low: Option<String> = None;
+    let mut rarity_raw: Option<String> = None;
     let mut rarity_low: Option<String> = None;
     for line in trimmed.lines().take(12) {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("Item Class:") {
             saw_header = true;
-            item_class_low = Some(rest.trim().to_ascii_lowercase());
+            let val = rest.trim();
+            item_class_raw = Some(val.to_string());
+            item_class_low = Some(val.to_ascii_lowercase());
         } else if let Some(rest) = t.strip_prefix("Rarity:") {
             saw_header = true;
-            rarity_low = Some(rest.trim().to_ascii_lowercase());
+            let val = rest.trim();
+            rarity_raw = Some(val.to_string());
+            rarity_low = Some(val.to_ascii_lowercase());
         }
     }
     if !saw_header {
-        return false;
+        return Some("Non-craftable item: missing Item Class / Rarity header".to_string());
     }
     if let Some(ref r) = rarity_low
         && matches!(
@@ -82,13 +107,14 @@ pub fn is_craftable_clipboard_item(raw: &str) -> bool {
             "currency" | "gem" | "divination card" | "quest"
         )
     {
-        return false;
+        return Some(format!(
+            "Non-craftable item rarity: {}",
+            rarity_raw.as_deref().unwrap_or(r)
+        ));
     }
-    if let Some(ref cls) = item_class_low {
-        if NON_CRAFTABLE_ITEM_CLASSES.contains(&cls.as_str()) {
-            return false;
-        }
-        if cls.contains("currency")
+    if let Some(ref cls) = item_class_low
+        && (NON_CRAFTABLE_ITEM_CLASSES.contains(&cls.as_str())
+            || cls.contains("currency")
             || cls.contains("waystone")
             || cls.contains("tablet")
             || cls.contains("omen")
@@ -100,11 +126,25 @@ pub fn is_craftable_clipboard_item(raw: &str) -> bool {
             || cls.contains("trial coin")
             || cls.contains("quest")
             || cls.contains("divination")
-        {
-            return false;
-        }
+            || cls.contains("flask")
+            || cls.contains("charm")
+            || cls.contains("relic")
+            || cls.contains("trap")
+            || cls.contains("socketable"))
+    {
+        return Some(format!(
+            "Non-craftable item class: {}",
+            item_class_raw.as_deref().unwrap_or(cls)
+        ));
     }
-    true
+    None
+}
+
+/// Return `true` iff raw PoE2 clipboard text (`Ctrl+C` / `Ctrl+Alt+C`) represents a craftable
+/// equipment/jewel item rather than currency, gems, maps, waystones, tablets, omens, runes,
+/// flasks, charms, relics, traps, or socketables.
+pub fn is_craftable_clipboard_item(raw: &str) -> bool {
+    non_craftable_reason(raw).is_none()
 }
 
 /// One ranked alternative move stored in a Schema v2 [`CraftHistoryRecord`].
@@ -465,12 +505,23 @@ mod tests {
             "Item Class: Expedition Logbooks\nRarity: Rare\nExpedition Logbook",
             "Item Class: Trial Coins\nRarity: Currency\nDjinn Barya",
             "Item Class: Inscribed Ultimatums\nRarity: Currency\nInscribed Ultimatum",
+            "Item Class: Life Flasks\nRarity: Magic\nSaturated Ultimate Life Flask of the Alchemist",
+            "Item Class: Mana Flasks\nRarity: Magic\nAmple Ultimate Mana Flask of Refilling",
+            "Item Class: Charms\nRarity: Magic\nExperimenter's Thawing Charm of the Alchemist",
+            "Item Class: Relics\nRarity: Magic\nHonoured Urn Relic of the Merchant",
+            "Item Class: Sanctum Relics\nRarity: Magic\nUrn Relic",
+            "Item Class: Traps\nRarity: Normal\nSpike Trap",
+            "Item Class: Socketable\nRarity: Currency\nGreater Iron Rune",
             "not even a poe2 item",
         ];
         for raw in &non_craftables {
             assert!(
                 !is_craftable_clipboard_item(raw),
                 "must reject non-craftable clipboard text: {raw}"
+            );
+            assert!(
+                non_craftable_reason(raw).is_some(),
+                "must explain non-craftable rejection: {raw}"
             );
         }
 

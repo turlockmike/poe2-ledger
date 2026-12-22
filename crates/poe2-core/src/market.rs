@@ -407,6 +407,47 @@ impl NinjaClient {
         book
     }
 
+    /// Load the cached `poe.ninja` `PriceBook` for `league` in `0ms` when fresh (`<= max_age_secs`),
+    /// or transparently refresh ONLY the `EXCHANGE_TYPES` categories when the cache is missing or
+    /// stale (`> max_age_secs`). Falls back cleanly to the cached book on any network error.
+    pub fn load_or_refresh_exchange(&self, league: &str, max_age_secs: u64) -> PriceBook {
+        let mut book = self.load_cached_book(league);
+        if !book.by_name.is_empty()
+            && let Some(ts) = book.fetched_at
+        {
+            let age_s = (Utc::now() - ts).num_seconds();
+            if age_s >= 0 && (age_s as u64) <= max_age_secs {
+                return book;
+            }
+        }
+        let safe_league: String = league
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let league_dir = self.cache_dir.join(&safe_league);
+        if std::fs::create_dir_all(&league_dir).is_err() {
+            return book;
+        }
+        let enc_league = url_encode(league);
+        let mut latest_fetched = book.fetched_at;
+        for &cat in EXCHANGE_TYPES {
+            let url = format!(
+                "{}/poe2/api/economy/exchange/current/overview?league={enc_league}&type={cat}",
+                Self::BASE
+            );
+            let cache = league_dir.join(format!("{cat}.json"));
+            if let Ok((body, ts)) = self.get_cached(&url, &cache, false)
+                && book.parse_exchange_json(cat, &body).is_ok()
+            {
+                latest_fetched = Some(latest_fetched.map_or(ts, |prev| prev.max(ts)));
+            }
+        }
+        if !book.by_name.is_empty() {
+            book.fetched_at = latest_fetched;
+        }
+        book
+    }
+
     pub fn fetch_book(&self, league: &str, force_refresh: bool) -> anyhow::Result<PriceBook> {
         let mut book = PriceBook::new(league);
         let safe_league: String = league
