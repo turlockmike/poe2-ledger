@@ -480,25 +480,27 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                         .flex_wrap()
                         .items_center()
                         .gap(px(6.0))
-                        .child(
-                            poe_btn("merch-refresh-live-tabs-btn")
-                                .child(if merch_refreshing {
-                                    "Syncing Tabs..."
-                                } else {
-                                    "Refresh Live Tabs"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.snap.merchant_refreshing {
-                                        return;
-                                    }
-                                    let _ = this.cmd_tx.send(WebCmd::RefreshLiveMerchantTabs);
-                                    this.show_toast(
-                                        "Refreshing live Merchant tabs from Trade2...",
-                                        GOLD,
-                                    );
-                                    cx.notify();
-                                })),
-                        )
+                        .when(sub_tab != MerchantSubTab::CraftStash, |d| {
+                            d.child(
+                                poe_btn("merch-refresh-live-tabs-btn")
+                                    .child(if merch_refreshing {
+                                        "Syncing Tabs..."
+                                    } else {
+                                        "Refresh Live Tabs"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.snap.merchant_refreshing {
+                                            return;
+                                        }
+                                        let _ = this.cmd_tx.send(WebCmd::RefreshLiveMerchantTabs);
+                                        this.show_toast(
+                                            "Refreshing live Merchant tabs from Trade2...",
+                                            GOLD,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             poe_btn("merch-reload")
                                 .child("Reload Files")

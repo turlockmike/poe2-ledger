@@ -4275,6 +4275,12 @@ impl LiveSurfaceValuator {
             _ => 170.0,
         };
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
+        // Far below the stratum's observed ES/DPS support (e.g. bricked 450 ES 3S Body Armour
+        // against a 900+ ES endgame stratum): return `None` so callers fall through to lower-tier
+        // strata or GBDT instead of extrapolating a high-end stratum down into trash territory.
+        if min_es_anchor > 100.0 && proj_es < min_es_anchor * 0.72 {
+            return None;
+        }
         let query_es = proj_es.max(min_es_anchor);
 
         // Binary search to locate neighborhood around `query_es` in O(log n)
@@ -4815,8 +4821,8 @@ impl LiveSurfaceValuator {
             None
         };
 
-        let (mut q_fast, mut q_fair) = if m == 0 {
-            eval_for_m(0)?
+        let pair_opt = if m == 0 {
+            eval_for_m(0)
         } else {
             // Exact live comps for `m` (`+1` or `+2` Minion) OR empirical cross-tier ratio from
             // populated strata (`n >= 3`). When `+1 Minion` (or `+2 Minion`) has <3 live comps
@@ -4827,7 +4833,16 @@ impl LiveSurfaceValuator {
                     .empirical_stratum_ratio(mk(socks, m), mk(socks, 0))
                     .or_else(|| self.empirical_stratum_ratio(mk(alt_sk, m), mk(alt_sk, 0)))?;
                 eval_for_m(0).map(|(f, v)| (f * ratio, v * ratio))
-            })?
+            })
+        };
+
+        let (mut q_fast, mut q_fair) = match pair_opt {
+            Some(pair) => pair,
+            None if m == 0 && is_clean_2s_base && self.clean_base_floor_div > 0.0 => (
+                self.clean_base_floor_div * 0.85,
+                self.clean_base_floor_div,
+            ),
+            None => return None,
         };
 
         if is_clean_2s_base && self.clean_base_floor_div > 0.0 {
@@ -4944,7 +4959,7 @@ impl LiveSurfaceValuator {
             None
         };
 
-        let mut pair = if s.spirit_tier == 2 {
+        let pair_opt = if s.spirit_tier == 2 {
             eval_for_sp(2).or_else(|| {
                 let ratio = self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 1))
                     .or_else(|| self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 0)))?;
@@ -4961,7 +4976,16 @@ impl LiveSurfaceValuator {
                 .or_else(|| eval_for_sp(0))
         } else {
             eval_for_sp(0)
-        }?;
+        };
+
+        let mut pair = match pair_opt {
+            Some(p) => p,
+            None if s.spirit_tier == 0 && is_clean_3s_base && self.clean_base_floor_div > 0.0 => (
+                self.clean_base_floor_div * 0.85,
+                self.clean_base_floor_div,
+            ),
+            None => return None,
+        };
 
         if is_clean_3s_base && self.clean_base_floor_div > 0.0 {
             pair.1 = pair.1.max(self.clean_base_floor_div);
@@ -8878,6 +8902,86 @@ Fractured Item";
         assert!(
             val_sw.eval_state_checked(&st_a3, &meta_sw1).is_none(),
             "unobserved 1S 2H Sword MUST return None (no static 0.50x multiplier!)"
+        );
+    }
+
+    #[test]
+    fn low_es_left_tail_body_armour_returns_none_instead_of_extrapolating_endgame_stratum() {
+        let mk_body = |id: &str, base: &str, socks: u8, es: f64, price: f64, q: u8, src: &str| {
+            let mut l = make_listing(id, es, 0, false, 30.0, price);
+            l.base_type = base.into();
+            l.sockets = socks;
+            l.quality = q;
+            l.source_query = src.into();
+            l
+        };
+        let listings = vec![
+            mk_body("b1", "Enlightened Robe", 3, 940.0, 22.0, 20, "b_es920"),
+            mk_body("b2", "Enlightened Robe", 3, 980.0, 34.0, 20, "b_es920"),
+            mk_body("b3", "Enlightened Robe", 3, 1020.0, 48.0, 20, "b_es920"),
+            mk_body("b4", "Enlightened Robe", 3, 1060.0, 62.0, 20, "b_es1050"),
+            mk_body("v1", "Vile Robe", 3, 210.0, 12.0, 26, "b_3s_q25_base"),
+            mk_body("v2", "Vile Robe", 3, 215.0, 13.0, 26, "b_3s_q25_base"),
+            mk_body("v3", "Vile Robe", 3, 220.0, 14.0, 26, "b_3s_q25_base"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Body Armour (INT)", listings);
+
+        // Bricked 450 ES 3S Enlightened Robe (< 0.72 * 940 = 676.8) MUST return None
+        let enl_es = lookup_base("Enlightened Robe")
+            .map(|b| b.es.round() as i32)
+            .unwrap_or(140);
+        let meta_enlightened = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: enl_es,
+            ilvl: 81,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_bricked = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 4, 50, 45, 0),
+            pack_mod(1, FAM_GOOD_RES, 4, 40, 22, 0),
+        ]);
+        assert!(
+            val.eval_state_checked(&st_bricked, &meta_enlightened).is_none(),
+            "bricked 450 ES 3S Enlightened Robe must return None instead of extrapolating 940+ ES stratum"
+        );
+
+        // Near-anchor ES (>= 0.72 * 940 = 676.8) still evaluates smoothly via near-anchor decay
+        let st_mid = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 125, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 115, 0),
+        ]);
+        assert!(
+            projected_es(&st_mid, &meta_enlightened, false) as f64 >= 680.0,
+            "test fixture st_mid should project >= 680 ES"
+        );
+        assert!(
+            val.eval_state_checked(&st_mid, &meta_enlightened).is_some(),
+            "in-band near-anchor 3S Enlightened Robe must still evaluate on surface"
+        );
+
+        // Clean 3S Q25+ Vile Robe base retains live clean_base_floor_div even with 0 ES mods
+        let meta_vile_clean = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 196,
+            ilvl: 82,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 26,
+            actual_quality: 26,
+            ..ItemMeta::default()
+        };
+        let v_clean = val
+            .eval_state_checked(&CraftState::empty(), &meta_vile_clean)
+            .expect("clean 3S Q26 Vile Robe must retain base floor");
+        assert!(
+            v_clean.1 >= val.clean_base_floor_div() - 0.01,
+            "clean 3S Q26 Vile Robe ({}) must retain clean_base_floor_div ({})",
+            v_clean.1,
+            val.clean_base_floor_div()
         );
     }
 }

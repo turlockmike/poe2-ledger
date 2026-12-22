@@ -199,6 +199,43 @@ impl CraftStashUiState {
             self.selected_tab = None;
             self.selected_item_id = None;
         }
+        if status.league_changed || status.sheet_reloaded || status.done_reloaded {
+            self.reconcile_selection();
+        }
+    }
+
+    /// Reconcile `selected_tab` and `selected_item_id` against the currently loaded sheet so a
+    /// removed/renamed Wisdom tab never leaves the Craft Stash grid blank.
+    pub fn reconcile_selection(&mut self) {
+        let Some(sheet) = self.cache.sheet() else {
+            self.selected_tab = None;
+            self.selected_item_id = None;
+            return;
+        };
+        let tabs = sheet.ordered_tabs();
+        if tabs.is_empty() {
+            self.selected_tab = None;
+            self.selected_item_id = None;
+            return;
+        }
+        let valid_tab = self
+            .selected_tab
+            .as_ref()
+            .is_some_and(|t| tabs.iter().any(|x| x == t));
+        if !valid_tab {
+            self.selected_tab = Some(tabs[0].clone());
+            self.selected_item_id = None;
+            return;
+        }
+        if let Some(ref tab) = self.selected_tab
+            && let Some(ref item_id) = self.selected_item_id
+            && !sheet
+                .items
+                .iter()
+                .any(|it| it.tab == *tab && it.id == *item_id)
+        {
+            self.selected_item_id = None;
+        }
     }
 
     pub fn config(&self) -> Option<&CraftStashConfig> {
@@ -280,6 +317,13 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                             if this.snap.craft_stash_scanning {
                                 return;
                             }
+                            let msg = "Refreshing Craft Stash...".to_string();
+                            this.snap.craft_stash_scanning = true;
+                            this.snap.craft_stash_status = Some(msg.clone());
+                            if let Ok(mut guard) = this.snap_shared.lock() {
+                                guard.craft_stash_scanning = true;
+                                guard.craft_stash_status = Some(msg);
+                            }
                             let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
                             this.show_toast(
                                 "Refreshing Craft Stash (Wisdom tabs) via Trade2 + Craft Solver...",
@@ -295,6 +339,13 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.snap.craft_stash_scanning {
                                 return;
+                            }
+                            let msg = "Force rescanning Craft Stash...".to_string();
+                            this.snap.craft_stash_scanning = true;
+                            this.snap.craft_stash_status = Some(msg.clone());
+                            if let Ok(mut guard) = this.snap_shared.lock() {
+                                guard.craft_stash_scanning = true;
+                                guard.craft_stash_status = Some(msg);
                             }
                             let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: true });
                             this.show_toast(
@@ -1658,5 +1709,54 @@ mod tests {
             effective_undone_junk_ids(&items, &sheet.done_ids, MinCraftCutoff::OneDiv),
             vec!["c_low".to_string(), "c_mid".to_string()]
         );
+    }
+
+    #[test]
+    fn craft_stash_ui_reconciles_ghost_tab_and_stale_item_on_reload() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_gpui_craft_stash_reconcile_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "TestLeague";
+        let sheet_path = poe2_merchant::craft_stash_sheet_path(&dir, league);
+
+        let mut old_item = mk_item("old-1", CraftVerdict::Craft, OrbBucket::Essence, 0.5, 1.5);
+        old_item.tab = "~price 997 wisdom".to_string();
+        let mut keep_item = mk_item("keep-1", CraftVerdict::Sell, OrbBucket::SellAsIs, 1.0, 1.0);
+        keep_item.tab = "~price 999 wisdom".to_string();
+
+        let sheet1 = CraftStashSheet {
+            league: league.to_string(),
+            items: vec![old_item, keep_item.clone()],
+            ..Default::default()
+        };
+        sheet1.save_atomic(&sheet_path).unwrap();
+
+        let mut ui = CraftStashUiState::default();
+        ui.ensure_loaded(&dir, league, 1, true);
+        assert_eq!(ui.selected_tab.as_deref(), Some("~price 997 wisdom"));
+        ui.selected_item_id = Some("old-1".to_string());
+
+        // Reload a new sheet where `~price 997 wisdom` disappeared and only `~price 999 wisdom` remains
+        let sheet2 = CraftStashSheet {
+            league: league.to_string(),
+            items: vec![keep_item],
+            ..Default::default()
+        };
+        sheet2.save_atomic(&sheet_path).unwrap();
+
+        ui.ensure_loaded(&dir, league, 2, false);
+        assert_eq!(
+            ui.selected_tab.as_deref(),
+            Some("~price 999 wisdom"),
+            "disappeared selected_tab must reconcile cleanly to an existing tab"
+        );
+        assert_eq!(
+            ui.selected_item_id, None,
+            "stale selected_item_id from removed tab must be cleared"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

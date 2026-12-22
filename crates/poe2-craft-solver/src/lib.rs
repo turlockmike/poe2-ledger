@@ -618,12 +618,32 @@ impl CraftSolverEngine {
         include_mdp: bool,
         local_pool_cache: &mut HashMap<(String, u8), (ModPools, usize)>,
     ) -> Result<SolveReport, String> {
+        self.solve_item_with_pool_cache_and_valuator(
+            item_text,
+            depth,
+            include_mdp,
+            local_pool_cache,
+            None,
+        )
+    }
+
+    /// Solve a pasted PoE2 item using an immutable `&self` reference, a caller-owned thread-local
+    /// pool cache, and an optional custom [`LeafValuator`] (wrapped in [`SurfaceWithGbdtFallback`],
+    /// matching [`Self::solve_item_with_valuator`] bit-for-bit).
+    pub fn solve_item_with_pool_cache_and_valuator(
+        &self,
+        item_text: &str,
+        depth: u8,
+        include_mdp: bool,
+        local_pool_cache: &mut HashMap<(String, u8), (ModPools, usize)>,
+        valuator: Option<&dyn LeafValuator>,
+    ) -> Result<SolveReport, String> {
         let parsed = parse_poe2_item(item_text, &self.poe2db)?;
         let (root, meta) = state_from_parsed(&parsed);
 
         let cache_key = (parsed.slot_key.clone(), meta.ilvl);
         if let Some((pools, unk_weights)) = self.pool_cache.get(&cache_key) {
-            return self.solve_parsed_with_pools(
+            return self.solve_parsed_with_pools_and_valuator(
                 parsed,
                 root,
                 meta,
@@ -631,12 +651,22 @@ impl CraftSolverEngine {
                 *unk_weights,
                 depth,
                 include_mdp,
+                valuator,
             );
         }
         let (pools, unk_weights) = local_pool_cache
             .entry(cache_key)
             .or_insert_with(|| self.poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl));
-        self.solve_parsed_with_pools(parsed, root, meta, pools, *unk_weights, depth, include_mdp)
+        self.solve_parsed_with_pools_and_valuator(
+            parsed,
+            root,
+            meta,
+            pools,
+            *unk_weights,
+            depth,
+            include_mdp,
+            valuator,
+        )
     }
 
     /// Solve a pasted PoE2 item using a custom pluggable [`LeafValuator`] (e.g. a warm Live Trade2
@@ -716,174 +746,6 @@ impl CraftSolverEngine {
     ) -> Result<SolveReport, String> {
         // Unified depth policy (shared by UI & CLI): caps Normal at 2, auto-bumps 3 -> 4 on full 3P/3S Rare items.
         let eff_depth = recommended_search_depth(&root, &meta, depth);
-        #[inline]
-        fn has_submax_skill_mod(st: &CraftState, meta: &ItemMeta) -> bool {
-            let mut max_m = 0u8;
-            let mut max_sp = 0u8;
-            let mut max_me = 0u8;
-            let mut max_pr = 0u8;
-            for i in 0..(st.len as usize) {
-                let m = st.mods[i];
-                let v = state::mod_val(m) as u8;
-                match state::mod_fam(m) {
-                    state::FAM_MINION => max_m = max_m.max(v),
-                    state::FAM_SPELL_LVL => max_sp = max_sp.max(v),
-                    state::FAM_MELEE_LVL => max_me = max_me.max(v),
-                    state::FAM_PROJ_LVL => max_pr = max_pr.max(v),
-                    _ => {}
-                }
-            }
-            match meta.slot_id {
-                state::SLOT_HELMET => max_m == 1,
-                state::SLOT_AMULET => matches!(max_m.max(max_sp).max(max_me).max(max_pr), 1 | 2),
-                state::SLOT_CROSSBOW | state::SLOT_BOW => matches!(max_pr, 1..=4),
-                state::SLOT_SWORD | state::SLOT_MACE | state::SLOT_QUARTERSTAFF => {
-                    matches!(max_me, 1..=3)
-                }
-                state::SLOT_SCEPTRE => matches!(max_m, 1..=2),
-                state::SLOT_WAND => matches!(max_sp, 1..=3),
-                _ => false,
-            }
-        }
-        struct SurfaceWithGbdtFallback<'a> {
-            primary: &'a dyn LeafValuator,
-            fallback: Option<&'a GbdtBank>,
-            submax_down_scale: f64,
-        }
-        impl<'a> SurfaceWithGbdtFallback<'a> {
-            fn new(
-                primary: &'a dyn LeafValuator,
-                fallback: Option<&'a GbdtBank>,
-                root: &CraftState,
-                meta: &ItemMeta,
-            ) -> Self {
-                let mut submax_down_scale = 1.0f64;
-                if !root.is_normal() && !root.is_magic() {
-                    // Compute the local LiveSurface / GBDT downward scale anchor ONCE at root so
-                    // leaving Live Surface onto an unobserved sub-max skill tier (e.g. Helmet +1
-                    // Minion via Essence of Hysteria, Amulet +1/+2 Skill, Crossbow +3/+4 Proj)
-                    // stays on Live Surface's price scale with ZERO per-leaf overhead. Top-tier
-                    // skills (+5 Melee 2H Sword, +4 Minion Sceptre) and high-end OOD items (522 ES
-                    // Focus, 50% Catalyst Ring) pass through to raw GBDT completely untouched.
-                    let anchor_st = if primary.eval_state_checked(root, meta).is_some() {
-                        Some(*root)
-                    } else if has_submax_skill_mod(root, meta) {
-                        let mut kept = [0u64; 12];
-                        let mut n_kept = 0usize;
-                        for i in 0..(root.len as usize) {
-                            let m = root.mods[i];
-                            if !matches!(
-                                state::mod_fam(m),
-                                state::FAM_MINION
-                                    | state::FAM_SPELL_LVL
-                                    | state::FAM_MELEE_LVL
-                                    | state::FAM_PROJ_LVL
-                            ) {
-                                kept[n_kept] = m;
-                                n_kept += 1;
-                            }
-                        }
-                        Some(CraftState::from_slice(&kept[..n_kept]).with_rarity(root.rarity))
-                    } else {
-                        None
-                    };
-                    if let Some(st0) = anchor_st
-                        && let Some((_, s0_fair)) = primary.eval_state_checked(&st0, meta)
-                    {
-                        let (_, g0_fair) = eval_gbdt(&st0, meta, fallback);
-                        if g0_fair > 0.05 && s0_fair < g0_fair {
-                            submax_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.05, 1.0);
-                        }
-                    }
-                }
-                Self {
-                    primary,
-                    fallback,
-                    submax_down_scale,
-                }
-            }
-            #[inline]
-            fn scale_fallback(
-                &self,
-                st: &CraftState,
-                meta: &ItemMeta,
-                g30: f64,
-                g50: f64,
-            ) -> (f64, f64) {
-                if self.submax_down_scale < 1.0
-                    && !st.is_normal()
-                    && !st.is_magic()
-                    && has_submax_skill_mod(st, meta)
-                {
-                    let s = self.submax_down_scale;
-                    (
-                        ((g30 * s) * 100.0).round() * 0.01,
-                        ((g50 * s) * 100.0).round() * 0.01,
-                    )
-                } else {
-                    (g30, g50)
-                }
-            }
-        }
-        impl LeafValuator for SurfaceWithGbdtFallback<'_> {
-            #[inline]
-            fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-                self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
-                    let (g30, g50) = eval_gbdt(st, meta, self.fallback);
-                    self.scale_fallback(st, meta, g30, g50)
-                })
-            }
-            #[inline]
-            fn eval_state_with_features(
-                &self,
-                st: &CraftState,
-                meta: &ItemMeta,
-                x: &[f64; gbdt::MAX_SLOT_FEATURES],
-                len: usize,
-            ) -> (f64, f64) {
-                self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
-                    let (g30, g50) = state::GbdtValuator(self.fallback)
-                        .eval_state_with_features(st, meta, x, len);
-                    self.scale_fallback(st, meta, g30, g50)
-                })
-            }
-            #[inline]
-            fn eval_q50_with_features(
-                &self,
-                st: &CraftState,
-                meta: &ItemMeta,
-                x: &[f64; gbdt::MAX_SLOT_FEATURES],
-                len: usize,
-            ) -> f64 {
-                self.primary
-                    .eval_state_checked(st, meta)
-                    .map(|(_, q50)| q50)
-                    .unwrap_or_else(|| {
-                        let g50 = state::GbdtValuator(self.fallback)
-                            .eval_q50_with_features(st, meta, x, len);
-                        self.scale_fallback(st, meta, g50, g50).1
-                    })
-            }
-            #[inline]
-            fn eval_state_checked(
-                &self,
-                st: &CraftState,
-                meta: &ItemMeta,
-            ) -> Option<(f64, f64)> {
-                Some(self.eval_state(st, meta))
-            }
-            #[inline]
-            fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
-                self.primary.base_floor_d(st, meta)
-            }
-            #[inline]
-            fn uses_flags_in_eval(&self) -> bool {
-                self.primary.uses_flags_in_eval()
-            }
-            fn label(&self) -> &str {
-                self.primary.label()
-            }
-        }
         let exp = match custom_valuator {
             Some(val) => {
                 let wrapped = SurfaceWithGbdtFallback::new(val, self.bank.as_ref(), &root, &meta);
@@ -1056,5 +918,327 @@ impl CraftSolverEngine {
             ranked_lines,
             mdp,
         })
+    }
+}
+
+#[inline]
+fn has_submax_skill_mod(st: &CraftState, meta: &ItemMeta) -> bool {
+    let mut max_m = 0u8;
+    let mut max_sp = 0u8;
+    let mut max_me = 0u8;
+    let mut max_pr = 0u8;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        let v = state::mod_val(m) as u8;
+        match state::mod_fam(m) {
+            state::FAM_MINION => max_m = max_m.max(v),
+            state::FAM_SPELL_LVL => max_sp = max_sp.max(v),
+            state::FAM_MELEE_LVL => max_me = max_me.max(v),
+            state::FAM_PROJ_LVL => max_pr = max_pr.max(v),
+            _ => {}
+        }
+    }
+    match meta.slot_id {
+        state::SLOT_HELMET => max_m == 1,
+        state::SLOT_AMULET => matches!(max_m.max(max_sp).max(max_me).max(max_pr), 1 | 2),
+        state::SLOT_CROSSBOW | state::SLOT_BOW => matches!(max_pr, 1..=4),
+        state::SLOT_SWORD | state::SLOT_MACE | state::SLOT_QUARTERSTAFF => {
+            matches!(max_me, 1..=3)
+        }
+        state::SLOT_SCEPTRE => matches!(max_m, 1..=2),
+        state::SLOT_WAND => matches!(max_sp, 1..=3),
+        _ => false,
+    }
+}
+
+/// Wraps a primary [`LeafValuator`] (e.g. a Live Trade2 Slot Surface) with a continuous fallback
+/// to the offline GBDT bank so stepping across an observed surface boundary never produces a
+/// discontinuous phantom jump to an uncalibrated raw GBDT price.
+pub(crate) struct SurfaceWithGbdtFallback<'a> {
+    primary: &'a dyn LeafValuator,
+    fallback: Option<&'a GbdtBank>,
+    root_down_scale: f64,
+    apply_to_all_fallbacks: bool,
+}
+
+impl<'a> SurfaceWithGbdtFallback<'a> {
+    pub(crate) fn new(
+        primary: &'a dyn LeafValuator,
+        fallback: Option<&'a GbdtBank>,
+        root: &CraftState,
+        meta: &ItemMeta,
+    ) -> Self {
+        let mut root_down_scale = 1.0f64;
+        let mut apply_to_all_fallbacks = false;
+        if !root.is_normal() && !root.is_magic() {
+            // Compute the local LiveSurface / GBDT downward scale anchor ONCE at root:
+            // - When root IS inside the Live Surface (`Some((_, s0_fair))`), anchor ALL fallback
+            //   children continuously onto Live Surface's price scale (`apply_to_all_fallbacks = true`)
+            //   so stepping 1 point across a surface boundary (e.g. Ring `eff_res > max_res + 25`)
+            //   cannot jump from `0.00d` to raw `6.60d` GBDT, while preserving genuine endgame
+            //   scaling whenever `s0_fair ≈ g0_fair`.
+            // - When root is already OOD (`None`), leave raw GBDT completely untouched (`1.0`),
+            //   EXCEPT on sub-max skill roots (`+1 Minion` Helmet, `+1/+2` Amulet, etc.) where we
+            //   anchor against the skill-stripped root for sub-max fallback leaves.
+            if let Some((_, s0_fair)) = primary.eval_state_checked(root, meta) {
+                let (_, g0_fair) = eval_gbdt(root, meta, fallback);
+                if g0_fair > 0.05 && s0_fair < g0_fair {
+                    root_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.005, 1.0);
+                    apply_to_all_fallbacks = true;
+                }
+            } else if has_submax_skill_mod(root, meta) {
+                let mut kept = [0u64; 12];
+                let mut n_kept = 0usize;
+                for i in 0..(root.len as usize) {
+                    let m = root.mods[i];
+                    if !matches!(
+                        state::mod_fam(m),
+                        state::FAM_MINION
+                            | state::FAM_SPELL_LVL
+                            | state::FAM_MELEE_LVL
+                            | state::FAM_PROJ_LVL
+                    ) {
+                        kept[n_kept] = m;
+                        n_kept += 1;
+                    }
+                }
+                let st0 = CraftState::from_slice(&kept[..n_kept]).with_rarity(root.rarity);
+                if let Some((_, s0_fair)) = primary.eval_state_checked(&st0, meta) {
+                    let (_, g0_fair) = eval_gbdt(&st0, meta, fallback);
+                    if g0_fair > 0.05 && s0_fair < g0_fair {
+                        root_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.05, 1.0);
+                    }
+                }
+            }
+        }
+        Self {
+            primary,
+            fallback,
+            root_down_scale,
+            apply_to_all_fallbacks,
+        }
+    }
+
+    #[inline]
+    fn scale_fallback(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        g30: f64,
+        g50: f64,
+    ) -> (f64, f64) {
+        if self.root_down_scale < 1.0
+            && !st.is_normal()
+            && !st.is_magic()
+            && (self.apply_to_all_fallbacks || has_submax_skill_mod(st, meta))
+        {
+            let s = self.root_down_scale;
+            (
+                ((g30 * s) * 100.0).round() * 0.01,
+                ((g50 * s) * 100.0).round() * 0.01,
+            )
+        } else {
+            (g30, g50)
+        }
+    }
+}
+
+impl LeafValuator for SurfaceWithGbdtFallback<'_> {
+    #[inline]
+    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+        self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
+            let (g30, g50) = eval_gbdt(st, meta, self.fallback);
+            self.scale_fallback(st, meta, g30, g50)
+        })
+    }
+
+    #[inline]
+    fn eval_state_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        x: &[f64; gbdt::MAX_SLOT_FEATURES],
+        len: usize,
+    ) -> (f64, f64) {
+        self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
+            let (g30, g50) = state::GbdtValuator(self.fallback)
+                .eval_state_with_features(st, meta, x, len);
+            self.scale_fallback(st, meta, g30, g50)
+        })
+    }
+
+    #[inline]
+    fn eval_q50_with_features(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        x: &[f64; gbdt::MAX_SLOT_FEATURES],
+        len: usize,
+    ) -> f64 {
+        self.primary
+            .eval_state_checked(st, meta)
+            .map(|(_, q50)| q50)
+            .unwrap_or_else(|| {
+                let g50 = state::GbdtValuator(self.fallback)
+                    .eval_q50_with_features(st, meta, x, len);
+                self.scale_fallback(st, meta, g50, g50).1
+            })
+    }
+
+    #[inline]
+    fn eval_state_checked(&self, st: &CraftState, meta: &ItemMeta) -> Option<(f64, f64)> {
+        Some(self.eval_state(st, meta))
+    }
+
+    #[inline]
+    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
+        self.primary.base_floor_d(st, meta)
+    }
+
+    #[inline]
+    fn uses_flags_in_eval(&self) -> bool {
+        self.primary.uses_flags_in_eval()
+    }
+
+    fn label(&self) -> &str {
+        self.primary.label()
+    }
+}
+
+#[cfg(test)]
+mod fallback_handoff_tests {
+    use super::*;
+
+    struct BoundaryRingSurface {
+        in_surface_val: (f64, f64),
+        max_mods_in_surface: u8,
+    }
+
+    impl LeafValuator for BoundaryRingSurface {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            self.eval_state_checked(st, meta).unwrap_or((0.0, 0.0))
+        }
+
+        fn eval_state_checked(&self, st: &CraftState, _meta: &ItemMeta) -> Option<(f64, f64)> {
+            if st.len <= self.max_mods_in_surface {
+                Some(self.in_surface_val)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_surface_handoff_eliminates_trash_cliff_and_preserves_endgame_scaling() {
+        let meta = ItemMeta {
+            slot_id: state::SLOT_RING,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        // Craft a Rare Ring with 3 good mods (root) and a 4-mod child that steps outside surface
+        let root_mods = [
+            state::pack_mod(0, state::FAM_GOOD_LIFE, 1, 82, 70, 0),
+            state::pack_mod(1, state::FAM_GOOD_RES_T1, 1, 82, 45, 0),
+            state::pack_mod(1, state::FAM_GOOD_CHAOS_RES, 1, 82, 25, 0),
+        ];
+        let child_mods = [
+            root_mods[0],
+            root_mods[1],
+            root_mods[2],
+            state::pack_mod(1, state::FAM_GOOD_RES_T1, 1, 82, 45, 0),
+        ];
+        let root = CraftState::from_slice(&root_mods).with_rarity(RARITY_RARE);
+        let child = CraftState::from_slice(&child_mods).with_rarity(RARITY_RARE);
+
+        // Build a synthetic Ring GBDT that predicts ~6.60d on root and ~7.10d on 4-mod child
+        let x_root = build_feature_vec(&root, &meta);
+        let x_child = build_feature_vec(&child, &meta);
+        let split_feat = (0..x_root.len())
+            .find(|&i| (x_child[i] - x_root[i]).abs() > 1e-6)
+            .expect("root and child features must differ");
+        let thr = 0.5 * (x_root[split_feat] + x_child[split_feat]);
+        let nodes = vec![
+            gbdt::TreeNode {
+                val_or_thr: thr,
+                left: 1,
+                right: 2,
+                is_leaf: 0,
+                feat: split_feat as u16,
+            },
+            gbdt::TreeNode {
+                val_or_thr: 0.0,
+                left: 0,
+                right: 0,
+                is_leaf: 1,
+                feat: 0,
+            },
+            gbdt::TreeNode {
+                val_or_thr: 0.08,
+                left: 0,
+                right: 0,
+                is_leaf: 1,
+                feat: 0,
+            },
+        ];
+        let single = gbdt::SingleGbdt {
+            baseline: 2.02, // exp(2.02) - 1 ≈ 6.54d
+            tree_offsets: vec![0],
+            compact_nodes: gbdt::SingleGbdt::build_compact_nodes(&nodes),
+            nodes,
+        };
+        let mut slots = vec![None; MAX_SLOTS];
+        slots[state::SLOT_RING as usize] = Some(gbdt::SlotGbdt {
+            n_features: N_BASE_FEATURES,
+            feature_names: Vec::new(),
+            q25: single.clone(),
+            q50: single,
+            knn: None,
+        });
+        let bank = GbdtBank {
+            slots,
+            n_features: N_BASE_FEATURES,
+        };
+
+        let (_, g_root) = eval_gbdt(&root, &meta, Some(&bank));
+        let (_, g_child) = eval_gbdt(&child, &meta, Some(&bank));
+        assert!(g_root > 5.0, "synthetic GBDT root should be > 5.0d, got {g_root}");
+        assert!(g_child > g_root, "child GBDT ({g_child}) should exceed root ({g_root})");
+
+        // Case 1: Trash Ring on-surface (0.00d) stepping 1 mod outside surface must NOT jump to raw 6.60d GBDT
+        let trash_surface = BoundaryRingSurface {
+            in_surface_val: (0.0, 0.0),
+            max_mods_in_surface: 3,
+        };
+        let wrapped_trash = SurfaceWithGbdtFallback::new(&trash_surface, Some(&bank), &root, &meta);
+        assert!(wrapped_trash.apply_to_all_fallbacks);
+        assert!((wrapped_trash.root_down_scale - 0.005).abs() < 1e-6);
+        let (_, v_root_trash) = wrapped_trash.eval_state(&root, &meta);
+        let (_, v_child_trash) = wrapped_trash.eval_state(&child, &meta);
+        assert_eq!(v_root_trash, 0.0);
+        assert!(
+            v_child_trash < 0.10,
+            "crossing surface boundary from 0.00d root must stay continuous (<0.10d), got {v_child_trash} vs raw {g_child}"
+        );
+
+        // Case 2: On-surface Ring priced close to GBDT (`s0 ≈ g0`) preserves genuine endgame scaling
+        let fair_surface = BoundaryRingSurface {
+            in_surface_val: (g_root * 0.85, g_root * 0.90),
+            max_mods_in_surface: 3,
+        };
+        let wrapped_fair = SurfaceWithGbdtFallback::new(&fair_surface, Some(&bank), &root, &meta);
+        let (_, v_child_fair) = wrapped_fair.eval_state(&child, &meta);
+        assert!(
+            v_child_fair >= g_child * 0.80,
+            "when s0 ≈ g0, endgame fallback scaling must be preserved: got {v_child_fair} vs raw {g_child}"
+        );
+
+        // Case 3: Root already OOD (`None` at root) passes through raw GBDT completely untouched (`scale = 1.0`)
+        let ood_surface = BoundaryRingSurface {
+            in_surface_val: (0.0, 0.0),
+            max_mods_in_surface: 1,
+        };
+        let wrapped_ood = SurfaceWithGbdtFallback::new(&ood_surface, Some(&bank), &root, &meta);
+        assert_eq!(wrapped_ood.root_down_scale, 1.0);
+        assert_eq!(wrapped_ood.eval_state(&child, &meta).1, g_child);
     }
 }

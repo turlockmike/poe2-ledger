@@ -1012,11 +1012,13 @@ impl TradeClient {
         self.fetch_account_buyout_stash_cached(league, account, currency, prices, &mut cache)
     }
 
-    /// Cache-aware Trade2 public buyout stash fetcher.
+    /// Cache-aware Trade2 public buyout stash fetcher with automatic 100+ item pagination.
     ///
-    /// Reuses any listing ID already present in `cache` (Trade2 listing IDs change whenever
-    /// an item's mods, position, or price change), so re-scanning a tab after crafting a few
-    /// items only sends `/api/trade2/fetch` for new/changed IDs.
+    /// Queries `/api/trade2/search/poe2/{league}` for each exact buyout price. When Trade2 reports
+    /// `total > result.len()` (its 100-ID per-search cap), automatically fans out across rarity
+    /// buckets (`normal`, `magic`, `rare`, `unique`) and, if any rarity bucket still exceeds 100
+    /// items, recursively splits by `ilvl` (`1..=100` at midpoint) until every listing ID is
+    /// collected. Reuses any listing ID already present in `cache` to skip `/api/trade2/fetch`.
     pub fn fetch_account_buyout_stash_cached(
         &self,
         league: &str,
@@ -1025,8 +1027,7 @@ impl TradeClient {
         prices: &[u32],
         cache: &mut HashMap<String, TradeStashEntry>,
     ) -> anyhow::Result<Vec<TradeStashEntry>> {
-        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
-        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
+        const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
 
         let acct = account.trim();
         if acct.is_empty() {
@@ -1050,63 +1051,151 @@ impl TradeClient {
         let mut out: Vec<TradeStashEntry> = Vec::new();
 
         for &price in prices {
-            let query_body = serde_json::json!({
-                "query": {
-                    "status": { "option": "any" },
-                    "filters": {
-                        "trade_filters": {
-                            "filters": {
-                                "account": { "input": acct },
-                                "price": {
-                                    "option": curr,
-                                    "min": price,
-                                    "max": price
-                                }
-                            }
-                        }
-                    }
-                },
-                "sort": { "price": "asc" }
-            });
+            let mut price_seen: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let unfiltered = build_buyout_search_query(acct, curr, price, None, None);
+            let (total, returned_len) = self.fetch_buyout_query_batch(
+                &search_url,
+                &unfiltered,
+                &mut seen_ids,
+                &mut price_seen,
+                cache,
+                &mut out,
+            )?;
 
-            let sjson = self.post_search_with_backoff(&search_url, &query_body, BATCH_MAX_WAIT)?;
-            let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let mut missing_ids: Vec<String> = Vec::new();
-            if let Some(arr) = sjson.get("result").and_then(|v| v.as_array()) {
-                for id in arr.iter().filter_map(|v| v.as_str()) {
-                    if !seen_ids.insert(id.to_string()) {
-                        continue;
+            if total > returned_len {
+                for rarity in RARITIES {
+                    if total < 10_000 && price_seen.len() >= total {
+                        break;
                     }
-                    if let Some(hit) = cache.get(id) {
-                        out.push(hit.clone());
-                    } else {
-                        missing_ids.push(id.to_string());
+                    let rarity_query =
+                        build_buyout_search_query(acct, curr, price, Some(rarity), None);
+                    let (r_total, r_ret) = self.fetch_buyout_query_batch(
+                        &search_url,
+                        &rarity_query,
+                        &mut seen_ids,
+                        &mut price_seen,
+                        cache,
+                        &mut out,
+                    )?;
+                    if r_total > r_ret {
+                        self.fetch_buyout_ilvl_split(
+                            &search_url,
+                            acct,
+                            curr,
+                            price,
+                            rarity,
+                            1,
+                            100,
+                            &mut seen_ids,
+                            &mut price_seen,
+                            cache,
+                            &mut out,
+                        )?;
                     }
                 }
-            }
-
-            for chunk in missing_ids.chunks(10) {
-                let fetch_url = format!(
-                    "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
-                    Self::BASE,
-                    chunk.join(",")
-                );
-                let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
-                if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
-                    for entry in res {
-                        if let Some(parsed) = parse_trade2_stash_entry(entry) {
-                            cache.insert(parsed.id.clone(), parsed.clone());
-                            out.push(parsed);
-                        }
-                    }
-                }
-                std::thread::sleep(MIN_FETCH_PACE);
             }
         }
 
         Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_buyout_ilvl_split(
+        &self,
+        search_url: &str,
+        account: &str,
+        currency: &str,
+        price: u32,
+        rarity: &str,
+        lo: u8,
+        hi: u8,
+        seen_ids: &mut std::collections::HashSet<String>,
+        price_seen: &mut std::collections::HashSet<String>,
+        cache: &mut HashMap<String, TradeStashEntry>,
+        out: &mut Vec<TradeStashEntry>,
+    ) -> anyhow::Result<()> {
+        let query_body =
+            build_buyout_search_query(account, currency, price, Some(rarity), Some((lo, hi)));
+        let (total, returned_len) = self.fetch_buyout_query_batch(
+            search_url,
+            &query_body,
+            seen_ids,
+            price_seen,
+            cache,
+            out,
+        )?;
+        if total > returned_len
+            && let Some(((l1, h1), (l2, h2))) = split_ilvl_range(lo, hi)
+        {
+            self.fetch_buyout_ilvl_split(
+                search_url, account, currency, price, rarity, l1, h1, seen_ids, price_seen, cache,
+                out,
+            )?;
+            self.fetch_buyout_ilvl_split(
+                search_url, account, currency, price, rarity, l2, h2, seen_ids, price_seen, cache,
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn fetch_buyout_query_batch(
+        &self,
+        search_url: &str,
+        query_body: &serde_json::Value,
+        seen_ids: &mut std::collections::HashSet<String>,
+        price_seen: &mut std::collections::HashSet<String>,
+        cache: &mut HashMap<String, TradeStashEntry>,
+        out: &mut Vec<TradeStashEntry>,
+    ) -> anyhow::Result<(usize, usize)> {
+        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
+        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
+
+        let sjson = self.post_search_with_backoff(search_url, query_body, BATCH_MAX_WAIT)?;
+        let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
+            return Ok((0, 0));
+        };
+        let total = sjson.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let ids: Vec<&str> = sjson
+            .get("result")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let returned_len = ids.len();
+
+        let mut missing_ids: Vec<String> = Vec::new();
+        for id in ids {
+            price_seen.insert(id.to_string());
+            if !seen_ids.insert(id.to_string()) {
+                continue;
+            }
+            if let Some(hit) = cache.get(id) {
+                out.push(hit.clone());
+            } else {
+                missing_ids.push(id.to_string());
+            }
+        }
+
+        for chunk in missing_ids.chunks(10) {
+            let fetch_url = format!(
+                "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
+                Self::BASE,
+                chunk.join(",")
+            );
+            let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
+            if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
+                for entry in res {
+                    if let Some(parsed) = parse_trade2_stash_entry(entry) {
+                        cache.insert(parsed.id.clone(), parsed.clone());
+                        out.push(parsed);
+                    }
+                }
+            }
+            std::thread::sleep(MIN_FETCH_PACE);
+        }
+
+        Ok((total, returned_len))
     }
 
     /// Fetch all instant-buyout (`status: securable`) Merchant Tab listings for `account` in
@@ -2118,6 +2207,72 @@ pub fn parse_trade2_stash_entry(entry: &serde_json::Value) -> Option<TradeStashE
     })
 }
 
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's exact-buyout
+/// stash listings (e.g. Wisdom-priced Craft Stash tabs), optionally filtered by rarity
+/// (`normal`/`magic`/`rare`/`unique`) and inclusive `ilvl` range (`(min, max)`).
+pub fn build_buyout_search_query(
+    account: &str,
+    currency: &str,
+    price: u32,
+    rarity_opt: Option<&str>,
+    ilvl_range: Option<(u8, u8)>,
+) -> serde_json::Value {
+    let mut filters = serde_json::Map::new();
+    filters.insert(
+        "trade_filters".to_string(),
+        serde_json::json!({
+            "filters": {
+                "account": { "input": account.trim() },
+                "price": {
+                    "option": currency.trim(),
+                    "min": price,
+                    "max": price
+                }
+            }
+        }),
+    );
+    if let Some(rarity) = rarity_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        filters.insert(
+            "type_filters".to_string(),
+            serde_json::json!({
+                "filters": {
+                    "rarity": { "option": rarity }
+                }
+            }),
+        );
+    }
+    if let Some((lo, hi)) = ilvl_range {
+        filters.insert(
+            "misc_filters".to_string(),
+            serde_json::json!({
+                "filters": {
+                    "ilvl": {
+                        "min": lo,
+                        "max": hi
+                    }
+                }
+            }),
+        );
+    }
+    serde_json::json!({
+        "query": {
+            "status": { "option": "any" },
+            "filters": serde_json::Value::Object(filters)
+        },
+        "sort": { "price": "asc" }
+    })
+}
+
+/// Split an inclusive `[lo, hi]` item-level range at midpoint into two disjoint sub-ranges
+/// `[lo, mid]` and `[mid + 1, hi]`. Returns `None` when `lo >= hi` to terminate pagination cleanly.
+pub fn split_ilvl_range(lo: u8, hi: u8) -> Option<((u8, u8), (u8, u8))> {
+    if lo >= hi {
+        return None;
+    }
+    let mid = lo + (hi - lo) / 2;
+    Some(((lo, mid), (mid + 1, hi)))
+}
+
 /// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's instant-buyout
 /// (`status: securable`) Merchant Tab listings, optionally scoped to a currency floor band.
 pub fn build_merchant_search_query(
@@ -2682,5 +2837,66 @@ mod rate_state_tests {
         // Verify stale cached fractured text without any `(fractured)` or `{ Fractured` tag is flagged
         let stale_frac = "Item Class: Helmets\nRarity: Rare\nAgony Dome\nAncestral Tiara\n--------\nItem Level: 82\n--------\n+2 to Level of all Minion Skills\n--------\nFractured Item";
         assert!(poe2_merchant::is_corrupted_item_text(stale_frac));
+    }
+
+    #[test]
+    fn buyout_search_query_builds_unfiltered_rarity_and_ilvl_pagination_queries() {
+        let unfiltered = build_buyout_search_query("TestExile#1234", "wisdom", 999, None, None);
+        assert_eq!(unfiltered["query"]["status"]["option"], "any");
+        assert_eq!(
+            unfiltered["query"]["filters"]["trade_filters"]["filters"]["account"]["input"],
+            "TestExile#1234"
+        );
+        assert_eq!(
+            unfiltered["query"]["filters"]["trade_filters"]["filters"]["price"]["option"],
+            "wisdom"
+        );
+        assert_eq!(
+            unfiltered["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+            999
+        );
+        assert_eq!(
+            unfiltered["query"]["filters"]["trade_filters"]["filters"]["price"]["max"],
+            999
+        );
+        assert!(unfiltered["query"]["filters"].get("type_filters").is_none());
+        assert!(unfiltered["query"]["filters"].get("misc_filters").is_none());
+        assert_eq!(unfiltered["sort"]["price"], "asc");
+
+        let rare_only =
+            build_buyout_search_query("TestExile#1234", "wisdom", 999, Some("rare"), None);
+        assert_eq!(
+            rare_only["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "rare"
+        );
+        assert!(rare_only["query"]["filters"].get("misc_filters").is_none());
+
+        let rare_ilvl = build_buyout_search_query(
+            "TestExile#1234",
+            "wisdom",
+            999,
+            Some("rare"),
+            Some((51, 100)),
+        );
+        assert_eq!(
+            rare_ilvl["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "rare"
+        );
+        assert_eq!(
+            rare_ilvl["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
+            51
+        );
+        assert_eq!(
+            rare_ilvl["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["max"],
+            100
+        );
+    }
+
+    #[test]
+    fn split_ilvl_range_partitions_cleanly_and_terminates_at_singleton() {
+        assert_eq!(split_ilvl_range(1, 100), Some(((1, 50), (51, 100))));
+        assert_eq!(split_ilvl_range(80, 81), Some(((80, 80), (81, 81))));
+        assert_eq!(split_ilvl_range(82, 82), None);
+        assert_eq!(split_ilvl_range(90, 80), None);
     }
 }

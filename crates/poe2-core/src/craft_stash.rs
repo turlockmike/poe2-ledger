@@ -8,7 +8,11 @@ use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport, SolverPrices};
+use poe2_craft_solver::{CraftSolverEngine, LeafValuator, ModPools, SolveReport, SolverPrices};
+use poe2_merchant::live_surface::{
+    LiveSurfaceValuator, SUPPORTED_SURFACE_SLOTS, load_live_surface,
+};
+use poe2_merchant::paths::live_surface_path;
 use poe2_merchant::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
     CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
@@ -311,6 +315,29 @@ pub fn evaluate_trade_stash_entries(
     engine: &CraftSolverEngine,
     existing_items: Option<&HashMap<String, CraftStashItem>>,
 ) -> CraftStashSheet {
+    let empty_surfaces: HashMap<String, LiveSurfaceValuator> = HashMap::new();
+    evaluate_trade_stash_entries_with_surfaces(
+        entries,
+        league,
+        account,
+        grid_override,
+        engine,
+        existing_items,
+        &empty_surfaces,
+    )
+}
+
+/// Evaluate fetched [`TradeStashEntry`] items using preloaded per-slot [`LiveSurfaceValuator`]s
+/// (matching `pcb advise`, Craft Lab, and live `Ctrl+C` HUD valuation parity).
+pub fn evaluate_trade_stash_entries_with_surfaces(
+    entries: Vec<TradeStashEntry>,
+    league: &str,
+    account: &str,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    existing_items: Option<&HashMap<String, CraftStashItem>>,
+    surfaces: &HashMap<String, LiveSurfaceValuator>,
+) -> CraftStashSheet {
     let cpd = engine.prices().cpd;
     let total_entries = entries.len();
     let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
@@ -366,13 +393,31 @@ pub fn evaluate_trade_stash_entries(
         let depth = 2u8;
         let include_mdp = false;
 
+        let solve_one =
+            |text: &str, local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
+                let surface_val: Option<&dyn LeafValuator> = if surfaces.is_empty() {
+                    None
+                } else {
+                    engine
+                        .parse_item(text)
+                        .ok()
+                        .and_then(|p| surfaces.get(&p.slot_key))
+                        .map(|v| v as &dyn LeafValuator)
+                };
+                engine.solve_item_with_pool_cache_and_valuator(
+                    text,
+                    depth,
+                    include_mdp,
+                    local_pools,
+                    surface_val,
+                )
+            };
+
         let solved_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
             let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
             unsolved_groups
                 .iter()
-                .map(|&(text, _)| {
-                    engine.solve_item_with_pool_cache(text, depth, include_mdp, &mut local_pools)
-                })
+                .map(|&(text, _)| solve_one(text, &mut local_pools))
                 .collect()
         } else {
             let next_work = AtomicUsize::new(0);
@@ -385,6 +430,7 @@ pub fn evaluate_trade_stash_entries(
                         .map(|_| {
                             let next_ref = &next_work;
                             let done_ref = &completed;
+                            let solve_ref = &solve_one;
                             s.spawn(move || {
                                 let mut local_pools: HashMap<(String, u8), (ModPools, usize)> =
                                     HashMap::new();
@@ -395,12 +441,7 @@ pub fn evaluate_trade_stash_entries(
                                         break;
                                     }
                                     let text = groups_slice[g_idx].0;
-                                    let rep = engine.solve_item_with_pool_cache(
-                                        text,
-                                        depth,
-                                        include_mdp,
-                                        &mut local_pools,
-                                    );
+                                    let rep = solve_ref(text, &mut local_pools);
                                     batch.push((g_idx, rep));
 
                                     let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
@@ -637,21 +678,31 @@ pub fn run_craft_stash_scan(
     let book = ninja.load_cached_book(&opts.league);
     engine.set_prices(solver_prices_from_book(&book));
 
+    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+    let (surfaces, newest_surface_mtime) = load_league_live_surfaces(&league_dir);
+    if !surfaces.is_empty() {
+        eprintln!(
+            "[craft-stash] loaded {} live Trade2 slot surfaces for parity valuation",
+            surfaces.len()
+        );
+    }
+
     let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
     let existing_items: Option<HashMap<String, CraftStashItem>> =
         if !opts.from_cache_only && !opts.force_rescan {
-            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref())
+            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref(), newest_surface_mtime)
         } else {
             None
         };
 
-    let mut sheet = evaluate_trade_stash_entries(
+    let mut sheet = evaluate_trade_stash_entries_with_surfaces(
         entries,
         &opts.league,
         &cfg.account,
         &cfg.grid_override,
         &engine,
         existing_items.as_ref(),
+        &surfaces,
     );
 
     sheet
@@ -666,20 +717,51 @@ pub fn run_craft_stash_scan(
     Ok(sheet)
 }
 
+/// Preload all available `live_surface_<slot>.json` valuators in `league_dir` across every
+/// supported slot (plus `"Ruby Jewel"` and `"Emerald Jewel"`), returning both the slot-keyed
+/// valuator map and the newest file `mtime` across all loaded surfaces.
+pub fn load_league_live_surfaces(
+    league_dir: &Path,
+) -> (HashMap<String, LiveSurfaceValuator>, Option<SystemTime>) {
+    let mut surfaces = HashMap::new();
+    let mut newest_mtime: Option<SystemTime> = None;
+    for &slot_key in SUPPORTED_SURFACE_SLOTS
+        .iter()
+        .chain(["Ruby Jewel", "Emerald Jewel"].iter())
+    {
+        let path = live_surface_path(league_dir, slot_key);
+        if path.is_file()
+            && let Some(surf) = load_live_surface(&path)
+        {
+            if let Some(mt) = path_mtime(&path) {
+                newest_mtime = Some(newest_mtime.map_or(mt, |prev| prev.max(mt)));
+            }
+            surfaces.insert(slot_key.to_string(), LiveSurfaceValuator::from_surface(surf));
+        }
+    }
+    (surfaces, newest_mtime)
+}
+
 fn path_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// Load existing `craft_stash_sheet.json` items for incremental reuse only when `eval_trees_1_0.bin`
-/// has not been updated since the existing sheet was written.
+/// Load existing `craft_stash_sheet.json` items for incremental reuse only when neither
+/// `eval_trees_1_0.bin` nor any loaded `live_surface_*.json` is newer than the existing sheet.
 fn load_reusable_existing_items(
     sheet_path: &Path,
     gbdt_path: Option<&Path>,
+    newest_surface_mtime: Option<SystemTime>,
 ) -> Option<HashMap<String, CraftStashItem>> {
     let sheet_mtime = path_mtime(sheet_path)?;
     if let Some(gbdt) = gbdt_path
         && let Some(gbdt_mtime) = path_mtime(gbdt)
         && gbdt_mtime > sheet_mtime
+    {
+        return None;
+    }
+    if let Some(surf_mtime) = newest_surface_mtime
+        && surf_mtime > sheet_mtime
     {
         return None;
     }
@@ -1278,5 +1360,154 @@ mod tests {
             pr.price_chaos("Undying Hide").is_none(),
             "Missing entries MUST return None (never 0.00d)"
         );
+    }
+
+    #[test]
+    fn evaluate_with_live_surfaces_uses_surface_valuator_and_invalidates_on_newer_surface() {
+        use poe2_merchant::live_surface::{
+            LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing,
+        };
+
+        let make_boot_listing = |id: &str, proj_es: f64, price_div: f64| SurfaceListing {
+            id: id.into(),
+            name: "Surface Boot".into(),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 35,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: proj_es,
+            proj_es,
+            ele_res: 40.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: 40.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price_div,
+            price_currency: "divine".into(),
+            price_div,
+            price_label: format!("{price_div}d"),
+            indexed_utc: "2026-12-22T00:00:00Z".into(),
+            key_stats: String::new(),
+            source_query: "s2_ms35_nohorror_es190".into(),
+        };
+
+        let surf = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: poe2_craft_solver::state::SLOT_BOOTS,
+            fetched_at_utc: "2026-12-22T00:00:00Z".into(),
+            fetched_at_epoch_s: 1_766_361_600,
+            chaos_per_div: 25.0,
+            ex_per_div: 250.0,
+            queries: Vec::new(),
+            listings: vec![
+                make_boot_listing("b1", 210.0, 14.0),
+                make_boot_listing("b2", 220.0, 15.0),
+                make_boot_listing("b3", 230.0, 16.0),
+                make_boot_listing("b4", 240.0, 17.0),
+                make_boot_listing("b5", 250.0, 18.0),
+            ],
+            clean_base_floor_by_base: HashMap::new(),
+        };
+
+        let mut surfaces = HashMap::new();
+        surfaces.insert(
+            "Boots (INT)".to_string(),
+            LiveSurfaceValuator::from_surface(surf),
+        );
+
+        let engine = CraftSolverEngine::from_parts(
+            None,
+            poe2_craft_solver::Poe2Db::empty(),
+            SolverPrices::default(),
+        );
+        let boot_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nQuality: +20% (augmented)\nEnergy Shield: 230 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+45 to maximum Energy Shield\n80% increased Energy Shield\n+40% to Fire Resistance";
+        let entry = TradeStashEntry {
+            id: "boot-surface-1".into(),
+            tab: "Craft1".into(),
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            price_tag: "999 wisdom".into(),
+            name: "Storm Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            item_text: boot_text.into(),
+        };
+
+        let sheet_without = evaluate_trade_stash_entries(
+            vec![entry.clone()],
+            "Conquerors of Wraeclast",
+            "TestExile#1234",
+            &HashMap::new(),
+            &engine,
+            None,
+        );
+        let sheet_with = evaluate_trade_stash_entries_with_surfaces(
+            vec![entry],
+            "Conquerors of Wraeclast",
+            "TestExile#1234",
+            &HashMap::new(),
+            &engine,
+            None,
+            &surfaces,
+        );
+        assert!(
+            sheet_with.items[0].as_is_d > 10.0,
+            "supplied LiveSurfaceValuator must drive as_is_d (~15d), got {} (without={})",
+            sheet_with.items[0].as_is_d,
+            sheet_without.items[0].as_is_d
+        );
+        assert!(
+            (sheet_with.items[0].as_is_d - sheet_without.items[0].as_is_d).abs() > 5.0,
+            "surface valuation must differ from raw fallback"
+        );
+
+        // Verify cache invalidation when a live surface mtime is newer than craft_stash_sheet.json
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_surface_inv_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet_path = dir.join("craft_stash_sheet.json");
+        sheet_with.save_atomic(&sheet_path).unwrap();
+        let sheet_mt = path_mtime(&sheet_path).unwrap();
+
+        let older_surface_mt = sheet_mt - std::time::Duration::from_secs(60);
+        let newer_surface_mt = sheet_mt + std::time::Duration::from_secs(60);
+        assert!(
+            load_reusable_existing_items(&sheet_path, None, Some(older_surface_mt)).is_some(),
+            "older surface must allow reusing cached sheet items"
+        );
+        assert!(
+            load_reusable_existing_items(&sheet_path, None, Some(newer_surface_mt)).is_none(),
+            "newer surface MUST invalidate cached craft_stash_sheet.json items"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

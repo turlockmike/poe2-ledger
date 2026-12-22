@@ -1920,76 +1920,95 @@ fn run_hud_worker(
                 {
                     reprice_tab_idx = None;
                     reprice_panel_rect = None;
-                    if let Some(ref win) = current_win
-                        && win.visible_unobstructed
-                        && let Some(sheet) =
-                            poe2_core::craft_stash::load_craft_stash_sheet(&state_dir, &league)
-                    {
-                        let tabs = sheet.ordered_tabs();
-                        if tabs.is_empty() {
-                            clear_reason = Some("craft_stash_empty");
-                        } else {
-                            let next_idx = match craft_stash_tab_idx {
-                                None => Some(0),
-                                Some(i) if i + 1 < tabs.len() => Some(i + 1),
-                                Some(_) => None,
-                            };
-                            if let Some(idx) = next_idx {
-                                let tab_name = &tabs[idx];
-                                let (scene, panel_rect) =
-                                    poe2_core::craft_stash::build_craft_stash_overlay_frame(
-                                        &sheet,
-                                        tab_name,
-                                        idx,
-                                        tabs.len(),
-                                        win.client_box,
-                                        &engine.settings.theme,
-                                    );
-                                if hud.is_none()
-                                    && hud_retry_after
-                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                {
-                                    match CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "HUD create failed for craft stash overlay");
-                                            hud_retry_after =
-                                                Some(Instant::now() + Duration::from_millis(500));
-                                        }
+                    let Some(ref win) = current_win else {
+                        tracing::warn!("F7 Craft Stash overlay skipped: PoE2 window unavailable");
+                        continue;
+                    };
+                    if !win.visible_unobstructed {
+                        tracing::info!(
+                            "F7 Craft Stash overlay skipped: PoE2 window obstructed or minimized"
+                        );
+                        continue;
+                    }
+                    let Some(sheet) =
+                        poe2_core::craft_stash::load_craft_stash_sheet(&state_dir, &league)
+                    else {
+                        tracing::warn!(
+                            league = %league,
+                            path = %poe2_merchant::craft_stash_sheet_path(&state_dir, &league).display(),
+                            "F7 Craft Stash overlay skipped: craft_stash_sheet.json missing or unreadable"
+                        );
+                        continue;
+                    };
+                    let tabs = sheet.ordered_tabs();
+                    if tabs.is_empty() {
+                        tracing::info!(
+                            league = %league,
+                            "F7 Craft Stash overlay skipped: craft_stash_sheet.json has 0 tabs"
+                        );
+                        clear_reason = Some("craft_stash_empty");
+                    } else {
+                        let next_idx = match craft_stash_tab_idx {
+                            None => Some(0),
+                            Some(i) if i + 1 < tabs.len() => Some(i + 1),
+                            Some(_) => None,
+                        };
+                        if let Some(idx) = next_idx {
+                            let tab_name = &tabs[idx];
+                            let (scene, panel_rect) =
+                                poe2_core::craft_stash::build_craft_stash_overlay_frame(
+                                    &sheet,
+                                    tab_name,
+                                    idx,
+                                    tabs.len(),
+                                    win.client_box,
+                                    &engine.settings.theme,
+                                );
+                            if hud.is_none()
+                                && hud_retry_after
+                                    .is_none_or(|retry_at| Instant::now() >= retry_at)
+                            {
+                                match CompositionHud::create(
+                                    win.client_box,
+                                    div_icon_path.as_deref(),
+                                ) {
+                                    Ok(created) => {
+                                        hud = Some(created);
+                                        hud_retry_after = None;
                                     }
-                                }
-                                if let Some(h) = &mut hud {
-                                    if let Err(e) = h.draw(&scene) {
-                                        tracing::warn!(error = %e, "HUD draw failed for craft stash overlay");
-                                        hud = None;
-                                        hud_visible = false;
-                                        craft_stash_tab_idx = None;
-                                        craft_stash_panel_rect = None;
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "HUD create failed for craft stash overlay");
                                         hud_retry_after =
                                             Some(Instant::now() + Duration::from_millis(500));
-                                    } else {
-                                        hud_visible = true;
-                                        craft_stash_tab_idx = Some(idx);
-                                        craft_stash_panel_rect = Some(panel_rect);
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            tab = %tab_name,
-                                            labels = scene.labels.len(),
-                                            "drew Craft Stash HUD overlay (F7)"
-                                        );
                                     }
                                 }
-                            } else {
-                                clear_reason = Some("craft_stash_cycle_off");
                             }
+                            if let Some(h) = &mut hud {
+                                if let Err(e) = h.draw(&scene) {
+                                    tracing::warn!(error = %e, "HUD draw failed for craft stash overlay");
+                                    hud = None;
+                                    hud_visible = false;
+                                    craft_stash_tab_idx = None;
+                                    craft_stash_panel_rect = None;
+                                    hud_retry_after =
+                                        Some(Instant::now() + Duration::from_millis(500));
+                                } else {
+                                    hud_visible = true;
+                                    craft_stash_tab_idx = Some(idx);
+                                    craft_stash_panel_rect = Some(panel_rect);
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = true;
+                                    }
+                                    tracing::info!(
+                                        tab = %tab_name,
+                                        labels = scene.labels.len(),
+                                        "drew Craft Stash HUD overlay (F7)"
+                                    );
+                                }
+                            }
+                        } else {
+                            tracing::info!("F7 Craft Stash overlay cycled off");
+                            clear_reason = Some("craft_stash_cycle_off");
                         }
                     }
                 }

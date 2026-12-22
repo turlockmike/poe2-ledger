@@ -189,7 +189,7 @@ impl SnapshotFingerprint {
 }
 
 pub struct LedgerApp {
-    snap_shared: Arc<Mutex<CompanionSnapshot>>,
+    pub(crate) snap_shared: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
     item_icons_norm: HashMap<String, PathBuf>,
     pub(crate) state_dir: PathBuf,

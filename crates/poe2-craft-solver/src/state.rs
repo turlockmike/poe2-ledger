@@ -2086,6 +2086,26 @@ fn adjust_gbdt_prediction(
         q30 *= 0.20;
         q50 *= 0.20;
     }
+    // Bricked low-ES, 0-Spirit Rare pure-ES Body Armours (< 700 projected ES) cannot inherit
+    // finished 3-prefix endgame 3S Vile Robe prices from `open_p == 0` GBDT training splits.
+    // Smooth C^inf power-law attenuation preserves strict ES monotonicity and leaves Normal/Magic
+    // bases, >= 35 Spirit chests, and >= 700 ES endgame chests 100% untouched.
+    if meta.slot_id == SLOT_BODY
+        && !st.is_normal()
+        && !st.is_magic()
+        && meta.base_es > 0
+        && meta.base_ev == 0
+        && meta.base_ar == 0
+        && x.len() >= 6
+        && x[5] < 35.0
+        && x[0] < 700.0
+    {
+        let r = (x[0] / 700.0).clamp(0.10, 1.0);
+        let r2 = r * r;
+        let atten = r2 * r2;
+        q30 *= atten;
+        q50 *= atten;
+    }
     let jf = synergistic_jewel_floor_d(st, meta, x);
     let f30 = q30.max(jf * 0.80);
     let f50 = q50.max(jf);
@@ -2167,5 +2187,47 @@ mod wave4a_state_tests {
         assert_eq!(PERFECT_IRON_RUNE_PCT, 20);
         assert_eq!(GREATER_IRON_RUNE_HORROR_PCT, 28);
         assert_eq!(PERFECT_IRON_RUNE_HORROR_PCT, 32);
+    }
+
+    #[test]
+    fn low_es_rare_pure_es_body_armour_attenuates_smoothly_and_preserves_endgame_and_normal() {
+        let meta_3s = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 138,
+            ilvl: 81,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_rare = CraftState::from_slice(&[pack_mod(0, FAM_FLAT_ES, 4, 40, 45, 0)])
+            .with_rarity(RARITY_RARE);
+        let st_normal = CraftState::empty().with_rarity(RARITY_NORMAL);
+
+        let mut x_350 = [0.0f64; N_BASE_FEATURES];
+        x_350[0] = 350.0;
+        let mut x_500 = [0.0f64; N_BASE_FEATURES];
+        x_500[0] = 500.0;
+        let mut x_700 = [0.0f64; N_BASE_FEATURES];
+        x_700[0] = 700.0;
+        let mut x_spirit = [0.0f64; N_BASE_FEATURES];
+        x_spirit[0] = 350.0;
+        x_spirit[5] = 45.0;
+
+        let (_, v_350) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_350, 4.4, 6.56);
+        let (_, v_500) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_500, 4.4, 6.56);
+        let (_, v_700) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_700, 4.4, 6.56);
+        let (_, v_spirit) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_spirit, 4.4, 6.56);
+        let (_, v_normal) = adjust_gbdt_prediction(&st_normal, &meta_3s, &x_350, 0.76, 2.41);
+
+        assert!(
+            v_350 < 0.60,
+            "bricked 350 ES 0-Spirit Rare pure-ES chest must attenuate below 0.60d, got {v_350}"
+        );
+        assert!(v_350 < v_500 && v_500 < v_700, "strict ES monotonicity preserved");
+        assert!((v_700 - 6.56).abs() < 1e-6, ">= 700 ES endgame chest untouched");
+        assert!((v_spirit - 6.56).abs() < 1e-6, ">= 35 Spirit chest untouched");
+        assert!((v_normal - 2.41).abs() < 1e-6, "Normal base untouched");
     }
 }
