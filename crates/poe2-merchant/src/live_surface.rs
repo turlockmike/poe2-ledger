@@ -24,7 +24,8 @@ use poe2_craft_solver::state::{
     FAM_FLAT_ATK, FAM_FLAT_ELE, FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE,
     FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL,
     FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL,
-    FLG_CRAFTED, FLG_FRAC, GREATER_IRON_RUNE_PCT, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BELT,
+    FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, GREATER_IRON_RUNE_PCT, ItemMeta,
+    LeafValuator, SLOT_AMULET, SLOT_BELT,
     SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
     SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD, SLOT_WAND,
     crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam, mod_side, mod_val,
@@ -380,6 +381,7 @@ struct SurfaceQuerySpec {
 /// Declarative Trade2 query builder replacing per-slot JSON closures.
 struct SurfaceQueryBuilder {
     category: &'static str,
+    rarity_opt: &'static str,
     base_type: Option<&'static str>,
     pure_int: bool,
     min_es: Option<u64>,
@@ -399,6 +401,7 @@ impl SurfaceQueryBuilder {
     fn new(category: &'static str) -> Self {
         Self {
             category,
+            rarity_opt: "nonunique",
             base_type: None,
             pure_int: false,
             min_es: None,
@@ -415,6 +418,7 @@ impl SurfaceQueryBuilder {
         }
     }
 
+    fn rarity(mut self, r: &'static str) -> Self { self.rarity_opt = r; self }
     fn base_type(mut self, bt: &'static str) -> Self { self.base_type = Some(bt); self }
     fn pure_int(mut self) -> Self { self.pure_int = true; self }
     fn min_es(mut self, v: u64) -> Self { if v > 0 { self.min_es = Some(v); } self }
@@ -493,7 +497,7 @@ impl SurfaceQueryBuilder {
         let mut filters_obj = serde_json::Map::new();
         filters_obj.insert(
             "type_filters".into(),
-            serde_json::json!({ "filters": { "category": { "option": self.category }, "rarity": { "option": "nonunique" } } }),
+            serde_json::json!({ "filters": { "category": { "option": self.category }, "rarity": { "option": self.rarity_opt } } }),
         );
         if !equip_f.is_empty() {
             filters_obj.insert(
@@ -621,6 +625,17 @@ fn body_armour_int_query_specs() -> Vec<SurfaceQuerySpec> {
         b().min_es(920).build("b_es920", 20),
         b().min_es(1050).build("b_es1050", 30),
         b().min_es(1120).build("b_es1120", 20),
+        // Explicit 3S finished mid-tier queries so 650-950 ES 3S robes anchor on real finished comps
+        // rather than extrapolating downward from 860+ Spirit / 1050+ endgame strata.
+        b().rarity("rare")
+            .sockets(3, None)
+            .min_es(800)
+            .build("b_3s_es800", 25),
+        b().rarity("rare")
+            .sockets(3, None)
+            .min_es(650)
+            .group(spirit(45))
+            .build("b_3s_spirit45_es650", 25),
         b().min_es(800).group(spirit(45)).build("b_spirit45_es800", 20),
         b().min_es(860).group(spirit(45)).build("b_spirit45_es860", 20),
         b().base_type("Vile Robe")
@@ -2787,6 +2802,8 @@ struct ExtractedStateStats {
     eff_res: f64,
     fractured: bool,
     crafted: bool,
+    desecrated: bool,
+    fm_veiled: bool,
 }
 
 #[inline]
@@ -3478,7 +3495,7 @@ impl LiveSurfaceValuator {
                     SLOT_GLOVES => 75.0,
                     SLOT_FOCUS => 160.0,
                     SLOT_HELMET => 220.0,
-                    SLOT_BODY => 750.0,
+                    SLOT_BODY => 600.0,
                     SLOT_AMULET
                     | SLOT_RING
                     | SLOT_BELT
@@ -4010,6 +4027,8 @@ impl LiveSurfaceValuator {
         let flg = st.flags_union();
         let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
         let crafted = (flg & FLG_CRAFTED) != 0;
+        let desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
+        let fm_veiled = (flg & FLG_FM_VEILED) != 0;
 
         let mut ms = 0u8;
         let mut minion_skills = 0u8;
@@ -4247,6 +4266,8 @@ impl LiveSurfaceValuator {
             eff_res,
             fractured,
             crafted,
+            desecrated,
+            fm_veiled,
         }
     }
 
@@ -4261,7 +4282,7 @@ impl LiveSurfaceValuator {
             SLOT_GLOVES => 90.0,
             SLOT_FOCUS => 180.0,
             SLOT_HELMET => 260.0,
-            SLOT_BODY => 800.0,
+            SLOT_BODY => 650.0,
             SLOT_AMULET
             | SLOT_RING
             | SLOT_BELT
@@ -4275,10 +4296,16 @@ impl LiveSurfaceValuator {
             _ => 170.0,
         };
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
-        // Far below the stratum's observed ES/DPS support (e.g. bricked 450 ES 3S Body Armour
-        // against a 900+ ES endgame stratum): return `None` so callers fall through to lower-tier
-        // strata or GBDT instead of extrapolating a high-end stratum down into trash territory.
-        if min_es_anchor > 100.0 && proj_es < min_es_anchor * 0.72 {
+        // Far below the stratum's observed ES/DPS support (e.g. bricked 600-680 ES 3S Body Armour
+        // against an 860+ ES endgame Spirit stratum): return `None` so callers fall through cleanly
+        // to GBDT instead of extrapolating a 150d+ endgame stratum down into brick territory.
+        // Keep Boots/Gloves on 0.72 since their evaluators return `(f64, f64)` directly (not `Option`).
+        let ood_floor_ratio = if matches!(self.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
+            0.72
+        } else {
+            0.85
+        };
+        if min_es_anchor > 100.0 && proj_es < min_es_anchor * ood_floor_ratio {
             return None;
         }
         let query_es = proj_es.max(min_es_anchor);
@@ -4491,7 +4518,11 @@ impl LiveSurfaceValuator {
                 (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
             } else {
                 let exp = if self.slot_id == SLOT_GLOVES { 2.0 } else { 2.5 };
-                (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp)
+                let pow_decay = (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp);
+                let slope_decay = (slope.max(default_slope) * (proj_es - min_es_anchor))
+                    .exp()
+                    .clamp(0.15, 1.0);
+                pow_decay.min(slope_decay)
             }
         } else {
             1.0
@@ -4506,7 +4537,8 @@ impl LiveSurfaceValuator {
 
     fn eval_boots_state(&self, s: ExtractedStateStats, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
         let socks = meta.sockets.clamp(1, 2);
-        let is_clean_base = !s.fractured && !s.crafted && meta.ilvl >= 82 && socks >= 2;
+        let is_clean_base =
+            !s.fractured && !s.crafted && !s.desecrated && !s.fm_veiled && meta.ilvl >= 82 && socks >= 2;
 
         // 1. No Movement Speed (< 25% MS): clean 2S i82+ base retains live base floor; 1S 0% MS is vendor/1c salvage.
         if s.ms_tier == 0 {
@@ -4706,7 +4738,8 @@ impl LiveSurfaceValuator {
 
     fn eval_gloves_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
         let socks = meta.sockets.clamp(1, 2);
-        let is_clean_2s_base = !s.fractured && !s.crafted && meta.ilvl >= 80 && socks >= 2;
+        let is_clean_2s_base =
+            !s.fractured && !s.crafted && !s.desecrated && !s.fm_veiled && meta.ilvl >= 80 && socks >= 2;
 
         let direct_key = StratumKey {
             sockets: socks,
@@ -4793,7 +4826,8 @@ impl LiveSurfaceValuator {
     }
 
     fn eval_helmet_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
-        let is_clean_2s_base = !s.fractured && !s.crafted && meta.ilvl >= 80 && meta.sockets >= 2;
+        let is_clean_2s_base =
+            !s.fractured && !s.crafted && !s.desecrated && !s.fm_veiled && meta.ilvl >= 80 && meta.sockets >= 2;
         let socks = meta.sockets.clamp(1, 2);
         let alt_sk = if socks >= 2 { 1 } else { 2 };
         let m = s.minion_skills.min(2);
@@ -4821,13 +4855,17 @@ impl LiveSurfaceValuator {
             None
         };
 
+        let direct_m_populated = self.strata.get(&mk(socks, m)).is_some_and(|v| v.len() >= 3);
         let pair_opt = if m == 0 {
             eval_for_m(0)
+        } else if direct_m_populated {
+            // Direct `+m` stratum is populated: respect its OOD guard (`None` -> GBDT fallback)
+            // instead of bypassing OOD via `eval_for_m(0) * ratio`!
+            eval_for_m(m)
         } else {
-            // Exact live comps for `m` (`+1` or `+2` Minion) OR empirical cross-tier ratio from
-            // populated strata (`n >= 3`). When `+1 Minion` (or `+2 Minion`) has <3 live comps
-            // and no empirical ratio, return `None` so `SurfaceWithGbdtFallback` delegates cleanly
-            // to GBDT — NEVER invent hardcoded `0.75*m0 + 0.25*m2`, `2.20x`, `1.20x`, or `0.35x`!
+            // Unpopulated `+1`/`+2` stratum (<3 live comps): use empirical cross-tier ratio from
+            // populated strata (`n >= 3`), otherwise return `None` so `SurfaceWithGbdtFallback`
+            // delegates cleanly to GBDT — NEVER invent hardcoded ratios!
             eval_for_m(m).or_else(|| {
                 let ratio = self
                     .empirical_stratum_ratio(mk(socks, m), mk(socks, 0))
@@ -4919,6 +4957,8 @@ impl LiveSurfaceValuator {
         let alt_sk = if socks >= 3 { 2 } else { 3 };
         let is_clean_3s_base = !s.fractured
             && !s.crafted
+            && !s.desecrated
+            && !s.fm_veiled
             && meta.ilvl >= 79
             && meta.sockets >= 3
             && meta.actual_quality >= 25
@@ -4959,7 +4999,15 @@ impl LiveSurfaceValuator {
             None
         };
 
-        let pair_opt = if s.spirit_tier == 2 {
+        let direct_sp_populated = self
+            .strata
+            .get(&mk(socks, b_tier, s.spirit_tier))
+            .is_some_and(|v| v.len() >= 3);
+        let pair_opt = if direct_sp_populated {
+            // Direct `(sockets, base_tier, spirit_tier)` stratum is populated: respect its OOD
+            // guard (`None` -> GBDT fallback) instead of bypassing OOD into a sibling Spirit tier!
+            eval_for_sp(s.spirit_tier)
+        } else if s.spirit_tier == 2 {
             eval_for_sp(2).or_else(|| {
                 let ratio = self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 1))
                     .or_else(|| self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 0)))?;
@@ -5275,6 +5323,8 @@ impl LiveSurfaceValuator {
         // Clean unfractured, uncrafted 2S+ i82+ high-pDPS base floor
         if !s.fractured
             && !s.crafted
+            && !s.desecrated
+            && !s.fm_veiled
             && meta.ilvl >= 82
             && socks >= 2
             && s.proj_es >= 680.0
@@ -5737,6 +5787,34 @@ impl LeafValuator for LiveSurfaceValuator {
             }
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_BOW | SLOT_QUARTERSTAFF => {
                 if socks >= 2 && meta.ilvl >= 81 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_RING => {
+                if meta.is_breach_ring && meta.ilvl >= 82 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_BELT | SLOT_QUIVER => {
+                if meta.ilvl >= 82 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_WAND => {
+                if meta.ilvl >= 81 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_SCEPTRE => {
+                if meta.ilvl >= 78 {
                     self.clean_base_floor_div
                 } else {
                     0.0
@@ -8982,6 +9060,355 @@ Fractured Item";
             "clean 3S Q26 Vile Robe ({}) must retain clean_base_floor_div ({})",
             v_clean.1,
             val.clean_base_floor_div()
+        );
+    }
+
+    #[test]
+    fn body_armour_3s_mid_tier_queries_and_bugs_2_4_5_6_regressions() {
+        use poe2_craft_solver::solver::SolverPrices;
+        use poe2_craft_solver::{CraftSolverEngine, Poe2Db};
+
+        // 1. Bug #6: body_armour_int_query_specs MUST include explicit 3S mid-tier finished queries
+        //    (`b_3s_es800` and `b_3s_spirit45_es650`) with rarity=rare, sockets>=3, corrupted=false.
+        let specs = body_armour_int_query_specs();
+        let q_es800 = specs
+            .iter()
+            .find(|s| s.tag == "b_3s_es800")
+            .expect("Body Armour (INT) specs must include b_3s_es800");
+        assert_eq!(
+            q_es800.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "rare"
+        );
+        assert_eq!(
+            q_es800.body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],
+            3
+        );
+        assert_eq!(
+            q_es800.body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+            800
+        );
+        assert_eq!(
+            q_es800.body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
+            "false"
+        );
+
+        let q_sp650 = specs
+            .iter()
+            .find(|s| s.tag == "b_3s_spirit45_es650")
+            .expect("Body Armour (INT) specs must include b_3s_spirit45_es650");
+        assert_eq!(
+            q_sp650.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "rare"
+        );
+        assert_eq!(
+            q_sp650.body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],
+            3
+        );
+        assert_eq!(
+            q_sp650.body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+            650
+        );
+        assert_eq!(
+            q_sp650.body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
+            "false"
+        );
+
+        // Build realistic offline 3S Vile Robe Live Surface reflecting live Trade2 tiers:
+        // - Clean unfractured 3S Q25+ Vile Robe base floor: 18d
+        // - Mid-tier 3S 800-860 ES (0 Spirit): 3-8d (fractured/finished)
+        // - Mid-tier 3S 650-780 ES + 45+ Spirit: 10-20d
+        // - Endgame 3S 860+ ES + 45+ Spirit: 90-165d
+        // - Endgame 3S 1050+ ES (0 Spirit): 55-75d
+        let mk_body = |id: &str, es: f64, sp: f64, res: f64, price: f64, q: u8, frac: bool, src: &str| {
+            let mut l = make_listing(id, es, 0, false, res, price);
+            l.base_type = "Vile Robe".into();
+            l.sockets = 3;
+            l.quality = q;
+            l.spirit = sp;
+            l.fractured = frac;
+            l.source_query = src.into();
+            l
+        };
+        let listings = vec![
+            mk_body("base1", 210.0, 0.0, 0.0, 18.0, 25, false, "b_3s_q25_base"),
+            mk_body("base2", 215.0, 0.0, 0.0, 18.0, 26, false, "b_3s_q25_base"),
+            mk_body("base3", 220.0, 0.0, 0.0, 19.0, 26, false, "b_3s_q25_base"),
+            mk_body("base4", 225.0, 0.0, 0.0, 20.0, 27, false, "b_3s_q25_base"),
+            mk_body("m0_1", 810.0, 0.0, 40.0, 3.0, 20, true, "b_3s_es800"),
+            mk_body("m0_2", 830.0, 0.0, 45.0, 4.5, 22, true, "b_3s_es800"),
+            mk_body("m0_3", 845.0, 0.0, 50.0, 6.0, 25, true, "b_3s_es800"),
+            mk_body("m0_4", 865.0, 0.0, 55.0, 8.0, 25, true, "b_3s_es800"),
+            mk_body("e0_1", 1050.0, 0.0, 60.0, 55.0, 25, true, "b_es1050"),
+            mk_body("e0_2", 1065.0, 0.0, 65.0, 62.0, 25, true, "b_es1050"),
+            mk_body("e0_3", 1080.0, 0.0, 70.0, 72.0, 26, true, "b_es1050"),
+            mk_body("sp1_1", 670.0, 46.0, 45.0, 10.0, 22, true, "b_3s_spirit45_es650"),
+            mk_body("sp1_2", 710.0, 48.0, 50.0, 14.0, 24, true, "b_3s_spirit45_es650"),
+            mk_body("sp1_3", 745.0, 46.0, 55.0, 16.0, 25, true, "b_3s_spirit45_es650"),
+            mk_body("sp1_4", 780.0, 50.0, 60.0, 22.0, 25, true, "b_3s_spirit45_es650"),
+            mk_body("sp1_5", 870.0, 50.0, 65.0, 95.0, 25, true, "b_spirit45_es860"),
+            mk_body("sp1_6", 880.0, 52.0, 70.0, 110.0, 25, true, "b_spirit45_es860"),
+            mk_body("sp2_1", 730.0, 58.0, 50.0, 24.0, 25, true, "b_3s_spirit45_es650"),
+            mk_body("sp2_2", 865.0, 60.0, 60.0, 150.0, 25, true, "b_spirit45_es860"),
+            mk_body("sp2_3", 885.0, 59.0, 65.0, 160.0, 25, true, "b_spirit45_es860"),
+            mk_body("sp2_4", 900.0, 60.0, 70.0, 170.0, 26, true, "b_spirit45_es860"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Body Armour (INT)", listings);
+
+        // Verify Bug #6 realistic mid-tier pricing on 3S fractured robes
+        let meta_3s_frac = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 171,
+            ilvl: 80,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 25,
+            actual_quality: 25,
+            actual_rune_es_inc: 54,
+            fractured_item: true,
+            ..ItemMeta::default()
+        };
+        let st_835 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 79, 93, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 65, 99, FLG_DESEC),
+            pack_mod(1, FAM_GOOD_RES, 3, 60, 31, FLG_FRAC),
+        ]);
+        let (_, v_835) = val.eval_state(&st_835, &meta_3s_frac);
+        assert!(
+            v_835 <= 12.0,
+            "3S fractured 835 ES robe must anchor on mid-tier b_3s_es800 comps (<=12d), got {v_835:.2}d"
+        );
+        let st_743_sp46 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 2, 70, 82, FLG_FRAC),
+            pack_mod(0, FAM_PCT_ES, 3, 55, 82, 0),
+            pack_mod(0, FAM_GOOD_SPIRIT, 5, 45, 46, 0),
+            pack_mod(1, FAM_GOOD_RES, 2, 71, 40, 0),
+        ]);
+        let (_, v_743_sp) = val.eval_state(&st_743_sp46, &meta_3s_frac);
+        assert!(
+            v_743_sp <= 24.0,
+            "3S fractured ~743 ES +46 Spirit robe must anchor on mid-tier b_3s_spirit45_es650 (<=24d), got {v_743_sp:.2}d"
+        );
+
+        let synth_db = Poe2Db::load_from_str(
+            r#"{
+              "_meta": {"version": "body-regressions"},
+              "Body Armour (INT)": {
+                "prefix": [
+                  {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 80, "weight": 2000, "weight_known": true, "str": "+(225—250) to maximum Life", "name": "Vigorous"},
+                    {"ilvl": 54, "weight": 4000, "weight_known": true, "str": "+(100—119) to maximum Life", "name": "Stalwart"}
+                  ]},
+                  {"family": "BaseLocalDefences", "tiers": [
+                    {"ilvl": 79, "weight": 1000, "weight_known": true, "str": "+(91—96) to maximum Energy Shield", "name": "Unfaltering"},
+                    {"ilvl": 54, "weight": 2000, "weight_known": true, "str": "+(61—73) to maximum Energy Shield", "name": "Dazzling"},
+                    {"ilvl": 25, "weight": 2000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Glowing"}
+                  ]},
+                  {"family": "DefencesPercent", "tiers": [
+                    {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(101—110)% increased Energy Shield", "name": "Unassailable"},
+                    {"ilvl": 54, "weight": 2000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Resolute"}
+                  ]},
+                  {"family": "BaseLocalDefencesAndLife", "tiers": [
+                    {"ilvl": 78, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Energy Shield+(42—49) to maximum Life", "name": "Seraphim's"},
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(33—38)% increased Energy Shield+(33—41) to maximum Life", "name": "Cherub's"},
+                    {"ilvl": 40, "weight": 2000, "weight_known": true, "str": "(21—26)% increased Energy Shield+(20—25) to maximum Life", "name": "Acolyte's"}
+                  ]},
+                  {"family": "BaseSpirit", "tiers": [
+                    {"ilvl": 78, "weight": 500, "weight_known": true, "str": "+(57—61) to Spirit", "name": "Empress'"},
+                    {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(51—53) to Spirit", "name": "Countess'"},
+                    {"ilvl": 35, "weight": 1000, "weight_known": true, "str": "+(43—46) to Spirit", "name": "Noble's"}
+                  ]},
+                  {"family": "Thorns", "tiers": [
+                    {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "20 to 30 Physical Thorns damage", "name": "Spiny"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Furnace"}]},
+                  {"family": "ColdResistance", "tiers": [{"ilvl": 22, "weight": 2000, "weight_known": true, "str": "+(21—25)% to Cold Resistance", "name": "of the Yeti"}]},
+                  {"family": "Intelligence", "tiers": [{"ilvl": 40, "weight": 2000, "weight_known": true, "str": "+(21—24) to Intelligence", "name": "of the Philosopher"}]},
+                  {"family": "StunThreshold", "tiers": [{"ilvl": 15, "weight": 4000, "weight_known": true, "str": "+(30—49) to Stun Threshold", "name": "of the Oyster"}]},
+                  {"family": "AttributeRequirements", "tiers": [{"ilvl": 20, "weight": 4000, "weight_known": true, "str": "30% reduced Attribute Requirements", "name": "of Ease"}]}
+                ],
+                "desecrated_prefix": [
+                  {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecLife", "str": "+(30—40) to maximum Life", "lord": ""}
+                ],
+                "perfect_essence": [
+                  {"gen": "prefix", "ilvl": 72, "name": "Perfect Essence of Ruin", "family": "PhysicalDamageTakenAsChaos", "str": "(10—15)% of Physical Damage from Hits taken as Chaos Damage"}
+                ]
+              }
+            }"#,
+        )
+        .expect("parse body regression db");
+
+        let prices = SolverPrices::from_iter(
+            28.0,
+            300.0,
+            [
+                ("Chaos Orb", 1.0),
+                ("Orb of Annulment", 10.0),
+                ("Incurable Hide", 11.0),
+                ("Undying Hide", 160.0),
+                ("Preserved Rib", 12.0),
+                ("Ancient Rib", 70.0),
+                ("Omen of Sinistral Necromancy", 1.0),
+                ("Omen of Dextral Necromancy", 1.0),
+                ("Omen of Abyssal Echoes", 48.0),
+                ("Omen of Light", 320.0),
+                ("Perfect Essence of Ruin", 1.0),
+                ("Greater Exalted Orb", 1.0),
+                ("Armourer's Scrap", 0.2),
+                ("Greater Iron Rune", 1.0),
+            ],
+        );
+        let mut engine = CraftSolverEngine::from_parts(None, synth_db, prices);
+
+        // 2. Bug #2: Unfractured 3S Q25% Vile Robe with bricked [Desec] mod retains clean base floor
+        //    minus tiny Chaos scrub cost, and Chaos Orb strictly beats Incurable Hide (NEVER fracturing!).
+        let desec_vile = "\
+Item Class: Body Armours
+Rarity: Rare
+Test Desec Robe
+Vile Robe
+--------
+Quality: +25% (augmented)
+Energy Shield: 400 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Seraphim's\" (Tier: 1) }
+41(39-42)% increased Energy Shield
++49(42-49) to maximum Life
+{ Prefix Modifier \"Countess'\" (Tier: 3) }
++51(51-53) to Spirit
+{ Desecrated Prefix Modifier \"Glowing\" (Tier: 5) }
++56(48-60) to maximum Energy Shield (desecrated)
+{ Suffix Modifier \"of the Oyster\" (Tier: 1) }
++266(254-304) to Stun Threshold
+{ Suffix Modifier \"of Ease\" (Tier: 2) }
+30% reduced Attribute Requirements
+{ Suffix Modifier \"of the Yeti\" (Tier: 5) }
++25(21-25)% to Cold Resistance";
+
+        let rep_b2 = engine
+            .solve_item_with_valuator(desec_vile, 3, &val)
+            .expect("solve bug 2 desec vile");
+        assert!(
+            rep_b2.current_value_d >= 17.5,
+            "Unfractured [Desec] 3S Q25% Vile Robe Sell must stay near clean base floor (>=17.5d), got {:.2}d",
+            rep_b2.current_value_d
+        );
+        let chaos_b2 = rep_b2
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "CHAOS_1C")
+            .expect("Chaos Orb (1c) must be offered on unfractured bricked [Desec] Vile Robe");
+        let hide_b2 = rep_b2
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_35")
+            .expect("HIDE_35 present");
+        assert!(
+            chaos_b2.ev_d > hide_b2.ev_d,
+            "Chaos Orb ({:.2}d) must strictly beat Incurable Hide ({:.2}d) on unfractured bricked [Desec] base",
+            chaos_b2.ev_d,
+            hide_b2.ev_d
+        );
+        assert_ne!(
+            rep_b2.ranked_lines[0].kind, "HIDE_35",
+            "Solver must NEVER recommend fracturing a bricked unfractured [Desec] base with Incurable Hide"
+        );
+
+        // 3. Bug #4: Unfractured 3S Vile Robe with Veiled Desecrated Prefix -> FREE Unveil (No Echo)
+        //    MUST strictly beat Sell As-Is (NEVER recommend selling an unrevealed veiled item!).
+        let veiled_vile = "\
+Item Class: Body Armours
+Rarity: Rare
+Test Veiled Robe
+Vile Robe
+--------
+Quality: +25% (augmented)
+Energy Shield: 331 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Glowing\" (Tier: 9) }
++28(25-30) to maximum Energy Shield
+{ Prefix Modifier \"Cherub's\" (Tier: 2) }
+33(33-38)% increased Energy Shield
++33(33-41) to maximum Life
+{ Desecrated Prefix Modifier }
+Desecrated Prefix
+{ Suffix Modifier \"of Ease\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of the Oyster\" (Tier: 4) }
++40(30-49) to Stun Threshold
+{ Suffix Modifier \"of the Philosopher\" (Tier: 5) }
++19(17-20) to Intelligence";
+
+        let rep_b4 = engine
+            .solve_item_with_valuator(veiled_vile, 3, &val)
+            .expect("solve bug 4 veiled vile");
+        assert_eq!(
+            rep_b4.ranked_lines[0].kind, "UNVEIL_NO_ECHO",
+            "Free Unveil (No Echo) MUST be #1 on Veiled unfractured Vile Robe, got: {} ({:.2}d)",
+            rep_b4.ranked_lines[0].kind,
+            rep_b4.ranked_lines[0].ev_d
+        );
+
+        // 4. Bug #5: Unfractured low-ES 3S Q25% Vile Robe (T7 Life + T5 Spirit + T4 Hybrid + lone T2 Fire Res):
+        //    (a) Sell >= 17.5d (clean base floor, NOT 3.82d!),
+        //    (b) 2x Incurable Hide EV is realistic (<= 22d, NOT 37.86d!),
+        //    (c) #1 is Chaos Orb (CHAOS_1C), NOT HIDE_2X_P!
+        let low_es_vile = "\
+Item Class: Body Armours
+Rarity: Rare
+Test LowES Robe
+Vile Robe
+--------
+Quality: +25% (augmented)
+Energy Shield: 267 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Stalwart\" (Tier: 7) }
++114(100-119) to maximum Life
+{ Prefix Modifier \"Noble's\" (Tier: 5) }
++46(43-46) to Spirit
+{ Prefix Modifier \"Acolyte's\" (Tier: 4) }
+25(21-26)% increased Energy Shield
++22(20-25) to maximum Life
+{ Suffix Modifier \"of the Oyster\" (Tier: 8) }
++39(30-49) to Stun Threshold
+{ Suffix Modifier \"of the Philosopher\" (Tier: 4) }
++23(21-24) to Intelligence
+{ Suffix Modifier \"of the Furnace\" (Tier: 2) }
++40(36-40)% to Fire Resistance";
+
+        let rep_b5 = engine
+            .solve_item_with_valuator(low_es_vile, 3, &val)
+            .expect("solve bug 5 low-ES vile");
+        assert!(
+            rep_b5.current_value_d >= 17.5,
+            "Clean unfractured 3S Q25% Vile Robe Sell must stay at base floor (>=17.5d), got {:.2}d",
+            rep_b5.current_value_d
+        );
+        if let Some(h2) = rep_b5.ranked_lines.iter().find(|m| m.kind == "HIDE_2X_P") {
+            assert!(
+                h2.ev_d <= 22.0,
+                "2x Hide EV on bricked 3S Vile Robe must be realistic (<=22d, not 37.86d!), got {:.2}d",
+                h2.ev_d
+            );
+        }
+        assert_eq!(
+            rep_b5.ranked_lines[0].kind, "CHAOS_1C",
+            "Chaos Orb (1c) MUST be #1 on bricked unfractured 3S Q25% Vile Robe, got: {} ({:.2}d)",
+            rep_b5.ranked_lines[0].kind,
+            rep_b5.ranked_lines[0].ev_d
         );
     }
 }

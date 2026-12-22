@@ -4336,7 +4336,7 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
         ),
         "UNVEIL_FM" => ("Reveal Forgemark".into(), "LOCKS FRAC".into()),
         "UNVEIL_NO_ECHO" => ("Unveil (No Echo)".into(), "CHOOSE 1/3".into()),
-        "UNVEIL_ECHO" => ("Unveil + Abyssal Echoes".into(), "CHOOSE 1/3".into()),
+        "UNVEIL_ECHO" => ("Abyssal Echoes -> Unveil".into(), "OMEN BEFORE WELL".into()),
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => (
             if k == "WHITTLE_P" {
                 "Whittling + Perfect Chaos"

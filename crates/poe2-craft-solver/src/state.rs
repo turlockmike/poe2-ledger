@@ -1820,17 +1820,27 @@ pub fn build_feature_vec_with_mode(
     build_full_feature_vec(st, meta, mode)
 }
 
-/// General PoE2 1.0 crafting-base floor (in Divines) for uncorrupted, unfractured `Normal` and
-/// `Magic` crafting bases (preferring `live_base_floor` from a warm Trade2 surface when present,
-/// backed by structural `(slot_id, base_tier, ilvl, sockets, quality)` and Magic 1-mod chase floors).
+/// General PoE2 1.0 crafting-base floor (in Divines) for uncorrupted, unfractured crafting bases:
+/// - `Normal` & `Magic` bases: prefers `live_base_floor` from a warm Trade2 surface when present,
+///   backed by structural `(slot_id, base_tier, ilvl, sockets, quality)` and Magic 1-mod chase floors.
+/// - `Rare` bases: retains verified `live_base_floor` (`> 0.0`) whenever uncorrupted, unfractured,
+///   uncrafted, and without a pending Forgemark veil (so sparse strata / GBDT fallbacks never drop
+///   below the clean base salvage floor; `[Desec]` Chaos scrub cost is applied by the solver).
 pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: f64) -> f64 {
     if st.is_chaos_cont()
         || meta.corrupted
         || meta.fractured_item
-        || (st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) != 0
-        || !(st.is_normal() || st.is_magic())
+        || st.is_unique()
+        || (st.flags_union() & (FLG_FRAC | FLG_CRAFTED | FLG_FM_VEILED)) != 0
     {
         return 0.0;
+    }
+    if !(st.is_normal() || st.is_magic()) {
+        return if live_base_floor.is_finite() && live_base_floor > 0.0 {
+            (live_base_floor * 100.0).round() * 0.01
+        } else {
+            0.0
+        };
     }
 
     let socks = meta.sockets.max(meta.actual_sockets);
@@ -2086,10 +2096,11 @@ fn adjust_gbdt_prediction(
         q30 *= 0.20;
         q50 *= 0.20;
     }
-    // Bricked low-ES, 0-Spirit Rare pure-ES Body Armours (< 700 projected ES) cannot inherit
-    // finished 3-prefix endgame 3S Vile Robe prices from `open_p == 0` GBDT training splits.
+    // Bricked low-ES Rare pure-ES Body Armours cannot inherit finished 3-prefix endgame 3S Vile Robe
+    // prices (`860-1150+ ES`) from GBDT training splits (including `>= 35 Spirit` chests that lack
+    // 2 strong ES prefixes and sit far below the `860+ ES` Spirit comps).
     // Smooth C^inf power-law attenuation preserves strict ES monotonicity and leaves Normal/Magic
-    // bases, >= 35 Spirit chests, and >= 700 ES endgame chests 100% untouched.
+    // bases, `>= 700 ES` 0-Spirit chests, and `>= 860 ES` Spirit chests 100% untouched.
     if meta.slot_id == SLOT_BODY
         && !st.is_normal()
         && !st.is_magic()
@@ -2097,14 +2108,20 @@ fn adjust_gbdt_prediction(
         && meta.base_ev == 0
         && meta.base_ar == 0
         && x.len() >= 6
-        && x[5] < 35.0
-        && x[0] < 700.0
     {
-        let r = (x[0] / 700.0).clamp(0.10, 1.0);
-        let r2 = r * r;
-        let atten = r2 * r2;
-        q30 *= atten;
-        q50 *= atten;
+        if x[5] >= 35.0 && x[0] < 860.0 {
+            let r = (x[0] / 860.0).clamp(0.10, 1.0);
+            let r2 = r * r;
+            let atten = r2 * r2 * r2;
+            q30 *= atten;
+            q50 *= atten;
+        } else if x[5] < 35.0 && x[0] < 700.0 {
+            let r = (x[0] / 700.0).clamp(0.10, 1.0);
+            let r2 = r * r;
+            let atten = r2 * r2;
+            q30 *= atten;
+            q50 *= atten;
+        }
     }
     let jf = synergistic_jewel_floor_d(st, meta, x);
     let f30 = q30.max(jf * 0.80);
@@ -2211,14 +2228,22 @@ mod wave4a_state_tests {
         x_500[0] = 500.0;
         let mut x_700 = [0.0f64; N_BASE_FEATURES];
         x_700[0] = 700.0;
-        let mut x_spirit = [0.0f64; N_BASE_FEATURES];
-        x_spirit[0] = 350.0;
-        x_spirit[5] = 45.0;
+        let mut x_spirit_350 = [0.0f64; N_BASE_FEATURES];
+        x_spirit_350[0] = 350.0;
+        x_spirit_350[5] = 45.0;
+        let mut x_spirit_650 = [0.0f64; N_BASE_FEATURES];
+        x_spirit_650[0] = 650.0;
+        x_spirit_650[5] = 45.0;
+        let mut x_spirit_860 = [0.0f64; N_BASE_FEATURES];
+        x_spirit_860[0] = 860.0;
+        x_spirit_860[5] = 45.0;
 
         let (_, v_350) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_350, 4.4, 6.56);
         let (_, v_500) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_500, 4.4, 6.56);
         let (_, v_700) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_700, 4.4, 6.56);
-        let (_, v_spirit) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_spirit, 4.4, 6.56);
+        let (_, v_sp_350) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_spirit_350, 4.4, 6.56);
+        let (_, v_sp_650) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_spirit_650, 4.4, 6.56);
+        let (_, v_sp_860) = adjust_gbdt_prediction(&st_rare, &meta_3s, &x_spirit_860, 4.4, 6.56);
         let (_, v_normal) = adjust_gbdt_prediction(&st_normal, &meta_3s, &x_350, 0.76, 2.41);
 
         assert!(
@@ -2227,7 +2252,14 @@ mod wave4a_state_tests {
         );
         assert!(v_350 < v_500 && v_500 < v_700, "strict ES monotonicity preserved");
         assert!((v_700 - 6.56).abs() < 1e-6, ">= 700 ES endgame chest untouched");
-        assert!((v_spirit - 6.56).abs() < 1e-6, ">= 35 Spirit chest untouched");
+        assert!(
+            v_sp_350 < v_sp_650 && v_sp_650 < v_sp_860,
+            "low-ES Spirit pure-ES chest must attenuate smoothly below 860 ES ({v_sp_350} < {v_sp_650} < {v_sp_860})"
+        );
+        assert!(
+            (v_sp_860 - 6.56).abs() < 1e-6,
+            ">= 860 ES endgame Spirit chest untouched"
+        );
         assert!((v_normal - 2.41).abs() < 1e-6, "Normal base untouched");
     }
 }

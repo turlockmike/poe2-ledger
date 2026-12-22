@@ -779,7 +779,10 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         no_echo.ev_d
     );
     assert_eq!(short_action_name("UNVEIL_NO_ECHO", "").0, "Unveil (No Echo)");
-    assert_eq!(short_action_name("UNVEIL_ECHO", "").0, "Unveil + Abyssal Echoes");
+    assert_eq!(
+        short_action_name("UNVEIL_ECHO", ""),
+        ("Abyssal Echoes -> Unveil".into(), "OMEN BEFORE WELL".into())
+    );
     assert_eq!(short_action_name("UNVEIL_FM", "").0, "Reveal Forgemark");
     assert_eq!(
         short_action_name("G_ESSENCE", "Greater Essence of the Mind (Magic -> Rare)").0,

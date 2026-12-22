@@ -1168,7 +1168,7 @@ fn render_currency_pedestal_right(
             let delta = me.ev_d - mn.ev_d;
             if delta > 1e-4 {
                 title_block = title_block.child(badge_chip(
-                    &format!("ECHO: YES ({})", fmt_craft_delta(delta, cpd)),
+                    &format!("ECHO BEFORE WELL: YES ({})", fmt_craft_delta(delta, cpd)),
                     GREEN,
                     0x0c2b1e,
                     GREEN,

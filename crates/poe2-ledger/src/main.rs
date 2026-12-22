@@ -3322,7 +3322,10 @@ fn build_craft_solver_hud_card_with_meta(
             let delta = me.ev_d - mn.ev_d;
             if delta > 1e-4 {
                 (
-                    Some(format!("ECHO: YES ({})", fmt_hud_craft_delta(delta, cpd))),
+                    Some(format!(
+                        "ECHO BEFORE WELL: YES ({})",
+                        fmt_hud_craft_delta(delta, cpd)
+                    )),
                     Some(true),
                 )
             } else {
@@ -4231,7 +4234,10 @@ mod tests {
             .craft_hud
             .unwrap();
         assert_eq!(ch_u.echo_recommended, Some(true));
-        assert_eq!(ch_u.echo_callout.as_deref(), Some("ECHO: YES (+2.40d)"));
+        assert_eq!(
+            ch_u.echo_callout.as_deref(),
+            Some("ECHO BEFORE WELL: YES (+2.40d)")
+        );
         let s2_row = ch_u.mod_rows.iter().find(|r| r.slot_tag == "S2").unwrap();
         assert!(s2_row.is_target && s2_row.is_unveil && !s2_row.is_fill);
 

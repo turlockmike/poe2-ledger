@@ -1693,10 +1693,14 @@ pub fn describe_orb_move(
                 ForgemarkKind::Bloodvial { is_sevira } => {
                     let nm = if is_sevira { "Bloodvial of Sevira" } else { bv_nm };
                     let cnt = if is_sevira { caps.sevira_bloodmark_count } else { caps.bloodmark_count };
+                    let concise = target_tok.map_or_else(
+                        || nm.to_string(),
+                        |tok| format!("{nm} ({})", describe_mod_token(tok, meta.slot_id)),
+                    );
                     OrbMoveDesc::new(
                         "NONE",
                         format!("{nm} (choose dead Suffix — NOT fractured until unveiled!)"),
-                        nm,
+                        concise,
                         format!("Choose target Suffix to veil with Bloodmark ({cnt} slot outcomes; stackable before 1 Reveal)"),
                     )
                 }
@@ -1853,11 +1857,11 @@ pub fn describe_orb_move(
                 OrbMoveDesc::new(
                     "Omen of Abyssal Echoes",
                     format!(
-                        "Omen of Abyssal Echoes ({:.1}c) + Unveil",
+                        "Activate Omen of Abyssal Echoes ({:.1}c) BEFORE Unveiling",
                         pr.price_chaos("Omen of Abyssal Echoes").unwrap_or(0.0)
                     ),
-                    "Abyssal Echoes + Unveil",
-                    "Unveil Desecrated modifier (pick best of 3)",
+                    "Abyssal Echoes -> Unveil",
+                    "Activate Omen of Abyssal Echoes BEFORE unveiling at Well (1 reroll of all 3 choices)",
                 )
             } else {
                 OrbMoveDesc::new(
@@ -2405,6 +2409,49 @@ fn emit_forgemarks(
         {
             out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
         }
+        let pair_a: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
+            Some((side_cands[s][0].4, side_cands[s][1].4))
+        } else if cycle_setup_ok {
+            Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
+        } else {
+            None
+        };
+        let pair_b: Option<(i8, i8)> = if cycle_setup_ok && pools.is_some() {
+            let mut best_blk_pos: Option<usize> = None;
+            let mut best_blk_w = 0.0f64;
+            for (pos, cand) in non_chase_all[s].iter().enumerate() {
+                let m = st.mods[cand.4 as usize];
+                let mfam = mod_fam(m);
+                let single_st = CraftState::from_slice(&[m]);
+                let blk_mask = if s == 0 {
+                    single_st.prefix_blocked_mask()
+                } else {
+                    single_st.suffix_blocked_mask()
+                };
+                if (blk_mask & (1u64 << mfam)) == 0 {
+                    continue;
+                }
+                let w = fam_pool_weight(s, mfam);
+                if w > best_blk_w {
+                    best_blk_w = w;
+                    best_blk_pos = Some(pos);
+                }
+            }
+            best_blk_pos.and_then(|blk_pos| {
+                let others: Vec<i8> = non_chase_all[s]
+                    .iter()
+                    .enumerate()
+                    .filter(|&(pos, _)| pos != blk_pos)
+                    .map(|(_, c)| c.4)
+                    .collect();
+                (others.len() >= 2).then_some((others[0], others[1]))
+            })
+        } else {
+            None
+        };
+        let norm_pair = |(a, b): (i8, i8)| (a.min(b), a.max(b));
+        let distinct_pair_b = pair_b.filter(|&pb| pair_a.is_none_or(|pa| norm_pair(pa) != norm_pair(pb)));
+
         if (cat == CAT_JEWEL || meta.ilvl >= 35)
             && let Some(c35) = pr.price_chaos(fm35_nm)
         {
@@ -2420,47 +2467,6 @@ fn emit_forgemarks(
             //   available, clean opposite side) and a non-chase mod on side `s` genuinely blocks pool
             //   weight during Reveal (e.g. `IncreasedMana` on Focus/Helmet/Boots, `IncreasedLife` on Body),
             //   keep that highest-weight pool-blocker un-veiled as slot #3 and target the other 2 mods.
-            let pair_a: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
-                Some((side_cands[s][0].4, side_cands[s][1].4))
-            } else if cycle_setup_ok {
-                Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
-            } else {
-                None
-            };
-            let pair_b: Option<(i8, i8)> = if cycle_setup_ok && pools.is_some() {
-                let mut best_blk_pos: Option<usize> = None;
-                let mut best_blk_w = 0.0f64;
-                for (pos, cand) in non_chase_all[s].iter().enumerate() {
-                    let m = st.mods[cand.4 as usize];
-                    let mfam = mod_fam(m);
-                    let single_st = CraftState::from_slice(&[m]);
-                    let blk_mask = if s == 0 {
-                        single_st.prefix_blocked_mask()
-                    } else {
-                        single_st.suffix_blocked_mask()
-                    };
-                    if (blk_mask & (1u64 << mfam)) == 0 {
-                        continue;
-                    }
-                    let w = fam_pool_weight(s, mfam);
-                    if w > best_blk_w {
-                        best_blk_w = w;
-                        best_blk_pos = Some(pos);
-                    }
-                }
-                best_blk_pos.and_then(|blk_pos| {
-                    let others: Vec<i8> = non_chase_all[s]
-                        .iter()
-                        .enumerate()
-                        .filter(|&(pos, _)| pos != blk_pos)
-                        .map(|(_, c)| c.4)
-                        .collect();
-                    (others.len() >= 2).then_some((others[0], others[1]))
-                })
-            } else {
-                None
-            };
-            let norm_pair = |(a, b): (i8, i8)| (a.min(b), a.max(b));
             if let Some((idx1, idx2)) = pair_a {
                 out.push(Action {
                     kind: k2x,
@@ -2469,9 +2475,7 @@ fn emit_forgemarks(
                     cost_d: (2.0 * c35) / cpd,
                 });
             }
-            if let Some((idx1, idx2)) = pair_b
-                && pair_a.is_none_or(|pa| norm_pair(pa) != norm_pair((idx1, idx2)))
-            {
+            if let Some((idx1, idx2)) = distinct_pair_b {
                 out.push(Action {
                     kind: k2x,
                     grade_perfect: false,
@@ -2937,15 +2941,36 @@ fn emit_chaos_and_omens(
     if !has_fm_veiled && st.len >= 1 {
         let (u_idxs, unfrac_cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Any));
         if unfrac_cnt >= 1 {
-            let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
+            let strong_unfrac_cnt = u_idxs
+                .iter()
+                .take(unfrac_cnt)
+                .filter(|&&i| {
+                    let m = st.mods[i];
+                    let mt = mod_tier(m);
+                    (mod_flags(m) & FLG_FM_VEILED) == 0
+                        && mod_is_good_for_slot(m, meta.slot_id)
+                        && mt > 0
+                        && mt <= 2
+                })
+                .count();
+            let has_strong_prefix_or_chase = u_idxs.iter().take(unfrac_cnt).any(|&i| {
                 let m = st.mods[i];
                 let mt = mod_tier(m);
                 (mod_flags(m) & FLG_FM_VEILED) == 0
                     && mod_is_good_for_slot(m, meta.slot_id)
                     && mt > 0
                     && mt <= 2
+                    && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
+            });
+            let has_strong_unfrac = has_strong_prefix_or_chase || strong_unfrac_cnt >= 2;
+            let has_scrubbable_desec = u_idxs.iter().take(unfrac_cnt).any(|&i| {
+                let m = st.mods[i];
+                (mod_flags(m) & (FLG_DESEC | FLG_VEILED)) != 0
+                    && (!mod_is_good_for_slot(m, meta.slot_id)
+                        || (!is_chase_family(mod_fam(m)) && mod_tier(m) >= 2))
             });
             let allow_chaos = unfrac_cnt == 1
+                || (!fractured && has_scrubbable_desec && strong_unfrac_cnt <= 2)
                 || (!has_strong_unfrac && (st.len <= 2 || !fractured || unfrac_cnt <= 3));
             if allow_chaos && let Some(ch_c) = pr.price_chaos("Chaos Orb") {
                 out.push(Action { kind: ACT_CHAOS_1C, grade_perfect: false, target_idx: -1, cost_d: ch_c / cpd });
@@ -3031,14 +3056,26 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
     if fractured && unfrac_cnt == 1 {
         return true;
     }
-    // Case B: Any item (Fractured or Clean) with 0 strong (T1/T2 good) unfractured mods ->
-    // misses remain equivalent brick bases with the same mod count and fractured anchor!
-    let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
+    // Case B: Any item (Fractured or Clean) with 0 strong prefix/chase unfractured mods and < 2
+    // strong unfractured mods -> misses remain equivalent brick bases with the same anchor!
+    let strong_unfrac_cnt = u_idxs
+        .iter()
+        .take(unfrac_cnt)
+        .filter(|&&i| {
+            let m = root.mods[i];
+            let mt = mod_tier(m);
+            mod_is_good_for_slot(m, meta.slot_id) && mt > 0 && mt <= 2
+        })
+        .count();
+    let has_strong_prefix_or_chase = u_idxs.iter().take(unfrac_cnt).any(|&i| {
         let m = root.mods[i];
         let mt = mod_tier(m);
-        mod_is_good_for_slot(m, meta.slot_id) && mt > 0 && mt <= 2
+        mod_is_good_for_slot(m, meta.slot_id)
+            && mt > 0
+            && mt <= 2
+            && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
     });
-    !has_strong_unfrac
+    !(has_strong_prefix_or_chase || strong_unfrac_cnt >= 2)
 }
 
 #[cfg(test)]

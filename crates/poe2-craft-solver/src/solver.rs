@@ -2623,6 +2623,7 @@ pub fn legal_actions_with_pools(
 fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
+    pr: &SolverPrices,
     pools: &ModPools,
     valuator: &dyn LeafValuator,
     finishing_cost_div: f64,
@@ -2662,7 +2663,7 @@ fn prune_dynamic_actions_with_valuator(
                 v
             } else {
                 let raw_q50 = valuator.eval_q50_with_features(s, meta, &x, len);
-                let floor = valuator.base_floor_d(s, meta);
+                let floor = effective_base_floor_d(s, meta, valuator, pr);
                 let net_q50 =
                     ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01;
                 cache.insert(fh, fh.0, net_q50, |k| k.0);
@@ -2670,7 +2671,7 @@ fn prune_dynamic_actions_with_valuator(
             }
         } else {
             let (_, raw_q50) = valuator.eval_state(s, meta);
-            let floor = valuator.base_floor_d(s, meta);
+            let floor = effective_base_floor_d(s, meta, valuator, pr);
             ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01
         };
         if let Some(scache) = state_eval_cache.as_deref_mut() {
@@ -2805,7 +2806,7 @@ fn prune_dynamic_actions_by_gbdt(
     let v = GbdtValuator(bank);
     let fin = compute_finishing_cost(meta, pr).total_div;
     prune_dynamic_actions_with_valuator(
-        st, meta, pools, &v, fin, None, None, is_root, true, acts,
+        st, meta, pr, pools, &v, fin, None, None, is_root, true, acts,
     );
 }
 
@@ -3166,6 +3167,30 @@ fn mdp_transitions(
 // =========================================================================
 // Universal 128-Bit Non-Associative Feature Hash + Engine 1: Memoized Depth-N Expectimax
 // =========================================================================
+/// Effective crafting base floor (in Divines) for terminal valuation:
+/// an uncorrupted, unfractured, uncrafted item carrying a `[Desec]` / Veiled mod can always be
+/// scrubbed back to a clean undesecrated base via `Chaos Orb` (`1/N` per click -> `N * chaos_c`),
+/// so its floor is `(clean_base_floor - expected_scrub_cost).max(0.0)`.
+#[inline]
+pub(crate) fn effective_base_floor_d(
+    st: &CraftState,
+    meta: &ItemMeta,
+    valuator: &dyn LeafValuator,
+    pr: &SolverPrices,
+) -> f64 {
+    let mut floor = valuator.base_floor_d(st, meta);
+    if floor > 0.0 && (st.flags_union() & (FLG_DESEC | FLG_VEILED)) != 0 {
+        let unfrac_cnt = (0..(st.len as usize))
+            .filter(|&i| (mod_flags(st.mods[i]) & FLG_FRAC) == 0)
+            .count()
+            .max(1);
+        let chaos_c = pr.price_chaos("Chaos Orb").unwrap_or(1.0);
+        let scrub_d = ((unfrac_cnt as f64) * chaos_c) / pr.effective_cpd();
+        floor = (floor - scrub_d).max(0.0);
+    }
+    floor
+}
+
 #[inline]
 pub fn eval_terminal_net_with_valuator(
     st: &CraftState,
@@ -3175,7 +3200,7 @@ pub fn eval_terminal_net_with_valuator(
 ) -> (f64, f64) {
     let (q30, q50) = valuator.eval_state(st, meta);
     let fin = compute_finishing_cost(meta, pr).total_div;
-    let floor = valuator.base_floor_d(st, meta);
+    let floor = effective_base_floor_d(st, meta, valuator, pr);
     let net_q30 = (q30 - fin).max(floor * 0.85).max(0.0);
     let net_q50 = (q50 - fin).max(floor).max(0.0);
     (
@@ -3211,10 +3236,16 @@ pub(crate) fn eval_feature_hash_and_vec(
         );
     }
     let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, x);
+    let raw_flg = st.flags_union();
     let flg = if include_flags || st.is_normal() || st.is_magic() {
-        ((st.flags_union() & (FLG_FRAC | FLG_CRAFTED)) as u64)
+        ((raw_flg & (FLG_FRAC | FLG_CRAFTED | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) as u64)
             | ((st.rarity as u64) << 8)
             | (if st.is_magic() { 1u64 << 12 } else { 0 })
+            | (if (raw_flg & (FLG_DESEC | FLG_VEILED)) != 0 {
+                (st.len as u64) << 13
+            } else {
+                0
+            })
     } else {
         0u64
     };
@@ -3299,7 +3330,7 @@ impl<'a> ExpectimaxEngine<'a> {
             v
         } else {
             let raw_q50 = self.valuator.eval_q50_with_features(st, &self.meta, &x, len);
-            let floor = self.valuator.base_floor_d(st, &self.meta);
+            let floor = effective_base_floor_d(st, &self.meta, self.valuator, self.pr);
             let net_q50 = ((raw_q50 - self.finishing_cost_div).max(floor).max(0.0) * 100.0)
                 .round()
                 * 0.01;
@@ -3718,7 +3749,15 @@ impl<'a> ExpectimaxEngine<'a> {
             return res;
         }
 
-        let mut best_v = self.eval_q50(&st);
+        let flg_cur = st.flags_union();
+        let must_resolve_veil =
+            !self.meta.corrupted && !st.is_unique() && (flg_cur & (FLG_VEILED | FLG_FM_VEILED)) != 0;
+        let cur_eval = self.eval_q50(&st);
+        let mut best_v = if must_resolve_veil {
+            f64::NEG_INFINITY
+        } else {
+            cur_eval
+        };
         let mut best_a = stop_act;
 
         let mut acts = self.scratch_acts.pop().unwrap_or_else(|| Vec::with_capacity(28));
@@ -3792,10 +3831,10 @@ impl<'a> ExpectimaxEngine<'a> {
             }
             // Skip expensive Ancient Bones at inner nodes when Preserved Bone is already available
             // and the Ancient Bone alone costs more than 25% of current state value (still competes freely at ROOT!).
-            if has_rib_p && a.kind == ACT_ANCIENT_RIB_P && a.cost_d > (best_v * 0.25).max(1.2) {
+            if has_rib_p && a.kind == ACT_ANCIENT_RIB_P && a.cost_d > (cur_eval * 0.25).max(1.2) {
                 return false;
             }
-            if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (best_v * 0.25).max(1.2) {
+            if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (cur_eval * 0.25).max(1.2) {
                 return false;
             }
             // Skip expensive Perfect Exalts at inner nodes on low-value states when Greater Exalt is
@@ -3803,7 +3842,7 @@ impl<'a> ExpectimaxEngine<'a> {
             if has_greater_exalt
                 && a.grade_perfect
                 && matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2)
-                && a.cost_d > (best_v * 0.25).max(1.2)
+                && a.cost_d > (cur_eval * 0.25).max(1.2)
             {
                 return false;
             }
@@ -3823,6 +3862,7 @@ impl<'a> ExpectimaxEngine<'a> {
         prune_dynamic_actions_with_valuator(
             &st,
             &self.meta,
+            self.pr,
             self.pools,
             self.valuator,
             self.finishing_cost_div,
@@ -3990,6 +4030,10 @@ impl<'a> ExpectimaxEngine<'a> {
         self.scratch_pbuf.push(pbuf2);
         self.scratch_trans.push(trans);
 
+        if !best_v.is_finite() {
+            best_v = cur_eval;
+            best_a = stop_act;
+        }
         self.memo.insert(ek, eh, (best_v, best_a), |k| k.hash());
         (best_v, best_a)
     }
@@ -4039,29 +4083,32 @@ fn sort_ranked_lines_with_tie_break(
         return;
     }
     let tie_prio = |kind: &str| -> u8 {
+        if kind == "UNVEIL_NO_ECHO" {
+            return 0;
+        }
         if root_unfrac_undesec {
             match kind {
-                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 0,
-                "ESSENCE_RARE" | "HORROR" => 1,
-                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 2,
+                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 1,
+                "ESSENCE_RARE" | "HORROR" => 2,
+                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 3,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 4,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 5,
+                "STOP" => 6,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 7,
+                "ELDRA" => 8,
+                _ => 9,
+            }
+        } else {
+            match kind {
+                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 1,
+                "ESSENCE_RARE" | "HORROR" => 2,
                 "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 3,
-                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 4,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
+                | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 4,
                 "STOP" => 5,
                 "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 6,
                 "ELDRA" => 7,
                 _ => 8,
-            }
-        } else {
-            match kind {
-                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 0,
-                "ESSENCE_RARE" | "HORROR" => 1,
-                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 2,
-                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
-                | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 3,
-                "STOP" => 4,
-                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 5,
-                "ELDRA" => 6,
-                _ => 7,
             }
         }
     };
@@ -4077,10 +4124,13 @@ fn sort_ranked_lines_with_tie_break(
     let min_gain_d = risk.min_actionable_gain_div(cpd);
     let tie_band_d = risk.tie_band_div(cpd);
 
-    // 2. Never break a tie in favor of gambling over STOP; if STOP is within `min_actionable_gain_div`
+    // 2. Never break a tie in favor of paid gambling over STOP; if STOP is within `min_actionable_gain_div`
     //    of the best EV, prefer selling cleanly over risking a finished item for sub-noise variance.
+    //    Exception: FREE (0.00d cost) `UNVEIL_NO_ECHO` on a pending veiled mod strictly dominates `STOP`
+    //    whenever its EV >= STOP (non-destructive free option value — never sell an unrevealed veil!).
     let best_ev = ranked[0].ev_d;
-    if let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
+    if ranked[0].kind != "UNVEIL_NO_ECHO"
+        && let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
         && best_ev - ranked[stop_idx].ev_d <= min_gain_d
     {
         if stop_idx > 0 {
@@ -4163,6 +4213,7 @@ pub fn run_expectimax_with_valuator(
     prune_dynamic_actions_with_valuator(
         &root,
         &meta,
+        pr,
         pools,
         valuator,
         finishing_cost_div,
@@ -4379,17 +4430,27 @@ pub fn run_expectimax_with_valuator(
                 continue;
             }
             let gap = best_screen - sc;
-            if depth >= 4 && rank < 3 && gap <= band_d4 {
+            let act = root_acts[idx];
+            if depth >= 4
+                && rank < 3
+                && gap <= band_d4
+                && (!matches!(act.kind, ACT_HIDE_50 | ACT_HIDE_S_50) || gap <= 0.40)
+            {
                 promote_depth[idx] = full_d;
             }
-            let act = root_acts[idx];
             let bucket = match act.kind {
                 ACT_STOP => Some(0),
                 ACT_ESSENCE_RARE | ACT_G_ESSENCE => Some(1),
                 ACT_RIB_P | ACT_ANCIENT_RIB_P => Some(2),
                 ACT_RIB_S | ACT_ANCIENT_RIB_S => Some(3),
                 ACT_LORD_DESEC => Some(4),
-                ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_S_1 | ACT_HIDE_S_35 | ACT_ELDRA => Some(5),
+                ACT_HIDE_1
+                    | ACT_HIDE_35
+                    | ACT_HIDE_50
+                    | ACT_HIDE_S_1
+                    | ACT_HIDE_S_35
+                    | ACT_HIDE_S_50
+                    | ACT_ELDRA => Some(5),
                 ACT_EXALT_P | ACT_EXALT_P2 => Some(6),
                 ACT_EXALT_S | ACT_EXALT_S2 => Some(7),
                 _ => None,
@@ -4522,6 +4583,8 @@ pub fn run_expectimax_with_valuator(
                     | ACT_HIDE_S_1
                     | ACT_HIDE_35
                     | ACT_HIDE_S_35
+                    | ACT_HIDE_50
+                    | ACT_HIDE_S_50
                     | ACT_ELDRA
                     | ACT_RIB_P
                     | ACT_RIB_S
@@ -4625,6 +4688,7 @@ pub fn run_expectimax_with_valuator(
                     if !step2_trans.is_empty() {
                         let d2 = eff_child_d.saturating_sub(1);
                         let mut step2_weights: Vec<(String, f64)> = Vec::new();
+                        let mut step2_is_fm_stack_w = 0.0f64;
                         for &(p2, ns2) in &step2_trans {
                             let sa2 = if d2 == 0 {
                                 let flg2 = ns2.flags_union();
@@ -4653,6 +4717,19 @@ pub fn run_expectimax_with_valuator(
                                     .unwrap_or_else(Action::stop)
                             };
                             if sa2.kind != ACT_STOP {
+                                if matches!(
+                                    sa2.kind,
+                                    ACT_HIDE_1
+                                        | ACT_HIDE_35
+                                        | ACT_HIDE_50
+                                        | ACT_HIDE_S_1
+                                        | ACT_HIDE_S_35
+                                        | ACT_HIDE_S_50
+                                        | ACT_ELDRA
+                                        | ACT_UPGRADE_FM
+                                ) {
+                                    step2_is_fm_stack_w += p2;
+                                }
                                 add_weighted_key(
                                     &mut step2_weights,
                                     concise_action_label_with_prices(
@@ -4671,6 +4748,10 @@ pub fn run_expectimax_with_valuator(
                             && *p2_tot >= 0.20
                         {
                             next_steps.push(top2.clone());
+                            // When a 3-veil Forgemark/Bloodvial stack is planned, terminate with Reveal Forgemark!
+                            if step2_is_fm_stack_w >= 0.20 && !top2.contains("Reveal Forgemark") {
+                                next_steps.push("Reveal Forgemark".to_string());
+                            }
                         }
                     }
                 }
@@ -4714,10 +4795,17 @@ pub fn run_expectimax_with_valuator(
             .sum();
         downsides_by_key.insert((kstr.clone(), lbl.clone()), expected_downside_d);
         let outs = summarize_raw_outcomes(&act, cur_val, &meta, raw_outs);
-        // Generic stationary-renewal Bellman EV for repeatable un-omened Chaos Spam across ALL slots
-        // (fractured 1-unfrac-mod bases OR 0-strong-unfrac brick bases — zero slot hardcoding!).
+        // Generic stationary-renewal Bellman EV for repeatable un-omened Chaos Spam across ALL slots:
+        // applies to fractured 1-unfrac-mod bases, 0-strong-unfrac brick bases, OR unfractured/uncrafted
+        // Rare bases sitting right at their clean crafting base floor (zero mod equity lost on misses!).
+        let root_flg = root.flags_union();
+        let root_floor_d = effective_base_floor_d(&root, &meta, valuator, pr);
+        let at_unfrac_base_floor = !meta.fractured_item
+            && (root_flg & (FLG_FRAC | FLG_CRAFTED | FLG_VEILED | FLG_FM_VEILED)) == 0
+            && root_floor_d > 0.0
+            && cur_val <= root_floor_d + 0.05;
         if act.kind == ACT_CHAOS_1C
-            && crate::orbs::is_repeatable_chaos_base(&root, &meta)
+            && (crate::orbs::is_repeatable_chaos_base(&root, &meta) || at_unfrac_base_floor)
             && !chaos_pvs.is_empty()
         {
             ev = chaos_spam_bellman_ev(&chaos_pvs, act.cost_d, click_friction_d, ev);
@@ -4763,7 +4851,7 @@ pub fn run_expectimax_with_valuator(
                 .copied()
                 .unwrap_or(0.0);
             let min_req_gain = min_gain_d.max(0.015 * cur_val).max(0.08 * ds);
-            if ds > 0.25 && line.gain_d <= min_req_gain {
+            if ds > 0.25 && line.gain_d <= min_req_gain && line.kind != "UNVEIL_NO_ECHO" {
                 demote_below.push(line);
             } else {
                 keep_above.push(line);

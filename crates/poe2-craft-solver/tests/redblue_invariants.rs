@@ -2398,9 +2398,20 @@ fn inv_10_real_clipboard_replay_mikes_tricky_items() {
         );
         assert!(r6.current_value_d.is_finite() && r6.current_value_d >= 0.0);
         if tag == "live" {
+            let strong_wand = concat!(
+                "Item Class: Wands\nRarity: Rare\nTempest Spire\nAttuned Wand\n--------\n",
+                "Item Level: 82\n--------\n",
+                "{ Prefix Modifier \"Tempest's\" (Tier: 1) }\n+5 to Level of all Lightning Spell Skills\n",
+                "{ Prefix Modifier \"Runic\" (Tier: 1) }\n105(100-109)% increased Spell Damage\n",
+                "{ Prefix Modifier \"Stormbound\" (Tier: 1) }\nGain 29(28-30)% of Damage as Extra Lightning Damage\n",
+                "{ Suffix Modifier \"of Finesse\" (Tier: 1) }\n28(26-29)% increased Cast Speed\n",
+                "{ Suffix Modifier \"of Ruin\" (Tier: 1) }\n95(90-99)% increased Critical Hit Chance for Spells\n",
+            );
+            let r6_strong = eng.solve_item(strong_wand, 1, false).expect("strong wand");
             assert!(
-                r6.current_value_d < 3.0,
-                "[live] Corruption Song anti-synergy wand should be < 3.0d, got {:.2}d",
+                r6.current_value_d < 8.0 && r6_strong.current_value_d > r6.current_value_d,
+                "[live] Corruption Song anti-synergy wand should be < 8.0d and below synergistic +5 wand ({:.2}d), got {:.2}d",
+                r6_strong.current_value_d,
                 r6.current_value_d
             );
         }
@@ -6560,5 +6571,323 @@ fn inv_24_wave4a_risk_config_scaling_and_valuator_backed_finishing_tips() {
     assert!(
         cliff_tips.iter().any(|w| w.contains("MASTERWORK RUNE ARBITRAGE:")),
         "positive-ΔV valuator with cheaper Masterwork Rune must emit MASTERWORK RUNE ARBITRAGE: {cliff_tips:?}"
+    );
+}
+
+/// INV-25: `MASTERWORK RUNE ARBITRAGE` and `PERFECT IRON TIP` must NEVER fire on sub-noise
+/// (`<= 0.15d` net EV, e.g. `+0.00d net`) upgrades on an `835 ES` `3S` Vile Robe already socketed
+/// with `3x Greater Iron Rune`, while firing cleanly when upgrading clears `+0.15d` net EV.
+#[test]
+fn inv_25_masterwork_rune_arbitrage_requires_material_positive_net_ev_on_835es_vile_robe() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_DESEC_CB, FAM_FLAT_ES, FAM_GOOD_LIFE, FAM_GOOD_RES, FAM_PCT_ES,
+        FLG_DESEC, FLG_FRAC, ItemMeta, LeafValuator, SLOT_BODY, pack_mod, projected_es,
+    };
+    use poe2_craft_solver::{SolverPrices, finishing_tips_with_valuator};
+
+    let st_vile = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 80, 225, FLG_FRAC),
+        pack_mod(0, FAM_FLAT_ES, 1, 79, 93, 0),
+        pack_mod(0, FAM_PCT_ES, 2, 65, 99, FLG_DESEC),
+        pack_mod(1, FAM_DESEC_CB, 1, 65, 1, FLG_FRAC),
+        pack_mod(1, FAM_GOOD_RES, 3, 60, 31, FLG_FRAC),
+    ]);
+    let meta_vile = ItemMeta {
+        slot_id: SLOT_BODY,
+        base_es: 171,
+        ilvl: 80,
+        sockets: 3,
+        actual_sockets: 3,
+        quality: 25,
+        actual_quality: 25,
+        actual_rune_es_inc: 54, // 3x Greater Iron Rune (18% each)
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    let es_g = projected_es(&st_vile, &meta_vile, false);
+    let es_p = projected_es(&st_vile, &meta_vile, true);
+    assert!(
+        (825..=845).contains(&es_g) && es_p > es_g,
+        "835 ES 3S Vile Robe fixture should project ~835 -> ~855 ES, got {es_g} -> {es_p}"
+    );
+
+    // Live-like prices: Greater Iron 1c, Masterwork Rune 13c (14c/ea), Perfect Iron 32.6c/ea @ 28c/d
+    // Extra Masterwork cost on 3S = 3 * 13 / 28 = 1.3929d.
+    let pr = SolverPrices::from_iter(
+        28.0,
+        300.0,
+        [
+            ("Greater Iron Rune", 1.0),
+            ("Masterwork Rune", 13.0),
+            ("Perfect Iron Rune", 32.6),
+            ("Armourer's Scrap", 0.2),
+        ],
+    );
+
+    // 1. Sub-noise +0.002d net EV (used to print `(+0.00d net)!`) -> MUST suppress both tips!
+    struct NearZeroNetValuator;
+    impl LeafValuator for NearZeroNetValuator {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            let es = projected_es(st, meta, false);
+            if es >= 850 { (23.50, 25.495) } else { (22.00, 24.10) }
+        }
+        fn label(&self) -> &str {
+            "NearZeroNetValuator"
+        }
+    }
+    let zero_tips = finishing_tips_with_valuator(
+        "Body Armour (INT)",
+        &st_vile,
+        &meta_vile,
+        es_g,
+        es_p,
+        &pr,
+        &NearZeroNetValuator,
+    );
+    assert!(
+        !zero_tips
+            .iter()
+            .any(|w| w.contains("MASTERWORK RUNE ARBITRAGE") || w.contains("PERFECT IRON TIP")),
+        "sub-noise (+0.002d net) 835 ES 3S Vile Robe must NOT emit Masterwork/Perfect Iron tips: {zero_tips:?}"
+    );
+
+    // 2. Negative net EV -> MUST suppress both tips!
+    struct NegativeNetValuator;
+    impl LeafValuator for NegativeNetValuator {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            let es = projected_es(st, meta, false);
+            if es >= 850 { (22.50, 24.50) } else { (22.00, 24.10) }
+        }
+        fn label(&self) -> &str {
+            "NegativeNetValuator"
+        }
+    }
+    let neg_tips = finishing_tips_with_valuator(
+        "Body Armour (INT)",
+        &st_vile,
+        &meta_vile,
+        es_g,
+        es_p,
+        &pr,
+        &NegativeNetValuator,
+    );
+    assert!(
+        !neg_tips
+            .iter()
+            .any(|w| w.contains("MASTERWORK RUNE ARBITRAGE") || w.contains("PERFECT IRON TIP")),
+        "negative-net 835 ES 3S Vile Robe must NOT emit Masterwork/Perfect Iron tips: {neg_tips:?}"
+    );
+
+    // 3. Genuine +1.21d net EV -> MUST emit BOTH PERFECT IRON TIP and MASTERWORK RUNE ARBITRAGE!
+    struct PositiveNetValuator;
+    impl LeafValuator for PositiveNetValuator {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            let es = projected_es(st, meta, false);
+            if es >= 850 { (25.00, 26.70) } else { (22.00, 24.10) }
+        }
+        fn label(&self) -> &str {
+            "PositiveNetValuator"
+        }
+    }
+    let pos_tips = finishing_tips_with_valuator(
+        "Body Armour (INT)",
+        &st_vile,
+        &meta_vile,
+        es_g,
+        es_p,
+        &pr,
+        &PositiveNetValuator,
+    );
+    assert!(
+        pos_tips.iter().any(|w| w.contains("PERFECT IRON TIP:")),
+        "positive-net (+1.21d) 3S Vile Robe must emit PERFECT IRON TIP: {pos_tips:?}"
+    );
+    assert!(
+        pos_tips
+            .iter()
+            .any(|w| w.contains("MASTERWORK RUNE ARBITRAGE:") && !w.contains("+0.00d net")),
+        "positive-net (+1.21d) 3S Vile Robe must emit MASTERWORK RUNE ARBITRAGE: {pos_tips:?}"
+    );
+}
+
+/// INV-26: `Undying Hide` (`min_ilvl 50`, Family Retention) competes at full Depth-4 parity against
+/// `Incurable Hide` (`min_ilvl 35`) and surfaces as `#1` when i50+ pool filtering wins on net EV;
+/// AND multi-Forgemark / Bloodvial stacking across distinct weak mods plans every veil + target mod
+/// cleanly before the single `Reveal Forgemark`.
+#[test]
+fn inv_26_undying_hide_depth_parity_and_multi_forgemark_bloodvial_stack_plan() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_DESEC_CB, FAM_FLAT_ES, FAM_HYB_LIFE, FAM_PCT_ES, ItemMeta, LeafValuator,
+        mod_fam, mod_tier,
+    };
+    use poe2_craft_solver::{CraftSolverEngine, Poe2Db, SolverPrices};
+
+    let synth_db = Poe2Db::load_from_str(
+        r#"{
+          "_meta": {"version": "inv26-undying-and-multistack"},
+          "Body Armour (INT)": {
+            "prefix": [
+              {"family": "BaseLocalDefences", "tiers": [
+                {"ilvl": 79, "weight": 1000, "weight_known": true, "str": "+(91—96) to maximum Energy Shield", "name": "Unfaltering"},
+                {"ilvl": 35, "weight": 8000, "weight_known": true, "str": "+(35—42) to maximum Energy Shield", "name": "Shining"}
+              ]},
+              {"family": "DefencesPercent", "tiers": [
+                {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(101—110)% increased Energy Shield", "name": "Unassailable"},
+                {"ilvl": 35, "weight": 8000, "weight_known": true, "str": "(40—50)% increased Energy Shield", "name": "Banded"}
+              ]},
+              {"family": "BaseLocalDefencesAndLife", "tiers": [
+                {"ilvl": 78, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Energy Shield+(42—49) to maximum Life", "name": "Seraphim's"},
+                {"ilvl": 64, "weight": 1000, "weight_known": true, "str": "(33—38)% increased Energy Shield+(33—41) to maximum Life", "name": "Djinn's"},
+                {"ilvl": 52, "weight": 1000, "weight_known": true, "str": "(27—32)% increased Energy Shield+(26—32) to maximum Life", "name": "Naga's"},
+                {"ilvl": 35, "weight": 9000, "weight_known": true, "str": "(15—20)% increased Energy Shield+(15—20) to maximum Life", "name": "Monk's"}
+              ]},
+              {"family": "Thorns", "tiers": [
+                {"ilvl": 40, "weight": 2000, "weight_known": true, "str": "20 to 30 Physical Thorns damage", "name": "Spiny"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [
+                {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}
+              ]},
+              {"family": "ColdResistance", "tiers": [
+                {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Cold Resistance", "name": "of Haast"}
+              ]},
+              {"family": "StunThreshold", "tiers": [
+                {"ilvl": 35, "weight": 5000, "weight_known": true, "str": "+50 to Stun Threshold", "name": "of the Oyster"}
+              ]}
+            ],
+            "bloodmark": [
+              {"family": "BloodmarkCB", "ilvl": 65, "weight": 1000, "str": "Corrupted Blood cannot be inflicted on you"},
+              {"family": "BloodmarkOther", "ilvl": 65, "weight": 1000, "str": "15% reduced Ignite Duration on you"}
+            ]
+          }
+        }"#,
+    )
+    .expect("load inv26 synth db");
+
+    // 1. Valuator strongly rewards T1/T2 Hybrid ES + Bloodmark Corrupted Blood immunity
+    struct BodyStackValuator;
+    impl LeafValuator for BodyStackValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let mut v = 10.0f64;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                let f = mod_fam(m);
+                let t = mod_tier(m);
+                if matches!(f, FAM_FLAT_ES | FAM_PCT_ES) && t == 1 {
+                    v += 8.0;
+                } else if f == FAM_HYB_LIFE && t <= 2 {
+                    v += 24.0;
+                } else if f == FAM_DESEC_CB {
+                    v += 12.0;
+                }
+            }
+            (v * 0.9, v)
+        }
+        fn label(&self) -> &str {
+            "BodyStackValuator"
+        }
+    }
+
+    // 3P/3S unfractured [Desec] Vile Robe with T1 Flat + [D,T1] %ES + dead Thorns P + dead Stun/Ignite/Cold S
+    let item_txt = "\
+Item Class: Body Armours
+Rarity: Rare
+Test Robe
+Vile Robe
+--------
+Quality: +25% (augmented)
+Energy Shield: 650 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Spiny\" (Tier: 4) }
+25(20-30) Physical Thorns damage
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
++94(91-96) to maximum Energy Shield
+{ Desecrated Prefix Modifier \"Unassailable\" (Tier: 1) }
+105(101-110)% increased Energy Shield (desecrated)
+{ Suffix Modifier \"of the Oyster\" (Tier: 8) }
++50(30-50) to Stun Threshold
+{ Suffix Modifier \"of the Yeti\" (Tier: 7) }
++12(11-15)% to Cold Resistance
+{ Suffix Modifier \"of the Furnace\" (Tier: 7) }
++12(11-15)% to Fire Resistance";
+
+    // Part A: When Undying Hide (`i50+`, skips i35/i40 junk tiers!) is priced moderately above Incurable Hide,
+    // Undying Hide MUST beat Incurable Hide on net EV and surface cleanly as #1 (or stacked with Bloodvial)!
+    let pr_undying = SolverPrices::from_iter(
+        28.0,
+        300.0,
+        [
+            ("Incurable Hide", 12.0),
+            ("Undying Hide", 56.0), // 2.0d vs 0.43d — i50+ eliminates 9000-weight i35 Hybrid junk!
+            ("Bloodvial of Eldra", 12.0),
+            ("Orb of Annulment", 10.0),
+            ("Chaos Orb", 1.0),
+            ("Armourer's Scrap", 0.2),
+            ("Greater Iron Rune", 1.0),
+        ],
+    );
+    let mut eng = CraftSolverEngine::from_parts(None, synth_db, pr_undying);
+    let rep = eng
+        .solve_item_with_valuator(item_txt, 3, &BodyStackValuator)
+        .expect("solve inv26");
+
+    let top = rep.ranked_lines.first().expect("top move");
+    let hide50 = rep
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "HIDE_50")
+        .expect("HIDE_50 (Undying Hide) must be evaluated");
+    let hide35 = rep
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "HIDE_35")
+        .expect("HIDE_35 (Incurable Hide) must be evaluated");
+    let dbg_lines: Vec<String> = rep
+        .ranked_lines
+        .iter()
+        .map(|m| {
+            let ns = m
+                .outcomes
+                .first()
+                .map(|o| o.next_steps.join(" -> "))
+                .unwrap_or_default();
+            format!("{} ({}) ev={:.2}d cost={:.2}d next=[{}]", m.kind, m.target_slot_id, m.ev_d, m.cost_d, ns)
+        })
+        .collect();
+    assert!(
+        hide50.ev_d > hide35.ev_d + 2.0,
+        "Undying Hide (i50+, {:.2}d) must strictly beat Incurable Hide (i35+, {:.2}d) when i35 junk dilutes pool\nlines:\n{}",
+        hide50.ev_d,
+        hide35.ev_d,
+        dbg_lines.join("\n")
+    );
+    assert!(
+        matches!(top.kind.as_str(), "HIDE_50" | "ELDRA"),
+        "Top move must be Undying Hide or Bloodvial of Eldra (multi-stack start), got: {} ({:.2}d)",
+        top.kind,
+        top.ev_d
+    );
+
+    // Part B: Verify multi-Forgemark / Bloodvial stack continuation names BOTH the stacked veil target AND Reveal!
+    let next_steps = &hide50
+        .outcomes
+        .first()
+        .expect("HIDE_50 deterministic veil outcome")
+        .next_steps;
+    let joined = next_steps.join(" -> ");
+    assert!(
+        next_steps
+            .iter()
+            .any(|s| s.contains("Bloodvial of Eldra") && s.contains('(')),
+        "Multi-veil plan must stack Bloodvial of Eldra with explicit target mod before Reveal, got: {joined}"
+    );
+    assert!(
+        next_steps.iter().any(|s| s.contains("Reveal Forgemark")),
+        "Multi-veil plan must terminate with Reveal Forgemark, got: {joined}"
     );
 }

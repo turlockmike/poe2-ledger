@@ -235,7 +235,7 @@ pub fn finishing_tips_with_valuator(
             };
             let extra_rune_d = ((unit_perf_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
             let dv_q22_p = v_q22_p - v_base - q_extra_d - extra_rune_d;
-            if dv_q22_p > 0.0 {
+            if dv_q22_p > 0.05 {
                 tips.push(format!(
                     "ES CLIFF TIP: Quality to Q22% + {}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_p} ES, +{dv_q22_p:.2}d net).",
                     eff_iron_socks
@@ -272,8 +272,9 @@ pub fn finishing_tips_with_valuator(
         };
         let extra_perf_d = ((best_perf_unit_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
         let dv_perf = v_perf - v_base - extra_perf_d;
+        const MIN_RUNE_UPGRADE_NET_DIV: f64 = 0.15;
 
-        if dv_perf > 0.05 && es_p > es_g {
+        if dv_perf > MIN_RUNE_UPGRADE_NET_DIV && es_p > es_g {
             tips.push(format!(
                 "PERFECT IRON TIP: {}x Perfect Iron raises projected ES ({es_g} -> {es_p} ES) for +{dv_perf:.2}d net EV.",
                 eff_iron_socks
@@ -282,10 +283,11 @@ pub fn finishing_tips_with_valuator(
 
         if let (Some(mw_c), Some(perf_c)) = (mw_unit_opt, pir_opt)
             && perf_c - mw_c >= 3.0
+            && (is_atk_wep || es_p > es_g)
         {
             let mw_extra_d = ((mw_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
             let dv_mw = v_perf - v_base - mw_extra_d;
-            if dv_mw > 0.0 {
+            if dv_mw > MIN_RUNE_UPGRADE_NET_DIV {
                 let save_d = (perf_c - mw_c) * (eff_iron_socks as f64) / cpd;
                 tips.push(format!(
                     "MASTERWORK RUNE ARBITRAGE: Socket Greater Iron Rune + Masterwork Rune ({mw_c:.1}c/ea vs {perf_c:.1}c Perfect Iron) — saves ~{save_d:.2}d on {eff_iron_socks}S (+{dv_mw:.2}d net)!"
