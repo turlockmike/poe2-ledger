@@ -4786,40 +4786,48 @@ impl LiveSurfaceValuator {
         (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
-    fn eval_helmet_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+    fn eval_helmet_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
         let is_clean_2s_base = !s.fractured && !s.crafted && meta.ilvl >= 80 && meta.sockets >= 2;
         let socks = meta.sockets.clamp(1, 2);
-        let mk = |sk: u8, m: u8| StratumKey {
+        let alt_sk = if socks >= 2 { 1 } else { 2 };
+        let m = s.minion_skills.min(2);
+        let mk = |sk: u8, min_lvl: u8| StratumKey {
             sockets: sk,
-            minion_skills: m,
+            minion_skills: min_lvl,
             ..Default::default()
         };
-        let eval_for_m = |m: u8| -> Option<(f64, f64)> {
-            let direct = mk(socks, m);
+        let eval_for_m = |min_lvl: u8| -> Option<(f64, f64)> {
+            let direct = mk(socks, min_lvl);
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-            } else {
-                let alt_sk = if socks >= 2 { 1 } else { 2 };
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                    .or_else(|| self.eval_in_stratum(mk(alt_sk, m), s.proj_es, s.eff_res))
+                return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
             }
+            // Empirical cross-socket ratio from populated sibling strata (`n >= 3`) when
+            // `mk(alt_sk, min_lvl)` is populated; otherwise return `None` (GBDT fallback).
+            let alt = mk(alt_sk, min_lvl);
+            if self.strata.get(&alt).is_some_and(|v| v.len() >= 3)
+                && let Some(ratio) = self
+                    .empirical_stratum_ratio(mk(socks, 0), mk(alt_sk, 0))
+                    .or_else(|| self.empirical_stratum_ratio(mk(socks, 2), mk(alt_sk, 2)))
+                && let Some((f, v)) = self.eval_in_stratum(alt, s.proj_es, s.eff_res)
+            {
+                return Some((f * ratio, v * ratio));
+            }
+            None
         };
-        let (mut q_fast, mut q_fair) = if s.minion_skills >= 2 {
-            eval_for_m(2)
-                .or_else(|| eval_for_m(0).map(|(f, m)| (f * 2.20, m * 2.20)))
-                .unwrap_or((0.0, 0.0))
-        } else if s.minion_skills == 1 {
-            match (eval_for_m(0), eval_for_m(2)) {
-                (Some((f0, m0)), Some((f2, m2))) => (
-                    (0.75 * f0 + 0.25 * f2).max(f0 * 1.15),
-                    (0.75 * m0 + 0.25 * m2).max(m0 * 1.15),
-                ),
-                (Some((f0, m0)), None) => (f0 * 1.20, m0 * 1.20),
-                (None, Some((f2, m2))) => (f2 * 0.35, m2 * 0.35),
-                (None, None) => (0.0, 0.0),
-            }
+
+        let (mut q_fast, mut q_fair) = if m == 0 {
+            eval_for_m(0)?
         } else {
-            eval_for_m(0).unwrap_or((0.0, 0.0))
+            // Exact live comps for `m` (`+1` or `+2` Minion) OR empirical cross-tier ratio from
+            // populated strata (`n >= 3`). When `+1 Minion` (or `+2 Minion`) has <3 live comps
+            // and no empirical ratio, return `None` so `SurfaceWithGbdtFallback` delegates cleanly
+            // to GBDT — NEVER invent hardcoded `0.75*m0 + 0.25*m2`, `2.20x`, `1.20x`, or `0.35x`!
+            eval_for_m(m).or_else(|| {
+                let ratio = self
+                    .empirical_stratum_ratio(mk(socks, m), mk(socks, 0))
+                    .or_else(|| self.empirical_stratum_ratio(mk(alt_sk, m), mk(alt_sk, 0)))?;
+                eval_for_m(0).map(|(f, v)| (f * ratio, v * ratio))
+            })?
         };
 
         if is_clean_2s_base && self.clean_base_floor_div > 0.0 {
@@ -4827,7 +4835,7 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     fn eval_focus_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
@@ -5110,7 +5118,7 @@ impl LiveSurfaceValuator {
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
     }
 
-    fn eval_amulet_state(&self, s: ExtractedStateStats) -> (f64, f64) {
+    fn eval_amulet_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
         let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
             minion_skills: m,
             spell_skills: sp,
@@ -5128,13 +5136,16 @@ impl LiveSurfaceValuator {
         let eval_matching_plus3 = || -> Option<(f64, f64)> {
             let mut best: Option<(f64, f64)> = None;
             let candidates = [
-                (s.minion_skills > 0, mk(3, 0, 0, 0)),
-                (s.spell_skills > 0, mk(0, 3, 0, 0)),
-                (s.melee_skills > 0, mk(0, 0, 3, 0)),
-                (s.proj_skills > 0, mk(0, 0, 0, 3)),
+                (s.minion_skills >= 3, mk(3, 0, 0, 0)),
+                (s.spell_skills >= 3, mk(0, 3, 0, 0)),
+                (s.melee_skills >= 3, mk(0, 0, 3, 0)),
+                (s.proj_skills >= 3, mk(0, 0, 0, 3)),
             ];
             for (active, k3) in candidates {
-                if active && let Some(v) = self.eval_in_stratum(k3, s.proj_es, s.eff_res) {
+                if active
+                    && self.strata.get(&k3).is_some_and(|v| v.len() >= 3)
+                    && let Some(v) = self.eval_in_stratum(k3, s.proj_es, s.eff_res)
+                {
                     best = Some(match best {
                         Some((bf, bm)) if bm >= v.1 => (bf, bm),
                         _ => v,
@@ -5145,85 +5156,42 @@ impl LiveSurfaceValuator {
         };
 
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
+            self.eval_in_stratum(direct, s.proj_es, s.eff_res)?
         } else if max_skill >= 3 {
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                .or_else(eval_matching_plus3)
-                .or_else(|| {
-                    self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
-                        .map(|(f, m)| (f * 2.50, m * 2.50))
-                })
-                .unwrap_or((0.0, 0.0))
-        } else if max_skill == 2 {
-            let p3 = eval_matching_plus3();
-            let p0 = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res);
-            match (p3, p0) {
-                (Some((f3, m3)), Some((f0, m0))) => (
-                    (f3 * 0.35).max(f0 * 1.15).min(f3 * 0.65),
-                    (m3 * 0.35).max(m0 * 1.15).min(m3 * 0.65),
-                ),
-                (Some((f3, m3)), None) => (f3 * 0.35, m3 * 0.35),
-                (None, Some((f0, m0))) => (f0 * 1.35, m0 * 1.35),
-                (None, None) => (0.0, 0.0),
-            }
-        } else if max_skill == 1 {
-            let p3 = eval_matching_plus3();
-            let p0 = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res);
-            match (p3, p0) {
-                (Some((f3, m3)), Some((f0, m0))) => (
-                    (f3 * 0.15).max(f0 * 1.05).min(f3 * 0.35),
-                    (m3 * 0.15).max(m0 * 1.05).min(m3 * 0.35),
-                ),
-                (Some((f3, m3)), None) => (f3 * 0.15, m3 * 0.15),
-                (None, Some((f0, m0))) => (f0 * 1.08, m0 * 1.08),
-                (None, None) => (0.0, 0.0),
-            }
-        } else if let Some(v0) = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res) {
-            v0
+            // Matching populated `+3` stratum only; never invent `2.50x` over 0-skill.
+            eval_matching_plus3()?
+        } else if max_skill >= 1 {
+            // Unobserved `+1` or `+2` skill tier (<3 live comps): check empirical ratio if
+            // populated, otherwise return `None` so `SurfaceWithGbdtFallback` delegates to GBDT
+            // (zero hardcoded `0.35*m3`, `0.15*m3`, `1.35x`, `1.08x` blends!).
+            let ratio = self.empirical_stratum_ratio(direct, mk(0, 0, 0, 0))?;
+            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
+                .map(|(f, m)| (f * ratio, m * ratio))?
+        } else if self.strata.get(&mk(0, 0, 0, 0)).is_some_and(|v| v.len() >= 3) {
+            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)?
         } else {
-            let fallback = [mk(0, 3, 0, 0), mk(0, 0, 3, 0), mk(3, 0, 0, 0), mk(0, 0, 0, 3)]
-                .into_iter()
-                .filter_map(|k| self.eval_in_stratum(k, s.proj_es, s.eff_res))
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            match fallback {
-                Some((f, m)) => {
-                    let sp_frac = (s.proj_es / 50.0).clamp(0.05, 1.0);
-                    (f * 0.25 * sp_frac, m * 0.25 * sp_frac)
-                }
-                None => (0.0, 0.0),
-            }
+            return None;
         };
 
-        // Monotonicity floor: +Skill + Spirit never drops below 0-skill Spirit-only floor
+        // Monotonicity floor: a populated +Skill stratum never drops below the 0-skill floor at
+        // the exact same Spirit & suffixes.
         if max_skill >= 1
+            && self.strata.get(&mk(0, 0, 0, 0)).is_some_and(|v| v.len() >= 3)
             && let Some((f0, m0)) = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
+            && q_fair < m0
         {
-            let floor_mult = match max_skill {
-                3 => 1.20,
-                2 => 1.08,
-                _ => 1.02,
-            };
-            if q_fair < m0 * floor_mult {
-                q_fair = m0 * floor_mult;
-                q_fast = q_fast.max(f0 * floor_mult);
-            }
+            q_fair = m0;
+            q_fast = q_fast.max(f0);
         }
 
-        // Cap +2 strictly below matching +3 even when sparse +2 listings exist
-        if max_skill == 2
-            && let Some((f3, m3)) = eval_matching_plus3()
-            && q_fair > m3 * 0.65
-        {
-            let scale = (m3 * 0.65) / q_fair.max(1e-6);
-            q_fair = m3 * 0.65;
-            q_fast = (q_fast * scale).min(f3 * 0.65);
-        }
-
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
-    fn eval_two_hand_sword_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+    fn eval_two_hand_sword_state_opt(
+        &self,
+        s: ExtractedStateStats,
+        meta: &ItemMeta,
+    ) -> Option<(f64, f64)> {
         let socks = meta.sockets.clamp(1, 3);
         let sock_key = socks.clamp(2, 3);
         let skill_b = bucket_sword_skill(s.melee_skills);
@@ -5237,62 +5205,47 @@ impl LiveSurfaceValuator {
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
                 return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
             }
-            if sb >= 4 {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 3), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 1.20, m * 1.20))
-                    })
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 0), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 1.65, m * 1.65))
-                    })
+            // Empirical cross-skill ratio from populated sibling strata (`n >= 3`) only; never
+            // invent static `1.20x/1.65x/0.85x/1.40x/0.65x/0.55x` multipliers.
+            let ref_candidates: &[u8] = if sb >= 4 {
+                &[3, 0]
             } else if sb == 3 {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 4), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 0.85, m * 0.85))
-                    })
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 0), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 1.40, m * 1.40))
-                    })
+                &[4, 0]
             } else {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 3), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 0.65, m * 0.65))
-                    })
-                    .or_else(|| {
-                        self.eval_in_stratum(mk(sk, 4), s.proj_es, s.eff_res)
-                            .map(|(f, m)| (f * 0.55, m * 0.55))
-                    })
+                &[3, 4]
+            };
+            for &ref_sb in ref_candidates {
+                if let Some(ratio) = self.empirical_stratum_ratio(direct, mk(sk, ref_sb))
+                    && let Some((f, m)) = self.eval_in_stratum(mk(sk, ref_sb), s.proj_es, s.eff_res)
+                {
+                    return Some((f * ratio, m * ratio));
+                }
             }
+            None
         };
 
-        let (mut q_fast, mut q_fair) = if socks >= 3 {
-            eval_at_sock(3, skill_b)
-                .or_else(|| eval_at_sock(2, skill_b).map(|(f, m)| (f * 1.35, m * 1.35)))
-                .unwrap_or((0.0, 0.0))
-        } else if socks == 2 {
-            eval_at_sock(2, skill_b)
-                .or_else(|| eval_at_sock(3, skill_b).map(|(f, m)| (f * 0.72, m * 0.72)))
-                .unwrap_or((0.0, 0.0))
+        let (mut q_fast, mut q_fair) = if let Some(v) = eval_at_sock(socks, skill_b) {
+            v
         } else {
-            eval_at_sock(2, skill_b)
-                .map(|(f, m)| (f * 0.50, m * 0.50))
-                .unwrap_or((0.0, 0.0))
+            // Empirical cross-socket ratio from populated sibling strata (`n >= 3`) only; never
+            // invent static `1.35x/0.72x/0.50x` socket multipliers.
+            let alt_sk = if socks >= 3 { 2 } else if socks == 2 { 3 } else { 2 };
+            let ratio = self
+                .empirical_stratum_ratio(mk(socks, skill_b), mk(alt_sk, skill_b))
+                .or_else(|| self.empirical_stratum_ratio(mk(socks, 3), mk(alt_sk, 3)))
+                .or_else(|| self.empirical_stratum_ratio(mk(socks, 0), mk(alt_sk, 0)))?;
+            eval_at_sock(alt_sk, skill_b).map(|(f, m)| (f * ratio, m * ratio))?
         };
 
-        // Monotonicity floor: +3 Attack / +4-5 Melee never drops below 0-skill at same pDPS & sockets
+        // Monotonicity floor: a populated +3 Attack / +4-5 Melee stratum never drops below 0-skill
+        // at the same pDPS & sockets.
         if skill_b >= 3
+            && self.strata.get(&mk(sock_key, 0)).is_some_and(|v| v.len() >= 3)
             && let Some((f0, m0)) = self.eval_in_stratum(mk(sock_key, 0), s.proj_es, s.eff_res)
+            && q_fair < m0
         {
-            let floor_mult = if skill_b >= 4 { 1.15 } else { 1.05 };
-            if q_fair < m0 * floor_mult {
-                q_fair = m0 * floor_mult;
-                q_fast = q_fast.max(f0 * floor_mult);
-            }
+            q_fair = m0;
+            q_fast = q_fast.max(f0);
         }
 
         // Clean unfractured, uncrafted 2S+ i82+ high-pDPS base floor
@@ -5307,10 +5260,14 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
-    fn eval_crossbow_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+    fn eval_crossbow_state_opt(
+        &self,
+        s: ExtractedStateStats,
+        meta: &ItemMeta,
+    ) -> Option<(f64, f64)> {
         let socks = meta.sockets.clamp(1, 2);
         let proj_b = bucket_xbow_proj(s.proj_skills);
         let mk = |sk: u8, pb: u8, gr: bool| StratumKey {
@@ -5326,70 +5283,74 @@ impl LiveSurfaceValuator {
                 return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
             }
             if gr {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res).or_else(|| {
-                    self.eval_in_stratum(mk(sk, pb, false), s.proj_es, s.eff_res)
-                        .map(|(f, m)| {
-                            let mult = if pb >= 5 && s.proj_es >= 550.0 { 1.35 } else { 1.15 };
-                            (f * mult, m * mult)
-                        })
-                })
+                // Grenade suffix weight is already reflected in `s.eff_res` via `stratum_res_slope`;
+                // when `has_grenade=true` has <3 comps, evaluate in the same `(sk, pb, false)`
+                // stratum with empirical ratio (or `1.0` if unpopulated) — zero invented `1.35x`!
+                let base_k = mk(sk, pb, false);
+                if self.strata.get(&base_k).is_some_and(|v| v.len() >= 3) {
+                    let ratio = self.empirical_stratum_ratio(direct, base_k).unwrap_or(1.0);
+                    return self
+                        .eval_in_stratum(base_k, s.proj_es, s.eff_res)
+                        .map(|(f, m)| (f * ratio, m * ratio));
+                }
+                None
             } else {
-                self.eval_in_stratum(direct, s.proj_es, s.eff_res).or_else(|| {
-                    self.eval_in_stratum(mk(sk, pb, true), s.proj_es, s.eff_res)
-                        .map(|(f, m)| (f * 0.72, m * 0.72))
-                })
+                let gr_k = mk(sk, pb, true);
+                let ratio = self.empirical_stratum_ratio(direct, gr_k)?;
+                self.eval_in_stratum(gr_k, s.proj_es, s.eff_res)
+                    .map(|(f, m)| (f * ratio, m * ratio))
             }
         };
 
         let eval_at_sock = |sk: u8| -> Option<(f64, f64)> {
-            if proj_b >= 5 {
-                eval_proj(sk, 5, s.has_grenade).or_else(|| {
-                    eval_proj(sk, 0, s.has_grenade).map(|(f, m)| (f * 1.85, m * 1.85))
-                })
-            } else if proj_b >= 3 {
-                match (eval_proj(sk, 0, s.has_grenade), eval_proj(sk, 5, s.has_grenade)) {
-                    (Some((f0, m0)), Some((f5, m5))) => Some((
-                        (0.60 * f0 + 0.40 * f5).min(f5 * 0.70),
-                        (0.60 * m0 + 0.40 * m5).min(m5 * 0.70),
-                    )),
-                    (Some((f0, m0)), None) => Some((f0 * 1.25, m0 * 1.25)),
-                    (None, Some((f5, m5))) => Some((f5 * 0.45, m5 * 0.45)),
-                    (None, None) => None,
-                }
-            } else {
-                eval_proj(sk, 0, s.has_grenade).or_else(|| {
-                    eval_proj(sk, 5, false).map(|(f, m)| (f * 0.45, m * 0.45))
-                })
-            }
+            // Exact live comps for `proj_b` (`0`, `3`, `5`) or empirical cross-tier ratio from
+            // populated strata (`n >= 3`). Unobserved `+3/+4 Proj` returns `None` (GBDT fallback)
+            // — NEVER invent `0.60*m0 + 0.40*m5`, `1.85x`, `1.25x`, or `0.45x`!
+            eval_proj(sk, proj_b, s.has_grenade).or_else(|| {
+                let ref_pb = if proj_b >= 5 { 0 } else if proj_b == 0 { 5 } else { 0 };
+                let ratio = self.empirical_stratum_ratio(
+                    mk(sk, proj_b, s.has_grenade),
+                    mk(sk, ref_pb, s.has_grenade),
+                )?;
+                eval_proj(sk, ref_pb, s.has_grenade).map(|(f, m)| (f * ratio, m * ratio))
+            })
         };
 
-        let (mut q_fast, mut q_fair) = if socks >= 2 {
-            eval_at_sock(2).or_else(|| eval_at_sock(1)).unwrap_or((0.0, 0.0))
+        let (mut q_fast, mut q_fair) = if let Some(v) = eval_at_sock(socks) {
+            v
         } else {
-            eval_at_sock(1)
-                .or_else(|| eval_at_sock(2).map(|(f, m)| (f * 0.45, m * 0.45)))
-                .unwrap_or((0.0, 0.0))
+            let alt_sk = if socks >= 2 { 1 } else { 2 };
+            let ratio = self
+                .empirical_stratum_ratio(mk(socks, proj_b, false), mk(alt_sk, proj_b, false))
+                .or_else(|| self.empirical_stratum_ratio(mk(socks, 0, false), mk(alt_sk, 0, false)))?;
+            eval_at_sock(alt_sk).map(|(f, m)| (f * ratio, m * ratio))?
         };
 
-        // Monotonicity floor: +5 Proj never drops below 0-Proj at same DPS & sockets
+        // Monotonicity floor: a populated +5 Proj stratum never drops below 0-Proj at same DPS.
         if proj_b >= 5
+            && self.strata.get(&mk(socks.max(2), 0, false)).is_some_and(|v| v.len() >= 3)
             && let Some((f0, m0)) = eval_proj(socks.max(2), 0, false)
-            && q_fair < m0 * 1.15
+            && q_fair < m0
         {
-            q_fair = m0 * 1.15;
-            q_fast = q_fast.max(f0 * 1.15);
+            q_fair = m0;
+            q_fast = q_fast.max(f0);
         }
 
-        // Monotonicity floor: Grenade-modded +5 Proj Crossbow never drops below non-Grenade +5 Proj
+        // Monotonicity floor: Grenade-modded +5 Proj never drops below non-Grenade +5 Proj.
         if s.has_grenade
-            && let Some((fn_g, mn_g)) = self.eval_in_stratum(mk(socks.max(2), proj_b, false), s.proj_es, s.eff_res)
-            && q_fair < mn_g * 1.05
+            && self
+                .strata
+                .get(&mk(socks.max(2), proj_b, false))
+                .is_some_and(|v| v.len() >= 3)
+            && let Some((fn_g, mn_g)) =
+                self.eval_in_stratum(mk(socks.max(2), proj_b, false), s.proj_es, s.eff_res)
+            && q_fair < mn_g
         {
-            q_fair = mn_g * 1.05;
-            q_fast = q_fast.max(fn_g * 1.05);
+            q_fair = mn_g;
+            q_fast = q_fast.max(fn_g);
         }
 
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     /// Return the top `limit` closest live Trade2 listings matching `st`.
@@ -5472,7 +5433,7 @@ impl LiveSurfaceValuator {
                     direct
                 } else if self.strata.get(&mk(alt_sk, s.minion_skills)).is_some_and(|v| !v.is_empty()) {
                     mk(alt_sk, s.minion_skills)
-                } else if s.minion_skills >= 1
+                } else if s.minion_skills >= 2
                     && self.strata.get(&mk(socks, 2)).is_some_and(|v| !v.is_empty())
                 {
                     mk(socks, 2)
@@ -5532,19 +5493,19 @@ impl LiveSurfaceValuator {
                 let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
                 if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
                     direct
-                } else if s.minion_skills > 0
+                } else if s.minion_skills >= 3
                     && self.strata.get(&mk(3, 0, 0, 0)).is_some_and(|v| !v.is_empty())
                 {
                     mk(3, 0, 0, 0)
-                } else if s.spell_skills > 0
+                } else if s.spell_skills >= 3
                     && self.strata.get(&mk(0, 3, 0, 0)).is_some_and(|v| !v.is_empty())
                 {
                     mk(0, 3, 0, 0)
-                } else if s.melee_skills > 0
+                } else if s.melee_skills >= 3
                     && self.strata.get(&mk(0, 0, 3, 0)).is_some_and(|v| !v.is_empty())
                 {
                     mk(0, 0, 3, 0)
-                } else if s.proj_skills > 0
+                } else if s.proj_skills >= 3
                     && self.strata.get(&mk(0, 0, 0, 3)).is_some_and(|v| !v.is_empty())
                 {
                     mk(0, 0, 0, 3)
@@ -5701,12 +5662,12 @@ impl LeafValuator for LiveSurfaceValuator {
         match self.slot_id {
             SLOT_BOOTS => Some(self.eval_boots_state(s, st, meta)),
             SLOT_GLOVES => Some(self.eval_gloves_state(s, meta)),
-            SLOT_HELMET => Some(self.eval_helmet_state(s, meta)),
+            SLOT_HELMET => self.eval_helmet_state_opt(s, meta),
             SLOT_FOCUS => self.eval_focus_state_opt(s),
             SLOT_BODY => self.eval_body_state_opt(s, meta),
-            SLOT_AMULET => Some(self.eval_amulet_state(s)),
-            SLOT_TWO_HAND_SWORD => Some(self.eval_two_hand_sword_state(s, meta)),
-            SLOT_CROSSBOW => Some(self.eval_crossbow_state(s, meta)),
+            SLOT_AMULET => self.eval_amulet_state_opt(s),
+            SLOT_TWO_HAND_SWORD => self.eval_two_hand_sword_state_opt(s, meta),
+            SLOT_CROSSBOW => self.eval_crossbow_state_opt(s, meta),
             SLOT_SCEPTRE => self.eval_sceptre_state_opt(s),
             SLOT_RING => self.eval_ring_state_opt(s, meta),
             SLOT_BELT => self.eval_belt_state_opt(s),
@@ -7089,7 +7050,6 @@ mod tests {
         let (_, v_sp3_50) = val.eval_state(&st_spell3_sp50, &meta_solar);
         let (_, v_sp3_50_no_es) = val.eval_state(&st_spell3_sp50_no_es, &meta_solar);
         let (_, v_sp3_0) = val.eval_state(&st_spell3_sp0, &meta_amu);
-        let (_, v_sp2_0) = val.eval_state(&st_spell2_sp0, &meta_amu);
         let (_, v_spirit50) = val.eval_state(&st_spirit50_base, &meta_amu);
         let (_, v_junk) = val.eval_state(&st_junk, &meta_amu);
 
@@ -7110,8 +7070,8 @@ mod tests {
             "50 Spirit fractured base ({v_spirit50:.2}d) must strongly exceed 0 Spirit junk ({v_junk:.2}d)"
         );
         assert!(
-            v_sp2_0 > v_junk && v_sp2_0 < v_sp3_0 * 0.66,
-            "sparse +2 Spell ({v_sp2_0:.2}d) must fall cleanly below +3 Spell ({v_sp3_0:.2}d) and above junk ({v_junk:.2}d)"
+            val.eval_state_checked(&st_spell2_sp0, &meta_amu).is_none(),
+            "unobserved +2 Spell tier (0 live comps) MUST return None (GBDT fallback), never invent 0.35*m3!"
         );
 
         // Verify +3 Proj, +3 Melee, and +3 Minion also scale monotonically with Spirit
@@ -8503,6 +8463,421 @@ mod tests {
         assert!(
             val.base_floor_d(&st_norm, &meta_xb) >= 0.20,
             "clean 2S i82 Crossbow base floor must not be crushed to 0.05d by bricked rares"
+        );
+    }
+
+    #[test]
+    fn wave4b_helmet_hysteria_plus1_minion_never_blends_with_plus2_minion() {
+        use poe2_craft_solver::{
+            CraftSolverEngine, Poe2Db, SolverPrices, TrainRow, train_bank,
+        };
+
+        let mk_helm = |id: &str, sk: u8, es: f64, m: u8, res: f64, price: f64, q: &str| {
+            SurfaceListing {
+                id: id.into(),
+                name: format!("Helm {id}"),
+                base_type: "Skycrown Tiara".into(),
+                ilvl: 82,
+                sockets: sk,
+                ms: 0,
+                has_horror: false,
+                has_cbf: false,
+                has_chill_imm: false,
+                has_cb_imm: false,
+                has_grenade: false,
+                listed_es: es,
+                proj_es: es,
+                ele_res: res,
+                chaos_res: 0.0,
+                int_attr: 25.0,
+                rarity: 15.0,
+                minion_skills: m,
+                spell_skills: 0,
+                melee_skills: 0,
+                proj_skills: 0,
+                cast_speed: 0.0,
+                atk_speed: 0.0,
+                es_recharge: 0.0,
+                crit_score: 0.0,
+                more_spell_dmg: 0.0,
+                flat_atk_dmg: 0.0,
+                spirit: 0.0,
+                quality: 20,
+                eff_res_score: res,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                corrupted: false,
+                price_amount: price,
+                price_currency: "divine".into(),
+                price_div: price,
+                price_label: format!("{price:.2}d"),
+                indexed_utc: String::new(),
+                key_stats: format!("{es:.0} ES · +{m} Minion"),
+                source_query: q.into(),
+            }
+        };
+
+        // Live Helmet surface matching real market: cheap 2S 0-Minion (~2c = 0.07d) + expensive
+        // 2S +2 Minion (12..25d), and ZERO +1 Minion listings!
+        let val = LiveSurfaceValuator::from_listings(
+            "Helmet (INT)",
+            vec![
+                mk_helm("z1", 2, 240.0, 0, 70.0, 0.05, "h_2s_es220_noskill"),
+                mk_helm("z2", 2, 255.0, 0, 80.0, 0.06, "h_2s_es220_noskill"),
+                mk_helm("z3", 2, 270.0, 0, 85.0, 0.07, "h_2s_es220_noskill"),
+                mk_helm("z4", 2, 290.0, 0, 95.0, 0.10, "h_2s_es220_noskill"),
+                mk_helm("m2_1", 2, 311.0, 2, 50.0, 12.0, "h_2s_m2_es300"),
+                mk_helm("m2_2", 2, 340.0, 2, 55.0, 15.0, "h_2s_m2_es300"),
+                mk_helm("m2_3", 2, 400.0, 2, 60.0, 20.0, "h_2s_m2_es300"),
+                mk_helm("m2_4", 2, 460.0, 2, 60.0, 25.0, "h_2s_m2_es300"),
+            ],
+        );
+        let meta_2s = ItemMeta {
+            slot_id: SLOT_HELMET,
+            base_es: 81,
+            ilvl: 82,
+            sockets: 2,
+            actual_sockets: 2,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_m1 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 3, 45, 31, FLG_FRAC),
+            pack_mod(0, FAM_PCT_ES, 1, 70, 40, 0),
+            pack_mod(1, FAM_MINION, 1, 41, 1, FLG_CRAFTED),
+            pack_mod(1, FAM_GOOD_RARITY, 1, 40, 18, 0),
+        ]);
+        // 1. Unobserved +1 Minion MUST return None (NO fake 0.75*m0 + 0.25*m2 blend!).
+        assert!(
+            val.eval_state_checked(&st_m1, &meta_2s).is_none(),
+            "unobserved +1 Minion Helmet MUST return None (GBDT fallback), never blend 0.25 * m2!"
+        );
+
+        // 2. Unobserved +2 Minion (when only 0-Minion exists) MUST return None (no static 2.20x!).
+        let val_zero_only = LiveSurfaceValuator::from_listings(
+            "Helmet (INT)",
+            vec![
+                mk_helm("z1", 2, 240.0, 0, 70.0, 0.05, "h_2s_es220_noskill"),
+                mk_helm("z2", 2, 260.0, 0, 80.0, 0.07, "h_2s_es220_noskill"),
+                mk_helm("z3", 2, 290.0, 0, 90.0, 0.10, "h_2s_es220_noskill"),
+            ],
+        );
+        let st_m2 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 78, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_MINION, 1, 41, 2, 0),
+        ]);
+        assert!(
+            val_zero_only.eval_state_checked(&st_m2, &meta_2s).is_none(),
+            "unobserved +2 Minion Helmet MUST return None, never static 2.20x!"
+        );
+
+        // 3. Full Expectimax solve on Rapture Horn (with an inflated synthetic GBDT predicting
+        //    0.50d for 0-Minion and 2.50d for +1/+2 Minion — reproducing the exact live trap!).
+        let mut rows = Vec::new();
+        for i in 0..30 {
+            let es = 180.0 + (i as f64) * 10.0;
+            let mut f0 = vec![0.0; poe2_craft_solver::gbdt::N_BASE_FEATURES];
+            f0[0] = es;
+            f0[11] = 0.0; // minion_lvl = 0
+            f0[24] = 2.0; // sockets
+            rows.push(TrainRow {
+                slot_id: SLOT_HELMET,
+                features: f0.clone(),
+                y: 0.45 + (i as f64) * 0.01,
+                w: 1.0,
+                is_live: true,
+            });
+            let mut f2 = f0;
+            f2[11] = 2.0; // minion_lvl = 2
+            rows.push(TrainRow {
+                slot_id: SLOT_HELMET,
+                features: f2,
+                y: 8.0 + (i as f64) * 0.3,
+                w: 1.0,
+                is_live: true,
+            });
+        }
+        let bank = train_bank(&rows, false).bank;
+
+        let helmet_db_json = r#"{
+          "Helmet (INT)": {
+            "prefixes": [
+              {
+                "family": "BaseEnergyShield",
+                "tags": ["defences", "energy_shield"],
+                "tiers": [
+                  {"ilvl": 78, "weight": 1000, "str": "+(72-86) to maximum Energy Shield"},
+                  {"ilvl": 55, "weight": 1000, "str": "+(45-55) to maximum Energy Shield"}
+                ]
+              },
+              {
+                "family": "EnergyShieldPercent",
+                "tags": ["defences", "energy_shield"],
+                "tiers": [
+                  {"ilvl": 75, "weight": 1000, "str": "(85-100)% increased Energy Shield"},
+                  {"ilvl": 50, "weight": 1000, "str": "(55-68)% increased Energy Shield"}
+                ]
+              },
+              {
+                "family": "MaximumLife",
+                "tags": ["life"],
+                "tiers": [
+                  {"ilvl": 54, "weight": 1000, "str": "+(80-99) to maximum Life"}
+                ]
+              }
+            ],
+            "suffixes": [
+              {
+                "family": "MinionGemLevel",
+                "tags": ["minion", "gem"],
+                "tiers": [
+                  {"ilvl": 41, "weight": 200, "str": "+2 to Level of all Minion Skills"},
+                  {"ilvl": 1, "weight": 300, "str": "+1 to Level of all Minion Skills"}
+                ]
+              },
+              {
+                "family": "FireResistance",
+                "tags": ["elemental", "fire", "resistance"],
+                "tiers": [
+                  {"ilvl": 75, "weight": 1000, "str": "+(41-45)% to Fire Resistance"},
+                  {"ilvl": 40, "weight": 1000, "str": "+(26-30)% to Fire Resistance"}
+                ]
+              },
+              {
+                "family": "Intelligence",
+                "tags": ["attribute"],
+                "tiers": [
+                  {"ilvl": 55, "weight": 1000, "str": "+(25-27) to Intelligence"}
+                ]
+              },
+              {
+                "family": "ItemRarity",
+                "tags": ["drop"],
+                "tiers": [
+                  {"ilvl": 40, "weight": 500, "str": "(15-18)% increased Rarity of Items found"}
+                ]
+              }
+            ],
+            "perfect_essence": [
+              {
+                "gen": "Suffix",
+                "ilvl": 65,
+                "name": "Essence of Hysteria",
+                "family": "MinionGemLevel",
+                "is_alloy": false,
+                "tags": ["minion", "gem"],
+                "str": "+1 to Level of all Minion Skills"
+              }
+            ]
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(helmet_db_json).expect("valid synthetic Helmet (INT) poe2db");
+        let mut prices = SolverPrices::test_fixture();
+        // Match live Essence of Hysteria (~23c / 27.5cpd = 0.84d)
+        prices.cpd = 27.5;
+        prices
+            .prices_chaos
+            .insert("Essence of Hysteria".to_string(), 23.0);
+        let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, prices);
+
+        const RAPTURE_HORN: &str = "\
+Item Class: Helmets
+Rarity: Rare
+Rapture Horn
+Skycrown Tiara
+--------
+Quality: +20% (augmented)
+Energy Shield: 224 (augmented)
+--------
+Requires: Level 65, 87 (augmented) Int
+--------
+Sockets: S S 
+--------
+Item Level: 82
+--------
+36% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Celestial\" (Tier: 3) — Mana, Energy Shield }
+31(27-32)% increased Energy Shield
++24(21-26) to maximum Mana
+{ Prefix Modifier \"Robust\" (Tier: 5) — Life }
++91(80-99) to maximum Life
+{ Prefix Modifier \"Pope's\" (Tier: 1) — Life, Energy Shield }
+40(39-42)% increased Energy Shield
++43(42-49) to maximum Life
+{ Suffix Modifier \"of the Sage\" (Tier: 4) — Attribute }
++27(25-27) to Intelligence
+{ Desecrated Suffix Modifier \"of the Furnace\" (Tier: 4) — Elemental, Fire, Resistance }
++29(26-30)% to Fire Resistance
+{ Suffix Modifier \"of Archaeology\" (Tier: 1) }
+18(15-18)% increased Rarity of Items found
+--------
+Fractured Item";
+
+        let rep = eng
+            .solve_item_with_valuator(RAPTURE_HORN, 3, &val)
+            .expect("solve Rapture Horn");
+        let top = rep.ranked_lines.first().expect("ranked_lines non-empty");
+        assert_eq!(
+            top.kind, "STOP",
+            "Rapture Horn #1 MUST be STOP / Vendor for Gold (NEVER Essence of Hysteria!), got {} ({}, gain={:+.2}d)",
+            top.kind, top.short_name, top.gain_d
+        );
+        if let Some(hyst) = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.short_name.contains("Hysteria") || m.action.contains("Hysteria"))
+        {
+            assert!(
+                hyst.gain_d < -0.10,
+                "Essence of Hysteria on Rapture Horn MUST be cleanly negative EV, got gain={:+.2}d",
+                hyst.gain_d
+            );
+        }
+    }
+
+    #[test]
+    fn wave4b_unobserved_skill_tiers_return_none_across_amulet_crossbow_and_two_hand_sword() {
+        let mk_base = |id: &str, base: &str, sk: u8, es: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Item {id}"),
+            base_type: base.into(),
+            ilvl: 82,
+            sockets: sk,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: 40.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: 40.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: String::new(),
+            source_query: "test".into(),
+        };
+
+        // 1. Amulet: only 0-skill and +3 Spell exist -> +1 Spell, +2 Spell, and +3 Minion MUST return None
+        let mut amu_ls = Vec::new();
+        for (idx, (sp, p0, p3)) in [(0.0, 0.05, 8.0), (25.0, 0.25, 16.0), (50.0, 2.0, 35.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut l0 = mk_base(&format!("a0_{idx}"), "Amber Amulet", 0, sp, p0);
+            l0.spirit = sp;
+            amu_ls.push(l0);
+            let mut l3 = mk_base(&format!("a3_{idx}"), "Amber Amulet", 0, sp, p3);
+            l3.spirit = sp;
+            l3.spell_skills = 3;
+            amu_ls.push(l3);
+        }
+        let val_amu = LiveSurfaceValuator::from_listings("Amulet", amu_ls);
+        let meta_amu = ItemMeta { slot_id: SLOT_AMULET, ilvl: 82, ..ItemMeta::default() };
+        let st_sp1 = CraftState::from_slice(&[pack_mod(1, FAM_SPELL_LVL, 3, 25, 1, 0)]);
+        let st_sp2 = CraftState::from_slice(&[pack_mod(1, FAM_SPELL_LVL, 2, 55, 2, 0)]);
+        let st_min3 = CraftState::from_slice(&[pack_mod(1, FAM_MINION, 1, 75, 3, 0)]);
+        assert!(val_amu.eval_state_checked(&st_sp1, &meta_amu).is_none());
+        assert!(val_amu.eval_state_checked(&st_sp2, &meta_amu).is_none());
+        assert!(val_amu.eval_state_checked(&st_min3, &meta_amu).is_none());
+
+        // 2. Crossbow: only 2S 0-Proj and 2S +5 Proj exist -> +3/+4 Proj and 1S MUST return None
+        let mut xb_ls = Vec::new();
+        for (idx, (dps, p0, p5)) in [(500.0, 0.5, 4.0), (650.0, 3.0, 18.0), (750.0, 8.0, 35.0)]
+            .into_iter()
+            .enumerate()
+        {
+            xb_ls.push(mk_base(&format!("x0_{idx}"), "Desolate Crossbow", 2, dps, p0));
+            let mut l5 = mk_base(&format!("x5_{idx}"), "Desolate Crossbow", 2, dps, p5);
+            l5.proj_skills = 5;
+            xb_ls.push(l5);
+        }
+        let val_xb = LiveSurfaceValuator::from_listings("Crossbow", xb_ls);
+        let meta_xb2 = ItemMeta {
+            slot_id: SLOT_CROSSBOW,
+            base_es: 650,
+            base_ev: 300,
+            base_ar: 350,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_xb1 = ItemMeta { sockets: 1, ..meta_xb2 };
+        let st_proj3 = CraftState::from_slice(&[pack_mod(1, FAM_PROJ_LVL, 3, 55, 3, 0)]);
+        let st_proj5 = CraftState::from_slice(&[pack_mod(1, FAM_PROJ_LVL, 1, 81, 5, 0)]);
+        assert!(
+            val_xb.eval_state_checked(&st_proj3, &meta_xb2).is_none(),
+            "unobserved +3/+4 Proj Crossbow MUST return None (no 0.60*m0 + 0.40*m5 blend!)"
+        );
+        assert!(
+            val_xb.eval_state_checked(&st_proj5, &meta_xb1).is_none(),
+            "unobserved 1S Crossbow MUST return None (no static 0.45x multiplier!)"
+        );
+
+        // 3. Two-Hand Sword: only 2S 0-skill and 2S +3 Attack exist -> +5 Melee and 3S/1S MUST return None
+        let mut sw_ls = Vec::new();
+        for (idx, (pdps, p0, p3)) in [(600.0, 2.0, 6.0), (700.0, 7.0, 18.0), (780.0, 14.0, 32.0)]
+            .into_iter()
+            .enumerate()
+        {
+            sw_ls.push(mk_base(&format!("s0_{idx}"), "Vicious Greatsword", 2, pdps, p0));
+            let mut l3 = mk_base(&format!("s3_{idx}"), "Vicious Greatsword", 2, pdps, p3);
+            l3.melee_skills = 3;
+            sw_ls.push(l3);
+        }
+        let val_sw = LiveSurfaceValuator::from_listings("Two-Hand Sword", sw_ls);
+        let meta_sw2 = ItemMeta {
+            slot_id: SLOT_TWO_HAND_SWORD,
+            base_es: 700,
+            base_ev: 700,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_sw3 = ItemMeta { sockets: 3, ..meta_sw2 };
+        let meta_sw1 = ItemMeta { sockets: 1, ..meta_sw2 };
+        let st_m5 = CraftState::from_slice(&[pack_mod(1, FAM_MELEE_LVL, 1, 82, 5, 0)]);
+        let st_a3 = CraftState::from_slice(&[pack_mod(1, FAM_MELEE_LVL, 1, 82, 3, FLG_CRAFTED)]);
+        assert!(
+            val_sw.eval_state_checked(&st_m5, &meta_sw2).is_none(),
+            "unobserved +5 Melee 2H Sword MUST return None (no static 1.20x multiplier!)"
+        );
+        assert!(
+            val_sw.eval_state_checked(&st_a3, &meta_sw3).is_none(),
+            "unobserved 3S 2H Sword MUST return None (no static 1.35x multiplier!)"
+        );
+        assert!(
+            val_sw.eval_state_checked(&st_a3, &meta_sw1).is_none(),
+            "unobserved 1S 2H Sword MUST return None (no static 0.50x multiplier!)"
         );
     }
 }

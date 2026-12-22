@@ -716,72 +716,177 @@ impl CraftSolverEngine {
     ) -> Result<SolveReport, String> {
         // Unified depth policy (shared by UI & CLI): caps Normal at 2, auto-bumps 3 -> 4 on full 3P/3S Rare items.
         let eff_depth = recommended_search_depth(&root, &meta, depth);
+        #[inline]
+        fn has_submax_skill_mod(st: &CraftState, meta: &ItemMeta) -> bool {
+            let mut max_m = 0u8;
+            let mut max_sp = 0u8;
+            let mut max_me = 0u8;
+            let mut max_pr = 0u8;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                let v = state::mod_val(m) as u8;
+                match state::mod_fam(m) {
+                    state::FAM_MINION => max_m = max_m.max(v),
+                    state::FAM_SPELL_LVL => max_sp = max_sp.max(v),
+                    state::FAM_MELEE_LVL => max_me = max_me.max(v),
+                    state::FAM_PROJ_LVL => max_pr = max_pr.max(v),
+                    _ => {}
+                }
+            }
+            match meta.slot_id {
+                state::SLOT_HELMET => max_m == 1,
+                state::SLOT_AMULET => matches!(max_m.max(max_sp).max(max_me).max(max_pr), 1 | 2),
+                state::SLOT_CROSSBOW | state::SLOT_BOW => matches!(max_pr, 1..=4),
+                state::SLOT_SWORD | state::SLOT_MACE | state::SLOT_QUARTERSTAFF => {
+                    matches!(max_me, 1..=3)
+                }
+                state::SLOT_SCEPTRE => matches!(max_m, 1..=2),
+                state::SLOT_WAND => matches!(max_sp, 1..=3),
+                _ => false,
+            }
+        }
+        struct SurfaceWithGbdtFallback<'a> {
+            primary: &'a dyn LeafValuator,
+            fallback: Option<&'a GbdtBank>,
+            submax_down_scale: f64,
+        }
+        impl<'a> SurfaceWithGbdtFallback<'a> {
+            fn new(
+                primary: &'a dyn LeafValuator,
+                fallback: Option<&'a GbdtBank>,
+                root: &CraftState,
+                meta: &ItemMeta,
+            ) -> Self {
+                let mut submax_down_scale = 1.0f64;
+                if !root.is_normal() && !root.is_magic() {
+                    // Compute the local LiveSurface / GBDT downward scale anchor ONCE at root so
+                    // leaving Live Surface onto an unobserved sub-max skill tier (e.g. Helmet +1
+                    // Minion via Essence of Hysteria, Amulet +1/+2 Skill, Crossbow +3/+4 Proj)
+                    // stays on Live Surface's price scale with ZERO per-leaf overhead. Top-tier
+                    // skills (+5 Melee 2H Sword, +4 Minion Sceptre) and high-end OOD items (522 ES
+                    // Focus, 50% Catalyst Ring) pass through to raw GBDT completely untouched.
+                    let anchor_st = if primary.eval_state_checked(root, meta).is_some() {
+                        Some(*root)
+                    } else if has_submax_skill_mod(root, meta) {
+                        let mut kept = [0u64; 12];
+                        let mut n_kept = 0usize;
+                        for i in 0..(root.len as usize) {
+                            let m = root.mods[i];
+                            if !matches!(
+                                state::mod_fam(m),
+                                state::FAM_MINION
+                                    | state::FAM_SPELL_LVL
+                                    | state::FAM_MELEE_LVL
+                                    | state::FAM_PROJ_LVL
+                            ) {
+                                kept[n_kept] = m;
+                                n_kept += 1;
+                            }
+                        }
+                        Some(CraftState::from_slice(&kept[..n_kept]).with_rarity(root.rarity))
+                    } else {
+                        None
+                    };
+                    if let Some(st0) = anchor_st
+                        && let Some((_, s0_fair)) = primary.eval_state_checked(&st0, meta)
+                    {
+                        let (_, g0_fair) = eval_gbdt(&st0, meta, fallback);
+                        if g0_fair > 0.05 && s0_fair < g0_fair {
+                            submax_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.05, 1.0);
+                        }
+                    }
+                }
+                Self {
+                    primary,
+                    fallback,
+                    submax_down_scale,
+                }
+            }
+            #[inline]
+            fn scale_fallback(
+                &self,
+                st: &CraftState,
+                meta: &ItemMeta,
+                g30: f64,
+                g50: f64,
+            ) -> (f64, f64) {
+                if self.submax_down_scale < 1.0
+                    && !st.is_normal()
+                    && !st.is_magic()
+                    && has_submax_skill_mod(st, meta)
+                {
+                    let s = self.submax_down_scale;
+                    (
+                        ((g30 * s) * 100.0).round() * 0.01,
+                        ((g50 * s) * 100.0).round() * 0.01,
+                    )
+                } else {
+                    (g30, g50)
+                }
+            }
+        }
+        impl LeafValuator for SurfaceWithGbdtFallback<'_> {
+            #[inline]
+            fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+                self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
+                    let (g30, g50) = eval_gbdt(st, meta, self.fallback);
+                    self.scale_fallback(st, meta, g30, g50)
+                })
+            }
+            #[inline]
+            fn eval_state_with_features(
+                &self,
+                st: &CraftState,
+                meta: &ItemMeta,
+                x: &[f64; gbdt::MAX_SLOT_FEATURES],
+                len: usize,
+            ) -> (f64, f64) {
+                self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
+                    let (g30, g50) = state::GbdtValuator(self.fallback)
+                        .eval_state_with_features(st, meta, x, len);
+                    self.scale_fallback(st, meta, g30, g50)
+                })
+            }
+            #[inline]
+            fn eval_q50_with_features(
+                &self,
+                st: &CraftState,
+                meta: &ItemMeta,
+                x: &[f64; gbdt::MAX_SLOT_FEATURES],
+                len: usize,
+            ) -> f64 {
+                self.primary
+                    .eval_state_checked(st, meta)
+                    .map(|(_, q50)| q50)
+                    .unwrap_or_else(|| {
+                        let g50 = state::GbdtValuator(self.fallback)
+                            .eval_q50_with_features(st, meta, x, len);
+                        self.scale_fallback(st, meta, g50, g50).1
+                    })
+            }
+            #[inline]
+            fn eval_state_checked(
+                &self,
+                st: &CraftState,
+                meta: &ItemMeta,
+            ) -> Option<(f64, f64)> {
+                Some(self.eval_state(st, meta))
+            }
+            #[inline]
+            fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
+                self.primary.base_floor_d(st, meta)
+            }
+            #[inline]
+            fn uses_flags_in_eval(&self) -> bool {
+                self.primary.uses_flags_in_eval()
+            }
+            fn label(&self) -> &str {
+                self.primary.label()
+            }
+        }
         let exp = match custom_valuator {
             Some(val) => {
-                struct SurfaceWithGbdtFallback<'a> {
-                    primary: &'a dyn LeafValuator,
-                    fallback: Option<&'a GbdtBank>,
-                }
-                impl LeafValuator for SurfaceWithGbdtFallback<'_> {
-                    #[inline]
-                    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-                        self.primary
-                            .eval_state_checked(st, meta)
-                            .unwrap_or_else(|| eval_gbdt(st, meta, self.fallback))
-                    }
-                    #[inline]
-                    fn eval_state_with_features(
-                        &self,
-                        st: &CraftState,
-                        meta: &ItemMeta,
-                        x: &[f64; gbdt::MAX_SLOT_FEATURES],
-                        len: usize,
-                    ) -> (f64, f64) {
-                        self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
-                            state::GbdtValuator(self.fallback)
-                                .eval_state_with_features(st, meta, x, len)
-                        })
-                    }
-                    #[inline]
-                    fn eval_q50_with_features(
-                        &self,
-                        st: &CraftState,
-                        meta: &ItemMeta,
-                        x: &[f64; gbdt::MAX_SLOT_FEATURES],
-                        len: usize,
-                    ) -> f64 {
-                        self.primary
-                            .eval_state_checked(st, meta)
-                            .map(|(_, q50)| q50)
-                            .unwrap_or_else(|| {
-                                state::GbdtValuator(self.fallback)
-                                    .eval_q50_with_features(st, meta, x, len)
-                            })
-                    }
-                    #[inline]
-                    fn eval_state_checked(
-                        &self,
-                        st: &CraftState,
-                        meta: &ItemMeta,
-                    ) -> Option<(f64, f64)> {
-                        Some(self.eval_state(st, meta))
-                    }
-                    #[inline]
-                    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
-                        self.primary.base_floor_d(st, meta)
-                    }
-                    #[inline]
-                    fn uses_flags_in_eval(&self) -> bool {
-                        self.primary.uses_flags_in_eval()
-                    }
-                    fn label(&self) -> &str {
-                        self.primary.label()
-                    }
-                }
-                let wrapped = SurfaceWithGbdtFallback {
-                    primary: val,
-                    fallback: self.bank.as_ref(),
-                };
+                let wrapped = SurfaceWithGbdtFallback::new(val, self.bank.as_ref(), &root, &meta);
                 run_expectimax_with_valuator(root, meta, &self.prices, pools, &wrapped, eff_depth)
             }
             None => run_expectimax(root, meta, &self.prices, pools, self.bank.as_ref(), eff_depth),
@@ -861,37 +966,7 @@ impl CraftSolverEngine {
         ));
         match custom_valuator {
             Some(val) => {
-                struct FinishValuator<'a> {
-                    primary: &'a dyn LeafValuator,
-                    fallback: Option<&'a GbdtBank>,
-                }
-                impl LeafValuator for FinishValuator<'_> {
-                    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-                        self.primary
-                            .eval_state_checked(st, meta)
-                            .unwrap_or_else(|| eval_gbdt(st, meta, self.fallback))
-                    }
-                    fn eval_state_checked(
-                        &self,
-                        st: &CraftState,
-                        meta: &ItemMeta,
-                    ) -> Option<(f64, f64)> {
-                        Some(self.eval_state(st, meta))
-                    }
-                    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
-                        self.primary.base_floor_d(st, meta)
-                    }
-                    fn uses_flags_in_eval(&self) -> bool {
-                        self.primary.uses_flags_in_eval()
-                    }
-                    fn label(&self) -> &str {
-                        self.primary.label()
-                    }
-                }
-                let fv = FinishValuator {
-                    primary: val,
-                    fallback: self.bank.as_ref(),
-                };
+                let fv = SurfaceWithGbdtFallback::new(val, self.bank.as_ref(), &root, &meta);
                 warnings.extend(finishing_tips_with_valuator(
                     &parsed.slot_key,
                     &root,
