@@ -223,10 +223,10 @@ impl InventoryPanel {
 
     /// 12×5 player inventory grid bounds in 1440p reference coords relative to detected panel.
     pub fn bag_cell_bounds(inv: &InventoryWindow, col: usize, row: usize) -> PixelBox {
-        // In 1440p PoE2 KB+M UI, the 12×5 inventory grid sits directly beneath the equipment panel:
-        // top-left starts at (panel.x + 17, panel.y + 662) with 70.18px pitch.
+        // In 1440p PoE2 KB+M UI, `InventoryPanel::locate` anchors `panel` at (1680, 94) and the
+        // 12×5 inventory grid interior starts at (1694, 786) -> offset (+14, +692) with 70.18px pitch.
         let (dx, dy, cell) = match inv.mode {
-            UiMode::KeyboardMouse => (17.0, 662.0, 70.18),
+            UiMode::KeyboardMouse => (14.0, 692.0, 70.18),
             UiMode::Controller => (22.0, 690.0, 72.5),
         };
         let x0 = (inv.panel.x as f64 + dx + col as f64 * cell).round() as i32;

@@ -859,12 +859,19 @@ impl OverlayEngine {
             let rect = poe2_cv::Rect::new(overlay_x, 0, overlay_w, overlay_h).intersect(frame.bounds());
             if !rect.is_empty() {
                 let crop = frame.crop(rect);
-                if let Ok(lines) = ocr.recognize_lines(&crop)
-                    && let Some(overlay) = crate::waystones::parse_map_overlay_lines(&lines)
-                {
+                let parsed = ocr
+                    .recognize_lines(&crop)
+                    .ok()
+                    .and_then(|lines| crate::waystones::parse_map_overlay_lines(&lines));
+                if let Some(overlay) = parsed {
                     let toast = overlay.hud_summary();
                     self.run_tracker.capture_map_overlay(overlay);
                     summary_lines.push(toast);
+                } else {
+                    summary_lines.push(
+                        "No Map Mods detected — open Tab (expand ^ arrow top-right) and press ~"
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -948,7 +955,7 @@ impl OverlayEngine {
             }
 
             // Hideout inventory scan: always runs on manual scan (`~`), or throttled in offline mode
-            let bag_box = PixelBox::new(inv_win.panel.x, inv_win.panel.y + 650, inv_win.panel.width, 380);
+            let bag_box = PixelBox::new(inv_win.panel.x, inv_win.panel.y + 685, inv_win.panel.width, 370);
             let bag_sig = region_hash(frame, bag_box);
             if manual_scan
                 || (self.last_bag_scan.elapsed() >= std::time::Duration::from_secs(2)

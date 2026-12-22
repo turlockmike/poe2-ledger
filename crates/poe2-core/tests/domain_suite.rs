@@ -1057,9 +1057,36 @@ fn map_overlay_ocr_parses_poe2_1_0_plantation_mods_and_rejects_noise() {
     assert!(parsed.hud_summary().contains("Plantation Lv80"));
     assert!(parsed.hud_summary().contains("+49% inc / +41% more"));
 
-    // Non-overlay chatter must return None
+    // Non-overlay chatter & right-side quest tracker must return None
     let noise = vec!["Hello world".to_string(), "Press I for Inventory".to_string()];
     assert!(parse_map_overlay_lines(&noise).is_none());
+
+    let quest_tracker: Vec<String> = [
+        "MAP OBJECTIVES",
+        "+ Map Completed",
+        "MAP CONTENT.",
+        "Abyssal Power",
+        "Close the Southern Abyssal Wounds",
+        "The Grand Expedition",
+        "Explore the Islands in search of Gwennen",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert!(
+        parse_map_overlay_lines(&quest_tracker).is_none(),
+        "Quest tracker text must never falsely parse as a map overlay"
+    );
+
+    // Verify 1440p bag_cell_bounds matches real inventory grid interior (1694, 786) when panel=(1680, 94)
+    let inv = poe2_core::occluder::InventoryWindow {
+        mode: poe2_core::models::UiMode::KeyboardMouse,
+        panel: poe2_core::models::PixelBox::new(1680, 94, 873, 679),
+        score: 0.99,
+    };
+    let c00 = poe2_core::occluder::InventoryPanel::bag_cell_bounds(&inv, 0, 0);
+    assert_eq!((c00.x, c00.y), (1694, 786));
+    assert!((c00.width - 70).abs() <= 1 && (c00.height - 70).abs() <= 1);
 }
 
 #[test]

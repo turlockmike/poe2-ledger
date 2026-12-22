@@ -226,16 +226,25 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
         raw_lines: cleaned.clone(),
         ..Default::default()
     };
-    let mut hits = 0usize;
+    let mut scaling_hits = 0usize;
     let mut has_breach = false;
     let mut additional_breaches = 0i32;
     let mut has_delirium = false;
     let mut azmeri_pct: Option<i32> = None;
     let mut has_azmeri = false;
     let mut extra_mechs: Vec<String> = Vec::new();
+    let mut filtered_raw: Vec<String> = Vec::new();
 
     for (idx, line) in cleaned.iter().enumerate() {
         let low = line.to_ascii_lowercase();
+
+        // Stop before the right-hand quest tracker ("MAP OBJECTIVES" / "MAP CONTENT") so
+        // quest descriptions like "Abyssal Power" or "The Grand Expedition" are never misread
+        // as map mods when the Tab overlay isn't expanded.
+        if low.contains("map objectives") || low.contains("map content") {
+            break;
+        }
+        filtered_raw.push(line.clone());
 
         // Header: "Monster Level: 80" (line immediately preceding it is typically the map name)
         if low.contains("monster level") || low.contains("monsterstufe") {
@@ -243,7 +252,7 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
                 && (1..=100).contains(&lvl)
             {
                 out.area_level = Some(lvl as u32);
-                hits += 1;
+                scaling_hits += 1;
             }
             if out.map_name.is_none() && idx > 0 {
                 let prev = cleaned[idx - 1].trim();
@@ -269,12 +278,12 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
                 } else {
                     out.rarity_inc_pct = Some(v);
                 }
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("quantity of items found") {
             if let Some(v) = extract_first_number(line) {
                 out.quantity_inc_pct = Some(v);
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("pack size") {
             if let Some(v) = extract_first_number(line) {
@@ -283,22 +292,22 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
                 } else {
                     out.pack_size_inc_pct = Some(v);
                 }
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("number of rare monsters") {
             if let Some(v) = extract_first_number(line) {
                 out.rare_monsters_inc_pct = Some(v);
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("magic and rare monsters") {
             if let Some(v) = extract_first_number(line) {
                 out.magic_rare_more_pct = Some(v);
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("monster rarity") {
             if let Some(v) = extract_first_number(line) {
                 out.monster_rarity_inc_pct = Some(v);
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("chance of monster modifiers") {
             if let Some(v) = extract_first_number(line) {
@@ -307,46 +316,44 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
                 } else {
                     out.rare_mods_inc_pct = Some(v);
                 }
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("more effectiveness") {
             if let Some(v) = extract_first_number(line) {
                 out.effectiveness_more_pct = Some(v);
-                hits += 1;
+                scaling_hits += 1;
             }
         } else if low.contains("waystones found")
             && let Some(v) = extract_first_number(line)
         {
             out.waystones_more_pct = Some(v);
-            hits += 1;
+            scaling_hits += 1;
         }
 
-        // Mechanics detection
+        // Mechanics detection (strictly area-mod phrasing)
         if low.contains("mirror of delirium") || low.contains("delirious") {
             has_delirium = true;
-            hits += 1;
         }
         if low.contains("additional breach") {
             has_breach = true;
             if let Some(n) = extract_first_number(line) {
                 additional_breaches += n.max(0);
             }
-            hits += 1;
         } else if low.contains("contains breach") {
             has_breach = true;
-            hits += 1;
         }
         if low.contains("azmeri spirit") {
             has_azmeri = true;
             if let Some(v) = extract_first_number(line) {
                 azmeri_pct = Some(v);
             }
-            hits += 1;
         }
         for (needle, label) in [
             ("ritual altar", "Ritual"),
-            ("expedition", "Expedition"),
-            ("abyss", "Abyss"),
+            ("contains an expedition", "Expedition"),
+            ("expedition encounter", "Expedition"),
+            ("abyssal", "Abyss"),
+            ("contains an abyss", "Abyss"),
             ("irradiated", "Irradiated"),
             ("map boss", "Boss"),
             ("powerful boss", "Boss"),
@@ -356,11 +363,11 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
         ] {
             if low.contains(needle) && !extra_mechs.iter().any(|m| m == label) {
                 extra_mechs.push(label.to_string());
-                hits += 1;
             }
         }
     }
 
+    out.raw_lines = filtered_raw;
     if has_delirium {
         out.mechanics.push("Delirium".to_string());
     }
@@ -381,7 +388,9 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
     }
     out.mechanics.extend(extra_mechs);
 
-    if out.area_level.is_some() || hits >= 2 {
+    // Require Monster Level or at least one real map-scaling stat line so quest tracker text
+    // can never falsely register as a map overlay.
+    if out.area_level.is_some() || scaling_hits >= 1 {
         Some(out)
     } else {
         None

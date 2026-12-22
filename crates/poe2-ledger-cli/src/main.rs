@@ -117,6 +117,9 @@ enum Cmd {
         /// Optional directory to write rendered debug overlay PNGs (label boxes + cyan cutouts).
         #[arg(long)]
         out_dir: Option<PathBuf>,
+        /// Run `process_manual_scan` (simulating a manual `~` keypress) instead of background `process_frame`.
+        #[arg(long)]
+        manual: bool,
     },
     /// Solve optimal PoE2 1.0 crafting moves for an item via `poe2-craft-solver` (GBDT + Expectimax + optional MDP).
     #[command(alias = "solve")]
@@ -435,6 +438,7 @@ fn main() -> Result<()> {
             images,
             league,
             out_dir,
+            manual,
         } => {
             let mut settings = Settings::load_with_backup(&state_dir.join("settings.json"));
             if let Some(lg) = league {
@@ -468,7 +472,11 @@ fn main() -> Result<()> {
                 let frame = imread_bgr(img_path)?;
                 let screen = PixelBox::new(0, 0, frame.width as i32, frame.height as i32);
                 let t0 = Instant::now();
-                let outcome = engine.process_frame(&frame, screen, &ocr);
+                let outcome = if manual {
+                    engine.process_manual_scan(&frame, screen, &ocr)
+                } else {
+                    engine.process_frame(&frame, screen, &ocr)
+                };
                 let ms = t0.elapsed().as_millis();
                 let name = img_path
                     .file_name()
