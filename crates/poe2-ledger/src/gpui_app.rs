@@ -604,6 +604,7 @@ impl LedgerApp {
             oauth_client_id: s.oauth_client_id.clone(),
             oauth_redirect_port: s.oauth_redirect_port,
             oauth_redirect_path: s.oauth_redirect_path.clone(),
+            bag_skip_left_cols: s.bag_skip_left_cols,
         }
     }
 
@@ -2473,6 +2474,35 @@ impl LedgerApp {
                                 );
                             },
                         ))
+                    }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child(format!(
+                        "Skip Left Bag Columns (supplies excluded from loot scans: {}):",
+                        s.bag_skip_left_cols
+                    )))
+                    .child(poe_seg().children([0usize, 1, 2, 3].into_iter().map(|cols| {
+                        let lbl = if cols == 0 {
+                            "0 (All)".to_string()
+                        } else {
+                            format!("{cols} col{}", if cols == 1 { "" } else { "s" })
+                        };
+                        seg_btn(("skipcol", cols), &lbl, s.bag_skip_left_cols == cols).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let mut p = this.current_settings_payload();
+                                p.bag_skip_left_cols = cols;
+                                this.push_settings(
+                                    p,
+                                    Some(&format!("Bag scan skipping {cols} left column(s)")),
+                                    cx,
+                                );
+                            }),
+                        )
                     }))),
             )
             .child(

@@ -89,6 +89,8 @@ pub struct SettingsUpdatePayload {
     pub oauth_redirect_port: u16,
     #[serde(default = "default_oauth_path")]
     pub oauth_redirect_path: String,
+    #[serde(default)]
+    pub bag_skip_left_cols: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1040,6 +1042,7 @@ mod tests {
             oauth_client_id: None,
             oauth_redirect_port: 47822,
             oauth_redirect_path: "/oauth/callback".to_string(),
+            bag_skip_left_cols: 0,
         }
     }
 

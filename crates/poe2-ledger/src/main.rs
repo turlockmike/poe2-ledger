@@ -971,6 +971,7 @@ fn run_hud_worker(
                     engine.settings.pob2_build_xml = payload.pob2_build_xml;
                     engine.settings.oauth_client_id = payload.oauth_client_id;
                     engine.settings.oauth_redirect_port = payload.oauth_redirect_port;
+                    engine.settings.bag_skip_left_cols = payload.bag_skip_left_cols.min(6);
                     engine.settings.oauth_redirect_path = payload.oauth_redirect_path;
                     ocr.set_language(&engine.settings.language);
                     let _ = build_req_tx.send(build_worker::BuildReq::Configure {
