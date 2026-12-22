@@ -215,6 +215,30 @@ fn extract_weapon_dps(raw_text: &str) -> Option<f64> {
     (parsed.total_dps > 0.0).then_some(parsed.total_dps)
 }
 
+/// Normalize any legacy 0-indexed `P0` / `S0` slot prefix in persisted `click_target` strings
+/// into human-facing 1-indexed `P1` / `S1` labels without double-shifting already 1-indexed strings.
+fn normalize_click_target_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (prefix, rest) = match trimmed.split_once(':') {
+        Some((p, r)) => (p.trim(), Some(r.trim())),
+        None => (trimmed, None),
+    };
+    let has_zero_idx = prefix
+        .split('+')
+        .any(|tok| matches!(tok.trim(), "P0" | "p0" | "S0" | "s0"));
+    if !has_zero_idx {
+        return trimmed.to_string();
+    }
+    let fixed = poe2_craft_solver::format_target_slot_1based(prefix);
+    match rest {
+        Some(r) if !r.is_empty() => format!("{fixed}: {r}"),
+        _ => fixed,
+    }
+}
+
 /// Format recent `CraftHistoryRecord`s in ultra-compact, low-token form for rapid chat/agent checks.
 pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
     if records.is_empty() {
@@ -311,10 +335,13 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
         } else {
             "Sell As-Is"
         };
-        let tgt = if !rec.click_target.trim().is_empty() {
-            format!(" -> {}", rec.click_target.trim())
-        } else {
-            String::new()
+        let tgt = {
+            let clean_tgt = normalize_click_target_display(&rec.click_target);
+            if !clean_tgt.is_empty() {
+                format!(" -> {clean_tgt}")
+            } else {
+                String::new()
+            }
         };
         let surf_bit = if rec.engine == "LiveSurface" {
             match (rec.surface_age_secs, rec.surface_listings) {
@@ -541,8 +568,9 @@ pub fn format_history_terminal(
                     rec.hash.as_str()
                 },
             );
-            if !rec.click_target.trim().is_empty() {
-                let _ = writeln!(out, "      Target: {}", rec.click_target.trim());
+            let clean_tgt = normalize_click_target_display(&rec.click_target);
+            if !clean_tgt.is_empty() {
+                let _ = writeln!(out, "      Target: {clean_tgt}");
             }
             if !rec.plan_steps.is_empty() {
                 let _ = writeln!(out, "      Plan:   {}", rec.plan_steps.join(" -> "));

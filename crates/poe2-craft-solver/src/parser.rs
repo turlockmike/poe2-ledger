@@ -284,6 +284,45 @@ impl ParsedItem {
     }
 }
 
+/// Return `true` when `slot_id` (e.g. `"P1"`) matches `target_slot_id` (single `"P1"` or
+/// `'+'`-joined compound `"P0+P2"` / `"S1+S2"`).
+pub fn slot_id_matches_target(target_slot_id: &str, slot_id: &str) -> bool {
+    if target_slot_id.is_empty() || slot_id.is_empty() {
+        return false;
+    }
+    target_slot_id
+        .split('+')
+        .any(|id| id.trim().eq_ignore_ascii_case(slot_id))
+}
+
+/// Convert internal 0-indexed slot IDs (`"P0..P2"`, `"S0..S2"`, or compound `"P0+P2"`) into
+/// human-facing 1-indexed labels (`"P1..P3"`, `"S1..S3"`, `"P1 + P3"`).
+/// Leaves non-indexed identifiers like `"RAND_P"` / `"RAND_S"` untouched.
+pub fn format_target_slot_1based(target_slot_id: &str) -> String {
+    let trimmed = target_slot_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = trimmed
+        .split('+')
+        .map(|part| {
+            let p = part.trim();
+            let mut chars = p.chars();
+            if let (Some(side), Some(rest)) = (chars.next(), Some(chars.as_str()))
+                && (side == 'P' || side == 'p' || side == 'S' || side == 's')
+                && !rest.is_empty()
+                && rest.chars().all(|c| c.is_ascii_digit())
+                && let Ok(idx0) = rest.parse::<u8>()
+            {
+                return format!("{}{}", side.to_ascii_uppercase(), idx0.saturating_add(1));
+            }
+            p.to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    parts.join(" + ")
+}
+
 /// Visual display slot for one Prefix (`P0..P2`) or Suffix (`S0..S2`) in exact item order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualModSlot {
@@ -4617,7 +4656,6 @@ pub fn build_visual_plan(
                 }
             }
             "ESSENCE_RARE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
-                t_mode = "random".to_string();
                 let act_low = ln.action.to_ascii_lowercase();
                 let p_full_tag = format!("{max_p}/{max_p} p full");
                 let is_prefix = k == "PE_SORCERY"
@@ -4625,12 +4663,25 @@ pub fn build_visual_plan(
                     || act_low.contains(&p_full_tag)
                     || act_low.contains("3/3 p full")
                     || act_low.ends_with("(p)");
-                t_txt = if is_prefix {
-                    "Replaces 1 random Prefix"
+                let side_slots = if is_prefix { &p_slots } else { &s_slots };
+                let unfrac: Vec<&VisualModSlot> = side_slots
+                    .iter()
+                    .filter(|s| !s.empty && !s.fractured)
+                    .collect();
+                if unfrac.len() == 1 {
+                    t_id = unfrac[0].id.clone();
+                    t_mode = "remove".to_string();
+                    t_txt = fmt_visual_target(unfrac[0]);
                 } else {
-                    "Replaces 1 random Suffix"
+                    t_id = if is_prefix { "RAND_P" } else { "RAND_S" }.to_string();
+                    t_mode = "random".to_string();
+                    t_txt = if is_prefix {
+                        "Replaces 1 random Prefix"
+                    } else {
+                        "Replaces 1 random Suffix"
+                    }
+                    .to_string();
                 }
-                .to_string();
             }
             "UNVEIL_FM" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" => {
                 if k == "UNVEIL_FM" {

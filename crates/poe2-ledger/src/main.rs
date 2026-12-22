@@ -671,6 +671,7 @@ fn run_hud_worker(
     let (craft_evt_tx, craft_evt_rx) = mpsc::channel::<craft_lab_worker::CraftLabEvt>();
     let craft_req_tx = craft_lab_worker::spawn_craft_lab_worker(
         state_dir.clone(),
+        data_dir.clone(),
         league.clone(),
         engine.price_book.clone(),
         craft_evt_tx,
@@ -693,14 +694,21 @@ fn run_hud_worker(
     let mut diag_seq: u64 = 0;
     // Pending Ctrl+C capture: (pressed_at, clipboard_seq_before, cursor_x, cursor_y)
     let mut pending_ctrl_c: Option<(Instant, u32, i32, i32)> = None;
-    // Pending Craft HUD card draw: (raw_item_text, cursor_x, cursor_y, ctrl_c_started)
-    let mut pending_craft_hud: Option<(String, i32, i32, Instant)> = None;
+    // Monotonic Craft Lab solve request ID (prevents stale snapshot hijack & 500 Hz spin)
+    let mut next_craft_req_id: u64 = 0;
+    let mut active_craft_depth: u8 = 3;
+    // Pending Craft HUD card draw: (req_id, raw_item_text, cursor_x, cursor_y, ctrl_c_started)
+    let mut pending_craft_hud: Option<(u64, String, i32, i32, Instant)> = None;
     let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
     let mut market_comps_cache: Option<(PathBuf, std::time::SystemTime, MarketCompBook)> = None;
     let mut gbdt_bank_cache: Option<(PathBuf, std::time::SystemTime, GbdtBank)> = None;
     let mut poe2db_cache: Option<(PathBuf, std::time::SystemTime, Poe2Db)> = None;
+    let mut unveil_surface_cache: std::collections::HashMap<
+        PathBuf,
+        (std::time::SystemTime, poe2_merchant::live_surface::LiveSurfaceValuator),
+    > = std::collections::HashMap::new();
     let mut reprice_tab_idx: Option<usize> = None;
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let mut craft_stash_tab_idx: Option<usize> = None;
@@ -1058,18 +1066,24 @@ fn run_hud_worker(
                     let _ = build_req_tx.send(build_worker::BuildReq::OAuthImportCharacter(name));
                 }
                 WebCmd::SolveCraftClipboard { depth } => {
+                    active_craft_depth = depth.clamp(2, 3);
+                    next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
                     let text = read_clipboard_text().unwrap_or_default();
                     let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                        req_id: next_craft_req_id,
                         item_text: text,
-                        depth,
+                        depth: active_craft_depth,
                         include_mdp: true,
                         auto_triggered: false,
                     });
                 }
                 WebCmd::SolveCraftText { text, depth } => {
+                    active_craft_depth = depth.clamp(2, 3);
+                    next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
                     let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                        req_id: next_craft_req_id,
                         item_text: text,
-                        depth,
+                        depth: active_craft_depth,
                         include_mdp: true,
                         auto_triggered: false,
                     });
@@ -1125,6 +1139,11 @@ fn run_hud_worker(
                                             listings = surf.listings.len(),
                                             "warmed live Trade2 slot surface"
                                         );
+                                        let _ = craft_tx_bg.send(
+                                            craft_lab_worker::CraftLabReq::ReloadSurface(
+                                                surf.slot_key.clone(),
+                                            ),
+                                        );
                                         let resolve_target = snap_bg.lock().ok().and_then(|s| {
                                             let cl = s.craft_lab.as_ref()?;
                                             let rep = cl.report.as_ref()?;
@@ -1138,6 +1157,7 @@ fn run_hud_worker(
                                         if let Some((raw, depth)) = resolve_target {
                                             let _ = craft_tx_bg.send(
                                                 craft_lab_worker::CraftLabReq::SolveText {
+                                                    req_id: 0,
                                                     item_text: raw,
                                                     depth,
                                                     include_mdp: true,
@@ -1736,12 +1756,16 @@ fn run_hud_worker(
                     if let Some(txt) = read_clipboard_text()
                         && is_poe2_clipboard_item(&txt)
                     {
-                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
-                            item_text: txt.clone(),
-                            depth: 3,
-                            include_mdp: true,
-                            auto_triggered: true,
-                        });
+                        if poe2_merchant::is_craftable_clipboard_item(&txt) {
+                            next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                            let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                                req_id: next_craft_req_id,
+                                item_text: txt.clone(),
+                                depth: active_craft_depth,
+                                include_mdp: true,
+                                auto_triggered: true,
+                            });
+                        }
                         if let Some(item) = parse_clipboard_item(&txt)
                             && engine.settings.enable_rare_check
                             && rare_check_in_flight
@@ -2077,21 +2101,27 @@ fn run_hud_worker(
                     && is_poe2_clipboard_item(&txt)
                 {
                     let trimmed_txt = txt.trim().to_string();
-                    // 0) Always forward every manual Ctrl+C PoE2 item (Normal / Magic / Rare / Unique)
-                    //    to the native Craft Lab solver (fast Expectimax; skip heavy MDP on live HUD path).
-                    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
-                        item_text: trimmed_txt.clone(),
-                        depth: 3,
-                        include_mdp: false,
-                        auto_triggered: true,
-                    });
+                    let is_craftable = poe2_merchant::is_craftable_clipboard_item(&trimmed_txt);
+                    // 0) Pre-filter non-craftable clipboard items (currency, gems, maps, tablets, omens)
+                    //    BEFORE queuing SolveText or pending_craft_hud (prevents 500 Hz spin & ghost cards!).
+                    if is_craftable {
+                        next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                        let req_id = next_craft_req_id;
+                        let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
+                            req_id,
+                            item_text: trimmed_txt.clone(),
+                            depth: active_craft_depth,
+                            include_mdp: false,
+                            auto_triggered: true,
+                        });
 
-                    if !hud_pob2_upgrade_enabled {
-                        // Default mode: Live Craft Solver Direct2D HUD card (pops when CraftLabEvt::Snapshot returns)
-                        if enabled {
-                            pending_craft_hud = Some((trimmed_txt, cx, cy, started));
+                        if !hud_pob2_upgrade_enabled && enabled {
+                            // Default mode: Live Craft Solver Direct2D HUD card (pops when matching req_id returns)
+                            pending_craft_hud = Some((req_id, trimmed_txt.clone(), cx, cy, started));
                         }
-                    } else {
+                    }
+
+                    if hud_pob2_upgrade_enabled {
                     // Explicit opt-in PoB2 DPS/EHP HUD mode: instant unified price card + PoB2 comparison
                     if let Some(item) = parse_clipboard_item(&trimmed_txt) {
                         if enabled
@@ -2372,12 +2402,30 @@ fn run_hud_worker(
             }
         }
 
-        // Drain Craft Lab solver snapshots into companion state + draw live Ctrl+C Craft Solver HUD card
-        while let Ok(craft_lab_worker::CraftLabEvt::Snapshot(craft_snap)) =
-            craft_evt_rx.try_recv()
+        // Expire stale pending_craft_hud after 350ms so we never spin at 500 Hz on dropped/skipped items.
+        if let Some((_, _, _, _, started)) = pending_craft_hud
+            && started.elapsed() >= Duration::from_millis(350)
         {
-            let craft_card_to_draw = if !craft_snap.solving
-                && let Some((raw_txt, cx, cy, ctrl_c_started)) = pending_craft_hud.take()
+            pending_craft_hud = None;
+        }
+
+        // Drain Craft Lab solver snapshots & skip events into companion state + draw live Ctrl+C Craft Solver HUD card
+        while let Ok(evt) = craft_evt_rx.try_recv() {
+            let craft_snap = match evt {
+                craft_lab_worker::CraftLabEvt::SolveSkipped { req_id } => {
+                    if pending_craft_hud.as_ref().is_some_and(|p| p.0 == req_id) {
+                        pending_craft_hud = None;
+                    }
+                    continue;
+                }
+                craft_lab_worker::CraftLabEvt::Snapshot(s) => s,
+            };
+            let matches_pending = !craft_snap.solving
+                && pending_craft_hud
+                    .as_ref()
+                    .is_some_and(|p| p.0 == craft_snap.last_req_id);
+            let craft_card_to_draw = if matches_pending
+                && let Some((_req_id, raw_txt, cx, cy, ctrl_c_started)) = pending_craft_hud.take()
             {
                 let cpd = if craft_snap.chaos_per_div > 0.0 {
                     craft_snap.chaos_per_div
@@ -2389,7 +2437,14 @@ fn run_hud_worker(
                 if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
                     && let Some(ref report) = craft_snap.report
                 {
-                    let card = build_craft_solver_hud_card(report, cpd, cx, cy);
+                    let mmeta = CraftHudMarketMeta {
+                        valuation_source: craft_snap.valuation_source.clone(),
+                        surface_age_secs: craft_snap.surface_age_secs,
+                        live_comps_count: craft_snap.live_comps_count,
+                        live_comps_min_d: craft_snap.live_comps_min_d,
+                        live_comps_max_d: craft_snap.live_comps_max_d,
+                    };
+                    let card = build_craft_solver_hud_card_with_meta(report, Some(&mmeta), cpd, cx, cy);
                     let parsed = parse_clipboard_item(&raw_txt);
                     let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
                         card: card.clone(),
@@ -2401,7 +2456,13 @@ fn run_hud_worker(
                         rarity: parsed
                             .as_ref()
                             .map(|p| p.rarity.clone())
-                            .unwrap_or_else(|| "Rare".to_string()),
+                            .unwrap_or_else(|| {
+                                if report.rarity.is_empty() {
+                                    "Rare".to_string()
+                                } else {
+                                    report.rarity.clone()
+                                }
+                            }),
                     };
                     Some((card, outcome, ctrl_c_started))
                 } else if let Some(item) = parse_clipboard_item(&raw_txt) {
@@ -2629,17 +2690,40 @@ fn run_hud_worker(
                                 );
                                 let empty_db = Poe2Db::empty();
                                 let db_ref = poe2db.unwrap_or(&empty_db);
-                                let cpd = engine.price_book.chaos_per_div.max(1.0);
-                                let epd = engine.price_book.ex_per_div.max(1.0);
                                 let sprices =
-                                    poe2_craft_solver::SolverPrices::from_currency_rates(cpd, epd);
-                                if let Ok(urep) = poe2_craft_solver::rank_unveil_choices(
-                                    &item_text,
-                                    &choices,
-                                    gbdt,
-                                    db_ref,
-                                    &sprices,
-                                ) {
+                                    craft_lab_worker::solver_prices_from_book(&engine.price_book);
+                                let cpd = sprices.cpd.max(1.0);
+                                let league_dir = league_state_dir(&state_dir, &league);
+                                let surface_val: Option<&dyn poe2_craft_solver::LeafValuator> =
+                                    poe2_craft_solver::parse_poe2_item(&item_text, db_ref)
+                                        .ok()
+                                        .and_then(|parsed| {
+                                            let (_, meta) =
+                                                poe2_craft_solver::state_from_parsed(&parsed);
+                                            let sp = poe2_merchant::live_surface_path(
+                                                &league_dir,
+                                                &parsed.slot_key,
+                                            );
+                                            let val = craft_lab_worker::load_live_surface_valuator_cached(
+                                                &sp,
+                                                &mut unveil_surface_cache,
+                                            )?;
+                                            if val.covers_item(&meta) {
+                                                Some(val as &dyn poe2_craft_solver::LeafValuator)
+                                            } else {
+                                                None
+                                            }
+                                        });
+                                if let Ok(urep) =
+                                    poe2_craft_solver::rank_unveil_choices_with_valuator(
+                                        &item_text,
+                                        &choices,
+                                        gbdt,
+                                        surface_val,
+                                        db_ref,
+                                        &sprices,
+                                    )
+                                {
                                     let ucard = poe2_core::models::HudUnveilCard {
                                         item_name: urep.item_name,
                                         base_type: urep.base_type,
@@ -3036,18 +3120,49 @@ fn build_hit_miss_line(
     None
 }
 
+#[derive(Debug, Clone, Default)]
+struct CraftHudMarketMeta {
+    valuation_source: String,
+    surface_age_secs: Option<u64>,
+    live_comps_count: usize,
+    live_comps_min_d: Option<f64>,
+    live_comps_max_d: Option<f64>,
+}
+
+#[cfg(test)]
 fn build_craft_solver_hud_card(
     report: &SolveReport,
     cpd: f64,
     anchor_x: i32,
     anchor_y: i32,
 ) -> poe2_core::models::HudUpgradeCard {
+    build_craft_solver_hud_card_with_meta(report, None, cpd, anchor_x, anchor_y)
+}
+
+fn build_craft_solver_hud_card_with_meta(
+    report: &SolveReport,
+    market_meta: Option<&CraftHudMarketMeta>,
+    cpd: f64,
+    anchor_x: i32,
+    anchor_y: i32,
+) -> poe2_core::models::HudUpgradeCard {
     let top = report.ranked_lines.first();
-    let is_stop = top.is_none_or(|m| m.kind == "stop" || m.action == "STOP");
+    let is_stop = top.is_none_or(|m| m.kind.eq_ignore_ascii_case("stop") || m.action == "STOP");
+    let lock_reason = report
+        .lock_reason
+        .clone()
+        .or_else(|| report.corrupted.then(|| "CORRUPTED".to_string()));
+    let rarity = if report.rarity.is_empty() {
+        "Rare".to_string()
+    } else {
+        report.rarity.clone()
+    };
     let val_str = fmt_hud_craft_val(report.current_value_d, cpd);
     let q30_str = fmt_hud_craft_val(report.current_floor_q30_d, cpd);
 
-    let slot_hdr = if is_stop && report.vendor_for_gold {
+    let slot_hdr = if let Some(ref reason) = lock_reason {
+        format!("{} · {reason} · LOCKED", report.slot_key)
+    } else if is_stop && report.vendor_for_gold {
         format!("{} · VENDOR", report.slot_key)
     } else if is_stop {
         format!("{} · SELL AS-IS", report.slot_key)
@@ -3133,22 +3248,58 @@ fn build_craft_solver_hud_card(
         extra_lines.push(short_w);
     }
 
-    let list_d = if is_stop {
-        report.current_value_d
-    } else {
-        top.map(|m| m.ev_d).unwrap_or(report.current_value_d)
-    };
-    let list_price = poe2_merchant::format_listable_price(list_d, cpd);
+    // P0-1: AS-IS / LIST pill MUST ALWAYS reflect `report.current_value_d` (NEVER post-craft `top.ev_d`!)
+    let list_price = poe2_merchant::format_listable_price(report.current_value_d, cpd);
     let list_is_div = list_price.ends_with('d');
 
-    let (omen_icon_name, currency_icon_name) = if let Some(m) = top {
-        poe2_core::icons::resolve_move_icon_names(&m.action, &m.short_name, &m.kind)
+    // P0-3: Multi-omen icon stack (all stacked omens + Forgemarks/Lords/Fluxes/stripped 2x)
+    let (omen_icon_names, currency_icon_name) = if let Some(m) = top {
+        poe2_core::icons::resolve_move_icon_stack(&m.action, &m.short_name, &m.kind)
     } else {
-        (None, Some("Divine Orb".to_string()))
+        (Vec::new(), Some("Divine Orb".to_string()))
     };
+    let omen_icon_name = omen_icon_names.first().cloned();
     let move_name = top
-        .map(|m| m.short_name.clone())
+        .map(|m| m.short_name.replace("2x ", "2× "))
         .unwrap_or_else(|| "Sell As-Is".to_string());
+    let move_subline = top.and_then(|m| {
+        if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
+            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+            if !slots_1b.is_empty() {
+                return Some(format!("{slots_1b} · Reveal After Both"));
+            }
+            return Some("Stack 2 Veils · Reveal After Both".to_string());
+        }
+        if m.kind == "UNVEIL_FM" {
+            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+            if !slots_1b.is_empty() {
+                return Some(format!("{slots_1b} · Locks Fractured"));
+            }
+        }
+        None
+    });
+
+    // P1-1: Compute exact Abyssal Echoes YES/NO callout when both UNVEIL_ECHO and UNVEIL_NO_ECHO exist
+    let (echo_callout, echo_recommended) = {
+        let m_echo = report.ranked_lines.iter().find(|m| m.kind == "UNVEIL_ECHO");
+        let m_no = report.ranked_lines.iter().find(|m| m.kind == "UNVEIL_NO_ECHO");
+        if let (Some(me), Some(mn)) = (m_echo, m_no) {
+            let delta = me.ev_d - mn.ev_d;
+            if delta > 1e-4 {
+                (
+                    Some(format!("ECHO: YES ({})", fmt_hud_craft_delta(delta, cpd))),
+                    Some(true),
+                )
+            } else {
+                (
+                    Some(format!("ECHO: NO ({})", fmt_hud_craft_delta(delta, cpd))),
+                    Some(false),
+                )
+            }
+        } else {
+            (None, None)
+        }
+    };
     let net_d = top.map(|m| m.gain_d).unwrap_or(0.0);
     let ev_d = top.map(|m| m.ev_d).unwrap_or(report.current_value_d);
     let cost_d = top.map(|m| m.cost_d).unwrap_or(0.0);
@@ -3259,28 +3410,28 @@ fn build_craft_solver_hud_card(
                          is_prefix: bool,
                          slot: &poe2_craft_solver::VisualModSlot|
      -> poe2_core::models::HudCraftModRow {
-        let is_target = !is_stop
+        let is_rand_side = !is_stop
             && top.is_some_and(|m| {
-                if !m.target_slot_id.is_empty() && m.target_slot_id.eq_ignore_ascii_case(&slot.id) {
-                    return true;
-                }
-                let side_ok = if is_prefix {
-                    m.target_slot_id.starts_with('P') || m.target_slot_id.starts_with('p')
-                } else {
-                    m.target_slot_id.starts_with('S') || m.target_slot_id.starts_with('s')
-                };
-                if !side_ok {
-                    return false;
-                }
-                if slot.empty {
-                    m.target_mode == "add" || m.target_mode == "fill"
-                } else if !m.target_mod_text.is_empty() {
-                    slot.text.eq_ignore_ascii_case(&m.target_mod_text)
-                } else {
-                    false
-                }
+                (is_prefix && m.target_slot_id.eq_ignore_ascii_case("RAND_P"))
+                    || (!is_prefix && m.target_slot_id.eq_ignore_ascii_case("RAND_S"))
             });
-        let is_fill = is_target && slot.empty;
+        let is_random_candidate = is_rand_side && !slot.empty && !slot.fractured;
+        let is_target = !is_stop
+            && !is_rand_side
+            && top.is_some_and(|m| {
+                if !m.target_slot_id.is_empty() {
+                    return poe2_craft_solver::slot_id_matches_target(&m.target_slot_id, &slot.id);
+                }
+                if m.target_mode == "unveil" {
+                    return slot.veiled;
+                }
+                if !slot.empty && !m.target_mod_text.is_empty() {
+                    return slot.text.eq_ignore_ascii_case(&m.target_mod_text);
+                }
+                false
+            });
+        let is_unveil = is_target && top.is_some_and(|m| m.target_mode == "unveil");
+        let is_fill = is_target && !is_unveil && slot.empty;
         let text = if slot.empty {
             if is_prefix {
                 "Open Prefix".to_string()
@@ -3301,19 +3452,29 @@ fn build_craft_solver_hud_card(
             crafted: slot.crafted,
             is_target,
             is_fill,
+            is_unveil,
+            is_random_candidate,
         }
     };
 
+    // P1-3: Normal bases render compact single-column pedestal (0 mod rows); Magic renders 1P / 1S only.
     let mut mod_rows: Vec<poe2_core::models::HudCraftModRow> = Vec::with_capacity(6);
-    for (idx, slot) in report.visual_slots.prefixes.iter().take(3).enumerate() {
-        mod_rows.push(build_mod_row(format!("P{}", idx + 1), true, slot));
-    }
-    for (idx, slot) in report.visual_slots.suffixes.iter().take(3).enumerate() {
-        mod_rows.push(build_mod_row(format!("S{}", idx + 1), false, slot));
+    if !rarity.eq_ignore_ascii_case("normal") {
+        let cap = if rarity.eq_ignore_ascii_case("magic") {
+            1
+        } else {
+            3
+        };
+        for (idx, slot) in report.visual_slots.prefixes.iter().take(cap).enumerate() {
+            mod_rows.push(build_mod_row(format!("P{}", idx + 1), true, slot));
+        }
+        for (idx, slot) in report.visual_slots.suffixes.iter().take(cap).enumerate() {
+            mod_rows.push(build_mod_row(format!("S{}", idx + 1), false, slot));
+        }
     }
 
-    let warning_short = if report.corrupted {
-        Some("LOCKED · UNCRAFTABLE".to_string())
+    let warning_short = if let Some(ref reason) = lock_reason {
+        Some(format!("{reason} · LOCKED"))
     } else if report.warnings.iter().any(|w| w.contains("DO NOT Omen of Whittling")) {
         Some("DO NOT Whittle (Horror i1)".to_string())
     } else {
@@ -3323,6 +3484,31 @@ fn build_craft_solver_hud_card(
             .find(|w| w.contains("DO NOT"))
             .map(|w| w.chars().take(34).collect())
     };
+
+    // P0-4: Honest market confidence & live surface staleness metadata
+    let (valuation_source, surface_age_secs, live_comps_count, live_comps_min_d, live_comps_max_d) =
+        if let Some(mm) = market_meta {
+            let src = if mm.valuation_source.is_empty() {
+                if report.engine.contains("Live Trade2 Surface") {
+                    "LiveSurface".to_string()
+                } else {
+                    "GbdtFallback".to_string()
+                }
+            } else {
+                mm.valuation_source.clone()
+            };
+            (
+                src,
+                mm.surface_age_secs,
+                mm.live_comps_count,
+                mm.live_comps_min_d,
+                mm.live_comps_max_d,
+            )
+        } else if report.engine.contains("Live Trade2 Surface") {
+            ("LiveSurface".to_string(), None, report.local_k_comps as usize, None, None)
+        } else {
+            ("GbdtFallback".to_string(), None, 0, None, None)
+        };
 
     let craft_hud = poe2_core::models::HudCraftCard {
         item_name: item_title.clone(),
@@ -3338,8 +3524,10 @@ fn build_craft_solver_hud_card(
         comp_confidence,
         local_k_comps: report.local_k_comps,
         omen_icon_name,
+        omen_icon_names,
         currency_icon_name,
         move_name,
+        move_subline,
         net_is_div: net_str.ends_with('d'),
         net_positive: net_d >= 0.0,
         net_str,
@@ -3363,6 +3551,15 @@ fn build_craft_solver_hud_card(
         hit_miss_line,
         cliff_tip,
         is_jackpot,
+        valuation_source,
+        surface_age_secs,
+        live_comps_count,
+        live_comps_min_d,
+        live_comps_max_d,
+        lock_reason,
+        rarity,
+        echo_callout,
+        echo_recommended,
     };
 
     poe2_core::models::HudUpgradeCard {
@@ -3788,6 +3985,7 @@ mod tests {
             item_name: "Dread Stride".to_string(),
             base_type: "Sekhema Sandals".to_string(),
             item_class: "Boots".to_string(),
+            rarity: "Rare".to_string(),
             slot_key: "Boots (INT)".to_string(),
             slot_id: 0,
             ilvl: 82,
@@ -3821,6 +4019,11 @@ mod tests {
         };
         let card = build_craft_solver_hud_card(&rep, 22.0, 500, 500);
         let ch = card.craft_hud.expect("craft_hud present");
+        // P0-1: AS-IS list_price MUST reflect current_value_d (28d), NEVER post-craft top.ev_d (44d)!
+        assert_eq!(
+            ch.list_price, "28d",
+            "AS-IS list_price must reflect current_value_d (28d), not post-craft EV (44d)"
+        );
         assert!(ch.is_jackpot, "top ev 44d >= 40d must trigger jackpot");
         assert_eq!(
             ch.hit_miss_line.as_deref(),
@@ -3834,6 +4037,212 @@ mod tests {
         assert_eq!(ch.runner_up2_name.as_deref(), Some("Sell As-Is"));
         assert!(ch.runner_up2_icon_name.is_some());
         assert_eq!(ch.runner_up2_net.as_deref(), Some("28d"));
+    }
+
+    #[test]
+    fn build_craft_solver_hud_card_wave2c_2x_forgemark_echo_lock_and_stages() {
+        let mk_slot = |id: &str, side: &str, num: u8, text: &str, empty: bool, veiled: bool, frac: bool| {
+            poe2_craft_solver::VisualModSlot {
+                id: id.into(),
+                side: side.into(),
+                slot_num: num,
+                empty,
+                text: text.into(),
+                full_text: text.into(),
+                tier: if empty { String::new() } else { "T3".into() },
+                ilvl: 75,
+                val: 0,
+                status: if empty { "open" } else { "dead" }.into(),
+                keep: false,
+                fractured: frac,
+                crafted: false,
+                desecrated: veiled,
+                veiled,
+            }
+        };
+        let base_report = || SolveReport {
+            engine: "Live Trade2 Surface".into(),
+            item: "Test Item".into(),
+            item_name: "Test Item".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            rarity: "Rare".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            lock_reason: None,
+            slots: "3P / 2S".into(),
+            visual_slots: poe2_craft_solver::VisualSlots {
+                prefixes: vec![
+                    mk_slot("P0", "P", 1, "35% MS", false, false, false),
+                    mk_slot("P1", "P", 2, "+12 Mana", false, false, false),
+                    mk_slot("P2", "P", 3, "+8 Life", false, false, false),
+                ],
+                suffixes: vec![
+                    mk_slot("S0", "S", 1, "+42% Fire Res", false, false, true),
+                    mk_slot("S1", "S", 2, "+10 Stun", false, false, false),
+                    mk_slot("S2", "S", 3, "Open Slot", true, false, false),
+                ],
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 22.0,
+            vendor_for_gold: false,
+            projected_es_greater: 300,
+            projected_es_perfect: 310,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: 10.0,
+            current_floor_q30_d: 8.0,
+            current_median_q50_d: 10.0,
+            comp_confidence: poe2_craft_solver::CompConfidence::High,
+            local_k_comps: 10,
+            knn_median_div: Some(10.0),
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 50,
+            elapsed_ms: 4.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: Vec::new(),
+            mdp: None,
+        };
+
+        // 1. Stacked 2x Forgemark highlights BOTH P2 & P3 rows + 1-indexed subline + strips "2x " for icon
+        let mut rep_fm = base_report();
+        rep_fm.ranked_lines.push(poe2_craft_solver::RankedMove {
+            action: "2x Sanguine Iron (stack 2 veils -> Reveal)".into(),
+            short_name: "2x Sanguine Iron".into(),
+            kind: "HIDE_2X_P".into(),
+            badge: "2x VEIL".into(),
+            cost_d: 2.0,
+            ev_d: 25.0,
+            floor_ev_d: None,
+            gain_d: 15.0,
+            exp_total_spend_d: None,
+            std_d: None,
+            target_slot_id: "P1+P2".into(),
+            target_mod_text: "+12 Mana + +8 Life".into(),
+            target_mode: "remove".into(),
+            next_step_short: "Reveal".into(),
+            outcomes: Vec::new(),
+        });
+        let ch_fm = build_craft_solver_hud_card(&rep_fm, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert_eq!(ch_fm.list_price, "10d");
+        assert_eq!(ch_fm.move_name, "2× Sanguine Iron");
+        assert_eq!(ch_fm.currency_icon_name.as_deref(), Some("Sanguine Iron"));
+        assert_eq!(
+            ch_fm.move_subline.as_deref(),
+            Some("P2 + P3 · Reveal After Both")
+        );
+        let targeted: Vec<&str> = ch_fm
+            .mod_rows
+            .iter()
+            .filter(|r| r.is_target)
+            .map(|r| r.slot_tag.as_str())
+            .collect();
+        assert_eq!(targeted, vec!["P2", "P3"], "BOTH P2 and P3 must highlight on HIDE_2X_P");
+
+        // 2. Unveil with Echo YES/NO callout + emerald is_unveil row
+        let mut rep_unveil = base_report();
+        rep_unveil.visual_slots.suffixes[1] = mk_slot("S1", "S", 2, "Desecrated Suffix", false, true, false);
+        rep_unveil.ranked_lines = vec![
+            poe2_craft_solver::RankedMove {
+                action: "Unveil + Omen of Abyssal Echoes".into(),
+                short_name: "Unveil + Abyssal Echoes".into(),
+                kind: "UNVEIL_ECHO".into(),
+                badge: "CHOOSE 1/3".into(),
+                cost_d: 1.0,
+                ev_d: 22.4,
+                floor_ev_d: None,
+                gain_d: 12.4,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "S1".into(),
+                target_mod_text: "Desecrated mod (pick 1 of 3)".into(),
+                target_mode: "unveil".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            },
+            poe2_craft_solver::RankedMove {
+                action: "Unveil (No Echo)".into(),
+                short_name: "Unveil (No Echo)".into(),
+                kind: "UNVEIL_NO_ECHO".into(),
+                badge: "CHOOSE 1/3".into(),
+                cost_d: 0.0,
+                ev_d: 20.0,
+                floor_ev_d: None,
+                gain_d: 10.0,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "S1".into(),
+                target_mod_text: "Desecrated mod (pick 1 of 3)".into(),
+                target_mode: "unveil".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+            },
+        ];
+        let ch_u = build_craft_solver_hud_card(&rep_unveil, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert_eq!(ch_u.echo_recommended, Some(true));
+        assert_eq!(ch_u.echo_callout.as_deref(), Some("ECHO: YES (+2.40d)"));
+        let s2_row = ch_u.mod_rows.iter().find(|r| r.slot_tag == "S2").unwrap();
+        assert!(s2_row.is_target && s2_row.is_unveil && !s2_row.is_fill);
+
+        // 3. Sanctified lock_reason sets explicit SANCTIFIED · LOCKED pedestal cue
+        let mut rep_lock = base_report();
+        rep_lock.corrupted = true;
+        rep_lock.lock_reason = Some("SANCTIFIED".into());
+        let ch_lock = build_craft_solver_hud_card(&rep_lock, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert_eq!(ch_lock.lock_reason.as_deref(), Some("SANCTIFIED"));
+        assert_eq!(ch_lock.warning_short.as_deref(), Some("SANCTIFIED · LOCKED"));
+
+        // 4. Normal base renders 0 mod_rows; Magic renders 1P/1S; RAND_S highlights only unfractured suffix
+        let mut rep_norm = base_report();
+        rep_norm.rarity = "Normal".into();
+        let ch_norm = build_craft_solver_hud_card(&rep_norm, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert!(ch_norm.mod_rows.is_empty(), "Normal base must use compact single-column pedestal");
+
+        let mut rep_rand = base_report();
+        rep_rand.ranked_lines.push(poe2_craft_solver::RankedMove {
+            action: "Omen of Dextral Annulment + Orb of Annulment".into(),
+            short_name: "Dextral Annul".into(),
+            kind: "ANNUL_S".into(),
+            badge: "STRIP".into(),
+            cost_d: 0.5,
+            ev_d: 14.0,
+            floor_ev_d: None,
+            gain_d: 4.0,
+            exp_total_spend_d: None,
+            std_d: None,
+            target_slot_id: "RAND_S".into(),
+            target_mod_text: "1 random Suffix".into(),
+            target_mode: "random".into(),
+            next_step_short: String::new(),
+            outcomes: Vec::new(),
+        });
+        let ch_rand = build_craft_solver_hud_card(&rep_rand, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        let rand_cands: Vec<&str> = ch_rand
+            .mod_rows
+            .iter()
+            .filter(|r| r.is_random_candidate)
+            .map(|r| r.slot_tag.as_str())
+            .collect();
+        // S1 is fractured, S2 is unfractured, S3 is empty -> only S2 is a random candidate!
+        assert_eq!(rand_cands, vec!["S2"]);
     }
 
     #[test]

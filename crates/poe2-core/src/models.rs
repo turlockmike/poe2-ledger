@@ -410,11 +410,17 @@ pub struct HudCraftModRow {
     pub is_target: bool,
     #[serde(default)]
     pub is_fill: bool,
+    /// `true` when this row is a veiled mod targeted for Unveil / Forgemark Reveal (Emerald/Gold styling).
+    #[serde(default)]
+    pub is_unveil: bool,
+    /// `true` when this row is an eligible unfractured candidate on a `RAND_P` / `RAND_S` move.
+    #[serde(default)]
+    pub is_random_candidate: bool,
 }
 
 /// Major PoE2 Trade2 Energy Shield filter cliffs where crossing the threshold
 /// unlocks a higher buyer search bracket (e.g. `400+ ES` Boots/Helmet/Focus, `1000+ ES` Body).
-pub const ES_CLIFFS: &[i32] = &[200, 250, 300, 350, 400, 500, 1000, 1100, 1200];
+pub const ES_CLIFFS: &[i32] = &[200, 250, 300, 350, 400, 450, 500, 1000, 1100, 1200];
 
 /// Returns `true` when an item's current valuation (`>= 30d`) or top crafting move EV (`>= 40d`)
 /// qualifies for high-value Jackpot highlighting on the Direct2D HUD and GPUI Craft Lab.
@@ -490,9 +496,15 @@ pub struct HudCraftCard {
     pub local_k_comps: u32,
     #[serde(default)]
     pub omen_icon_name: Option<String>,
+    /// All stacked omen icon names (e.g. `["Omen of Whittling", "Omen of Sinistral Erasure"]`).
+    #[serde(default)]
+    pub omen_icon_names: Vec<String>,
     #[serde(default)]
     pub currency_icon_name: Option<String>,
     pub move_name: String,
+    /// Optional concise subline under `move_name` (e.g. `"P2 + P3 · Reveal After Both"`).
+    #[serde(default)]
+    pub move_subline: Option<String>,
     pub net_str: String,
     pub net_is_div: bool,
     pub net_positive: bool,
@@ -537,6 +549,33 @@ pub struct HudCraftCard {
     /// High-value jackpot flag (`current_value_d >= 30d` or top move `ev_d >= 40d`).
     #[serde(default)]
     pub is_jackpot: bool,
+    /// Valuation backing source: `"LiveSurface"` or `"GbdtFallback"`.
+    #[serde(default)]
+    pub valuation_source: String,
+    /// Age in seconds of the loaded Live Trade2 Surface (if used).
+    #[serde(default)]
+    pub surface_age_secs: Option<u64>,
+    /// Number of matching local comps on the Live Trade2 Surface.
+    #[serde(default)]
+    pub live_comps_count: usize,
+    /// Minimum price (Divines) among matching local comps on the Live Trade2 Surface.
+    #[serde(default)]
+    pub live_comps_min_d: Option<f64>,
+    /// Maximum price (Divines) among matching local comps on the Live Trade2 Surface.
+    #[serde(default)]
+    pub live_comps_max_d: Option<f64>,
+    /// Exact non-craftable lock reason (`"SANCTIFIED"`, `"CORRUPTED"`, `"MIRRORED"`, `"UNIQUE"`, `"UNMODIFIABLE"`).
+    #[serde(default)]
+    pub lock_reason: Option<String>,
+    /// Item rarity (`"Normal"`, `"Magic"`, `"Rare"`, `"Unique"`).
+    #[serde(default)]
+    pub rarity: String,
+    /// Explicit Abyssal Echoes decision callout (e.g. `"ECHO: YES (+2.4d)"` or `"ECHO: NO (-0.6d)"`).
+    #[serde(default)]
+    pub echo_callout: Option<String>,
+    /// `Some(true)` if Omen of Abyssal Echoes is +EV, `Some(false)` if -EV.
+    #[serde(default)]
+    pub echo_recommended: Option<bool>,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.
@@ -643,6 +682,11 @@ mod tests {
         assert_eq!(
             detect_es_cliff_tip(388, 396, 20, false).as_deref(),
             Some("Q22%+Perf -> 403 ES (400+ cliff!)")
+        );
+        // Exact boundary: 450 cliff (444 -> Q22% = 451 >= 450)
+        assert_eq!(
+            detect_es_cliff_tip(444, 449, 20, false).as_deref(),
+            Some("Q22% -> 451 ES (450+ cliff!)")
         );
         // Exact boundary: 15 below 1000 cliff (985 -> Q22% = 1001 >= 1000)
         assert_eq!(

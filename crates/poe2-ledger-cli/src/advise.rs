@@ -669,6 +669,12 @@ pub fn run_advise(
             parsed.slot_key
         ));
     }
+    if surface_used && live_comps.is_empty() {
+        warnings.push(format!(
+            "Live Trade2 Surface for {} had 0 exact local comps — price is extrapolated from the slot curve.",
+            parsed.slot_key
+        ));
+    }
     for w in &report.warnings {
         if !warnings.contains(w) {
             warnings.push(w.clone());
@@ -700,7 +706,7 @@ pub fn run_advise(
             mv.short_name.clone(),
             mv.action.clone(),
             mv.badge.clone(),
-            mv.target_slot_id.clone(),
+            poe2_craft_solver::format_target_slot_1based(&mv.target_slot_id),
             mv.target_mod_text.clone(),
             steps,
             mv.cost_d,
@@ -1467,10 +1473,14 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             fmt_val(a.list_fast_div, cpd),
         );
     } else {
-        let click = if a.target_mod.is_empty() {
-            String::new()
-        } else {
+        let click = if !a.target_slot.is_empty() && !a.target_mod.is_empty() {
+            format!(" | Click: {} ({})", a.target_slot, a.target_mod)
+        } else if !a.target_mod.is_empty() {
             format!(" | Click: {}", a.target_mod)
+        } else if !a.target_slot.is_empty() {
+            format!(" | Click: {}", a.target_slot)
+        } else {
+            String::new()
         };
         let _ = writeln!(
             out,
@@ -1601,13 +1611,35 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
         }
     }
 
+    let fmt_age = |age: u64| -> String {
+        let base = if age < 60 {
+            format!("{age}s old")
+        } else if age < 3600 {
+            format!("{}m old", age / 60)
+        } else {
+            format!("{:.1}h old", age as f64 / 3600.0)
+        };
+        if age > LIVE_SURFACE_STALE_WARN_SECS {
+            format!("{base} [STALE]")
+        } else {
+            base
+        }
+    };
     let surf_tag = if a.surface_used {
-        match a.surface_age_secs {
-            Some(age) => format!("Live Surface ({age}s old)"),
-            None => "Live Surface".into(),
+        let age_part = a.surface_age_secs.map(fmt_age);
+        let comps_part = if a.live_comps.is_empty() {
+            "0 local matches · Extrap"
+        } else {
+            ""
+        };
+        match (age_part, comps_part.is_empty()) {
+            (Some(age_s), true) => format!("Live Surface ({age_s})"),
+            (Some(age_s), false) => format!("Live Surface ({age_s}, {comps_part})"),
+            (None, true) => "Live Surface".into(),
+            (None, false) => format!("Live Surface ({comps_part})"),
         }
     } else {
-        "Offline GBDT fallback".into()
+        "EST · Offline GBDT fallback (no live surface)".into()
     };
     let _ = writeln!(
         out,
@@ -2269,5 +2301,29 @@ Adds 21(21-29) to 41(41-54) Physical Damage
             !rendered.contains("ES proj") && !rendered.contains(" ES)"),
             "Crossbow advise output must NEVER print 'ES proj' or ' ES)', got:\n{rendered}"
         );
+    }
+
+    #[test]
+    fn format_advise_terminal_human_age_stale_extrap_and_1indexed_target() {
+        let mut rep = dummy_report();
+        rep.item_name = "Storm Stride".into();
+        rep.base_type = "Sekhema Sandals".into();
+        rep.slot_key = "Boots (INT)".into();
+        rep.verdict_kind = "HIDE_2X_P".into();
+        rep.verdict_move = "2x Sanguine Iron".into();
+        rep.verdict_badge = "2x VEIL".into();
+        rep.target_slot = "P2 + P3".into();
+        rep.target_mod = "+12 Mana + +8 Life".into();
+        rep.surface_used = true;
+        rep.surface_age_secs = Some(23_400); // 6.5h > 6h stale
+        let out_stale = format_advise_terminal(&rep);
+        assert!(out_stale.contains("Click: P2 + P3 (+12 Mana + +8 Life)"), "got:\n{out_stale}");
+        assert!(out_stale.contains("6.5h old [STALE]"), "got:\n{out_stale}");
+        assert!(out_stale.contains("0 local matches · Extrap"), "got:\n{out_stale}");
+
+        rep.surface_age_secs = Some(840); // 14m old
+        let out_fresh = format_advise_terminal(&rep);
+        assert!(out_fresh.contains("14m old"), "got:\n{out_fresh}");
+        assert!(!out_fresh.contains("[STALE]"), "got:\n{out_fresh}");
     }
 }

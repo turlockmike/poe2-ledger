@@ -871,6 +871,7 @@ mod tests {
             item_name: "Storm Stride".into(),
             base_type: "Sekhema Sandals".into(),
             item_class: "Boots".into(),
+            rarity: "Rare".into(),
             slot_key: "Boots (INT)".into(),
             slot_id: 0,
             ilvl: 82,

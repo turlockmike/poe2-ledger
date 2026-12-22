@@ -56,7 +56,9 @@ pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
 pub enum CraftLabReq {
     SetLeague(String),
     SetPriceBook(Box<PriceBook>),
+    ReloadSurface(String),
     SolveText {
+        req_id: u64,
         item_text: String,
         depth: u8,
         include_mdp: bool,
@@ -71,6 +73,7 @@ pub enum CraftLabReq {
 #[derive(Debug, Clone)]
 pub enum CraftLabEvt {
     Snapshot(Box<CraftLabSnapshot>),
+    SolveSkipped { req_id: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +93,8 @@ pub struct CraftHistoryEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CraftLabSnapshot {
     pub seq: u64,
+    #[serde(default)]
+    pub last_req_id: u64,
     pub league: String,
     pub gbdt_loaded: bool,
     pub gbdt_slots: usize,
@@ -105,11 +110,19 @@ pub struct CraftLabSnapshot {
     pub last_raw_text: Option<String>,
     pub report: Option<SolveReport>,
     #[serde(default)]
+    pub valuation_source: String,
+    #[serde(default)]
     pub surface_used: bool,
     #[serde(default)]
     pub surface_age_secs: Option<u64>,
     #[serde(default)]
     pub surface_listings: usize,
+    #[serde(default)]
+    pub live_comps_count: usize,
+    #[serde(default)]
+    pub live_comps_min_d: Option<f64>,
+    #[serde(default)]
+    pub live_comps_max_d: Option<f64>,
     #[serde(default)]
     pub live_comps_loading: bool,
     #[serde(default)]
@@ -121,6 +134,7 @@ pub struct CraftLabSnapshot {
 
 pub fn spawn_craft_lab_worker(
     state_dir: PathBuf,
+    data_dir: PathBuf,
     initial_league: String,
     initial_price_book: PriceBook,
     evt_tx: mpsc::Sender<CraftLabEvt>,
@@ -131,6 +145,7 @@ pub fn spawn_craft_lab_worker(
         .spawn(move || {
             run_craft_lab_worker(
                 state_dir,
+                data_dir,
                 initial_league,
                 initial_price_book,
                 req_rx,
@@ -140,17 +155,52 @@ pub fn spawn_craft_lab_worker(
     Ok(req_tx)
 }
 
+fn resolve_artifact_path(
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    filename: &str,
+) -> PathBuf {
+    let league_path = league_state_dir(state_dir, league).join(filename);
+    if league_path.is_file() {
+        return league_path;
+    }
+    let state_path = state_dir.join(filename);
+    if state_path.is_file() {
+        return state_path;
+    }
+    let data_path = data_dir.join(filename);
+    if data_path.is_file() {
+        return data_path;
+    }
+    league_path
+}
+
 fn load_engine_for_league(
     state_dir: &Path,
+    data_dir: &Path,
     league: &str,
     prices: SolverPrices,
 ) -> CraftSolverEngine {
-    let dir = league_state_dir(state_dir, league);
-    let gbdt_path = dir.join("eval_trees_1_0.bin");
-    let poe2db_path = dir.join("poe2db_1_0.json");
+    let gbdt_path = resolve_artifact_path(state_dir, data_dir, league, "eval_trees_1_0.bin");
+    let poe2db_path = resolve_artifact_path(state_dir, data_dir, league, "poe2db_1_0.json");
     let mut engine = CraftSolverEngine::load_optional(Some(&gbdt_path), Some(&poe2db_path));
     engine.set_prices(prices);
     engine
+}
+
+fn preload_league_surfaces(
+    league_dir: &Path,
+    cache: &mut HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)>,
+) -> usize {
+    let mut loaded = 0usize;
+    for &slot_key in poe2_merchant::live_surface::SUPPORTED_SURFACE_SLOTS {
+        let path = live_surface_path(league_dir, slot_key);
+        if path.is_file() && load_live_surface_valuator_cached(&path, cache).is_some() {
+            loaded += 1;
+        }
+    }
+    loaded
 }
 
 fn sync_engine_meta(snap: &mut CraftLabSnapshot, engine: &CraftSolverEngine) {
@@ -251,6 +301,27 @@ pub struct HistoryTelemetry {
     pub has_horror: bool,
     pub live_comps_count: usize,
     pub live_comps_median_div: Option<f64>,
+    pub live_comps_min_div: Option<f64>,
+    pub live_comps_max_div: Option<f64>,
+}
+
+fn min_max_comp_div(comps: &[SurfaceCompMatch]) -> (Option<f64>, Option<f64>) {
+    let mut mn = f64::INFINITY;
+    let mut mx = f64::NEG_INFINITY;
+    for c in comps {
+        if c.price_div.is_finite() && c.price_div > 0.0 {
+            mn = mn.min(c.price_div);
+            mx = mx.max(c.price_div);
+        }
+    }
+    if mn.is_finite() && mx.is_finite() {
+        (
+            Some((mn * 100.0).round() * 0.01),
+            Some((mx * 100.0).round() * 0.01),
+        )
+    } else {
+        (None, None)
+    }
 }
 
 fn median_comp_div(comps: &[SurfaceCompMatch]) -> Option<f64> {
@@ -314,6 +385,7 @@ fn build_telemetry_from_parsed(
         None
     };
 
+    let (live_comps_min_div, live_comps_max_div) = min_max_comp_div(live_comps);
     HistoryTelemetry {
         source: "desktop_ui".to_string(),
         surface_used,
@@ -329,6 +401,8 @@ fn build_telemetry_from_parsed(
         has_horror,
         live_comps_count: live_comps.len(),
         live_comps_median_div: median_comp_div(live_comps),
+        live_comps_min_div,
+        live_comps_max_div,
     }
 }
 
@@ -360,12 +434,13 @@ pub fn build_history_record_v2(
     let top_cost_div = top.map(|m| m.cost_d).unwrap_or(0.0);
     let click_target = top
         .map(|m| {
-            if !m.target_slot_id.is_empty() && !m.target_mod_text.is_empty() {
-                format!("{}: {}", m.target_slot_id, m.target_mod_text)
+            let slot_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+            if !slot_1b.is_empty() && !m.target_mod_text.is_empty() {
+                format!("{slot_1b}: {}", m.target_mod_text)
             } else if !m.target_mod_text.is_empty() {
                 m.target_mod_text.clone()
             } else {
-                m.target_slot_id.clone()
+                slot_1b
             }
         })
         .unwrap_or_default();
@@ -587,6 +662,7 @@ pub(crate) fn load_live_surface_valuator_cached<'a>(
 
 fn run_craft_lab_worker(
     state_dir: PathBuf,
+    data_dir: PathBuf,
     initial_league: String,
     initial_price_book: PriceBook,
     req_rx: mpsc::Receiver<CraftLabReq>,
@@ -594,7 +670,7 @@ fn run_craft_lab_worker(
 ) {
     let mut league = initial_league;
     let initial_prices = solver_prices_from_book(&initial_price_book);
-    let mut engine = load_engine_for_league(&state_dir, &league, initial_prices);
+    let mut engine = load_engine_for_league(&state_dir, &data_dir, &league, initial_prices);
     let mut surface_cache: HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)> = HashMap::new();
     let mut next_history_id: u64 = 0;
 
@@ -603,6 +679,7 @@ fn run_craft_lab_worker(
         ..Default::default()
     };
     let initial_league_dir = league_state_dir(&state_dir, &league);
+    let preloaded_surfaces = preload_league_surfaces(&initial_league_dir, &mut surface_cache);
     snap.history = seed_history_from_disk(&initial_league_dir, &mut next_history_id);
     sync_engine_meta(&mut snap, &engine);
     tracing::info!(
@@ -610,6 +687,7 @@ fn run_craft_lab_worker(
         gbdt_loaded = snap.gbdt_loaded,
         gbdt_slots = snap.gbdt_slots,
         poe2db_loaded = snap.poe2db_loaded,
+        preloaded_surfaces,
         cpd = snap.chaos_per_div,
         live_prices = snap.live_prices_resolved,
         fallback_prices = snap.fallback_prices_used,
@@ -626,10 +704,11 @@ fn run_craft_lab_worker(
                 }
                 let prev_pr = engine.prices().clone();
                 league = new_league;
-                engine = load_engine_for_league(&state_dir, &league, prev_pr);
+                engine = load_engine_for_league(&state_dir, &data_dir, &league, prev_pr);
                 surface_cache.clear();
                 snap.league = league.clone();
                 let new_league_dir = league_state_dir(&state_dir, &league);
+                let preloaded = preload_league_surfaces(&new_league_dir, &mut surface_cache);
                 snap.history = seed_history_from_disk(&new_league_dir, &mut next_history_id);
                 sync_engine_meta(&mut snap, &engine);
                 tracing::info!(
@@ -637,9 +716,17 @@ fn run_craft_lab_worker(
                     gbdt_loaded = snap.gbdt_loaded,
                     gbdt_slots = snap.gbdt_slots,
                     poe2db_loaded = snap.poe2db_loaded,
+                    preloaded_surfaces = preloaded,
                     "craft lab worker switched league"
                 );
                 push_snapshot(&mut snap, &evt_tx);
+            }
+            CraftLabReq::ReloadSurface(slot_key) => {
+                let league_dir = league_state_dir(&state_dir, &league);
+                let path = live_surface_path(&league_dir, &slot_key);
+                if load_live_surface_valuator_cached(&path, &mut surface_cache).is_some() {
+                    tracing::info!(slot = %slot_key, "reloaded warmed live surface into craft worker cache");
+                }
             }
             CraftLabReq::SetPriceBook(book) => {
                 let cur = engine.prices();
@@ -659,6 +746,7 @@ fn run_craft_lab_worker(
                 push_snapshot(&mut snap, &evt_tx);
             }
             CraftLabReq::SolveText {
+                req_id,
                 item_text,
                 depth,
                 include_mdp,
@@ -667,23 +755,28 @@ fn run_craft_lab_worker(
                 let trimmed = item_text.trim();
                 if trimmed.is_empty() {
                     if !auto_triggered {
+                        snap.last_req_id = req_id;
                         snap.last_error = Some(
                             "Clipboard is empty — hover a PoE2 item and press Ctrl+C (or Ctrl+Alt+C) first."
                                 .to_string(),
                         );
                         push_snapshot(&mut snap, &evt_tx);
+                    } else {
+                        let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
                     }
                     continue;
                 }
                 if !is_craftable_clipboard_item(trimmed) {
                     if !auto_triggered {
+                        snap.last_req_id = req_id;
                         snap.last_error = Some(
                             "Clipboard item is non-craftable (currency / gem / map / tablet / omen) — skipped."
                                 .to_string(),
                         );
                         push_snapshot(&mut snap, &evt_tx);
                     } else {
-                        tracing::debug!("skipped non-craftable auto-clipboard item (not logged)");
+                        tracing::debug!(req_id, "skipped non-craftable auto-clipboard item (not logged)");
+                        let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
                     }
                     continue;
                 }
@@ -744,6 +837,7 @@ fn run_craft_lab_worker(
                     engine.solve_item(trimmed, clamped_depth, include_mdp)
                 };
                 let mut pending_hist_rec = None;
+                let mut skipped_auto_err = false;
                 match solve_res {
                     Ok(report) => {
                         record_history_entry(
@@ -756,11 +850,20 @@ fn run_craft_lab_worker(
                         pending_hist_rec = Some(build_history_record_v2(
                             &league, &report, trimmed, &telem,
                         ));
+                        snap.last_req_id = req_id;
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
+                        snap.valuation_source = if telem.surface_used {
+                            "LiveSurface".to_string()
+                        } else {
+                            "GbdtFallback".to_string()
+                        };
                         snap.surface_used = telem.surface_used;
                         snap.surface_age_secs = telem.surface_age_secs;
                         snap.surface_listings = telem.surface_listings;
+                        snap.live_comps_count = telem.live_comps_count;
+                        snap.live_comps_min_d = telem.live_comps_min_div;
+                        snap.live_comps_max_d = telem.live_comps_max_div;
                         snap.live_comps = None;
                         snap.live_comps_error = None;
                         snap.live_comps_loading = false;
@@ -768,13 +871,19 @@ fn run_craft_lab_worker(
                     }
                     Err(err) => {
                         if !auto_triggered {
+                            snap.last_req_id = req_id;
                             snap.last_error = Some(format!("Could not parse PoE2 item: {err}"));
                         } else {
-                            tracing::debug!(error = %err, "ignored non-craftable auto-clipboard text");
+                            tracing::debug!(req_id, error = %err, "ignored non-craftable auto-clipboard text");
+                            skipped_auto_err = true;
                         }
                     }
                 }
                 snap.solving = false;
+                if skipped_auto_err {
+                    let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
+                    continue;
+                }
                 let write_history = |rec: CraftHistoryRecord| {
                     let hist_path = craft_history_path(&league_dir);
                     if let Err(err) = append_history_record(&hist_path, &rec) {
@@ -892,6 +1001,7 @@ Item Level: 82
         init_book.ex_per_div = 250.0;
         let req_tx = spawn_craft_lab_worker(
             tmp.clone(),
+            tmp.clone(),
             "Standard".into(),
             init_book,
             evt_tx,
@@ -901,7 +1011,10 @@ Item Level: 82
         // Initial startup snapshot
         let CraftLabEvt::Snapshot(init) = evt_rx
             .recv_timeout(std::time::Duration::from_secs(3))
-            .expect("initial snapshot");
+            .expect("initial snapshot")
+        else {
+            panic!("expected initial snapshot");
+        };
         assert_eq!(init.league, "Standard");
         assert!(!init.gbdt_loaded);
         assert!((init.chaos_per_div - 22.0).abs() < 0.01);
@@ -937,13 +1050,17 @@ Item Level: 82
             .unwrap();
         let CraftLabEvt::Snapshot(updated) = evt_rx
             .recv_timeout(std::time::Duration::from_secs(3))
-            .expect("updated price book snapshot");
+            .expect("updated price book snapshot")
+        else {
+            panic!("expected price book snapshot");
+        };
         assert!((updated.chaos_per_div - 30.0).abs() < 0.01);
         assert_eq!(updated.live_prices_resolved, 2);
 
         // Solve sample boots
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 7,
                 item_text: SAMPLE_BOOTS.to_string(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
@@ -953,15 +1070,19 @@ Item Level: 82
 
         let mut solved_snap = None;
         for _ in 0..4 {
-            let CraftLabEvt::Snapshot(s) = evt_rx
+            if let CraftLabEvt::Snapshot(s) = evt_rx
                 .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("solve snapshot");
-            if !s.solving && s.report.is_some() {
+                .expect("solve snapshot")
+                && !s.solving
+                && s.report.is_some()
+            {
                 solved_snap = Some(s);
                 break;
             }
         }
         let s = solved_snap.expect("solved snapshot");
+        assert_eq!(s.last_req_id, 7);
+        assert_eq!(s.valuation_source, "GbdtFallback");
         let rep = s.report.as_ref().expect("report");
         assert_eq!(rep.slot_key, "Boots (INT)");
         assert!(!rep.ranked_lines.is_empty());
@@ -981,6 +1102,7 @@ Item Level: 82
         let (evt_tx2, evt_rx2) = mpsc::channel();
         let req_tx2 = spawn_craft_lab_worker(
             tmp.clone(),
+            tmp.clone(),
             "Standard".into(),
             PriceBook::new("Standard"),
             evt_tx2,
@@ -988,7 +1110,10 @@ Item Level: 82
         .unwrap();
         let CraftLabEvt::Snapshot(restarted) = evt_rx2
             .recv_timeout(std::time::Duration::from_secs(3))
-            .expect("restarted initial snapshot");
+            .expect("restarted initial snapshot")
+        else {
+            panic!("expected restarted snapshot");
+        };
         assert_eq!(
             restarted.history.len(),
             1,
@@ -1118,9 +1243,14 @@ Item Level: 82
         save_live_surface_atomic(&live_surface_path(&league_dir, "Focus"), &focus_surf).unwrap();
 
         let (evt_tx, evt_rx) = mpsc::channel();
-        let req_tx =
-            spawn_craft_lab_worker(tmp.clone(), "Standard".into(), PriceBook::new("Standard"), evt_tx)
-                .unwrap();
+        let req_tx = spawn_craft_lab_worker(
+            tmp.clone(),
+            tmp.clone(),
+            "Standard".into(),
+            PriceBook::new("Standard"),
+            evt_tx,
+        )
+        .unwrap();
         let _ = evt_rx
             .recv_timeout(std::time::Duration::from_secs(3))
             .expect("init");
@@ -1155,6 +1285,7 @@ Item Level: 82
 
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 11,
                 item_text: focus_txt.into(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
@@ -1162,17 +1293,25 @@ Item Level: 82
             })
             .unwrap();
 
-        let mut solved_rep = None;
+        let mut solved_snap = None;
         for _ in 0..4 {
-            let CraftLabEvt::Snapshot(s) = evt_rx
+            if let CraftLabEvt::Snapshot(s) = evt_rx
                 .recv_timeout(std::time::Duration::from_secs(5))
-                .expect("solve");
-            if !s.solving && s.report.is_some() {
-                solved_rep = s.report;
+                .expect("solve")
+                && !s.solving
+                && s.report.is_some()
+            {
+                solved_snap = Some(s);
                 break;
             }
         }
-        let rep = solved_rep.expect("focus report");
+        let snap = solved_snap.expect("focus snap");
+        assert_eq!(snap.last_req_id, 11);
+        assert_eq!(snap.valuation_source, "LiveSurface");
+        assert!(snap.live_comps_count > 0);
+        assert!(snap.live_comps_min_d.is_some());
+        assert!(snap.live_comps_max_d.is_some());
+        let rep = snap.report.expect("focus report");
         assert_eq!(rep.slot_key, "Focus");
         assert!(
             rep.engine.contains("Live Trade2 Surface"),
@@ -1207,6 +1346,7 @@ Item Level: 82
         let (evt_tx, evt_rx) = mpsc::channel();
         let req_tx = spawn_craft_lab_worker(
             tmp.clone(),
+            tmp.clone(),
             "Standard".into(),
             PriceBook::new("Standard"),
             evt_tx,
@@ -1220,6 +1360,7 @@ Item Level: 82
         let exalted = "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 10/20";
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 1,
                 item_text: exalted.into(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
@@ -1244,15 +1385,23 @@ Item Level: 82
             }
         }
         assert!(saw_skip, "worker must report non-craftable skip on manual paste");
-        // Auto-triggered non-craftable is silently ignored without logging
+        // Auto-triggered non-craftable emits SolveSkipped { req_id } so HUD never spins!
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 2,
                 item_text: exalted.into(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
                 auto_triggered: true,
             })
             .unwrap();
+        let skipped_evt = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("auto non-craftable must emit SolveSkipped");
+        assert!(
+            matches!(skipped_evt, CraftLabEvt::SolveSkipped { req_id: 2 }),
+            "expected SolveSkipped {{ req_id: 2 }}, got {skipped_evt:?}"
+        );
         let hist_path = poe2_merchant::craft_history_path(&tmp.join("leagues").join("standard"));
         assert!(
             poe2_merchant::read_history_tail(&hist_path, 10).is_empty(),
@@ -1263,6 +1412,7 @@ Item Level: 82
         let boot = "Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals\n--------\nEnergy Shield: 120 (augmented)\n--------\nSockets: S S \n--------\nItem Level: 82\n--------\n{ Prefix Modifier \"Hellion's\" (Tier: 1) — Speed }\n35% increased Movement Speed\n{ Prefix Modifier \"Protective\" (Tier: 5) — Energy Shield }\n54(43-55)% increased Energy Shield\n{ Prefix Modifier \"Gentian\" (Tier: 2) — Mana }\n+98(90-104) to maximum Mana\n{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }\n+33(31-33) to Intelligence\n{ Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }\n+24(21-25)% to Fire Resistance\n{ Suffix Modifier \"of the Troll\" (Tier: 3) — Life }\n11.2(9.1-13) Life Regeneration per second";
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 3,
                 item_text: boot.into(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,
@@ -1300,6 +1450,7 @@ Item Level: 82
         let sanctified = "Item Class: Body Armours\nRarity: Rare\nDread Curtain\nVile Robe\n--------\nQuality: +29% (augmented)\nEnergy Shield: 973 (augmented)\n--------\nSockets: S S S\nItem Level: 79\n--------\n{ Fractured Prefix Modifier \"Exarch's\" (Tier: 2) }\n38% increased Energy Shield\n+35 to maximum Life\n{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n90% increased Energy Shield\n--------\nSanctified\n--------\nFractured Item";
         req_tx
             .send(CraftLabReq::SolveText {
+                req_id: 4,
                 item_text: sanctified.into(),
                 depth: DEFAULT_SOLVE_DEPTH,
                 include_mdp: false,

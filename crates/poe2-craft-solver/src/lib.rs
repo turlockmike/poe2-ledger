@@ -31,8 +31,8 @@ pub use gbdt::{
 };
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
-    build_item_warnings_with_val, build_visual_plan, parse_poe2_item, resolve_slot_key,
-    state_from_parsed,
+    build_item_warnings_with_val, build_visual_plan, format_target_slot_1based, parse_poe2_item,
+    resolve_slot_key, slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
@@ -63,12 +63,12 @@ pub use train::{
 };
 pub use unveil::{
     UnveilChoiceRank, UnveilReport, format_listable_price_div, parse_well_of_souls_ocr,
-    rank_unveil_choices, strip_veiled_placeholder,
+    rank_unveil_choices, rank_unveil_choices_with_valuator, strip_veiled_placeholder,
 };
 
 /// Major PoE2 1.0 Trade2 Energy Shield filter cliffs where safe over-quality (`Q21–Q22%`)
 /// or `Perfect Iron Runes` unlock a higher search tier without risking `Q29 -> Q30%`.
-const ES_CLIFF_BREAKPOINTS: &[i32] = &[200, 250, 300, 350, 400, 450, 500, 1000, 1100, 1200];
+pub const ES_CLIFFS: &[i32] = &[200, 250, 300, 350, 400, 450, 500, 1000, 1100, 1200];
 
 /// Compute an exact `ES CLIFF TIP` warning when an uncorrupted ES armour item (`quality < 22`)
 /// sits just below a major Trade2 filter cliff and bumping to `Q21–Q22%` (or `Q22% + Perfect Iron`
@@ -100,7 +100,7 @@ pub fn es_cliff_breakpoint_tip(
     let es_q22_p = projected_es(root, &meta_q22, true);
 
     // 1. Safe Q21-Q22% with Greater Iron crosses a major Trade2 ES cliff
-    if let Some(&cliff) = ES_CLIFF_BREAKPOINTS
+    if let Some(&cliff) = ES_CLIFFS
         .iter()
         .rev()
         .find(|&&c| es_g < c && es_q22_g >= c)
@@ -121,7 +121,7 @@ pub fn es_cliff_breakpoint_tip(
     if sell_d >= 25.0
         && meta.sockets >= 1
         && es_q22_p > es_q22_g
-        && let Some(&cliff) = ES_CLIFF_BREAKPOINTS
+        && let Some(&cliff) = ES_CLIFFS
             .iter()
             .rev()
             .find(|&&c| es_g < c && es_q22_p >= c)
@@ -158,6 +158,8 @@ pub struct SolveReport {
     pub item_name: String,
     pub base_type: String,
     pub item_class: String,
+    #[serde(default)]
+    pub rarity: String,
     pub slot_key: String,
     pub slot_id: u8,
     pub ilvl: u8,
@@ -483,6 +485,17 @@ impl CraftSolverEngine {
         depth: u8,
         valuator: &dyn LeafValuator,
     ) -> Result<SolveReport, String> {
+        self.solve_item_with_valuator_and_mdp(item_text, depth, valuator, false)
+    }
+
+    /// Solve a pasted PoE2 item using a custom pluggable [`LeafValuator`] with optional MDP rollout.
+    pub fn solve_item_with_valuator_and_mdp(
+        &mut self,
+        item_text: &str,
+        depth: u8,
+        valuator: &dyn LeafValuator,
+        include_mdp: bool,
+    ) -> Result<SolveReport, String> {
         let parsed = parse_poe2_item(item_text, &self.poe2db)?;
         let (root, meta) = state_from_parsed(&parsed);
 
@@ -499,7 +512,7 @@ impl CraftSolverEngine {
             pools,
             *unk_weights,
             depth,
-            false,
+            include_mdp,
             Some(valuator),
         )
     }
@@ -724,6 +737,7 @@ impl CraftSolverEngine {
             item_name: parsed.name,
             base_type: parsed.base_type,
             item_class: parsed.item_class,
+            rarity: parsed.rarity,
             slot_key: parsed.slot_key,
             slot_id: meta.slot_id,
             ilvl: meta.ilvl,

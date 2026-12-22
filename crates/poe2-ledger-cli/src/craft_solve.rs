@@ -126,9 +126,32 @@ pub fn run_craft_solve(args: &CraftSolveArgs) -> Result<String> {
     let book = ninja.load_or_refresh_exchange(&args.league, 1800);
     engine.set_prices(solver_prices_from_book(&book));
 
-    let report = engine
-        .solve_item(&item_text, args.depth, args.mdp)
-        .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?;
+    // P1-4: Load warm Live Trade2 Slot Surface when available (matching `pcb advise` & HUD/GPUI!)
+    let league_dir = league_state_dir(&args.state_dir, &args.league);
+    let report = if let Ok(parsed) = engine.parse_item(&item_text) {
+        let (_, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+        let surf_path = poe2_merchant::live_surface_path(&league_dir, &parsed.slot_key);
+        if let Some(surf) = poe2_merchant::live_surface::load_live_surface(&surf_path) {
+            let valuator = poe2_merchant::live_surface::LiveSurfaceValuator::from_surface(surf);
+            if valuator.covers_item(&meta) {
+                engine
+                    .solve_item_with_valuator_and_mdp(&item_text, args.depth, &valuator, args.mdp)
+                    .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?
+            } else {
+                engine
+                    .solve_item(&item_text, args.depth, args.mdp)
+                    .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?
+            }
+        } else {
+            engine
+                .solve_item(&item_text, args.depth, args.mdp)
+                .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?
+        }
+    } else {
+        engine
+            .solve_item(&item_text, args.depth, args.mdp)
+            .map_err(|e| anyhow::anyhow!("Craft solver failed: {e}"))?
+    };
 
     if args.json {
         format_solve_report_json(&report)
@@ -203,8 +226,10 @@ fn format_mod_cell(slot: &VisualModSlot, top: Option<&RankedMove>) -> String {
         format!(" {}", slot.tier)
     };
     let marker = match top {
-        Some(mv) if !mv.target_slot_id.is_empty() && mv.target_slot_id == slot.id => {
-            if mv.target_mode == "add" {
+        Some(mv) if poe2_craft_solver::slot_id_matches_target(&mv.target_slot_id, &slot.id) => {
+            if mv.target_mode == "unveil" {
+                " <- UNVEIL"
+            } else if mv.target_mode == "add" {
                 " <- CLICK (+FILL)"
             } else {
                 " <- CLICK"
@@ -867,6 +892,7 @@ mod tests {
             item_name: "Ghoul Road".into(),
             base_type: "Sekhema Sandals".into(),
             item_class: "Boots".into(),
+            rarity: "Rare".into(),
             slot_key: "Boots (INT)".into(),
             slot_id: 0,
             ilvl: 82,
@@ -1019,5 +1045,23 @@ Item Level: 82
         let term = format_solve_report_terminal(&rep, "Conquerors of Wraeclast");
         assert!(term.contains("Sekhema Sandals"));
         assert!(term.contains("PREFIXES"));
+    }
+
+    #[test]
+    fn format_mod_cell_highlights_both_rows_on_2x_forgemark_and_unveil_mode() {
+        let rep = sample_report(false, false);
+        let mut mv = rep.ranked_lines[0].clone();
+        mv.target_slot_id = "P1+P2".into();
+        mv.target_mode = "remove".into();
+        let c0 = format_mod_cell(&rep.visual_slots.prefixes[0], Some(&mv));
+        let c1 = format_mod_cell(&rep.visual_slots.prefixes[1], Some(&mv));
+        let c2 = format_mod_cell(&rep.visual_slots.prefixes[2], Some(&mv));
+        assert!(!c0.contains("<- CLICK"));
+        assert!(c1.contains("<- CLICK"), "P2 (id=P1) must highlight: {c1}");
+        assert!(c2.contains("<- CLICK"), "P3 (id=P2) must highlight: {c2}");
+
+        mv.target_mode = "unveil".into();
+        let u1 = format_mod_cell(&rep.visual_slots.prefixes[1], Some(&mv));
+        assert!(u1.contains("<- UNVEIL"), "unveil mode must render <- UNVEIL: {u1}");
     }
 }

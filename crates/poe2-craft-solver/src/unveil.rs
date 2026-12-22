@@ -206,6 +206,20 @@ pub fn rank_unveil_choices(
     poe2db: &Poe2Db,
     prices: &SolverPrices,
 ) -> Result<UnveilReport, String> {
+    rank_unveil_choices_with_valuator(base_item_text, choices, gbdt, None, poe2db, prices)
+}
+
+/// Evaluate and rank candidate Well of Souls unveil choices against `base_item_text` using
+/// a custom pluggable [`crate::LeafValuator`] (e.g. a warm Live Trade2 Slot Surface) when
+/// available, falling back to the offline GBDT bank.
+pub fn rank_unveil_choices_with_valuator(
+    base_item_text: &str,
+    choices: &[String],
+    gbdt: Option<&GbdtBank>,
+    valuator: Option<&dyn crate::LeafValuator>,
+    poe2db: &Poe2Db,
+    prices: &SolverPrices,
+) -> Result<UnveilReport, String> {
     let t0 = Instant::now();
     if choices.is_empty() {
         return Err("At least one unveil choice is required".to_string());
@@ -231,18 +245,24 @@ pub fn rank_unveil_choices(
         let parsed = parse_poe2_item(&candidate_text, poe2db)?;
         let (st, meta) = state_from_parsed(&parsed);
 
-        let (q30_net, q50_net) = eval_terminal_net(&st, &meta, gbdt, prices);
-        let (_, raw_q50) = crate::state::eval_gbdt(&st, &meta, gbdt);
+        let (q30_net, q50_net, raw_q50, has_model) = if let Some(val) = valuator {
+            let (q30, q50) = crate::eval_terminal_net_with_valuator(&st, &meta, val, prices);
+            let (_, rq50) = val.eval_state(&st, &meta);
+            (q30, q50, rq50, true)
+        } else {
+            let (q30, q50) = eval_terminal_net(&st, &meta, gbdt, prices);
+            let (_, rq50) = crate::state::eval_gbdt(&st, &meta, gbdt);
+            (q30, q50, rq50, gbdt.is_some())
+        };
         let proj_es = if is_attack_weapon_slot(meta.slot_id) {
             0
         } else {
             projected_es(&st, &meta, false)
         };
 
-        // When no GBDT bank is loaded (e.g. offline/minimal test env without eval_trees_1_0.bin),
-        // provide a deterministic heuristic tie-breaker based on high-value unveil mods & ES/DPS
-        // so ranking remains sensible. When GBDT is loaded, use exact GBDT `q50_net`.
-        let ev_div = if gbdt.is_some() {
+        // When no live surface or GBDT bank is loaded, provide a deterministic heuristic
+        // tie-breaker so ranking remains sensible. Otherwise use exact model `q50_net`.
+        let ev_div = if has_model {
             q50_net
         } else {
             heuristic_unveil_fallback_div(&clean_choice, proj_es, parsed.total_dps)

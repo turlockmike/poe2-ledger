@@ -69,9 +69,20 @@ fn alias_canonical(norm_key: &str) -> Option<&'static str> {
         "rib" | "desecrate rib" => Some("Preserved Rib"),
         "jawbone" | "desecrate jawbone" => Some("Preserved Jawbone"),
         "collarbone" | "desecrate collarbone" => Some("Preserved Collarbone"),
+        "cranium" | "preserved cranium" => Some("Preserved Cranium"),
         "ancient rib" => Some("Ancient Rib"),
         "ancient jawbone" => Some("Ancient Jawbone"),
         "ancient collarbone" => Some("Ancient Collarbone"),
+        "gnawed rib" => Some("Gnawed Rib"),
+        "gnawed jawbone" => Some("Gnawed Jawbone"),
+        "gnawed collarbone" => Some("Gnawed Collarbone"),
+        "sanguar thread" => Some("Crimson Leather"),
+        "sanguar resin" => Some("Crimson Copper"),
+        "sanguar oil" => Some("Crimson Silver"),
+        "blazing flux" => Some("Blazing Flux"),
+        "chilling flux" => Some("Chilling Flux"),
+        "crackling flux" => Some("Crackling Flux"),
+        "void flux" => Some("Void Flux"),
         "whittling" => Some("Omen of Whittling"),
         "dextral crystallisation" | "dextral crystallization" | "dextral" => {
             Some("Omen of Dextral Crystallisation")
@@ -88,13 +99,20 @@ fn alias_canonical(norm_key: &str) -> Option<&'static str> {
         "dextral necromancy" => Some("Omen of Dextral Necromancy"),
         "sinistral necromancy" => Some("Omen of Sinistral Necromancy"),
         "greater exaltation" => Some("Omen of Greater Exaltation"),
+        "catalysing exaltation" | "catalyzing exaltation" => {
+            Some("Omen of Catalysing Exaltation")
+        }
         "homogenising exaltation" | "homogenizing exaltation" => {
             Some("Omen of Homogenising Exaltation")
         }
         "abyssal echoes" => Some("Omen of Abyssal Echoes"),
+        "omen of the liege" | "liege" => Some("Omen of the Liege"),
+        "omen of the sovereign" | "sovereign" => Some("Omen of the Sovereign"),
+        "omen of the blackblooded" | "blackblooded" => Some("Omen of the Blackblooded"),
         "omen of light" | "light" => Some("Omen of Light"),
         "iron rune" | "ironrune" => Some("Iron Rune"),
         "greater iron rune" => Some("Greater Iron Rune"),
+        "perfect iron rune" => Some("Perfect Iron Rune"),
         _ => None,
     }
 }
@@ -144,7 +162,8 @@ impl IconCatalog {
 
     /// Resolve a currency, omen, essence, bone, rune, or orb name to its `.webp` path.
     pub fn resolve(&self, name: &str) -> Option<PathBuf> {
-        let key = normalize_icon_key(name);
+        let stripped = strip_qty_prefix(name);
+        let key = normalize_icon_key(stripped);
         if key.is_empty() {
             return None;
         }
@@ -186,89 +205,236 @@ impl IconCatalog {
         let curr_path = curr_name.as_deref().and_then(|n| self.resolve(n));
         (omen_path, curr_path)
     }
+
+    /// Resolve ALL stacked `(omen_icon_paths, currency_icon_path)` for a solver crafting move.
+    pub fn resolve_move_icon_paths(
+        &self,
+        action: &str,
+        short_name: &str,
+        kind: &str,
+    ) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let (omen_names, curr_name) = resolve_move_icon_stack(action, short_name, kind);
+        let omen_paths = omen_names
+            .iter()
+            .filter_map(|n| self.resolve(n))
+            .collect();
+        let curr_path = curr_name.as_deref().and_then(|n| self.resolve(n));
+        (omen_paths, curr_path)
+    }
+}
+
+/// Strip leading quantity prefixes like `"2x "` or `"2× "` so stacked Forgemark / Exalt
+/// names resolve cleanly to their underlying PoE2 item icon.
+fn strip_qty_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for pfx in ["2x ", "2X ", "2× ", "3x ", "3X ", "3× "] {
+        if let Some(rest) = trimmed.strip_prefix(pfx) {
+            return rest.trim();
+        }
+    }
+    trimmed
 }
 
 /// Pure string heuristic mapping a crafting solver move (`action`, `short_name`, `kind`)
-/// into canonical `(omen_name, currency_name)` pairs for icon lookup.
-pub fn resolve_move_icon_names(
+/// into canonical `(omen_names, currency_name)` pairs for multi-omen icon stack lookup.
+pub fn resolve_move_icon_stack(
     action: &str,
     short_name: &str,
     kind: &str,
-) -> (Option<String>, Option<String>) {
+) -> (Vec<String>, Option<String>) {
     let combined = format!("{action} | {short_name}");
     let low = combined.to_ascii_lowercase();
     let kind_low = kind.to_ascii_lowercase();
 
     if kind_low == "stop" || action.eq_ignore_ascii_case("stop") || low.contains("sell as-is") {
-        return (None, Some("Divine Orb".to_string()));
+        return (Vec::new(), Some("Divine Orb".to_string()));
     }
     if low.contains("vendor for gold") {
-        return (None, Some("Chaos Orb".to_string()));
+        return (Vec::new(), Some("Chaos Orb".to_string()));
     }
 
-    // 1. Detect Omen component
-    let omen = if low.contains("whittling") {
-        Some("Omen of Whittling".to_string())
-    } else if low.contains("dextral crystallisation") || low.contains("dextral crystallization") {
-        Some("Omen of Dextral Crystallisation".to_string())
-    } else if low.contains("sinistral crystallisation") || low.contains("sinistral crystallization")
-    {
-        Some("Omen of Sinistral Crystallisation".to_string())
-    } else if low.contains("dextral erasure") {
-        Some("Omen of Dextral Erasure".to_string())
-    } else if low.contains("sinistral erasure") {
-        Some("Omen of Sinistral Erasure".to_string())
-    } else if low.contains("dextral annulment") || low.contains("dextral annul") {
-        Some("Omen of Dextral Annulment".to_string())
-    } else if low.contains("sinistral annulment") || low.contains("sinistral annul") {
-        Some("Omen of Sinistral Annulment".to_string())
-    } else if low.contains("dextral exaltation") || low.contains("dextral exalt") {
-        Some("Omen of Dextral Exaltation".to_string())
-    } else if low.contains("sinistral exaltation") || low.contains("sinistral exalt") {
-        Some("Omen of Sinistral Exaltation".to_string())
-    } else if low.contains("dextral necromancy") {
-        Some("Omen of Dextral Necromancy".to_string())
-    } else if low.contains("sinistral necromancy") {
-        Some("Omen of Sinistral Necromancy".to_string())
-    } else if low.contains("homogenising") || low.contains("homogenizing") {
-        Some("Omen of Homogenising Exaltation".to_string())
-    } else if low.contains("abyssal echoes") {
-        Some("Omen of Abyssal Echoes".to_string())
-    } else if low.contains("omen of light") {
-        Some("Omen of Light".to_string())
-    } else if low.contains("greater exaltation") {
-        Some("Omen of Greater Exaltation".to_string())
-    } else {
-        None
+    // 1. Detect ALL stacked Omen components (in order, deduplicated)
+    let mut omens: Vec<String> = Vec::new();
+    let mut push_omen = |name: &str| {
+        if !omens.iter().any(|existing| existing == name) {
+            omens.push(name.to_string());
+        }
     };
 
-    // 2. Detect Currency / Essence / Bone / Orb component
+    if low.contains("whittling") {
+        push_omen("Omen of Whittling");
+    }
+    if low.contains("dextral crystallisation") || low.contains("dextral crystallization") {
+        push_omen("Omen of Dextral Crystallisation");
+    }
+    if low.contains("sinistral crystallisation") || low.contains("sinistral crystallization") {
+        push_omen("Omen of Sinistral Crystallisation");
+    }
+    if low.contains("dextral erasure") {
+        push_omen("Omen of Dextral Erasure");
+    }
+    if low.contains("sinistral erasure") {
+        push_omen("Omen of Sinistral Erasure");
+    }
+    if low.contains("dextral annulment") || low.contains("dextral annul") {
+        push_omen("Omen of Dextral Annulment");
+    }
+    if low.contains("sinistral annulment") || low.contains("sinistral annul") {
+        push_omen("Omen of Sinistral Annulment");
+    }
+    if low.contains("dextral exaltation") || low.contains("dextral exalt") {
+        push_omen("Omen of Dextral Exaltation");
+    }
+    if low.contains("sinistral exaltation") || low.contains("sinistral exalt") {
+        push_omen("Omen of Sinistral Exaltation");
+    }
+    if low.contains("greater exaltation")
+        || kind_low == "exalt_p2"
+        || kind_low == "exalt_s2"
+        || low.contains("2× greater exalt")
+        || low.contains("2× perfect exalt")
+        || low.contains("2x greater exalt")
+        || low.contains("2x perfect exalt")
+    {
+        push_omen("Omen of Greater Exaltation");
+    }
+    if low.contains("catalysing")
+        || low.contains("catalyzing")
+        || kind_low == "catalyse_p"
+        || kind_low == "catalyse_s"
+    {
+        push_omen("Omen of Catalysing Exaltation");
+    }
+    if low.contains("homogenising") || low.contains("homogenizing") {
+        push_omen("Omen of Homogenising Exaltation");
+    }
+    if low.contains("dextral necromancy") {
+        push_omen("Omen of Dextral Necromancy");
+    }
+    if low.contains("sinistral necromancy") {
+        push_omen("Omen of Sinistral Necromancy");
+    }
+    if low.contains("omen of the liege")
+        || (low.contains("liege")
+            && (kind_low == "lord_desec"
+                || low.contains("desecrat")
+                || low.contains("amanamu")
+                || low.contains("omen")))
+    {
+        push_omen("Omen of the Liege");
+    }
+    if low.contains("omen of the sovereign")
+        || (low.contains("sovereign")
+            && !low.contains("sovereign iron")
+            && !low.contains("sovereign alloy")
+            && (kind_low == "lord_desec"
+                || low.contains("desecrat")
+                || low.contains("ulaman")
+                || low.contains("omen")))
+    {
+        push_omen("Omen of the Sovereign");
+    }
+    if low.contains("omen of the blackblooded") || low.contains("blackblooded") {
+        push_omen("Omen of the Blackblooded");
+    }
+    if low.contains("abyssal echoes") || kind_low == "unveil_echo" {
+        push_omen("Omen of Abyssal Echoes");
+    }
+    if low.contains("omen of light") || kind_low == "omen_light" {
+        push_omen("Omen of Light");
+    }
+
+    // 2. Detect Currency / Essence / Alloy / Forgemark / Bone / Flux / Orb component
+    let has_greater_exalt_orb = low.contains("greater exalted")
+        || low.matches("greater exalt").count() > low.matches("greater exaltation").count();
+
     let currency = if let Some(ess_idx) = low.find("perfect essence of ") {
         let tail = &combined[ess_idx..];
-        let clean = extract_item_phrase(tail);
-        Some(clean)
+        Some(extract_item_phrase(tail))
     } else if let Some(ess_idx) = low.find("greater essence of ") {
         let tail = &combined[ess_idx..];
-        let clean = extract_item_phrase(tail);
-        Some(clean)
+        Some(extract_item_phrase(tail))
     } else if let Some(ess_idx) = low.find("essence of ") {
         let tail = &combined[ess_idx..];
-        let clean = extract_item_phrase(tail);
-        Some(clean)
+        Some(extract_item_phrase(tail))
+    } else if low.contains("sovereign alloy") {
+        Some("Sovereign Alloy".to_string())
+    } else if low.contains("celestial alloy") {
+        Some("Celestial Alloy".to_string())
+    } else if low.contains("transcendent alloy") {
+        Some("Transcendent Alloy".to_string())
+    } else if low.contains("incurable hide") {
+        Some("Incurable Hide".to_string())
+    } else if low.contains("undying hide") {
+        Some("Undying Hide".to_string())
+    } else if low.contains("scarlet hide") {
+        Some("Scarlet Hide".to_string())
+    } else if low.contains("sanguine iron") {
+        Some("Sanguine Iron".to_string())
+    } else if low.contains("sovereign iron") {
+        Some("Sovereign Iron".to_string())
+    } else if low.contains("crimson iron") {
+        Some("Crimson Iron".to_string())
+    } else if low.contains("auric gold") {
+        Some("Auric Gold".to_string())
+    } else if low.contains("eternal gold") {
+        Some("Eternal Gold".to_string())
+    } else if low.contains("vermilion gold") {
+        Some("Vermilion Gold".to_string())
+    } else if low.contains("raw bloodstone") {
+        Some("Raw Bloodstone".to_string())
+    } else if low.contains("sanguar thread") || low.contains("crimson leather") {
+        Some("Sanguar Thread".to_string())
+    } else if low.contains("sanguar resin") || low.contains("crimson copper") {
+        Some("Sanguar Resin".to_string())
+    } else if low.contains("sanguar oil") || low.contains("crimson silver") {
+        Some("Sanguar Oil".to_string())
+    } else if low.contains("bloodvial of eldra") {
+        Some("Bloodvial of Eldra".to_string())
+    } else if low.contains("bloodvial of komaki") {
+        Some("Bloodvial of Komaki".to_string())
+    } else if low.contains("bloodvial of rithva") {
+        Some("Bloodvial of Rithva".to_string())
+    } else if low.contains("bloodvial of sevira") {
+        Some("Bloodvial of Sevira".to_string())
     } else if low.contains("ancient rib") {
         Some("Ancient Rib".to_string())
     } else if low.contains("ancient jawbone") {
         Some("Ancient Jawbone".to_string())
     } else if low.contains("ancient collarbone") {
         Some("Ancient Collarbone".to_string())
+    } else if low.contains("gnawed rib") {
+        Some("Gnawed Rib".to_string())
+    } else if low.contains("gnawed jawbone") {
+        Some("Gnawed Jawbone".to_string())
+    } else if low.contains("gnawed collarbone") {
+        Some("Gnawed Collarbone".to_string())
+    } else if low.contains("preserved cranium") || low.contains("cranium") {
+        Some("Preserved Cranium".to_string())
     } else if low.contains("preserved rib") || (low.contains("desecrat") && low.contains("rib")) {
         Some("Preserved Rib".to_string())
     } else if low.contains("preserved jawbone") || low.contains("jawbone") {
         Some("Preserved Jawbone".to_string())
     } else if low.contains("preserved collarbone") || low.contains("collarbone") {
         Some("Preserved Collarbone".to_string())
-    } else if low.contains("desecrat") {
+    } else if kind_low == "unveil_fm" || low.contains("reveal forgemark") {
+        Some("Incurable Hide".to_string())
+    } else if kind_low == "unveil_echo"
+        || kind_low == "unveil_no_echo"
+        || low.contains("desecrat")
+        || low.contains("unveil")
+    {
         Some("Preserved Rib".to_string())
+    } else if low.contains("void flux") {
+        Some("Void Flux".to_string())
+    } else if low.contains("blazing flux") {
+        Some("Blazing Flux".to_string())
+    } else if low.contains("chilling flux") {
+        Some("Chilling Flux".to_string())
+    } else if low.contains("crackling flux") {
+        Some("Crackling Flux".to_string())
+    } else if low.contains("fracturing orb") || kind_low == "fracture" {
+        Some("Fracturing Orb".to_string())
     } else if low.contains("perfect chaos") {
         Some("Perfect Chaos Orb".to_string())
     } else if low.contains("greater chaos") {
@@ -277,7 +443,7 @@ pub fn resolve_move_icon_names(
         Some("Chaos Orb".to_string())
     } else if low.contains("perfect exalt") {
         Some("Perfect Exalted Orb".to_string())
-    } else if low.contains("greater exalt") {
+    } else if has_greater_exalt_orb {
         Some("Greater Exalted Orb".to_string())
     } else if low.contains("exalt") {
         Some("Exalted Orb".to_string())
@@ -307,21 +473,11 @@ pub fn resolve_move_icon_names(
         Some("Vaal Orb".to_string())
     } else if low.contains("divine") {
         Some("Divine Orb".to_string())
-    } else if low.contains("bloodvial of eldra") {
-        Some("Bloodvial of Eldra".to_string())
-    } else if low.contains("bloodvial of komaki") {
-        Some("Bloodvial of Komaki".to_string())
-    } else if low.contains("bloodvial of rithva") {
-        Some("Bloodvial of Rithva".to_string())
-    } else if low.contains("bloodvial of sevira") {
-        Some("Bloodvial of Sevira".to_string())
-    } else if low.contains("void flux") {
-        Some("Void Flux".to_string())
     } else if low.contains("iron rune") {
         Some("Iron Rune".to_string())
     } else {
-        // Fallback: try short_name directly
-        let trimmed = short_name.trim();
+        // Fallback: try short_name directly (stripping leading "2x " / "2× ")
+        let trimmed = strip_qty_prefix(short_name);
         if trimmed.is_empty() {
             None
         } else {
@@ -329,7 +485,18 @@ pub fn resolve_move_icon_names(
         }
     };
 
-    (omen, currency)
+    (omens, currency)
+}
+
+/// Pure string heuristic mapping a crafting solver move (`action`, `short_name`, `kind`)
+/// into canonical `(omen_name, currency_name)` pairs for icon lookup.
+pub fn resolve_move_icon_names(
+    action: &str,
+    short_name: &str,
+    kind: &str,
+) -> (Option<String>, Option<String>) {
+    let (omens, currency) = resolve_move_icon_stack(action, short_name, kind);
+    (omens.into_iter().next(), currency)
 }
 
 fn extract_item_phrase(tail: &str) -> String {
@@ -401,9 +568,35 @@ mod tests {
             "Greater Exalted Orb",
             "Orb of Annulment",
             "Preserved Rib",
+            "Preserved Cranium",
+            "Gnawed Rib",
+            "Gnawed Collarbone",
+            "Gnawed Jawbone",
             "Omen of Whittling",
             "Omen of Dextral Crystallisation",
             "Omen of Dextral Erasure",
+            "Omen of the Liege",
+            "Omen of the Sovereign",
+            "Omen of the Blackblooded",
+            "Incurable Hide",
+            "Undying Hide",
+            "Scarlet Hide",
+            "Sanguine Iron",
+            "Sovereign Iron",
+            "Crimson Iron",
+            "Auric Gold",
+            "Eternal Gold",
+            "Vermilion Gold",
+            "Raw Bloodstone",
+            "Sanguar Thread",
+            "Sanguar Resin",
+            "Sanguar Oil",
+            "Blazing Flux",
+            "Chilling Flux",
+            "Crackling Flux",
+            "Void Flux",
+            "2x Sanguine Iron",
+            "2× Incurable Hide",
             "divine",
             "whittling",
             "rib",
@@ -415,5 +608,105 @@ mod tests {
                 "expected catalog icon to resolve on disk for {name:?}, got {resolved:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_move_icon_stack_supports_multi_omens_lords_forgemarks_and_2x_strip() {
+        // Multi-omen: Whittling + Sinistral Erasure + Perfect Chaos
+        let (o, c) = resolve_move_icon_stack(
+            "Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb",
+            "Whittling + Sinistral Erasure + Perfect Chaos",
+            "WHITTLE_ERASURE_P",
+        );
+        assert_eq!(
+            o,
+            vec!["Omen of Whittling", "Omen of Sinistral Erasure"]
+        );
+        assert_eq!(c.as_deref(), Some("Perfect Chaos Orb"));
+
+        // Multi-omen: Dextral Exaltation + Greater Exaltation + Perfect Exalted Orb
+        let (o, c) = resolve_move_icon_stack(
+            "Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb",
+            "2× Perfect Exalt",
+            "EXALT_S2",
+        );
+        assert_eq!(
+            o,
+            vec!["Omen of Dextral Exaltation", "Omen of Greater Exaltation"]
+        );
+        assert_eq!(c.as_deref(), Some("Perfect Exalted Orb"));
+
+        // Multi-omen: Sinistral Necromancy + Omen of the Liege + Preserved Collarbone
+        let (o, c) = resolve_move_icon_stack(
+            "Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone",
+            "Omen of the Liege",
+            "LORD_DESEC",
+        );
+        assert_eq!(
+            o,
+            vec!["Omen of Sinistral Necromancy", "Omen of the Liege"]
+        );
+        assert_eq!(c.as_deref(), Some("Preserved Collarbone"));
+
+        // Abyssal Lords: Sovereign & Blackblooded (and Sovereign Iron must NOT trigger Sovereign Omen)
+        let (o_sov, c_sov) = resolve_move_icon_stack(
+            "Omen of the Sovereign + Preserved Jawbone (Prefix Desecration)",
+            "Omen of the Sovereign",
+            "LORD_DESEC",
+        );
+        assert_eq!(o_sov, vec!["Omen of the Sovereign"]);
+        assert_eq!(c_sov.as_deref(), Some("Preserved Jawbone"));
+
+        let (o_bb, c_bb) = resolve_move_icon_stack(
+            "Omen of the Blackblooded + Ancient Collarbone",
+            "Omen of the Blackblooded",
+            "LORD_DESEC",
+        );
+        assert_eq!(o_bb, vec!["Omen of the Blackblooded"]);
+        assert_eq!(c_bb.as_deref(), Some("Ancient Collarbone"));
+
+        // Stacked 2x Forgemark must strip "2x " and NOT produce Omen of the Sovereign on Sovereign Iron
+        let (o_fm1, c_fm1) = resolve_move_icon_stack(
+            "2x Sanguine Iron (stack 2 veils -> Reveal)",
+            "2x Sanguine Iron",
+            "HIDE_2X_P",
+        );
+        assert!(o_fm1.is_empty());
+        assert_eq!(c_fm1.as_deref(), Some("Sanguine Iron"));
+
+        let (o_fm2, c_fm2) = resolve_move_icon_stack(
+            "2x Sovereign Iron (i50+)",
+            "2x Sovereign Iron",
+            "HIDE_2X_P",
+        );
+        assert!(o_fm2.is_empty(), "Sovereign Iron must not match Omen of the Sovereign");
+        assert_eq!(c_fm2.as_deref(), Some("Sovereign Iron"));
+
+        // Unveil + Abyssal Echoes
+        let (o_ue, c_ue) = resolve_move_icon_stack(
+            "Unveil + Omen of Abyssal Echoes",
+            "Unveil + Abyssal Echoes",
+            "UNVEIL_ECHO",
+        );
+        assert_eq!(o_ue, vec!["Omen of Abyssal Echoes"]);
+        assert_eq!(c_ue.as_deref(), Some("Preserved Rib"));
+
+        // Gnawed Bone, Cranium, Flux, Sanguar upgrades
+        assert_eq!(
+            resolve_move_icon_stack("Gnawed Rib", "Gnawed Rib", "GNAWED_RIB_P").1.as_deref(),
+            Some("Gnawed Rib")
+        );
+        assert_eq!(
+            resolve_move_icon_stack("Preserved Cranium", "Preserved Cranium", "RIB_P").1.as_deref(),
+            Some("Preserved Cranium")
+        );
+        assert_eq!(
+            resolve_move_icon_stack("Blazing Flux", "Blazing Flux", "BLAZING_FLUX").1.as_deref(),
+            Some("Blazing Flux")
+        );
+        assert_eq!(
+            resolve_move_icon_stack("Sanguar Oil", "Sanguar Oil", "UPGRADE_FM").1.as_deref(),
+            Some("Sanguar Oil")
+        );
     }
 }

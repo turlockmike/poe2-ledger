@@ -398,11 +398,17 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
             format!("{} -- [STALE]", e.short_label)
         }
     };
-    let row1: Vec<String> = rep.surfaces.iter().take(4).map(fmt_surf).collect();
-    let row2: Vec<String> = rep.surfaces.iter().skip(4).map(fmt_surf).collect();
-    let _ = writeln!(out, "Surfaces (1/2): {}", row1.join(" | "));
-    if !row2.is_empty() {
-        let _ = writeln!(out, "Surfaces (2/2): {}", row2.join(" | "));
+    let chunks: Vec<&[SurfaceHealthEntry]> = rep.surfaces.chunks(4).collect();
+    let total_rows = chunks.len().max(1);
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        let row: Vec<String> = chunk.iter().map(fmt_surf).collect();
+        let _ = writeln!(
+            out,
+            "Surfaces ({}/{}): {}",
+            idx + 1,
+            total_rows,
+            row.join(" | ")
+        );
     }
 
     out
@@ -642,6 +648,8 @@ mod tests {
         assert!(txt.contains("Boots 15m/3"));
         assert!(txt.contains("Crossbow 390m/2 [STALE]"));
         assert!(txt.contains("2H-Sword -- [STALE]"));
+        assert!(txt.contains("Surfaces (1/4):"));
+        assert!(txt.contains("Surfaces (4/4):"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
