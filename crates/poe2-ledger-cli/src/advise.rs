@@ -858,6 +858,8 @@ pub fn run_advise(
             live_comps_count: live_comps.len(),
             live_comps_median_div,
             warnings: warnings.clone(),
+            listed_ask_div: report.listed_ask_div,
+            listed_ask_label: report.listed_ask_label.clone(),
             raw_text: item_text.clone(),
         };
         let _ = append_history_record(&hist_path, &rec);

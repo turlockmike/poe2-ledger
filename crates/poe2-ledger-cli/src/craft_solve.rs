@@ -954,6 +954,8 @@ mod tests {
             } else {
                 None
             },
+            listed_ask_div: None,
+            listed_ask_label: None,
         }
     }
 

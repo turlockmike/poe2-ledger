@@ -2283,6 +2283,8 @@ mod tests {
                 outcomes: Vec::new(),
             }],
             mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
         };
         let brief = format_craft_brief_clipboard(&rep, 22.0);
         let lines: Vec<&str> = brief.lines().collect();

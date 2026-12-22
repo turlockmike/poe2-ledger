@@ -25,11 +25,11 @@ use poe2_craft_solver::state::{
     FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL,
     FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL,
     FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, GREATER_IRON_RUNE_PCT, ItemMeta,
-    LeafValuator, SLOT_AMULET, SLOT_BELT,
-    SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
-    SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD, SLOT_WAND,
-    crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam, mod_side, mod_val,
-    projected_defences, projected_es, slot_key_to_id,
+    LeafValuator, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET,
+    SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES,
+    SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD,
+    SLOT_WAND, crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam, mod_side, mod_val,
+    projected_defences, projected_es, sceptre_base_tier_from_name, slot_key_to_id,
 };
 use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name, lookup_base};
 use serde::{Deserialize, Serialize};
@@ -554,6 +554,7 @@ fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
         g().sockets(2, None).min_es(240).horror(Some(true)).build("g2_horror_es240", 30),
         g().sockets(2, None).min_es(160).horror(Some(false)).build("g2_nohorror_es160", 20),
         g().sockets(1, Some(1)).min_es(160).horror(Some(false)).build("g1_nohorror_es160", 20),
+        g().sockets(1, Some(1)).min_es(220).horror(Some(false)).build("g1_nohorror_es220", 25),
         g().sockets(2, None).min_es(40).min_ilvl(80).unfractured().build("g2_i80_base_floor", 20),
     ]
 }
@@ -841,7 +842,29 @@ fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
     // Sceptres roll `#% increased Spirit` (explicit.stat_3984865854) and
     // `Allies in your Presence have #% increased Attack Speed` (explicit.stat_1998951374) —
     // NOT Jewel-only `Minions have #% increased Attack and Cast Speed`!
+    // Explicit `Rattling Sceptre` queries (`type: "Rattling Sceptre"`) are mandatory because
+    // generic `weapon.sceptre` `price: asc` queries fill up with 1ex-2d Omen/Stoic/Clasped/off-meta
+    // bases long before reaching 15d+ Rattling Sceptres (`Skeletal Warrior` implicit).
     vec![
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(15), None)
+            .build("sc_rattling_m4_ally_spd", 25),
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_rattling_m4_sp45", 25),
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .build("sc_rattling_m4_all", 20),
+        sc().base_type("Rattling Sceptre")
+            .min_ilvl(78)
+            .unfractured()
+            .build("sc_rattling_i78_base", 15),
+        sc().group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(55), None)
+            .build("sc_m4_sp55", 25),
         sc().group(m4())
             .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
             .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(15), None)
@@ -849,7 +872,6 @@ fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
         sc().group(m4())
             .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
             .build("sc_m4_spirit", 25),
-        sc().group(m4()).build("sc_m4_all", 20),
         sc().stat_range(STAT_MINION_LVL_EXP, Some(3), Some(3))
             .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
             .build("sc_m3_spirit", 20),
@@ -1826,8 +1848,19 @@ pub fn parse_trade2_surface_entry(
             listed_v
         };
         (listed_v.round(), proj_v.round())
-    } else if is_amulet || is_sceptre {
+    } else if is_amulet {
         (listed_es.round(), spirit.round())
+    } else if is_sceptre {
+        // Normalize uncorrupted Sceptre Spirit to Q20 (`Arcanist's Etcher`) so Q0 and Q20 listings
+        // share the exact same scale as `extract_state_stats` (`100 * 1.20 * (1 + pct/100)`).
+        let listed_sp = spirit.round();
+        let proj_sp = if !corrupted && quality < 20 && spirit > 0.0 {
+            let cur_q = 1.0 + (quality as f64) * 0.01;
+            (spirit * (1.20 / cur_q)).round()
+        } else {
+            listed_sp
+        };
+        (listed_sp, proj_sp)
     } else if is_ring || is_belt {
         let primary = max_life + (flat_es as f64) * 1.4 + (charm_slots as f64) * 40.0;
         (listed_es.round(), primary.round())
@@ -1893,7 +1926,12 @@ pub fn parse_trade2_surface_entry(
             flat_es as f64,
         )
     } else if is_sceptre {
-        more_spell_dmg + cast_speed * 2.0 + crit_score * 1.1 + int_attr * 0.8 + ele_res * 0.5
+        more_spell_dmg
+            + cast_speed * 2.0
+            + atk_speed * 2.0
+            + crit_score * 1.1
+            + int_attr * 0.8
+            + ele_res * 0.5
     } else if is_ring || is_belt {
         ele_res + 1.85 * chaos_res + int_attr * 0.85 + rarity * 1.7 + flat_atk_dmg * 0.8 + max_life * 0.35
     } else if is_wand {
@@ -2323,8 +2361,14 @@ fn compute_clean_base_floors_by_base(slot_id: u8, listings: &[SurfaceListing]) -
                 SLOT_BODY => l.ilvl >= 79 && l.sockets >= 3 && l.quality >= 25 && l.proj_es < 400.0,
                 SLOT_TWO_HAND_SWORD => l.ilvl >= 82 && l.sockets >= 2 && l.melee_skills < 3,
                 SLOT_CROSSBOW => l.ilvl >= 81 && l.sockets >= 2 && l.proj_skills < 5,
+                SLOT_SCEPTRE => l.ilvl >= 78 && l.minion_skills < 3 && l.proj_es < 140.0,
                 _ => false,
             };
+        let is_base_sample = if slot_id == SLOT_SCEPTRE {
+            is_base_sample && l.ilvl >= 78 && l.minion_skills < 3 && l.proj_es < 140.0
+        } else {
+            is_base_sample
+        };
         if is_base_sample && !l.base_type.trim().is_empty() {
             by_base
                 .entry(l.base_type.trim().to_ascii_lowercase())
@@ -3325,16 +3369,24 @@ impl LiveSurfaceValuator {
                     }
                 }
                 SLOT_SCEPTRE => {
-                    if !l.fractured && !l.crafted && l.ilvl >= 78 && l.source_query == "sc_i78_base"
+                    let bt = sceptre_base_tier_from_name(&l.base_type);
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 78
+                        && l.minion_skills < 3
+                        && l.proj_es < 140.0
+                        && (l.source_query == "sc_i78_base"
+                            || l.source_query == "sc_rattling_i78_base")
                     {
                         base_prices.push((l.price_div, 1.0));
                     }
                     let key = StratumKey {
                         minion_skills: l.minion_skills.min(4),
+                        base_tier: bt,
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
-                        proj_es: l.spirit.max(l.proj_es),
+                        proj_es: l.proj_es.max(l.spirit),
                         eff_res: listing_eff_score_for_slot(l, SLOT_SCEPTRE),
                         price_div: l.price_div,
                         crafted: l.crafted,
@@ -3516,6 +3568,7 @@ impl LiveSurfaceValuator {
                 SLOT_HELMET => (0.002, 0.020, 0.006, 20.0),
                 SLOT_BODY => (0.002, 0.024, 0.006, 20.0),
                 SLOT_AMULET => (0.008, 0.065, 0.028, 12.0),
+                SLOT_SCEPTRE => (0.008, 0.055, 0.022, 12.0),
                 SLOT_TWO_HAND_SWORD => (0.002, 0.018, 0.007, 40.0),
                 SLOT_CROSSBOW => (0.002, 0.020, 0.008, 40.0),
                 _ => (0.002, 0.015, 0.006, 20.0),
@@ -3557,6 +3610,7 @@ impl LiveSurfaceValuator {
                     | SLOT_AMULET
                     | SLOT_TWO_HAND_SWORD
                     | SLOT_CROSSBOW
+                    | SLOT_SCEPTRE
             ) {
                 if pts.len() >= 10 {
                     let mut hi_slice: Vec<CompactPoint> = pts[pts.len() / 2..].to_vec();
@@ -3792,6 +3846,19 @@ impl LiveSurfaceValuator {
         best.unwrap_or(self.clean_base_floor_div)
     }
 
+    /// Live clean base floor for a specific Sceptre implicit-skill tier (`2` = Rattling,
+    /// `1` = Omen/Stoic/Clasped, `0` = Off-Meta), derived strictly from matching bases in
+    /// `clean_base_floor_by_base` so Rattling bases never leak onto off-meta bases or vice versa.
+    pub fn sceptre_clean_base_floor(&self, tier: u8) -> f64 {
+        let mut best: Option<f64> = None;
+        for (bt, &v) in &self.clean_base_floor_by_base {
+            if v.is_finite() && v > 0.0 && sceptre_base_tier_from_name(bt) == tier {
+                best = Some(best.map_or(v, |cur| cur.min(v)));
+            }
+        }
+        best.unwrap_or(0.0)
+    }
+
     /// Compute the empirical median price ratio `P(stratum_a) / P(stratum_b)` over overlapping
     /// `proj_es` bins between two populated strata (`n >= 3` each).
     ///
@@ -3898,6 +3965,7 @@ impl LiveSurfaceValuator {
         let mut keys: Vec<StratumKey> = self.strata.keys().copied().collect();
         keys.sort_by_key(|k| {
             (
+                std::cmp::Reverse(k.base_tier),
                 std::cmp::Reverse(k.minion_skills),
                 std::cmp::Reverse(k.spell_skills),
                 std::cmp::Reverse(k.melee_skills),
@@ -3978,10 +4046,17 @@ impl LiveSurfaceValuator {
                         _ => format!("{}S · Pure DPS{g_tag}", k.sockets),
                     }
                 }
-                SLOT_SCEPTRE => match k.minion_skills {
-                    m if m > 0 => format!("+{m} Minion · Spirit"),
-                    _ => "0 Minion · Spirit".into(),
-                },
+                SLOT_SCEPTRE => {
+                    let b_tag = match k.base_tier {
+                        SCEPTRE_TIER_RATTLING => "Rattling",
+                        SCEPTRE_TIER_META => "Omen/Stoic/Clasped",
+                        _ => "Off-Meta",
+                    };
+                    match k.minion_skills {
+                        m if m > 0 => format!("{b_tag} · +{m} Minion · Spirit"),
+                        _ => format!("{b_tag} · 0 Minion · Spirit"),
+                    }
+                }
                 SLOT_RING => match k.base_tier {
                     2 => "Breach Ring".into(),
                     1 => "Mnemonic/Unset Ring".into(),
@@ -4222,7 +4297,14 @@ impl LiveSurfaceValuator {
                 bow_proj_dmg,
                 weapon_extra_dmg,
             ),
-            SLOT_SCEPTRE => more_spell_dmg + cast_speed * 2.0 + crit_score * 1.1 + int_attr * 0.8 + ele_res * 0.5,
+            SLOT_SCEPTRE => {
+                more_spell_dmg
+                    + cast_speed * 2.0
+                    + atk_speed * 2.0
+                    + crit_score * 1.1
+                    + int_attr * 0.8
+                    + ele_res * 0.5
+            }
             SLOT_RING | SLOT_BELT => {
                 ele_res + 1.85 * chaos_res + int_attr * 0.85 + rarity * 1.7 + flat_atk_dmg * 0.8 + max_life * 0.35
             }
@@ -4317,6 +4399,7 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => ((query_es * 0.08).max(32.0), (query_es * 0.16).max(65.0)),
             SLOT_BODY => ((query_es * 0.06).max(50.0), (query_es * 0.14).max(120.0)),
             SLOT_AMULET => (14.0, 28.0),
+            SLOT_SCEPTRE => (14.0, 26.0),
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => {
                 ((query_es * 0.10).max(55.0), (query_es * 0.22).max(120.0))
             }
@@ -4355,6 +4438,7 @@ impl LiveSurfaceValuator {
             SLOT_BODY => (32.0, 32.0, 0.90),
             SLOT_GLOVES => (34.0, 44.0, 0.50),
             SLOT_AMULET => (10.0, 34.0, 0.75),
+            SLOT_SCEPTRE => (12.0, 26.0, 0.85),
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.55),
             _ => (28.0, 48.0, 0.45),
         };
@@ -4443,6 +4527,7 @@ impl LiveSurfaceValuator {
         // double-discounting lower-boundary items (e.g. 184-198 ES Boots when listings start at 184 ES).
         let default_slope = match self.slot_id {
             SLOT_AMULET => 0.028,
+            SLOT_SCEPTRE => 0.022,
             SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => 0.007,
             SLOT_CROSSBOW | SLOT_BOW => 0.008,
             _ => 0.006,
@@ -4488,6 +4573,7 @@ impl LiveSurfaceValuator {
                 | SLOT_AMULET
                 | SLOT_TWO_HAND_SWORD
                 | SLOT_CROSSBOW
+                | SLOT_SCEPTRE
         ) {
             let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
             let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
@@ -4736,7 +4822,7 @@ impl LiveSurfaceValuator {
         (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
-    fn eval_gloves_state(&self, s: ExtractedStateStats, meta: &ItemMeta) -> (f64, f64) {
+    fn eval_gloves_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
         let socks = meta.sockets.clamp(1, 2);
         let is_clean_2s_base =
             !s.fractured && !s.crafted && !s.desecrated && !s.fm_veiled && meta.ilvl >= 80 && socks >= 2;
@@ -4744,6 +4830,11 @@ impl LiveSurfaceValuator {
         let direct_key = StratumKey {
             sockets: socks,
             has_horror: s.has_horror,
+            ..Default::default()
+        };
+        let k1_nh = StratumKey {
+            sockets: 1,
+            has_horror: false,
             ..Default::default()
         };
         let k2_h = StratumKey {
@@ -4756,11 +4847,73 @@ impl LiveSurfaceValuator {
             ..Default::default()
         };
 
+        // 1-Socket Gloves NEVER borrow 2-Socket Horror comps! On 1S Gloves, `Essence of Horror`
+        // only buffs a single rune socket (+10% ES) and does not command 2S Horror prices.
+        // Also guard against evaluating high-ES / high-suffix 1S gloves (e.g. 237 ES T1 Int + T1 AtkSpd)
+        // against a truncated 160-210 ES 10ex junk stratum — scale from 2S non-Horror when covered or
+        // return `None` for clean GBDT fallback instead of collapsing to 0.00d!
+        if socks == 1 {
+            let eval_1s_nh = || -> Option<(f64, f64)> {
+                if let Some(pts_1s) = self.strata.get(&k1_nh).filter(|v| v.len() >= 4) {
+                    let max_es_1s = pts_1s.last().map(|p| p.proj_es).unwrap_or(0.0);
+                    let max_res_1s = pts_1s.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+                    let ood_1s = s.proj_es > max_es_1s + 20.0
+                        || (s.proj_es >= 200.0 && s.eff_res > max_res_1s + 45.0);
+                    if !ood_1s {
+                        return self.eval_in_stratum(k1_nh, s.proj_es, s.eff_res);
+                    }
+                    // High-ES / high-suffix 1S glove above truncated 1S comps: check if 2S non-Horror
+                    // covers this ES band; otherwise return None (GBDT fallback) rather than 0.00d junk!
+                    if let Some(pts_2s) = self.strata.get(&k2_nh).filter(|v| v.len() >= 4) {
+                        let max_es_2s = pts_2s.last().map(|p| p.proj_es).unwrap_or(0.0);
+                        if s.proj_es <= max_es_2s + 25.0
+                            && let Some((f2, m2)) = self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
+                        {
+                            return Some((f2 * self.one_socket_ratio, m2 * self.one_socket_ratio));
+                        }
+                    }
+                    return None;
+                }
+                if let Some((f2, m2)) = self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res) {
+                    Some((f2 * self.one_socket_ratio, m2 * self.one_socket_ratio))
+                } else {
+                    None
+                }
+            };
+
+            let (mut q_fast, mut q_fair) = if s.has_horror
+                && self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
+            {
+                let (mut hf, mut hm) = self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)?;
+                if let Some((_, nh_fair)) = eval_1s_nh() {
+                    let cap = nh_fair * 1.05;
+                    if hm > cap {
+                        let scale = cap / hm.max(1e-6);
+                        hm = cap;
+                        hf *= scale;
+                    }
+                }
+                (hf, hm)
+            } else {
+                // Both 1S non-Horror and 1S Horror (when no 1S Horror stratum exists) evaluate strictly
+                // on the 1S non-Horror surface at `s.proj_es` (which already includes +10% ES from Horror's 1 socket!).
+                eval_1s_nh()?
+            };
+
+            if s.has_horror && s.proj_es < 220.0 {
+                let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
+                let atten = t * t;
+                q_fast *= atten;
+                q_fair *= atten;
+            }
+            return Some((round_surface_div(q_fast), round_surface_div(q_fair)));
+        }
+
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
         {
             self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)
                 .unwrap_or((0.0, 0.0))
-        } else if socks == 2 && !s.has_horror {
+        } else if !s.has_horror {
             let (hf, hm) = self
                 .eval_in_stratum(k2_h, s.proj_es, s.eff_res)
                 .unwrap_or((0.0, 0.0));
@@ -4768,21 +4921,6 @@ impl LiveSurfaceValuator {
                 hf * self.horror_discount_ratio,
                 hm * self.horror_discount_ratio,
             )
-        } else if socks == 1 && s.has_horror {
-            let (hf, hm) = self
-                .eval_in_stratum(k2_h, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0));
-            (hf * self.one_socket_ratio, hm * self.one_socket_ratio)
-        } else if socks == 1 {
-            if let Some((f2, m2)) = self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res) {
-                (f2 * self.one_socket_ratio, m2 * self.one_socket_ratio)
-            } else {
-                let (hf, hm) = self
-                    .eval_in_stratum(k2_h, s.proj_es, s.eff_res)
-                    .unwrap_or((0.0, 0.0));
-                let r = self.horror_discount_ratio * self.one_socket_ratio;
-                (hf * r, hm * r)
-            }
         } else {
             self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
                 .unwrap_or((0.0, 0.0))
@@ -4798,14 +4936,13 @@ impl LiveSurfaceValuator {
         }
 
         // Crafted-without-Horror permanent lockout penalty on 2S Gloves (blocks Essence of Horror!)
-        if socks >= 2 && !s.has_horror && s.crafted {
+        if !s.has_horror && s.crafted {
             q_fast *= 0.55;
             q_fair *= 0.55;
         }
 
         // Cap 2S NO-Horror strictly below 2S Horror at the same item so slamming Horror reflects its true premium
-        if socks >= 2
-            && !s.has_horror
+        if !s.has_horror
             && let Some((_, hm)) = self.eval_in_stratum(k2_h, s.proj_es, s.eff_res)
         {
             let max_no_horror = hm * (self.horror_discount_ratio + 0.12).min(0.70);
@@ -4822,7 +4959,7 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     fn eval_helmet_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
@@ -5043,35 +5180,39 @@ impl LiveSurfaceValuator {
         Some((round_surface_div(pair.0), round_surface_div(pair.1)))
     }
 
-    fn eval_sceptre_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
-        let mk = |m: u8| StratumKey {
+    fn eval_sceptre_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
+        let bt = meta.sceptre_base_tier;
+        let mk = |t: u8, m: u8| StratumKey {
             minion_skills: m,
+            base_tier: t,
             ..Default::default()
         };
         let m = s.minion_skills.min(4);
-        // If a high-Spirit Sceptre (>= 145 Spirit, i.e. has `% increased Spirit`) is evaluated
-        // against a stratum whose listings are all 100-Spirit 0%-Spirit junk (max_sp < proj - 30),
-        // return None so HybridValuator falls back to GBDT rather than valuing it at 5ex!
+        // Strictly stay inside the Sceptre's own implicit-skill base tier (`2` = Rattling,
+        // `1` = Omen/Stoic/Clasped, `0` = Off-Meta) so 15d+ Rattling Sceptres NEVER blend with
+        // 1d non-Rattling comps (and off-meta Sceptres NEVER inherit Rattling prices!).
+        // Also guard against evaluating high-Spirit Sceptres (>= 145 Spirit) against a truncated
+        // 100-120 Spirit stratum (`max_sp < proj - 30`) -> return None (fallback to GBDT).
         if s.proj_es >= 145.0
-            && let Some(pts) = self.strata.get(&mk(m))
+            && let Some(pts) = self.strata.get(&mk(bt, m))
         {
             let max_sp = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
             if s.proj_es > max_sp + 30.0 {
                 return None;
             }
         }
-        self.eval_in_stratum(mk(m), s.proj_es, s.eff_res)
+        self.eval_in_stratum(mk(bt, m), s.proj_es, s.eff_res)
             .or_else(|| {
                 if m >= 4 {
-                    let ratio = self.empirical_stratum_ratio(mk(4), mk(3))?;
-                    self.eval_in_stratum(mk(3), s.proj_es, s.eff_res)
+                    let ratio = self.empirical_stratum_ratio(mk(bt, 4), mk(bt, 3))?;
+                    self.eval_in_stratum(mk(bt, 3), s.proj_es, s.eff_res)
                         .map(|(f, v)| (f * ratio, v * ratio))
                 } else if m == 3 {
-                    let ratio = self.empirical_stratum_ratio(mk(3), mk(4))?;
-                    self.eval_in_stratum(mk(4), s.proj_es, s.eff_res)
+                    let ratio = self.empirical_stratum_ratio(mk(bt, 3), mk(bt, 4))?;
+                    self.eval_in_stratum(mk(bt, 4), s.proj_es, s.eff_res)
                         .map(|(f, v)| (f * ratio, v * ratio))
                 } else {
-                    self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
+                    self.eval_in_stratum(mk(bt, 0), s.proj_es, s.eff_res)
                 }
             })
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
@@ -5484,7 +5625,23 @@ impl LiveSurfaceValuator {
                     has_horror: s.has_horror,
                     ..Default::default()
                 };
-                if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
+                if socks == 1 {
+                    let k1_nh = StratumKey {
+                        sockets: 1,
+                        has_horror: false,
+                        ..Default::default()
+                    };
+                    let k2_nh = StratumKey {
+                        sockets: 2,
+                        has_horror: false,
+                        ..Default::default()
+                    };
+                    // 1S Gloves stay on 1S (or 2S non-Horror) comps — NEVER 2S Horror!
+                    [direct, k1_nh, k2_nh]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 2))
+                        .unwrap_or(k1_nh)
+                } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
                     direct
                 } else {
                     StratumKey {
@@ -5629,11 +5786,17 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_SCEPTRE => {
-                let mk = |m: u8| StratumKey { minion_skills: m, ..Default::default() };
-                [mk(s.minion_skills.min(4)), mk(4), mk(3), mk(0)]
+                let bt = meta.sceptre_base_tier;
+                let mk = |t: u8, m: u8| StratumKey {
+                    minion_skills: m,
+                    base_tier: t,
+                    ..Default::default()
+                };
+                let m = s.minion_skills.min(4);
+                [mk(bt, m), mk(bt, 4), mk(bt, 3), mk(bt, 0)]
                     .into_iter()
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| mk(bt, m))
             }
             SLOT_RING => {
                 let bt = ring_base_tier_from_meta(meta);
@@ -5693,6 +5856,7 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => (26.0, 24.0, 0.90),
             SLOT_HELMET => (28.0, 30.0, 0.65),
             SLOT_AMULET => (10.0, 34.0, 0.60),
+            SLOT_SCEPTRE => (12.0, 26.0, 0.80),
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.50),
             _ => (25.0, 45.0, 0.35),
         };
@@ -5735,14 +5899,14 @@ impl LeafValuator for LiveSurfaceValuator {
         let s = Self::extract_state_stats(st, meta);
         match self.slot_id {
             SLOT_BOOTS => Some(self.eval_boots_state(s, st, meta)),
-            SLOT_GLOVES => Some(self.eval_gloves_state(s, meta)),
+            SLOT_GLOVES => self.eval_gloves_state_opt(s, meta),
             SLOT_HELMET => self.eval_helmet_state_opt(s, meta),
             SLOT_FOCUS => self.eval_focus_state_opt(s),
             SLOT_BODY => self.eval_body_state_opt(s, meta),
             SLOT_AMULET => self.eval_amulet_state_opt(s),
             SLOT_TWO_HAND_SWORD => self.eval_two_hand_sword_state_opt(s, meta),
             SLOT_CROSSBOW => self.eval_crossbow_state_opt(s, meta),
-            SLOT_SCEPTRE => self.eval_sceptre_state_opt(s),
+            SLOT_SCEPTRE => self.eval_sceptre_state_opt(s, meta),
             SLOT_RING => self.eval_ring_state_opt(s, meta),
             SLOT_BELT => self.eval_belt_state_opt(s),
             SLOT_WAND => self.eval_wand_state_opt(s),
@@ -5815,7 +5979,7 @@ impl LeafValuator for LiveSurfaceValuator {
             }
             SLOT_SCEPTRE => {
                 if meta.ilvl >= 78 {
-                    self.clean_base_floor_div
+                    self.sceptre_clean_base_floor(meta.sceptre_base_tier)
                 } else {
                     0.0
                 }
@@ -8267,6 +8431,7 @@ mod tests {
             ilvl: 82,
             sockets: 1,
             quality: 20,
+            sceptre_base_tier: SCEPTRE_TIER_RATTLING,
             ..ItemMeta::default()
         };
         let st_m4_sp60 = CraftState::from_slice(&[
@@ -8463,8 +8628,16 @@ mod tests {
                 mk_scep("m3_3", 3, 140.0, 20.0),
             ],
         );
-        let k4 = StratumKey { minion_skills: 4, ..Default::default() };
-        let k3 = StratumKey { minion_skills: 3, ..Default::default() };
+        let k4 = StratumKey {
+            minion_skills: 4,
+            base_tier: SCEPTRE_TIER_RATTLING,
+            ..Default::default()
+        };
+        let k3 = StratumKey {
+            minion_skills: 3,
+            base_tier: SCEPTRE_TIER_RATTLING,
+            ..Default::default()
+        };
         let ratio_4_over_3 = val
             .empirical_stratum_ratio(k4, k3)
             .expect("populated overlapping strata must yield empirical ratio");
@@ -8492,7 +8665,12 @@ mod tests {
         );
         assert!(val_sparse.empirical_stratum_ratio(k4, k3).is_none());
         let st_m4 = CraftState::from_slice(&[pack_mod(0, FAM_MINION, 1, 78, 4, 0)]);
-        let meta_scep = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..ItemMeta::default() };
+        let meta_scep = ItemMeta {
+            slot_id: SLOT_SCEPTRE,
+            ilvl: 82,
+            sceptre_base_tier: SCEPTRE_TIER_RATTLING,
+            ..ItemMeta::default()
+        };
         assert!(
             val_sparse.eval_state_checked(&st_m4, &meta_scep).is_none(),
             "unpopulated +4 Minion stratum MUST return None (GBDT fallback), never static 2.5x!"
@@ -9409,6 +9587,594 @@ Item Level: 80
             "Chaos Orb (1c) MUST be #1 on bricked unfractured 3S Q25% Vile Robe, got: {} ({:.2}d)",
             rep_b5.ranked_lines[0].kind,
             rep_b5.ranked_lines[0].ev_d
+        );
+    }
+
+    #[test]
+    fn sceptre_base_type_stratification_isolates_rattling_from_meta_and_offmeta_comps() {
+        use poe2_craft_solver::SCEPTRE_TIER_OFFMETA;
+        // 1. Query specs MUST include explicit Rattling Sceptre queries + high-Spirit query,
+        //    all obeying the <= 4 unauthenticated stat-filter cap and nonunique rarity gate.
+        let specs = sceptre_query_specs();
+        let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
+        for req in [
+            "sc_rattling_m4_ally_spd",
+            "sc_rattling_m4_sp45",
+            "sc_rattling_m4_all",
+            "sc_rattling_i78_base",
+            "sc_m4_sp55",
+        ] {
+            assert!(
+                tags.contains(&req),
+                "sceptre_query_specs must include '{req}', got: {tags:?}"
+            );
+        }
+        for spec in &specs {
+            let q = &spec.body["query"];
+            let rarity = q["filters"]["type_filters"]["filters"]["rarity"]["option"]
+                .as_str()
+                .unwrap_or("");
+            assert_eq!(
+                rarity, "nonunique",
+                "sceptre query '{}' must enforce nonunique rarity",
+                spec.tag
+            );
+            if spec.tag.starts_with("sc_rattling_") {
+                assert_eq!(
+                    q["type"].as_str(),
+                    Some("Rattling Sceptre"),
+                    "query '{}' must filter type == 'Rattling Sceptre'",
+                    spec.tag
+                );
+            }
+            let total_filters: usize = q["stats"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                        .sum()
+                })
+                .unwrap_or(0);
+            assert!(
+                total_filters <= 4,
+                "sceptre query '{}' has {total_filters} stat filters (> 4 unauth cap!)",
+                spec.tag
+            );
+        }
+
+        // 2. Base-tier classifier handles prefixes and all 3 Sceptre tiers deterministically.
+        assert_eq!(sceptre_base_tier_from_name("Rattling Sceptre"), SCEPTRE_TIER_RATTLING);
+        assert_eq!(
+            sceptre_base_tier_from_name("Exceptional Rattling Sceptre"),
+            SCEPTRE_TIER_RATTLING
+        );
+        assert_eq!(sceptre_base_tier_from_name("Omen Sceptre"), SCEPTRE_TIER_META);
+        assert_eq!(sceptre_base_tier_from_name("Stoic Sceptre"), SCEPTRE_TIER_META);
+        assert_eq!(sceptre_base_tier_from_name("Clasped Sceptre"), SCEPTRE_TIER_META);
+        assert_eq!(sceptre_base_tier_from_name("Chronal Sceptre"), SCEPTRE_TIER_OFFMETA);
+        assert_eq!(sceptre_base_tier_from_name("Wrath Sceptre"), SCEPTRE_TIER_OFFMETA);
+        assert_eq!(sceptre_base_tier_from_name("Shrine Sceptre"), SCEPTRE_TIER_OFFMETA);
+
+        // 3. Synthetic mixed surface: 18d-24d Rattling + 2.0d-2.8d Omen/Stoic/Clasped + 0.8d-1.2d Chronal/Wrath,
+        //    plus a clean Rattling base floor at 0.80d and Chronal base at 0.02d.
+        let mk_sc = |id: &str, base: &str, m: u8, sp: f64, price: f64, src: &str| SurfaceListing {
+            id: id.into(),
+            name: format!("{base} {id}"),
+            base_type: base.into(),
+            ilvl: 82,
+            sockets: 0,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: sp,
+            proj_es: sp,
+            ele_res: 0.0,
+            chaos_res: 0.0,
+            int_attr: 25.0,
+            rarity: 0.0,
+            minion_skills: m,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: sp,
+            quality: 20,
+            eff_res_score: 20.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("+{m} Minion · {sp:.0} Spirit"),
+            source_query: src.into(),
+        };
+
+        let mixed_listings = vec![
+            // Rattling +4 Minion ~178 Spirit (18d - 24d)
+            mk_sc("r1", "Rattling Sceptre", 4, 174.0, 18.0, "sc_rattling_m4_sp45"),
+            mk_sc("r2", "Rattling Sceptre", 4, 178.0, 20.0, "sc_rattling_m4_sp45"),
+            mk_sc("r3", "Rattling Sceptre", 4, 180.0, 22.0, "sc_rattling_m4_sp45"),
+            mk_sc("r4", "Rattling Sceptre", 4, 184.0, 24.0, "sc_rattling_m4_sp45"),
+            // Rattling clean i82 bases (0.80d)
+            mk_sc("rb1", "Rattling Sceptre", 0, 120.0, 0.75, "sc_rattling_i78_base"),
+            mk_sc("rb2", "Rattling Sceptre", 0, 120.0, 0.80, "sc_rattling_i78_base"),
+            mk_sc("rb3", "Rattling Sceptre", 0, 120.0, 0.85, "sc_rattling_i78_base"),
+            // Omen/Stoic/Clasped +4 Minion ~178 Spirit (2.0d - 2.8d)
+            mk_sc("m1", "Omen Sceptre", 4, 174.0, 2.0, "sc_m4_spirit"),
+            mk_sc("m2", "Stoic Sceptre", 4, 178.0, 2.2, "sc_m4_spirit"),
+            mk_sc("m3", "Clasped Sceptre", 4, 180.0, 2.5, "sc_m4_spirit"),
+            mk_sc("m4", "Omen Sceptre", 4, 184.0, 2.8, "sc_m4_spirit"),
+            // Off-Meta Chronal/Wrath/Shrine +4 Minion ~178 Spirit (0.8d - 1.2d)
+            mk_sc("o1", "Chronal Sceptre", 4, 174.0, 0.8, "sc_m4_spirit"),
+            mk_sc("o2", "Wrath Sceptre", 4, 178.0, 1.0, "sc_m4_spirit"),
+            mk_sc("o3", "Shrine Sceptre", 4, 180.0, 1.1, "sc_m4_spirit"),
+            mk_sc("o4", "Chronal Sceptre", 4, 184.0, 1.2, "sc_m4_spirit"),
+            // Off-Meta cheap base (0.02d)
+            mk_sc("ob1", "Chronal Sceptre", 0, 120.0, 0.02, "sc_i78_base"),
+            mk_sc("ob2", "Chronal Sceptre", 0, 120.0, 0.02, "sc_i78_base"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Sceptre", mixed_listings);
+
+        let st_m4_sp48 = CraftState::from_slice(&[
+            pack_mod(0, FAM_MINION, 1, 78, 4, 0),
+            pack_mod(0, FAM_GOOD_SPIRIT, 2, 70, 48, 0),
+            pack_mod(1, FAM_GOOD_INT, 3, 60, 25, 0),
+        ]);
+        let meta_rattling = ItemMeta {
+            slot_id: SLOT_SCEPTRE,
+            ilvl: 82,
+            quality: 20,
+            sceptre_base_tier: SCEPTRE_TIER_RATTLING,
+            ..ItemMeta::default()
+        };
+        let meta_omen = ItemMeta {
+            sceptre_base_tier: SCEPTRE_TIER_META,
+            ..meta_rattling
+        };
+        let meta_chronal = ItemMeta {
+            sceptre_base_tier: SCEPTRE_TIER_OFFMETA,
+            ..meta_rattling
+        };
+
+        let (_, fair_rattling) = val
+            .eval_state_checked(&st_m4_sp48, &meta_rattling)
+            .expect("Rattling Sceptre must evaluate off Rattling comps");
+        let (_, fair_omen) = val
+            .eval_state_checked(&st_m4_sp48, &meta_omen)
+            .expect("Omen Sceptre must evaluate off Omen/Stoic/Clasped comps");
+        let (_, fair_chronal) = val
+            .eval_state_checked(&st_m4_sp48, &meta_chronal)
+            .expect("Chronal Sceptre must evaluate off off-meta comps");
+
+        assert!(
+            fair_rattling >= 15.0,
+            "Rattling Sceptre (+4 Minion + 48% Spirit) MUST price >= 15d off Rattling comps, got {fair_rattling:.2}d"
+        );
+        assert!(
+            (1.5..=4.0).contains(&fair_omen),
+            "Omen Sceptre MUST price in 1.5..=4.0d off Omen/Stoic/Clasped comps, got {fair_omen:.2}d"
+        );
+        assert!(
+            (0.5..=1.6).contains(&fair_chronal),
+            "Chronal Sceptre MUST price in 0.5..=1.6d off off-meta comps, got {fair_chronal:.2}d"
+        );
+
+        // Matching comps stay strictly within the item's own Sceptre base tier!
+        let r_comps = val.matching_comps(&st_m4_sp48, &meta_rattling, 4);
+        assert!(!r_comps.is_empty());
+        assert!(
+            r_comps.iter().all(|c| c.base_type == "Rattling Sceptre"),
+            "Rattling matching_comps must NEVER include non-Rattling bases: {r_comps:?}"
+        );
+        let c_comps = val.matching_comps(&st_m4_sp48, &meta_chronal, 4);
+        assert!(!c_comps.is_empty());
+        assert!(
+            c_comps.iter().all(|c| c.base_type != "Rattling Sceptre"),
+            "Chronal matching_comps must NEVER include Rattling bases: {c_comps:?}"
+        );
+
+        // Clean base floor isolation: Rattling retains ~0.75d, Chronal stays ~0.02d (no cross-tier leak!)
+        let empty_rare = CraftState::from_slice(&[]);
+        let floor_r = val.base_floor_d(&empty_rare, &meta_rattling);
+        let floor_c = val.base_floor_d(&empty_rare, &meta_chronal);
+        assert!(
+            floor_r >= 0.70,
+            "clean Rattling Sceptre base floor must be >= 0.70d, got {floor_r:.3}d"
+        );
+        assert!(
+            floor_c <= 0.10,
+            "Chronal Sceptre must NOT inherit Rattling base floor, got {floor_c:.3}d"
+        );
+
+        // 4. Zero-Rattling surface MUST return None for Rattling (GBDT fallback), never 1d Chronal comps!
+        let non_rattling_only = LiveSurfaceValuator::from_listings(
+            "Sceptre",
+            vec![
+                mk_sc("o1", "Chronal Sceptre", 4, 174.0, 0.8, "sc_m4_spirit"),
+                mk_sc("o2", "Wrath Sceptre", 4, 178.0, 1.0, "sc_m4_spirit"),
+                mk_sc("m1", "Omen Sceptre", 4, 178.0, 2.0, "sc_m4_spirit"),
+                mk_sc("m2", "Stoic Sceptre", 4, 180.0, 2.2, "sc_m4_spirit"),
+            ],
+        );
+        assert!(
+            non_rattling_only
+                .eval_state_checked(&st_m4_sp48, &meta_rattling)
+                .is_none(),
+            "Rattling Sceptre MUST return None (GBDT fallback) when surface has zero Rattling comps!"
+        );
+        assert!(
+            non_rattling_only
+                .matching_comps(&st_m4_sp48, &meta_rattling, 4)
+                .is_empty(),
+            "Rattling matching_comps MUST be empty when surface has zero Rattling comps!"
+        );
+
+        // 5. End-to-end parse_poe2_item -> state_from_parsed sets exact sceptre_base_tier.
+        let pdb = poe2_craft_solver::Poe2Db::empty();
+        for (bt, expected_tier) in [
+            ("Rattling Sceptre", SCEPTRE_TIER_RATTLING),
+            ("Omen Sceptre", SCEPTRE_TIER_META),
+            ("Chronal Sceptre", SCEPTRE_TIER_OFFMETA),
+        ] {
+            let txt = format!(
+                "Item Class: Sceptres\nRarity: Rare\nTest Sceptre\n{bt}\n--------\nSpirit: 178 (augmented)\nQuality: +20% (augmented)\n--------\nItem Level: 82\n--------\n+4 to Level of all Minion Skills\n48% increased Spirit\n+25 to Intelligence"
+            );
+            let parsed = poe2_craft_solver::parse_poe2_item(&txt, &pdb).expect("parse sceptre");
+            let (_, parsed_meta) = poe2_craft_solver::state_from_parsed(&parsed);
+            assert_eq!(
+                parsed_meta.sceptre_base_tier, expected_tier,
+                "{bt} must parse with sceptre_base_tier={expected_tier}"
+            );
+        }
+    }
+
+    #[test]
+    fn gloves_1s_never_borrows_2s_horror_and_high_es_1s_never_collapses_to_zero() {
+        // 1. gloves_int_query_specs MUST include g1_nohorror_es220 for high-ES 1S gloves
+        let specs = gloves_int_query_specs();
+        assert!(
+            specs.iter().any(|s| s.tag == "g1_nohorror_es220"),
+            "gloves_int_query_specs must include g1_nohorror_es220 for finished 1S gloves"
+        );
+
+        let mk_g = |id: &str, socks: u8, horror: bool, es: f64, res: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Gloves {id}"),
+            base_type: "Sirenscale Gloves".into(),
+            ilvl: 81,
+            sockets: socks,
+            ms: 0,
+            has_horror: horror,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: res,
+            fractured: false,
+            crafted: horror,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{socks}S {es:.0} ES"),
+            source_query: "test".into(),
+        };
+
+        // Reproduce the exact stale Gale Grip surface:
+        // - 2S Horror at 240-260 ES = 25d-32d
+        // - 2S non-Horror at 220-260 ES = 6d-9d
+        // - 1S non-Horror truncated at 165-205 ES = 0.03d-0.06d junk (zero 220+ ES 1S comps!)
+        let val_trunc = LiveSurfaceValuator::from_listings(
+            "Gloves (INT)",
+            vec![
+                mk_g("h1", 2, true, 235.0, 60.0, 24.0),
+                mk_g("h2", 2, true, 245.0, 65.0, 27.0),
+                mk_g("h3", 2, true, 255.0, 70.0, 30.0),
+                mk_g("h4", 2, true, 265.0, 75.0, 34.0),
+                mk_g("n2_1", 2, false, 220.0, 60.0, 5.5),
+                mk_g("n2_2", 2, false, 235.0, 75.0, 6.5),
+                mk_g("n2_3", 2, false, 245.0, 85.0, 7.5),
+                mk_g("n2_4", 2, false, 260.0, 95.0, 9.0),
+                mk_g("n1_1", 1, false, 165.0, 10.0, 0.03),
+                mk_g("n1_2", 1, false, 180.0, 20.0, 0.03),
+                mk_g("n1_3", 1, false, 195.0, 30.0, 0.04),
+                mk_g("n1_4", 1, false, 205.0, 40.0, 0.06),
+            ],
+        );
+
+        // Gale Grip: i81 1S Sirenscale Gloves, 237 ES proj, T2 86% ES + T2 +43 Flat | T1 Int + T2 Cold + T1 AtkSpd
+        let meta_1s = ItemMeta {
+            slot_id: SLOT_GLOVES,
+            base_es: 57,
+            ilvl: 81,
+            sockets: 1,
+            actual_sockets: 1,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_gale = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 75, 86, 0),
+            pack_mod(0, FAM_FLAT_ES, 2, 75, 43, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 80, 32, FLG_FRAC),
+            pack_mod(1, FAM_GOOD_RES, 2, 75, 39, 0),
+            pack_mod(1, FAM_ATK_SPEED, 1, 75, 14, 0),
+        ]);
+        let st_gale_horror = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 2, 75, 86, 0),
+            pack_mod(0, FAM_FLAT_ES, 2, 75, 43, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 80, 32, FLG_FRAC),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+            pack_mod(1, FAM_ATK_SPEED, 1, 75, 14, 0),
+        ]);
+
+        let (_, fair_1s) = val_trunc
+            .eval_state_checked(&st_gale, &meta_1s)
+            .expect("high-ES 1S glove covered by 2S non-Horror scales cleanly via one_socket_ratio");
+        let (_, fair_1s_horror) = val_trunc
+            .eval_state_checked(&st_gale_horror, &meta_1s)
+            .expect("1S Horror evaluates off 1S/2S non-Horror, never 2S Horror");
+
+        assert!(
+            fair_1s >= 1.5,
+            "237 ES T1 Int + T1 AtkSpd + T2 Res 1S Gloves must NOT collapse to 0.00d, got {fair_1s:.2}d"
+        );
+        assert!(
+            fair_1s_horror <= fair_1s * 1.30 && fair_1s_horror < 6.0,
+            "1S Horror ({fair_1s_horror:.2}d) must NEVER borrow 25d+ 2S Horror comps (1S non-Horror = {fair_1s:.2}d)!"
+        );
+
+        // Matching comps on 1S Horror must NEVER show 2S Horror comps!
+        let comps_1s_h = val_trunc.matching_comps(&st_gale_horror, &meta_1s, 4);
+        assert!(
+            comps_1s_h.iter().all(|c| !(c.sockets >= 2 && c.has_horror)),
+            "1S Horror matching_comps must NEVER return 2S Horror comps: {comps_1s_h:?}"
+        );
+
+        // When 2S non-Horror is also absent (only 1S truncated junk + 2S Horror), 237 ES 1S MUST return None (GBDT fallback)!
+        let val_only_2s_h = LiveSurfaceValuator::from_listings(
+            "Gloves (INT)",
+            vec![
+                mk_g("h1", 2, true, 235.0, 60.0, 24.0),
+                mk_g("h2", 2, true, 245.0, 65.0, 27.0),
+                mk_g("h3", 2, true, 255.0, 70.0, 30.0),
+                mk_g("h4", 2, true, 265.0, 75.0, 34.0),
+                mk_g("n1_1", 1, false, 165.0, 10.0, 0.03),
+                mk_g("n1_2", 1, false, 180.0, 20.0, 0.03),
+                mk_g("n1_3", 1, false, 195.0, 30.0, 0.04),
+                mk_g("n1_4", 1, false, 205.0, 40.0, 0.06),
+            ],
+        );
+        assert!(
+            val_only_2s_h.eval_state_checked(&st_gale, &meta_1s).is_none(),
+            "237 ES 1S glove above truncated 205 ES 1S stratum with no 2S non-Horror MUST return None (GBDT fallback)"
+        );
+        assert!(
+            val_only_2s_h.eval_state_checked(&st_gale_horror, &meta_1s).is_none(),
+            "1S Horror glove with no 2S non-Horror MUST return None (never borrow 25d+ 2S Horror!)"
+        );
+    }
+
+    #[test]
+    fn dread_caress_greater_exalt_suffix_prep_dominates_dextral_crystallisation_horror() {
+        // Dread Caress: i82 2S Vaal Gloves, P2/3 (T1 94% ES, T4 +91 Life, P3 OPEN) |
+        // S2/3 ([F,T2] +28 Int, T1 18% Rarity, S3 OPEN).
+        // `Omen of Dextral Exaltation + Greater Exalt` fills S3 -> `0-Omen Essence of Horror` ->
+        // `0-Omen Preserved Rib -> Unveil` into P3: saves BOTH Dextral Crystallisation AND Sinistral
+        // Necromancy (~0.60d saved) AND preserves T1 18% Rarity 50% of the time (strictly dominating
+        // `Dextral Crystallisation + Essence of Horror`!).
+        let mk_g = |id: &str, socks: u8, horror: bool, es: f64, res: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Gloves {id}"),
+            base_type: "Vaal Gloves".into(),
+            ilvl: 82,
+            sockets: socks,
+            ms: 0,
+            has_horror: horror,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: res,
+            fractured: false,
+            crafted: horror,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{socks}S {es:.0} ES"),
+            source_query: "test".into(),
+        };
+        let val = LiveSurfaceValuator::from_listings(
+            "Gloves (INT)",
+            vec![
+                // 2S Horror Gloves across 160..300 ES (rising sharply with ES + suffix score)
+                mk_g("h1", 2, true, 165.0, 20.0, 6.0),
+                mk_g("h2", 2, true, 175.0, 65.0, 9.0),
+                mk_g("h3", 2, true, 210.0, 25.0, 12.0),
+                mk_g("h4", 2, true, 225.0, 65.0, 16.0),
+                mk_g("h5", 2, true, 255.0, 30.0, 20.0),
+                mk_g("h6", 2, true, 265.0, 75.0, 26.0),
+                mk_g("h7", 2, true, 290.0, 75.0, 32.0),
+                // 2S non-Horror Gloves
+                mk_g("n1", 2, false, 165.0, 45.0, 3.0),
+                mk_g("n2", 2, false, 195.0, 60.0, 4.5),
+                mk_g("n3", 2, false, 230.0, 65.0, 7.0),
+                mk_g("n4", 2, false, 265.0, 75.0, 10.0),
+            ],
+        );
+
+        let poe2db = poe2_craft_solver::Poe2Db::load_from_str(
+            r#"{
+              "_meta": {"version": "dread-caress-regression"},
+              "Gloves (INT)": {
+                "prefix": [
+                  {"family": "DefencesPercent", "tiers": [
+                    {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Seraphim's"},
+                    {"ilvl": 54, "weight": 2000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Resolute"}
+                  ]},
+                  {"family": "BaseLocalDefences", "tiers": [
+                    {"ilvl": 79, "weight": 1000, "weight_known": true, "str": "+(45—51) to maximum Energy Shield", "name": "Unfaltering"},
+                    {"ilvl": 54, "weight": 2000, "weight_known": true, "str": "+(31—39) to maximum Energy Shield", "name": "Dazzling"}
+                  ]},
+                  {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 54, "weight": 2000, "weight_known": true, "str": "+(80—99) to maximum Life", "name": "Vigorous"}
+                  ]},
+                  {"family": "IncreasedMana", "tiers": [
+                    {"ilvl": 35, "weight": 3000, "weight_known": true, "str": "+(60—79) to maximum Mana", "name": "Cobalt"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "Intelligence", "tiers": [
+                    {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(27—30) to Intelligence", "name": "of the Genius"}
+                  ]},
+                  {"family": "ItemFoundRarity", "tiers": [
+                    {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"}
+                  ]},
+                  {"family": "FireResistance", "tiers": [
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Furnace"}
+                  ]},
+                  {"family": "ColdResistance", "tiers": [
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Yeti"}
+                  ]},
+                  {"family": "StunThreshold", "tiers": [
+                    {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "+(30—49) to Stun Threshold", "name": "of the Oyster"}
+                  ]},
+                  {"family": "LifeRegen", "tiers": [
+                    {"ilvl": 35, "weight": 4000, "weight_known": true, "str": "Regenerate (8—12) Life per second", "name": "of the Hydra"}
+                  ]}
+                ],
+                "desecrated_prefix": [
+                  {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecFlatES", "str": "+(42—48) to maximum Energy Shield", "lord": ""},
+                  {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecHybES", "str": "(38—44)% increased Energy Shield+(20—24) to maximum Life", "lord": ""},
+                  {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecMana", "str": "+(50—65) to maximum Mana", "lord": ""}
+                ],
+                "perfect_essence": [
+                  {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SocketedAugmentEffect", "str": "60% increased effect of Socketed Augments"}
+                ]
+              }
+            }"#,
+        )
+        .expect("parse dread caress db");
+        let pr = poe2_craft_solver::SolverPrices {
+            cpd: 27.5,
+            ex_per_div: 300.0,
+            ..Default::default()
+        }
+        .with_price("Essence of Horror", 17.3)
+            .with_price("Omen of Dextral Crystallisation", 5.2)
+            .with_price("Omen of Sinistral Necromancy", 11.3)
+            .with_price("Omen of Dextral Exaltation", 1.2)
+            .with_price("Greater Exalted Orb", 0.3)
+            .with_price("Preserved Rib", 0.7)
+            .with_price("Omen of Abyssal Echoes", 14.0);
+        let mut engine = poe2_craft_solver::CraftSolverEngine::from_parts(None, poe2db, pr);
+
+        let dread_caress = "\
+Item Class: Gloves
+Rarity: Rare
+Dread Caress
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 120 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Seraphim's\" (Tier: 1) }
+94(92-100)% increased Energy Shield
+{ Prefix Modifier \"Vigorous\" (Tier: 4) }
++91(80-99) to maximum Life
+{ Suffix Modifier \"of the Genius\" (Tier: 2) }
++28(27-30) to Intelligence (fractured)
+{ Suffix Modifier \"of Excavation\" (Tier: 1) }
+18(15-18)% increased Rarity of Items found
+--------
+Fractured Item";
+
+        let rep = engine
+            .solve_item_with_valuator(dread_caress, 3, &val)
+            .expect("solve Dread Caress");
+
+        let exalt_s = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "EXALT_S" && m.action.contains("Greater Exalt"))
+            .expect("Greater Exalt [+SUFFIX] must be ranked on Dread Caress");
+        let horror = rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "ESSENCE_RARE" && m.action.contains("Horror"))
+            .expect("Dextral Crystallisation + Horror must be ranked on Dread Caress");
+
+        assert!(
+            exalt_s.ev_d > horror.ev_d + 0.30,
+            "Greater Exalt [+SUFFIX] ({:.2}d) MUST strictly dominate Dextral Crystallisation + Horror ({:.2}d) on Dread Caress (saves ~0.60d omens + 50% keeps T1 Rarity!)",
+            exalt_s.ev_d,
+            horror.ev_d
+        );
+        assert_eq!(
+            rep.ranked_lines[0].kind, "EXALT_S",
+            "#1 move on Dread Caress MUST be Greater Exalt [+SUFFIX], got: {} ({:.2}d)",
+            rep.ranked_lines[0].action,
+            rep.ranked_lines[0].ev_d
         );
     }
 }

@@ -1599,6 +1599,7 @@ pub mod win {
             s: f32,
         ) {
             let has_odds = ch.hit_miss_line.as_deref().is_some_and(|l| !l.trim().is_empty());
+            let has_snipe = ch.snipe_badge.as_deref().is_some_and(|l| !l.trim().is_empty());
             let has_cliff = ch.cliff_tip.as_deref().is_some_and(|l| !l.trim().is_empty());
             let has_footer = ch.runner_up_name.is_some()
                 || ch.runner_up2_name.is_some()
@@ -1707,6 +1708,7 @@ pub mod win {
             let sub_h = if subline_txt.is_some() { 18.0 * s } else { 0.0 };
             let hero_h = 32.0 * s;
             let pill_h = 28.0 * s;
+            let snipe_extra = if has_snipe { 28.0 * s } else { 0.0 };
             let cliff_extra = if has_cliff { 28.0 * s } else { 0.0 };
             let left_min_h = 12.0 * s
                 + sock_sz
@@ -1719,6 +1721,7 @@ pub mod win {
                 + pill_h
                 + 6.0 * s
                 + pill_h
+                + snipe_extra
                 + cliff_extra
                 + 10.0 * s;
             let body_h = right_content_h.max(left_min_h);
@@ -2394,11 +2397,66 @@ pub mod win {
                     "#f2d596",
                 );
 
+                // Optional Hideout Merchant Snipe Profit Badge (`BUY +XX.Xd (Ask 5d)` / `PASS`)
+                let mut next_extra_y = p2_y + pill_h + 6.0 * s;
+                if let Some(ref sb) = ch.snipe_badge
+                    && !sb.trim().is_empty()
+                {
+                    let sb_h = 22.0 * s;
+                    let sr = D2D_RECT_F {
+                        left: pill_x,
+                        top: next_extra_y,
+                        right: pill_x + pill_w,
+                        bottom: next_extra_y + sb_h,
+                    };
+                    let (bg_hex, bdr_hex, txt_hex) = match ch.snipe_tier.unwrap_or(0) {
+                        1 => ("#0c3322", "#3ee89b", "#9effd2"),
+                        0 => ("#33270d", "#e0a938", "#ffe08a"),
+                        _ => ("#2b1316", "#b84b55", "#f29ca4"),
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(bg_hex, 0.98));
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: sr,
+                            radiusX: 4.5 * s,
+                            radiusY: 4.5 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color(bdr_hex, 0.96));
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: sr,
+                            radiusX: 4.5 * s,
+                            radiusY: 4.5 * s,
+                        },
+                        &self.dynamic_brush,
+                        1.3 * s,
+                        None,
+                    );
+                    let sw: Vec<u16> = sb.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(txt_hex, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &sw,
+                        &self.fmt_hud_badge,
+                        &D2D_RECT_F {
+                            left: sr.left + 4.0 * s,
+                            top: sr.top,
+                            right: sr.right - 4.0 * s,
+                            bottom: sr.bottom,
+                        },
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+                    next_extra_y += sb_h + 6.0 * s;
+                }
+
                 // Optional bright cyan/gold ES Cliff pill under EV/AS-IS pills
                 if let Some(ref tip) = ch.cliff_tip
                     && !tip.trim().is_empty()
                 {
-                    let cy = p2_y + pill_h + 6.0 * s;
+                    let cy = next_extra_y;
                     let ch_h = 22.0 * s;
                     let cr = D2D_RECT_F {
                         left: pill_x,

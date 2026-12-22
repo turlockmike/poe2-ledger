@@ -249,6 +249,12 @@ pub struct CraftHistoryRecord {
     pub live_comps_median_div: Option<f64>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Hideout merchant buyout ask in Divines parsed from `Note: ~b/o ...` / `Note: ~price ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ask_div: Option<f64>,
+    /// Compact ask display label (e.g. `"5d"`, `"80c"`, `"200ex"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ask_label: Option<String>,
     #[serde(default)]
     pub raw_text: String,
 }
@@ -463,6 +469,8 @@ mod tests {
             live_comps_count: 8,
             live_comps_median_div: Some(8.5),
             warnings: vec!["ES hidden behind runes".into()],
+            listed_ask_div: Some(5.0),
+            listed_ask_label: Some("5d".into()),
         };
         assert_eq!(CRAFT_HISTORY_SCHEMA_VERSION, 2);
         assert!(append_history_record(&path, &v2_rec).unwrap());

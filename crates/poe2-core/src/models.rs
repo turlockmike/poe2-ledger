@@ -575,6 +575,16 @@ pub struct HudCraftCard {
     /// `Some(true)` if Omen of Abyssal Echoes is +EV, `Some(false)` if -EV.
     #[serde(default)]
     pub echo_recommended: Option<bool>,
+    /// Hideout merchant buyout ask in Divines parsed from `Note: ~b/o ...` / `Note: ~price ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ask_div: Option<f64>,
+    /// Crisp merchant snipe verdict badge (e.g. `"BUY +19.8d (Ask 5d)"` or `"PASS -3.5d (Ask 9d)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snipe_badge: Option<String>,
+    /// Snipe tier: `Some(1)` = green BUY (`profit >= 2.0d`), `Some(0)` = amber marginal (`0 <= profit < 2.0d`),
+    /// `Some(-1)` = red/muted PASS (`profit < 0.0d`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snipe_tier: Option<i8>,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.

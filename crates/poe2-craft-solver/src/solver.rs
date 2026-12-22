@@ -2779,7 +2779,15 @@ fn prune_dynamic_actions_with_valuator(
         if scored.len() > limit {
             scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
             for &(idx, _) in scored.iter().skip(limit) {
-                keep[idx] = false;
+                let is_horror_anchor = acts[idx].kind == ACT_ESSENCE_RARE
+                    && pools
+                        .caps
+                        .essences
+                        .get(acts[idx].target_idx.max(0) as usize)
+                        .is_some_and(|e| e.fam == FAM_HORROR);
+                if !is_horror_anchor {
+                    keep[idx] = false;
+                }
             }
         }
     }
@@ -4327,6 +4335,49 @@ pub fn run_expectimax_with_valuator(
     let mut trans = Vec::with_capacity(64);
     let mut ranked: Vec<RawRankedLine> = Vec::with_capacity(root_acts.len());
 
+    let (root_p_cnt, root_s_cnt) = root.count_ps();
+    let (root_max_p, root_max_s) = meta.max_ps();
+    let has_root_horror = root_acts.iter().any(|a| {
+        a.kind == ACT_ESSENCE_RARE
+            && pools
+                .caps
+                .essences
+                .get(a.target_idx.max(0) as usize)
+                .is_some_and(|e| e.fam == FAM_HORROR)
+    });
+    let has_root_suffix_essence = root_acts.iter().any(|a| {
+        a.kind == ACT_ESSENCE_RARE
+            && pools
+                .caps
+                .essences
+                .get(a.target_idx.max(0) as usize)
+                .is_some_and(|e| e.side == 1)
+    });
+    let has_root_prefix_essence = root_acts.iter().any(|a| {
+        a.kind == ACT_ESSENCE_RARE
+            && pools
+                .caps
+                .essences
+                .get(a.target_idx.max(0) as usize)
+                .is_some_and(|e| e.side == 0)
+    });
+    // Filling a `2/3` side via Exalt unlocks `0-Omen Perfect/Corrupted Essence` (saving Crystallisation)
+    // AND `0-Omen Desecration -> Unveil` on the opposite open side (saving Necromancy) while giving a
+    // 50% chance to preserve an existing keeper on the filled side. That 3-step continuation
+    // (`Exalt -> 0-Omen Essence -> 0-Omen Bone -> Unveil`) needs 3 post-Exalt plies (`root_next_d = 3`).
+    let is_essence_fill_prep = |act: Action| -> bool {
+        if !root.is_rare() || meta.corrupted || depth < 3 {
+            return false;
+        }
+        (act.kind == ACT_EXALT_S
+            && root_s_cnt == root_max_s.saturating_sub(1)
+            && (has_root_horror || (has_root_suffix_essence && root_p_cnt < root_max_p)))
+            || (act.kind == ACT_EXALT_P
+                && root_p_cnt == root_max_p.saturating_sub(1)
+                && has_root_prefix_essence
+                && root_s_cnt < root_max_s)
+    };
+
     // 2-Pass Iterative Deepening Root Beam for `depth >= 3`:
     // Screen all root actions quickly at `child_d = 1` (2-ply total, warming `eval_cache`, `unveil_cache`,
     // and `memo`), then promote top contenders to full `depth = 3/4` search. Hopeless -3d..-7d
@@ -4466,6 +4517,14 @@ pub fn run_expectimax_with_valuator(
                 }
             }
         }
+        // Always promote cheap side-filling Exalt prep (`2/3` side before `0-Omen Essence -> 0-Omen Bone -> Unveil`)
+        // past Pass-1 screening so `Exalt -> 0-Omen Horror -> 0-Omen Rib -> Unveil` competes fairly against
+        // 2-Omen `Crystallisation + Horror -> Necromancy + Rib -> Unveil`.
+        for (i, &a) in root_acts.iter().enumerate() {
+            if is_essence_fill_prep(a) && !a.grade_perfect {
+                promote_depth[i] = promote_depth[i].max(3);
+            }
+        }
         // Keep competitive Greater vs Perfect Exalt sibling grades at identical depth (zero asymmetric bias),
         // without promoting hopeless -1.5d Perfect Exalts on 0.2d bases.
         let sib_band = (best_screen.max(cur_val) * 0.25).clamp(0.25, 1.0);
@@ -4558,6 +4617,9 @@ pub fn run_expectimax_with_valuator(
         } else if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
             // Magic prep step: give Augment/Transmute fair Rare lookahead alongside direct Regal/Essence
             depth.min(3)
+        } else if is_essence_fill_prep(act) {
+            // Side-fill Exalt prep step (`Exalt -> 0-Omen Essence -> 0-Omen Bone -> Unveil` = 3 post-root plies)
+            3
         } else if depth >= 2 && matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) {
             // 2x Forgemark reveals & fractures both mods immediately; 1 post-reveal ply captures
             // optimal follow-up while staying <5ms and preserving Bellman monotonicity.
@@ -4605,7 +4667,15 @@ pub fn run_expectimax_with_valuator(
         // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
         // Greater vs Perfect Exalt never suffer asymmetric truncation; cap Depth-4 (`root_next_d >= 3`) at 8
         // and wide (>24-bucket) or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
-        let max_root_rec = if (matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1)
+        let essence_prep = is_essence_fill_prep(act);
+        let max_root_rec = if essence_prep && trans.len() <= 48 {
+            // Keep ALL 1-mod Exalt buckets at full `root_next_d = 3` so tail buckets never drop to
+            // `d = 1` (which would skip `0-Omen Bone -> Unveil` and lose ~2d of true EV!). Memoized
+            // post-Essence states collapse across outcomes so this stays fast (<15ms).
+            trans.len()
+        } else if essence_prep {
+            24usize
+        } else if (matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1)
             || root_next_d >= 3
         {
             6usize
@@ -4632,11 +4702,16 @@ pub fn run_expectimax_with_valuator(
             trans.len()
         };
         if trans.len() > max_root_rec {
-            trans.sort_by(|a, b| {
-                state_chase_priority(&b.1)
-                    .cmp(&state_chase_priority(&a.1))
-                    .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
-            });
+            if essence_prep {
+                // Preserve highest-probability buckets first (including dead filler) so EV is unbiased
+                trans.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+            } else {
+                trans.sort_by(|a, b| {
+                    state_chase_priority(&b.1)
+                        .cmp(&state_chase_priority(&a.1))
+                        .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+                });
+            }
         }
         let mut ev = -act.cost_d;
         let mut chaos_pvs: Vec<(f64, f64)> = if act.kind == ACT_CHAOS_1C {

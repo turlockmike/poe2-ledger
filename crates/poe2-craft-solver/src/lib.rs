@@ -32,8 +32,9 @@ pub use gbdt::{
 };
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
-    build_item_warnings_with_val, build_visual_plan, format_target_slot_1based, parse_poe2_item,
-    resolve_slot_key, slot_id_matches_target, state_from_parsed,
+    build_item_warnings_with_val, build_visual_plan, buyout_note_to_div, format_buyout_compact,
+    format_target_slot_1based, parse_buyout_note, parse_poe2_item, resolve_slot_key,
+    slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
@@ -53,11 +54,12 @@ pub use state::{
     CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FeaturizeMode,
     FinishingCost, GREATER_IRON_RUNE_HORROR_PCT, GREATER_IRON_RUNE_PCT, GbdtValuator, ItemMeta,
     LeafValuator, ModToken, PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, RARITY_MAGIC,
-    RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE, build_feature_vec, build_feature_vec_into,
-    build_feature_vec_with_mode, build_full_feature_vec, compute_finishing_cost, eval_gbdt,
-    eval_state_quantiles, family_name_to_id, iron_rune_pct_per_socket, is_attack_weapon_slot,
-    mod_dead_priority, mod_is_good_for_slot, projected_defences, projected_es,
-    quality_currency_for_slot, slot_category, slot_id_to_short, slot_key_to_id, slot_key_to_short,
+    RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE, SCEPTRE_TIER_META, SCEPTRE_TIER_OFFMETA,
+    SCEPTRE_TIER_RATTLING, build_feature_vec, build_feature_vec_into, build_feature_vec_with_mode,
+    build_full_feature_vec, compute_finishing_cost, eval_gbdt, eval_state_quantiles,
+    family_name_to_id, iron_rune_pct_per_socket, is_attack_weapon_slot, mod_dead_priority,
+    mod_is_good_for_slot, projected_defences, projected_es, quality_currency_for_slot,
+    sceptre_base_tier_from_name, slot_category, slot_id_to_short, slot_key_to_id, slot_key_to_short,
     slot_max_ps, slot_short_to_id,
 };
 
@@ -360,6 +362,12 @@ pub struct SolveReport {
     pub eval_attribution: Vec<PriceAttr>,
     pub ranked_lines: Vec<RankedMove>,
     pub mdp: Option<MdpSummary>,
+    /// Hideout merchant buyout ask in Divines parsed from `Note: ~b/o ...` / `Note: ~price ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ask_div: Option<f64>,
+    /// Compact ask display label (e.g. `"5d"`, `"80c"`, `"200ex"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_ask_label: Option<String>,
 }
 
 /// High-level crafting solver engine holding GBDT weights, `poe2db` mod pools, and currency rates.
@@ -882,6 +890,19 @@ impl CraftSolverEngine {
             )
         };
 
+        let (listed_ask_div, listed_ask_label) = match parsed.note_buyout.as_ref() {
+            Some((amt, cur)) => {
+                if let Some(ask_d) =
+                    buyout_note_to_div(*amt, cur, self.prices.cpd, self.prices.ex_per_div)
+                {
+                    (Some(ask_d), Some(format_buyout_compact(*amt, cur, ask_d)))
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        };
+
         Ok(SolveReport {
             engine: exp.engine,
             item: item_title,
@@ -919,6 +940,8 @@ impl CraftSolverEngine {
             eval_attribution,
             ranked_lines,
             mdp,
+            listed_ask_div,
+            listed_ask_label,
         })
     }
 }

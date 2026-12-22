@@ -105,6 +105,29 @@ pub const SLOT_MACE: u8 = 17;
 pub const SLOT_SHIELD: u8 = 18;
 pub const SLOT_JEWEL: u8 = 19;
 
+/// Sceptre implicit-skill base tier (PoE2 1.0):
+/// - `2`: `Rattling Sceptre` (`Skeletal Warrior` implicit — BiS top tier)
+/// - `1`: `Omen` / `Stoic` / `Clasped` Sceptre (meta aura implicits)
+/// - `0`: Off-meta Sceptre bases (`Shrine`, `Wrath`, `Chronal`, etc.)
+pub const SCEPTRE_TIER_OFFMETA: u8 = 0;
+pub const SCEPTRE_TIER_META: u8 = 1;
+pub const SCEPTRE_TIER_RATTLING: u8 = 2;
+
+/// Classify a Sceptre base-type name (stripping `"Exceptional "` / `"Superior "` prefixes)
+/// into its PoE2 1.0 implicit-skill market tier (`2` = Rattling, `1` = Omen/Stoic/Clasped, `0` = Off-Meta).
+#[inline]
+pub fn sceptre_base_tier_from_name(base_type: &str) -> u8 {
+    let clean = crate::base_items::strip_base_prefixes(base_type);
+    let low = clean.trim().to_ascii_lowercase();
+    if low.contains("rattling") {
+        SCEPTRE_TIER_RATTLING
+    } else if low.contains("omen") || low.contains("stoic") || low.contains("clasped") {
+        SCEPTRE_TIER_META
+    } else {
+        SCEPTRE_TIER_OFFMETA
+    }
+}
+
 // Slot categories controlling legal PoE2 1.0 Forgemarks / Bloodvials / Desecration / Mod Caps
 pub const CAT_ARMOUR: u8 = 0;
 pub const CAT_JEWELLERY: u8 = 1;
@@ -1277,6 +1300,9 @@ pub struct ItemMeta {
     /// Optional explicit Suffix cap override (`0` = use `slot_max_ps`; e.g. `2` for `-1 Suffix Modifier allowed`).
     #[serde(default)]
     pub max_s_override: u8,
+    /// PoE2 1.0 Sceptre implicit-skill base tier (`2` = Rattling, `1` = Omen/Stoic/Clasped, `0` = Off-Meta / non-Sceptre).
+    #[serde(default)]
+    pub sceptre_base_tier: u8,
 }
 
 impl ItemMeta {

@@ -353,9 +353,27 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
         } else {
             format!(" | {}/d{}", rec.engine, rec.depth)
         };
+        let ask_bit = if let Some(ask_d) = rec.listed_ask_div {
+            let profit = rec.top_ev_div - ask_d;
+            let ask_lbl = rec
+                .listed_ask_label
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| fmt_div(ask_d));
+            if profit >= 2.0 {
+                format!(" | BUY +{profit:.1}d (Ask {ask_lbl})")
+            } else if profit >= 0.0 {
+                format!(" | EVEN +{profit:.1}d (Ask {ask_lbl})")
+            } else {
+                format!(" | PASS {profit:+.1}d (Ask {ask_lbl})")
+            }
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "  #1 {act}{tgt} | Sell {:.2}d | EV {:.2}d | Net {:+.2}d | Cost {:.2}d{surf_bit}",
+            "  #1 {act}{tgt} | Sell {:.2}d | EV {:.2}d | Net {:+.2}d | Cost {:.2}d{ask_bit}{surf_bit}",
             rec.sell_div, rec.top_ev_div, rec.top_net_div, rec.top_cost_div
         );
         if rec.alternatives.len() > 1 {
@@ -793,6 +811,58 @@ Item Level: 82";
         assert!(
             table.contains("dps") && !table.contains("ES 495"),
             "history table should label attack weapon DPS cleanly, got:\n{table}"
+        );
+    }
+
+    #[test]
+    fn note_buyout_parses_div_chaos_exalt_and_formats_last_brief() {
+        use poe2_craft_solver::{
+            Poe2Db, buyout_note_to_div, format_buyout_compact, parse_buyout_note, parse_poe2_item,
+        };
+
+        assert_eq!(
+            parse_buyout_note("Note: ~b/o 5 divine"),
+            Some((5.0, "divine".to_string()))
+        );
+        assert_eq!(
+            parse_buyout_note("Note: ~price 80 chaos"),
+            Some((80.0, "chaos".to_string()))
+        );
+        assert_eq!(
+            parse_buyout_note("Note: ~b/o 200 exalted"),
+            Some((200.0, "exalted".to_string()))
+        );
+        assert_eq!(
+            parse_buyout_note("Note: ~b/o 1/2 divine"),
+            Some((0.5, "divine".to_string()))
+        );
+        assert_eq!(buyout_note_to_div(5.0, "divine", 25.0, 250.0), Some(5.0));
+        assert_eq!(buyout_note_to_div(75.0, "chaos", 25.0, 250.0), Some(3.0));
+        assert_eq!(buyout_note_to_div(250.0, "exalted", 25.0, 250.0), Some(1.0));
+        assert_eq!(format_buyout_compact(5.0, "divine", 5.0), "5d");
+        assert_eq!(format_buyout_compact(80.0, "chaos", 3.2), "80c");
+        assert_eq!(format_buyout_compact(200.0, "exalted", 0.8), "200ex");
+
+        let raw = "Item Class: Gloves\nRarity: Rare\nGale Grip\nSirenscale Gloves\n--------\nEnergy Shield: 200 (augmented)\nSockets: S S\n--------\nItem Level: 81\n--------\n+32 to Intelligence\n--------\nNote: ~b/o 5 divine";
+        let parsed = parse_poe2_item(raw, &Poe2Db::empty()).expect("parse merchant item");
+        assert_eq!(parsed.note_buyout, Some((5.0, "divine".to_string())));
+
+        let mut buy_rec = sample_record("2026-12-22T18:00:00Z", "Snipe Boot", "Sekhema Sandals", 12.0, 24.8, false);
+        buy_rec.listed_ask_div = Some(5.0);
+        buy_rec.listed_ask_label = Some("5d".into());
+
+        let mut pass_rec = sample_record("2026-12-22T18:01:00Z", "Overpriced Boot", "Sekhema Sandals", 5.5, 5.5, false);
+        pass_rec.listed_ask_div = Some(9.0);
+        pass_rec.listed_ask_label = Some("9d".into());
+
+        let brief = format_last_brief(&[buy_rec, pass_rec]);
+        assert!(
+            brief.contains("BUY +19.8d (Ask 5d)"),
+            "pcb last brief must display BUY snipe profit badge, got:\n{brief}"
+        );
+        assert!(
+            brief.contains("PASS -3.5d (Ask 9d)"),
+            "pcb last brief must display PASS badge when ask exceeds EV, got:\n{brief}"
         );
     }
 }

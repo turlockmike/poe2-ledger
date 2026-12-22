@@ -230,6 +230,9 @@ pub struct ParsedItem {
     pub dynamic_mod_entries: Vec<(i8, u16, f32)>,
     #[serde(default)]
     pub slot_n_features: u16,
+    /// Parsed hideout merchant buyout note `(amount, canonical_currency)` from `Note: ~b/o ...` / `Note: ~price ...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_buyout: Option<(f64, String)>,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -269,8 +272,102 @@ impl Default for ParsedItem {
             dynamic_mods: Vec::new(),
             dynamic_mod_entries: Vec::new(),
             slot_n_features: crate::gbdt::N_BASE_FEATURES as u16,
+            note_buyout: None,
             mods: Vec::new(),
         }
+    }
+}
+
+/// Parse a PoE2 merchant / stash buyout note line such as:
+/// - `Note: ~b/o 5 divine`
+/// - `Note: ~price 80 chaos`
+/// - `Note: ~b/o 200 exalted`
+/// - `Note: ~b/o 1/2 divine`
+///
+/// Returns `Some((amount, canonical_currency))` where `canonical_currency` is one of
+/// `"divine"`, `"chaos"`, `"exalted"`, `"annul"`, `"mirror"`, or the lowercased currency token.
+pub fn parse_buyout_note(line: &str) -> Option<(f64, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("Note:")
+        .or_else(|| trimmed.strip_prefix("note:"))?
+        .trim();
+    let low = rest.to_ascii_lowercase();
+    let after_tag = low
+        .strip_prefix("~b/o")
+        .or_else(|| low.strip_prefix("~price"))
+        .or_else(|| low.strip_prefix("~exact"))?;
+    let mut parts = after_tag.split_whitespace();
+    let amt_tok = parts.next()?;
+    let cur_tok = parts.next()?;
+    let amount = if let Some((num_s, den_s)) = amt_tok.split_once('/') {
+        let num: f64 = num_s.parse().ok()?;
+        let den: f64 = den_s.parse().ok()?;
+        if den.abs() < 1e-9 {
+            return None;
+        }
+        num / den
+    } else {
+        amt_tok.parse::<f64>().ok()?
+    };
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    let cur_clean = cur_tok.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+    let canon = match cur_clean {
+        "divine" | "divines" | "div" | "d" => "divine",
+        "chaos" | "c" => "chaos",
+        "exalted" | "exalt" | "exalts" | "exa" | "ex" => "exalted",
+        "annul" | "annulment" | "annuls" => "annul",
+        "mirror" | "mirrors" | "mir" => "mirror",
+        other if !other.is_empty() => other,
+        _ => return None,
+    };
+    Some((amount, canon.to_string()))
+}
+
+/// Convert a parsed merchant buyout note `(amount, currency)` into Divine Orbs using live
+/// `chaos_per_div` and `ex_per_div` rates (zero hardcoded currency rates).
+pub fn buyout_note_to_div(
+    amount: f64,
+    currency: &str,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+) -> Option<f64> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    let div = match currency.trim().to_ascii_lowercase().as_str() {
+        "divine" | "divines" | "div" | "d" => amount,
+        "chaos" | "c" if chaos_per_div.is_finite() && chaos_per_div > 0.0 => amount / chaos_per_div,
+        "exalted" | "exalt" | "exalts" | "exa" | "ex"
+            if ex_per_div.is_finite() && ex_per_div > 0.0 =>
+        {
+            amount / ex_per_div
+        }
+        _ => return None,
+    };
+    if div.is_finite() && div > 0.0 {
+        Some((div * 100.0).round() * 0.01)
+    } else {
+        None
+    }
+}
+
+/// Compact display label for a merchant ask (e.g. `"5d"`, `"80c"`, `"200ex"`, `"1.5d"`).
+pub fn format_buyout_compact(amount: f64, currency: &str, ask_div: f64) -> String {
+    let fmt_amt = |v: f64| -> String {
+        if (v - v.round()).abs() < 0.01 {
+            format!("{}", v.round() as i64)
+        } else {
+            format!("{v:.1}")
+        }
+    };
+    match currency.trim().to_ascii_lowercase().as_str() {
+        "divine" | "divines" | "div" | "d" => format!("{}d", fmt_amt(amount)),
+        "chaos" | "c" => format!("{}c", fmt_amt(amount)),
+        "exalted" | "exalt" | "exalts" | "exa" | "ex" => format!("{}ex", fmt_amt(amount)),
+        _ => format!("{ask_div:.1}d"),
     }
 }
 
@@ -2570,6 +2667,10 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             }
         } else if ln == "Fractured Item" {
             it.fractured_item = true;
+        } else if ln.starts_with("Note:") || ln.starts_with("note:") {
+            if let Some(bo) = parse_buyout_note(ln) {
+                it.note_buyout = Some(bo);
+            }
         } else if ln.to_ascii_lowercase().contains("(rune)") {
             let low = ln.to_ascii_lowercase();
             if !low.starts_with("bonded:") {
@@ -4044,6 +4145,11 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         actual_rune_es_inc: it.rune_es_inc,
         max_p_override,
         max_s_override,
+        sceptre_base_tier: if slot_id == SLOT_SCEPTRE {
+            sceptre_base_tier_from_name(bt_trimmed)
+        } else {
+            0
+        },
     };
     (state, meta)
 }

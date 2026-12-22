@@ -590,6 +590,8 @@ pub fn build_history_record_v2(
         live_comps_count: telem.live_comps_count,
         live_comps_median_div: telem.live_comps_median_div,
         warnings: report.warnings.clone(),
+        listed_ask_div: report.listed_ask_div,
+        listed_ask_label: report.listed_ask_label.clone(),
         raw_text: raw_text.to_string(),
     }
 }

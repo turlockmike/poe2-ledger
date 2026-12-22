@@ -3345,6 +3345,24 @@ fn build_craft_solver_hud_card_with_meta(
     let ev_str = fmt_hud_craft_val(ev_d, cpd);
     let cost_str = fmt_hud_craft_val(cost_d, cpd);
 
+    let (listed_ask_div, snipe_badge, snipe_tier) = if let Some(ask_d) = report.listed_ask_div {
+        let profit = ev_d - ask_d;
+        let ask_lbl = report
+            .listed_ask_label
+            .clone()
+            .unwrap_or_else(|| fmt_hud_craft_val(ask_d, cpd));
+        let (badge, tier) = if profit >= 2.0 {
+            (format!("BUY +{profit:.1}d (Ask {ask_lbl})"), 1i8)
+        } else if profit >= 0.0 {
+            (format!("EVEN +{profit:.1}d (Ask {ask_lbl})"), 0i8)
+        } else {
+            (format!("PASS {profit:+.1}d (Ask {ask_lbl})"), -1i8)
+        };
+        (Some(ask_d), Some(badge), Some(tier))
+    } else {
+        (None, None, None)
+    };
+
     let p_filled = report
         .visual_slots
         .prefixes
@@ -3602,6 +3620,9 @@ fn build_craft_solver_hud_card_with_meta(
         rarity,
         echo_callout,
         echo_recommended,
+        listed_ask_div,
+        snipe_badge,
+        snipe_tier,
     };
 
     poe2_core::models::HudUpgradeCard {
@@ -4058,6 +4079,8 @@ mod tests {
             eval_attribution: Vec::new(),
             ranked_lines: vec![m1, m2, m3],
             mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
         };
         let card = build_craft_solver_hud_card(&rep, 22.0, 500, 500);
         let ch = card.craft_hud.expect("craft_hud present");
@@ -4152,6 +4175,8 @@ mod tests {
             eval_attribution: Vec::new(),
             ranked_lines: Vec::new(),
             mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
         };
 
         // 1. Stacked 2x Forgemark highlights BOTH P2 & P3 rows + 1-indexed subline + strips "2x " for icon
@@ -4288,6 +4313,43 @@ mod tests {
             .collect();
         // S1 is fractured, S2 is unfractured, S3 is empty -> only S2 is a random candidate!
         assert_eq!(rand_cands, vec!["S2"]);
+
+        // 5. Hideout merchant Note: ~b/o snipe profit badge (BUY green / PASS red)
+        let mut rep_buy = base_report();
+        rep_buy.listed_ask_div = Some(5.0);
+        rep_buy.listed_ask_label = Some("5d".into());
+        rep_buy.ranked_lines.push(poe2_craft_solver::RankedMove {
+            action: "Essence of Horror".into(),
+            short_name: "Horror".into(),
+            kind: "HORROR".into(),
+            badge: "CRAFT".into(),
+            cost_d: 0.4,
+            ev_d: 24.8,
+            floor_ev_d: None,
+            gain_d: 14.8,
+            exp_total_spend_d: None,
+            std_d: None,
+            target_slot_id: "S3".into(),
+            target_mod_text: "Open Suffix".into(),
+            target_mode: "add".into(),
+            next_step_short: String::new(),
+            outcomes: Vec::new(),
+        });
+        let ch_buy = build_craft_solver_hud_card(&rep_buy, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert_eq!(ch_buy.snipe_badge.as_deref(), Some("BUY +19.8d (Ask 5d)"));
+        assert_eq!(ch_buy.snipe_tier, Some(1));
+
+        let mut rep_pass = base_report();
+        rep_pass.current_value_d = 5.5;
+        rep_pass.listed_ask_div = Some(9.0);
+        rep_pass.listed_ask_label = Some("9d".into());
+        let ch_pass = build_craft_solver_hud_card(&rep_pass, 22.0, 100, 100)
+            .craft_hud
+            .unwrap();
+        assert_eq!(ch_pass.snipe_badge.as_deref(), Some("PASS -3.5d (Ask 9d)"));
+        assert_eq!(ch_pass.snipe_tier, Some(-1));
     }
 
     #[test]
