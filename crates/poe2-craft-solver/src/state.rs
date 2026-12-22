@@ -66,6 +66,7 @@ pub const FAM_LORD_AMANAMU_VEIL: u8 = 56; // Omen of the Liege (Amanamu) Desecra
 pub const FAM_LORD_KURGAL_VEIL: u8 = 57; // Omen of the Blackblooded (Kurgal) Desecration Veil
 pub const FAM_HYB_ES_FLAT: u8 = 58; // BaseLocalDefencesAndDefencePercent (+Flat ES & +% increased ES on Body Armour)
 pub const FAM_ALL_RES: u8 = 59; // +X% to all Elemental Resistances (distinct from single Ele Res; ineligible for Void Flux)
+pub const FAM_CRAFTED_CHASE: u8 = 60; // Non-Horror chase crafted mods (Minions' Strikes have Melee Splash, +20% max Quality, Staff +1 crafted)
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -444,6 +445,7 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "PctAREV" => FAM_PCT_AR_EV,
         "PctAREVES" => FAM_PCT_AR_EV_ES,
         "ESRecharge" => FAM_ES_RECHARGE,
+        "CraftedChase" => FAM_CRAFTED_CHASE,
         _ => return None,
     })
 }
@@ -529,7 +531,7 @@ pub const fn mod_is_good(m: u64) -> bool {
     let f = mod_fam(m);
     let t = mod_tier(m);
     if mod_side(m) == 0 {
-        if f == FAM_HORROR || f == FAM_ELDRA_S || f == FAM_DESEC_CB {
+        if f == FAM_HORROR || f == FAM_CRAFTED_CHASE || f == FAM_ELDRA_S || f == FAM_DESEC_CB {
             return true;
         }
         if f == FAM_MS && ((t > 0 && t <= 3) || mod_val(m) >= 25) {
@@ -561,6 +563,9 @@ pub const fn mod_is_good(m: u64) -> bool {
     if f == FAM_ES_RECHARGE {
         return (t > 0 && t <= 3) || mod_val(m) >= 18;
     }
+    if f == FAM_CRAFTED_CHASE {
+        return true;
+    }
     false
 }
 
@@ -571,6 +576,7 @@ pub const fn is_chase_family(fam: u8) -> bool {
     matches!(
         fam,
         FAM_HORROR
+            | FAM_CRAFTED_CHASE
             | FAM_MINION
             | FAM_MS
             | FAM_SPELL_LVL
@@ -1020,6 +1026,18 @@ impl CraftState {
         false
     }
 
+    /// True if the item carries a non-Horror chase crafted modifier (`Minions' Strikes have Melee
+    /// Splash`, `+20% to maximum Quality`, or Staff `+1 additional Crafted Modifier`).
+    #[inline]
+    pub fn has_crafted_chase(&self) -> bool {
+        for i in 0..(self.len as usize) {
+            if mod_fam(self.mods[i]) == FAM_CRAFTED_CHASE {
+                return true;
+            }
+        }
+        false
+    }
+
     #[inline]
     pub fn is_chaos_cont(&self) -> bool {
         self.len == 1 && mod_fam(self.mods[0]) == FAM_CHAOS_CONT
@@ -1056,6 +1074,7 @@ impl CraftState {
                 if matches!(
                     fam,
                     FAM_HORROR
+                        | FAM_CRAFTED_CHASE
                         | FAM_MINION
                         | FAM_CHARM_SLOTS
                         | FAM_SPELL_LVL
@@ -1325,6 +1344,19 @@ pub struct ItemMeta {
     /// `LifeRegeneration`, `FireResistance`) without enlarging `CraftState` or memo keys.
     #[serde(default)]
     pub root_mod_fam_hashes: [(u64, u64); 6],
+    /// Root explicit modifier `(packed_mod_u64, unscaled_minion_score)` pairs (up to 6) for
+    /// Belts/Rings/Amulets (Minion Life, Minion AoE, Offering Duration, Minion Crit Chance/Multi,
+    /// Minion All Ele Res, Minion Damage, Melee Splash). Preserves full unscaled Minion signal for
+    /// LiveSurface stratification & valuation without disturbing GBDT `x[0..31]` training parity,
+    /// and automatically drops any removed mod's contribution during Expectimax rollouts.
+    #[serde(default)]
+    pub root_mod_minion_scores: [(u64, f32); 6],
+    /// True when the root item carries `Minions' Strikes have Melee Splash` (distinct from Essence of Horror).
+    #[serde(default)]
+    pub has_melee_splash: bool,
+    /// Belt Flask/Charm utility score (Flask Life/Mana recovery, Flask charges gained/used, Charm duration).
+    #[serde(default)]
+    pub flask_util_score: f32,
 }
 
 impl ItemMeta {
@@ -1349,6 +1381,29 @@ impl ItemMeta {
     #[inline]
     pub fn canonical_slot_key(&self) -> Option<&'static str> {
         canonical_idx_to_slot_key(self.slot_key_idx)
+    }
+
+    /// True if `tok` is a good crafting modifier for this item, including root Minion modifiers
+    /// (Minion Max Life, Minion AoE, Offering Duration, Minion All Ele Res, Minion Crit, Melee Splash)
+    /// tracked in `root_mod_minion_scores`.
+    #[inline]
+    pub fn is_good_mod(&self, tok: u64) -> bool {
+        if mod_is_good_for_slot(tok, self.slot_id) {
+            return true;
+        }
+        let s = mod_side(tok);
+        let f = mod_fam(tok);
+        let v = mod_val(tok);
+        let t = mod_tier(tok);
+        self.root_mod_minion_scores.iter().any(|&(rt, sc)| {
+            sc > 0.0
+                && rt != 0
+                && (rt == tok
+                    || (mod_side(rt) == s
+                        && mod_fam(rt) == f
+                        && mod_val(rt) == v
+                        && mod_tier(rt) == t))
+        })
     }
 }
 
@@ -1616,6 +1671,7 @@ pub fn build_feature_vec_into(
     }
 
     let has_horror = st.has_horror()
+        || st.has_crafted_chase()
         || meta.is_breach_ring
         || (meta.slot_id == SLOT_RING && meta.quality >= 40)
         || meta.extra_bonus[25] > 0.0;

@@ -1,48 +1,39 @@
-//! Stash / Ledger tab for `PoE2 Crafting Bench` (`gpui 0.2.2`).
+//! Native GPUI (`gpui 0.2.2`) **Stash** tab for `PoE2 Crafting Bench`.
 //!
-//! Extracted from `gpui_app.rs` — owns Stash Value Over Time spline card,
-//! Value Breakdown donut card, Snapshot Details table, filters, and rows.
+//! Streamlined 2-part layout:
+//! - Compact top Net Worth card (`347 div  ▲ +22 today` + `[24h] [7d] [All]` smooth 140px spline).
+//! - Clean 2-column body: Left (`220px`) clickable Tab Breakdown list with div totals & % bar |
+//!   Right `/ Search` + `Stash Contents` table (`Item` · `Tab` · `Qty` · `Total` + persisted
+//!   `"N hidden · show"` toggle backed by `settings.hide_muted_stash`).
 
 #![cfg(windows)]
 
 use crate::gpui_app::{
-    AMBER, BORDER, CARD_2, DIM, GOLD, GOLD_HI, GREEN, LedgerApp, MUTED, RECESS_BG, RED, TEXT,
-    TEXT_SOFT, card_heading, col_sort_btn, poe_btn, poe_card, poe_seg, resolve_tier_index,
-    seg_btn, status_pill, tier_filter_pill,
+    AMBER, BORDER, CARD_2, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, LedgerApp, MUTED, RECESS_BG, RED,
+    TEXT, TEXT_SOFT, col_sort_btn, poe_btn, poe_card, poe_seg, resolve_tier_index, seg_btn,
 };
 use crate::gpui_charts::{
-    DonutSlice, SplinePoint, build_donut_slices, build_uniform_x_ticks, donut_hit_slice,
-    render_donut_ring_chart, render_eye_icon, render_spline_area_chart, spline_hit_index,
+    SplinePoint, build_uniform_x_ticks, render_eye_icon, render_spline_area_chart_with_height,
+    spline_hit_index,
 };
-use crate::theme_presets::{
-    DONUT_PALETTE, fmt_comma_int, fmt_div, fmt_div_signed, fmt_qty, parse_hex_u32,
-};
+use crate::theme_presets::{DONUT_PALETTE, fmt_div, fmt_div_signed, fmt_qty, parse_hex_u32};
 use chrono::{Duration as ChronoDuration, Local, Utc};
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Window,
-    div, prelude::*, px, rgb, rgba,
+    Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, Window, div, prelude::*,
+    px, relative, rgb, rgba,
 };
 use poe2_core::state::{HudTier, PricedItemCount};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// Strict shared column widths for Snapshot Details (header == every row)
-const COL_STASH_W: f32 = 152.0;
+const COL_TAB_W: f32 = 132.0;
 const COL_QTY_W: f32 = 76.0;
-const COL_UNIT_W: f32 = 108.0;
-const COL_TOTAL_W: f32 = 120.0;
-const COL_MUTE_W: f32 = 46.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StashViewMode {
-    List,
-    Stashes,
-}
+const COL_TOTAL_W: f32 = 138.0;
+const COL_MUTE_W: f32 = 38.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StashSortCol {
     Total,
-    Unit,
     Qty,
     Name,
     Stash,
@@ -50,10 +41,9 @@ pub(crate) enum StashSortCol {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChartRange {
-    All,
     Day,
-    SixHours,
-    OneHour,
+    Week,
+    All,
 }
 
 impl LedgerApp {
@@ -63,9 +53,8 @@ impl LedgerApp {
             self.snap.state.stash.iter().collect();
         tabs_sorted.sort_by(|a, b| b.1.total_div.total_cmp(&a.1.total_div));
 
-        // Assign stable PoE2 muted jewel color per non-empty tab
         let mut tab_colors: HashMap<String, u32> = HashMap::new();
-        let mut donut_input: Vec<(String, f64, u32)> = Vec::new();
+        let mut tab_totals: Vec<(String, f64, u32)> = Vec::new();
         let mut all_rows: Vec<(String, PricedItemCount)> = Vec::new();
         let mut grand_unmuted_div = 0.0f64;
 
@@ -73,7 +62,10 @@ impl LedgerApp {
         for (kind, tab_state) in &tabs_sorted {
             let mut t_unmuted = 0.0f64;
             for item in &tab_state.items {
-                if !self.muted_items.contains(&((*kind).clone(), item.name.clone())) {
+                if !self
+                    .muted_items
+                    .contains(&((*kind).clone(), item.name.clone()))
+                {
                     t_unmuted += item.total_div;
                 }
                 all_rows.push(((*kind).clone(), item.clone()));
@@ -81,40 +73,47 @@ impl LedgerApp {
             grand_unmuted_div += t_unmuted;
             let col = DONUT_PALETTE[color_idx % DONUT_PALETTE.len()];
             tab_colors.insert((*kind).clone(), col);
-            if t_unmuted > 1e-6 {
-                donut_input.push(((*kind).clone(), t_unmuted, col));
+            if t_unmuted > 1e-6 || !tab_state.items.is_empty() {
+                tab_totals.push(((*kind).clone(), t_unmuted, col));
                 color_idx += 1;
             }
         }
-        let slices = build_donut_slices(&donut_input);
 
-        // 1. Top 2-column chart grid (1.06fr Spline | 0.94fr Donut)
-        let spline_card = self.render_spline_card(grand_unmuted_div, cx);
-        let donut_card = self.render_donut_card(slices, grand_unmuted_div, cx);
-        let top_grid = div()
-            .flex()
-            .gap(px(16.0))
-            .child(div().flex_grow().min_w_0().w(px(540.0)).child(spline_card))
-            .child(div().flex_grow().min_w_0().w(px(480.0)).child(donut_card));
+        // 1. Compact Net Worth + 140px area spline
+        let net_worth_card = self.render_net_worth_bar(grand_unmuted_div, cx);
 
-        // 2. Snapshot Details table
-        let details_card = self.render_snapshot_details(all_rows, &tab_colors, &tiers, window, cx);
+        // 2. Clean 2-column body: Left (220px) Tab Breakdown | Right Stash Contents table
+        let left_tabs = self.render_tab_breakdown_list(&tab_totals, grand_unmuted_div, cx);
+        let right_table = self.render_stash_contents(all_rows, &tab_colors, &tiers, window, cx);
 
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .child(top_grid)
-            .child(details_card)
+            .gap(px(12.0))
+            .child(net_worth_card)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(14.0))
+                    .child(left_tabs)
+                    .child(div().flex_1().min_w_0().child(right_table)),
+            )
     }
 
-    fn render_spline_card(&self, current_total: f64, cx: &mut Context<Self>) -> Div {
+    fn render_net_worth_bar(&self, current_total: f64, cx: &mut Context<Self>) -> Div {
         let now = Utc::now();
         let cutoff = match self.chart_range {
-            ChartRange::All => None,
             ChartRange::Day => Some(now - ChronoDuration::hours(24)),
-            ChartRange::SixHours => Some(now - ChronoDuration::hours(6)),
-            ChartRange::OneHour => Some(now - ChronoDuration::hours(1)),
+            ChartRange::Week => Some(now - ChronoDuration::days(7)),
+            ChartRange::All => None,
+        };
+        let range_word = match self.chart_range {
+            ChartRange::Day => "today",
+            ChartRange::Week => "7d",
+            ChartRange::All => "all time",
         };
 
         let raw_pts: Vec<(chrono::DateTime<Utc>, f64)> = self
@@ -126,116 +125,73 @@ impl LedgerApp {
             .collect();
 
         let (spline_pts, x_ticks) = build_spline_points_and_ticks(&raw_pts, self.chart_range);
-        let (delta_div, delta_pct) = if raw_pts.len() >= 2 {
-            let first = raw_pts.first().unwrap().1;
-            let last = raw_pts.last().unwrap().1;
-            let d = last - first;
-            let pct = if first.abs() > 1e-6 {
-                (d / first) * 100.0
-            } else {
-                0.0
-            };
-            (Some(d), Some(pct))
+        let delta_div = if raw_pts.len() >= 2 {
+            Some(raw_pts.last().unwrap().1 - raw_pts.first().unwrap().1)
         } else {
-            (None, None)
-        };
-
-        let ex_equiv = if self.snap.ex_per_div > 0.0 {
-            format!(
-                "≈ {} ex",
-                fmt_comma_int((current_total * self.snap.ex_per_div).round() as i64)
-            )
-        } else {
-            String::new()
+            None
         };
 
         let ranges = [
-            (ChartRange::All, "All"),
             (ChartRange::Day, "24h"),
-            (ChartRange::SixHours, "6h"),
-            (ChartRange::OneHour, "1h"),
+            (ChartRange::Week, "7d"),
+            (ChartRange::All, "All"),
         ];
 
         let pts_for_move = spline_pts.clone();
         let bounds_for_move = Rc::clone(&self.chart_bounds);
 
         poe_card()
-            .h_full()
+            .py(px(12.0))
+            .px(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(8.0))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_start()
+                    .items_center()
                     .justify_between()
                     .gap(px(10.0))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(card_heading("Stash Value Over Time"))
+                            .items_center()
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .flex()
-                                    .flex_wrap()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(5.0))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(20.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT))
-                                                    .child(fmt_div(current_total)),
-                                            )
-                                            .child(self.div_icon(18.0)),
+                                            .font_family("Georgia")
+                                            .text_size(px(23.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child(format!("{} div", fmt_div(current_total))),
                                     )
-                                    .when_some(delta_div, |d, dv| {
-                                        let col = if dv > 0.005 {
-                                            GREEN
-                                        } else if dv < -0.005 {
-                                            RED
-                                        } else {
-                                            MUTED
-                                        };
-                                        let pct_s = delta_pct
-                                            .map(|p| format!(" ({:+.1}%)", p))
-                                            .unwrap_or_default();
-                                        d.child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(col))
-                                                .child(format!("{}d{pct_s}", fmt_div_signed(dv))),
-                                        )
-                                    })
-                                    .when(!ex_equiv.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(DIM))
-                                                .child(ex_equiv),
-                                        )
-                                    })
-                                    .when(!self.muted_items.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(AMBER))
-                                                .child(format!(
-                                                    "Excl. {} muted",
-                                                    self.muted_items.len()
-                                                )),
-                                        )
-                                    }),
-                            ),
+                                    .child(self.div_icon(20.0)),
+                            )
+                            .when_some(delta_div, |d, dv| {
+                                let (arrow, col) = if dv > 0.005 {
+                                    ("▲", GREEN)
+                                } else if dv < -0.005 {
+                                    ("▼", RED)
+                                } else {
+                                    ("•", MUTED)
+                                };
+                                d.child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(col))
+                                        .child(format!(
+                                            "{arrow} {} {range_word}",
+                                            fmt_div_signed(dv)
+                                        )),
+                                )
+                            }),
                     )
                     .child(
                         poe_seg().children(ranges.into_iter().enumerate().map(|(i, (r, lbl))| {
@@ -251,13 +207,13 @@ impl LedgerApp {
             )
             .child(if spline_pts.is_empty() {
                 div()
-                    .h(px(222.0))
+                    .h(px(140.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .text_color(rgb(MUTED))
-                    .child("Open your stash in PoE2 to record wealth snapshots over time.")
+                    .child("Press your scan key on a stash tab in PoE2 to track net worth over time.")
                     .into_any_element()
             } else {
                 div()
@@ -280,320 +236,185 @@ impl LedgerApp {
                             cx.notify();
                         }
                     }))
-                    .child(render_spline_area_chart(
+                    .child(render_spline_area_chart_with_height(
                         spline_pts,
                         x_ticks,
                         self.chart_hover_idx,
                         Rc::clone(&self.chart_bounds),
+                        140.0,
                     ))
                     .into_any_element()
             })
     }
 
-    fn render_donut_card(
+    fn render_tab_breakdown_list(
         &self,
-        slices: Vec<DonutSlice>,
+        tab_totals: &[(String, f64, u32)],
         grand_total: f64,
         cx: &mut Context<Self>,
     ) -> Div {
-        let active_slice = self
-            .donut_hover_tab
-            .as_deref()
-            .or(self.selected_tab_filter.as_deref())
-            .and_then(|name| slices.iter().find(|s| s.name == name));
+        let all_selected = self.selected_tab_filter.is_none();
 
-        let center_val = active_slice.map(|s| s.value).unwrap_or(grand_total);
-        let center_sub = active_slice
-            .map(|s| format!("{} · {:.0}%", s.name, s.pct))
-            .unwrap_or_else(|| format!("{} tabs", slices.len()));
-
-        let slices_for_move = slices.clone();
-        let slices_for_click = slices.clone();
-        let bounds_for_move = Rc::clone(&self.donut_bounds);
-        let bounds_for_click = Rc::clone(&self.donut_bounds);
-
-        poe_card()
-            .h_full()
+        let mut list = poe_card()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .p(px(10.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(4.0))
             .child(
                 div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(MUTED))
+                    .child("Tabs"),
+            )
+            .child(
+                div()
+                    .id("stash-tab-all")
+                    .px(px(9.0))
+                    .py(px(7.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(rgb(if all_selected { GOLD_DARK } else { 0x13110e }))
+                    .border_color(rgb(if all_selected { GOLD } else { 0x00000000 }))
+                    .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
                     .flex()
-                    .items_start()
+                    .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_tab_filter = None;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if all_selected { GOLD_HI } else { TEXT }))
+                            .child("All Tabs"),
+                    )
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(format!("{}d", fmt_div(grand_total))),
+                    ),
+            );
+
+        for (i, (tab_name, val, col)) in tab_totals.iter().enumerate() {
+            let is_sel = self.selected_tab_filter.as_deref() == Some(tab_name.as_str());
+            let pct = if grand_total > 1e-6 {
+                (*val / grand_total).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let name_click = tab_name.clone();
+
+            list = list.child(
+                div()
+                    .id(("stash-tab-row", i))
+                    .px(px(9.0))
+                    .py(px(6.5))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(rgb(if is_sel { GOLD_DARK } else { 0x12100d }))
+                    .border_color(rgb(if is_sel { GOLD } else { 0x00000000 }))
+                    .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_tab_filter =
+                            if this.selected_tab_filter.as_deref() == Some(name_click.as_str()) {
+                                None
+                            } else {
+                                Some(name_click.clone())
+                            };
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(card_heading("Value Breakdown"))
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                                    .child("Click any slice or category to filter Snapshot Details."),
-                            ),
-                    )
-                    .when_some(self.selected_tab_filter.clone(), |d, tab| {
-                        d.child(
-                            div()
-                                .id("donut-clear-filter")
-                                .px(px(9.0))
-                                .py(px(3.0))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .bg(rgba(0xc8aa6e22))
-                                .border_1()
-                                .border_color(rgb(GOLD))
-                                .text_size(px(11.5))
-                                .text_color(rgb(GOLD_HI))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected_tab_filter = None;
-                                    cx.notify();
-                                }))
-                                .child(format!("Filtered: {tab} ×")),
-                        )
-                    }),
-            )
-            .child(if slices.is_empty() {
-                div()
-                    .h(px(222.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.5))
-                    .text_color(rgb(MUTED))
-                    .child("No priced stash tabs scanned yet.")
-            } else {
-                let slice_count = slices.len();
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(18.0))
-                    .child(
-                        div()
-                            .id("donut-ring-wrap")
-                            .relative()
-                            .w(px(216.0))
-                            .h(px(216.0))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .on_mouse_move(cx.listener(
-                                move |this, ev: &MouseMoveEvent, _, cx| {
-                                    let hit = donut_hit_slice(
-                                        ev.position,
-                                        bounds_for_move.get(),
-                                        &slices_for_move,
-                                    );
-                                    if this.donut_hover_tab != hit {
-                                        this.donut_hover_tab = hit;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                if !hovered && this.donut_hover_tab.is_some() {
-                                    this.donut_hover_tab = None;
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    if let Some(hit) = donut_hit_slice(
-                                        ev.position,
-                                        bounds_for_click.get(),
-                                        &slices_for_click,
-                                    ) {
-                                        this.selected_tab_filter =
-                                            if this.selected_tab_filter.as_deref()
-                                                == Some(hit.as_str())
-                                            {
-                                                None
-                                            } else {
-                                                Some(hit)
-                                            };
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .child(render_donut_ring_chart(
-                                slices.clone(),
-                                self.selected_tab_filter.clone(),
-                                self.donut_hover_tab.clone(),
-                                Rc::clone(&self.donut_bounds),
-                            ))
-                            // Center readout inside donut hole
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .flex_col()
                                     .items_center()
-                                    .justify_center()
-                                    .gap(px(2.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(19.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(TEXT))
-                                                    .child(fmt_div(center_val)),
-                                            )
-                                            .child(self.div_icon(16.0)),
+                                            .size(px(7.5))
+                                            .rounded_full()
+                                            .flex_shrink_0()
+                                            .bg(rgb(*col)),
                                     )
                                     .child(
                                         div()
-                                            .max_w(px(108.0))
+                                            .text_size(px(12.5))
+                                            .font_weight(if is_sel {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(rgb(if is_sel { GOLD_HI } else { TEXT_SOFT }))
                                             .truncate()
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(MUTED))
-                                            .child(center_sub),
+                                            .child(tab_name.clone()),
                                     ),
-                            ),
-                    )
-                    // Right-aligned clean vertical legend with visible scroll hint when > 7 tabs
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
+                            )
                             .child(
                                 div()
-                                    .id("donut-legend-scroll")
-                                    .w_full()
-                                    .max_h(px(206.0))
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .children(slices.iter().enumerate().map(|(i, s)| {
-                                        let is_sel = self.selected_tab_filter.as_deref()
-                                            == Some(s.name.as_str());
-                                        let name_click = s.name.clone();
-                                        let name_hover = s.name.clone();
-                                        div()
-                                            .id(("legend-row", i))
-                                            .px(px(8.0))
-                                            .py(px(3.5))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .border_1()
-                                            .bg(if is_sel {
-                                                rgba(0xc8aa6e1f)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .border_color(if is_sel {
-                                                rgba(0xc8aa6e80)
-                                            } else {
-                                                rgba(0x00000000)
-                                            })
-                                            .hover(|st| st.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(8.0))
-                                            .on_hover(cx.listener(
-                                                move |this, hovered: &bool, _, cx| {
-                                                    let next = if *hovered {
-                                                        Some(name_hover.clone())
-                                                    } else if this.donut_hover_tab.as_deref()
-                                                        == Some(name_hover.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        return;
-                                                    };
-                                                    if this.donut_hover_tab != next {
-                                                        this.donut_hover_tab = next;
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.selected_tab_filter =
-                                                    if this.selected_tab_filter.as_deref()
-                                                        == Some(name_click.as_str())
-                                                    {
-                                                        None
-                                                    } else {
-                                                        Some(name_click.clone())
-                                                    };
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .size(px(9.0))
-                                                            .rounded_full()
-                                                            .flex_shrink_0()
-                                                            .bg(rgb(s.color)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(rgb(TEXT_SOFT))
-                                                            .truncate()
-                                                            .child(s.name.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.0))
-                                                    .flex_shrink_0()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(GOLD_HI))
-                                                            .child(format!("{}d", fmt_div(s.value))),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .w(px(30.0))
-                                                            .flex()
-                                                            .justify_end()
-                                                            .text_size(px(11.0))
-                                                            .text_color(rgb(MUTED))
-                                                            .child(format!("{:.0}%", s.pct)),
-                                                    ),
-                                            )
-                                    })),
-                            )
-                            .when(slice_count > 7, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(8.0))
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(DIM))
-                                        .child(format!(
-                                            "Scroll to view all {slice_count} priced tabs ▾"
-                                        )),
-                                )
-                            }),
+                                    .flex_shrink_0()
+                                    .font_family("Consolas")
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if is_sel { GOLD_HI } else { TEXT }))
+                                    .child(format!("{}d", fmt_div(*val))),
+                            ),
                     )
-            })
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(3.5))
+                            .rounded_full()
+                            .bg(rgb(RECESS_BG))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(pct))
+                                    .rounded_full()
+                                    .bg(rgb(*col)),
+                            ),
+                    ),
+            );
+        }
+
+        if tab_totals.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(10.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(DIM))
+                    .child("No tabs scanned yet"),
+            );
+        }
+
+        list
     }
 
-    fn render_snapshot_details(
+    fn render_stash_contents(
         &self,
         all_rows: Vec<(String, PricedItemCount)>,
         tab_colors: &HashMap<String, u32>,
@@ -601,28 +422,18 @@ impl LedgerApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let hide_muted = self.snap.settings.hide_muted_stash;
         let query_low = self.search_query.trim().to_ascii_lowercase();
         let mut filtered: Vec<(String, PricedItemCount)> = all_rows
             .into_iter()
             .filter(|(tab, item)| {
                 let is_muted = self.muted_items.contains(&(tab.clone(), item.name.clone()));
-                if is_muted && !self.show_muted_rows {
+                if is_muted && hide_muted {
                     return false;
                 }
                 if let Some(ref wanted_tab) = self.selected_tab_filter
                     && tab != wanted_tab
                 {
-                    return false;
-                }
-                if let Some(wanted_tier) = self.selected_tier_filter
-                    && resolve_tier_index(tiers, item.total_div) != wanted_tier
-                {
-                    return false;
-                }
-                if self.min_total_div > 0.0 && item.total_div < self.min_total_div {
-                    return false;
-                }
-                if self.min_unit_div > 0.0 && item.unit_div < self.min_unit_div {
                     return false;
                 }
                 if !query_low.is_empty()
@@ -638,7 +449,6 @@ impl LedgerApp {
         filtered.sort_by(|a, b| {
             let ord = match self.sort_col {
                 StashSortCol::Total => a.1.total_div.total_cmp(&b.1.total_div),
-                StashSortCol::Unit => a.1.unit_div.total_cmp(&b.1.unit_div),
                 StashSortCol::Qty => a.1.count.cmp(&b.1.count),
                 StashSortCol::Name => a.1.name.cmp(&b.1.name),
                 StashSortCol::Stash => a
@@ -649,24 +459,14 @@ impl LedgerApp {
             if self.sort_asc { ord } else { ord.reverse() }
         });
 
-        let visible_sum: f64 = filtered
-            .iter()
-            .filter(|(tab, it)| !self.muted_items.contains(&(tab.clone(), it.name.clone())))
-            .map(|(_, it)| it.total_div)
-            .sum();
-
-        let active_vfilter_count = usize::from(self.selected_tier_filter.is_some())
-            + usize::from(self.min_total_div > 0.0)
-            + usize::from(self.min_unit_div > 0.0);
-
         let search_focused = self.search_focus.is_focused(window);
         let search_box = div()
             .id("stash-search-box")
             .track_focus(&self.search_focus)
             .flex_1()
-            .min_w(px(220.0))
-            .max_w(px(460.0))
-            .h(px(30.0))
+            .min_w(px(200.0))
+            .max_w(px(360.0))
+            .h(px(32.0))
             .px(px(10.0))
             .rounded(px(4.0))
             .bg(rgb(RECESS_BG))
@@ -714,7 +514,7 @@ impl LedgerApp {
                         if !this.search_query.is_empty() {
                             this.search_query.clear();
                         } else {
-                            window.blur();
+                            window.focus(&this.root_focus);
                         }
                         cx.notify();
                         cx.stop_propagation();
@@ -742,19 +542,19 @@ impl LedgerApp {
                     .items_center()
                     .gap(px(6.0))
                     .min_w_0()
-                    .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child("⌕"))
+                    .child(div().text_size(px(12.5)).text_color(rgb(MUTED)).child("/"))
                     .child(if self.search_query.is_empty() {
                         div()
                             .flex()
                             .items_center()
                             .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(13.0)).mr(px(2.0)).bg(rgb(GOLD)))
+                                d.child(div().w(px(1.5)).h(px(14.0)).mr(px(2.0)).bg(rgb(GOLD)))
                             })
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(12.5))
                                     .text_color(rgb(DIM))
-                                    .child("Search items or stash…"),
+                                    .child("Search stash…"),
                             )
                     } else {
                         div()
@@ -769,7 +569,7 @@ impl LedgerApp {
                                     .child(self.search_query.clone()),
                             )
                             .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(13.0)).ml(px(1.0)).bg(rgb(GOLD)))
+                                d.child(div().w(px(1.5)).h(px(14.0)).ml(px(1.0)).bg(rgb(GOLD)))
                             })
                     }),
             )
@@ -790,228 +590,52 @@ impl LedgerApp {
                 )
             });
 
-        // Compact single-row Snapshot toolbar
         let toolbar = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(card_heading("Snapshot Details"))
-                    .child(search_box)
-                    .child(
-                        poe_seg()
-                            .child(
-                                seg_btn(
-                                    "view-list",
-                                    "LIST",
-                                    self.stash_mode == StashViewMode::List,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stash_mode = StashViewMode::List;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                seg_btn(
-                                    "view-stashes",
-                                    "STASHES",
-                                    self.stash_mode == StashViewMode::Stashes,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stash_mode = StashViewMode::Stashes;
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .child(
-                        poe_btn("toggle-vfilters")
-                            .when(self.show_value_filters || active_vfilter_count > 0, |b| {
-                                b.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI))
-                            })
-                            .child(if active_vfilter_count > 0 {
-                                format!("Value Filters ({active_vfilter_count}) ▾")
-                            } else {
-                                "Value Filters ▾".to_string()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_value_filters = !this.show_value_filters;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .child(search_box)
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
                     .when(!self.muted_items.is_empty(), |d| {
                         let n = self.muted_items.len();
                         d.child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .id("toggle-show-muted")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .bg(rgba(0xf0b94a1c))
-                                        .border_1()
-                                        .border_color(rgba(0xf0b94a70))
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(AMBER))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_muted_rows = !this.show_muted_rows;
-                                            cx.notify();
-                                        }))
-                                        .child(if self.show_muted_rows {
-                                            format!("Hiding {n} muted (shown)")
-                                        } else {
-                                            format!("{n} hidden · Inspect")
-                                        }),
-                                )
-                                .child(
-                                    poe_btn("restore-muted")
-                                        .child("Show all")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.muted_items.clear();
-                                            this.show_muted_rows = false;
-                                            this.show_toast("Restored all hidden items", GOLD);
-                                            cx.notify();
-                                        })),
-                                ),
+                                .id("toggle-show-muted")
+                                .px(px(9.0))
+                                .py(px(4.0))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(rgba(0xf0b94a1c))
+                                .border_1()
+                                .border_color(rgba(0xf0b94a70))
+                                .text_size(px(12.0))
+                                .text_color(rgb(AMBER))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let mut p = this.current_settings_payload();
+                                    p.hide_muted_stash = Some(!this.snap.settings.hide_muted_stash);
+                                    this.push_settings(p, None, cx);
+                                }))
+                                .child(if hide_muted {
+                                    format!("{n} hidden · show")
+                                } else {
+                                    format!("{n} hidden · hide")
+                                }),
                         )
                     })
-                    .child(status_pill(
-                        &format!("{} items · {} d", filtered.len(), fmt_div(visible_sum)),
-                        None,
-                        GOLD_HI,
-                        0x171410,
-                        0x2e251a,
-                    )),
-            );
-
-        // Collapsible Value Filters drawer
-        let min_tot_presets: &[f64] = &[0.0, 0.1, 0.5, 1.0, 5.0, 10.0, 25.0];
-        let min_unit_presets: &[f64] = &[0.0, 0.05, 0.25, 1.0, 5.0];
-        let vfilter_drawer = div()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(5.0))
-            .bg(rgb(0x0f0d0b))
-            .border_1()
-            .border_color(rgb(0x352b1e))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Tier:"))
-                    .child(
-                        tier_filter_pill(
-                            "vf-tier-all",
-                            "All",
-                            GOLD_HI,
-                            self.selected_tier_filter.is_none(),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.selected_tier_filter = None;
-                            cx.notify();
-                        })),
-                    )
-                    .children(tiers.iter().enumerate().map(|(i, tier)| {
-                        let col = parse_hex_u32(&tier.color);
-                        tier_filter_pill(
-                            ("vf-tier", i),
-                            &tier.label,
-                            col,
-                            self.selected_tier_filter == Some(i),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected_tier_filter = if this.selected_tier_filter == Some(i) {
-                                None
-                            } else {
-                                Some(i)
-                            };
-                            cx.notify();
-                        }))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Min Total:"))
-                            .children(min_tot_presets.iter().enumerate().map(|(i, &v)| {
-                                let lbl = if v == 0.0 {
-                                    "Any".to_string()
-                                } else {
-                                    format!("≥{v}d")
-                                };
-                                tier_filter_pill(
-                                    ("vf-mt", i),
-                                    &lbl,
-                                    GOLD_HI,
-                                    (self.min_total_div - v).abs() < 0.001,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.min_total_div = v;
-                                    cx.notify();
-                                }))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(div().text_size(px(11.5)).text_color(rgb(MUTED)).child("Min Unit:"))
-                            .children(min_unit_presets.iter().enumerate().map(|(i, &v)| {
-                                let lbl = if v == 0.0 {
-                                    "Any".to_string()
-                                } else {
-                                    format!("≥{v}d")
-                                };
-                                tier_filter_pill(
-                                    ("vf-mu", i),
-                                    &lbl,
-                                    GOLD_HI,
-                                    (self.min_unit_div - v).abs() < 0.001,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.min_unit_div = v;
-                                    cx.notify();
-                                }))
-                            })),
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{} items", filtered.len())),
                     ),
             );
 
-        // Strict-width Table Header (identical widths to every row)
         let sort_arrow = |col: StashSortCol, label: &str| -> String {
             if self.sort_col == col {
                 format!("{label} {}", if self.sort_asc { "▲" } else { "▼" })
@@ -1023,7 +647,7 @@ impl LedgerApp {
         let table_header = div()
             .w_full()
             .px(px(12.0))
-            .py(px(9.0))
+            .py(px(8.0))
             .bg(rgb(0x171410))
             .border_b_1()
             .border_color(rgb(BORDER))
@@ -1031,36 +655,30 @@ impl LedgerApp {
             .items_center()
             .gap(px(10.0))
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(200.0))
-                    .child(
-                        col_sort_btn(
-                            "th-item",
-                            &sort_arrow(StashSortCol::Name, "Item"),
-                            self.sort_col == StashSortCol::Name,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Name, true);
-                            cx.notify();
-                        })),
-                    ),
+                div().flex_1().min_w(px(180.0)).child(
+                    col_sort_btn(
+                        "th-item",
+                        &sort_arrow(StashSortCol::Name, "Item"),
+                        self.sort_col == StashSortCol::Name,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_sort(StashSortCol::Name, true);
+                        cx.notify();
+                    })),
+                ),
             )
             .child(
-                div()
-                    .w(px(COL_STASH_W))
-                    .flex_shrink_0()
-                    .child(
-                        col_sort_btn(
-                            "th-stash",
-                            &sort_arrow(StashSortCol::Stash, "Stash"),
-                            self.sort_col == StashSortCol::Stash,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Stash, true);
-                            cx.notify();
-                        })),
-                    ),
+                div().w(px(COL_TAB_W)).flex_shrink_0().child(
+                    col_sort_btn(
+                        "th-stash",
+                        &sort_arrow(StashSortCol::Stash, "Tab"),
+                        self.sort_col == StashSortCol::Stash,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_sort(StashSortCol::Stash, true);
+                        cx.notify();
+                    })),
+                ),
             )
             .child(
                 div()
@@ -1071,29 +689,11 @@ impl LedgerApp {
                     .child(
                         col_sort_btn(
                             "th-qty",
-                            &sort_arrow(StashSortCol::Qty, "Units"),
+                            &sort_arrow(StashSortCol::Qty, "Qty"),
                             self.sort_col == StashSortCol::Qty,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_sort(StashSortCol::Qty, false);
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(COL_UNIT_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        col_sort_btn(
-                            "th-unit",
-                            &sort_arrow(StashSortCol::Unit, "Unit Value"),
-                            self.sort_col == StashSortCol::Unit,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_sort(StashSortCol::Unit, false);
                             cx.notify();
                         })),
                     ),
@@ -1107,7 +707,7 @@ impl LedgerApp {
                     .child(
                         col_sort_btn(
                             "th-total",
-                            &sort_arrow(StashSortCol::Total, "Total Value"),
+                            &sort_arrow(StashSortCol::Total, "Total"),
                             self.sort_col == StashSortCol::Total,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1116,17 +716,7 @@ impl LedgerApp {
                         })),
                     ),
             )
-            .child(
-                div()
-                    .w(px(COL_MUTE_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
-                    .child("Mute"),
-            );
+            .child(div().w(px(COL_MUTE_W)).flex_shrink_0());
 
         let limit = if self.show_all_rows {
             filtered.len()
@@ -1142,11 +732,11 @@ impl LedgerApp {
                 .text_size(px(13.0))
                 .text_color(rgb(MUTED))
                 .child(if self.snap.state.stash.is_empty() {
-                    "Open your Stash in Path of Exile 2 to populate live wealth tracking."
+                    "No stash items scanned yet."
                 } else {
-                    "No items match the current search or filter criteria."
+                    "No items match your filter."
                 })
-        } else if self.stash_mode == StashViewMode::List {
+        } else {
             div()
                 .flex()
                 .flex_col()
@@ -1175,126 +765,14 @@ impl LedgerApp {
                             ),
                     )
                 })
-        } else {
-            // Collapsible STASHES accordion
-            let mut order: Vec<String> = Vec::new();
-            let mut grouped: HashMap<String, Vec<PricedItemCount>> = HashMap::new();
-            for (k, it) in &filtered {
-                if !grouped.contains_key(k) {
-                    order.push(k.clone());
-                }
-                grouped.entry(k.clone()).or_default().push(it.clone());
-            }
-            order.sort_by(|a, b| {
-                let ta: f64 = grouped[a].iter().map(|i| i.total_div).sum();
-                let tb: f64 = grouped[b].iter().map(|i| i.total_div).sum();
-                tb.total_cmp(&ta)
-            });
-
-            let mut row_seq = 0usize;
-            div()
-                .flex()
-                .flex_col()
-                .children(order.into_iter().enumerate().map(|(gi, kind)| {
-                    let items = grouped.remove(&kind).unwrap_or_default();
-                    let tab_col = tab_colors.get(&kind).copied().unwrap_or(GOLD);
-                    let collapsed = self.collapsed_tabs.contains(&kind);
-                    let group_div: f64 = items
-                        .iter()
-                        .filter(|it| !self.muted_items.contains(&(kind.clone(), it.name.clone())))
-                        .map(|it| it.total_div)
-                        .sum();
-                    let group_units: u32 = items.iter().map(|it| it.count).sum();
-                    let k_toggle = kind.clone();
-
-                    let mut children_rows = Vec::new();
-                    if !collapsed {
-                        for it in &items {
-                            let idx = row_seq;
-                            row_seq += 1;
-                            children_rows
-                                .push(self.render_ledger_row(idx, &kind, tab_col, it, tiers, cx));
-                        }
-                    }
-
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id(("acc-hdr", gi))
-                                .px(px(12.0))
-                                .py(px(9.0))
-                                .cursor_pointer()
-                                .bg(rgb(0x16130f))
-                                .border_b_1()
-                                .border_color(rgb(BORDER))
-                                .hover(|s| s.bg(rgb(CARD_2)))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.collapsed_tabs.remove(&k_toggle) {
-                                        this.collapsed_tabs.insert(k_toggle.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(GOLD))
-                                                .child(if collapsed { "▸" } else { "▾" }),
-                                        )
-                                        .child(div().size(px(9.0)).rounded_full().bg(rgb(tab_col)))
-                                        .child(
-                                            div()
-                                                .font_family("Georgia")
-                                                .text_size(px(13.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(GOLD_HI))
-                                                .child(kind.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(MUTED))
-                                                .child(format!(
-                                                    "{} stacks · {} units",
-                                                    items.len(),
-                                                    fmt_qty(group_units)
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(GOLD_HI))
-                                                .child(fmt_div(group_div)),
-                                        )
-                                        .child(self.div_icon(14.0)),
-                                ),
-                        )
-                        .children(children_rows)
-                }))
         };
 
         poe_card()
+            .p(px(14.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(toolbar)
-            .when(self.show_value_filters, |d| d.child(vfilter_drawer))
             .child(
                 div()
                     .w_full()
@@ -1335,11 +813,12 @@ impl LedgerApp {
             .get(tier_idx)
             .map(|t| parse_hex_u32(&t.color))
             .unwrap_or(TEXT);
+        let show_unit = item.count > 1 && item.unit_div > 1e-4;
 
         div()
             .w_full()
             .px(px(12.0))
-            .py(px(6.0))
+            .py(px(6.5))
             .border_b_1()
             .border_color(rgba(0xfff0d20c))
             .hover(|s| s.bg(rgba(0xc8aa6e0e)))
@@ -1351,11 +830,11 @@ impl LedgerApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(200.0))
+                    .min_w(px(180.0))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(self.icon_framed(&item.name, 32.0))
+                    .child(self.icon_framed(&item.name, 30.0))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -1365,88 +844,75 @@ impl LedgerApp {
                             .child(item.name.clone()),
                     ),
             )
-            // Col 2: Stash (subtle dark pill with Donut dot)
+            // Col 2: Tab
             .child(
                 div()
-                    .w(px(COL_STASH_W))
+                    .w(px(COL_TAB_W))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .max_w(px(COL_STASH_W - 4.0))
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x181410))
-                            .border_1()
-                            .border_color(rgb(0x2c241b))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .size(px(7.5))
-                                    .rounded_full()
-                                    .flex_shrink_0()
-                                    .bg(rgb(tab_color)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(TEXT_SOFT))
-                                    .truncate()
-                                    .child(tab_kind.to_string()),
-                            ),
+                            .size(px(7.5))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(tab_color)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_SOFT))
+                            .truncate()
+                            .child(tab_kind.to_string()),
                     ),
             )
-            // Col 3: Units (right-aligned exact comma qty)
+            // Col 3: Qty
             .child(
                 div()
                     .w(px(COL_QTY_W))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
+                    .font_family("Consolas")
                     .text_size(px(12.5))
                     .text_color(rgb(TEXT_SOFT))
                     .child(fmt_qty(item.count)),
             )
-            // Col 4: Unit Value (right-aligned + inline Divine icon)
-            .child(
-                div()
-                    .w(px(COL_UNIT_W))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(rgb(MUTED))
-                            .child(fmt_div(item.unit_div)),
-                    )
-                    .child(self.div_icon(14.0)),
-            )
-            // Col 5: Total Value (right-aligned, bold tier color + inline Divine icon)
+            // Col 4: Total (with subtle unit price)
             .child(
                 div()
                     .w(px(COL_TOTAL_W))
                     .flex_shrink_0()
                     .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
+                    .flex_col()
+                    .items_end()
                     .child(
                         div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(tier_color))
-                            .child(fmt_div(item.total_div)),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(tier_color))
+                                    .child(fmt_div(item.total_div)),
+                            )
+                            .child(self.div_icon(14.5)),
                     )
-                    .child(self.div_icon(15.0)),
+                    .when(show_unit, |d| {
+                        d.child(
+                            div()
+                                .font_family("Consolas")
+                                .text_size(px(10.5))
+                                .text_color(rgb(DIM))
+                                .child(format!("{}d ea", fmt_div(item.unit_div))),
+                        )
+                    }),
             )
-            // Col 6: Mute (crisp 15×15 GPU-vector eye / slashed-eye icon)
+            // Col 5: Subtle mute eye
             .child(
                 div()
                     .w(px(COL_MUTE_W))
@@ -1482,7 +948,6 @@ pub(crate) fn build_spline_points_and_ticks(
     if raw.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    // Downsample gently to at most 80 smooth points while preserving endpoints
     let sampled: Vec<(chrono::DateTime<Utc>, f64)> = if raw.len() <= 80 {
         raw.to_vec()
     } else {
@@ -1499,8 +964,8 @@ pub(crate) fn build_spline_points_and_ticks(
     let t1 = sampled.last().unwrap().0.timestamp_millis();
     let span = (t1 - t0).max(1) as f64;
     let fmt = match range {
-        ChartRange::All => "%b %d %H:%M",
-        _ => "%H:%M",
+        ChartRange::Day => "%H:%M",
+        ChartRange::Week | ChartRange::All => "%b %d",
     };
 
     let pts = sampled

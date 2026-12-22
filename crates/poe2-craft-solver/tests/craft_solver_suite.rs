@@ -1261,3 +1261,148 @@ fn test_hybrid_armour_flat_defence_no_cross_contamination() {
     assert!((u_es - 157).abs() <= 1, "unknown base projected ES ~157, got {u_es}");
     assert!((u_ev - 471).abs() <= 1, "unknown base projected EV ~471, got {u_ev}");
 }
+
+#[test]
+fn regression_jewellery_belt_no_false_horror_and_ood_anti_vendor_guard() {
+    let phoenix_medallion = concat!(
+        "Item Class: Amulets\nRarity: Rare\nPhoenix Medallion\nGold Amulet\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Enhancement }\nAllocates Grip of Evil\n--------\n",
+        "{ Implicit Modifier }\n13(12-20)% increased Rarity of Items found\n--------\n",
+        "{ Prefix Modifier \"Hoarder's\" (Tier: 1) }\n18(16-19)% increased Rarity of Items found\n",
+        "{ Prefix Modifier \"Girded\" (Tier: 2) — Armour }\n39(39-44)% increased Armour\n",
+        "{ Prefix Modifier \"Viscountess'\" (Tier: 3) }\n+42(38-42) to Spirit\n",
+        "{ Suffix Modifier \"of Magma\" (Tier: 2) — Elemental, Fire, Resistance }\n+38(36-40)% to Fire Resistance\n",
+        "{ Suffix Modifier \"of Raiding\" (Tier: 2) }\n11(11-14)% increased Rarity of Items found\n",
+        "{ Suffix Modifier \"of Exile\" (Tier: 2) — Chaos, Resistance }\n+20(20-23)% to Chaos Resistance\n",
+    );
+    let anarchy_lock = concat!(
+        "Item Class: Belts\nRarity: Rare\nAnarchy Lock\nWide Belt\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Implicit Modifier }\n28(20-30)% increased Flask Charges gained\n",
+        "{ Implicit Modifier — Charm }\nHas 2(1-2) Charm Slots\n--------\n",
+        "{ Prefix Modifier \"Renewing\" (Tier: 4) — Life }\n22(17-22)% increased Flask Life Recovery rate\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 5) — Mana }\n+63(55-64) to maximum Mana\n",
+        "{ Prefix Modifier \"Bolstering\" (Tier: 1) — Life, Minion }\nMinions have 24(23-26)% increased maximum Life\n",
+        "{ Suffix Modifier \"of Ceremony\" (Tier: 1) — Minion }\nOffering Skills have 40(36-45)% increased Duration\n",
+        "{ Suffix Modifier \"of Storming\" (Tier: 1) — Minion }\nMinions have 19(17-20)% increased Area of Effect\n",
+        "{ Crafted Suffix Modifier \"of Ravaging\" (Tier: 1) }\nMinions' Strikes have Melee Splash — Unscalable Value\n",
+    );
+    let miracle_gyre = concat!(
+        "Item Class: Rings\nRarity: Rare\nMiracle Gyre\nPrismatic Ring\n--------\n",
+        "Quality (Minion Modifiers): +20% (augmented)\n--------\n",
+        "Item Level: 79\n--------\n",
+        "{ Implicit Modifier — Elemental, Fire, Cold, Lightning, Resistance }\n+10(7-10)% to all Elemental Resistances\n--------\n",
+        "{ Prefix Modifier \"Mazarine\" (Tier: 3) — Mana }\n+131(125-149) to maximum Mana\n",
+        "{ Prefix Modifier \"Stalwart\" (Tier: 5) — Life }\n+58(40-59) to maximum Life\n",
+        "{ Prefix Modifier \"Polar\" (Tier: 2) — Damage, Elemental, Cold, Attack }\nAdds 16(16-20) to 25(25-31) Cold damage to Attacks\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 20% Increased }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 20% Increased }\nMinions have 21(21-25)% increased Critical Damage Bonus\n",
+        "{ Desecrated Suffix Modifier \"of Kurgal\" (Tier: 1) — Elemental, Cold, Chaos, Resistance }\n+13(13-17)% to Cold and Chaos Resistances\n",
+    );
+    let loath_turn = concat!(
+        "Item Class: Rings\nRarity: Rare\nLoath Turn\nGold Ring\n--------\n",
+        "Quality (Minion Modifiers): +18% (augmented)\n--------\n",
+        "Item Level: 78\n--------\n",
+        "{ Implicit Modifier }\n12(6-15)% increased Rarity of Items found\n--------\n",
+        "{ Prefix Modifier \"Hoarder's\" (Tier: 1) }\n18(16-19)% increased Rarity of Items found\n",
+        "{ Prefix Modifier \"Tempered\" (Tier: 2) — Damage, Physical, Attack }\nAdds 15(10-15) to 19(18-26) Physical Damage to Attacks\n",
+        "{ Prefix Modifier \"Chalybeous\" (Tier: 4) — Mana }\n+107(105-124) to maximum Mana\n",
+        "{ Suffix Modifier \"of Adaptation\" (Tier: 1) — Elemental, Fire, Cold, Lightning, Resistance, Minion — 18% Increased }\nMinions have +25(23-25)% to all Elemental Resistances\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 18% Increased }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) — Elemental, Lightning, Chaos, Resistance }\n+17(13-17)% to Lightning and Chaos Resistances\n",
+    );
+
+    let pdb = build_synthetic_poe2db();
+    let prices = SolverPrices::from_currency_rates(28.0, 250.0);
+
+    // 1. Anarchy Lock: Melee Splash MUST NOT set `has_horror()` or emit false "Essence of Horror" warning!
+    let p_an = parse_poe2_item(anarchy_lock, &pdb).expect("parse Anarchy Lock");
+    let (st_an, meta_an) = state_from_parsed(&p_an);
+    assert!(
+        !st_an.has_horror(),
+        "Minions' Strikes have Melee Splash MUST NOT set has_horror()"
+    );
+    assert!(
+        st_an.has_crafted_chase(),
+        "Minions' Strikes have Melee Splash must set has_crafted_chase()"
+    );
+    assert!(meta_an.has_melee_splash);
+    let x_an = build_feature_vec(&st_an, &meta_an);
+    assert_eq!(
+        x_an[25], 1.0,
+        "GBDT feature x[25] parity must remain 1.0 for Melee Splash"
+    );
+
+    // 2. OOD Anti-"Vendor for Gold" backstop: even with an empty (0.00d) valuator,
+    //    NONE of the 4 multi-T1/T2 items may ever recommend "Vendor for Gold"!
+    let mut zero_engine = CraftSolverEngine::from_parts(None, pdb.clone(), prices);
+    for (label, txt) in [
+        ("Phoenix Medallion", phoenix_medallion),
+        ("Anarchy Lock", anarchy_lock),
+        ("Miracle Gyre", miracle_gyre),
+        ("Loath Turn", loath_turn),
+    ] {
+        let rep = zero_engine
+            .solve_item(txt, 1, false)
+            .unwrap_or_else(|e| panic!("solve {label}: {e}"));
+        assert!(
+            !rep.vendor_for_gold,
+            "{label} MUST NOT be marked vendor_for_gold when valuator returns 0.00d"
+        );
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains("Unmodeled T1/T2 mods — Check Trade2 before vendoring")),
+            "{label} must emit OOD Trade2 check warning, got: {:?}",
+            rep.warnings
+        );
+        let top = rep.ranked_lines.first().expect("STOP line");
+        assert_ne!(top.short_name, "Vendor for Gold", "{label} must not say Vendor for Gold");
+        assert_eq!(top.short_name, "Check Trade2", "{label} top short_name");
+        if label == "Anarchy Lock" {
+            assert!(
+                !rep.warnings.iter().any(|w| w.contains("Essence of Horror")),
+                "Anarchy Lock must NEVER emit false Essence of Horror warning: {:?}",
+                rep.warnings
+            );
+            assert!(
+                rep.warnings
+                    .iter()
+                    .any(|w| w.contains("Crafted/Essence mod is ilvl 1")),
+                "Anarchy Lock should emit accurate Crafted/Essence ilvl 1 warning: {:?}",
+                rep.warnings
+            );
+            let p_minion = rep
+                .visual_slots
+                .prefixes
+                .iter()
+                .find(|s| s.full_text.contains("Minions have 24"))
+                .expect("Minion max Life prefix slot");
+            assert_eq!(p_minion.status, "keep", "T1 Minion Life must be keep, not dead");
+            let s_off = rep
+                .visual_slots
+                .suffixes
+                .iter()
+                .find(|s| s.full_text.contains("Offering Skills"))
+                .expect("Offering Duration suffix slot");
+            assert_eq!(s_off.status, "keep", "T1 Offering Duration must be keep, not dead");
+            let s_aoe = rep
+                .visual_slots
+                .suffixes
+                .iter()
+                .find(|s| s.full_text.contains("Area of Effect"))
+                .expect("Minion AoE suffix slot");
+            assert_eq!(s_aoe.status, "keep", "T1 Minion AoE must be keep, not dead");
+        }
+        if label == "Loath Turn" {
+            let s_mres = rep
+                .visual_slots
+                .suffixes
+                .iter()
+                .find(|s| s.full_text.contains("all Elemental Resistances"))
+                .expect("Minion All Ele Res suffix slot");
+            assert_eq!(s_mres.status, "keep", "T1 Minion All Ele Res must be keep, not dead");
+        }
+    }
+}

@@ -2137,6 +2137,7 @@ pub fn describe_mod_token(tok: u64, slot_id: u8) -> String {
         FAM_HYB_ES_FLAT => if v > 0 { format!("{v}% Hybrid ES") } else { "Hybrid ES".into() },
         FAM_MINION => if v > 0 { format!("+{v} Minion Skills") } else { "+Minion Skills".into() },
         FAM_HORROR => "60% Socket Effect (Horror)".into(),
+        FAM_CRAFTED_CHASE => "Crafted Chase Mod".into(),
         FAM_ELDRA_S => {
             if slot_id == SLOT_BOOTS {
                 "Cannot be Frozen (Eldra)".into()
@@ -2206,6 +2207,7 @@ fn mod_group_name(tok: u64, slot_id: u8) -> Option<&'static str> {
         FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA | FAM_HYB_ES_FLAT => Some("Hybrid ES"),
         FAM_MINION => Some("+Minion"),
         FAM_HORROR => Some("Horror"),
+        FAM_CRAFTED_CHASE => Some("Crafted Chase"),
         FAM_ELDRA_S => Some(if slot_id == SLOT_BOOTS { "Cannot be Frozen" } else { "Bloodmark" }),
         FAM_DESEC_CB | FAM_DESEC_RES_T1 => Some("T1 Desecrated"),
         FAM_DESEC_S => Some("Mid Desecrated"),
@@ -3002,7 +3004,7 @@ fn state_chase_priority(st: &CraftState) -> u8 {
         let tier = mod_tier(m);
         let prio = if crate::state::is_chase_family(fam) {
             let is_top_jackpot = match fam {
-                FAM_HORROR | FAM_ELDRA_S | FAM_CHARM_SLOTS => true,
+                FAM_HORROR | FAM_CRAFTED_CHASE | FAM_ELDRA_S | FAM_CHARM_SLOTS => true,
                 FAM_MS => mod_val(m) >= 30 || tier <= 2,
                 FAM_MINION | FAM_SPELL_LVL | FAM_PROJ_LVL | FAM_MELEE_LVL => {
                     mod_val(m) >= 3 || tier == 1
@@ -3127,6 +3129,7 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
     if mod_side(m) == 0 {
         if f <= FAM_MINION
             || f == FAM_HORROR
+            || f == FAM_CRAFTED_CHASE
             || f == FAM_ELDRA_S
             || f == FAM_DESEC_CB
             || (FAM_FLAT_EV..=FAM_FLAT_ELE).contains(&f)
@@ -3148,10 +3151,11 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
     }
     if f == FAM_MINION
         || f == FAM_ES_RECHARGE
+        || f == FAM_CRAFTED_CHASE
         || (FAM_HORROR..=FAM_GOOD_INT).contains(&f)
         || (FAM_GOOD_LIFE..=FAM_GOOD_RARITY).contains(&f)
     {
-        if collapse_s_ilvl && (flg & FLG_FRAC) == 0 && f != FAM_HORROR {
+        if collapse_s_ilvl && (flg & FLG_FRAC) == 0 && f != FAM_HORROR && f != FAM_CRAFTED_CHASE {
             return pack_mod(1, f, mod_tier(m), 55, mod_val(m), flg);
         }
         return m;
@@ -3495,6 +3499,7 @@ impl<'a> ExpectimaxEngine<'a> {
             | (1u64 << FAM_MELEE_LVL)
             | (1u64 << FAM_PROJ_LVL)
             | (1u64 << FAM_HORROR)
+            | (1u64 << FAM_CRAFTED_CHASE)
             | (1u64 << FAM_MS);
         let p_blk = base.prefix_blocked_mask();
         let s_blk = base.suffix_blocked_mask();

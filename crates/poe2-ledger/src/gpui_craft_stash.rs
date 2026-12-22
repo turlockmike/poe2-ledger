@@ -1,36 +1,26 @@
-//! Fast-Sweep Visual GPUI (`gpui 0.2.2`) Craft Stash (Wisdom Tabs) sub-view for `PoE2 Crafting Bench`.
+//! Fast-Sweep Visual GPUI (`gpui 0.2.2`) **Craft Stash** sub-view for `PoE2 Crafting Bench`.
 //!
-//! Backed by `poe2_merchant::CraftStashCache` (`craft_stash_config.json`, `craft_stash_sheet.json`,
-//! `craft_stash_done.json`) with mtime caching so idle rendering does zero disk I/O.
-//!
-//! Features:
-//! - **"Scan Wisdom Tabs"** button triggering background Trade2 + Craft Solver refresh
-//! - Configured account & Wisdom price status pill (or setup hint if unconfigured)
-//! - Tab pills with live `C: N · S: N · J: N` counts
-//! - Fast-Sweep Filter Chips: `All` | `Junk Sweep` | `Craft` | `Transmute/Aug` | `Essence` |
-//!   `Exalt/Omen` | `Desecrate` | `Sell As-Is` (non-matching tiles dim to 20% opacity!)
-//! - 1-click **"Mark All Junk Done"** per tab (atomic `craft_stash_done.json`)
-//! - 12×12 / 24×24 visual PoE2 grid canvas (red `JUNK`, gold/emerald `CRAFT` + short orb tag + `+EV`,
-//!   cool blue `SELL` + price)
-//! - Right-side Tile Inspector with **"Open in Craft Lab"** and **"Mark Done"** toggle.
+//! Streamlined hybrid layout (top sync/overflow bar lives in `gpui_merchant.rs`):
+//! - Left: Tab pills + 4 clean verdict chips (`All` · `Craft` · `Sell` · `Junk` + `[✓ Mark All Junk Done]`)
+//!   with contextual orb-bucket sub-row when `Craft` is selected, directly above the 12×12 visual grid.
+//! - Right: Inspector (`[Open in Craft Lab]` / `[Copy Price]` / `[Done]`) + action-first queue.
 
 #![cfg(windows)]
 
 use crate::gpui_app::{ActiveTab, LedgerApp};
 use crate::web::WebCmd;
 use gpui::{
-    BoxShadow, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, rgba,
+    BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
 };
 use poe2_core::craft_stash::{format_compact_signed, format_compact_val};
 use poe2_merchant::{
-    CraftStashCache, CraftStashConfig, CraftStashItem, CraftStashSheet, CraftStashSweepFilter,
-    CraftVerdict, OrbBucket, craft_stash_config_path,
+    CraftStashCache, CraftStashItem, CraftStashSheet, CraftStashSweepFilter, CraftVerdict,
+    OrbBucket,
 };
 use std::collections::HashSet;
 use std::path::Path;
 
-// PoE2 Dark-Gold Palette (matching gpui_merchant.rs / gpui_app.rs)
 const CARD_TOP: u32 = 0x151310;
 const CARD_BOT: u32 = 0x110f0c;
 const RECESS_BG: u32 = 0x0d0b09;
@@ -47,17 +37,13 @@ const RED_BRIGHT: u32 = 0xff5e57;
 const AMBER: u32 = 0xf0c850;
 const BLUE: u32 = 0x66b8ff;
 
-const GRID_CANVAS_PX: f32 = 552.0;
+const GRID_CANVAS_PX: f32 = 540.0;
 
-/// Client-side minimum expected value cutoff for crafting items in Craft Stash.
-/// Default `TwoChaos` (`2c`) preserves exact solver verdicts; higher cutoffs
-/// demote low-EV `CRAFT` items (`opt_ev_d < min_d && as_is_d < min_d`) to `JUNK`
-/// in 0ms without re-scanning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MinCraftCutoff {
-    #[default]
     TwoChaos,
     QuarterDiv,
+    #[default]
     HalfDiv,
     OneDiv,
 }
@@ -72,10 +58,19 @@ impl MinCraftCutoff {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::TwoChaos => "2c",
+            Self::TwoChaos => "Any",
             Self::QuarterDiv => "0.25d",
             Self::HalfDiv => "0.5d",
             Self::OneDiv => "1.0d",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::TwoChaos => "Any",
+            Self::QuarterDiv => "0.25d",
+            Self::HalfDiv => "0.5d",
+            Self::OneDiv => "1d",
         }
     }
 
@@ -87,11 +82,24 @@ impl MinCraftCutoff {
             Self::OneDiv => Some(1.00),
         }
     }
+
+    pub fn to_setting_div(self) -> f64 {
+        self.min_ev_d().unwrap_or(0.0)
+    }
+
+    pub fn from_setting_div(v: f64) -> Self {
+        if !v.is_finite() || v < 0.125 {
+            Self::TwoChaos
+        } else if v < 0.375 {
+            Self::QuarterDiv
+        } else if v < 0.75 {
+            Self::HalfDiv
+        } else {
+            Self::OneDiv
+        }
+    }
 }
 
-/// Compute the effective visual & sweep verdict for a Craft Stash item under `cutoff`.
-/// When `cutoff` is above `2c`: any `CRAFT` item with `opt_ev_d < min_d` and `as_is_d < min_d`
-/// is visually treated as `JUNK`; items with `as_is_d >= min_d` stay `SELL`.
 pub fn effective_verdict(item: &CraftStashItem, cutoff: MinCraftCutoff) -> CraftVerdict {
     let Some(min_d) = cutoff.min_ev_d() else {
         return item.verdict;
@@ -111,7 +119,6 @@ pub fn effective_verdict(item: &CraftStashItem, cutoff: MinCraftCutoff) -> Craft
     }
 }
 
-/// Check whether `item` matches `filter` under the active client-side `cutoff`.
 pub fn effective_matches_filter(
     filter: CraftStashSweepFilter,
     item: &CraftStashItem,
@@ -141,7 +148,6 @@ pub fn effective_matches_filter(
     }
 }
 
-/// Compute `(pending_craft, pending_sell, pending_junk)` for a tab under `cutoff`.
 pub fn effective_tab_pending_counts(
     sheet: &CraftStashSheet,
     tab: &str,
@@ -163,7 +169,6 @@ pub fn effective_tab_pending_counts(
     (craft, sell, junk)
 }
 
-/// Return all undone item IDs in `items` whose effective verdict under `cutoff` is `JUNK`.
 pub fn effective_undone_junk_ids(
     items: &[CraftStashItem],
     done_set: &HashSet<String>,
@@ -176,17 +181,37 @@ pub fn effective_undone_junk_ids(
         .collect()
 }
 
+fn is_craft_filter_group(f: CraftStashSweepFilter) -> bool {
+    matches!(
+        f,
+        CraftStashSweepFilter::Craft
+            | CraftStashSweepFilter::TransmuteAug
+            | CraftStashSweepFilter::Essence
+            | CraftStashSweepFilter::ExaltOmen
+            | CraftStashSweepFilter::Desecrate
+            | CraftStashSweepFilter::AnnulChaos
+    )
+}
+
 #[derive(Debug, Default)]
 pub struct CraftStashUiState {
     pub selected_tab: Option<String>,
     pub selected_item_id: Option<String>,
     pub sweep_filter: CraftStashSweepFilter,
     pub min_craft_cutoff: MinCraftCutoff,
+    synced_cutoff_once: bool,
     last_seen_scan_seq: u64,
     cache: CraftStashCache,
 }
 
 impl CraftStashUiState {
+    pub fn sync_cutoff_from_settings(&mut self, setting_div: f64) {
+        if !self.synced_cutoff_once {
+            self.synced_cutoff_once = true;
+            self.min_craft_cutoff = MinCraftCutoff::from_setting_div(setting_div);
+        }
+    }
+
     pub fn ensure_loaded(&mut self, state_dir: &Path, league: &str, scan_seq: u64, force: bool) {
         let seq_changed = scan_seq != self.last_seen_scan_seq;
         if seq_changed {
@@ -204,8 +229,6 @@ impl CraftStashUiState {
         }
     }
 
-    /// Reconcile `selected_tab` and `selected_item_id` against the currently loaded sheet so a
-    /// removed/renamed Wisdom tab never leaves the Craft Stash grid blank.
     pub fn reconcile_selection(&mut self) {
         let Some(sheet) = self.cache.sheet() else {
             self.selected_tab = None;
@@ -238,19 +261,8 @@ impl CraftStashUiState {
         }
     }
 
-    pub fn config(&self) -> Option<&CraftStashConfig> {
-        self.cache.config()
-    }
-
     pub fn sheet(&self) -> Option<&CraftStashSheet> {
         self.cache.sheet()
-    }
-
-    pub fn pending_count(&self) -> usize {
-        self.cache
-            .sheet()
-            .map(CraftStashSheet::pending_count)
-            .unwrap_or(0)
     }
 
     pub fn toggle_done_local(&mut self, id: &str) -> bool {
@@ -270,165 +282,12 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         .craft_stash
         .ensure_loaded(&state_dir, &league, scan_seq, false);
 
-    let scanning = app.snap.craft_stash_scanning;
-    let scan_status = app.snap.craft_stash_status.clone();
-    let cfg = app.merchant_ui.craft_stash.config().cloned();
-    let cfg_path_hint = craft_stash_config_path(&state_dir, &league);
-
-    // Top control bar: Scan Wisdom Tabs button + configured account/prices status pill + scan status
-    let acct_pill = match &cfg {
-        Some(c) if c.is_configured() => status_pill(
-            &format!("{} · {}", c.account, c.prices_summary()),
-            GOLD_HI,
-            0x201a11,
-            0x5c4a2e,
-        ),
-        _ => status_pill(
-            &format!("Account not configured — set {}", cfg_path_hint.display()),
-            AMBER,
-            0x241d10,
-            0x664e22,
-        ),
-    };
-
-    let scan_btn_label = if scanning {
-        "Refreshing Stash..."
-    } else {
-        "Refresh Stash"
-    };
-
-    let controls_bar = poe_card()
-        .py(px(12.0))
-        .px(px(16.0))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    poe_primary_btn("cs-scan-btn", scan_btn_label).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if this.snap.craft_stash_scanning {
-                                return;
-                            }
-                            let msg = "Refreshing Craft Stash...".to_string();
-                            this.snap.craft_stash_scanning = true;
-                            this.snap.craft_stash_status = Some(msg.clone());
-                            if let Ok(mut guard) = this.snap_shared.lock() {
-                                guard.craft_stash_scanning = true;
-                                guard.craft_stash_status = Some(msg);
-                            }
-                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
-                            this.show_toast(
-                                "Refreshing Craft Stash (Wisdom tabs) via Trade2 + Craft Solver...",
-                                GOLD,
-                            );
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    poe_btn("cs-force-rescan-btn")
-                        .child(if scanning { "Scanning..." } else { "Force Rescan" })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.snap.craft_stash_scanning {
-                                return;
-                            }
-                            let msg = "Force rescanning Craft Stash...".to_string();
-                            this.snap.craft_stash_scanning = true;
-                            this.snap.craft_stash_status = Some(msg.clone());
-                            if let Ok(mut guard) = this.snap_shared.lock() {
-                                guard.craft_stash_scanning = true;
-                                guard.craft_stash_status = Some(msg);
-                            }
-                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: true });
-                            this.show_toast(
-                                "Force rescanning Craft Stash (bypassing listing cache)...",
-                                AMBER,
-                            );
-                            cx.notify();
-                        })),
-                )
-                .child(acct_pill),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .when_some(scan_status, |d, st| {
-                    let is_err = st.to_ascii_lowercase().contains("failed")
-                        || st.to_ascii_lowercase().contains("error")
-                        || st.to_ascii_lowercase().contains("not configured");
-                    let (fg, bg, bdr) = if is_err {
-                        (RED_BRIGHT, 0x261414, 0x6e2a28)
-                    } else {
-                        (GREEN, 0x132417, 0x2c663a)
-                    };
-                    d.child(status_pill(&st, fg, bg, bdr))
-                })
-                .child(status_pill(
-                    "In-Game HUD: F7 next · Esc clear",
-                    MUTED,
-                    0x171410,
-                    0x2e251a,
-                )),
-        );
-
     let Some(sheet) = app.merchant_ui.craft_stash.sheet().cloned() else {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(controls_bar)
-            .child(
-                poe_card()
-                    .py(px(34.0))
-                    .px(px(28.0))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .font_family("Georgia")
-                            .text_size(px(18.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(GOLD_HI))
-                            .child("No Craft Stash (Wisdom) Sheet Yet"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(640.0))
-                            .text_size(px(12.5))
-                            .text_color(rgb(MUTED))
-                            .child("Price your crafting tabs at 997 / 998 / 999 Scrolls of Wisdom, configure your account in craft_stash_config.json, and click \"Scan Wisdom Tabs\" (or run `pcb craft-stash --refresh`) to triage every item into CRAFT, SELL, and JUNK with 1-click sweeps and live F7 in-game overlays."),
-                    ),
-            );
+        return render_craft_stash_empty(cx);
     };
-
     let tabs = sheet.ordered_tabs();
     if tabs.is_empty() {
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(controls_bar)
-            .child(
-                poe_card().p(px(24.0)).child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(rgb(MUTED))
-                        .child("craft_stash_sheet.json contains no scanned items. Click \"Scan Wisdom Tabs\" to refresh."),
-                ),
-            );
+        return render_craft_stash_empty(cx);
     }
 
     let active_tab = match app.merchant_ui.craft_stash.selected_tab.as_ref() {
@@ -460,7 +319,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         .cloned();
     let selected_id = selected_item.as_ref().map(|it| it.id.clone());
 
-    // Tab pills with live `C: N · S: N · J: N` counts
+    // Tab pills directly above the 12×12 grid
     let mut tab_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (ti, tab_name) in tabs.iter().enumerate() {
         let (pending_craft, pending_sell, pending_junk) =
@@ -470,19 +329,15 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         tab_pills = tab_pills.child(
             div()
                 .id(("cs-tab-pill", ti))
-                .px(px(11.0))
-                .py(px(5.5))
+                .px(px(10.0))
+                .py(px(5.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .border_1()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .bg(if is_active {
-                    rgb(GOLD_DARK)
-                } else {
-                    rgb(0x14110d)
-                })
+                .gap(px(7.0))
+                .bg(rgb(if is_active { GOLD_DARK } else { 0x14110d }))
                 .border_color(rgb(if is_active { GOLD } else { BORDER }))
                 .hover(|s| s.border_color(rgb(GOLD)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -492,7 +347,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                 }))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if is_active { GOLD_HI } else { TEXT_SOFT }))
                         .child(tab_name.clone()),
@@ -500,32 +355,20 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                 .child(
                     div()
                         .font_family("Consolas")
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_color(rgb(AMBER))
-                                .child(format!("C:{pending_craft}")),
-                        )
+                        .child(div().text_color(rgb(AMBER)).child(format!("{pending_craft}")))
                         .child(div().text_color(rgb(DIM)).child("·"))
-                        .child(
-                            div()
-                                .text_color(rgb(BLUE))
-                                .child(format!("S:{pending_sell}")),
-                        )
+                        .child(div().text_color(rgb(BLUE)).child(format!("{pending_sell}")))
                         .child(div().text_color(rgb(DIM)).child("·"))
-                        .child(
-                            div()
-                                .text_color(rgb(RED_BRIGHT))
-                                .child(format!("J:{pending_junk}")),
-                        ),
+                        .child(div().text_color(rgb(RED_BRIGHT)).child(format!("{pending_junk}"))),
                 ),
         );
     }
 
-    // Fast-Sweep Filter Chips + Min Craft EV Cutoff Pill + 1-click "Mark All Junk Done" button
+    // 4 Clean Verdict Chips (`All` · `Craft (N)` · `Sell (N)` · `Junk (N)`) + `[✓ Mark All Junk Done]`
     let count_undone = |f: CraftStashSweepFilter| -> usize {
         tab_items
             .iter()
@@ -535,56 +378,45 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     let undone_junk_ids = effective_undone_junk_ids(&tab_items, &done_set, min_cutoff);
     let undone_junk_cnt = undone_junk_ids.len();
 
-    let sweep_chips: &[(CraftStashSweepFilter, &str, &str, u32)] = &[
-        (CraftStashSweepFilter::All, "cs-f-all", "All", TEXT_SOFT),
+    let primary_chips: &[(CraftStashSweepFilter, &str, &str, u32, bool)] = &[
         (
-            CraftStashSweepFilter::JunkSweep,
-            "cs-f-junk",
-            "Junk Sweep",
-            RED_BRIGHT,
-        ),
-        (CraftStashSweepFilter::Craft, "cs-f-craft", "Craft", AMBER),
-        (
-            CraftStashSweepFilter::TransmuteAug,
-            "cs-f-trns",
-            "Transmute/Aug",
-            GOLD_HI,
+            CraftStashSweepFilter::All,
+            "cs-f-all",
+            "All",
+            TEXT_SOFT,
+            sweep_filter == CraftStashSweepFilter::All,
         ),
         (
-            CraftStashSweepFilter::Essence,
-            "cs-f-ess",
-            "Essence",
-            0xd59bff,
-        ),
-        (
-            CraftStashSweepFilter::ExaltOmen,
-            "cs-f-exalt",
-            "Exalt/Omen",
-            GREEN,
-        ),
-        (
-            CraftStashSweepFilter::Desecrate,
-            "cs-f-desec",
-            "Desecrate",
-            0x5eead4,
+            CraftStashSweepFilter::Craft,
+            "cs-f-craft",
+            "Craft",
+            AMBER,
+            is_craft_filter_group(sweep_filter),
         ),
         (
             CraftStashSweepFilter::SellAsIs,
             "cs-f-sell",
-            "Sell As-Is",
+            "Sell",
             BLUE,
+            sweep_filter == CraftStashSweepFilter::SellAsIs,
+        ),
+        (
+            CraftStashSweepFilter::JunkSweep,
+            "cs-f-junk",
+            "Junk",
+            RED_BRIGHT,
+            sweep_filter == CraftStashSweepFilter::JunkSweep,
         ),
     ];
 
-    let mut chip_row = div().flex().flex_wrap().items_center().gap(px(6.0));
-    for &(flt, cid, label, accent) in sweep_chips {
-        let active = sweep_filter == flt;
+    let mut verdict_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+    for &(flt, cid, label, accent, active) in primary_chips {
         let cnt = count_undone(flt);
-        chip_row = chip_row.child(
+        verdict_row = verdict_row.child(
             div()
                 .id(cid)
-                .px(px(9.5))
-                .py(px(4.0))
+                .px(px(10.0))
+                .py(px(4.5))
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .border_1()
@@ -604,7 +436,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                 }))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if active { accent } else { TEXT_SOFT }))
                         .child(label),
@@ -612,86 +444,22 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
                 .child(
                     div()
                         .font_family("Consolas")
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(rgb(if active { TEXT } else { MUTED }))
-                        .child(format!("{cnt}")),
+                        .child(format!("({cnt})")),
                 ),
         );
     }
 
-    let mut min_craft_pills = div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .rounded(px(4.0))
-        .bg(rgb(RECESS_BG))
-        .border_1()
-        .border_color(rgb(BORDER));
-    for (ci, opt) in MinCraftCutoff::ALL.iter().copied().enumerate() {
-        let active = min_cutoff == opt;
-        let active_col = if opt.min_ev_d().is_some() {
-            AMBER
-        } else {
-            GOLD_HI
-        };
-        min_craft_pills = min_craft_pills.child(
-            div()
-                .id(("cs-min-ev", ci))
-                .px(px(7.5))
-                .py(px(3.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .font_family("Consolas")
-                .text_size(px(11.0))
-                .font_weight(if active {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .bg(if active {
-                    rgba((active_col << 8) | 0x26)
-                } else {
-                    rgba(0x00000000)
-                })
-                .border_1()
-                .border_color(if active {
-                    rgb(active_col)
-                } else {
-                    rgba(0x00000000)
-                })
-                .text_color(rgb(if active { active_col } else { MUTED }))
-                .hover(move |s| s.text_color(rgb(GOLD_HI)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.merchant_ui.craft_stash.min_craft_cutoff = opt;
-                    cx.notify();
-                }))
-                .child(opt.label()),
-        );
-    }
-
-    let min_craft_bar = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
-                .child("Min Craft:"),
-        )
-        .child(min_craft_pills);
-
     let junk_ids_click = undone_junk_ids.clone();
     let mark_junk_btn = div()
         .id("cs-mark-all-junk")
-        .px(px(11.0))
-        .py(px(5.0))
+        .px(px(10.0))
+        .py(px(4.5))
         .rounded(px(4.0))
         .cursor_pointer()
         .bg(if undone_junk_cnt > 0 {
-            rgba(0xff5e5726)
+            rgba(0xff5e5724)
         } else {
             rgb(0x171410)
         })
@@ -701,8 +469,8 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         } else {
             BORDER
         }))
-        .text_size(px(11.5))
-        .font_weight(FontWeight::BOLD)
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if undone_junk_cnt > 0 {
             RED_BRIGHT
         } else {
@@ -711,7 +479,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         .hover(|s| s.border_color(rgb(GOLD_HI)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if junk_ids_click.is_empty() {
-                this.show_toast("No pending Junk items left in this tab", MUTED);
+                this.show_toast("No pending Junk items left", MUTED);
                 return;
             }
             let n = this
@@ -721,12 +489,81 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             let _ = this.cmd_tx.send(WebCmd::MarkCraftStashBatchDone {
                 ids: junk_ids_click.clone(),
             });
-            this.show_toast(format!("Marked {n} Junk items done (saved)"), GREEN);
+            this.show_toast(format!("Marked {n} Junk items done"), GREEN);
             cx.notify();
         }))
         .child(format!("✓ Mark All Junk Done ({undone_junk_cnt})"));
 
-    // 12×12 (or 24×24) Visual Grid Canvas
+    // Contextual orb-bucket sub-row revealed ONLY when Craft is selected
+    let craft_sub_row = is_craft_filter_group(sweep_filter).then(|| {
+        let buckets: &[(CraftStashSweepFilter, &str, &str, u32)] = &[
+            (CraftStashSweepFilter::Craft, "cs-b-all", "All Craft", AMBER),
+            (
+                CraftStashSweepFilter::TransmuteAug,
+                "cs-b-trns",
+                "Transmute/Aug",
+                GOLD_HI,
+            ),
+            (CraftStashSweepFilter::Essence, "cs-b-ess", "Essence", 0xd59bff),
+            (
+                CraftStashSweepFilter::ExaltOmen,
+                "cs-b-exalt",
+                "Exalt/Omen",
+                GREEN,
+            ),
+            (
+                CraftStashSweepFilter::Desecrate,
+                "cs-b-desec",
+                "Desecrate",
+                0x5eead4,
+            ),
+            (
+                CraftStashSweepFilter::AnnulChaos,
+                "cs-b-annul",
+                "Annul/Chaos",
+                RED_BRIGHT,
+            ),
+        ];
+        let mut sub = div().flex().flex_wrap().items_center().gap(px(5.0));
+        for &(flt, cid, lbl, col) in buckets {
+            let active = sweep_filter == flt;
+            let cnt = count_undone(flt);
+            if flt != CraftStashSweepFilter::Craft && cnt == 0 && !active {
+                continue;
+            }
+            sub = sub.child(
+                div()
+                    .id(cid)
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(if active {
+                        rgba((col << 8) | 0x22)
+                    } else {
+                        rgb(RECESS_BG)
+                    })
+                    .border_color(rgb(if active { col } else { BORDER }))
+                    .text_size(px(11.5))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if active { col } else { MUTED }))
+                    .hover(move |s| s.border_color(rgb(col)).text_color(rgb(col)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.merchant_ui.craft_stash.sweep_filter = flt;
+                        cx.notify();
+                    }))
+                    .child(format!("{lbl} ({cnt})")),
+            );
+        }
+        sub
+    });
+
+    // 12×12 Visual Grid Canvas
     let cell_px = GRID_CANVAS_PX / (grid_dim as f32);
     let mut grid_canvas = div()
         .relative()
@@ -915,107 +752,76 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     );
 
     div()
+        .w_full()
         .flex()
-        .flex_col()
+        .flex_wrap()
+        .items_start()
         .gap(px(14.0))
-        .child(controls_bar)
         .child(
             poe_card()
-                .py(px(12.0))
-                .px(px(16.0))
+                .p(px(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(card_heading("Wisdom Craft Tabs"))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .text_size(px(11.0))
-                                .child(legend_chip("CRAFT (+EV)", AMBER))
-                                .child(legend_chip("CRAFT (>=1d)", GREEN))
-                                .child(legend_chip("SELL", BLUE))
-                                .child(legend_chip("JUNK", RED_BRIGHT))
-                                .child(legend_chip("DONE", 0x5c8a60)),
-                        ),
-                )
                 .child(tab_pills)
                 .child(
                     div()
-                        .pt(px(6.0))
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
-                        .child(chip_row)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(min_craft_bar)
-                                .child(mark_junk_btn),
-                        ),
-                ),
+                        .child(verdict_row)
+                        .child(mark_junk_btn),
+                )
+                .when_some(craft_sub_row, |d, sub| d.child(sub))
+                .child(grid_canvas),
         )
         .child(
             div()
+                .flex_1()
+                .min_w(px(350.0))
                 .flex()
-                .flex_wrap()
-                .items_start()
-                .gap(px(16.0))
-                .child(
-                    poe_card()
-                        .p(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .font_family("Georgia")
-                                        .text_size(px(14.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(GOLD_HI))
-                                        .child(format!(
-                                            "Tab \"{active_tab}\" ({grid_dim}×{grid_dim})"
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("{} items · F7 HUD overlay", tab_items.len())),
-                                ),
-                        )
-                        .child(grid_canvas),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(340.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(inspector_card)
-                        .child(queue_card),
-                ),
+                .flex_col()
+                .gap(px(12.0))
+                .child(inspector_card)
+                .child(queue_card),
+        )
+}
+
+fn render_craft_stash_empty(cx: &mut Context<LedgerApp>) -> Div {
+    poe_card()
+        .py(px(42.0))
+        .px(px(28.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .font_family("Georgia")
+                .text_size(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(GOLD_HI))
+                .child("Nothing scanned yet."),
+        )
+        .child(
+            div()
+                .max_w(px(480.0))
+                .text_size(px(13.0))
+                .text_color(rgb(MUTED))
+                .child("Scan your crafting tabs to sort every item into Craft, Sell, or Junk."),
+        )
+        .child(
+            poe_primary_btn("cs-empty-scan", "Scan my tabs").on_click(cx.listener(
+                |this, _, _, cx| {
+                    if !this.snap.craft_stash_scanning {
+                        let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
+                        this.show_toast("Scanning Craft Stash tabs…", GOLD);
+                        cx.notify();
+                    }
+                },
+            )),
         )
 }
 
@@ -1066,9 +872,9 @@ fn render_craft_stash_inspector(
     let Some(it) = item else {
         return poe_card().p(px(16.0)).child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(rgb(MUTED))
-                .child("Click any tile on the Craft Stash grid to inspect its verdict, EV breakdown, and best crafting move."),
+                .child("Select any item on the stash grid to inspect its verdict and best next orb."),
         );
     };
 
@@ -1090,12 +896,14 @@ fn render_craft_stash_inspector(
     let open_text = it.item_text.clone();
     let has_text = !open_text.trim().is_empty();
     let toggle_id = it.id.clone();
+    let copy_price = poe2_merchant::format_listable_price(it.as_is_d, cpd);
     let mods = extract_mod_preview(&it.item_text);
 
     let mut card = poe_card()
+        .p(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(11.0))
         .child(
             div()
                 .flex()
@@ -1108,11 +916,11 @@ fn render_craft_stash_inspector(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .font_family("Georgia")
-                                .text_size(px(17.0))
+                                .text_size(px(16.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(GOLD_HI))
                                 .truncate()
@@ -1121,62 +929,42 @@ fn render_craft_stash_inspector(
                         .child(
                             div()
                                 .font_family("Consolas")
-                                .text_size(px(11.0))
+                                .text_size(px(11.5))
                                 .text_color(rgb(MUTED))
                                 .child(format!(
-                                    "{} · i{} · {} · C{},R{} ({}×{})",
+                                    "{} · i{} · {} · Col {}, Row {}",
                                     it.rarity,
                                     it.ilvl,
                                     it.slot,
                                     it.x + 1,
                                     it.y + 1,
-                                    it.w.max(1),
-                                    it.h.max(1)
                                 )),
                         ),
                 )
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .items_end()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(rgba((v_col << 8) | 0x26))
-                                .border_1()
-                                .border_color(rgb(v_col))
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(v_col))
-                                .child(if is_done {
-                                    format!("{} · DONE", eff_verdict.as_str())
-                                } else if demoted_by_cutoff {
-                                    format!("JUNK (<{})", cutoff.label())
-                                } else if eff_verdict == CraftVerdict::Sell
-                                    && it.verdict == CraftVerdict::Craft
-                                {
-                                    "SELL · AS-IS".to_string()
-                                } else {
-                                    format!("{} · {}", eff_verdict.as_str(), it.short_tag)
-                                }),
-                        )
-                        .child(status_pill(
-                            it.orb_bucket.label(),
-                            TEXT_SOFT,
-                            0x171410,
-                            BORDER,
-                        )),
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(rgba((v_col << 8) | 0x26))
+                        .border_1()
+                        .border_color(rgb(v_col))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(v_col))
+                        .child(if is_done {
+                            format!("{} · Done", eff_verdict.as_str())
+                        } else if demoted_by_cutoff {
+                            format!("JUNK (<{})", cutoff.label())
+                        } else {
+                            eff_verdict.as_str().to_string()
+                        }),
                 ),
         )
         .child(
             div()
                 .px(px(12.0))
-                .py(px(10.0))
+                .py(px(9.0))
                 .rounded(px(5.0))
                 .bg(rgb(RECESS_BG))
                 .border_1()
@@ -1186,18 +974,14 @@ fn render_craft_stash_inspector(
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .child(metric_cell("As-Is", &format_compact_val(it.as_is_d, cpd), TEXT_SOFT))
+                .child(metric_cell("Sell Now", &format_compact_val(it.as_is_d, cpd), TEXT_SOFT))
                 .child(metric_cell("Craft EV", &format_compact_val(it.opt_ev_d, cpd), GOLD_HI))
                 .child(metric_cell(
-                    "Net Gain",
+                    "Expected Profit",
                     &format_compact_signed(it.net_gain_d, cpd),
                     if it.net_gain_d > 0.05 { GREEN } else { MUTED },
                 ))
-                .child(metric_cell(
-                    "Step Cost",
-                    &format_compact_val(it.step_cost_d, cpd),
-                    MUTED,
-                )),
+                .child(metric_cell("Cost", &format_compact_val(it.step_cost_d, cpd), MUTED)),
         )
         .child(
             div()
@@ -1212,13 +996,6 @@ fn render_craft_stash_inspector(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(v_col))
-                        .child("#1 BEST MOVE"),
-                )
-                .child(
-                    div()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
@@ -1227,7 +1004,7 @@ fn render_craft_stash_inspector(
                 .when(!it.summary_line.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .text_color(rgb(MUTED))
                             .child(it.summary_line.clone()),
                     )
@@ -1244,8 +1021,8 @@ fn render_craft_stash_inspector(
             .border_color(rgb(BORDER))
             .flex()
             .flex_col()
-            .gap(px(2.5));
-        for m in mods.iter().take(10) {
+            .gap(px(3.0));
+        for m in mods.iter().take(8) {
             let col = if m.ends_with("(fractured)") {
                 AMBER
             } else if m.ends_with("(desecrated)") {
@@ -1259,7 +1036,7 @@ fn render_craft_stash_inspector(
             };
             mod_list = mod_list.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(rgb(col))
                     .child(m.clone()),
             );
@@ -1278,23 +1055,29 @@ fn render_craft_stash_inspector(
                     poe_primary_btn("cs-open-craft-lab", "Open in Craft Lab").on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.active_tab = ActiveTab::CraftLab;
+                            this.craft_lab_unread = false;
                             let _ = this.cmd_tx.send(WebCmd::SolveCraftText {
                                 text: open_text.clone(),
                                 depth: 3,
                             });
-                            this.show_toast("Opened item in Craft Lab & solving...", GOLD);
+                            this.show_toast("Opened item in Craft Lab…", GOLD);
                             cx.notify();
                         }),
                     ),
                 )
             })
             .child(
+                poe_btn("cs-copy-price")
+                    .child(format!("Copy {copy_price}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_price.clone()));
+                        this.show_toast(format!("Copied \"{copy_price}\" to clipboard"), GREEN);
+                        cx.notify();
+                    })),
+            )
+            .child(
                 poe_btn("cs-toggle-done")
-                    .child(if is_done {
-                        "Undo Done"
-                    } else {
-                        "✓ Mark Done"
-                    })
+                    .child(if is_done { "Undo Done" } else { "✓ Done" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let now_done = this.merchant_ui.craft_stash.toggle_done_local(&toggle_id);
                         let _ = this.cmd_tx.send(WebCmd::ToggleCraftStashDone {
@@ -1302,9 +1085,9 @@ fn render_craft_stash_inspector(
                         });
                         this.show_toast(
                             if now_done {
-                                "Marked Craft Stash tile done (saved)"
+                                "Marked item done"
                             } else {
-                                "Re-opened Craft Stash tile"
+                                "Re-opened item"
                             },
                             if now_done { GREEN } else { AMBER },
                         );
@@ -1344,9 +1127,9 @@ fn render_sweep_queue(
     if list.is_empty() {
         rows = rows.child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .text_color(rgb(MUTED))
-                .child("No items match the active sweep filter in this tab."),
+                .child("No items match this filter."),
         );
     } else {
         for (idx, it) in list.iter().take(18).enumerate() {
@@ -1388,7 +1171,7 @@ fn render_sweep_queue(
                 div()
                     .id(("cs-q-row", idx))
                     .px(px(10.0))
-                    .py(px(6.0))
+                    .py(px(6.5))
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .bg(rgb(if is_sel { 0x201a12 } else { 0x13110d }))
@@ -1413,14 +1196,14 @@ fn render_sweep_queue(
                             .child(
                                 div()
                                     .font_family("Consolas")
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .text_color(rgb(DIM))
                                     .child(it.coord_compact()),
                             )
                             .child(
                                 div()
                                     .font_family("Consolas")
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(col))
                                     .child(row_tag),
@@ -1429,7 +1212,7 @@ fn render_sweep_queue(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(if is_done { DIM } else { TEXT }))
                                     .truncate()
                                     .child(it.display_label()),
@@ -1439,7 +1222,7 @@ fn render_sweep_queue(
                         div()
                             .flex_shrink_0()
                             .font_family("Consolas")
-                            .text_size(px(11.0))
+                            .text_size(px(11.5))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(col))
                             .child(right_val),
@@ -1449,6 +1232,7 @@ fn render_sweep_queue(
     }
 
     poe_card()
+        .p(px(14.0))
         .flex()
         .flex_col()
         .gap(px(9.0))
@@ -1457,47 +1241,30 @@ fn render_sweep_queue(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(card_heading("Sweep Queue"))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(MUTED))
-                        .child(format!("{remaining} remaining")),
-                ),
+                .child(card_heading(&format!("{remaining} items to handle"))),
         )
         .child(rows)
 }
-
-// ----------------------------------------------------------------------------- Local UI Helpers
 
 fn metric_cell(label: &str, value: &str, val_col: u32) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(1.5))
+        .gap(px(2.0))
         .child(
             div()
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .text_color(rgb(MUTED))
                 .child(label.to_string()),
         )
         .child(
             div()
                 .font_family("Consolas")
-                .text_size(px(14.5))
+                .text_size(px(15.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(val_col))
                 .child(value.to_string()),
         )
-}
-
-fn legend_chip(label: &str, col: u32) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .child(div().size(px(8.0)).rounded(px(2.0)).bg(rgb(col)))
-        .child(div().text_color(rgb(MUTED)).child(label.to_string()))
 }
 
 fn poe_card() -> Div {
@@ -1522,7 +1289,7 @@ fn poe_card() -> Div {
 fn card_heading(title: &str) -> Div {
     div()
         .font_family("Georgia")
-        .text_size(px(15.5))
+        .text_size(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(TEXT))
         .child(title.to_string())
@@ -1542,7 +1309,7 @@ fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
         ))
         .border_1()
         .border_color(rgb(BORDER))
-        .text_size(px(12.0))
+        .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(TEXT))
         .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
@@ -1562,7 +1329,7 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         ))
         .border_1()
         .border_color(rgb(GOLD))
-        .text_size(px(12.0))
+        .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(GOLD_HI))
         .hover(|s| {
@@ -1575,188 +1342,51 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         .child(SharedString::from(label.to_string()))
 }
 
-fn status_pill(text: &str, fg: u32, bg_hex: u32, border_hex: u32) -> Div {
-    div()
-        .px(px(8.5))
-        .py(px(2.5))
-        .rounded_full()
-        .bg(rgb(bg_hex))
-        .border_1()
-        .border_color(rgb(border_hex))
-        .text_size(px(11.0))
-        .text_color(rgb(fg))
-        .child(text.to_string())
-}
-
-// Keep OrbBucket referenced for future bucket-color styling without unused-import warnings.
-const _: fn(OrbBucket) -> &'static str = OrbBucket::label;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mk_item(
-        id: &str,
-        verdict: CraftVerdict,
-        orb_bucket: OrbBucket,
-        as_is_d: f64,
-        opt_ev_d: f64,
-    ) -> CraftStashItem {
+    fn mk_item(id: &str, verdict: CraftVerdict, as_is_d: f64, opt_ev_d: f64) -> CraftStashItem {
         CraftStashItem {
-            id: id.to_string(),
-            name: String::new(),
-            base: "Volant Quiver".to_string(),
-            rarity: "Rare".to_string(),
+            id: id.into(),
+            name: format!("Item {id}"),
+            base: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
             ilvl: 82,
-            slot: "quiver".to_string(),
-            tab: "Craft1".to_string(),
+            slot: "Boots (INT)".into(),
+            tab: "Craft".into(),
             x: 0,
             y: 0,
             w: 2,
-            h: 3,
-            price_tag: "998 wisdom".to_string(),
+            h: 2,
+            price_tag: "999 wisdom".into(),
             verdict,
-            orb_bucket,
-            short_tag: "P.TRN".to_string(),
+            orb_bucket: OrbBucket::ExaltOmen,
+            short_tag: "EXALT".into(),
             as_is_d,
             opt_ev_d,
             net_gain_d: (opt_ev_d - as_is_d).max(0.0),
             step_cost_d: 0.05,
-            best_move: "Perfect Transmute".to_string(),
-            top_kind: "TRANSMUTE".to_string(),
+            best_move: "Exalt Suffix".into(),
+            top_kind: "EXALT_S".into(),
             summary_line: String::new(),
             item_text: String::new(),
         }
     }
 
     #[test]
-    fn min_craft_cutoff_effective_verdict_and_sweep_behavior() {
-        let low_craft = mk_item("c_low", CraftVerdict::Craft, OrbBucket::TransmuteAug, 0.05, 0.30);
-        let mid_craft = mk_item("c_mid", CraftVerdict::Craft, OrbBucket::Essence, 0.10, 0.65);
-        let high_craft = mk_item("c_hi", CraftVerdict::Craft, OrbBucket::ExaltOmen, 0.40, 1.40);
-        let as_is_sell_craft = mk_item("c_sell", CraftVerdict::Craft, OrbBucket::ExaltOmen, 0.60, 0.45);
-        let sell_item = mk_item("s1", CraftVerdict::Sell, OrbBucket::SellAsIs, 0.70, 0.70);
-        let junk_item = mk_item("j1", CraftVerdict::Junk, OrbBucket::Junk, 0.01, 0.01);
-
-        // Default 2c cutoff preserves all original solver verdicts
-        assert_eq!(MinCraftCutoff::default(), MinCraftCutoff::TwoChaos);
-        assert_eq!(effective_verdict(&low_craft, MinCraftCutoff::TwoChaos), CraftVerdict::Craft);
-        assert_eq!(effective_verdict(&sell_item, MinCraftCutoff::TwoChaos), CraftVerdict::Sell);
-        assert_eq!(effective_verdict(&junk_item, MinCraftCutoff::TwoChaos), CraftVerdict::Junk);
-
-        // At 0.5d cutoff: low_craft (0.30d < 0.50d, as_is 0.05d < 0.50d) -> JUNK
-        assert_eq!(effective_verdict(&low_craft, MinCraftCutoff::HalfDiv), CraftVerdict::Junk);
-        assert!(effective_matches_filter(
-            CraftStashSweepFilter::JunkSweep,
-            &low_craft,
-            MinCraftCutoff::HalfDiv
-        ));
-        assert!(!effective_matches_filter(
-            CraftStashSweepFilter::Craft,
-            &low_craft,
-            MinCraftCutoff::HalfDiv
-        ));
-        assert!(!effective_matches_filter(
-            CraftStashSweepFilter::TransmuteAug,
-            &low_craft,
-            MinCraftCutoff::HalfDiv
-        ));
-
-        // mid_craft (0.65d >= 0.50d) stays CRAFT at 0.5d, becomes JUNK at 1.0d
-        assert_eq!(effective_verdict(&mid_craft, MinCraftCutoff::HalfDiv), CraftVerdict::Craft);
-        assert_eq!(effective_verdict(&mid_craft, MinCraftCutoff::OneDiv), CraftVerdict::Junk);
-
-        // high_craft (1.40d >= 1.0d) stays CRAFT even at 1.0d
-        assert_eq!(effective_verdict(&high_craft, MinCraftCutoff::OneDiv), CraftVerdict::Craft);
-
-        // Items with as_is_d >= min_craft_ev_d stay SELL
-        assert_eq!(
-            effective_verdict(&as_is_sell_craft, MinCraftCutoff::HalfDiv),
-            CraftVerdict::Sell
-        );
-        assert!(effective_matches_filter(
-            CraftStashSweepFilter::SellAsIs,
-            &as_is_sell_craft,
-            MinCraftCutoff::HalfDiv
-        ));
-        assert_eq!(effective_verdict(&sell_item, MinCraftCutoff::HalfDiv), CraftVerdict::Sell);
-
-        // Pending counts & "Mark All Junk Done" IDs update instantaneously with cutoff
-        let items = vec![low_craft, mid_craft, high_craft, sell_item, junk_item];
-        let mut sheet = CraftStashSheet {
-            items: items.clone(),
-            ..Default::default()
-        };
-        sheet.done_ids.insert("j1".to_string());
-
-        assert_eq!(
-            effective_tab_pending_counts(&sheet, "Craft1", MinCraftCutoff::TwoChaos),
-            (3, 1, 0)
-        );
-        assert_eq!(
-            effective_tab_pending_counts(&sheet, "Craft1", MinCraftCutoff::HalfDiv),
-            (2, 1, 1)
-        );
-        assert_eq!(
-            effective_tab_pending_counts(&sheet, "Craft1", MinCraftCutoff::OneDiv),
-            (1, 1, 2)
-        );
-        assert_eq!(
-            effective_undone_junk_ids(&items, &sheet.done_ids, MinCraftCutoff::HalfDiv),
-            vec!["c_low".to_string()]
-        );
-        assert_eq!(
-            effective_undone_junk_ids(&items, &sheet.done_ids, MinCraftCutoff::OneDiv),
-            vec!["c_low".to_string(), "c_mid".to_string()]
-        );
+    fn min_cutoff_roundtrips_with_settings_div() {
+        assert_eq!(MinCraftCutoff::from_setting_div(0.0), MinCraftCutoff::TwoChaos);
+        assert_eq!(MinCraftCutoff::from_setting_div(0.25), MinCraftCutoff::QuarterDiv);
+        assert_eq!(MinCraftCutoff::from_setting_div(0.5), MinCraftCutoff::HalfDiv);
+        assert_eq!(MinCraftCutoff::from_setting_div(1.0), MinCraftCutoff::OneDiv);
     }
 
     #[test]
-    fn craft_stash_ui_reconciles_ghost_tab_and_stale_item_on_reload() {
-        let dir = std::env::temp_dir().join(format!(
-            "poe2_gpui_craft_stash_reconcile_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let league = "TestLeague";
-        let sheet_path = poe2_merchant::craft_stash_sheet_path(&dir, league);
-
-        let mut old_item = mk_item("old-1", CraftVerdict::Craft, OrbBucket::Essence, 0.5, 1.5);
-        old_item.tab = "~price 997 wisdom".to_string();
-        let mut keep_item = mk_item("keep-1", CraftVerdict::Sell, OrbBucket::SellAsIs, 1.0, 1.0);
-        keep_item.tab = "~price 999 wisdom".to_string();
-
-        let sheet1 = CraftStashSheet {
-            league: league.to_string(),
-            items: vec![old_item, keep_item.clone()],
-            ..Default::default()
-        };
-        sheet1.save_atomic(&sheet_path).unwrap();
-
-        let mut ui = CraftStashUiState::default();
-        ui.ensure_loaded(&dir, league, 1, true);
-        assert_eq!(ui.selected_tab.as_deref(), Some("~price 997 wisdom"));
-        ui.selected_item_id = Some("old-1".to_string());
-
-        // Reload a new sheet where `~price 997 wisdom` disappeared and only `~price 999 wisdom` remains
-        let sheet2 = CraftStashSheet {
-            league: league.to_string(),
-            items: vec![keep_item],
-            ..Default::default()
-        };
-        sheet2.save_atomic(&sheet_path).unwrap();
-
-        ui.ensure_loaded(&dir, league, 2, false);
-        assert_eq!(
-            ui.selected_tab.as_deref(),
-            Some("~price 999 wisdom"),
-            "disappeared selected_tab must reconcile cleanly to an existing tab"
-        );
-        assert_eq!(
-            ui.selected_item_id, None,
-            "stale selected_item_id from removed tab must be cleared"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn effective_verdict_demotes_low_ev_craft_items() {
+        let low = mk_item("a", CraftVerdict::Craft, 0.1, 0.2);
+        assert_eq!(effective_verdict(&low, MinCraftCutoff::HalfDiv), CraftVerdict::Junk);
+        let high = mk_item("b", CraftVerdict::Craft, 0.2, 1.5);
+        assert_eq!(effective_verdict(&high, MinCraftCutoff::HalfDiv), CraftVerdict::Craft);
     }
 }

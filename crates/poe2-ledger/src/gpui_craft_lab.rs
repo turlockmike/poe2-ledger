@@ -1,14 +1,14 @@
-//! Native GPUI (`gpui 0.2.2`) Craft Lab tab — **Option 2 ("Wraeclast Altar")** Icon-First Layout.
+//! Native GPUI (`gpui 0.2.2`) **Craft Lab** tab for `PoE2 Crafting Bench`.
 //!
-//! Minimal chrome, zero prose:
-//! - Top bar: `Read Clipboard & Solve`, `Depth 2/3`, live currency rate pill (with Divine/Chaos/Exalt icons),
-//!   Wave 3B `HIGH / MED / LOW COMP` badge, and 1-click `Live Trade2 Comps` button.
-//! - Left Column — Authentic PoE2 Item Card: ornate dark-gold serif header plaque, pure obsidian body,
-//!   muted stat summary (`ES` / `DPS` / `iLvl` / `Q%` / `Sockets`), visual `P/S` pips, and clean PoE2
-//!   `#8888ff` mod list (`P1–P3` / `S1–S3`) with subtle cyan (`+ FILL`) / crimson (`TARGET`) highlights.
-//! - Right Column — Dark-Iron Currency Pedestal: large bevelled `[Omen]` + `[Currency]` WebP icon sockets,
-//!   2×2 `NET / EV / COST / LIST` KPIs with inline Divine/Chaos orb icons, and compact icon-first
-//!   `#1 / #2 / #3` clickable ranked move selector cards.
+//! Answer-first layout:
+//! - Slim 3-control top bar: `[Paste Item]` · plain-English live comps badge (click to update) ·
+//!   `[Check Trade2]`.
+//! - 2-column main card: Left PoE2 Item Mod Card (clean P1–P3 / S1–S3 with target highlight, max 1
+//!   warning) | Right Hero Action Pedestal (Orb + Omen sockets, headline profit or 1-click copyable
+//!   sell price, plain-English hit odds, and `#2` / `#3` runner-up rows).
+//! - Collapsible `▸ Details (D)` drawer (default collapsed): Outcome branches, plain-English risk
+//!   (`Bad luck / Typical / Good luck`), `What drives the price`, Live Trade2 Comps, and `[Copy Brief]`.
+//! - Compact horizontal Recent Strip (last 5 solved items + `[All (N) ▾]` toggle).
 
 #![cfg(windows)]
 
@@ -16,15 +16,15 @@ use crate::craft_lab_worker::{CraftHistoryEntry, CraftLabSnapshot};
 use crate::gpui_app::LedgerApp;
 use crate::web::WebCmd;
 use gpui::{
-    AnyElement, BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString,
-    Stateful, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
+    BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
 };
 use poe2_craft_solver::{
     CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
 };
 use poe2_merchant::LiveCompsResult;
 
-// PoE2 Obsidian & Antique-Gold Palette (Option 2 — Wraeclast Altar)
+// PoE2 Obsidian & Antique-Gold Palette
 const OBSIDIAN: u32 = 0x0b0a0d;
 const STONE_TOP: u32 = 0x161310;
 const STONE_BOT: u32 = 0x0e0c0f;
@@ -33,7 +33,6 @@ const BORDER: u32 = 0x3a2f1d;
 const GOLD_BORDER: u32 = 0x8a6d36;
 const GOLD: u32 = 0xc8aa6e;
 const GOLD_HI: u32 = 0xf0d79e;
-const GOLD_DARK: u32 = 0x2b2318;
 const POE_MOD: u32 = 0x8888ff;
 const POE_MOD_DESEC: u32 = 0x7de2a3;
 const TEXT: u32 = 0xece6da;
@@ -47,21 +46,12 @@ const AMBER: u32 = 0xf0b94a;
 const BLUE: u32 = 0x7ab8e8;
 const PURPLE: u32 = 0xb676e6;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CraftLabUiState {
-    pub depth: u8,
     pub selected_move_idx: usize,
     pub last_seen_seq: u64,
-}
-
-impl Default for CraftLabUiState {
-    fn default() -> Self {
-        Self {
-            depth: 3,
-            selected_move_idx: 0,
-            last_seen_seq: 0,
-        }
-    }
+    pub details_expanded: bool,
+    pub show_all_history: bool,
 }
 
 /// Format a Divine value cleanly: Chaos under `0.85d`, Divines at or above `0.85d`.
@@ -99,6 +89,34 @@ pub fn fmt_craft_delta(delta_d: f64, cpd: f64) -> String {
     }
     let sign = if delta_d >= 0.0 { "+" } else { "-" };
     format!("{sign}{}", fmt_craft_value(delta_d.abs(), cpd))
+}
+
+/// Format a probabilistic crafting hit rate into plain English.
+pub fn format_plain_hit_odds(hit_prob: f64) -> String {
+    if !hit_prob.is_finite() || hit_prob <= 0.0 {
+        return "Long shot".to_string();
+    }
+    let p = hit_prob.clamp(0.0, 1.0);
+    if p >= 0.99 {
+        "100% win".to_string()
+    } else if p >= 0.80 {
+        format!("~{:.0}% win", (p * 100.0).round())
+    } else if p >= 0.70 {
+        "About 3 in 4 works".to_string()
+    } else if p >= 0.60 {
+        "About 2 in 3 works".to_string()
+    } else if p >= 0.45 {
+        "About 1 in 2 works".to_string()
+    } else if p >= 0.29 {
+        "About 1 in 3 works".to_string()
+    } else if p >= 0.22 {
+        "About 1 in 4 works".to_string()
+    } else if p >= 0.17 {
+        "About 1 in 5 works".to_string()
+    } else {
+        let pct = (p * 100.0).round().max(1.0);
+        format!("{pct:.0}% chance to profit")
+    }
 }
 
 /// Build a compact 3-line clipboard brief for the currently solved Craft Lab item.
@@ -171,6 +189,76 @@ pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
     format!("{line1}\n{line2}\n{}", line3_parts.join(" | "))
 }
 
+/// Format the plain-English market comps badge (never uses `"LIVE 5c"` which reads as 5 chaos).
+/// Returns `(label, dot_color, fg, bg, border, needs_update)`.
+pub fn format_gpui_market_badge(
+    craft_snap: &CraftLabSnapshot,
+) -> (String, u32, u32, u32, u32, bool) {
+    let fmt_d = |v: f64| -> String {
+        if v >= 10.0 || (v - v.round()).abs() < 0.05 {
+            format!("{:.0}", v)
+        } else {
+            format!("{:.1}", v)
+        }
+    };
+    let is_live = craft_snap.valuation_source == "LiveSurface" || craft_snap.surface_used;
+    if is_live {
+        if let Some(age) = craft_snap.surface_age_secs
+            && age > poe2_merchant::live_surface::LIVE_SURFACE_STALE_WARN_SECS
+        {
+            let hrs = (age as f64 / 3600.0).max(6.0);
+            return (
+                format!("Outdated ({hrs:.0}h ago) · click to update"),
+                AMBER,
+                AMBER,
+                0x241b0c,
+                0x664e22,
+                true,
+            );
+        }
+        if craft_snap.live_comps_count == 0 {
+            return (
+                "Estimate only · click to update".to_string(),
+                AMBER,
+                AMBER,
+                0x241b0c,
+                0x664e22,
+                true,
+            );
+        }
+        let range = match (craft_snap.live_comps_min_d, craft_snap.live_comps_max_d) {
+            (Some(mn), Some(mx)) if mn.is_finite() && mx.is_finite() && mx > 0.0 => {
+                let s_mn = fmt_d(mn);
+                let s_mx = fmt_d(mx);
+                if s_mn == s_mx {
+                    format!(" · {s_mn}d")
+                } else {
+                    format!(" · {s_mn}–{s_mx}d")
+                }
+            }
+            _ => String::new(),
+        };
+        let n = craft_snap.live_comps_count;
+        let word = if n == 1 { "listing" } else { "listings" };
+        return (
+            format!("{n} live {word}{range}"),
+            GREEN,
+            GREEN,
+            0x0d2219,
+            0x1f5940,
+            false,
+        );
+    }
+    (
+        "Estimate only · click to update".to_string(),
+        AMBER,
+        AMBER,
+        0x241b0c,
+        0x664e22,
+        true,
+    )
+}
+
 fn value_with_orb(app: &LedgerApp, val_str: &str, text_col: u32, font_px: f32, orb_px: f32) -> Div {
     let orb_name = if val_str.ends_with('d') {
         Some("Divine Orb")
@@ -198,6 +286,13 @@ fn value_with_orb(app: &LedgerApp, val_str: &str, text_col: u32, font_px: f32, o
 }
 
 pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
+    let state_dir = app.state_dir.clone();
+    let league = app.snap.league.clone();
+    let merch_seq = app.snap.merchant_seq;
+    // Lightly ensure playbook strategies are cached for empty-state Craft Ideas (zero idle I/O)
+    app.merchant_ui
+        .ensure_loaded(&state_dir, &league, merch_seq, false);
+
     let craft_snap = app.snap.craft_lab.clone().unwrap_or_default();
     if craft_snap.seq != app.craft_lab_ui.last_seen_seq {
         app.craft_lab_ui.last_seen_seq = craft_snap.seq;
@@ -211,20 +306,13 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     } else {
         22.5
     };
-    let epd = if craft_snap.ex_per_div > 0.0 {
-        craft_snap.ex_per_div
-    } else if app.snap.ex_per_div > 0.0 {
-        app.snap.ex_per_div
-    } else {
-        280.0
-    };
-    let depth = app.craft_lab_ui.depth;
     let selected_idx = app.craft_lab_ui.selected_move_idx;
+    let details_open = app.craft_lab_ui.details_expanded;
 
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(12.0));
 
-    // 1. Minimal Top Bar
-    root = root.child(render_top_bar(app, &craft_snap, depth, cpd, epd, cx));
+    // 1. Slim 3-Control Top Bar
+    root = root.child(render_top_bar(&craft_snap, cx));
 
     // Error banner
     if let Some(ref err) = craft_snap.last_error {
@@ -240,11 +328,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .items_center()
                 .gap(px(8.0))
                 .child(glow_dot(RED))
-                .child(div().text_size(px(12.0)).text_color(rgb(TEXT)).child(err.clone())),
+                .child(div().text_size(px(12.5)).text_color(rgb(TEXT)).child(err.clone())),
         );
     }
 
-    // 2. Main Wraeclast Altar OR Empty State
+    // 2. Main Answer-First 2-Column Split OR Friendly Empty State
     if let Some(ref report) = craft_snap.report {
         let clamped_idx = if report.ranked_lines.is_empty() {
             0
@@ -253,21 +341,13 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         };
         let selected_move = report.ranked_lines.get(clamped_idx);
 
-        // Inline Live Trade2 Comps Strip (when loading / errored / populated)
-        if craft_snap.live_comps_loading
-            || craft_snap.live_comps_error.is_some()
-            || craft_snap.live_comps.is_some()
-        {
-            root = root.child(render_live_comps_strip(app, &craft_snap, cpd, cx));
-        }
-
-        // Option 2 Two-Column "Wraeclast Altar": Left PoE2 Item Card | Right Currency Pedestal
         let top_ev = report
             .ranked_lines
             .first()
             .map(|m| m.ev_d)
             .unwrap_or(report.current_value_d);
         let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, top_ev);
+
         root = root.child(
             div()
                 .w_full()
@@ -290,7 +370,7 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     selected_move,
                     craft_snap.last_raw_text.as_deref().unwrap_or(""),
                 ))
-                .child(render_currency_pedestal_right(
+                .child(render_hero_pedestal_right(
                     app,
                     report,
                     clamped_idx,
@@ -300,44 +380,170 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 )),
         );
 
-        // Compact secondary analytics row (Outcomes + MDP Risk + Attribution)
-        let has_outcomes =
-            selected_move.is_some_and(|m| m.kind != "STOP" && !m.outcomes.is_empty());
-        if has_outcomes || report.mdp.is_some() || !report.eval_attribution.is_empty() {
-            root = root.child(render_compact_analytics(
-                app,
-                report,
-                selected_move,
-                cpd,
-            ));
-        }
+        // Collapsible `▸ Details (D)` bar (default collapsed)
+        let brief_text = format_craft_brief_clipboard(report, cpd);
+        let has_live_comps = craft_snap.live_comps_loading
+            || craft_snap.live_comps_error.is_some()
+            || craft_snap.live_comps.is_some();
+
+        root = root.child(
+            div()
+                .w_full()
+                .rounded(px(6.0))
+                .bg(rgb(0x110f0d))
+                .border_1()
+                .border_color(rgb(if details_open { GOLD_BORDER } else { BORDER }))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("cl-details-toggle")
+                        .w_full()
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0xffffff05)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.craft_lab_ui.details_expanded =
+                                !this.craft_lab_ui.details_expanded;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if details_open { GOLD_HI } else { TEXT_SOFT }))
+                                        .child(if details_open {
+                                            "▾ Details (D)"
+                                        } else {
+                                            "▸ Details (D)"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED))
+                                        .child("Outcomes · Risk · Price drivers · Trade2 listings"),
+                                ),
+                        )
+                        .when(details_open, |d| {
+                            let bt = brief_text.clone();
+                            d.child(
+                                poe_btn("cl-copy-brief")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(bt.clone()));
+                                        this.show_toast("Copied craft brief", GREEN);
+                                        cx.notify();
+                                    }))
+                                    .child("Copy Brief"),
+                            )
+                        }),
+                )
+                .when(details_open, |d| {
+                    d.child(
+                        div()
+                            .w_full()
+                            .p(px(14.0))
+                            .border_t_1()
+                            .border_color(rgb(BORDER))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .when(has_live_comps, |inner| {
+                                inner.child(render_live_comps_strip(app, &craft_snap, cpd, cx))
+                            })
+                            .child(render_details_analytics(app, report, selected_move, cpd)),
+                    )
+                }),
+        );
     } else {
-        root = root.child(render_empty_state(app, &craft_snap, depth, cx));
+        root = root.child(render_empty_state(app, &craft_snap, cx));
     }
 
-    // 3. Compact Recent Ctrl+C History
+    // 3. Compact Horizontal Recent Strip (last 5 + [All (N) ▾])
     if !craft_snap.history.is_empty() {
-        root = root.child(render_history_strip(app, &craft_snap.history, depth, cpd, cx));
+        root = root.child(render_recent_strip(
+            app,
+            &craft_snap.history,
+            app.craft_lab_ui.show_all_history,
+            cpd,
+            cx,
+        ));
     }
 
     root
 }
 
-fn render_top_bar(
-    app: &LedgerApp,
-    craft_snap: &CraftLabSnapshot,
-    depth: u8,
-    cpd: f64,
-    epd: f64,
-    cx: &mut Context<LedgerApp>,
-) -> Div {
-    let last_raw = craft_snap.last_raw_text.clone();
-    let last_raw_d3 = last_raw.clone();
+/// Slim top bar with ONLY 3 controls: `[Paste Item]` · plain-English comps badge · `[Check Trade2]`.
+fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) -> Div {
+    let (mkt_lbl, mkt_dot, mkt_fg, mkt_bg, mkt_bdr, needs_update) =
+        format_gpui_market_badge(craft_snap);
+    let slot_for_warm = craft_snap
+        .report
+        .as_ref()
+        .map(|r| r.slot_key.clone())
+        .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk));
 
-    let mut bar = div()
+    let badge_el = div()
+        .id("cl-comps-badge")
+        .px(px(11.0))
+        .py(px(5.0))
+        .rounded_full()
+        .bg(rgb(mkt_bg))
+        .border_1()
+        .border_color(rgb(mkt_bdr))
+        .cursor_pointer()
+        .hover(|s| s.border_color(rgb(GOLD)))
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(ref sk) = slot_for_warm {
+                let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
+                    slot_key: sk.clone(),
+                });
+                this.show_toast(format!("Updating {sk} listings in background…"), CYAN);
+            } else {
+                this.craft_lab_ui.details_expanded = true;
+                let _ = this
+                    .cmd_tx
+                    .send(WebCmd::FetchCraftLiveComps { no_cache: false });
+                this.show_toast("Checking live Trade2 listings…", GOLD);
+            }
+            cx.notify();
+        }))
+        .child(glow_dot(mkt_dot))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(if needs_update {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(mkt_fg))
+                .child(mkt_lbl),
+        );
+
+    let has_report = craft_snap.report.is_some();
+    let is_low = craft_snap
+        .report
+        .as_ref()
+        .is_some_and(|r| r.comp_confidence == CompConfidence::Low)
+        || needs_update;
+
+    div()
         .w_full()
+        .h(px(44.0))
         .px(px(14.0))
-        .py(px(10.0))
         .rounded(px(6.0))
         .bg(linear_gradient(
             180.0,
@@ -347,181 +553,54 @@ fn render_top_bar(
         .border_1()
         .border_color(rgb(BORDER))
         .flex()
-        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(10.0));
-
-        // Left: Solve CTA + Depth toggle + Honest Market Confidence / Staleness pill + optional Warm button
-        let (mkt_lbl, mkt_dot, mkt_fg, mkt_bg, mkt_bdr) = format_gpui_market_badge(craft_snap);
-        let mut left = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
-            poe_primary_btn(
-                "cl-solve-cb",
-                if craft_snap.solving {
-                    "Solving…"
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    poe_primary_btn(
+                        "cl-solve-cb",
+                        if craft_snap.solving {
+                            "Solving…"
+                        } else {
+                            "Paste Item"
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
+                        this.show_toast("Reading clipboard & solving…", GOLD);
+                        cx.notify();
+                    })),
+                )
+                .when(has_report, |d| d.child(badge_el)),
+        )
+        .when(has_report, |d| {
+            let mut btn = poe_btn("cl-live-comps")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.craft_lab_ui.details_expanded = true;
+                    let _ = this
+                        .cmd_tx
+                        .send(WebCmd::FetchCraftLiveComps { no_cache: false });
+                    this.show_toast("Checking Trade2 listings…", GOLD);
+                    cx.notify();
+                }))
+                .child(if craft_snap.live_comps_loading {
+                    "Checking…"
                 } else {
-                    "Read Clipboard & Solve"
-                },
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let d = this.craft_lab_ui.depth;
-                let _ = this.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: d });
-                this.show_toast("Reading clipboard & solving…", GOLD);
-                cx.notify();
-            })),
-        )
-        .child(
-            poe_seg()
-                .child(seg_btn("cl-d2", "D2", depth == 2).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.craft_lab_ui.depth = 2;
-                        if let Some(ref txt) = last_raw {
-                            let _ = this.cmd_tx.send(WebCmd::SolveCraftText {
-                                text: txt.clone(),
-                                depth: 2,
-                            });
-                        }
-                        cx.notify();
-                    },
-                )))
-                .child(seg_btn("cl-d3", "D3", depth != 2).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.craft_lab_ui.depth = 3;
-                        if let Some(ref txt) = last_raw_d3 {
-                            let _ = this.cmd_tx.send(WebCmd::SolveCraftText {
-                                text: txt.clone(),
-                                depth: 3,
-                            });
-                        }
-                        cx.notify();
-                    },
-                ))),
-        )
-        .child(status_pill(&mkt_lbl, Some(mkt_dot), mkt_fg, mkt_bg, mkt_bdr));
-
-    if let Some(ref rep) = craft_snap.report
-        && poe2_merchant::live_surface::is_live_surface_supported(&rep.slot_key)
-    {
-        let warm_slot = rep.slot_key.clone();
-        let warm_toast = format!("Warming {} surface in background…", rep.slot_key);
-        left = left.child(
-            poe_btn("cl-warm-surface")
-                .px(px(8.0))
-                .py(px(3.0))
-                .text_size(px(10.5))
-                .border_color(rgb(0x285c6b))
-                .text_color(rgb(CYAN))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
-                        slot_key: warm_slot.clone(),
-                    });
-                    this.show_toast(warm_toast.clone(), CYAN);
-                    cx.notify();
-                }))
-                .child("Warm"),
-        );
-    }
-
-    // Center: Currency Rate Pill (1 [Div] = X [Chaos] · Y [Exalt])
-    let rate_pill = div()
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded_full()
-        .bg(rgb(RECESS_BG))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(px(11.5))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .font_family("Consolas")
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(GOLD_HI))
-                .child("1")
-                .child(app.icon_raw("Divine Orb", 15.0)),
-        )
-        .child(div().text_color(rgb(DIM)).child("="))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .font_family("Consolas")
-                .text_color(rgb(TEXT_SOFT))
-                .child(format!("{cpd:.0}"))
-                .child(app.icon_raw("Chaos Orb", 15.0)),
-        )
-        .child(div().text_color(rgb(DIM)).child("·"))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .font_family("Consolas")
-                .text_color(rgb(TEXT_SOFT))
-                .child(format!("{epd:.0}"))
-                .child(app.icon_raw("Exalted Orb", 15.0)),
-        );
-
-    // Right: Honest Comp / Surface Staleness Badge + 1-Click Live Trade2 Comps button
-    let mut right = div().flex().items_center().gap(px(8.0));
-    if let Some(ref rep) = craft_snap.report {
-        let is_stale_or_gbdt = !craft_snap.surface_used
-            || craft_snap
-                .surface_age_secs
-                .is_some_and(|a| a > poe2_merchant::live_surface::LIVE_SURFACE_STALE_WARN_SECS)
-            || craft_snap.live_comps_count == 0;
-        let is_low = rep.comp_confidence == CompConfidence::Low || is_stale_or_gbdt;
-        let btn_lbl = if craft_snap.live_comps_loading {
-            "Fetching Comps…"
-        } else if is_low {
-            "▲ Live Trade2 Comps"
-        } else {
-            "Live Trade2 Comps"
-        };
-        let mut live_btn = poe_btn("cl-live-comps")
-            .on_click(cx.listener(|this, _, _, cx| {
-                let _ = this
-                    .cmd_tx
-                    .send(WebCmd::FetchCraftLiveComps { no_cache: false });
-                this.show_toast("Fetching live Trade2 comps…", GOLD);
-                cx.notify();
-            }))
-            .child(btn_lbl);
-        if is_low {
-            live_btn = live_btn
-                .border_color(rgb(AMBER))
-                .text_color(rgb(AMBER));
-        }
-        right = right.child(live_btn);
-
-        let brief_text = format_craft_brief_clipboard(rep, cpd);
-        right = right.child(
-            poe_btn("cl-copy-brief")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(brief_text.clone()));
-                    this.show_toast("Copied craft brief to clipboard", GREEN);
-                    cx.notify();
-                }))
-                .child("Copy Brief"),
-        );
-    }
-
-    bar = bar.child(left).child(rate_pill).child(right);
-    bar
+                    "Check Trade2"
+                });
+            if is_low && !craft_snap.live_comps_loading {
+                btn = btn.border_color(rgb(AMBER)).text_color(rgb(AMBER));
+            }
+            d.child(btn)
+        })
 }
 
-/// Left Column of Option 2 ("Wraeclast Altar"): Authentic PoE2 Rare Item Card.
+/// Left Column: Clean PoE2 Item Mod Card (no duplicate P/S pip strip; max 1 warning).
 fn render_item_card_left(
     report: &SolveReport,
     selected_move: Option<&RankedMove>,
@@ -541,11 +620,10 @@ fn render_item_card_left(
         .unwrap_or(report.current_value_d);
     let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, top_ev);
 
-    // Header Plaque (Dark-Gold Serif, gleaming antique-gold highlight on Jackpot items)
     let header_plaque = div()
         .w_full()
         .px(px(16.0))
-        .py(px(10.0))
+        .py(px(11.0))
         .bg(linear_gradient(
             180.0,
             linear_color_stop(rgb(if is_jackpot { 0x453112 } else { 0x302414 }), 0.0),
@@ -566,45 +644,33 @@ fn render_item_card_left(
                 .child(
                     div()
                         .font_family("Georgia")
-                        .text_size(px(16.0))
+                        .text_size(px(16.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(if is_jackpot { 0xffe89e } else { GOLD_HI }))
                         .child(title),
                 )
                 .when(is_jackpot, |d| {
-                    d.child(
-                        badge_chip("★ JACKPOT", 0xffe89e, 0x3b2a0b, 0xffd466).shadow(vec![
-                            BoxShadow {
-                                color: rgba(0xffd46655).into(),
-                                offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(8.0),
-                                spread_radius: px(0.0),
-                            },
-                        ]),
-                    )
+                    d.child(badge_chip("★ JACKPOT", 0xffe89e, 0x3b2a0b, 0xffd466))
                 }),
         )
         .when(!report.item_name.is_empty(), |d| {
             d.child(
                 div()
                     .font_family("Georgia")
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(GOLD))
                     .child(base_up),
             )
         });
 
-    // Muted Stat Summary + Visual P/S Pips
     let mut stat_chips = div()
         .w_full()
         .flex()
         .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(8.0))
-        .text_size(px(11.5))
-        .text_color(rgb(MUTED));
+        .gap(px(8.0));
 
     stat_chips = stat_chips.child(meta_tag(&report.slot_key, GOLD_HI));
     stat_chips = stat_chips.child(meta_tag(&format!("iLvl {}", report.ilvl), TEXT_SOFT));
@@ -616,14 +682,10 @@ fn render_item_card_left(
     }
     if report.projected_es_greater > 0 {
         stat_chips = stat_chips.child(meta_tag(
-            &format!("ES {} (proj)", report.projected_es_greater),
+            &format!("{} ES", report.projected_es_greater),
             POE_MOD,
         ));
-        let top_ev_d = report
-            .ranked_lines
-            .first()
-            .map_or(report.current_value_d, |m| m.ev_d);
-        if (report.current_value_d >= 3.0 || top_ev_d >= 5.0)
+        if (report.current_value_d >= 3.0 || top_ev >= 5.0)
             && let Some(tip) = poe2_core::models::detect_es_cliff_tip(
                 report.projected_es_greater,
                 report.projected_es_perfect,
@@ -631,19 +693,12 @@ fn render_item_card_left(
                 report.corrupted,
             )
         {
-            stat_chips = stat_chips.child(badge_chip(
-                &format!("ES CLIFF · {tip}"),
-                0xa8f7ff,
-                0x0b2733,
-                CYAN,
-            ));
+            stat_chips = stat_chips.child(badge_chip(&tip, 0xa8f7ff, 0x0b2733, CYAN));
         }
     } else if report.total_dps > 0.0 {
-        stat_chips = stat_chips.child(meta_tag(
-            &format!("DPS {:.0}", report.total_dps),
-            GOLD_HI,
-        ));
+        stat_chips = stat_chips.child(meta_tag(&format!("{:.0} DPS", report.total_dps), GOLD_HI));
     }
+
     let lock_reason = report.lock_reason.clone().or_else(|| {
         if report.corrupted {
             if raw_text.lines().any(|l| l.trim() == "Sanctified") {
@@ -664,7 +719,6 @@ fn render_item_card_left(
         ));
     }
 
-    // Visual P ■■□  S ■■■ pips
     let is_normal = report.rarity.eq_ignore_ascii_case("normal");
     let is_magic = report.rarity.eq_ignore_ascii_case("magic");
     let p_cap = if is_magic {
@@ -677,36 +731,14 @@ fn render_item_card_left(
     } else {
         report.visual_slots.suffixes.len().clamp(1, 3)
     };
-    let p_filled = report
-        .visual_slots
-        .prefixes
-        .iter()
-        .take(p_cap)
-        .filter(|s| !s.empty)
-        .count();
-    let s_filled = report
-        .visual_slots
-        .suffixes
-        .iter()
-        .take(s_cap)
-        .filter(|s| !s.empty)
-        .count();
-    let pips_row = div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(14.0))
-        .child(render_ps_pips("P", p_filled, p_cap, selected_move, true))
-        .child(render_ps_pips("S", s_filled, s_cap, selected_move, false));
 
-    // Clean PoE2 `#8888ff` Mod List (Normal compact note, Magic 1P/1S, Rare P1–P3 / S1–S3)
-    let mut mod_list = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut mod_list = div().w_full().flex().flex_col().gap(px(5.0));
     if is_normal {
         mod_list = mod_list.child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(14.0))
+                .px(px(14.0))
+                .py(px(16.0))
                 .rounded(px(5.0))
                 .bg(rgb(0x101319))
                 .border_1()
@@ -717,25 +749,20 @@ fn render_item_card_left(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .font_family("Consolas")
-                        .text_size(px(11.5))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(CYAN))
-                        .child("NORMAL BASE · TRANSMUTE / ALCH"),
+                        .child("Clean Normal Base"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(12.5))
                         .text_color(rgb(MUTED))
-                        .child("Clean white base — upgrade via Orb of Transmutation or Alchemy."),
+                        .child("Upgrade with Orb of Transmutation or Alchemy."),
                 ),
         );
     } else {
-        mod_list = mod_list.child(section_kicker(if is_magic {
-            "PREFIX (MAGIC 1P)"
-        } else {
-            "PREFIXES"
-        }));
+        mod_list = mod_list.child(section_kicker(if is_magic { "PREFIX" } else { "PREFIXES" }));
         for (idx, slot) in report.visual_slots.prefixes.iter().take(p_cap).enumerate() {
             mod_list = mod_list.child(render_mod_row(
                 &format!("P{}", idx + 1),
@@ -745,11 +772,7 @@ fn render_item_card_left(
             ));
         }
         mod_list = mod_list.child(div().h(px(6.0)));
-        mod_list = mod_list.child(section_kicker(if is_magic {
-            "SUFFIX (MAGIC 1S)"
-        } else {
-            "SUFFIXES"
-        }));
+        mod_list = mod_list.child(section_kicker(if is_magic { "SUFFIX" } else { "SUFFIXES" }));
         for (idx, slot) in report.visual_slots.suffixes.iter().take(s_cap).enumerate() {
             mod_list = mod_list.child(render_mod_row(
                 &format!("S{}", idx + 1),
@@ -765,41 +788,34 @@ fn render_item_card_left(
         .p(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(11.0))
         .child(stat_chips)
-        .child(pips_row)
         .child(gold_hairline())
         .child(mod_list);
 
-    if !report.warnings.is_empty() {
-        let mut warn_box = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .pt(px(4.0));
-        for w in report.warnings.iter().take(4) {
-            let is_danger = w.contains("DO NOT") || w.contains("WARN") || w.contains("Sanctified");
-            let (bg, bdr, col) = if is_danger {
-                (rgba(0xb92a2a22), rgba(0xd6454588), 0xffb4b4)
-            } else {
-                (rgba(0xc8aa6e18), rgba(0xc8aa6e66), GOLD_HI)
-            };
-            warn_box = warn_box.child(
-                div()
-                    .w_full()
-                    .px(px(9.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(bdr)
-                    .text_size(px(11.0))
-                    .text_color(rgb(col))
-                    .child(w.clone()),
-            );
-        }
-        body = body.child(warn_box);
+    // At most 1 concise warning banner
+    if let Some(first_warn) = report.warnings.first() {
+        let is_danger = first_warn.contains("DO NOT")
+            || first_warn.contains("WARN")
+            || first_warn.contains("Sanctified");
+        let (bg, bdr, col) = if is_danger {
+            (rgba(0xb92a2a22), rgba(0xd6454588), 0xffb4b4)
+        } else {
+            (rgba(0xc8aa6e18), rgba(0xc8aa6e66), GOLD_HI)
+        };
+        body = body.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(4.0))
+                .bg(bg)
+                .border_1()
+                .border_color(bdr)
+                .text_size(px(12.0))
+                .text_color(rgb(col))
+                .child(first_warn.clone()),
+        );
     }
 
     div()
@@ -812,62 +828,6 @@ fn render_item_card_left(
         .flex_col()
         .child(header_plaque)
         .child(body)
-}
-
-fn render_ps_pips(
-    label: &str,
-    filled: usize,
-    max_slots: usize,
-    selected_move: Option<&RankedMove>,
-    is_prefix: bool,
-) -> Div {
-    let target_side_match = selected_move.is_some_and(|m| {
-        m.target_slot_id.split('+').any(|part| {
-            let p = part.trim();
-            if is_prefix {
-                p.starts_with('P') || p.starts_with('p') || p.eq_ignore_ascii_case("RAND_P")
-            } else {
-                p.starts_with('S') || p.starts_with('s') || p.eq_ignore_ascii_case("RAND_S")
-            }
-        })
-    });
-    let is_fill = selected_move.is_some_and(|m| m.target_mode == "add" || m.target_mode == "fill");
-
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .child(
-            div()
-                .font_family("Consolas")
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(MUTED))
-                .child(label.to_string()),
-        );
-    for i in 0..max_slots {
-        let is_f = i < filled;
-        let is_next_fill = target_side_match && is_fill && i == filled;
-        let is_strip = target_side_match && !is_fill && i + 1 == filled;
-        let (bg, bdr) = if is_next_fill {
-            (CYAN, CYAN)
-        } else if is_strip {
-            (RED, RED)
-        } else if is_f {
-            (GOLD, GOLD)
-        } else {
-            (RECESS_BG, 0x3b3124)
-        };
-        row = row.child(
-            div()
-                .size(px(8.0))
-                .rounded(px(1.5))
-                .bg(rgb(bg))
-                .border_1()
-                .border_color(rgb(bdr)),
-        );
-    }
-    row
 }
 
 fn render_mod_row(
@@ -959,7 +919,7 @@ fn render_mod_row(
         .w_full()
         .min_w_0()
         .px(px(10.0))
-        .py(px(6.0))
+        .py(px(7.0))
         .rounded(px(4.0))
         .bg(row_bg)
         .border_1()
@@ -974,13 +934,13 @@ fn render_mod_row(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(8.0))
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(px(20.0))
+                        .w(px(22.0))
                         .font_family("Consolas")
-                        .text_size(px(10.5))
+                        .text_size(px(11.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(DIM))
                         .child(slot_tag.to_string()),
@@ -988,14 +948,14 @@ fn render_mod_row(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(5.0))
-                        .py(px(1.0))
+                        .px(px(5.5))
+                        .py(px(1.5))
                         .rounded(px(3.0))
                         .bg(rgb(RECESS_BG))
                         .border_1()
                         .border_color(rgb(0x3a3022))
                         .font_family("Consolas")
-                        .text_size(px(10.0))
+                        .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(tier_col))
                         .child(tier_lbl),
@@ -1005,18 +965,18 @@ fn render_mod_row(
                         .flex_1()
                         .min_w_0()
                         .font_family("Georgia")
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(rgb(text_col))
                         .child(display_text),
                 ),
         );
 
-    let mut rhs = div().flex_shrink_0().flex().items_center().gap(px(5.0));
+    let mut rhs = div().flex_shrink_0().flex().items_center().gap(px(6.0));
     if !slot.empty && slot.ilvl > 0 {
         rhs = rhs.child(
             div()
                 .font_family("Consolas")
-                .text_size(px(10.0))
+                .text_size(px(11.0))
                 .text_color(rgb(DIM))
                 .child(format!("i{}", slot.ilvl)),
         );
@@ -1034,8 +994,8 @@ fn render_mod_row(
     row
 }
 
-/// Right Column of Option 2 ("Wraeclast Altar"): Dark-Iron Currency Pedestal.
-fn render_currency_pedestal_right(
+/// Right Column: Answer-First Hero Action Pedestal.
+fn render_hero_pedestal_right(
     app: &LedgerApp,
     report: &SolveReport,
     selected_idx: usize,
@@ -1044,9 +1004,9 @@ fn render_currency_pedestal_right(
     cx: &mut Context<LedgerApp>,
 ) -> Div {
     let mut col = div()
-        .w(px(370.0))
+        .w(px(395.0))
         .flex_shrink_0()
-        .p(px(16.0))
+        .p(px(18.0))
         .bg(linear_gradient(
             180.0,
             linear_color_stop(rgb(0x16120e), 0.0),
@@ -1060,37 +1020,18 @@ fn render_currency_pedestal_right(
         .lock_reason
         .clone()
         .or_else(|| report.corrupted.then(|| "CORRUPTED".to_string()));
+    let sell_price_str = poe2_merchant::format_listable_price(report.current_value_d, cpd);
+
     if let Some(m) = selected_move {
         let is_stop = m.kind.eq_ignore_ascii_case("stop") || m.action == "STOP";
         let (omen_names, curr_name) =
             poe2_core::icons::resolve_move_icon_stack(&m.action, &m.short_name, &m.kind);
         let compact_sockets = omen_names.len() >= 2;
 
-        // Pedestal Title (crimson LOCKED banner when item is Sanctified/Corrupted/Mirrored/Unique)
-        col = col.child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(if let Some(ref reason) = lock_reason {
-                    badge_chip(&format!("{reason} · LOCKED"), 0xffb4b4, 0x361217, RED)
-                } else {
-                    section_kicker(&format!("OPTIMAL MOVE #{}", selected_idx + 1))
-                })
-                .child(
-                    div()
-                        .font_family("Consolas")
-                        .text_size(px(10.5))
-                        .text_color(rgb(DIM))
-                        .child(format!("{:.0}ms", report.elapsed_ms)),
-                ),
-        );
-
-        // Large Bevelled PoE2 Icon Socket(s): [Omen1] + [Omen2] + [Currency]
+        // Orb + Omen Icon Sockets
         let mut sockets = div()
             .w_full()
-            .py(px(4.0))
+            .py(px(2.0))
             .flex()
             .items_center()
             .justify_center()
@@ -1109,34 +1050,34 @@ fn render_currency_pedestal_right(
         }
         let curr_lbl = curr_name.as_deref().unwrap_or("Divine Orb");
         sockets = sockets.child(pedestal_socket(app, curr_lbl, false, compact_sockets));
-
         col = col.child(sockets);
 
-        // Concise Move Name under sockets (plus 2x Forgemark / Echo YES-NO / Multi-Omen callout)
-        let move_display = if let Some(ref reason) = lock_reason {
-            format!("{reason} · LOCKED")
+        // Plain-English Action Title + Optional Stack / Echo Callout
+        let action_title = if let Some(ref reason) = lock_reason {
+            format!("{reason} · Sell As-Is")
+        } else if is_stop {
+            if report.vendor_for_gold {
+                "Vendor / Disenchant".to_string()
+            } else {
+                "Sell As-Is".to_string()
+            }
         } else {
             m.short_name.replace("2x ", "2× ")
         };
+
         let mut title_block = div()
             .w_full()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(5.0))
             .child(
                 div()
                     .font_family("Georgia")
-                    .text_size(px(13.5))
+                    .text_size(px(15.5))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if lock_reason.is_some() {
-                        RED
-                    } else if is_stop {
-                        if report.vendor_for_gold { AMBER } else { GOLD_HI }
-                    } else {
-                        GOLD_HI
-                    }))
-                    .child(move_display),
+                    .text_color(rgb(if lock_reason.is_some() { RED } else { TEXT }))
+                    .child(action_title),
             );
 
         if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
@@ -1147,35 +1088,22 @@ fn render_currency_pedestal_right(
                 format!("{slots_1b} · Reveal After Both")
             };
             title_block = title_block.child(badge_chip(&sub, GOLD_HI, 0x261d0e, GOLD_BORDER));
-        } else if omen_names.len() >= 2 {
-            let stack_txt: Vec<String> = omen_names
-                .iter()
-                .take(2)
-                .map(|n| short_currency_label(n))
-                .collect();
-            title_block = title_block.child(badge_chip(
-                &format!("STACK: {}", stack_txt.join(" + ")),
-                0xd9a6ff,
-                0x1b1026,
-                PURPLE,
-            ));
         }
 
-        // Explicit ECHO: YES / NO callout when both UNVEIL_ECHO and UNVEIL_NO_ECHO are ranked
         let m_echo = report.ranked_lines.iter().find(|r| r.kind == "UNVEIL_ECHO");
         let m_no = report.ranked_lines.iter().find(|r| r.kind == "UNVEIL_NO_ECHO");
         if let (Some(me), Some(mn)) = (m_echo, m_no) {
             let delta = me.ev_d - mn.ev_d;
             if delta > 1e-4 {
                 title_block = title_block.child(badge_chip(
-                    &format!("ECHO BEFORE WELL: YES ({})", fmt_craft_delta(delta, cpd)),
+                    &format!("Use Echoes before Well ({})", fmt_craft_delta(delta, cpd)),
                     GREEN,
                     0x0c2b1e,
                     GREEN,
                 ));
             } else {
                 title_block = title_block.child(badge_chip(
-                    &format!("ECHO: NO ({})", fmt_craft_delta(delta, cpd)),
+                    &format!("Skip Echoes ({})", fmt_craft_delta(delta, cpd)),
                     AMBER,
                     0x241b0c,
                     AMBER,
@@ -1183,78 +1111,165 @@ fn render_currency_pedestal_right(
             }
         }
 
+        // Huge Answer Headline
+        if is_stop {
+            let copy_sell = sell_price_str.clone();
+            title_block = title_block
+                .child(
+                    div()
+                        .id("cl-copy-sell-hero")
+                        .mt(px(4.0))
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .bg(rgb(0x1e1810))
+                        .border_1()
+                        .border_color(rgb(GOLD))
+                        .hover(|s| s.bg(rgb(0x2b2216)).border_color(rgb(GOLD_HI)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_sell.clone()));
+                            this.show_toast(format!("Copied \"{copy_sell}\" to clipboard"), GREEN);
+                            cx.notify();
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .font_family("Georgia")
+                                .text_size(px(23.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(GOLD_HI))
+                                .child(format!("Sell now · {sell_price_str}")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(MUTED))
+                                .child("📋"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rgb(MUTED))
+                        .child(format!(
+                            "Safe floor {} · click price to copy",
+                            fmt_craft_value(report.current_floor_q30_d, cpd)
+                        )),
+                );
+        } else {
+            let net_str = fmt_craft_delta(m.gain_d, cpd);
+            let cost_str = fmt_craft_value(m.cost_d, cpd);
+            let profit_col = if m.gain_d >= 0.0 { GREEN } else { RED };
+            let profit_word = if m.gain_d >= 0.0 {
+                "expected profit"
+            } else {
+                "expected loss"
+            };
+            let copy_sell = sell_price_str.clone();
+
+            title_block = title_block
+                .child(
+                    div()
+                        .mt(px(4.0))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(if m.gain_d >= 0.0 { 0x0c1e16 } else { 0x241214 }))
+                        .border_1()
+                        .border_color(rgb(if m.gain_d >= 0.0 { 0x246b50 } else { 0x7c2d2e }))
+                        .flex()
+                        .items_baseline()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_size(px(24.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(profit_col))
+                                .child(net_str),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_SOFT))
+                                .child(profit_word),
+                        ),
+                )
+                // Clean 1-line summary: Sell now XXd (1-click copy) · Costs XXc
+                .child(
+                    div()
+                        .mt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(13.0))
+                        .child(
+                            div()
+                                .id("cl-copy-sell-inline")
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .bg(rgb(0x1a150e))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                                .text_color(rgb(GOLD_HI))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_sell.clone(),
+                                    ));
+                                    this.show_toast(
+                                        format!("Copied \"{copy_sell}\" to clipboard"),
+                                        GREEN,
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(format!("Sell now {sell_price_str} 📋")),
+                        )
+                        .child(div().text_color(rgb(DIM)).child("·"))
+                        .child(
+                            div()
+                                .text_color(rgb(TEXT_SOFT))
+                                .child(format!("Costs {cost_str}")),
+                        ),
+                );
+
+            // Plain-English hit odds
+            let branches = poe2_merchant::build_outcome_branches(m, report.current_value_d);
+            if !branches.is_empty() {
+                let hit_prob: f64 = branches.iter().filter(|b| b.is_hit).map(|b| b.prob).sum();
+                let odds_text = format_plain_hit_odds(hit_prob);
+                title_block = title_block.child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if hit_prob >= 0.70 {
+                            GREEN
+                        } else if hit_prob >= 0.40 {
+                            GOLD_HI
+                        } else {
+                            AMBER
+                        }))
+                        .child(odds_text),
+                );
+            }
+        }
+
         col = col.child(title_block);
-
-        col = col.child(gold_hairline());
-
-        // 2×2 Numeric KPI Grid: NET | EV / COST | LIST (with inline Divine/Chaos orb icons)
-        let net_str = fmt_craft_delta(m.gain_d, cpd);
-        let ev_str = fmt_craft_value(m.ev_d, cpd);
-        let cost_str = fmt_craft_value(m.cost_d, cpd);
-        let list_label = if is_stop { "LIST" } else { "AS-IS" };
-        let list_d = report.current_value_d;
-        let list_str = poe2_merchant::format_listable_price(list_d, cpd);
-        let net_col = if m.gain_d >= 0.0 { GREEN } else { RED };
-
-        let kpi_grid = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(kpi_tile(
-                        app,
-                        "NET",
-                        &net_str,
-                        net_col,
-                        if m.gain_d > 0.0 { 0x0b1d16 } else { RECESS_BG },
-                        if m.gain_d > 0.0 { 0x246b50 } else { BORDER },
-                    ))
-                    .child(kpi_tile(
-                        app,
-                        "EV",
-                        &ev_str,
-                        GOLD_HI,
-                        RECESS_BG,
-                        BORDER,
-                    )),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(kpi_tile(
-                        app,
-                        "COST",
-                        &cost_str,
-                        TEXT_SOFT,
-                        RECESS_BG,
-                        BORDER,
-                    ))
-                    .child(kpi_tile(
-                        app,
-                        list_label,
-                        &list_str,
-                        GOLD_HI,
-                        0x1a150e,
-                        GOLD_BORDER,
-                    )),
-            );
-
-        col = col.child(kpi_grid);
     }
 
-    // Compact Icon-First #1 / #2 / #3 Ranked Move Selector Cards
-    if !report.ranked_lines.is_empty() {
+    // Runner-up options (#1 / #2 / #3)
+    if report.ranked_lines.len() > 1 {
         col = col.child(gold_hairline());
-        col = col.child(section_kicker("RANKED MOVES"));
+        col = col.child(section_kicker("OTHER OPTIONS"));
         let mut list = div().w_full().flex().flex_col().gap(px(6.0));
-        for (idx, mv) in report.ranked_lines.iter().take(4).enumerate() {
+        for (idx, mv) in report.ranked_lines.iter().take(3).enumerate() {
             let active = idx == selected_idx;
             let is_stop = mv.kind.eq_ignore_ascii_case("stop") || mv.action == "STOP";
             let (omen_names, curr_name) =
@@ -1313,7 +1328,7 @@ fn render_currency_pedestal_right(
                                 div()
                                     .flex_shrink_0()
                                     .font_family("Consolas")
-                                    .text_size(px(11.0))
+                                    .text_size(px(11.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(if active { GOLD_HI } else { DIM }))
                                     .child(format!("#{}", idx + 1)),
@@ -1323,20 +1338,21 @@ fn render_currency_pedestal_right(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(12.0))
+                                    .text_size(px(12.5))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
                                         FontWeight::NORMAL
                                     })
                                     .text_color(rgb(if active { TEXT } else { TEXT_SOFT }))
+                                    .truncate()
                                     .child(mv.short_name.clone()),
                             ),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .child(value_with_orb(app, &val_str, val_col, 12.0, 14.0)),
+                            .child(value_with_orb(app, &val_str, val_col, 12.5, 14.0)),
                     ),
             );
         }
@@ -1346,80 +1362,15 @@ fn render_currency_pedestal_right(
     col
 }
 
-fn format_gpui_market_badge(
-    craft_snap: &CraftLabSnapshot,
-) -> (String, u32, u32, u32, u32) {
-    let fmt_d = |v: f64| -> String {
-        if v >= 10.0 || (v - v.round()).abs() < 0.05 {
-            format!("{:.0}", v)
-        } else {
-            format!("{:.1}", v)
-        }
-    };
-    let is_live = craft_snap.valuation_source == "LiveSurface" || craft_snap.surface_used;
-    if is_live {
-        if let Some(age) = craft_snap.surface_age_secs
-            && age > poe2_merchant::live_surface::LIVE_SURFACE_STALE_WARN_SECS
-        {
-            let hrs = (age as f64 / 3600.0).max(6.1);
-            return (
-                format!("STALE {hrs:.1}h · {}c", craft_snap.live_comps_count),
-                RED,
-                RED,
-                0x2b1214,
-                0x8a2f34,
-            );
-        }
-        if craft_snap.live_comps_count == 0 {
-            return (
-                "LIVE 0m · Extrap".to_string(),
-                AMBER,
-                AMBER,
-                0x241b0c,
-                0x664e22,
-            );
-        }
-        let range = match (craft_snap.live_comps_min_d, craft_snap.live_comps_max_d) {
-            (Some(mn), Some(mx)) if mn.is_finite() && mx.is_finite() && mx > 0.0 => {
-                let s_mn = fmt_d(mn);
-                let s_mx = fmt_d(mx);
-                if s_mn == s_mx {
-                    format!("{s_mn}d")
-                } else {
-                    format!("{s_mn}–{s_mx}d")
-                }
-            }
-            _ => {
-                let age_m = craft_snap.surface_age_secs.unwrap_or(0) / 60;
-                format!("{age_m}m")
-            }
-        };
-        return (
-            format!("LIVE {}c · {range}", craft_snap.live_comps_count),
-            GREEN,
-            GREEN,
-            0x0d2219,
-            0x1f5940,
-        );
-    }
-    (
-        "EST · No Live Surface".to_string(),
-        AMBER,
-        AMBER,
-        0x241b0c,
-        0x664e22,
-    )
-}
-
 fn pedestal_socket(app: &LedgerApp, item_name: &str, is_omen: bool, compact: bool) -> Div {
     let (bg, bdr, lbl_col) = if is_omen {
         (0x160e1c, PURPLE, 0xd9a6ff)
     } else {
         (0x16120d, GOLD, GOLD_HI)
     };
-    let box_sz = if compact { 48.0 } else { 60.0 };
-    let icon_sz = if compact { 36.0 } else { 44.0 };
-    let max_lbl_w = if compact { 82.0 } else { 110.0 };
+    let box_sz = if compact { 50.0 } else { 62.0 };
+    let icon_sz = if compact { 38.0 } else { 46.0 };
+    let max_lbl_w = if compact { 88.0 } else { 116.0 };
     div()
         .flex()
         .flex_col()
@@ -1446,9 +1397,10 @@ fn pedestal_socket(app: &LedgerApp, item_name: &str, is_omen: bool, compact: boo
         .child(
             div()
                 .max_w(px(max_lbl_w))
-                .text_size(px(if compact { 9.5 } else { 10.0 }))
+                .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(lbl_col))
+                .truncate()
                 .child(short_currency_label(item_name)),
         )
 }
@@ -1479,37 +1431,6 @@ fn short_currency_label(name: &str) -> String {
         .replace("Essence of ", "Ess ")
 }
 
-fn kpi_tile(
-    app: &LedgerApp,
-    label: &str,
-    value: &str,
-    val_col: u32,
-    bg_hex: u32,
-    bdr_hex: u32,
-) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(5.0))
-        .bg(rgb(bg_hex))
-        .border_1()
-        .border_color(rgb(bdr_hex))
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .font_family("Consolas")
-                .text_size(px(9.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(MUTED))
-                .child(label.to_string()),
-        )
-        .child(value_with_orb(app, value, val_col, 15.0, 16.0))
-}
-
 fn render_live_comps_strip(
     app: &LedgerApp,
     craft_snap: &CraftLabSnapshot,
@@ -1537,9 +1458,9 @@ fn render_live_comps_strip(
                 .child(glow_dot(AMBER))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(rgb(GOLD_HI))
-                        .child("Querying GGG Trade2 (status: securable)…"),
+                        .child("Checking live Trade2 listings…"),
                 ),
         );
     }
@@ -1553,9 +1474,9 @@ fn render_live_comps_strip(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(rgb(RED))
-                        .child(format!("Live Comps error: {err}")),
+                        .child(format!("Could not fetch Trade2 listings: {err}")),
                 )
                 .child(
                     poe_btn("cl-comps-retry")
@@ -1605,9 +1526,9 @@ fn render_live_comps_body(
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.0))
-                .child(section_kicker("LIVE TRADE2 COMPS"))
+                .child(section_kicker("LIVE TRADE2 LISTINGS"))
                 .child(status_pill(
-                    &format!("{} comps ({} total)", res.comp_count, res.total_matches),
+                    &format!("{} listings ({} matched)", res.comp_count, res.total_matches),
                     Some(GREEN),
                     TEXT_SOFT,
                     0x0d2219,
@@ -1618,16 +1539,16 @@ fn render_live_comps_body(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Floor"))
-                        .child(value_with_orb(app, &floor_str, GOLD_HI, 12.0, 14.0)),
+                        .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child("Lowest"))
+                        .child(value_with_orb(app, &floor_str, GOLD_HI, 12.5, 14.0)),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child("Med"))
-                        .child(value_with_orb(app, &med_str, GREEN, 12.0, 14.0)),
+                        .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child("Typical"))
+                        .child(value_with_orb(app, &med_str, GREEN, 12.5, 14.0)),
                 ),
         );
 
@@ -1637,7 +1558,7 @@ fn render_live_comps_body(
             poe_btn("cl-comps-open-url")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = crate::build_worker::open_url_in_browser(&trade_url);
-                    this.show_toast("Opened Trade2 comps in browser", GOLD);
+                    this.show_toast("Opened Trade2 in browser", GOLD);
                     cx.notify();
                 }))
                 .child("Open Trade2 ↗"),
@@ -1651,7 +1572,7 @@ fn render_live_comps_body(
                     .send(WebCmd::FetchCraftLiveComps { no_cache: true });
                 cx.notify();
             }))
-            .child("Force Fresh"),
+            .child("Refresh"),
     );
     hdr = hdr.child(actions);
 
@@ -1667,7 +1588,7 @@ fn render_live_comps_body(
                 .w_full()
                 .min_w_0()
                 .px(px(8.0))
-                .py(px(4.0))
+                .py(px(5.0))
                 .rounded(px(4.0))
                 .bg(rgb(RECESS_BG))
                 .flex()
@@ -1678,7 +1599,7 @@ fn render_live_comps_body(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(TEXT_SOFT))
                         .child(stats),
                 )
@@ -1686,7 +1607,7 @@ fn render_live_comps_body(
                     div()
                         .flex_shrink_0()
                         .font_family("Consolas")
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(GOLD_HI))
                         .child(listing.price_label.clone()),
@@ -1697,7 +1618,7 @@ fn render_live_comps_body(
     div().flex().flex_col().gap(px(6.0)).child(hdr).child(rows)
 }
 
-fn render_compact_analytics(
+fn render_details_analytics(
     app: &LedgerApp,
     report: &SolveReport,
     selected_move: Option<&RankedMove>,
@@ -1710,15 +1631,9 @@ fn render_compact_analytics(
         .flex_wrap()
         .gap(px(12.0));
 
-    // Top Outcome Branches for selected move (using shared `OutcomeBranch` builder)
     if let Some(m) = selected_move {
         let branches = poe2_merchant::build_outcome_branches(m, report.current_value_d);
         if !branches.is_empty() {
-            let hdr_label = if branches.len() > 1 {
-                "OUTCOMES"
-            } else {
-                "TOP OUTCOMES"
-            };
             let mut out_card = div()
                 .flex_1()
                 .min_w(px(320.0))
@@ -1730,7 +1645,7 @@ fn render_compact_analytics(
                 .flex()
                 .flex_col()
                 .gap(px(7.0))
-                .child(section_kicker(hdr_label));
+                .child(section_kicker("OUTCOME BRANCHES"));
 
             for b in branches.iter().take(6) {
                 let p_pct = format!("{:>3.0}%", (b.prob * 100.0).min(100.0));
@@ -1739,7 +1654,7 @@ fn render_compact_analytics(
                 let next_str = if b.next_steps.is_empty() {
                     "Sell As-Is".to_string()
                 } else {
-                    b.next_steps.join(" -> ")
+                    b.next_steps.join(" → ")
                 };
                 out_card = out_card.child(
                     div()
@@ -1756,7 +1671,7 @@ fn render_compact_analytics(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
-                                .text_size(px(11.5))
+                                .text_size(px(12.5))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1767,7 +1682,7 @@ fn render_compact_analytics(
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .w(px(36.0))
+                                                .w(px(38.0))
                                                 .font_family("Consolas")
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(rgb(GOLD))
@@ -1781,14 +1696,14 @@ fn render_compact_analytics(
                                                 .child(b.outcome.clone()),
                                         ),
                                 )
-                                .child(value_with_orb(app, &ev_s, ev_col, 11.5, 13.0)),
+                                .child(value_with_orb(app, &ev_s, ev_col, 12.0, 14.0)),
                         )
                         .child(
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .pl(px(42.0))
-                                .text_size(px(10.5))
+                                .pl(px(44.0))
+                                .text_size(px(11.5))
                                 .text_color(rgb(CYAN))
                                 .child(format!("Next: {next_str}")),
                         ),
@@ -1798,7 +1713,6 @@ fn render_compact_analytics(
         }
     }
 
-    // MDP Risk Summary + Attribution Chips
     if report.mdp.is_some() || !report.eval_attribution.is_empty() {
         let mut right_card = div()
             .flex_1()
@@ -1810,13 +1724,13 @@ fn render_compact_analytics(
             .border_color(rgb(BORDER))
             .flex()
             .flex_col()
-            .gap(px(8.0));
+            .gap(px(10.0));
 
         if let Some(ref mdp) = report.mdp {
-            right_card = right_card.child(render_mdp_compact(app, mdp, cpd));
+            right_card = right_card.child(render_plain_risk_profile(app, mdp, cpd));
         }
         if !report.eval_attribution.is_empty() {
-            right_card = right_card.child(render_attr_chips(&report.eval_attribution, cpd));
+            right_card = right_card.child(render_price_drivers(&report.eval_attribution, cpd));
         }
         row = row.child(right_card);
     }
@@ -1824,71 +1738,82 @@ fn render_compact_analytics(
     row
 }
 
-fn render_mdp_compact(app: &LedgerApp, mdp: &MdpSummary, cpd: f64) -> Div {
+fn render_plain_risk_profile(app: &LedgerApp, mdp: &MdpSummary, cpd: f64) -> Div {
     let r = &mdp.rollout;
     div()
         .flex()
         .flex_col()
-        .gap(px(5.0))
-        .child(section_kicker("MDP RISK PROFILE"))
+        .gap(px(6.0))
+        .child(section_kicker("RISK RANGE"))
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
-                .text_size(px(11.5))
+                .gap(px(12.0))
+                .text_size(px(12.5))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .child(div().text_color(rgb(MUTED)).child("p10"))
-                        .child(value_with_orb(app, &fmt_craft_value(r.p10_net_d, cpd), AMBER, 11.5, 13.0)),
+                        .gap(px(5.0))
+                        .child(div().text_color(rgb(MUTED)).child("Bad luck"))
+                        .child(value_with_orb(
+                            app,
+                            &fmt_craft_value(r.p10_net_d, cpd),
+                            AMBER,
+                            12.5,
+                            14.0,
+                        )),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .child(div().text_color(rgb(MUTED)).child("p50"))
-                        .child(value_with_orb(app, &fmt_craft_value(r.p50_net_d, cpd), GOLD_HI, 11.5, 13.0)),
+                        .gap(px(5.0))
+                        .child(div().text_color(rgb(MUTED)).child("Typical"))
+                        .child(value_with_orb(
+                            app,
+                            &fmt_craft_value(r.p50_net_d, cpd),
+                            GOLD_HI,
+                            12.5,
+                            14.0,
+                        )),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .child(div().text_color(rgb(MUTED)).child("p90"))
-                        .child(value_with_orb(app, &fmt_craft_value(r.p90_net_d, cpd), GREEN, 11.5, 13.0)),
-                )
-                .child(
-                    div()
-                        .font_family("Consolas")
-                        .text_size(px(11.0))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(format!("30d+ {:.0}%", r.pct_hit_30d)),
+                        .gap(px(5.0))
+                        .child(div().text_color(rgb(MUTED)).child("Good luck"))
+                        .child(value_with_orb(
+                            app,
+                            &fmt_craft_value(r.p90_net_d, cpd),
+                            GREEN,
+                            12.5,
+                            14.0,
+                        )),
                 ),
         )
 }
 
-fn render_attr_chips(attrs: &[PriceAttr], cpd: f64) -> Div {
+fn render_price_drivers(attrs: &[PriceAttr], cpd: f64) -> Div {
     let mut chips = div().flex().flex_wrap().gap(px(6.0));
     for a in attrs.iter().take(6) {
         let delta = fmt_craft_delta(a.delta_d, cpd);
         let col = if a.delta_d >= 0.0 { GREEN } else { RED };
         chips = chips.child(
             div()
-                .px(px(7.0))
-                .py(px(2.5))
+                .px(px(8.0))
+                .py(px(3.5))
                 .rounded(px(4.0))
                 .bg(rgb(RECESS_BG))
                 .border_1()
                 .border_color(rgb(0x2d261d))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.0))
+                .gap(px(6.0))
+                .text_size(px(12.0))
                 .child(div().text_color(rgb(TEXT_SOFT)).child(a.feature.clone()))
                 .child(
                     div()
@@ -1902,20 +1827,28 @@ fn render_attr_chips(attrs: &[PriceAttr], cpd: f64) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .child(section_kicker("PRICE DRIVERS"))
+        .gap(px(5.0))
+        .child(section_kicker("WHAT DRIVES THE PRICE"))
         .child(chips)
 }
 
 fn render_empty_state(
     app: &LedgerApp,
     craft_snap: &CraftLabSnapshot,
-    depth: u8,
     cx: &mut Context<LedgerApp>,
 ) -> Div {
-    div()
+    let go_ideas: Vec<_> = app
+        .merchant_ui
+        .strategies()
+        .iter()
+        .filter(|s| s.is_go())
+        .take(3)
+        .cloned()
+        .collect();
+
+    let mut card = div()
         .w_full()
-        .py(px(48.0))
+        .py(px(44.0))
         .px(px(24.0))
         .rounded(px(6.0))
         .bg(rgb(OBSIDIAN))
@@ -1929,16 +1862,16 @@ fn render_empty_state(
         .child(
             div()
                 .font_family("Georgia")
-                .text_size(px(18.0))
-                .font_weight(FontWeight::BOLD)
+                .text_size(px(18.5))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(GOLD_HI))
-                .child("WRAECLAST ALTAR"),
+                .child("Hover any item in PoE2 and press Ctrl+C"),
         )
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .text_color(rgb(MUTED))
-                .child("Press Ctrl+C on any item in PoE2 to evaluate."),
+                .child("Or copy an item and click Paste Item for instant sell value and best next orb."),
         )
         .child(
             poe_primary_btn(
@@ -1946,114 +1879,187 @@ fn render_empty_state(
                 if craft_snap.solving {
                     "Solving…"
                 } else {
-                    "Read Clipboard & Solve"
+                    "Paste Item"
                 },
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let _ = this.cmd_tx.send(WebCmd::SolveCraftClipboard { depth });
+            .on_click(cx.listener(|this, _, _, cx| {
+                let _ = this.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
                 this.show_toast("Reading clipboard & solving…", GOLD);
                 cx.notify();
             })),
-        )
+        );
+
+    if !go_ideas.is_empty() {
+        let mut ideas_row = div()
+            .w_full()
+            .max_w(px(860.0))
+            .mt(px(14.0))
+            .pt(px(14.0))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(section_kicker("CRAFT IDEAS"));
+        let mut cards = div().w_full().grid().grid_cols(3).gap(px(10.0));
+        for (i, idea) in go_ideas.into_iter().enumerate() {
+            let ev_txt = idea
+                .ev_div
+                .map(|v| format!("{v:+.1}d EV"))
+                .unwrap_or_default();
+            let url = idea.buy_url.trim().to_string();
+            let has_url = !url.is_empty();
+            cards = cards.child(
+                div()
+                    .id(("cl-idea", i))
+                    .p(px(12.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(0x13100d))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .when(has_url, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.border_color(rgb(GOLD)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = crate::build_worker::open_url_in_browser(&url);
+                                this.show_toast("Opened Buy Base search", GOLD);
+                                cx.notify();
+                            }))
+                    })
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(GOLD))
+                                    .child(idea.slot),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(GREEN))
+                                    .child(ev_txt),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .truncate()
+                            .child(idea.title),
+                    ),
+            );
+        }
+        ideas_row = ideas_row.child(cards);
+        card = card.child(ideas_row);
+    }
+
+    card
 }
 
-fn render_history_strip(
+/// Compact horizontal Recent Strip: last 5 solved items + `[All (N) ▾]` toggle.
+fn render_recent_strip(
     app: &LedgerApp,
     history: &[CraftHistoryEntry],
-    depth: u8,
+    show_all: bool,
     cpd: f64,
     cx: &mut Context<LedgerApp>,
 ) -> Div {
-    let mut rows = div().w_full().flex().flex_col().gap(px(4.0));
-    for (idx, entry) in history.iter().take(12).enumerate() {
+    let total = history.len();
+    let cap = if show_all { total.min(20) } else { 5 };
+
+    let mut chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    for (idx, entry) in history.iter().take(cap).enumerate() {
         let raw_clone = entry.raw_text.clone();
         let ev_str = poe2_merchant::format_listable_price(entry.best_ev_d, cpd);
-        rows = rows.child(
+        chips = chips.child(
             div()
-                .id(("cl-hist-row", idx))
-                .w_full()
-                .min_w_0()
+                .id(("cl-hist-chip", idx))
                 .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(4.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
                 .cursor_pointer()
-                .bg(rgb(0x100e12))
+                .bg(rgb(0x13110e))
                 .border_1()
-                .border_color(rgb(0x251f17))
-                .hover(|s| s.border_color(rgb(GOLD_BORDER)))
+                .border_color(rgb(0x2c241b))
+                .hover(|s| s.border_color(rgb(GOLD)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let _ = this.cmd_tx.send(WebCmd::SolveCraftText {
                         text: raw_clone.clone(),
-                        depth,
+                        depth: 3,
                     });
                     cx.notify();
                 }))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(10.0))
+                .gap(px(7.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(meta_tag(&entry.slot_key, GOLD))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family("Georgia")
-                                .text_size(px(12.0))
-                                .text_color(rgb(TEXT))
-                                .child(entry.item_title.clone()),
-                        ),
+                        .max_w(px(160.0))
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(TEXT))
+                        .child(entry.item_title.clone()),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(MUTED))
-                                .child(entry.best_action.clone()),
-                        )
-                        .child(value_with_orb(app, &ev_str, GOLD_HI, 11.5, 13.0)),
-                ),
+                .child(value_with_orb(app, &ev_str, GOLD_HI, 11.5, 13.0)),
+        );
+    }
+
+    if total > 5 {
+        chips = chips.child(
+            poe_btn("cl-hist-all-toggle")
+                .px(px(9.0))
+                .py(px(4.5))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.craft_lab_ui.show_all_history = !this.craft_lab_ui.show_all_history;
+                    cx.notify();
+                }))
+                .child(if show_all {
+                    "Less ▴".to_string()
+                } else {
+                    format!("All ({total}) ▾")
+                }),
         );
     }
 
     div()
         .w_full()
-        .p(px(12.0))
+        .px(px(12.0))
+        .py(px(9.0))
         .rounded(px(6.0))
         .bg(rgb(STONE_BOT))
         .border_1()
         .border_color(rgb(BORDER))
         .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(section_kicker("RECENT ITEMS"))
-        .child(rows)
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.0))
+        .child(section_kicker("RECENT"))
+        .child(chips)
 }
 
 // ----------------------------------------------------------------------------- UI Primitives
 
 fn gold_hairline() -> Div {
-    div()
-        .w_full()
-        .h(px(1.0))
-        .bg(rgba(0xc8aa6e55))
+    div().w_full().h(px(1.0)).bg(rgba(0xc8aa6e55))
 }
 
 fn section_kicker(text: &str) -> Div {
     div()
         .font_family("Consolas")
-        .text_size(px(10.0))
+        .text_size(px(11.0))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(GOLD))
         .child(text.to_string())
@@ -2062,71 +2068,37 @@ fn section_kicker(text: &str) -> Div {
 fn meta_tag(text: &str, col: u32) -> Div {
     div()
         .flex_shrink_0()
-        .px(px(6.5))
-        .py(px(2.0))
+        .px(px(7.5))
+        .py(px(2.5))
         .rounded(px(3.5))
         .bg(rgb(0x151318))
         .border_1()
         .border_color(rgb(0x342a1d))
         .font_family("Consolas")
-        .text_size(px(10.5))
+        .text_size(px(11.5))
         .text_color(rgb(col))
         .child(text.to_string())
 }
 
 fn badge_chip(text: &str, fg: u32, bg: u32, bdr: u32) -> Div {
     div()
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(3.0))
+        .px(px(6.5))
+        .py(px(2.0))
+        .rounded(px(3.5))
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(bdr))
         .font_family("Consolas")
-        .text_size(px(9.5))
+        .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(fg))
         .child(text.to_string())
 }
 
-fn poe_seg() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .bg(rgb(RECESS_BG))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(4.0))
-}
-
-fn seg_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
-    let base = div()
-        .id(id)
-        .px(px(9.0))
-        .py(px(3.5))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .border_1()
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(SharedString::from(label.to_string()));
-    if active {
-        base.bg(rgb(GOLD_DARK))
-            .border_color(rgba(0xc8aa6e73))
-            .text_color(rgb(GOLD_HI))
-    } else {
-        base.border_color(rgba(0x00000000))
-            .text_color(rgb(MUTED))
-            .hover(|s| s.text_color(rgb(TEXT)).bg(rgba(0xffffff08)))
-    }
-}
-
 fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(10.0))
+        .px(px(11.0))
         .py(px(5.0))
         .rounded(px(4.0))
         .cursor_pointer()
@@ -2137,7 +2109,7 @@ fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
         ))
         .border_1()
         .border_color(rgb(BORDER))
-        .text_size(px(11.5))
+        .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(TEXT))
         .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
@@ -2146,7 +2118,7 @@ fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
 fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
     div()
         .id(id)
-        .px(px(12.0))
+        .px(px(13.0))
         .py(px(5.5))
         .rounded(px(4.0))
         .cursor_pointer()
@@ -2157,7 +2129,7 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
         ))
         .border_1()
         .border_color(rgb(GOLD))
-        .text_size(px(12.0))
+        .text_size(px(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(GOLD_HI))
         .hover(|s| {
@@ -2172,7 +2144,7 @@ fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
 
 fn glow_dot(color: u32) -> Div {
     div()
-        .size(px(7.0))
+        .size(px(7.5))
         .rounded_full()
         .flex_shrink_0()
         .bg(rgb(color))
@@ -2192,8 +2164,8 @@ fn status_pill(
     border_hex: u32,
 ) -> Div {
     div()
-        .px(px(8.5))
-        .py(px(2.5))
+        .px(px(9.0))
+        .py(px(3.0))
         .rounded_full()
         .bg(rgb(bg_hex))
         .border_1()
@@ -2204,18 +2176,50 @@ fn status_pill(
         .when_some(dot_color, |d, dc| d.child(glow_dot(dc)))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(11.5))
                 .text_color(rgb(fg))
                 .child(text.to_string()),
         )
 }
 
-#[allow(dead_code)]
-fn _unused_any_element(_: AnyElement) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn craft_lab_ui_defaults_to_details_collapsed() {
+        let ui = CraftLabUiState::default();
+        assert!(!ui.details_expanded);
+        assert!(!ui.show_all_history);
+        assert_eq!(ui.selected_move_idx, 0);
+    }
+
+    #[test]
+    fn market_badge_uses_plain_english_never_live_5c() {
+        let mut snap = CraftLabSnapshot::default();
+        let (lbl, _, _, _, _, needs_update) = format_gpui_market_badge(&snap);
+        assert!(lbl.contains("Estimate only"));
+        assert!(needs_update);
+
+        snap.surface_used = true;
+        snap.valuation_source = "LiveSurface".into();
+        snap.surface_age_secs = Some(120);
+        snap.live_comps_count = 5;
+        snap.live_comps_min_d = Some(12.0);
+        snap.live_comps_max_d = Some(18.0);
+        let (lbl2, _, _, _, _, needs_update2) = format_gpui_market_badge(&snap);
+        assert_eq!(lbl2, "5 live listings · 12–18d");
+        assert!(!lbl2.contains("5c"));
+        assert!(!needs_update2);
+    }
+
+    #[test]
+    fn plain_hit_odds_formats_cleanly() {
+        assert_eq!(format_plain_hit_odds(1.0), "100% win");
+        assert_eq!(format_plain_hit_odds(0.51), "About 1 in 2 works");
+        assert_eq!(format_plain_hit_odds(0.33), "About 1 in 3 works");
+        assert_eq!(format_plain_hit_odds(0.25), "About 1 in 4 works");
+    }
 
     #[test]
     fn fmt_craft_value_switches_at_0_85_div() {

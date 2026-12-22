@@ -1238,6 +1238,13 @@ pub struct Settings {
     pub bag_skip_left_cols: usize,
     /// Optional PoE2 1.0 Atlas cross-biome bridge passives (`Cultivate the Sea`, City histories).
     pub atlas_biome_bridges: AtlasBiomeBridges,
+    /// Optional extra tabs to surface alongside the 4 primary tabs (`"runs"`, `"sim"`, `"build"`,
+    /// `"theme"`, `"diag"`, `"settings"`).
+    pub extra_tabs: Vec<String>,
+    /// Whether muted items are hidden in the Stash view (persisted across launches).
+    pub hide_muted_stash: bool,
+    /// Minimum expected craft value cutoff (Divines) synced between Craft Stash UI & F7 HUD.
+    pub craft_stash_min_gain_div: f64,
     pub theme: HudTheme,
 }
 
@@ -1277,6 +1284,9 @@ impl Default for Settings {
             farming_csv_path: None,
             bag_skip_left_cols: 0,
             atlas_biome_bridges: AtlasBiomeBridges::default(),
+            extra_tabs: Vec::new(),
+            hide_muted_stash: true,
+            craft_stash_min_gain_div: 0.5,
             theme: HudTheme::default(),
         }
     }

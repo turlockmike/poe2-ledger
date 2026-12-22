@@ -2326,7 +2326,7 @@ fn emit_forgemarks(
         if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
             continue;
         }
-        if mod_is_good_for_slot(m, meta.slot_id) {
+        if meta.is_good_mod(m) {
             let mt = mod_tier(m);
             if !is_chase_family(mfam) && !((mf & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1) {
                 if mt >= 4 {
@@ -2876,7 +2876,7 @@ fn emit_chaos_and_omens(
                 if (mod_flags(m) & FLG_FM_VEILED) != 0 {
                     continue;
                 }
-                if mod_is_good_for_slot(m, meta.slot_id) { s_good += 1; } else { s_dead += 1; }
+                if meta.is_good_mod(m) { s_good += 1; } else { s_dead += 1; }
             }
             if s_dead > 0 && s_good <= 2 {
                 push_chaos_grades(out, era_act, era_act, er_c, -1, -1);

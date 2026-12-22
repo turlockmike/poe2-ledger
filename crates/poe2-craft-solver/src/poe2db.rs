@@ -1536,6 +1536,18 @@ impl Poe2Db {
             let tier = if is_perfect { 1u8 } else { 2u8 };
             let (fam_id, val) = if low.contains("effect of socketed augment") {
                 (FAM_HORROR, if mid_val > 0 { mid_val } else { 25 })
+            } else if low.contains("melee splash")
+                || low.contains("to maximum quality")
+                || low.contains("maximum quality is 40%")
+            {
+                (
+                    FAM_CRAFTED_CHASE,
+                    if low.contains("maximum quality") {
+                        if mid_val > 0 { mid_val } else { 20 }
+                    } else {
+                        1
+                    },
+                )
             } else {
                 let (cfam, cval) =
                     classify_universal_mod(side, &low, &e.family, tier, mid_val, slot_key);

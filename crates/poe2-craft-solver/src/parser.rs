@@ -1702,6 +1702,7 @@ const GOOD_SUFFIX_PATTERNS: &[&str] = &[
     "to all attributes",
     "increased energy shield recharge rate",
     "increased critical hit chance",
+    "critical damage bonus",
     "increased cast speed",
     "increased attack speed",
     "to level of all",
@@ -1711,6 +1712,10 @@ const GOOD_SUFFIX_PATTERNS: &[&str] = &[
     "grants skill: decompose",
     "effect of socketed augment",
     "minions have",
+    "offering skills have",
+    "melee splash",
+    "increased rarity of items",
+    "charm slot",
 ];
 
 fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
@@ -1728,7 +1733,8 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
             || low.contains("increased energy shield")
             || low.contains("to maximum life")
             || low.contains("increased physical damage")
-            || low.contains("minions have"))
+            || low.contains("minions have")
+            || low.contains("increased rarity of items"))
             && !low.contains("recharge")
         {
             return tier <= 3 || tier == 0;
@@ -1742,7 +1748,9 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
                 || pat.contains("cast speed")
                 || pat.contains("attack speed")
                 || pat.contains("intelligence")
-                || pat == "minions have")
+                || pat == "minions have"
+                || pat == "offering skills have"
+                || pat == "increased rarity of items")
                 && tier >= 5
             {
                 return false;
@@ -3148,8 +3156,12 @@ pub fn parsed_mod_to_token(
         || low.contains("maximum quality is 40%")
         || (slot_key_to_id(slot_key) == SLOT_STAFF && low.contains("additional crafted modifier"))
     {
-        val = 60;
-        ("Horror".to_string(), 1)
+        val = if low.contains("maximum quality") {
+            if val > 0 { val } else { 20 }
+        } else {
+            1
+        };
+        ("CraftedChase".to_string(), 1)
     } else if low.contains("cannot be frozen") {
         val = 2;
         ("Eldra_S".to_string(), 65)
@@ -3222,7 +3234,7 @@ pub fn parsed_mod_to_token(
         if let Some(&existing) = extra_fams.get(&fam_name) {
             existing
         } else {
-            let next_id = 60usize + extra_fams.len();
+            let next_id = 61usize + extra_fams.len();
             if next_id <= 63 {
                 let id = next_id as u8;
                 extra_fams.insert(fam_name, id);
@@ -3239,7 +3251,7 @@ pub fn parsed_mod_to_token(
     if m.fractured {
         flags |= FLG_FRAC;
     }
-    if m.crafted || fam_id == FAM_HORROR {
+    if m.crafted || fam_id == FAM_HORROR || fam_id == FAM_CRAFTED_CHASE {
         flags |= FLG_CRAFTED;
     }
     if m.desecrated || veiled || fam_id == FAM_DESEC_CB {
@@ -3973,10 +3985,34 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
 
     let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let mut root_mod_fam_hashes = [(0u64, 0u64); 6];
+    let mut root_mod_minion_scores = [(0u64, 0.0f32); 6];
+    let mut has_melee_splash = false;
+    let mut flask_util_score = 0.0f32;
     for (idx, (&p_tok, m)) in packed.iter().zip(it.mods.iter().take(kept)).enumerate().take(6) {
         let h = crate::state::fnv1a_lower_hash(&m.family);
         if h != 0 {
             root_mod_fam_hashes[idx] = (p_tok, h);
+        }
+        let ml = m.text.to_ascii_lowercase();
+        let mv = extract_stat_f64(&m.text) as f32;
+        if ml.contains("melee splash") {
+            has_melee_splash = true;
+            root_mod_minion_scores[idx] = (p_tok, 55.0);
+        } else {
+            let mscore = compute_mod_minion_score(&ml, mv);
+            if mscore > 0.0 {
+                root_mod_minion_scores[idx] = (p_tok, mscore);
+            }
+        }
+        if slot_id == SLOT_BELT {
+            flask_util_score += compute_belt_flask_score(&ml, mv);
+        }
+    }
+    if slot_id == SLOT_BELT {
+        for imp in &it.implicits {
+            let il = imp.to_ascii_lowercase();
+            let iv = extract_stat_f64(imp) as f32;
+            flask_util_score += compute_belt_flask_score(&il, iv) * 0.6;
         }
     }
     let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
@@ -4158,8 +4194,67 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             0
         },
         root_mod_fam_hashes,
+        root_mod_minion_scores,
+        has_melee_splash,
+        flask_util_score,
     };
     (state, meta)
+}
+
+/// Unscaled Minion modifier score for Belt / Ring / Amulet LiveSurface stratification & valuation.
+/// Must stay 1:1 with `poe2_merchant::live_surface::parse_trade2_surface_entry`.
+pub fn compute_mod_minion_score(low: &str, v: f32) -> f32 {
+    if low.contains("melee splash") {
+        return 55.0;
+    }
+    if v <= 0.0 {
+        return 0.0;
+    }
+    if low.contains("minions have ") {
+        if low.contains("critical hit chance") || low.contains("critical strike chance") {
+            return v * 2.2;
+        }
+        if low.contains("critical damage bonus") || low.contains("critical strike multiplier") {
+            return v * 2.8;
+        }
+        if low.contains("to all elemental resistances") {
+            return v * 1.6;
+        }
+        if low.contains("maximum life") {
+            return v * 1.6;
+        }
+        if low.contains("area of effect") {
+            return v * 1.8;
+        }
+        if low.contains("attack and cast speed") {
+            return v * 3.0;
+        }
+    }
+    if low.contains("offering skills have ") && low.contains("duration") {
+        return v * 0.9;
+    }
+    if low.contains("minions deal") && low.contains("increased damage") {
+        return v * 1.5;
+    }
+    0.0
+}
+
+/// Belt Flask / Charm utility score (Life/Mana recovery rate, Flask charges gained/used, Charm duration).
+pub fn compute_belt_flask_score(low: &str, v: f32) -> f32 {
+    if v <= 0.0 {
+        return 0.0;
+    }
+    if (low.contains("flask")
+        && (low.contains("recovery rate")
+            || low.contains("charges gained")
+            || low.contains("charges used")
+            || low.contains("life recovery")
+            || low.contains("mana recovery")))
+        || (low.contains("charm") && (low.contains("duration") || low.contains("charges")))
+    {
+        return v * 0.6;
+    }
+    0.0
 }
 
 // ---------------------------------------------------------------------------
@@ -4575,7 +4670,8 @@ pub fn build_visual_plan(
         for (i, pm) in mods.into_iter().take(cap as usize).enumerate() {
             let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut extra_fams);
             let is_veiled = tok.is_veiled() || tok.is_fm_veiled();
-            let is_good = tok.is_good_for_slot(meta.slot_id);
+            let is_good =
+                tok.is_good_for_slot(meta.slot_id) || is_good_parsed_mod(&pm.side, &pm.text, pm.tier);
             let status = if pm.fractured {
                 "fractured"
             } else if is_veiled {
@@ -5301,9 +5397,19 @@ pub fn build_item_warnings_with_val(
         let m = root.mods[i];
         mod_fam(m) == FAM_HORROR && mod_ilvl(m) <= 1
     });
+    let has_ilvl1_crafted_other = !has_ilvl1_horror
+        && (0..(root.len as usize)).any(|i| {
+            let m = root.mods[i];
+            (mod_flags(m) & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1
+        });
     if has_ilvl1_horror {
         warnings.push(
             "Essence of Horror is ilvl 1 — DO NOT Omen of Whittling (it will delete Horror!)."
+                .into(),
+        );
+    } else if has_ilvl1_crafted_other {
+        warnings.push(
+            "Crafted/Essence mod is ilvl 1 — DO NOT Omen of Whittling (it will delete the crafted mod!)."
                 .into(),
         );
     } else if crafted_at_cap {

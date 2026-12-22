@@ -32,9 +32,9 @@ pub use gbdt::{
 };
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
-    build_item_warnings_with_val, build_visual_plan, buyout_note_to_div, format_buyout_compact,
-    format_target_slot_1based, parse_buyout_note, parse_poe2_item, resolve_slot_key,
-    slot_id_matches_target, state_from_parsed,
+    build_item_warnings_with_val, build_visual_plan, buyout_note_to_div, compute_belt_flask_score,
+    compute_mod_minion_score, format_buyout_compact, format_target_slot_1based, parse_buyout_note,
+    parse_poe2_item, resolve_slot_key, slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
@@ -778,11 +778,36 @@ impl CraftSolverEngine {
         } else {
             None
         };
+        let x = build_feature_vec(&root, &meta);
+        let eval_attribution = self
+            .bank
+            .as_ref()
+            .map(|b| b.explain_one(meta.slot_id as usize, &x, 6))
+            .unwrap_or_default();
+        let comp_density = self
+            .bank
+            .as_ref()
+            .map(|b| b.local_comp_density(meta.slot_id as usize, &x))
+            .unwrap_or_default();
+        let suppress_vendor_ood = should_suppress_vendor_for_ood(
+            &parsed,
+            &root,
+            &meta,
+            exp.current_value_d,
+            comp_density.local_k_comps,
+        );
+
         let eff_cpd = self.prices.cpd.max(1.0);
         if let Some(ref mut mdp_s) = mdp {
             for m in &mut mdp_s.ranked_lines {
                 if m.kind == "STOP" && m.ev_d * eff_cpd < self.vendor_min_c {
-                    m.action = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
+                    if suppress_vendor_ood {
+                        m.action =
+                            "STOP — Check Trade2 (unmodeled T1/T2 mods; do NOT vendor blindly)"
+                                .to_string();
+                    } else {
+                        m.action = "Vendor for Gold (<2c — no Q20/Runes)".to_string();
+                    }
                 }
             }
             // If even the best possible crafting move still has EV < vendor_min_c (<2c),
@@ -805,6 +830,20 @@ impl CraftSolverEngine {
             self.prices.cpd,
             self.vendor_min_c,
         );
+        if suppress_vendor_ood {
+            for m in &mut ranked_lines {
+                if m.kind == "STOP" && m.target_mode == "vendor" {
+                    m.short_name = "Check Trade2".to_string();
+                    m.badge = "OOD".to_string();
+                    m.target_mode = "none".to_string();
+                    m.action =
+                        "STOP — Check Trade2 (unmodeled T1/T2 mods; do NOT vendor blindly)"
+                            .to_string();
+                    m.target_mod_text =
+                        "Unmodeled T1/T2 mods — Check Trade2 before vendoring".to_string();
+                }
+            }
+        }
         if ranked_lines
             .first()
             .is_some_and(|m| m.kind != "STOP" && m.ev_d * eff_cpd < self.vendor_min_c)
@@ -813,9 +852,10 @@ impl CraftSolverEngine {
             let stop_m = ranked_lines.remove(stop_pos);
             ranked_lines.insert(0, stop_m);
         }
-        let vendor_for_gold = ranked_lines
-            .first()
-            .is_some_and(|m| m.target_mode == "vendor");
+        let vendor_for_gold = !suppress_vendor_ood
+            && ranked_lines
+                .first()
+                .is_some_and(|m| m.target_mode == "vendor");
 
         let (es_g, es_p) = if is_attack_weapon_slot(meta.slot_id) {
             (0, 0)
@@ -826,6 +866,9 @@ impl CraftSolverEngine {
             )
         };
         let mut warnings = parsed.warnings.clone();
+        if suppress_vendor_ood {
+            warnings.push("Unmodeled T1/T2 mods — Check Trade2 before vendoring".to_string());
+        }
         warnings.extend(build_item_warnings_with_val(
             &parsed.slot_key,
             &root,
@@ -862,18 +905,6 @@ impl CraftSolverEngine {
                 ));
             }
         }
-
-        let x = build_feature_vec(&root, &meta);
-        let eval_attribution = self
-            .bank
-            .as_ref()
-            .map(|b| b.explain_one(meta.slot_id as usize, &x, 6))
-            .unwrap_or_default();
-        let comp_density = self
-            .bank
-            .as_ref()
-            .map(|b| b.local_comp_density(meta.slot_id as usize, &x))
-            .unwrap_or_default();
 
         let (p_cnt, s_cnt) = root.count_ps();
         let (open_p, open_s) = root.open_ps_for(&meta);
@@ -944,6 +975,76 @@ impl CraftSolverEngine {
             listed_ask_label,
         })
     }
+}
+
+/// True if a mod text is a universally-dead junk roll that should never trigger the OOD vendor guard
+/// even when it rolls Tier 1–2 (e.g. T1 Light Radius, T1 Thorns, T1 Reduced Attribute Requirements).
+fn is_universally_dead_junk_mod(low: &str) -> bool {
+    const DEAD_NEEDLES: &[&str] = &[
+        "light radius",
+        "attribute requirements",
+        "thorns",
+        "life regeneration",
+        "stun threshold",
+        "stun recovery",
+        "life per enemy killed",
+        "mana per enemy killed",
+        "life per enemy hit",
+        "mana per enemy hit",
+        "accuracy rating",
+        "reduced chill duration",
+        "reduced shock duration",
+        "reduced ignite duration",
+        "reduced freeze duration",
+        "ailment duration",
+        "reduced slowing potency",
+    ];
+    DEAD_NEEDLES.iter().any(|n| low.contains(n))
+}
+
+/// Detect when a Rare item carries multiple high-tier (`T1–T2`) non-junk modifiers that are
+/// unrepresented in the current valuation surface / GBDT neighborhood (OOD), so the engine
+/// NEVER blindly recommends `"Vendor for Gold — 0.0c"`.
+fn should_suppress_vendor_for_ood(
+    parsed: &ParsedItem,
+    root: &CraftState,
+    meta: &ItemMeta,
+    current_value_d: f64,
+    local_k_comps: u32,
+) -> bool {
+    if !root.is_rare() || current_value_d >= 0.15 {
+        return false;
+    }
+    let mut extra_fams: HashMap<String, u8> = HashMap::new();
+    let mut total_nonjunk_t12 = 0usize;
+    let mut unmodeled_t12 = 0usize;
+    let mut unmodeled_t1 = 0usize;
+
+    for m in parsed.mods.iter().take(6) {
+        let is_high_tier = m.tier == 1 || m.tier == 2 || m.crafted || m.desecrated;
+        if !is_high_tier {
+            continue;
+        }
+        let low = m.text.to_ascii_lowercase();
+        if is_universally_dead_junk_mod(&low) {
+            continue;
+        }
+        total_nonjunk_t12 += 1;
+        let tok = parser::parsed_mod_to_token(m, &parsed.slot_key, &mut extra_fams);
+        let unmodeled_fam = matches!(tok.fam, state::FAM_DEAD_P | state::FAM_DEAD_S)
+            || tok.fam >= 61
+            || !tok.is_good_for_slot(meta.slot_id);
+        if unmodeled_fam {
+            unmodeled_t12 += 1;
+            if m.tier == 1 || m.crafted || m.desecrated {
+                unmodeled_t1 += 1;
+            }
+        }
+    }
+
+    unmodeled_t12 >= 2
+        || (unmodeled_t1 >= 1 && total_nonjunk_t12 >= 3)
+        || (local_k_comps == 0 && total_nonjunk_t12 >= 3)
 }
 
 #[inline]

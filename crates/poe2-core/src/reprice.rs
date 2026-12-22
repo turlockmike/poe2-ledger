@@ -766,8 +766,50 @@ pub fn load_reprice_sheet(state_dir: &Path, league: &str) -> Option<RepriceSheet
     Some(sheet)
 }
 
-/// Build a Direct2D `HudScene` overlaying a single merchant tab's items directly on PoE2's grid,
-/// plus the screen-space panel bounding box so clicks inside the tab do not dismiss the overlay.
+/// Return merchant tab names in priority order (`ordered_tabs`), keeping only tabs that still
+/// have at least one undone actionable item (`CUT`, `RAISE`, or `CRAFT`).
+pub fn actionable_tab_names(sheet: &RepriceSheet) -> Vec<String> {
+    let done = sheet.done_set();
+    ordered_tabs(sheet)
+        .into_iter()
+        .filter(|tab| {
+            sheet.items.iter().any(|it| {
+                it.tab == *tab
+                    && !done.contains(it.id.as_str())
+                    && matches!(
+                        it.parsed_action(),
+                        RepriceAction::Cut | RepriceAction::Raise | RepriceAction::Craft
+                    )
+            })
+        })
+        .collect()
+}
+
+/// Format a concise F6 Reprice HUD header banner (`Reprice "{tab}" · {n} to change · F6 next`
+/// or `Nothing left to reprice` when zero actionable items remain).
+pub fn format_reprice_banner(
+    tab_name: &str,
+    tab_idx: usize,
+    tab_count: usize,
+    actionable_count: usize,
+) -> String {
+    if actionable_count == 0 {
+        return "Nothing left to reprice".to_string();
+    }
+    if tab_count > 1 {
+        format!(
+            "Reprice \"{tab_name}\" · {actionable_count} to change · F6 next ({}/{})",
+            tab_idx + 1,
+            tab_count
+        )
+    } else {
+        format!("Reprice \"{tab_name}\" · {actionable_count} to change · F6 next")
+    }
+}
+
+/// Build a Direct2D `HudScene` overlaying a single merchant tab's actionable items directly on
+/// PoE2's grid, plus the screen-space panel bounding box so clicks inside the tab do not dismiss
+/// the overlay. Unchanged `HOLD` items are omitted to keep the stash art clean.
 pub fn build_reprice_scene(
     sheet: &RepriceSheet,
     tab_name: &str,
@@ -785,7 +827,7 @@ pub fn build_reprice_scene(
     let mut labels = Vec::new();
     let mut cut_cnt = 0usize;
     let mut raise_cnt = 0usize;
-    let mut hold_cnt = 0usize;
+    let mut craft_cnt = 0usize;
 
     for it in sheet.items.iter().filter(|i| i.tab == tab_name) {
         if done.contains(it.id.as_str()) {
@@ -803,7 +845,7 @@ pub fn build_reprice_scene(
                 cut_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
-                    text: it.new_price.clone(),
+                    text: format!("▼ {}", it.new_price),
                     tier: PriceTier::Divine,
                     mark: Some("CUT".into()),
                     caption: Some(it.name.clone()),
@@ -811,7 +853,7 @@ pub fn build_reprice_scene(
                     unit_hint: Some(format!("{}→", it.current_price)),
                     show_div_icon: false,
                     color: Some("#FF6B63".into()),
-                    font_size: Some(if grid_dim > 12.0 { 13.0 } else { 18.0 }),
+                    font_size: Some(if grid_dim > 12.0 { 13.0 } else { 17.5 }),
                     dim: false,
                 });
             }
@@ -819,7 +861,7 @@ pub fn build_reprice_scene(
                 raise_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
-                    text: it.new_price.clone(),
+                    text: format!("▲ {}", it.new_price),
                     tier: PriceTier::High,
                     mark: Some("RAISE".into()),
                     caption: Some(it.name.clone()),
@@ -827,34 +869,34 @@ pub fn build_reprice_scene(
                     unit_hint: Some(format!("{}→", it.current_price)),
                     show_div_icon: false,
                     color: Some("#7EE887".into()),
-                    font_size: Some(if grid_dim > 12.0 { 13.0 } else { 18.0 }),
+                    font_size: Some(if grid_dim > 12.0 { 13.0 } else { 17.5 }),
                     dim: false,
                 });
             }
-            RepriceAction::Craft | RepriceAction::Hold => {
-                hold_cnt += 1;
+            RepriceAction::Craft => {
+                craft_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
-                    text: it.current_price.clone(),
-                    tier: PriceTier::Low,
-                    mark: None,
-                    caption: None,
-                    highlight: false,
-                    unit_hint: None,
+                    text: "CRAFT".to_string(),
+                    tier: PriceTier::High,
+                    mark: Some("CRAFT".into()),
+                    caption: Some(it.name.clone()),
+                    highlight: true,
+                    unit_hint: Some(it.current_price.clone()),
                     show_div_icon: false,
-                    color: Some("#8D8070".into()),
-                    font_size: Some(if grid_dim > 12.0 { 9.5 } else { 11.5 }),
-                    dim: true,
+                    color: Some("#F0C850".into()),
+                    font_size: Some(if grid_dim > 12.0 { 11.5 } else { 15.0 }),
+                    dim: false,
                 });
+            }
+            RepriceAction::Hold => {
+                // Omit grey noise labels on unchanged HOLD items so stash art stays clean.
             }
         }
     }
 
-    let summary_line = format!(
-        "REPRICE · Tab \"{tab_name}\" ({}/{}) · {cut_cnt} CUT · {raise_cnt} RAISE · {hold_cnt} HOLD · F6 next · Esc clear",
-        tab_idx + 1,
-        tab_count.max(1)
-    );
+    let actionable_cnt = cut_cnt + raise_cnt + craft_cnt;
+    let summary_line = format_reprice_banner(tab_name, tab_idx, tab_count, actionable_cnt);
     let summary_anchor = PixelBox::new(
         grid_rect.x.round() as i32,
         (grid_rect.y - 44.0).max(8.0).round() as i32,
@@ -996,21 +1038,98 @@ mod tests {
     }
 
     #[test]
-    fn build_scene_maps_exact_1440p_grid_and_highlights_cuts() {
-        let sheet = sample_sheet();
+    fn build_scene_drops_holds_uses_directional_arrows_and_actionable_tabs() {
+        let mut sheet = sample_sheet();
+        // Add a RAISE item in Boots and a HOLD-only tab to verify filtering + arrow direction
+        sheet.items.push(RepriceItem {
+            id: "r1".into(),
+            name: "Sky Tread".into(),
+            base: "Sekhema Sandals".into(),
+            tab: "Boots".into(),
+            x: 4,
+            y: 0,
+            w: 2,
+            h: 2,
+            current_price: "18d".into(),
+            new_price: "22d".into(),
+            action: "RAISE".into(),
+            reason: "Underpriced".into(),
+            age_hours: 2.0,
+        });
+        sheet.tabs.insert(
+            "HoldOnly".into(),
+            RepriceTabMeta {
+                name: "HoldOnly".into(),
+                grid: 12,
+                total: 1,
+                cut: 0,
+                hold: 1,
+                raise: 0,
+                craft: 0,
+            },
+        );
+        sheet.items.push(RepriceItem {
+            id: "h1".into(),
+            name: "Quiet Ring".into(),
+            base: "Gold Ring".into(),
+            tab: "HoldOnly".into(),
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            current_price: "2d".into(),
+            new_price: "2d".into(),
+            action: "HOLD".into(),
+            reason: "Fresh".into(),
+            age_hours: 1.0,
+        });
+
+        // actionable_tab_names excludes HoldOnly while preserving exact ordered_tabs priority order
+        assert_eq!(
+            actionable_tab_names(&sheet),
+            vec!["Boots".to_string(), "2+d".to_string()]
+        );
+
         let screen = PixelBox::new(0, 0, 2560, 1440);
         let (scene, panel) =
             build_reprice_scene(&sheet, "Boots", 1, 2, screen, &HudTheme::default());
+        // Only CUT + RAISE emitted; HOLD item is dropped completely!
         assert_eq!(scene.labels.len(), 2);
-        let cut = scene.labels.iter().find(|l| l.highlight).expect("CUT label");
-        assert_eq!(cut.text, "11d");
+        let cut = scene
+            .labels
+            .iter()
+            .find(|l| l.mark.as_deref() == Some("CUT"))
+            .expect("CUT label");
+        assert_eq!(cut.text, "▼ 11d");
         assert_eq!(cut.unit_hint.as_deref(), Some("12d→"));
         assert_eq!(cut.bounds.x, 22);
         assert_eq!(cut.bounds.y, 168);
         assert_eq!(cut.bounds.width, 140);
         assert_eq!(cut.bounds.height, 140);
+
+        let raise = scene
+            .labels
+            .iter()
+            .find(|l| l.mark.as_deref() == Some("RAISE"))
+            .expect("RAISE label");
+        assert_eq!(raise.text, "▲ 22d");
+        assert_eq!(raise.unit_hint.as_deref(), Some("18d→"));
+
+        assert_eq!(
+            scene.summary_lines[0],
+            "Reprice \"Boots\" · 2 to change · F6 next (2/2)"
+        );
         assert!(panel.holds(400, 500));
         assert!(!panel.holds(1600, 500));
+
+        // Marking Boots' actionable items done removes it from actionable_tab_names and yields clean empty banner
+        sheet.done_ids.push("a".into());
+        sheet.done_ids.push("r1".into());
+        assert_eq!(actionable_tab_names(&sheet), vec!["2+d".to_string()]);
+        let (empty_scene, _) =
+            build_reprice_scene(&sheet, "Boots", 0, 1, screen, &HudTheme::default());
+        assert!(empty_scene.labels.is_empty());
+        assert_eq!(empty_scene.summary_lines[0], "Nothing left to reprice");
     }
 
     fn make_merchant_entry(

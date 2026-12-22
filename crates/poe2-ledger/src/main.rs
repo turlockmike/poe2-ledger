@@ -14,6 +14,8 @@ mod craft_lab_worker;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod gpui_ange;
+#[cfg(windows)]
 mod gpui_app;
 #[cfg(windows)]
 mod gpui_build;
@@ -437,6 +439,7 @@ fn run_windows_app(
         prices_refreshing: true,
         available_leagues: available_leagues.clone(),
         hud_enabled: true,
+        hud_pob2_upgrade_enabled: false,
         floor_div: engine.settings.floor_value,
         theme: engine.settings.theme.clone(),
         settings: engine.settings.clone(),
@@ -687,6 +690,7 @@ fn run_hud_worker(
     let mut hud_retry_after: Option<Instant> = None;
     let mut enabled = true;
     let mut last_price_refresh = Instant::now();
+    let mut last_ange_refresh = Instant::now();
     let mut last_log_poll = Instant::now() - Duration::from_secs(10);
     let mut last_seen_win = false;
     let mut last_tray_status: Option<(bool, bool)> = None;
@@ -709,7 +713,8 @@ fn run_hud_worker(
         PathBuf,
         (std::time::SystemTime, poe2_merchant::live_surface::LiveSurfaceValuator),
     > = std::collections::HashMap::new();
-    let mut reprice_tab_idx: Option<usize> = None;
+    let mut reprice_tab_name: Option<String> = None;
+    let mut reprice_empty_banner = false;
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let mut craft_stash_tab_idx: Option<usize> = None;
     let mut craft_stash_panel_rect: Option<poe2_core::models::PixelBox> = None;
@@ -973,6 +978,15 @@ fn run_hud_worker(
                     engine.settings.oauth_redirect_port = payload.oauth_redirect_port;
                     engine.settings.bag_skip_left_cols = payload.bag_skip_left_cols.min(6);
                     engine.settings.oauth_redirect_path = payload.oauth_redirect_path;
+                    if let Some(hide) = payload.hide_muted_stash {
+                        engine.settings.hide_muted_stash = hide;
+                    }
+                    if let Some(min_gain) = payload.craft_stash_min_gain_div
+                        && min_gain.is_finite()
+                        && min_gain >= 0.0
+                    {
+                        engine.settings.craft_stash_min_gain_div = min_gain;
+                    }
                     ocr.set_language(&engine.settings.language);
                     let _ = build_req_tx.send(build_worker::BuildReq::Configure {
                         pob2_exe: pob2_exe
@@ -1848,77 +1862,121 @@ fn run_hud_worker(
                         && let Some(sheet) =
                             poe2_core::reprice::load_reprice_sheet(&state_dir, &league)
                     {
-                        let tabs = poe2_core::reprice::ordered_tabs(&sheet);
-                        if tabs.is_empty() {
-                            clear_reason = Some("reprice_empty");
-                        } else {
-                            let next_idx = match reprice_tab_idx {
-                                None => Some(0),
-                                Some(i) if i + 1 < tabs.len() => Some(i + 1),
-                                Some(_) => None,
-                            };
-                            if let Some(idx) = next_idx {
-                                let tab_name = &tabs[idx];
-                                let (scene, panel_rect) = poe2_core::reprice::build_reprice_scene(
-                                    &sheet,
-                                    tab_name,
-                                    idx,
-                                    tabs.len(),
-                                    win.client_box,
-                                    &engine.settings.theme,
+                        let (pending_tabs, next_target) =
+                            next_pending_reprice_tab(&sheet, reprice_tab_name.as_deref());
+                        if pending_tabs.is_empty() {
+                            if reprice_empty_banner {
+                                clear_reason = Some("reprice_empty_off");
+                            } else {
+                                let view = poe2_core::models::GameView::new(
+                                    win.client_box.width,
+                                    win.client_box.height,
                                 );
+                                let banner_scene = poe2_core::models::HudScene {
+                                    screen: win.client_box,
+                                    scale: view.scale,
+                                    crop_left: view.crop_left,
+                                    labels: Vec::new(),
+                                    summary_lines: vec!["F6 Reprice: Nothing left to reprice".to_string()],
+                                    summary_anchor: Some(poe2_core::models::PixelBox::new(
+                                        win.client_box.x + 28,
+                                        win.client_box.y + 88,
+                                        320,
+                                        40,
+                                    )),
+                                    cutouts: Vec::new(),
+                                    upgrade_card: None,
+                                    unveil_card: None,
+                                    theme: engine.settings.theme.clone(),
+                                };
                                 if hud.is_none()
                                     && hud_retry_after
                                         .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                {
-                                    match CompositionHud::create(
+                                    && let Ok(created) = CompositionHud::create(
                                         win.client_box,
                                         div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "HUD create failed for reprice overlay");
-                                            hud_retry_after =
-                                                Some(Instant::now() + Duration::from_millis(500));
-                                        }
-                                    }
+                                    )
+                                {
+                                    hud = Some(created);
+                                    hud_retry_after = None;
                                 }
-                                if let Some(h) = &mut hud {
-                                    if let Err(e) = h.draw(&scene) {
-                                        tracing::warn!(error = %e, "HUD draw failed for reprice overlay");
-                                        hud = None;
-                                        hud_visible = false;
-                                        reprice_tab_idx = None;
-                                        reprice_panel_rect = None;
+                                if let Some(h) = &mut hud
+                                    && h.draw(&banner_scene).is_ok()
+                                {
+                                    hud_visible = true;
+                                    reprice_tab_name = None;
+                                    reprice_empty_banner = true;
+                                    reprice_panel_rect = None;
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = true;
+                                    }
+                                    tracing::info!("drew F6 banner: Nothing left to reprice");
+                                }
+                            }
+                        } else if let Some((idx, tab_name)) = next_target {
+                            reprice_empty_banner = false;
+                            let (scene, panel_rect) = poe2_core::reprice::build_reprice_scene(
+                                &sheet,
+                                &tab_name,
+                                idx,
+                                pending_tabs.len(),
+                                win.client_box,
+                                &engine.settings.theme,
+                            );
+                            if hud.is_none()
+                                && hud_retry_after
+                                    .is_none_or(|retry_at| Instant::now() >= retry_at)
+                            {
+                                match CompositionHud::create(
+                                    win.client_box,
+                                    div_icon_path.as_deref(),
+                                ) {
+                                    Ok(created) => {
+                                        hud = Some(created);
+                                        hud_retry_after = None;
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "HUD create failed for reprice overlay");
                                         hud_retry_after =
                                             Some(Instant::now() + Duration::from_millis(500));
-                                    } else {
-                                        hud_visible = true;
-                                        reprice_tab_idx = Some(idx);
-                                        reprice_panel_rect = Some(panel_rect);
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            tab = %tab_name,
-                                            labels = scene.labels.len(),
-                                            "drew Merchant Reprice HUD overlay (F6)"
-                                        );
                                     }
                                 }
-                            } else {
-                                clear_reason = Some("reprice_cycle_off");
                             }
+                            if let Some(h) = &mut hud {
+                                if let Err(e) = h.draw(&scene) {
+                                    tracing::warn!(error = %e, "HUD draw failed for reprice overlay");
+                                    hud = None;
+                                    hud_visible = false;
+                                    reprice_tab_name = None;
+                                    reprice_empty_banner = false;
+                                    reprice_panel_rect = None;
+                                    hud_retry_after =
+                                        Some(Instant::now() + Duration::from_millis(500));
+                                } else {
+                                    hud_visible = true;
+                                    reprice_tab_name = Some(tab_name.clone());
+                                    reprice_panel_rect = Some(panel_rect);
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = true;
+                                    }
+                                    tracing::info!(
+                                        tab = %tab_name,
+                                        pending_tabs = pending_tabs.len(),
+                                        labels = scene.labels.len(),
+                                        "drew Merchant Reprice HUD overlay (F6)"
+                                    );
+                                }
+                            }
+                        } else {
+                            clear_reason = Some("reprice_cycle_off");
                         }
                     }
                 }
                 HotkeyAction::CycleCraftStashOverlay
                     if poe_in_front && enabled =>
                 {
-                    reprice_tab_idx = None;
+                    reprice_tab_name = None;
+                    reprice_empty_banner = false;
                     reprice_panel_rect = None;
                     let Some(ref win) = current_win else {
                         tracing::warn!("F7 Craft Stash overlay skipped: PoE2 window unavailable");
@@ -1956,13 +2014,14 @@ fn run_hud_worker(
                         if let Some(idx) = next_idx {
                             let tab_name = &tabs[idx];
                             let (scene, panel_rect) =
-                                poe2_core::craft_stash::build_craft_stash_overlay_frame(
+                                poe2_core::craft_stash::build_craft_stash_overlay_frame_with_min_gain(
                                     &sheet,
                                     tab_name,
                                     idx,
                                     tabs.len(),
                                     win.client_box,
                                     &engine.settings.theme,
+                                    engine.settings.craft_stash_min_gain_div,
                                 );
                             if hud.is_none()
                                 && hud_retry_after
@@ -2100,7 +2159,8 @@ fn run_hud_worker(
                 }
             }
             engine.clear_active_stash();
-            reprice_tab_idx = None;
+            reprice_tab_name = None;
+            reprice_empty_banner = false;
             reprice_panel_rect = None;
             craft_stash_tab_idx = None;
             craft_stash_panel_rect = None;
@@ -2662,6 +2722,22 @@ fn run_hud_worker(
             last_price_refresh = Instant::now();
         }
 
+        // Gentle 5-minute cached background Ange sales refresh while PoE2 is running & signed in
+        if poe_attached
+            && last_ange_refresh.elapsed() >= Duration::from_secs(300)
+            && !ange_refresh_in_flight.load(Ordering::Acquire)
+        {
+            last_ange_refresh = Instant::now();
+            if poe2_win::credential::read_poe_session().is_some() {
+                spawn_ange_refresh(
+                    league.clone(),
+                    engine.price_book.ex_per_div,
+                    engine.price_book.chaos_per_div,
+                    false,
+                );
+            }
+        }
+
         // Strictly manual screen scan: runs ONLY once per physical rising-edge press of the
         // configured scan hotkey (default `~`) or Well of Souls Unveil hotkey (`F8`),
         // in full compliance with GGG Developer Policy.
@@ -2944,6 +3020,43 @@ fn run_hud_worker(
         };
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
+}
+
+/// Select the next Merchant tab with pending `CUT`/`RAISE` price changes by tab name
+/// (skipping finished/HOLD-only tabs so F6 never wastes presses or skips tabs after edits).
+#[cfg(any(windows, test))]
+fn next_pending_reprice_tab(
+    sheet: &poe2_core::reprice::RepriceSheet,
+    current_tab: Option<&str>,
+) -> (Vec<String>, Option<(usize, String)>) {
+    let all_tabs = poe2_core::reprice::ordered_tabs(sheet);
+    let pending_tabs: Vec<String> = all_tabs
+        .iter()
+        .filter(|t| {
+            let s = sheet.tab_summary(t);
+            s.pending_cut + s.pending_raise > 0
+        })
+        .cloned()
+        .collect();
+    if pending_tabs.is_empty() {
+        return (pending_tabs, None);
+    }
+    let next = match current_tab {
+        None => Some((0, pending_tabs[0].clone())),
+        Some(cur) => {
+            if let Some(pos) = pending_tabs.iter().position(|t| t == cur) {
+                if pos + 1 < pending_tabs.len() {
+                    Some((pos + 1, pending_tabs[pos + 1].clone()))
+                } else {
+                    None
+                }
+            } else {
+                // Current tab just became finished while open: jump straight to the next pending tab!
+                Some((0, pending_tabs[0].clone()))
+            }
+        }
+    };
+    (pending_tabs, next)
 }
 
 fn load_craft_prices_cached<'a>(
@@ -4350,6 +4463,49 @@ mod tests {
             .unwrap();
         assert_eq!(ch_pass.snipe_badge.as_deref(), Some("PASS -3.5d (Ask 9d)"));
         assert_eq!(ch_pass.snipe_tier, Some(-1));
+    }
+
+    #[test]
+    fn f6_next_pending_reprice_tab_skips_hold_tabs_and_tracks_by_name() {
+        use poe2_core::reprice::{RepriceItem, RepriceSheet};
+        let mk = |id: &str, tab: &str, action: &str| RepriceItem {
+            id: id.into(),
+            name: id.into(),
+            base: "Base".into(),
+            tab: tab.into(),
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            current_price: "10d".into(),
+            new_price: "8d".into(),
+            action: action.into(),
+            age_hours: 1.0,
+            reason: String::new(),
+        };
+        let mut sheet = RepriceSheet {
+            items: vec![
+                mk("a", "Rings", "HOLD"),
+                mk("b", "Boots", "CUT"),
+                mk("c", "Gloves", "RAISE"),
+            ],
+            ..Default::default()
+        };
+        let (pending, first) = next_pending_reprice_tab(&sheet, None);
+        assert_eq!(pending, vec!["Boots", "Gloves"]);
+        assert_eq!(first, Some((0, "Boots".into())));
+
+        // Even if Boots is marked done while open, F6 still advances to Gloves instead of skipping it!
+        sheet.done_ids.push("b".into());
+        let (pending2, second) = next_pending_reprice_tab(&sheet, Some("Boots"));
+        assert_eq!(pending2, vec!["Gloves"]);
+        assert_eq!(second, Some((0, "Gloves".into())));
+
+        // Once Gloves is also finished, pending is empty -> banner triggers
+        sheet.done_ids.push("c".into());
+        let (pending3, third) = next_pending_reprice_tab(&sheet, Some("Gloves"));
+        assert!(pending3.is_empty());
+        assert_eq!(third, None);
     }
 
     #[test]

@@ -873,22 +873,26 @@ pub fn load_craft_stash_sheet(state_dir: &Path, league: &str) -> Option<CraftSta
     Some(sheet)
 }
 
-/// Build a Direct2D `HudScene` overlaying a single Craft Stash (Wisdom) tab directly on PoE2's
-/// stash grid (`F7`), plus the screen-space panel bounding box so clicks inside the stash do not
-/// dismiss the overlay.
-pub fn build_craft_stash_overlay_frame(
+/// Generate F7 Craft Stash overlay labels for a single tab, honoring a `min_gain_div` craft
+/// cutoff so items below `min_gain_div` are never highlighted as `CRAFT` on the HUD (demoting to
+/// `SELL` if sellable as-is, or a quiet dim `✕` if junk).
+///
+/// Returns `(labels, craft_cnt, sell_cnt, junk_cnt)`.
+pub fn overlay_labels_with_min_gain(
     sheet: &CraftStashSheet,
     tab_name: &str,
-    tab_idx: usize,
-    tab_count: usize,
-    screen: PixelBox,
-    theme: &HudTheme,
-) -> (HudScene, PixelBox) {
-    let view = GameView::new(screen.width, screen.height);
+    min_gain_div: f64,
+) -> (Vec<HudLabel>, usize, usize, usize) {
     let grid_rect = sheet.grid_rect.unwrap_or_default();
     let grid_dim_u32 = sheet.grid_dim_for_tab(tab_name);
     let grid_dim = grid_dim_u32 as f64;
     let cpd = sheet.effective_cpd();
+    let junk_floor_d = 2.0 / cpd;
+    let eff_min_gain = if min_gain_div.is_finite() && min_gain_div > 0.0 {
+        min_gain_div
+    } else {
+        0.0
+    };
 
     let mut labels = Vec::new();
     let mut craft_cnt = 0usize;
@@ -907,22 +911,32 @@ pub fn build_craft_stash_overlay_frame(
         let bounds = PixelBox::new(x0, y0, (x1 - x0).max(16), (y1 - y0).max(16));
 
         let base_font = if grid_dim > 12.0 { 11.5 } else { 15.5 };
+        let effective_verdict = match it.verdict {
+            CraftVerdict::Craft if it.net_gain_d < eff_min_gain => {
+                if it.as_is_d >= junk_floor_d {
+                    CraftVerdict::Sell
+                } else {
+                    CraftVerdict::Junk
+                }
+            }
+            other => other,
+        };
 
-        match it.verdict {
+        match effective_verdict {
             CraftVerdict::Junk => {
                 junk_cnt += 1;
                 labels.push(HudLabel {
                     bounds,
-                    text: "JUNK".to_string(),
-                    tier: PriceTier::Divine,
+                    text: "✕".to_string(),
+                    tier: PriceTier::Low,
                     mark: Some("JUNK".into()),
                     caption: Some(it.name.clone()),
-                    highlight: true,
+                    highlight: false,
                     unit_hint: None,
                     show_div_icon: false,
-                    color: Some("#FF5E57".into()),
-                    font_size: Some(base_font),
-                    dim: false,
+                    color: Some("#A85C5C".into()),
+                    font_size: Some(if grid_dim > 12.0 { 9.5 } else { 11.5 }),
+                    dim: true,
                 });
             }
             CraftVerdict::Craft => {
@@ -972,11 +986,37 @@ pub fn build_craft_stash_overlay_frame(
         }
     }
 
-    let summary_line = format!(
-        "CRAFT STASH · Tab \"{tab_name}\" ({}/{}) · {craft_cnt} CRAFT · {sell_cnt} SELL · {junk_cnt} JUNK · F7 next · Esc clear",
-        tab_idx + 1,
-        tab_count.max(1)
-    );
+    (labels, craft_cnt, sell_cnt, junk_cnt)
+}
+
+/// Build a Direct2D `HudScene` overlaying a single Craft Stash (Wisdom) tab directly on PoE2's
+/// stash grid (`F7`), applying a `min_gain_div` craft cutoff so filtered-out items do not display
+/// as `CRAFT` on the HUD.
+pub fn build_craft_stash_overlay_frame_with_min_gain(
+    sheet: &CraftStashSheet,
+    tab_name: &str,
+    tab_idx: usize,
+    tab_count: usize,
+    screen: PixelBox,
+    theme: &HudTheme,
+    min_gain_div: f64,
+) -> (HudScene, PixelBox) {
+    let view = GameView::new(screen.width, screen.height);
+    let grid_rect = sheet.grid_rect.unwrap_or_default();
+    let (labels, craft_cnt, sell_cnt, junk_cnt) =
+        overlay_labels_with_min_gain(sheet, tab_name, min_gain_div);
+
+    let summary_line = if tab_count > 1 {
+        format!(
+            "Craft Stash \"{tab_name}\" · {craft_cnt} craft · {sell_cnt} sell · {junk_cnt} junk · F7 next ({}/{})",
+            tab_idx + 1,
+            tab_count
+        )
+    } else {
+        format!(
+            "Craft Stash \"{tab_name}\" · {craft_cnt} craft · {sell_cnt} sell · {junk_cnt} junk · F7 next"
+        )
+    };
     let summary_anchor = PixelBox::new(
         grid_rect.x.round() as i32,
         (grid_rect.y - 44.0).max(8.0).round() as i32,
@@ -1004,6 +1044,22 @@ pub fn build_craft_stash_overlay_frame(
         theme: theme.clone(),
     };
     (scene, panel_screen_rect)
+}
+
+/// Build a Direct2D `HudScene` overlaying a single Craft Stash (Wisdom) tab directly on PoE2's
+/// stash grid (`F7`), plus the screen-space panel bounding box so clicks inside the stash do not
+/// dismiss the overlay.
+pub fn build_craft_stash_overlay_frame(
+    sheet: &CraftStashSheet,
+    tab_name: &str,
+    tab_idx: usize,
+    tab_count: usize,
+    screen: PixelBox,
+    theme: &HudTheme,
+) -> (HudScene, PixelBox) {
+    build_craft_stash_overlay_frame_with_min_gain(
+        sheet, tab_name, tab_idx, tab_count, screen, theme, 0.0,
+    )
 }
 
 #[cfg(test)]
@@ -1193,9 +1249,11 @@ mod tests {
         let junk_lbl = scene
             .labels
             .iter()
-            .find(|l| l.text == "JUNK")
+            .find(|l| l.mark.as_deref() == Some("JUNK"))
             .expect("JUNK label");
-        assert_eq!(junk_lbl.color.as_deref(), Some("#FF5E57"));
+        assert_eq!(junk_lbl.text, "✕");
+        assert!(junk_lbl.dim);
+        assert!(!junk_lbl.highlight);
 
         let sell_lbl = scene
             .labels
@@ -1206,11 +1264,38 @@ mod tests {
         assert_eq!(sell_lbl.color.as_deref(), Some("#66B8FF"));
 
         let banner = &scene.summary_lines[0];
-        assert!(banner.contains("CRAFT STASH · Tab \"Wisdom1\" (1/3)"));
-        assert!(banner.contains("1 CRAFT · 1 SELL · 1 JUNK"));
-        assert!(banner.contains("F7 next · Esc clear"));
+        assert!(banner.contains("Craft Stash \"Wisdom1\""));
+        assert!(banner.contains("1 craft · 1 sell · 1 junk"));
+        assert!(banner.contains("F7 next (1/3)"));
         assert!(panel.holds(400, 500));
         assert!(!panel.holds(1600, 500));
+
+        // Min-gain cutoff filters sub-threshold CRAFT items out of CRAFT (demoting to SELL when valuable as-is)
+        let (filtered_scene, _) = build_craft_stash_overlay_frame_with_min_gain(
+            &sheet,
+            "Wisdom1",
+            0,
+            3,
+            screen,
+            &HudTheme::default(),
+            2.0,
+        );
+        assert!(
+            filtered_scene
+                .labels
+                .iter()
+                .all(|l| l.mark.as_deref() != Some("CRAFT")),
+            "1.80d gain craft should not be flagged CRAFT under 2.0d min_gain cutoff"
+        );
+        assert_eq!(
+            filtered_scene
+                .labels
+                .iter()
+                .filter(|l| l.mark.as_deref() == Some("SELL"))
+                .count(),
+            2
+        );
+        assert!(filtered_scene.summary_lines[0].contains("0 craft · 2 sell · 1 junk"));
     }
 
     #[test]

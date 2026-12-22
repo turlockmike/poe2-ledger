@@ -91,6 +91,10 @@ pub struct SettingsUpdatePayload {
     pub oauth_redirect_path: String,
     #[serde(default)]
     pub bag_skip_left_cols: usize,
+    #[serde(default)]
+    pub hide_muted_stash: Option<bool>,
+    #[serde(default)]
+    pub craft_stash_min_gain_div: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -557,6 +561,16 @@ fn handle_client(
                 guard.settings.oauth_client_id = payload.oauth_client_id.clone();
                 guard.settings.oauth_redirect_port = payload.oauth_redirect_port;
                 guard.settings.oauth_redirect_path = payload.oauth_redirect_path.clone();
+                guard.settings.bag_skip_left_cols = payload.bag_skip_left_cols.min(6);
+                if let Some(hide) = payload.hide_muted_stash {
+                    guard.settings.hide_muted_stash = hide;
+                }
+                if let Some(min_gain) = payload.craft_stash_min_gain_div
+                    && min_gain.is_finite()
+                    && min_gain >= 0.0
+                {
+                    guard.settings.craft_stash_min_gain_div = min_gain;
+                }
                 if league_changed {
                     guard.league = payload.league.clone();
                     guard.prices_refreshing = true;
@@ -1043,6 +1057,8 @@ mod tests {
             oauth_redirect_port: 47822,
             oauth_redirect_path: "/oauth/callback".to_string(),
             bag_skip_left_cols: 0,
+            hide_muted_stash: None,
+            craft_stash_min_gain_div: None,
         }
     }
 

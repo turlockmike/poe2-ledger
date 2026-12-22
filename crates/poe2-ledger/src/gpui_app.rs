@@ -6,8 +6,8 @@
 
 #![cfg(windows)]
 
-use crate::gpui_charts::{CornerPos, render_baroque_corner, render_split_compare_canvas};
-use crate::gpui_ledger::{ChartRange, StashSortCol, StashViewMode};
+use crate::gpui_charts::render_split_compare_canvas;
+use crate::gpui_ledger::{ChartRange, StashSortCol};
 use crate::theme_presets::{
     COLOR_SWATCHES, SIM_ITEMS, add_tier, adjust_tier_threshold, build_theme_payload,
     built_in_presets, cycle_tier_label, fmt_bytes, fmt_comma_int, fmt_compact_num, fmt_div,
@@ -20,7 +20,7 @@ use gpui::{
     Pixels, SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative, rgb, rgba,
 };
-use poe2_core::state::{HudTier, MAX_HUD_TIERS};
+use poe2_core::state::{HudTier, MAX_HUD_TIERS, Settings};
 use poe2_win::input::ScanKey;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -57,15 +57,110 @@ pub(crate) const BLUE: u32 = 0x7ab8e8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveTab {
     CraftLab,
-    CraftSim,
     Merchant,
-    Market,
+    Ange,
     Stash,
+    CraftSim,
     Build,
     Theme,
     Diag,
     Runs,
     Settings,
+}
+
+impl ActiveTab {
+    pub(crate) const PRIMARY: [Self; 4] = [
+        Self::CraftLab,
+        Self::Merchant,
+        Self::Ange,
+        Self::Stash,
+    ];
+
+    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
+            "merchant" => Some(Self::Merchant),
+            "ange" | "market" => Some(Self::Ange),
+            "stash" | "ledger" => Some(Self::Stash),
+            "sim" | "craftsim" | "craft_sim" => Some(Self::CraftSim),
+            "build" => Some(Self::Build),
+            "theme" => Some(Self::Theme),
+            "diag" | "diagnostics" => Some(Self::Diag),
+            "runs" | "maps" => Some(Self::Runs),
+            "settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::CraftLab => "Craft Lab",
+            Self::Merchant => "Merchant",
+            Self::Ange => "Ange",
+            Self::Stash => "Stash",
+            Self::CraftSim => "Craft Sim",
+            Self::Build => "Build",
+            Self::Theme => "HUD Theme",
+            Self::Diag => "Diagnostics",
+            Self::Runs => "Map Runs",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Build the ordered visible header tabs: always the 4 primary tabs, plus any extra tabs
+/// configured in `settings.extra_tabs` (deduplicated).
+pub(crate) fn visible_tabs(extra_tabs: &[String]) -> Vec<ActiveTab> {
+    let mut out: Vec<ActiveTab> = ActiveTab::PRIMARY.to_vec();
+    for slug in extra_tabs {
+        if let Some(tab) = ActiveTab::from_slug(slug)
+            && !out.contains(&tab)
+        {
+            out.push(tab);
+        }
+    }
+    out
+}
+
+/// Pure handler for background craft solves: never steals focus when the user is on another tab;
+/// instead raises the `craft_lab_unread` badge.
+pub(crate) fn on_new_craft_solve(active_tab: ActiveTab, craft_lab_unread: &mut bool) {
+    if active_tab != ActiveTab::CraftLab {
+        *craft_lab_unread = true;
+    }
+}
+
+/// Apply a `SettingsUpdatePayload` onto `Settings` while preserving EVERY hidden/unrelated field
+/// (`extra_tabs`, `farming_csv_path`, `atlas_biome_bridges`, `theme`, `floor_value`, etc.).
+pub(crate) fn apply_settings_payload(settings: &mut Settings, payload: &SettingsUpdatePayload) {
+    settings.league = Some(payload.league.clone());
+    settings.language = payload.language.clone();
+    settings.scan_key = payload.scan_key.clone();
+    settings.auto_stash = payload.auto_stash;
+    settings.auto_map_runs = payload.auto_map_runs;
+    settings.enable_rare_check = payload.enable_rare_check;
+    settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
+    settings.tooltip_cutout = payload.tooltip_cutout;
+    settings.trade_in_person = payload.trade_in_person;
+    settings.start_minimized = payload.start_minimized;
+    settings.glance_interval_seconds = payload.glance_interval_ms as f64 / 1000.0;
+    settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
+    settings.price_refresh_minutes = payload.price_refresh_minutes;
+    settings.pob2_exe = payload.pob2_exe.clone();
+    settings.pob2_build_xml = payload.pob2_build_xml.clone();
+    settings.oauth_client_id = payload.oauth_client_id.clone();
+    settings.oauth_redirect_port = payload.oauth_redirect_port;
+    settings.oauth_redirect_path = payload.oauth_redirect_path.clone();
+    settings.bag_skip_left_cols = payload.bag_skip_left_cols.min(6);
+    if let Some(hide) = payload.hide_muted_stash {
+        settings.hide_muted_stash = hide;
+    }
+    if let Some(min_gain) = payload.craft_stash_min_gain_div
+        && min_gain.is_finite()
+        && min_gain >= 0.0
+    {
+        settings.craft_stash_min_gain_div = min_gain;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +226,9 @@ struct SnapshotFingerprint {
     trades_scanning: bool,
     trades_status: Option<String>,
     trades_seq: u64,
+    extra_tabs: Vec<String>,
+    hide_muted_stash: bool,
+    craft_stash_min_gain_bits: u64,
 }
 
 impl SnapshotFingerprint {
@@ -184,6 +282,9 @@ impl SnapshotFingerprint {
             trades_scanning: s.trades_scanning,
             trades_status: s.trades_status.clone(),
             trades_seq: s.trades_seq,
+            extra_tabs: s.settings.extra_tabs.clone(),
+            hide_muted_stash: s.settings.hide_muted_stash,
+            craft_stash_min_gain_bits: s.settings.craft_stash_min_gain_div.to_bits(),
         }
     }
 }
@@ -197,33 +298,30 @@ pub struct LedgerApp {
 
     pub(crate) snap: CompanionSnapshot,
     last_fp: SnapshotFingerprint,
+    pub(crate) root_focus: FocusHandle,
+    root_focus_seeded: bool,
     pub(crate) active_tab: ActiveTab,
+    pub(crate) craft_lab_unread: bool,
+    pub(crate) settings_popover_open: bool,
     last_seen_craft_solved_key: Option<(u64, String)>,
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
+    pub(crate) ange_ui: crate::gpui_ange::AngeUiState,
+    pub(crate) ange_search_focus: FocusHandle,
     pub(crate) market_ui: crate::gpui_market::MarketUiState,
     pub(crate) market_search_focus: FocusHandle,
     pub(crate) trades_ui: crate::gpui_trades::TradesUiState,
     pub(crate) trades_search_focus: FocusHandle,
 
     // Stash Tracker state (rendered in gpui_ledger.rs)
-    pub(crate) stash_mode: StashViewMode,
     pub(crate) sort_col: StashSortCol,
     pub(crate) sort_asc: bool,
     pub(crate) chart_range: ChartRange,
     pub(crate) chart_hover_idx: Option<usize>,
     pub(crate) chart_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(crate) donut_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub(crate) donut_hover_tab: Option<String>,
     pub(crate) selected_tab_filter: Option<String>,
-    pub(crate) selected_tier_filter: Option<usize>,
-    pub(crate) show_value_filters: bool,
-    pub(crate) min_total_div: f64,
-    pub(crate) min_unit_div: f64,
     pub(crate) show_all_rows: bool,
-    pub(crate) show_muted_rows: bool,
-    pub(crate) collapsed_tabs: HashSet<String>,
     pub(crate) muted_items: HashSet<(String, String)>,
     pub(crate) search_focus: FocusHandle,
     pub(crate) search_query: String,
@@ -284,7 +382,9 @@ impl LedgerApp {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
+        let root_focus = cx.focus_handle();
         let search_focus = cx.focus_handle();
+        let ange_search_focus = cx.focus_handle();
         let market_search_focus = cx.focus_handle();
         let trades_search_focus = cx.focus_handle();
         let lightbox_focus = cx.focus_handle();
@@ -364,31 +464,28 @@ impl LedgerApp {
             cmd_tx,
             snap: initial_snap,
             last_fp: initial_fp,
+            root_focus,
+            root_focus_seeded: false,
             active_tab: ActiveTab::CraftLab,
+            craft_lab_unread: false,
+            settings_popover_open: false,
             last_seen_craft_solved_key: initial_craft_solved_key,
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
+            ange_ui: crate::gpui_ange::AngeUiState::default(),
+            ange_search_focus,
             market_ui: crate::gpui_market::MarketUiState::default(),
             market_search_focus,
             trades_ui: crate::gpui_trades::TradesUiState::default(),
             trades_search_focus,
-            stash_mode: StashViewMode::List,
             sort_col: StashSortCol::Total,
             sort_asc: false,
             chart_range: ChartRange::Day,
             chart_hover_idx: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
-            donut_bounds: Rc::new(Cell::new(Bounds::default())),
-            donut_hover_tab: None,
             selected_tab_filter: None,
-            selected_tier_filter: None,
-            show_value_filters: false,
-            min_total_div: 0.0,
-            min_unit_div: 0.0,
             show_all_rows: false,
-            show_muted_rows: false,
-            collapsed_tabs: HashSet::new(),
             muted_items: HashSet::new(),
             search_focus,
             search_query: String::new(),
@@ -451,7 +548,7 @@ impl LedgerApp {
         self.snap = latest;
         if new_solved_key.is_some() && new_solved_key != self.last_seen_craft_solved_key {
             self.last_seen_craft_solved_key = new_solved_key;
-            self.active_tab = ActiveTab::CraftLab;
+            on_new_craft_solve(self.active_tab, &mut self.craft_lab_unread);
         }
         if diag_changed && self.active_tab == ActiveTab::Diag {
             self.reload_diag_assets(true);
@@ -540,31 +637,14 @@ impl LedgerApp {
         cx: &mut Context<Self>,
     ) {
         let league_changed = self.snap.league != payload.league;
-        self.snap.settings.league = Some(payload.league.clone());
-        self.snap.settings.language = payload.language.clone();
-        self.snap.settings.scan_key = payload.scan_key.clone();
-        self.snap.settings.auto_stash = payload.auto_stash;
-        self.snap.settings.auto_map_runs = payload.auto_map_runs;
-        self.snap.settings.enable_rare_check = payload.enable_rare_check;
-        self.snap.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
-        self.snap.settings.tooltip_cutout = payload.tooltip_cutout;
-        self.snap.settings.trade_in_person = payload.trade_in_person;
-        self.snap.settings.start_minimized = payload.start_minimized;
-        self.snap.settings.glance_interval_seconds = payload.glance_interval_ms as f64 / 1000.0;
-        self.snap.settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
-        self.snap.settings.price_refresh_minutes = payload.price_refresh_minutes;
-        self.snap.settings.pob2_exe = payload.pob2_exe.clone();
-        self.snap.settings.pob2_build_xml = payload.pob2_build_xml.clone();
-        self.snap.settings.oauth_client_id = payload.oauth_client_id.clone();
-        self.snap.settings.oauth_redirect_port = payload.oauth_redirect_port;
-        self.snap.settings.oauth_redirect_path = payload.oauth_redirect_path.clone();
+        apply_settings_payload(&mut self.snap.settings, &payload);
         if league_changed {
             self.snap.league = payload.league.clone();
             self.snap.prices_refreshing = true;
             self.snap.prices_updated_at = None;
         }
         if let Ok(mut guard) = self.snap_shared.lock() {
-            guard.settings = self.snap.settings.clone();
+            apply_settings_payload(&mut guard.settings, &payload);
             if league_changed {
                 guard.league = payload.league.clone();
                 guard.prices_refreshing = true;
@@ -605,6 +685,8 @@ impl LedgerApp {
             oauth_redirect_port: s.oauth_redirect_port,
             oauth_redirect_path: s.oauth_redirect_path.clone(),
             bag_skip_left_cols: s.bag_skip_left_cols,
+            hide_muted_stash: Some(s.hide_muted_stash),
+            craft_stash_min_gain_div: Some(s.craft_stash_min_gain_div),
         }
     }
 
@@ -677,366 +759,758 @@ impl LedgerApp {
         self.icon_raw("Divine Orb", size_px)
     }
 
-    // ------------------------------------------------------------------------- Global Chrome
+    // ------------------------------------------------------------------------- Unified 44px Header & Quick Settings Popover
 
-    fn render_top_status_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn switch_to_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
+        self.active_tab = tab;
+        self.settings_popover_open = false;
+        self.merchant_ui.overflow_open = false;
+        self.ange_ui.overflow_open = false;
+        if tab == ActiveTab::CraftLab {
+            self.craft_lab_unread = false;
+        }
+        if tab == ActiveTab::Diag {
+            self.reload_diag_assets(true);
+        } else {
+            self.release_diag_images();
+        }
+        cx.notify();
+    }
+
+    fn toggle_hud_enabled(&mut self, cx: &mut Context<Self>) {
+        self.snap.hud_enabled = !self.snap.hud_enabled;
+        if let Ok(mut g) = self.snap_shared.lock() {
+            g.hud_enabled = self.snap.hud_enabled;
+        }
+        let _ = self.cmd_tx.send(WebCmd::ToggleHud);
+        self.show_toast(
+            if self.snap.hud_enabled {
+                "HUD overlay ON"
+            } else {
+                "HUD overlay OFF"
+            },
+            if self.snap.hud_enabled { GREEN } else { AMBER },
+        );
+        cx.notify();
+    }
+
+    fn refresh_current_context(&mut self, cx: &mut Context<Self>) {
+        self.snap.prices_refreshing = true;
+        let _ = self.cmd_tx.send(WebCmd::RefreshPrices);
+        match self.active_tab {
+            ActiveTab::CraftLab => {
+                let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
+                self.show_toast("Refreshing prices & solving clipboard…", GOLD);
+            }
+            ActiveTab::Merchant => {
+                if self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::CraftStash {
+                    if !self.snap.craft_stash_scanning {
+                        let _ = self.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
+                    }
+                    self.show_toast("Refreshing prices & Craft Stash…", GOLD);
+                } else {
+                    if !self.snap.merchant_refreshing {
+                        let _ = self
+                            .cmd_tx
+                            .send(WebCmd::RefreshMerchantSheet { force: false });
+                    }
+                    self.show_toast("Refreshing prices & Merchant tabs…", GOLD);
+                }
+            }
+            ActiveTab::Ange => {
+                if self.ange_ui.sub_tab == crate::gpui_ange::AngeSubTab::Exchange {
+                    let cat = self.market_ui.active_category;
+                    self.spawn_market_fetch(cat, true, cx);
+                    self.show_toast("Refreshing Exchange prices…", GOLD);
+                } else if self.snap.ange_connected && !self.snap.ange_refreshing {
+                    let _ = self
+                        .cmd_tx
+                        .send(WebCmd::RefreshAngeSales { force: true });
+                    self.show_toast("Refreshing prices & Ange sales…", GOLD);
+                } else {
+                    self.show_toast("Refreshing currency prices…", GOLD);
+                }
+            }
+            _ => {
+                self.show_toast("Refreshing currency prices…", GOLD);
+            }
+        }
+        cx.notify();
+    }
+
+    fn any_text_input_focused(&self, window: &Window) -> bool {
+        self.search_focus.is_focused(window)
+            || self.ange_search_focus.is_focused(window)
+            || self.market_search_focus.is_focused(window)
+            || self.trades_search_focus.is_focused(window)
+            || self.build_code_focus.is_focused(window)
+            || self.oauth_client_id_focus.is_focused(window)
+            || self.oauth_port_focus.is_focused(window)
+            || self.oauth_path_focus.is_focused(window)
+            || self.pob2_exe_focus.is_focused(window)
+    }
+
+    fn handle_global_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lightbox_open || self.any_text_input_focused(window) {
+            return;
+        }
+        let ks = &ev.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return;
+        }
+        let key = ks.key.as_str();
+        match key {
+            "1" => self.switch_to_tab(ActiveTab::CraftLab, cx),
+            "2" => self.switch_to_tab(ActiveTab::Merchant, cx),
+            "3" => self.switch_to_tab(ActiveTab::Ange, cx),
+            "4" => self.switch_to_tab(ActiveTab::Stash, cx),
+            "escape" => {
+                if self.settings_popover_open {
+                    self.settings_popover_open = false;
+                    cx.notify();
+                } else if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
+                    self.merchant_ui.overflow_open = false;
+                    self.ange_ui.overflow_open = false;
+                    cx.notify();
+                } else if self.active_tab == ActiveTab::CraftLab
+                    && self.craft_lab_ui.details_expanded
+                {
+                    self.craft_lab_ui.details_expanded = false;
+                    cx.notify();
+                } else if self.active_tab == ActiveTab::Ange && !self.ange_ui.search_query.is_empty()
+                {
+                    self.ange_ui.search_query.clear();
+                    cx.notify();
+                } else if self.active_tab == ActiveTab::Ange
+                    && !self.market_ui.search_query.is_empty()
+                {
+                    self.market_ui.search_query.clear();
+                    cx.notify();
+                } else if self.active_tab == ActiveTab::Stash && !self.search_query.is_empty() {
+                    self.search_query.clear();
+                    cx.notify();
+                }
+            }
+            "/" => match self.active_tab {
+                ActiveTab::Stash => {
+                    window.focus(&self.search_focus);
+                    cx.notify();
+                }
+                ActiveTab::Ange => {
+                    if self.ange_ui.sub_tab == crate::gpui_ange::AngeSubTab::Exchange {
+                        window.focus(&self.market_search_focus);
+                    } else if self.ange_ui.show_whisper_trades {
+                        window.focus(&self.trades_search_focus);
+                    } else {
+                        window.focus(&self.ange_search_focus);
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+            "r" | "R" => {
+                self.refresh_current_context(cx);
+            }
+            "d" | "D" => match self.active_tab {
+                ActiveTab::CraftLab => {
+                    self.craft_lab_ui.details_expanded = !self.craft_lab_ui.details_expanded;
+                    cx.notify();
+                }
+                ActiveTab::Ange => {
+                    self.ange_ui.expand_all_details = !self.ange_ui.expand_all_details;
+                    cx.notify();
+                }
+                _ => {}
+            },
+            "g" | "G" => {
+                self.settings_popover_open = !self.settings_popover_open;
+                cx.notify();
+            }
+            "enter"
+                if self.active_tab == ActiveTab::Merchant
+                    && self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::RepriceMap =>
+            {
+                self.merchant_copy_and_next(cx);
+            }
+            "u" | "U"
+                if self.active_tab == ActiveTab::Merchant
+                    && self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::RepriceMap =>
+            {
+                self.merchant_undo_last(cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn render_unified_header(&mut self, cx: &mut Context<Self>) -> Div {
+        // Keep Merchant reprice count badge fresh (mtime-cached, zero idle disk I/O)
+        let sd = self.state_dir.clone();
+        let lg = self.snap.league.clone();
+        let mseq = self.snap.merchant_seq;
+        self.merchant_ui.ensure_loaded(&sd, &lg, mseq, false);
+
+        let pending_reprice = self
+            .merchant_ui
+            .sheet()
+            .map(poe2_merchant::RepriceSheet::pending_price_changes)
+            .unwrap_or(0);
+
         let poe_live = self.snap.poe_attached;
         let hud_on = self.snap.hud_enabled;
         let age = fmt_relative_age(self.snap.prices_updated_at);
-        let rate_str = if self.snap.ex_per_div > 0.0 && self.snap.chaos_per_div > 0.0 {
+        let rate_str = if self.snap.prices_refreshing {
+            "Updating rates…".to_string()
+        } else if self.snap.chaos_per_div > 0.0 && self.snap.ex_per_div > 0.0 {
             format!(
-                "1d = {:.0} ex / {:.1} c · {age}",
-                self.snap.ex_per_div, self.snap.chaos_per_div
+                "1d = {:.0}c · {:.0}ex · {age} ↻",
+                self.snap.chaos_per_div, self.snap.ex_per_div
             )
         } else if self.snap.ex_per_div > 0.0 {
-            format!("1d = {:.0} ex · {age}", self.snap.ex_per_div)
+            format!("1d = {:.0}ex · {age} ↻", self.snap.ex_per_div)
         } else {
-            "Loading poe.ninja…".to_string()
+            "Rates loading… ↻".to_string()
+        };
+
+        let tabs = visible_tabs(&self.snap.settings.extra_tabs);
+
+        let hud_indicator = if !hud_on {
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(rgb(DIM))
+        } else if poe_live {
+            glow_dot(GREEN)
+        } else {
+            // Hollow gold ring = ON & waiting for PoE2
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .border_2()
+                .border_color(rgb(GOLD))
         };
 
         div()
             .w_full()
+            .h(px(44.0))
             .bg(rgb(TOPBAR_BG))
             .border_b_1()
             .border_color(rgb(0x2b2319))
             .shadow(vec![BoxShadow {
-                color: rgba(0x00000080).into(),
+                color: rgba(0x00000070).into(),
                 offset: point(px(0.0), px(2.0)),
-                blur_radius: px(14.0),
+                blur_radius: px(12.0),
                 spread_radius: px(0.0),
             }])
             .child(
                 div()
                     .w_full()
                     .max_w(px(1400.0))
+                    .h_full()
                     .mx_auto()
                     .px(px(20.0))
-                    .py(px(7.0))
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
+                    // Left + Center-left: Brand + 4 Primary Tabs (+ optional extraTabs)
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(12.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(7.0))
-                                    .pr(px(10.0))
+                                    .pr(px(12.0))
                                     .border_r_1()
                                     .border_color(rgb(BORDER))
-                                    .child(self.div_icon(16.0))
+                                    .child(self.div_icon(18.0))
                                     .child(
                                         div()
                                             .font_family("Georgia")
-                                            .text_size(px(13.5))
+                                            .text_size(px(14.5))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(GOLD_HI))
-                                            .child("PoE2 Crafting Bench"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(MUTED))
-                                            .child(env!("POE2_BUILD_VERSION")),
+                                            .child("Crafting Bench"),
                                     ),
                             )
-                            .child(status_pill(
-                                if poe_live {
-                                    "PoE2 Attached"
-                                } else {
-                                    "Waiting for PoE2"
-                                },
-                                Some(if poe_live { GREEN } else { DIM }),
-                                if poe_live { TEXT_SOFT } else { MUTED },
-                                0x171410,
-                                0x2e251a,
-                            ))
-                            .child(status_pill(
-                                &self.snap.league,
-                                None,
-                                GOLD_HI,
-                                0x201a11,
-                                0x5c4a2e,
-                            ))
-                            .child(status_pill(&rate_str, None, TEXT_SOFT, 0x171410, 0x2e251a))
-                            .when_some(self.snap.current_zone.clone(), |d, zone| {
-                                d.child(status_pill(
-                                    &format!("Zone: {zone}"),
-                                    None,
-                                    MUTED,
-                                    0x171410,
-                                    0x2e251a,
-                                ))
-                            })
-                            .when_some(self.snap.last_draw_ms, |d, ms| {
-                                d.child(status_pill(
-                                    &format!("HUD: {ms}ms"),
-                                    None,
-                                    MUTED,
-                                    0x171410,
-                                    0x2e251a,
-                                ))
-                            }),
+                            .child(div().flex().items_center().gap(px(4.0)).children(
+                                tabs.into_iter().enumerate().map(|(idx, tab)| {
+                                    let active = self.active_tab == tab;
+                                    let shortcut_num = if idx < 4 {
+                                        Some((idx + 1).to_string())
+                                    } else {
+                                        None
+                                    };
+                                    let mut btn = div()
+                                        .id(("hdr-tab", idx))
+                                        .px(px(11.0))
+                                        .py(px(6.0))
+                                        .rounded(px(5.0))
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.switch_to_tab(tab, cx);
+                                        }));
+
+                                    btn = if active {
+                                        btn.bg(rgb(GOLD_DARK))
+                                            .border_color(rgb(GOLD))
+                                            .text_color(rgb(GOLD_HI))
+                                    } else {
+                                        btn.bg(rgba(0x00000000))
+                                            .border_color(rgba(0x00000000))
+                                            .text_color(rgb(MUTED))
+                                            .hover(|s| {
+                                                s.bg(rgb(0x171410))
+                                                    .text_color(rgb(TEXT))
+                                            })
+                                    };
+
+                                    if let Some(num) = shortcut_num {
+                                        btn = btn.child(
+                                            div()
+                                                .font_family("Consolas")
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(if active { GOLD } else { DIM }))
+                                                .child(num),
+                                        );
+                                    }
+
+                                    btn = btn.child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(if active {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .child(tab.label()),
+                                    );
+
+                                    if tab == ActiveTab::CraftLab && self.craft_lab_unread {
+                                        btn = btn.child(glow_dot(GOLD_HI));
+                                    }
+                                    if tab == ActiveTab::Merchant && pending_reprice > 0 {
+                                        btn = btn.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(0.5))
+                                                .rounded_full()
+                                                .bg(rgba(0xff6b632c))
+                                                .border_1()
+                                                .border_color(rgba(0xff6b6380))
+                                                .font_family("Consolas")
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(rgb(0xff7d75))
+                                                .child(pending_reprice.to_string()),
+                                        );
+                                    }
+                                    if tab == ActiveTab::Ange && self.snap.ange_connected {
+                                        btn = btn.child(
+                                            div()
+                                                .size(px(6.5))
+                                                .rounded_full()
+                                                .bg(rgb(GREEN)),
+                                        );
+                                    }
+                                    if tab == ActiveTab::Runs && !self.snap.recent_runs.is_empty() {
+                                        btn = btn.child(
+                                            div()
+                                                .px(px(5.5))
+                                                .py(px(0.5))
+                                                .rounded_full()
+                                                .bg(rgba(0xc8aa6e26))
+                                                .font_family("Consolas")
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(GOLD_HI))
+                                                .child(self.snap.recent_runs.len().to_string()),
+                                        );
+                                    }
+                                    btn
+                                }),
+                            )),
                     )
+                    // Right: Rate Chip (clickable refresh) · Smart HUD Toggle · Gear Popover
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
-                                poe_primary_btn("top-shot", "Take HUD Screenshot").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let _ = this.cmd_tx.send(WebCmd::TakeScreenshot);
-                                        this.active_tab = ActiveTab::Diag;
-                                        this.show_toast("Capturing diagnostic snapshot…", GOLD);
-                                        cx.notify();
-                                    }),
-                                ),
+                                div()
+                                    .id("hdr-rate-refresh")
+                                    .px(px(10.0))
+                                    .py(px(4.5))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(rgb(0x16130f))
+                                    .border_1()
+                                    .border_color(rgb(0x2e251a))
+                                    .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                                    .font_family("Consolas")
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT_SOFT))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.refresh_current_context(cx);
+                                    }))
+                                    .child(rate_str),
                             )
                             .child(
-                                poe_btn("top-hud")
+                                div()
+                                    .id("hdr-hud-pill")
+                                    .px(px(10.0))
+                                    .py(px(4.5))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(rgb(if hud_on { 0x161c16 } else { 0x171410 }))
+                                    .border_1()
+                                    .border_color(rgb(if hud_on && poe_live {
+                                        0x2c663a
+                                    } else if hud_on {
+                                        0x5c4a2e
+                                    } else {
+                                        BORDER
+                                    }))
+                                    .hover(|s| s.border_color(rgb(GOLD)))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(glow_dot(if hud_on { GREEN } else { RED }))
-                                    .child(if hud_on { "HUD: ON" } else { "HUD: OFF" })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.snap.hud_enabled = !this.snap.hud_enabled;
-                                        if let Ok(mut g) = this.snap_shared.lock() {
-                                            g.hud_enabled = this.snap.hud_enabled;
-                                        }
-                                        let _ = this.cmd_tx.send(WebCmd::ToggleHud);
-                                        this.show_toast(
-                                            if this.snap.hud_enabled {
-                                                "HUD overlay resumed"
-                                            } else {
-                                                "HUD overlay paused"
-                                            },
-                                            if this.snap.hud_enabled { GREEN } else { AMBER },
-                                        );
-                                        cx.notify();
-                                    })),
+                                        this.toggle_hud_enabled(cx);
+                                    }))
+                                    .child(hud_indicator)
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if hud_on { TEXT } else { MUTED }))
+                                            .child("HUD"),
+                                    ),
                             )
                             .child(
-                                poe_btn("top-refresh")
-                                    .child(if self.snap.prices_refreshing {
-                                        "Refreshing…"
+                                div()
+                                    .id("hdr-gear-btn")
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .border_1()
+                                    .bg(rgb(if self.settings_popover_open {
+                                        GOLD_DARK
                                     } else {
-                                        "Refresh Prices"
-                                    })
+                                        0x16130f
+                                    }))
+                                    .border_color(rgb(if self.settings_popover_open {
+                                        GOLD
+                                    } else {
+                                        BORDER
+                                    }))
+                                    .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(15.0))
+                                    .text_color(rgb(if self.settings_popover_open {
+                                        GOLD_HI
+                                    } else {
+                                        TEXT_SOFT
+                                    }))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.snap.prices_refreshing = true;
-                                        let _ = this.cmd_tx.send(WebCmd::RefreshPrices);
-                                        this.show_toast("Refreshing poe.ninja prices…", GOLD);
+                                        this.settings_popover_open = !this.settings_popover_open;
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .child("⚙"),
                             ),
                     ),
             )
     }
 
-    fn render_hero_frame(&self, cx: &mut Context<Self>) -> Div {
-        let (title, subtitle) = match self.active_tab {
-            ActiveTab::CraftLab => (
-                "Craft Lab",
-                "PoE2 1.0 Expectimax + Infinite-Horizon MDP crafting advisor with interactive mod targets and risk rollouts.",
-            ),
-            ActiveTab::CraftSim => (
-                "Craft Sim",
-                "Exact PoE2 1.0 crafting odds, 63/80/90% CI tries, ilvl dilution-trap sweetspots, and Monte Carlo profit funnels.",
-            ),
-            ActiveTab::Merchant => (
-                "Merchant & Playbook",
-                "Visual 12×12 Merchant Tab reprice map with one-click copy & completion tracking, plus Craft Playbook cards.",
-            ),
-            ActiveTab::Market => (
-                "Market & Exchange",
-                "Ad-free live poe.ninja PoE2 currency exchange & unique browser with 7d sparklines, 24h volume, and favorites.",
-            ),
-            ActiveTab::Stash => (
-                "Stash Tracker",
-                "Track your stash wealth over time, category breakdown, and live priced stacks.",
-            ),
-            ActiveTab::Build => (
-                "Build & PoB2 Sim",
-                "Inspect your active PoE2 character, equipped gear, passive tree, and optional PoB2 Ctrl+C upgrade sims.",
-            ),
-            ActiveTab::Theme => (
-                "HUD Colors & Thresholds",
-                "Customize price tiers, colors, and font sizes with a live PoE2 stash preview.",
-            ),
-            ActiveTab::Diag => (
-                "Screenshots & Diagnostics",
-                "Compare clean captures against the live HUD overlay and inspect diag artifacts.",
-            ),
-            ActiveTab::Runs => (
-                "Map Runs Ledger",
-                "Automatic Client.txt map timing, waystone/tablet mods, and itemized loot deltas.",
-            ),
-            ActiveTab::Settings => (
-                "Settings & Hotkeys",
-                "Configure active league, manual scan hotkey, GGG OAuth client ID, and PoB2 integration.",
-            ),
+    fn render_settings_popover(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.settings_popover_open {
+            return None;
+        }
+        let s = &self.snap.settings;
+        let hud_on = self.snap.hud_enabled;
+        let poe_live = self.snap.poe_attached;
+        let active_scan_key = ScanKey::parse(&s.scan_key);
+        let ange_connected = self.snap.ange_connected;
+        let ange_logging_in = self.snap.ange_logging_in;
+
+        let hud_status_txt = if !hud_on {
+            "Paused"
+        } else if poe_live {
+            "On · Attached to PoE2"
+        } else {
+            "On · Waiting for PoE2"
         };
 
-        let tabs = [
-            (ActiveTab::CraftLab, "Craft Lab", None),
-            (ActiveTab::CraftSim, "Craft Sim", None),
-            (ActiveTab::Merchant, "Merchant", None),
-            (ActiveTab::Market, "Market", None),
-            (ActiveTab::Stash, "Stash", None),
-            (ActiveTab::Build, "Build & Sim", None),
-            (ActiveTab::Theme, "HUD Theme", None),
-            (ActiveTab::Diag, "Diagnostics", None),
-            (ActiveTab::Runs, "Map Runs", Some(self.snap.recent_runs.len())),
-            (ActiveTab::Settings, "Settings", None),
-        ];
-
-        div()
-            .relative()
-            .w_full()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x171410), 0.0),
-                linear_color_stop(rgb(0x100e0b), 1.0),
-            ))
-            .border_1()
-            .border_color(rgb(HERO_BDR))
-            .rounded(px(5.0))
-            .px(px(32.0))
-            .py(px(18.0))
-            .shadow(vec![BoxShadow {
-                color: rgba(0x00000073).into(),
-                offset: point(px(0.0), px(10.0)),
-                blur_radius: px(28.0),
-                spread_radius: px(0.0),
-            }])
-            // 4 Baroque gold corner flourishes
-            .child(
-                div()
-                    .absolute()
-                    .top(px(-3.0))
-                    .left(px(-3.0))
-                    .child(render_baroque_corner(CornerPos::TopLeft)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(-3.0))
-                    .right(px(-3.0))
-                    .child(render_baroque_corner(CornerPos::TopRight)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(-3.0))
-                    .left(px(-3.0))
-                    .child(render_baroque_corner(CornerPos::BottomLeft)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(-3.0))
-                    .right(px(-3.0))
-                    .child(render_baroque_corner(CornerPos::BottomRight)),
-            )
-            // Dedicated fixed-position nav bar + title stack (zero layout shift across tabs)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .children(
-                        tabs.into_iter().enumerate().map(|(i, (tab, label, badge))| {
-                            let active = self.active_tab == tab;
-                            let mut btn = div()
-                                .id(("hero-tab", i))
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(4.0))
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    // Click-outside dismiss backdrop
+                    div()
+                        .id("gear-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_popover_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("gear-popover-panel")
+                        .absolute()
+                        .top(px(50.0))
+                        .right(px(20.0))
+                        .w(px(310.0))
+                        .p(px(14.0))
+                        .rounded(px(7.0))
+                        .bg(rgb(0x151310))
+                        .border_1()
+                        .border_color(rgb(HERO_BDR))
+                        .shadow(vec![BoxShadow {
+                            color: rgba(0x000000cc).into(),
+                            offset: point(px(0.0), px(12.0)),
+                            blur_radius: px(28.0),
+                            spread_radius: px(0.0),
+                        }])
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        // 1. League selector pills
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("League"),
+                                )
+                                .child(div().flex().flex_wrap().gap(px(5.0)).children(
+                                    self.snap.available_leagues.iter().enumerate().map(|(i, lg)| {
+                                        let active = lg == &self.snap.league;
+                                        let lg_owned = lg.clone();
+                                        tier_filter_pill(("pop-lg", i), lg, GOLD_HI, active)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut p = this.current_settings_payload();
+                                                p.league = lg_owned.clone();
+                                                this.push_settings(
+                                                    p,
+                                                    Some(&format!("Switched to {lg_owned}")),
+                                                    cx,
+                                                );
+                                            }))
+                                    }),
+                                )),
+                        )
+                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+                        // 2. HUD Overlay status + toggle
+                        .child(
+                            div()
+                                .id("pop-hud-row")
                                 .cursor_pointer()
-                                .border_1()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.active_tab = tab;
-                                    if tab == ActiveTab::Diag {
-                                        this.reload_diag_assets(true);
-                                    } else {
-                                        this.release_diag_images();
-                                    }
-                                    cx.notify();
-                                }));
-                            btn = if active {
-                                btn.bg(linear_gradient(
-                                    180.0,
-                                    linear_color_stop(rgb(0x2d2417), 0.0),
-                                    linear_color_stop(rgb(0x1c160e), 1.0),
-                                ))
-                                .border_color(rgb(GOLD))
-                                .text_color(rgb(GOLD_HI))
-                            } else {
-                                btn.bg(rgba(0x0f0d0ad9))
-                                    .border_color(rgb(0x352b1f))
-                                    .text_color(rgb(MUTED))
-                                    .hover(|s| s.text_color(rgb(GOLD_HI)).border_color(rgb(GOLD_DIM)))
-                            };
-                            btn = btn.child(label);
-                            if let Some(count) = badge
-                                && count > 0
-                            {
-                                btn = btn.child(
+                                .justify_between()
+                                .gap(px(8.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_hud_enabled(cx);
+                                }))
+                                .child(
                                     div()
-                                        .px(px(6.0))
-                                        .py(px(0.5))
-                                        .rounded_full()
-                                        .bg(rgba(0xc8aa6e29))
-                                        .border_1()
-                                        .border_color(rgba(0xc8aa6e4d))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT))
+                                                .child("HUD Overlay"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(if hud_on && poe_live {
+                                                    GREEN
+                                                } else {
+                                                    MUTED
+                                                }))
+                                                .child(hud_status_txt),
+                                        ),
+                                )
+                                .child(poe_toggle_switch(hud_on)),
+                        )
+                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+                        // 3. Scan Key selector
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("Scan Key"),
+                                )
+                                .child(div().flex().flex_wrap().gap(px(4.0)).children(
+                                    ScanKey::ALL.iter().enumerate().map(|(i, &key)| {
+                                        let lbl = key.as_str();
+                                        seg_btn(("pop-skey", i), lbl, active_scan_key == key)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut p = this.current_settings_payload();
+                                                p.scan_key = lbl.to_string();
+                                                this.push_settings(
+                                                    p,
+                                                    Some(&format!("Scan key set to {lbl}")),
+                                                    cx,
+                                                );
+                                            }))
+                                    }),
+                                )),
+                        )
+                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+                        // 4. PoE / Ange Account
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(TEXT))
+                                                .child("PoE / Ange Account"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(if ange_connected {
+                                                    GREEN
+                                                } else if ange_logging_in {
+                                                    AMBER
+                                                } else {
+                                                    MUTED
+                                                }))
+                                                .child(if ange_connected {
+                                                    "● Connected"
+                                                } else if ange_logging_in {
+                                                    "Waiting for sign-in…"
+                                                } else {
+                                                    "Not signed in"
+                                                }),
+                                        ),
+                                )
+                                .child(if ange_connected {
+                                    poe_btn("pop-ange-signout")
+                                        .child("Sign out")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.cmd_tx.send(WebCmd::AngeLogout);
+                                            this.show_toast("Signed out of PoE", MUTED);
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    poe_primary_btn("pop-ange-signin", "Sign in to PoE")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this.snap.ange_logging_in {
+                                                let _ = this.cmd_tx.send(WebCmd::AngeLogin);
+                                                this.show_toast("Opening PoE sign-in…", GOLD);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+                        // 5. Compact Shortcuts Cheat Sheet + Footer
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("Shortcuts"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(TEXT_SOFT))
+                                        .child("1–4 Tabs · / Search · R Refresh · D Details"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(TEXT_SOFT))
+                                        .child("Enter Copy & Next · U Undo · G Settings · Esc Close"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(6.0))
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    poe_btn("pop-data-dir")
+                                        .px(px(9.0))
+                                        .py(px(3.5))
+                                        .child("Data Folder")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.cmd_tx.send(WebCmd::OpenDataFolder);
+                                            this.settings_popover_open = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("Consolas")
                                         .text_size(px(11.0))
-                                        .text_color(rgb(GOLD_HI))
-                                        .child(count.to_string()),
-                                );
-                            }
-                            btn
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .font_family("Georgia")
-                                    .text_size(px(22.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(GOLD_HI))
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(MUTED))
-                                    .child(subtitle),
-                            ),
-                    ),
-            )
+                                        .text_color(rgb(DIM))
+                                        .child(env!("POE2_BUILD_VERSION")),
+                                ),
+                        ),
+                ),
+        )
     }
 
     // ------------------------------------------------------------------------- Tab 2: HUD Colors & Thresholds
@@ -2919,11 +3393,17 @@ impl LedgerApp {
 
 impl Render for LedgerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.root_focus_seeded {
+            self.root_focus_seeded = true;
+            window.focus(&self.root_focus);
+        }
+
+        let header = self.render_unified_header(cx);
         let active_body = match self.active_tab {
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
-            ActiveTab::Market => self.render_market_tab(window, cx),
+            ActiveTab::Ange => self.render_ange_tab(window, cx),
             ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
@@ -2933,6 +3413,8 @@ impl Render for LedgerApp {
         };
 
         let mut root = div()
+            .id("app-root")
+            .track_focus(&self.root_focus)
             .relative()
             .size_full()
             .bg(linear_gradient(
@@ -2944,7 +3426,10 @@ impl Render for LedgerApp {
             .text_color(rgb(TEXT))
             .flex()
             .flex_col()
-            .child(self.render_top_status_bar(cx))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_global_key(ev, window, cx);
+            }))
+            .child(header)
             .child(
                 div()
                     .id("main-scroll")
@@ -2956,16 +3441,18 @@ impl Render for LedgerApp {
                             .max_w(px(1400.0))
                             .mx_auto()
                             .px(px(20.0))
-                            .pt(px(16.0))
-                            .pb(px(48.0))
+                            .pt(px(14.0))
+                            .pb(px(44.0))
                             .flex()
                             .flex_col()
-                            .gap(px(16.0))
-                            .child(self.render_hero_frame(cx))
+                            .gap(px(14.0))
                             .child(active_body),
                     ),
             );
 
+        if let Some(pop) = self.render_settings_popover(cx) {
+            root = root.child(pop);
+        }
         if let Some(lb) = self.render_lightbox_overlay(cx) {
             root = root.child(lb);
         }
@@ -3482,7 +3969,9 @@ pub(crate) fn handle_text_input_key(
             cx.stop_propagation();
         }
         "escape" => {
-            window.blur();
+            cx.defer_in(window, |this, window, _cx| {
+                window.focus(&this.root_focus);
+            });
             cx.notify();
             cx.stop_propagation();
         }
@@ -3519,6 +4008,106 @@ mod tests {
         assert_eq!(resolve_tier_index(tiers, 2.0), 2);
         assert_eq!(resolve_tier_index(tiers, 15.0), 3);
         assert_eq!(resolve_tier_index(tiers, 99.0), 4);
+    }
+
+    #[test]
+    fn active_tab_slugs_and_extra_tabs_work() {
+        assert_eq!(ActiveTab::from_slug("craft"), Some(ActiveTab::CraftLab));
+        assert_eq!(ActiveTab::from_slug("merchant"), Some(ActiveTab::Merchant));
+        assert_eq!(ActiveTab::from_slug("ange"), Some(ActiveTab::Ange));
+        assert_eq!(ActiveTab::from_slug("stash"), Some(ActiveTab::Stash));
+        assert_eq!(ActiveTab::from_slug("sim"), Some(ActiveTab::CraftSim));
+        assert_eq!(ActiveTab::from_slug("build"), Some(ActiveTab::Build));
+        assert_eq!(ActiveTab::from_slug("theme"), Some(ActiveTab::Theme));
+        assert_eq!(ActiveTab::from_slug("diag"), Some(ActiveTab::Diag));
+        assert_eq!(ActiveTab::from_slug("runs"), Some(ActiveTab::Runs));
+        assert_eq!(ActiveTab::from_slug("settings"), Some(ActiveTab::Settings));
+        assert_eq!(ActiveTab::from_slug("unknown"), None);
+
+        // Default 4 visible tabs
+        assert_eq!(
+            visible_tabs(&[]),
+            vec![
+                ActiveTab::CraftLab,
+                ActiveTab::Merchant,
+                ActiveTab::Ange,
+                ActiveTab::Stash
+            ]
+        );
+        // extraTabs: ["runs"] appends Map Runs without duplicating primary tabs
+        let with_extra = visible_tabs(&["runs".into(), "craft".into(), "runs".into()]);
+        assert_eq!(
+            with_extra,
+            vec![
+                ActiveTab::CraftLab,
+                ActiveTab::Merchant,
+                ActiveTab::Ange,
+                ActiveTab::Stash,
+                ActiveTab::Runs
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_settings_payload_preserves_hidden_and_map_fields() {
+        let mut settings = Settings {
+            bag_skip_left_cols: 2,
+            extra_tabs: vec!["runs".into(), "theme".into()],
+            hide_muted_stash: false,
+            craft_stash_min_gain_div: 1.0,
+            farming_csv_path: Some("runs.csv".into()),
+            ..Settings::default()
+        };
+        let payload = SettingsUpdatePayload {
+            league: "Conquerors of Wraeclast".into(),
+            language: "en".into(),
+            scan_key: "F2".into(),
+            auto_stash: true,
+            auto_map_runs: true,
+            enable_rare_check: true,
+            enable_ctrl_c_sim: true,
+            tooltip_cutout: true,
+            trade_in_person: false,
+            start_minimized: false,
+            glance_interval_ms: 50,
+            auto_interval_ms: 200,
+            price_refresh_minutes: 5,
+            pob2_exe: None,
+            pob2_build_xml: None,
+            oauth_client_id: None,
+            oauth_redirect_port: 47822,
+            oauth_redirect_path: "/oauth/callback".into(),
+            bag_skip_left_cols: 2,
+            hide_muted_stash: None,
+            craft_stash_min_gain_div: None,
+        };
+        apply_settings_payload(&mut settings, &payload);
+        assert_eq!(settings.bag_skip_left_cols, 2);
+        assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);
+        assert!(!settings.hide_muted_stash);
+        assert!((settings.craft_stash_min_gain_div - 1.0).abs() < 1e-9);
+        assert_eq!(settings.farming_csv_path.as_deref(), Some("runs.csv"));
+        assert_eq!(settings.scan_key, "F2");
+
+        // Explicit updates apply cleanly
+        let mut payload2 = payload;
+        payload2.hide_muted_stash = Some(true);
+        payload2.craft_stash_min_gain_div = Some(0.25);
+        apply_settings_payload(&mut settings, &payload2);
+        assert!(settings.hide_muted_stash);
+        assert!((settings.craft_stash_min_gain_div - 0.25).abs() < 1e-9);
+        assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);
+    }
+
+    #[test]
+    fn background_craft_solve_does_not_steal_focus_and_sets_unread_badge() {
+        let mut unread = false;
+        on_new_craft_solve(ActiveTab::Merchant, &mut unread);
+        assert!(unread, "Merchant tab must not lose focus; unread badge should light up");
+
+        let mut unread_on_craft = false;
+        on_new_craft_solve(ActiveTab::CraftLab, &mut unread_on_craft);
+        assert!(!unread_on_craft, "Already on Craft Lab should not set unread badge");
     }
 
     #[test]

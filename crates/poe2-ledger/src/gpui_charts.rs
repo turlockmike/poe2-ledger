@@ -206,11 +206,23 @@ pub fn spline_hit_index(mouse_x: Pixels, bounds: Bounds<Pixels>, pts: &[SplinePo
 }
 
 /// GPU-accelerated monotone cubic spline + vertical gold gradient area chart.
+#[allow(dead_code)]
 pub fn render_spline_area_chart(
     points: Vec<SplinePoint>,
     x_ticks: Vec<(f32, String)>,
     hover_idx: Option<usize>,
     bounds_out: Rc<Cell<Bounds<Pixels>>>,
+) -> AnyElement {
+    render_spline_area_chart_with_height(points, x_ticks, hover_idx, bounds_out, 222.0)
+}
+
+/// GPU-accelerated monotone cubic spline + vertical gold gradient area chart with custom height.
+pub fn render_spline_area_chart_with_height(
+    points: Vec<SplinePoint>,
+    x_ticks: Vec<(f32, String)>,
+    hover_idx: Option<usize>,
+    bounds_out: Rc<Cell<Bounds<Pixels>>>,
+    height_px: f32,
 ) -> AnyElement {
     canvas(
         move |bounds, _window, _cx| {
@@ -393,12 +405,13 @@ pub fn render_spline_area_chart(
         },
     )
     .w_full()
-    .h(px(222.0))
+    .h(px(height_px))
     .into_any_element()
 }
 
 // ----------------------------------------------------------------------------- Donut Ring Chart
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct DonutSlice {
     pub name: String,
@@ -410,6 +423,7 @@ pub struct DonutSlice {
 }
 
 /// Build `2π`-exact clockwise slices starting at 12 o'clock (`-π/2`), filtering out `<= 0` tabs.
+#[allow(dead_code)]
 pub fn build_donut_slices(entries: &[(String, f64, u32)]) -> Vec<DonutSlice> {
     let positive: Vec<&(String, f64, u32)> = entries.iter().filter(|(_, v, _)| *v > 1e-6).collect();
     let total: f64 = positive.iter().map(|(_, v, _)| *v).sum();
@@ -439,6 +453,7 @@ pub fn build_donut_slices(entries: &[(String, f64, u32)]) -> Vec<DonutSlice> {
 }
 
 /// Hit-test a mouse position against the Donut ring (`r_in = 52`, `r_out = 102`).
+#[allow(dead_code)]
 pub fn donut_hit_slice(
     mouse_pos: Point<Pixels>,
     bounds: Bounds<Pixels>,
@@ -502,6 +517,7 @@ fn build_annulus_path(
 }
 
 /// GPU-accelerated annular Donut ring chart with hover lift and dim-unselected states.
+#[allow(dead_code)]
 pub fn render_donut_ring_chart(
     slices: Vec<DonutSlice>,
     selected_tab: Option<String>,
@@ -605,6 +621,7 @@ pub fn render_donut_ring_chart(
 
 // ----------------------------------------------------------------------------- Baroque Corner Filigree
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub enum CornerPos {
     TopLeft,
@@ -614,6 +631,7 @@ pub enum CornerPos {
 }
 
 /// GPU-vector Baroque double-scrollwork gold filigree for the 4 corners of the PoE2 Hero Frame.
+#[allow(dead_code)]
 pub fn render_baroque_corner(pos: CornerPos) -> AnyElement {
     let (flip_x, flip_y) = match pos {
         CornerPos::TopLeft => (false, false),

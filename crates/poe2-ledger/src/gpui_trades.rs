@@ -524,7 +524,7 @@ impl LedgerApp {
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 match ks.key.as_str() {
                     "backspace" => {
@@ -533,7 +533,11 @@ impl LedgerApp {
                         cx.stop_propagation();
                     }
                     "escape" => {
-                        this.trades_ui.search_query.clear();
+                        if !this.trades_ui.search_query.is_empty() {
+                            this.trades_ui.search_query.clear();
+                        } else {
+                            window.focus(&this.root_focus);
+                        }
                         cx.notify();
                         cx.stop_propagation();
                     }

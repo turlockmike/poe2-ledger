@@ -36,16 +36,8 @@ const COL_HIST_W: f32 = 186.0;
 const COL_FAV_W: f32 = 44.0;
 const DEFAULT_ROW_LIMIT: usize = 150;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MarketSubTab {
-    #[default]
-    Exchange,
-    TradeTracker,
-}
-
 #[derive(Debug)]
 pub struct MarketUiState {
-    pub sub_tab: MarketSubTab,
     pub active_category: MarketCategory,
     pub unit: MarketPriceUnit,
     pub sort_col: MarketSort,
@@ -57,13 +49,13 @@ pub struct MarketUiState {
     pub loading_category: Option<MarketCategory>,
     pub last_error: Option<String>,
     pub show_all_rows: bool,
+    pub show_more_categories: bool,
     fetch_gen: u64,
 }
 
 impl Default for MarketUiState {
     fn default() -> Self {
         Self {
-            sub_tab: MarketSubTab::Exchange,
             active_category: MarketCategory::Currency,
             unit: MarketPriceUnit::All,
             sort_col: MarketSort::Price,
@@ -75,6 +67,7 @@ impl Default for MarketUiState {
             loading_category: None,
             last_error: None,
             show_all_rows: false,
+            show_more_categories: false,
             fetch_gen: 0,
         }
     }
@@ -376,66 +369,11 @@ impl LedgerApp {
         self.icon_raw(item_name, size_px)
     }
 
-    pub(crate) fn render_market_tab(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        self.ensure_trades_ready();
-        let sub_tab = self.market_ui.sub_tab;
-        let trade_count = self.trades_ui.count();
-        let trades_lbl = format!("Trade Tracker · {trade_count}");
-
-        let sub_tab_bar = poe_card()
-            .py(px(10.0))
-            .px(px(16.0))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .child(
-                poe_seg()
-                    .child(
-                        seg_btn(
-                            "mkt-sub-exchange",
-                            "Exchange",
-                            sub_tab == MarketSubTab::Exchange,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.market_ui.sub_tab = MarketSubTab::Exchange;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        seg_btn(
-                            "mkt-sub-trades",
-                            &trades_lbl,
-                            sub_tab == MarketSubTab::TradeTracker,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.market_ui.sub_tab = MarketSubTab::TradeTracker;
-                            cx.notify();
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(MUTED))
-                    .child(if sub_tab == MarketSubTab::Exchange {
-                        "Live poe.ninja Exchange & Uniques · 100% ad-free"
-                    } else {
-                        "Append-only trades.jsonl ledger · live Client.txt whisper pairing"
-                    }),
-            );
-
-        if sub_tab == MarketSubTab::TradeTracker {
-            return div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(sub_tab_bar)
-                .child(self.render_trades_view(window, cx));
-        }
-
+    pub(crate) fn render_market_exchange_body(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.ensure_market_ready(cx);
 
         let active_cat = self.market_ui.active_category;
@@ -443,8 +381,7 @@ impl LedgerApp {
         let fav_count = self.market_ui.favorites.len();
 
         // Active snapshot metadata & raw rows
-        let (raw_rows, updated_at, snap_epd, snap_cpd) = if active_cat == MarketCategory::Favorites
-        {
+        let (raw_rows, updated_at) = if active_cat == MarketCategory::Favorites {
             let rows = MarketBrowserClient::collect_favorites_rows(
                 &self.market_ui.snapshots,
                 &self.market_ui.favorites,
@@ -455,39 +392,11 @@ impl LedgerApp {
                 .values()
                 .map(|s| s.fetched_at)
                 .max();
-            let rates = self
-                .market_ui
-                .snapshots
-                .get(&MarketCategory::Currency)
-                .or_else(|| self.market_ui.snapshots.values().next())
-                .map(|s| (s.ex_per_div, s.chaos_per_div))
-                .unwrap_or((self.snap.ex_per_div, self.snap.chaos_per_div));
-            (rows, latest, rates.0, rates.1)
+            (rows, latest)
         } else if let Some(snap) = self.market_ui.snapshots.get(&active_cat) {
-            (
-                snap.rows.clone(),
-                Some(snap.fetched_at),
-                snap.ex_per_div,
-                snap.chaos_per_div,
-            )
+            (snap.rows.clone(), Some(snap.fetched_at))
         } else {
-            (
-                Vec::new(),
-                None,
-                self.snap.ex_per_div,
-                self.snap.chaos_per_div,
-            )
-        };
-
-        let epd = if snap_epd > 0.0 {
-            snap_epd
-        } else {
-            self.snap.ex_per_div
-        };
-        let cpd = if snap_cpd > 0.0 {
-            snap_cpd
-        } else {
-            self.snap.chaos_per_div
+            (Vec::new(), None)
         };
 
         let total_cat_rows = raw_rows.len();
@@ -504,26 +413,23 @@ impl LedgerApp {
             filtered_len.min(DEFAULT_ROW_LIMIT)
         };
 
-        // 1. Left Sidebar (PERSONAL / EXCHANGE / UNIQUES)
+        // 1. Left Sidebar (7 pinned everyday crafting categories + collapsible More Categories)
         let sidebar = self.render_market_sidebar(active_cat, fav_count, cx);
 
         // 2. Right Main Content Panel
+        let cat_title = if active_cat == MarketCategory::Ritual {
+            "Omens"
+        } else {
+            active_cat.label()
+        };
         let updated_str = match updated_at {
             Some(dt) => {
-                let local_str = dt.with_timezone(&Local).format("%b %d, %I:%M %p");
+                let local_str = dt.with_timezone(&Local).format("%I:%M %p");
                 let age = fmt_relative_age(Some(dt));
-                format!("7d · {} · {local_str} ({age})", self.snap.league)
+                format!("Updated {age} ({local_str})")
             }
-            None if is_loading => format!("Fetching {} from poe.ninja…", active_cat.label()),
-            None => format!("7d · {} · Click Refresh to load", self.snap.league),
-        };
-
-        let ticker_text = if epd > 0.0 && cpd > 0.0 {
-            format!("1× Div ↔ {:.0}× Ex ↔ {:.1}× Chaos", epd, cpd)
-        } else if epd > 0.0 {
-            format!("1× Div ↔ {:.0}× Ex", epd)
-        } else {
-            "Rates loading…".to_string()
+            None if is_loading => format!("Loading {cat_title}…"),
+            None => "Click Refresh to load".to_string(),
         };
 
         let units = [
@@ -536,51 +442,36 @@ impl LedgerApp {
         let header_bar = div()
             .flex()
             .flex_wrap()
-            .items_start()
+            .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(3.0))
+                    .items_baseline()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .font_family("Georgia")
-                                    .text_size(px(21.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(GOLD_HI))
-                                    .child(active_cat.label()),
-                            )
-                            .when(is_loading, |d| {
-                                d.child(status_pill(
-                                    "Refreshing…",
-                                    Some(GOLD),
-                                    GOLD_HI,
-                                    0x201a11,
-                                    0x5c4a2e,
-                                ))
-                            })
-                            .when(!is_loading && total_cat_rows > 0, |d| {
-                                let count_lbl = if filtered_len != total_cat_rows {
-                                    format!("{filtered_len} / {total_cat_rows} items")
-                                } else {
-                                    format!("{total_cat_rows} items")
-                                };
-                                d.child(status_pill(&count_lbl, None, MUTED, 0x171410, 0x2e251a))
-                            }),
+                            .font_family("Georgia")
+                            .text_size(px(19.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(cat_title),
                     )
                     .child(
                         div()
                             .text_size(px(12.0))
                             .text_color(rgb(MUTED))
                             .child(updated_str),
-                    ),
+                    )
+                    .when(!is_loading && total_cat_rows > 0, |d| {
+                        let count_lbl = if filtered_len != total_cat_rows {
+                            format!("{filtered_len} / {total_cat_rows}")
+                        } else {
+                            format!("{total_cat_rows} items")
+                        };
+                        d.child(status_pill(&count_lbl, None, MUTED, 0x171410, 0x2e251a))
+                    }),
             )
             .child(
                 div()
@@ -588,7 +479,6 @@ impl LedgerApp {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(status_pill(&ticker_text, None, GOLD_HI, 0x201a11, 0x5c4a2e))
                     .child(poe_seg().children(units.into_iter().enumerate().map(|(i, u)| {
                         seg_btn(("mkt-unit", i), u.label(), self.market_ui.unit == u).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -599,7 +489,7 @@ impl LedgerApp {
                     })))
                     .child(
                         poe_btn("mkt-refresh")
-                            .child(if is_loading { "Refreshing…" } else { "Refresh" })
+                            .child(if is_loading { "↻ …" } else { "↻ Refresh" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.market_ui.loading_category.is_none() {
                                     let cat = this.market_ui.active_category;
@@ -808,21 +698,13 @@ impl LedgerApp {
                     .child(body_rows),
             );
 
-        let exchange_body = div()
+        div()
             .w_full()
             .flex()
             .items_start()
             .gap(px(14.0))
             .child(sidebar)
-            .child(main_panel);
-
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(sub_tab_bar)
-            .child(exchange_body)
+            .child(main_panel)
     }
 
     fn render_market_sidebar(
@@ -831,16 +713,24 @@ impl LedgerApp {
         fav_count: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        let section_hdr = |title: &str| {
-            div()
-                .px(px(10.0))
-                .pt(px(10.0))
-                .pb(px(4.0))
-                .text_size(px(10.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(DIM))
-                .child(title.to_string())
-        };
+        const PINNED: &[MarketCategory] = &[
+            MarketCategory::Favorites,
+            MarketCategory::Currency,
+            MarketCategory::Ritual,
+            MarketCategory::Essences,
+            MarketCategory::Abyss,
+            MarketCategory::Runes,
+            MarketCategory::Fragments,
+        ];
+
+        let more_cats: Vec<MarketCategory> = EXCHANGE_CATEGORIES
+            .iter()
+            .copied()
+            .chain(UNIQUE_CATEGORIES.iter().copied())
+            .filter(|c| !PINNED.contains(c))
+            .collect();
+        let active_in_more = more_cats.contains(&active_cat);
+        let more_expanded = self.market_ui.show_more_categories || active_in_more;
 
         let cat_row = |id_idx: usize,
                        cat: MarketCategory,
@@ -858,7 +748,7 @@ impl LedgerApp {
             let mut row = div()
                 .id(("mkt-side", id_idx))
                 .px(px(10.0))
-                .py(px(6.5))
+                .py(px(7.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .border_1()
@@ -881,26 +771,26 @@ impl LedgerApp {
                     .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)).text_color(rgb(GOLD_HI)))
             };
 
-            let prefix = if cat == MarketCategory::Favorites {
-                "★ "
-            } else {
-                ""
+            let display_label = match cat {
+                MarketCategory::Favorites => "★ Favorites",
+                MarketCategory::Ritual => "Omens",
+                other => other.label(),
             };
             row.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .font_weight(if is_active {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::NORMAL
                     })
                     .truncate()
-                    .child(format!("{prefix}{}", cat.label())),
+                    .child(display_label),
             )
             .when_some(right_badge, |d, b| {
                 d.child(
                     div()
-                        .px(px(5.5))
+                        .px(px(6.0))
                         .py(px(1.0))
                         .rounded_full()
                         .bg(if is_active || cat == MarketCategory::Favorites {
@@ -908,7 +798,7 @@ impl LedgerApp {
                         } else {
                             rgba(0xffffff0a)
                         })
-                        .text_size(px(10.5))
+                        .text_size(px(11.0))
                         .text_color(rgb(if is_loading {
                             GOLD
                         } else if is_active || cat == MarketCategory::Favorites {
@@ -936,25 +826,49 @@ impl LedgerApp {
             .border_color(rgb(BORDER))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .child(section_hdr("PERSONAL"))
-            .child(cat_row(
-                0,
-                MarketCategory::Favorites,
-                Some(fav_count.to_string()),
-                cx,
-            ))
-            .child(section_hdr("EXCHANGE"));
+            .gap(px(3.0));
 
-        let mut id_counter = 1usize;
-        for &cat in EXCHANGE_CATEGORIES {
-            rail = rail.child(cat_row(id_counter, cat, None, cx));
+        let mut id_counter = 0usize;
+        for &cat in PINNED {
+            let badge = if cat == MarketCategory::Favorites {
+                Some(fav_count.to_string())
+            } else {
+                None
+            };
+            rail = rail.child(cat_row(id_counter, cat, badge, cx));
             id_counter += 1;
         }
-        rail = rail.child(section_hdr("UNIQUES"));
-        for &cat in UNIQUE_CATEGORIES {
-            rail = rail.child(cat_row(id_counter, cat, None, cx));
-            id_counter += 1;
+
+        rail = rail.child(div().h(px(1.0)).w_full().my(px(5.0)).bg(rgb(BORDER)));
+
+        let more_count = more_cats.len();
+        rail = rail.child(
+            div()
+                .id("mkt-more-cats-toggle")
+                .px(px(10.0))
+                .py(px(6.5))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .hover(|s| s.text_color(rgb(GOLD_HI)).bg(rgb(CARD_2)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.market_ui.show_more_categories = !this.market_ui.show_more_categories;
+                    cx.notify();
+                }))
+                .child(if more_expanded {
+                    format!("More Categories ({more_count}) ▾")
+                } else {
+                    format!("More Categories ({more_count}) ▸")
+                }),
+        );
+
+        if more_expanded {
+            for cat in more_cats {
+                rail = rail.child(cat_row(id_counter, cat, None, cx));
+                id_counter += 1;
+            }
         }
 
         div().flex_shrink_0().child(rail)
@@ -1019,7 +933,7 @@ impl LedgerApp {
                                 if !this.market_ui.search_query.is_empty() {
                                     this.market_ui.search_query.clear();
                                 } else {
-                                    window.blur();
+                                    window.focus(&this.root_focus);
                                 }
                                 cx.notify();
                                 cx.stop_propagation();

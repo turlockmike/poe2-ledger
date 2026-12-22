@@ -146,7 +146,6 @@ pub mod win {
         fmt_hud_action_sm: IDWriteTextFormat,
         fmt_hud_subline: IDWriteTextFormat,
         fmt_hud_mod: IDWriteTextFormat,
-        fmt_hud_pill: IDWriteTextFormat,
         fmt_hud_badge: IDWriteTextFormat,
         fmt_cache: std::collections::HashMap<(u32, bool), IDWriteTextFormat>,
     }
@@ -528,23 +527,15 @@ pub mod win {
                 let _ = fmt_hud_subline.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 apply_trim(&fmt_hud_subline);
                 let fmt_hud_mod = mk_fmt(
-                    13.5,
+                    12.5,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_TEXT_ALIGNMENT_LEADING,
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 )?;
                 let _ = fmt_hud_mod.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 apply_trim(&fmt_hud_mod);
-                let fmt_hud_pill = mk_fmt(
-                    13.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                )?;
-                let _ = fmt_hud_pill.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                apply_trim(&fmt_hud_pill);
                 let fmt_hud_badge = mk_fmt(
-                    10.5,
+                    11.0,
                     DWRITE_FONT_WEIGHT_BOLD,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -594,7 +585,6 @@ pub mod win {
                     fmt_hud_action_sm,
                     fmt_hud_subline,
                     fmt_hud_mod,
-                    fmt_hud_pill,
                     fmt_hud_badge,
                     fmt_cache: std::collections::HashMap::new(),
                 };
@@ -765,7 +755,7 @@ pub mod win {
                             self.fmt_card_stat = fcs;
                             self.fmt_card_note = fcn;
                         }
-                        if let (Ok(fhh), Ok(fha), Ok(fhasm), Ok(fhsub), Ok(fhm), Ok(fhp), Ok(fhb)) = (
+                        if let (Ok(fhh), Ok(fha), Ok(fhasm), Ok(fhsub), Ok(fhm), Ok(fhb)) = (
                             mk(
                                 (23.0 * s).max(12.0),
                                 DWRITE_FONT_WEIGHT_BOLD,
@@ -791,19 +781,13 @@ pub mod win {
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                             ),
                             mk(
-                                (13.5 * s).max(9.0),
+                                (12.5 * s).max(9.0),
                                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                                 DWRITE_TEXT_ALIGNMENT_LEADING,
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                             ),
                             mk(
-                                (13.0 * s).max(9.0),
-                                DWRITE_FONT_WEIGHT_BOLD,
-                                DWRITE_TEXT_ALIGNMENT_LEADING,
-                                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                            ),
-                            mk(
-                                (10.5 * s).max(8.0),
+                                (11.0 * s).max(8.0),
                                 DWRITE_FONT_WEIGHT_BOLD,
                                 DWRITE_TEXT_ALIGNMENT_CENTER,
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -816,8 +800,6 @@ pub mod win {
                             apply_trim_s(&fhsub);
                             let _ = fhm.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                             apply_trim_s(&fhm);
-                            let _ = fhp.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                            apply_trim_s(&fhp);
                             let _ = fhb.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                             apply_trim_s(&fhb);
                             self.fmt_hud_hero = fhh;
@@ -825,7 +807,6 @@ pub mod win {
                             self.fmt_hud_action_sm = fhasm;
                             self.fmt_hud_subline = fhsub;
                             self.fmt_hud_mod = fhm;
-                            self.fmt_hud_pill = fhp;
                             self.fmt_hud_badge = fhb;
                         }
                         self.cached_theme_sizes = want_theme;
@@ -868,7 +849,7 @@ pub mod win {
                     let w = lbl.bounds.width as f32 * s;
                     let h = lbl.bounds.height as f32 * s;
 
-                    // Highlighted cell frame (e.g. Merchant Reprice CUT/RAISE tiles)
+                    // Highlighted cell frame (e.g. Merchant Reprice CUT/RAISE & Craft Stash tiles)
                     if lbl.highlight {
                         let cell_rect = D2D_RECT_F {
                             left: x0 + 1.5 * s,
@@ -876,14 +857,24 @@ pub mod win {
                             right: x0 + w - 1.5 * s,
                             bottom: y0 + h - 1.5 * s,
                         };
+                        let cell_rr = D2D1_ROUNDED_RECT {
+                            rect: cell_rect,
+                            radiusX: 3.0 * s,
+                            radiusY: 3.0 * s,
+                        };
                         let hex = lbl.color.as_deref().unwrap_or("#FF6B63");
-                        let wash = parse_hex_color(hex, 0.16);
+                        let wash = parse_hex_color(hex, 0.11);
                         self.dynamic_brush.SetColor(&wash);
-                        self.d2d_ctx.FillRectangle(&cell_rect, &self.dynamic_brush);
-                        let stroke = parse_hex_color(hex, 0.95);
-                        self.dynamic_brush.SetColor(&stroke);
                         self.d2d_ctx
-                            .DrawRectangle(&cell_rect, &self.dynamic_brush, 2.5 * s, None);
+                            .FillRoundedRectangle(&cell_rr, &self.dynamic_brush);
+                        let stroke = parse_hex_color(hex, 0.92);
+                        self.dynamic_brush.SetColor(&stroke);
+                        self.d2d_ctx.DrawRoundedRectangle(
+                            &cell_rr,
+                            &self.dynamic_brush,
+                            1.75 * s,
+                            None,
+                        );
                     }
 
                     // Soft feathered bottom-left dark vignette (clipped to cell)
@@ -1328,7 +1319,7 @@ pub mod win {
                     self.dynamic_brush.SetColor(&parse_hex_color("#635030", 0.90));
                     self.d2d_ctx.FillRectangle(&hdr_rule, &self.dynamic_brush);
 
-                    // Header text: ALL-CAPS Georgia serif verdict + slot, right-aligned timing
+                    // Header text: ALL-CAPS Georgia serif verdict + slot
                     let hdr = format!(
                         "{verdict_label}  ·  {}",
                         card.slot.to_ascii_uppercase()
@@ -1337,7 +1328,7 @@ pub mod win {
                     let hdr_r = D2D_RECT_F {
                         left: rect.left + 14.0 * s,
                         top: rect.top + 2.0 * s,
-                        right: rect.right - 66.0 * s,
+                        right: rect.right - 14.0 * s,
                         bottom: rect.top + header_h,
                     };
                     self.dynamic_brush.SetColor(&parse_hex_color(accent_hex, 1.0));
@@ -1345,24 +1336,6 @@ pub mod win {
                         &hdr_w,
                         &self.fmt_card_title,
                         &hdr_r,
-                        &self.dynamic_brush,
-                        Default::default(),
-                        Default::default(),
-                    );
-
-                    let ms_txt = format!("{}ms", card.elapsed_ms);
-                    let ms_w: Vec<u16> = ms_txt.encode_utf16().collect();
-                    let ms_r = D2D_RECT_F {
-                        left: rect.right - 66.0 * s,
-                        top: rect.top + 2.0 * s,
-                        right: rect.right - 12.0 * s,
-                        bottom: rect.top + header_h,
-                    };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#7d7363", 0.95));
-                    self.d2d_ctx.DrawText(
-                        &ms_w,
-                        &self.fmt_card_meta,
-                        &ms_r,
                         &self.dynamic_brush,
                         Default::default(),
                         Default::default(),
@@ -1598,12 +1571,11 @@ pub mod win {
             screen: PixelBox,
             s: f32,
         ) {
-            let has_odds = ch.hit_miss_line.as_deref().is_some_and(|l| !l.trim().is_empty());
-            let has_snipe = ch.snipe_badge.as_deref().is_some_and(|l| !l.trim().is_empty());
+            let show_odds = should_show_hud_hit_miss(ch);
+            let snipe_banner = format_hud_snipe_banner(ch);
+            let fast_sale_caption = format_hud_fast_sale_caption(ch);
             let has_cliff = ch.cliff_tip.as_deref().is_some_and(|l| !l.trim().is_empty());
-            let has_footer = ch.runner_up_name.is_some()
-                || ch.runner_up2_name.is_some()
-                || ch.warning_short.is_some();
+            let has_footer = ch.runner_up_name.is_some() || ch.warning_short.is_some();
             let is_locked = ch.lock_reason.is_some();
             let is_normal = ch.rarity.eq_ignore_ascii_case("normal") && ch.mod_rows.is_empty();
             let is_magic = ch.rarity.eq_ignore_ascii_case("magic");
@@ -1635,10 +1607,6 @@ pub mod win {
                 .runner_up_icon_name
                 .as_deref()
                 .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
-            let runner2_bmp = ch
-                .runner_up2_icon_name
-                .as_deref()
-                .and_then(|n| unsafe { self.resolve_icon_bitmap(n) });
 
             let act_txt = if let Some(ref reason) = ch.lock_reason {
                 format!("{reason} · LOCKED")
@@ -1651,7 +1619,7 @@ pub mod win {
             } else {
                 ch.move_name.to_ascii_uppercase()
             };
-            let long_action = act_txt.chars().count() > 22;
+            let long_action = act_txt.chars().count() > 20;
 
             // Optional concise subline under Action Name (Echo YES/NO, 2x Forgemark target, multi-omen stack, or Normal base cue)
             let (subline_txt, subline_col): (Option<String>, &str) =
@@ -1682,52 +1650,56 @@ pub mod win {
                     (None, "#c9bea9")
                 };
 
-            let left_w = if has_mod_map { 232.0 * s } else { 276.0 * s };
-            let right_w = if has_mod_map { 352.0 * s } else { 0.0 };
+            let left_w = if has_mod_map { 224.0 * s } else { 260.0 * s };
+            let right_w = if has_mod_map { 304.0 * s } else { 0.0 };
             let card_w = left_w + right_w;
-            let hdr_h = 36.0 * s;
-            let mod_row_h = 30.0 * s;
-            let mod_gap = 6.0 * s;
-            let div_h = 22.0 * s;
+            let hdr_h = 34.0 * s;
+            let snipe_h = if snipe_banner.is_some() { 26.0 * s } else { 0.0 };
+            let mod_row_h = 26.0 * s;
+            let mod_gap = 4.0 * s;
+            let div_h = 18.0 * s;
             let n_p = prefixes.len().max(1);
             let n_s = suffixes.len().max(1);
             let right_content_h = if has_mod_map {
-                12.0 * s
+                10.0 * s
                     + (n_p as f32) * mod_row_h
                     + ((n_p.saturating_sub(1)) as f32) * mod_gap
                     + div_h
                     + (n_s as f32) * mod_row_h
                     + ((n_s.saturating_sub(1)) as f32) * mod_gap
-                    + 12.0 * s
+                    + 10.0 * s
             } else {
                 0.0
             };
 
-            let sock_sz = 68.0 * s;
-            let act_h = if long_action { 32.0 * s } else { 22.0 * s };
-            let sub_h = if subline_txt.is_some() { 18.0 * s } else { 0.0 };
-            let hero_h = 32.0 * s;
-            let pill_h = 28.0 * s;
-            let snipe_extra = if has_snipe { 28.0 * s } else { 0.0 };
-            let cliff_extra = if has_cliff { 28.0 * s } else { 0.0 };
-            let left_min_h = 12.0 * s
+            let sock_sz = 64.0 * s;
+            let act_h = if long_action { 30.0 * s } else { 20.0 * s };
+            let sub_h = if subline_txt.is_some() { 16.0 * s } else { 0.0 };
+            let hero_h = 30.0 * s;
+            let strip_extra = if ch.is_stop {
+                if fast_sale_caption.is_some() {
+                    18.0 * s
+                } else {
+                    0.0
+                }
+            } else {
+                34.0 * s
+            };
+            let cliff_extra = if has_cliff { 20.0 * s } else { 0.0 };
+            let left_min_h = 10.0 * s
                 + sock_sz
-                + 8.0 * s
+                + 6.0 * s
                 + act_h
                 + sub_h
-                + 4.0 * s
+                + 3.0 * s
                 + hero_h
-                + 10.0 * s
-                + pill_h
-                + 6.0 * s
-                + pill_h
-                + snipe_extra
+                + strip_extra
                 + cliff_extra
                 + 10.0 * s;
             let body_h = right_content_h.max(left_min_h);
-            let odds_h = if has_odds { 26.0 * s } else { 0.0 };
-            let footer_h = if has_footer { 34.0 * s } else { 0.0 };
-            let card_h = hdr_h + body_h + odds_h + footer_h;
+            let odds_h = if show_odds { 24.0 * s } else { 0.0 };
+            let footer_h = if has_footer { 32.0 * s } else { 0.0 };
+            let card_h = hdr_h + snipe_h + body_h + odds_h + footer_h;
 
             // Keep exact existing overlay anchor/position logic
             let local_x = (anchor_x - screen.x) as f32;
@@ -1747,7 +1719,7 @@ pub mod win {
             };
 
             unsafe {
-                // Optional molten-gold outer glow halo for high-value Jackpot items
+                // Subtle molten-gold outer glow halo for high-value Jackpot items
                 if ch.is_jackpot && !is_locked {
                     let halo = D2D_RECT_F {
                         left: rect.left - 2.5 * s,
@@ -1755,9 +1727,9 @@ pub mod win {
                         right: rect.right + 2.5 * s,
                         bottom: rect.bottom + 2.5 * s,
                     };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#ffd466", 0.36));
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ffd466", 0.34));
                     self.d2d_ctx
-                        .DrawRectangle(&halo, &self.dynamic_brush, 3.2 * s, None);
+                        .DrawRectangle(&halo, &self.dynamic_brush, 3.0 * s, None);
                 }
 
                 // Obsidian body + crimson (Locked) / molten-gold (Jackpot) / antique-gold frame
@@ -1768,7 +1740,7 @@ pub mod win {
                 let hdr_bg = if is_locked {
                     "#261012"
                 } else if ch.is_jackpot {
-                    "#261c0c"
+                    "#241a0b"
                 } else {
                     "#14110f"
                 };
@@ -1787,7 +1759,7 @@ pub mod win {
                 let (outer_bdr, inner_bdr, pip_col, hdr_rule_col) = if is_locked {
                     ("#d94b4b", "#662024", "#ff7b7b", "#8a2b2b")
                 } else if ch.is_jackpot {
-                    ("#ffd466", "#e6b440", "#ffe48a", "#ffd466")
+                    ("#ffd466", "#c99a32", "#ffe48a", "#d9ae4a")
                 } else {
                     ("#b39150", "#3a2f1d", "#e8c55a", "#6b522c")
                 };
@@ -1817,7 +1789,7 @@ pub mod win {
                     None,
                 );
 
-                let pip = if ch.is_jackpot { 5.0 * s } else { 4.0 * s };
+                let pip = if ch.is_jackpot { 4.5 * s } else { 3.5 * s };
                 self.dynamic_brush.SetColor(&parse_hex_color(pip_col, 0.98));
                 for (px_c, py_c) in [
                     (rect.left, rect.top),
@@ -1851,22 +1823,18 @@ pub mod win {
                     &self.dynamic_brush,
                 );
 
-                // Honest Market Confidence & Live Surface Staleness Badge (P0-4)
+                // Compact Market Confidence Badge (`5 live` / `7h old` / `Est. only`) + golden `★` title prefix
                 let (conf_lbl, conf_col) = format_hud_market_badge(ch);
-                let conf_reserve = if has_mod_map { 196.0 * s } else { 150.0 * s };
-                let title_right_reserve = if ch.is_jackpot {
-                    if has_mod_map {
-                        conf_reserve + 96.0 * s
-                    } else {
-                        102.0 * s
-                    }
-                } else {
-                    conf_reserve + 6.0 * s
-                };
-                let title_txt = if ch.item_name.is_empty() {
+                let conf_reserve = 92.0 * s;
+                let raw_title = if ch.item_name.is_empty() {
                     ch.base_type.to_ascii_uppercase()
                 } else {
                     ch.item_name.to_ascii_uppercase()
+                };
+                let title_txt = if ch.is_jackpot && !is_locked {
+                    format!("★ {raw_title}")
+                } else {
+                    raw_title
                 };
                 let title_w: Vec<u16> = title_txt.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(
@@ -1885,7 +1853,7 @@ pub mod win {
                     &D2D_RECT_F {
                         left: rect.left + 12.0 * s,
                         top: rect.top + 1.0 * s,
-                        right: (rect.right - title_right_reserve).max(rect.left + 90.0 * s),
+                        right: (rect.right - conf_reserve - 4.0 * s).max(rect.left + 90.0 * s),
                         bottom: rect.top + hdr_h,
                     },
                     &self.dynamic_brush,
@@ -1893,86 +1861,76 @@ pub mod win {
                     Default::default(),
                 );
 
-                if ch.is_jackpot {
-                    let jp_w = 86.0 * s;
-                    let jp_h = 20.0 * s;
-                    let jp_left = if has_mod_map {
-                        rect.right - conf_reserve - jp_w - 6.0 * s
-                    } else {
-                        rect.right - jp_w - 10.0 * s
-                    };
-                    let jp_rect = D2D_RECT_F {
-                        left: jp_left,
-                        top: rect.top + (hdr_h - jp_h) * 0.5,
-                        right: jp_left + jp_w,
-                        bottom: rect.top + (hdr_h + jp_h) * 0.5,
-                    };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#3d2a09", 0.98));
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: jp_rect,
-                            radiusX: 4.0 * s,
-                            radiusY: 4.0 * s,
+                let conf_w: Vec<u16> = conf_lbl.encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 0.98));
+                self.d2d_ctx.DrawText(
+                    &conf_w,
+                    &self.fmt_card_meta,
+                    &D2D_RECT_F {
+                        left: rect.right - conf_reserve,
+                        top: rect.top + 1.0 * s,
+                        right: rect.right - 22.0 * s,
+                        bottom: rect.top + hdr_h,
+                    },
+                    &self.dynamic_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    Default::default(),
+                );
+                let dot_sz = 7.0 * s;
+                self.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: rect.right - 16.0 * s,
+                            top: rect.top + (hdr_h - dot_sz) * 0.5,
+                            right: rect.right - 16.0 * s + dot_sz,
+                            bottom: rect.top + (hdr_h + dot_sz) * 0.5,
                         },
-                        &self.dynamic_brush,
-                    );
-                    self.dynamic_brush.SetColor(&parse_hex_color("#ffd466", 1.0));
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: jp_rect,
-                            radiusX: 4.0 * s,
-                            radiusY: 4.0 * s,
-                        },
-                        &self.dynamic_brush,
-                        1.2 * s,
-                        None,
-                    );
-                    let jp_txt: Vec<u16> = "★ JACKPOT".encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color("#ffe89e", 1.0));
-                    self.d2d_ctx.DrawText(
-                        &jp_txt,
-                        &self.fmt_hud_badge,
-                        &jp_rect,
-                        &self.dynamic_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
-                }
+                        radiusX: dot_sz * 0.5,
+                        radiusY: dot_sz * 0.5,
+                    },
+                    &self.dynamic_brush,
+                );
 
-                if has_mod_map || !ch.is_jackpot {
-                    let conf_w: Vec<u16> = conf_lbl.encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color(conf_col, 0.98));
-                    self.d2d_ctx.DrawText(
-                        &conf_w,
-                        &self.fmt_card_meta,
+                // Promoted Top Hideout Snipe Banner (`BUY · asks 5d, worth 24d` / `PASS · asks 25d, worth 14d`)
+                if let Some((ref sb_txt, bg_hex, bdr_hex, txt_hex)) = snipe_banner {
+                    let sb_top = rect.top + hdr_h + 1.0 * s;
+                    let sb_rect = D2D_RECT_F {
+                        left: rect.left + 4.0 * s,
+                        top: sb_top,
+                        right: rect.right - 4.0 * s,
+                        bottom: sb_top + snipe_h - 1.0 * s,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(bg_hex, 0.98));
+                    self.d2d_ctx.FillRectangle(&sb_rect, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color(bdr_hex, 0.90));
+                    self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
-                            left: rect.right - conf_reserve,
-                            top: rect.top + 1.0 * s,
-                            right: rect.right - 22.0 * s,
-                            bottom: rect.top + hdr_h,
+                            left: sb_rect.left,
+                            top: sb_rect.bottom,
+                            right: sb_rect.right,
+                            bottom: sb_rect.bottom + 1.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    let sw: Vec<u16> = sb_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(txt_hex, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &sw,
+                        &self.fmt_hud_badge,
+                        &D2D_RECT_F {
+                            left: sb_rect.left + 8.0 * s,
+                            top: sb_rect.top,
+                            right: sb_rect.right - 8.0 * s,
+                            bottom: sb_rect.bottom,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         Default::default(),
-                    );
-                    let dot_sz = 7.0 * s;
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: rect.right - 16.0 * s,
-                                top: rect.top + (hdr_h - dot_sz) * 0.5,
-                                right: rect.right - 16.0 * s + dot_sz,
-                                bottom: rect.top + (hdr_h + dot_sz) * 0.5,
-                            },
-                            radiusX: dot_sz * 0.5,
-                            radiusY: dot_sz * 0.5,
-                        },
-                        &self.dynamic_brush,
                     );
                 }
 
                 // BODY SPLIT: Left Action Pedestal | Right Visual Mod Target Map
-                let body_top = rect.top + hdr_h + 1.0 * s;
+                let body_top = rect.top + hdr_h + 1.0 * s + snipe_h;
                 let body_bot = body_top + body_h;
                 let col_div_x = rect.left + left_w;
 
@@ -2000,10 +1958,10 @@ pub mod win {
                     );
                 }
 
-                // LEFT COLUMN: 68px Hero Socket (real currency WebP + 1 or 2 stacked Omen WebPs!)
-                let icon_sz = 54.0 * s;
+                // LEFT COLUMN: 64px Hero Socket (real currency WebP + 1 or 2 stacked Omen WebPs!)
+                let icon_sz = 50.0 * s;
                 let sock_x = rect.left + (left_w - sock_sz) * 0.5;
-                let sock_y = body_top + 12.0 * s;
+                let sock_y = body_top + 10.0 * s;
                 let sock_rect = D2D_RECT_F {
                     left: sock_x,
                     top: sock_y,
@@ -2056,8 +2014,8 @@ pub mod win {
 
                 // Corner overlapping Omen socket(s) — renders 1 OR 2 stacked Omen WebP badges!
                 if omen_bmps.len() == 1 {
-                    let osz = 34.0 * s;
-                    let oix = 26.0 * s;
+                    let osz = 32.0 * s;
+                    let oix = 24.0 * s;
                     let ox = sock_x + sock_sz - osz * 0.58;
                     let oy = sock_y + sock_sz - osz * 0.58;
                     let orect = D2D_RECT_F {
@@ -2101,8 +2059,8 @@ pub mod win {
                         None,
                     );
                 } else if omen_bmps.len() >= 2 {
-                    let osz = 30.0 * s;
-                    let oix = 22.0 * s;
+                    let osz = 28.0 * s;
+                    let oix = 20.0 * s;
                     let oy = sock_y + sock_sz - osz * 0.62;
                     let positions = [
                         sock_x - osz * 0.35,
@@ -2152,8 +2110,8 @@ pub mod win {
                     }
                 }
 
-                // Action Name (auto-steps down to 12.5px 2-line wrapped font when > 22 chars; strictly clipped)
-                let act_y = sock_y + sock_sz + 8.0 * s;
+                // Action Name (auto-steps down to 12.5px 2-line wrapped font when > 20 chars; strictly clipped)
+                let act_y = sock_y + sock_sz + 6.0 * s;
                 let act_w: Vec<u16> = act_txt.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(
                     if is_locked {
@@ -2204,8 +2162,8 @@ pub mod win {
                     );
                 }
 
-                // Giant Hero Value (+14 [Chaos Orb] or 14d [Divine Orb])
-                let hero_y = act_y + act_h + sub_h + 4.0 * s;
+                // Giant Hero Value (+15.7d [Divine Orb] or 28d [Divine Orb])
+                let hero_y = act_y + act_h + sub_h + 3.0 * s;
                 let hero_col = if is_locked {
                     "#f2d596"
                 } else if ch.is_stop {
@@ -2225,8 +2183,8 @@ pub mod win {
                 } else {
                     chaos_bmp.as_ref()
                 };
-                let horb_sz = 26.0 * s;
-                let mid_x = rect.left + left_w * 0.5 + 16.0 * s;
+                let horb_sz = 24.0 * s;
+                let mid_x = rect.left + left_w * 0.5 + 14.0 * s;
                 let hv_w: Vec<u16> = hero_val.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(hero_col, 1.0));
                 self.d2d_ctx.DrawText(
@@ -2247,9 +2205,9 @@ pub mod win {
                     self.d2d_ctx.DrawBitmap(
                         orb,
                         Some(&D2D_RECT_F {
-                            left: mid_x + 6.0 * s,
+                            left: mid_x + 5.0 * s,
                             top: oy,
-                            right: mid_x + 6.0 * s + horb_sz,
+                            right: mid_x + 5.0 * s + horb_sz,
                             bottom: oy + horb_sz,
                         }),
                         1.0,
@@ -2259,241 +2217,113 @@ pub mod win {
                     );
                 }
 
-                // Two Rounded Icon Stat Pills: [Orb] EV (and -Cost) | [Orb] LIST / AS-IS
-                let pill_x = rect.left + 14.0 * s;
-                let pill_w = left_w - 28.0 * s;
-                let pill_orb = 18.0 * s;
-
-                let draw_stat_pill = |ctx: &ID2D1DeviceContext,
-                                      brush: &ID2D1SolidColorBrush,
-                                      fmt_l: &IDWriteTextFormat,
-                                      fmt_r: &IDWriteTextFormat,
-                                      y: f32,
-                                      orb: Option<&ID2D1Bitmap1>,
-                                      primary: &str,
-                                      secondary: &str,
-                                      bdr_col: &str,
-                                      txt_col: &str| {
-                    let pr = D2D_RECT_F {
-                        left: pill_x,
-                        top: y,
-                        right: pill_x + pill_w,
-                        bottom: y + pill_h,
-                    };
-                    brush.SetColor(&parse_hex_color("#17141a", 0.96));
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: pr,
-                            radiusX: 5.0 * s,
-                            radiusY: 5.0 * s,
-                        },
-                        brush,
-                    );
-                    brush.SetColor(&parse_hex_color(bdr_col, 0.80));
-                    ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: pr,
-                            radiusX: 5.0 * s,
-                            radiusY: 5.0 * s,
-                        },
-                        brush,
-                        1.0 * s,
-                        None,
-                    );
-                    let mut tx = pill_x + 8.0 * s;
-                    if let Some(bmp) = orb {
-                        let iy = y + (pill_h - pill_orb) * 0.5;
-                        ctx.DrawBitmap(
-                            bmp,
-                            Some(&D2D_RECT_F {
-                                left: tx,
-                                top: iy,
-                                right: tx + pill_orb,
-                                bottom: iy + pill_orb,
-                            }),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
-                        );
-                        tx += pill_orb + 7.0 * s;
-                    }
-                    let primary_right = if secondary.is_empty() {
-                        pill_x + pill_w - 8.0 * s
-                    } else {
-                        pill_x + pill_w * 0.64
-                    };
-                    let pw: Vec<u16> = primary.encode_utf16().collect();
-                    brush.SetColor(&parse_hex_color(txt_col, 0.98));
-                    ctx.DrawText(
-                        &pw,
-                        fmt_l,
-                        &D2D_RECT_F {
-                            left: tx,
-                            top: y,
-                            right: primary_right,
-                            bottom: y + pill_h,
-                        },
-                        brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
-                    if !secondary.is_empty() {
-                        let sw: Vec<u16> = secondary.encode_utf16().collect();
-                        brush.SetColor(&parse_hex_color("#9e9484", 0.95));
-                        ctx.DrawText(
-                            &sw,
-                            fmt_r,
+                let mut next_extra_y = hero_y + hero_h;
+                if ch.is_stop {
+                    // Never repeat the exact sell price in a second pill; only show fast-sale hint if distinct.
+                    if let Some(ref fast_txt) = fast_sale_caption {
+                        let fy = next_extra_y + 2.0 * s;
+                        let fw: Vec<u16> = fast_txt.encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#a39987", 0.96));
+                        self.d2d_ctx.DrawText(
+                            &fw,
+                            &self.fmt_hud_subline,
                             &D2D_RECT_F {
-                                left: pill_x + pill_w * 0.54,
-                                top: y,
-                                right: pill_x + pill_w - 8.0 * s,
-                                bottom: y + pill_h,
+                                left: rect.left + 8.0 * s,
+                                top: fy,
+                                right: col_div_x - 8.0 * s,
+                                bottom: fy + 16.0 * s,
                             },
-                            brush,
+                            &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
+                        next_extra_y = fy + 16.0 * s;
                     }
-                };
-
-                let p1_y = hero_y + hero_h + 10.0 * s;
-                let ev_orb = if ch.ev_is_div { div_bmp.as_ref() } else { chaos_bmp.as_ref() };
-                let cost_tag = if !ch.is_stop && !ch.cost_str.is_empty() && ch.cost_str != "0c" && ch.cost_str != "0.0c" {
-                    format!("-{}", ch.cost_str)
                 } else {
-                    String::new()
-                };
-                draw_stat_pill(
-                    &self.d2d_ctx,
-                    &self.dynamic_brush,
-                    &self.fmt_hud_pill,
-                    &self.fmt_card_meta,
-                    p1_y,
-                    ev_orb,
-                    &format!("{} EV", ch.ev_str),
-                    &cost_tag,
-                    "#5c4a2e",
-                    "#ede4d3",
-                );
-
-                let p2_y = p1_y + pill_h + 6.0 * s;
-                let list_orb = if ch.list_is_div { div_bmp.as_ref() } else { chaos_bmp.as_ref() };
-                let list_lbl = if ch.is_stop {
-                    format!("{} LIST", ch.list_price)
-                } else {
-                    format!("{} AS-IS", ch.list_price)
-                };
-                draw_stat_pill(
-                    &self.d2d_ctx,
-                    &self.dynamic_brush,
-                    &self.fmt_hud_pill,
-                    &self.fmt_card_meta,
-                    p2_y,
-                    list_orb,
-                    &list_lbl,
-                    "",
-                    if ch.is_stop { "#c89d54" } else { "#3f362b" },
-                    "#f2d596",
-                );
-
-                // Optional Hideout Merchant Snipe Profit Badge (`BUY +XX.Xd (Ask 5d)` / `PASS`)
-                let mut next_extra_y = p2_y + pill_h + 6.0 * s;
-                if let Some(ref sb) = ch.snipe_badge
-                    && !sb.trim().is_empty()
-                {
-                    let sb_h = 22.0 * s;
-                    let sr = D2D_RECT_F {
-                        left: pill_x,
-                        top: next_extra_y,
-                        right: pill_x + pill_w,
-                        bottom: next_extra_y + sb_h,
+                    // Single clean split stat strip: `EV 24.7d (-18c) | Sell 9.0d`
+                    let strip_y = next_extra_y + 8.0 * s;
+                    let strip_h = 26.0 * s;
+                    let strip_x = rect.left + 10.0 * s;
+                    let strip_w = left_w - 20.0 * s;
+                    let strip_rect = D2D_RECT_F {
+                        left: strip_x,
+                        top: strip_y,
+                        right: strip_x + strip_w,
+                        bottom: strip_y + strip_h,
                     };
-                    let (bg_hex, bdr_hex, txt_hex) = match ch.snipe_tier.unwrap_or(0) {
-                        1 => ("#0c3322", "#3ee89b", "#9effd2"),
-                        0 => ("#33270d", "#e0a938", "#ffe08a"),
-                        _ => ("#2b1316", "#b84b55", "#f29ca4"),
+                    let strip_rr = D2D1_ROUNDED_RECT {
+                        rect: strip_rect,
+                        radiusX: 4.5 * s,
+                        radiusY: 4.5 * s,
                     };
-                    self.dynamic_brush.SetColor(&parse_hex_color(bg_hex, 0.98));
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: sr,
-                            radiusX: 4.5 * s,
-                            radiusY: 4.5 * s,
-                        },
-                        &self.dynamic_brush,
-                    );
-                    self.dynamic_brush.SetColor(&parse_hex_color(bdr_hex, 0.96));
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: sr,
-                            radiusX: 4.5 * s,
-                            radiusY: 4.5 * s,
-                        },
-                        &self.dynamic_brush,
-                        1.3 * s,
-                        None,
-                    );
-                    let sw: Vec<u16> = sb.encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color(txt_hex, 1.0));
-                    self.d2d_ctx.DrawText(
-                        &sw,
-                        &self.fmt_hud_badge,
+                    self.dynamic_brush.SetColor(&parse_hex_color("#15131a", 0.96));
+                    self.d2d_ctx
+                        .FillRoundedRectangle(&strip_rr, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color("#4a3c27", 0.82));
+                    self.d2d_ctx
+                        .DrawRoundedRectangle(&strip_rr, &self.dynamic_brush, 1.0 * s, None);
+
+                    let split_x = strip_x + strip_w * 0.60;
+                    self.dynamic_brush.SetColor(&parse_hex_color("#3f3526", 0.90));
+                    self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
-                            left: sr.left + 4.0 * s,
-                            top: sr.top,
-                            right: sr.right - 4.0 * s,
-                            bottom: sr.bottom,
+                            left: split_x,
+                            top: strip_y + 4.0 * s,
+                            right: split_x + 1.0 * s,
+                            bottom: strip_y + strip_h - 4.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+
+                    let (ev_txt, sell_txt) = format_hud_split_strip(ch);
+                    let ev_w: Vec<u16> = ev_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ede4d3", 0.98));
+                    self.d2d_ctx.DrawText(
+                        &ev_w,
+                        &self.fmt_hud_subline,
+                        &D2D_RECT_F {
+                            left: strip_x + 4.0 * s,
+                            top: strip_y,
+                            right: split_x - 3.0 * s,
+                            bottom: strip_y + strip_h,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         Default::default(),
                     );
-                    next_extra_y += sb_h + 6.0 * s;
+                    let sell_w: Vec<u16> = sell_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#f2d596", 0.98));
+                    self.d2d_ctx.DrawText(
+                        &sell_w,
+                        &self.fmt_hud_subline,
+                        &D2D_RECT_F {
+                            left: split_x + 3.0 * s,
+                            top: strip_y,
+                            right: strip_x + strip_w - 4.0 * s,
+                            bottom: strip_y + strip_h,
+                        },
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+                    next_extra_y = strip_y + strip_h;
                 }
 
-                // Optional bright cyan/gold ES Cliff pill under EV/AS-IS pills
+                // Clean 1-line cyan ES cliff caption (no extra rounded pill box)
                 if let Some(ref tip) = ch.cliff_tip
                     && !tip.trim().is_empty()
                 {
-                    let cy = next_extra_y;
-                    let ch_h = 22.0 * s;
-                    let cr = D2D_RECT_F {
-                        left: pill_x,
-                        top: cy,
-                        right: pill_x + pill_w,
-                        bottom: cy + ch_h,
-                    };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#0b2733", 0.98));
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: cr,
-                            radiusX: 4.5 * s,
-                            radiusY: 4.5 * s,
-                        },
-                        &self.dynamic_brush,
-                    );
-                    self.dynamic_brush.SetColor(&parse_hex_color("#4be8ff", 0.95));
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: cr,
-                            radiusX: 4.5 * s,
-                            radiusY: 4.5 * s,
-                        },
-                        &self.dynamic_brush,
-                        1.2 * s,
-                        None,
-                    );
-                    let cw: Vec<u16> = format!("▲ {tip}").encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color("#b8f9ff", 1.0));
+                    let cy = next_extra_y + 4.0 * s;
+                    let cw: Vec<u16> = format!("▲ {}", tip.trim()).encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#6ce8ff", 0.98));
                     self.d2d_ctx.DrawText(
                         &cw,
-                        &self.fmt_hud_badge,
+                        &self.fmt_hud_subline,
                         &D2D_RECT_F {
-                            left: cr.left + 4.0 * s,
-                            top: cr.top,
-                            right: cr.right - 4.0 * s,
-                            bottom: cr.bottom,
+                            left: rect.left + 8.0 * s,
+                            top: cy,
+                            right: col_div_x - 8.0 * s,
+                            bottom: cy + 16.0 * s,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -2501,11 +2331,11 @@ pub mod win {
                     );
                 }
 
-                // RIGHT COLUMN: Live P1-P3 / S1-S3 Visual Mod Target Map
+                // RIGHT COLUMN: Live P1-P3 / S1-S3 Visual Mod Target Map (de-boxed passive rows!)
                 if has_mod_map {
                     let rx = col_div_x + 14.0 * s;
-                    let rw = right_w - 26.0 * s;
-                    let mut ry = body_top + 12.0 * s;
+                    let rw = right_w - 22.0 * s;
+                    let mut ry = body_top + 10.0 * s;
 
                     let draw_mod_pill = |ctx: &ID2D1DeviceContext,
                                          brush: &ID2D1SolidColorBrush,
@@ -2520,28 +2350,29 @@ pub mod win {
                             right: rx + rw,
                             bottom: y + mod_row_h,
                         };
+                        let is_active = row.is_target || row.is_random_candidate;
                         let (bg_col, bg_a, bdr_col, bdr_w, txt_col) = if row.is_target && row.is_unveil {
-                            ("#0c2b1e", 0.98, "#45e69e", 1.8 * s, "#b8ffd9")
+                            ("#0c2b1e", 0.98, "#45e69e", 1.75 * s, "#b8ffd9")
                         } else if row.is_target && row.is_fill {
-                            ("#0e2e36", 0.96, "#38d9c0", 1.8 * s, "#aef7ec")
+                            ("#0e2e36", 0.96, "#38d9c0", 1.75 * s, "#aef7ec")
                         } else if row.is_target {
-                            ("#3a1218", 0.98, "#ff4f5e", 1.8 * s, "#ffd0d4")
+                            ("#3a1218", 0.98, "#ff4f5e", 1.75 * s, "#ffd0d4")
                         } else if row.is_random_candidate {
-                            ("#261614", 0.95, "#c46b4b", 1.3 * s, "#f2c6b8")
+                            ("#261614", 0.95, "#c46b4b", 1.25 * s, "#f2c6b8")
                         } else if row.empty {
-                            ("#0d0c11", 0.85, "#29231d", 0.9 * s, "#6c6458")
+                            ("#0d0c11", 0.45, "#29231d", 0.0, "#6c6458")
                         } else if row.crafted {
-                            ("#101b29", 0.94, "#3b6ea5", 1.0 * s, "#9ecaff")
+                            ("#101b29", 0.58, "#3b6ea5", 0.0, "#9ecaff")
                         } else if row.desecrated {
-                            ("#0e1f18", 0.94, "#2f7a58", 1.0 * s, "#8be3b5")
+                            ("#0e1f18", 0.58, "#2f7a58", 0.0, "#8be3b5")
                         } else if row.fractured {
-                            ("#1c170e", 0.94, "#a6853c", 1.0 * s, "#e8cb82")
+                            ("#1c170e", 0.58, "#a6853c", 0.0, "#e8cb82")
                         } else {
-                            ("#151319", 0.94, "#342c22", 1.0 * s, "#d8d1c5")
+                            ("#151319", 0.52, "#342c22", 0.0, "#d8d1c5")
                         };
 
-                        // Pointer arrow on left edge for TARGET / FILL / UNVEIL row (subtle dot for RAND candidate)
-                        if row.is_target || row.is_random_candidate {
+                        // Pointer arrow strictly on TARGET / RANDOM candidate rows
+                        if is_active {
                             let arr_w: Vec<u16> = if row.is_target { "▶" } else { "•" }
                                 .encode_utf16()
                                 .collect();
@@ -2561,37 +2392,29 @@ pub mod win {
                             );
                         }
 
+                        let row_rr = D2D1_ROUNDED_RECT {
+                            rect: rr,
+                            radiusX: 4.0 * s,
+                            radiusY: 4.0 * s,
+                        };
                         brush.SetColor(&parse_hex_color(bg_col, bg_a));
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: rr,
-                                radiusX: 4.5 * s,
-                                radiusY: 4.5 * s,
-                            },
-                            brush,
-                        );
-                        brush.SetColor(&parse_hex_color(bdr_col, 0.95));
-                        ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: rr,
-                                radiusX: 4.5 * s,
-                                radiusY: 4.5 * s,
-                            },
-                            brush,
-                            bdr_w,
-                            None,
-                        );
+                        ctx.FillRoundedRectangle(&row_rr, brush);
+                        // De-box passive mods: draw border strokes strictly for active targets/candidates
+                        if is_active {
+                            brush.SetColor(&parse_hex_color(bdr_col, 0.95));
+                            ctx.DrawRoundedRectangle(&row_rr, brush, bdr_w, None);
+                        }
 
                         // Left slot badge (P1..S3)
                         let tag_r = D2D_RECT_F {
-                            left: rx + 5.0 * s,
-                            top: y + 4.0 * s,
-                            right: rx + 31.0 * s,
-                            bottom: y + mod_row_h - 4.0 * s,
+                            left: rx + 4.0 * s,
+                            top: y + 3.0 * s,
+                            right: rx + 28.0 * s,
+                            bottom: y + mod_row_h - 3.0 * s,
                         };
                         brush.SetColor(&parse_hex_color(
                             if row.is_target { bdr_col } else { "#241e18" },
-                            if row.is_target { 0.25 } else { 0.95 },
+                            if row.is_target { 0.28 } else { 0.82 },
                         ));
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
@@ -2615,7 +2438,7 @@ pub mod win {
                             Default::default(),
                         );
 
-                        // Right-side compact status / tier chip (T1, F, D, C)
+                        // Right-side compact status / tier chip (F, D, C, T1)
                         let mut badge_parts: Vec<&str> = Vec::new();
                         if row.fractured {
                             badge_parts.push("F");
@@ -2630,7 +2453,7 @@ pub mod win {
                             badge_parts.push(row.tier.as_str());
                         }
                         let badge_txt = badge_parts.join(" ");
-                        let badge_reserve = if badge_txt.is_empty() { 8.0 * s } else { 52.0 * s };
+                        let badge_reserve = if badge_txt.is_empty() { 6.0 * s } else { 46.0 * s };
                         if !badge_txt.is_empty() {
                             let bcol = if row.tier == "T1" || row.fractured {
                                 "#f0c76e"
@@ -2647,9 +2470,9 @@ pub mod win {
                                 &bw,
                                 fmt_meta,
                                 &D2D_RECT_F {
-                                    left: rx + rw - 54.0 * s,
+                                    left: rx + rw - 48.0 * s,
                                     top: y,
-                                    right: rx + rw - 7.0 * s,
+                                    right: rx + rw - 6.0 * s,
                                     bottom: y + mod_row_h,
                                 },
                                 brush,
@@ -2658,23 +2481,14 @@ pub mod win {
                             );
                         }
 
-                        // Mod text (with bold UNVEIL: / FILL: / TARGET: prefix on active target!)
-                        let disp = if row.is_target && row.is_unveil {
-                            format!("UNVEIL: {}", row.text)
-                        } else if row.is_target && row.is_fill {
-                            format!("FILL: {}", row.text)
-                        } else if row.is_target {
-                            format!("TARGET: {}", row.text)
-                        } else {
-                            row.text.clone()
-                        };
-                        let mw: Vec<u16> = disp.encode_utf16().collect();
+                        // Clean mod text without redundant TARGET: / FILL: / UNVEIL: prefixes
+                        let mw: Vec<u16> = row.text.encode_utf16().collect();
                         brush.SetColor(&parse_hex_color(txt_col, 0.98));
                         ctx.DrawText(
                             &mw,
                             fmt_mod,
                             &D2D_RECT_F {
-                                left: rx + 37.0 * s,
+                                left: rx + 33.0 * s,
                                 top: y,
                                 right: rx + rw - badge_reserve,
                                 bottom: y + mod_row_h,
@@ -2690,7 +2504,7 @@ pub mod win {
                             &self.d2d_ctx,
                             &self.dynamic_brush,
                             &self.fmt_hud_mod,
-                            &self.fmt_card_stat,
+                            &self.fmt_hud_badge,
                             &self.fmt_card_meta,
                             ry,
                             p,
@@ -2705,14 +2519,14 @@ pub mod win {
                         &D2D_RECT_F {
                             left: rx + 4.0 * s,
                             top: div_mid,
-                            right: rx + rw * 0.30,
+                            right: rx + rw * 0.27,
                             bottom: div_mid + 1.0 * s,
                         },
                         &self.dynamic_brush,
                     );
                     self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
-                            left: rx + rw * 0.70,
+                            left: rx + rw * 0.73,
                             top: div_mid,
                             right: rx + rw - 4.0 * s,
                             bottom: div_mid + 1.0 * s,
@@ -2728,12 +2542,12 @@ pub mod win {
                     self.dynamic_brush.SetColor(&parse_hex_color("#9c8760", 0.92));
                     self.d2d_ctx.DrawText(
                         &div_lbl,
-                        &self.fmt_card_stat,
+                        &self.fmt_hud_subline,
                         &D2D_RECT_F {
-                            left: rx + rw * 0.25,
-                            top: div_mid - 10.0 * s,
-                            right: rx + rw * 0.75,
-                            bottom: div_mid + 10.0 * s,
+                            left: rx + rw * 0.24,
+                            top: div_mid - 9.0 * s,
+                            right: rx + rw * 0.76,
+                            bottom: div_mid + 9.0 * s,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -2746,7 +2560,7 @@ pub mod win {
                             &self.d2d_ctx,
                             &self.dynamic_brush,
                             &self.fmt_hud_mod,
-                            &self.fmt_card_stat,
+                            &self.fmt_hud_badge,
                             &self.fmt_card_meta,
                             ry,
                             sf,
@@ -2755,10 +2569,10 @@ pub mod win {
                     }
                 }
 
-                // HIT / MISS ODDS SUB-BAND (probabilistic moves when !is_stop)
+                // HIT / MISS ODDS SUB-BAND (probabilistic gamble moves only; suppressed on deterministic / Sell As-Is)
                 let odds_top = body_bot;
-                if let Some(ref odds) = ch.hit_miss_line
-                    && !odds.trim().is_empty()
+                if show_odds
+                    && let Some(ref odds) = ch.hit_miss_line
                 {
                     let odds_bot = odds_top + odds_h;
                     self.dynamic_brush.SetColor(&parse_hex_color("#10131a", 0.98));
@@ -2831,26 +2645,10 @@ pub mod win {
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
-                    } else {
-                        let ow: Vec<u16> = odds.trim().encode_utf16().collect();
-                        self.dynamic_brush.SetColor(&parse_hex_color("#e8e0cf", 0.98));
-                        self.d2d_ctx.DrawText(
-                            &ow,
-                            &self.fmt_hud_badge,
-                            &D2D_RECT_F {
-                                left: rect.left + 10.0 * s,
-                                top: odds_top + 1.0 * s,
-                                right: rect.right - 10.0 * s,
-                                bottom: odds_bot,
-                            },
-                            &self.dynamic_brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            Default::default(),
-                        );
                     }
                 }
 
-                // FOOTER: #2 + #3 Runner-Up Icon Chips (real shipped WebP icons) + Optional Warning Badge (right)
+                // FOOTER: ONLY #2 Runner-Up Chip + Optional Warning Badge (no #3 clutter)
                 if has_footer {
                     let f_top = odds_top + odds_h;
                     self.dynamic_brush.SetColor(&parse_hex_color("#0c0b10", 0.98));
@@ -2878,68 +2676,57 @@ pub mod win {
                     let warn_reserve = if has_warn { 174.0 * s } else { 0.0 };
                     let chips_left = rect.left + 10.0 * s;
                     let chips_avail = (card_w - 20.0 * s - warn_reserve).max(120.0 * s);
-                    let show_r3 = ch.runner_up2_name.is_some() && (has_mod_map || !has_warn);
-                    let chip_gap = 6.0 * s;
 
-                    let draw_runner_chip = |ctx: &ID2D1DeviceContext,
-                                            brush: &ID2D1SolidColorBrush,
-                                            fmt_tag: &IDWriteTextFormat,
-                                            fmt_lbl: &IDWriteTextFormat,
-                                            x0: f32,
-                                            w: f32,
-                                            rank_lbl: &str,
-                                            bmp: Option<&ID2D1Bitmap1>,
-                                            name: &str,
-                                            net: Option<&str>| {
+                    if let Some(ref r2_name) = ch.runner_up_name {
                         let cr = D2D_RECT_F {
-                            left: x0,
+                            left: chips_left,
                             top: f_top + 4.0 * s,
-                            right: x0 + w,
+                            right: chips_left + chips_avail,
                             bottom: rect.bottom - 4.0 * s,
                         };
-                        brush.SetColor(&parse_hex_color("#15131b", 0.96));
-                        ctx.FillRoundedRectangle(
+                        self.dynamic_brush.SetColor(&parse_hex_color("#15131b", 0.96));
+                        self.d2d_ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: cr,
                                 radiusX: 4.0 * s,
                                 radiusY: 4.0 * s,
                             },
-                            brush,
+                            &self.dynamic_brush,
                         );
-                        brush.SetColor(&parse_hex_color("#3a3023", 0.88));
-                        ctx.DrawRoundedRectangle(
+                        self.dynamic_brush.SetColor(&parse_hex_color("#3a3023", 0.88));
+                        self.d2d_ctx.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: cr,
                                 radiusX: 4.0 * s,
                                 radiusY: 4.0 * s,
                             },
-                            brush,
+                            &self.dynamic_brush,
                             0.9 * s,
                             None,
                         );
 
                         let mut cx = cr.left + 5.0 * s;
-                        let rtag: Vec<u16> = rank_lbl.encode_utf16().collect();
-                        brush.SetColor(&parse_hex_color("#a18b64", 0.96));
-                        ctx.DrawText(
+                        let rtag: Vec<u16> = "#2".encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#a18b64", 0.96));
+                        self.d2d_ctx.DrawText(
                             &rtag,
-                            fmt_tag,
+                            &self.fmt_hud_badge,
                             &D2D_RECT_F {
                                 left: cx,
                                 top: cr.top,
                                 right: cx + 20.0 * s,
                                 bottom: cr.bottom,
                             },
-                            brush,
+                            &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
                         );
                         cx += 21.0 * s;
 
-                        if let Some(icon) = bmp {
-                            let isz = 18.0 * s;
+                        if let Some(ref icon) = runner_bmp {
+                            let isz = 16.0 * s;
                             let iy = cr.top + ((cr.bottom - cr.top) - isz) * 0.5;
-                            ctx.DrawBitmap(
+                            self.d2d_ctx.DrawBitmap(
                                 icon,
                                 Some(&D2D_RECT_F {
                                     left: cx,
@@ -2955,10 +2742,11 @@ pub mod win {
                             cx += isz + 5.0 * s;
                         }
 
+                        let net = ch.runner_up_net.as_deref();
                         let txt = if let Some(n) = net {
-                            format!("{name} {n}")
+                            format!("{r2_name} {n}")
                         } else {
-                            name.to_string()
+                            r2_name.to_string()
                         };
                         let tw: Vec<u16> = txt.encode_utf16().collect();
                         let tcol = if net.is_some_and(|n| n.starts_with('+')) {
@@ -2966,68 +2754,19 @@ pub mod win {
                         } else {
                             "#cfc5b2"
                         };
-                        brush.SetColor(&parse_hex_color(tcol, 0.96));
-                        ctx.DrawText(
+                        self.dynamic_brush.SetColor(&parse_hex_color(tcol, 0.96));
+                        self.d2d_ctx.DrawText(
                             &tw,
-                            fmt_lbl,
+                            &self.fmt_card_note,
                             &D2D_RECT_F {
                                 left: cx,
                                 top: cr.top,
                                 right: cr.right - 5.0 * s,
                                 bottom: cr.bottom,
                             },
-                            brush,
+                            &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
-                        );
-                    };
-
-                    if let Some(ref r2_name) = ch.runner_up_name {
-                        let r2_w = if show_r3 {
-                            (chips_avail - chip_gap) * 0.5
-                        } else {
-                            chips_avail
-                        };
-                        draw_runner_chip(
-                            &self.d2d_ctx,
-                            &self.dynamic_brush,
-                            &self.fmt_hud_badge,
-                            &self.fmt_card_note,
-                            chips_left,
-                            r2_w,
-                            "#2",
-                            runner_bmp.as_ref(),
-                            r2_name,
-                            ch.runner_up_net.as_deref(),
-                        );
-                        if show_r3
-                            && let Some(ref r3_name) = ch.runner_up2_name
-                        {
-                            draw_runner_chip(
-                                &self.d2d_ctx,
-                                &self.dynamic_brush,
-                                &self.fmt_hud_badge,
-                                &self.fmt_card_note,
-                                chips_left + r2_w + chip_gap,
-                                r2_w,
-                                "#3",
-                                runner2_bmp.as_ref(),
-                                r3_name,
-                                ch.runner_up2_net.as_deref(),
-                            );
-                        }
-                    } else if let Some(ref r3_name) = ch.runner_up2_name {
-                        draw_runner_chip(
-                            &self.d2d_ctx,
-                            &self.dynamic_brush,
-                            &self.fmt_hud_badge,
-                            &self.fmt_card_note,
-                            chips_left,
-                            chips_avail,
-                            "#3",
-                            runner2_bmp.as_ref(),
-                            r3_name,
-                            ch.runner_up2_net.as_deref(),
                         );
                     }
 
@@ -3038,7 +2777,11 @@ pub mod win {
                             &ww,
                             &self.fmt_card_meta,
                             &D2D_RECT_F {
-                                left: rect.right - warn_reserve - 6.0 * s,
+                                left: if ch.runner_up_name.is_some() {
+                                    rect.right - warn_reserve - 6.0 * s
+                                } else {
+                                    rect.left + 12.0 * s
+                                },
                                 top: f_top + 2.0 * s,
                                 right: rect.right - 10.0 * s,
                                 bottom: rect.bottom - 2.0 * s,
@@ -3118,21 +2861,6 @@ pub mod win {
                     &D2D_RECT_F {
                         left: hx,
                         top: rect.top + 4.0 * s,
-                        right: rect.right - 56.0 * s,
-                        bottom: rect.top + hdr_h,
-                    },
-                    &self.dynamic_brush,
-                    Default::default(),
-                    Default::default(),
-                );
-                let ms_w: Vec<u16> = format!("{}ms", unveil.elapsed_ms).encode_utf16().collect();
-                self.dynamic_brush.SetColor(&parse_hex_color("#7d7363", 0.95));
-                self.d2d_ctx.DrawText(
-                    &ms_w,
-                    &self.fmt_card_meta,
-                    &D2D_RECT_F {
-                        left: rect.right - 56.0 * s,
-                        top: rect.top + 4.0 * s,
                         right: rect.right - 12.0 * s,
                         bottom: rect.top + hdr_h,
                     },
@@ -3177,7 +2905,7 @@ pub mod win {
                     }
 
                     let single_mod = c.mod_text.replace('\n', " / ");
-                    let mod_disp: String = single_mod.chars().take(42).collect();
+                    let mod_disp: String = single_mod.chars().take(48).collect();
                     let mod_w: Vec<u16> = mod_disp.encode_utf16().collect();
                     let mod_col = if c.is_best { "#f7f3e8" } else { "#9e9586" };
                     self.dynamic_brush.SetColor(&parse_hex_color(mod_col, 1.0));
@@ -3187,7 +2915,7 @@ pub mod win {
                         &D2D_RECT_F {
                             left: rrect.left + 10.0 * s,
                             top: rrect.top + 2.0 * s,
-                            right: rrect.right - 146.0 * s,
+                            right: rrect.right - 118.0 * s,
                             bottom: rrect.bottom - 2.0 * s,
                         },
                         &self.dynamic_brush,
@@ -3196,7 +2924,7 @@ pub mod win {
                     );
 
                     let rhs = if c.is_best {
-                        format!("#1 TAKE · {} ({})", c.list_price, c.delta_label)
+                        format!("★ {} ({})", c.list_price, c.delta_label)
                     } else {
                         format!("#{} · {}", c.rank, c.list_price)
                     };
@@ -3207,7 +2935,7 @@ pub mod win {
                         &rhs_w,
                         &self.fmt_card_meta,
                         &D2D_RECT_F {
-                            left: rrect.right - 150.0 * s,
+                            left: rrect.right - 122.0 * s,
                             top: rrect.top + 2.0 * s,
                             right: rrect.right - 10.0 * s,
                             bottom: rrect.bottom - 2.0 * s,
@@ -3369,48 +3097,163 @@ pub mod win {
         Ok(bmp)
     }
 
-    /// Format an honest market confidence & Live Surface staleness badge `(label, hex_color)`
-    /// for the Option C HUD header (P0-4). NEVER renders green on GBDT fallback or stale (>6h) surfaces.
+    const HUD_SURFACE_STALE_SECS: u64 = 21_600;
+
+    /// Returns `true` only when the HUD valuation is backed by a fresh (`<= 6h`) Live Trade2
+    /// surface with at least 1 matched comparable.
+    pub fn is_hud_market_live_fresh(ch: &poe2_core::models::HudCraftCard) -> bool {
+        ch.valuation_source == "LiveSurface"
+            && ch.live_comps_count > 0
+            && ch
+                .surface_age_secs
+                .is_none_or(|age| age <= HUD_SURFACE_STALE_SECS)
+    }
+
+    /// Format an honest, compact market confidence badge `(label, hex_color)` for the HUD header.
+    /// NEVER says `5c` for comparables (avoids confusion with 5 Chaos) and NEVER renders green on
+    /// stale (`>6h`) or estimate-only (`GbdtFallback` / 0 live comps) valuations.
     pub fn format_hud_market_badge(ch: &poe2_core::models::HudCraftCard) -> (String, &'static str) {
-        const STALE_SECS: u64 = 21_600;
-        let fmt_d = |v: f64| -> String {
-            if v >= 10.0 || (v - v.round()).abs() < 0.05 {
-                format!("{:.0}", v)
-            } else {
-                format!("{:.1}", v)
-            }
-        };
         if ch.valuation_source == "LiveSurface" {
             if let Some(age) = ch.surface_age_secs
-                && age > STALE_SECS
+                && age > HUD_SURFACE_STALE_SECS
             {
-                let hrs = (age as f64 / 3600.0).max(6.1);
-                return (
-                    format!("STALE {hrs:.1}h · {}c", ch.live_comps_count),
-                    "#ff7b7b",
-                );
+                let hrs = (age as f64 / 3600.0).round().max(6.0) as u64;
+                return (format!("{hrs}h old"), "#ff7b7b");
             }
             if ch.live_comps_count == 0 {
-                return ("LIVE 0m · Extrap".to_string(), "#f0b94a");
+                return ("Est. only".to_string(), "#f0b94a");
             }
-            let range = match (ch.live_comps_min_d, ch.live_comps_max_d) {
-                (Some(mn), Some(mx)) if mn.is_finite() && mx.is_finite() && mx > 0.0 => {
-                    let s_mn = fmt_d(mn);
-                    let s_mx = fmt_d(mx);
-                    if s_mn == s_mx {
-                        format!("{s_mn}d")
+            return (format!("{} live", ch.live_comps_count), "#34d399");
+        }
+        ("Est. only".to_string(), "#f0b94a")
+    }
+
+    /// Format the promoted top Hideout Snipe banner `(text, bg_hex, bdr_hex, txt_hex)`.
+    /// Color-honest: only renders green for `BUY` when `is_hud_market_live_fresh(ch)` is `true`;
+    /// stale or estimate-only cards render in neutral amber/slate so estimates never pose as
+    /// guaranteed snipes.
+    pub fn format_hud_snipe_banner(
+        ch: &poe2_core::models::HudCraftCard,
+    ) -> Option<(String, &'static str, &'static str, &'static str)> {
+        let raw = ch.snipe_badge.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let is_live_fresh = is_hud_market_live_fresh(ch);
+        let tier = ch.snipe_tier.unwrap_or_else(|| {
+            if raw.starts_with("BUY") {
+                1
+            } else if raw.starts_with("PASS") {
+                -1
+            } else {
+                0
+            }
+        });
+        let verdict = match tier {
+            1 => "BUY",
+            0 => "EVEN",
+            _ => "PASS",
+        };
+        let ask_lbl: Option<String> = raw
+            .split_once("(Ask ")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                ch.listed_ask_div.filter(|v| v.is_finite() && *v > 0.0).map(|v| {
+                    if v >= 10.0 || (v - v.round()).abs() < 0.05 {
+                        format!("{:.0}d", v)
                     } else {
-                        format!("{s_mn}–{s_mx}d")
+                        format!("{:.1}d", v)
                     }
-                }
-                _ => ch.slot_key.clone(),
-            };
-            return (format!("LIVE {}c · {range}", ch.live_comps_count), "#34d399");
+                })
+            });
+        let worth = if !ch.ev_str.trim().is_empty() {
+            ch.ev_str.trim()
+        } else {
+            ch.list_price.trim()
+        };
+        let text = if let Some(ask) = ask_lbl
+            && !worth.is_empty()
+        {
+            if is_live_fresh {
+                format!("{verdict} · asks {ask}, worth {worth}")
+            } else {
+                format!("{verdict} · asks {ask}, est. {worth}")
+            }
+        } else {
+            raw.to_string()
+        };
+        let (bg, bdr, txt) = match (tier, is_live_fresh) {
+            (1, true) => ("#0c3322", "#3ee89b", "#9effd2"),
+            (1, false) => ("#242118", "#c8a454", "#f0d694"),
+            (0, true) => ("#33270d", "#e0a938", "#ffe08a"),
+            (0, false) => ("#1e1d22", "#8a8070", "#cfc5b2"),
+            (_, true) => ("#2b1316", "#b84b55", "#f29ca4"),
+            (_, false) => ("#1e1a1e", "#8f6b70", "#d4b2b6"),
+        };
+        Some((text, bg, bdr, txt))
+    }
+
+    /// Format the single merged split stat strip `(ev_cell, sell_cell)` for active crafting moves.
+    pub fn format_hud_split_strip(ch: &poe2_core::models::HudCraftCard) -> (String, String) {
+        let has_cost = !ch.cost_str.is_empty() && ch.cost_str != "0c" && ch.cost_str != "0.0c";
+        let ev_cell = if has_cost {
+            format!("EV {} (-{})", ch.ev_str, ch.cost_str)
+        } else {
+            format!("EV {}", ch.ev_str)
+        };
+        let sell_cell = format!("Sell {}", ch.list_price);
+        (ev_cell, sell_cell)
+    }
+
+    /// Format a subtle fast-sale caption (`Fast 24d`) on `Sell As-Is` cards ONLY when live comps
+    /// supply a distinct lower floor price than `list_price` (never repeats `list_price`).
+    pub fn format_hud_fast_sale_caption(ch: &poe2_core::models::HudCraftCard) -> Option<String> {
+        if !ch.is_stop || ch.vendor_for_gold {
+            return None;
         }
-        if ch.valuation_source == "GbdtFallback" || ch.valuation_source.is_empty() {
-            return ("EST · No Live Surface".to_string(), "#f0b94a");
+        let min_d = ch.live_comps_min_d?;
+        if !min_d.is_finite() || min_d < 0.5 {
+            return None;
         }
-        (format!("EST · {}", ch.slot_key), "#f0b94a")
+        let list_num_d = ch
+            .list_price
+            .trim()
+            .strip_suffix('d')
+            .and_then(|s| s.parse::<f64>().ok());
+        if let Some(ld) = list_num_d
+            && min_d >= ld - 0.05
+        {
+            return None;
+        }
+        let fast_str = if min_d >= 10.0 || (min_d - min_d.round()).abs() < 0.05 {
+            format!("{:.0}d", min_d)
+        } else {
+            format!("{:.1}d", min_d)
+        };
+        if fast_str == ch.list_price.trim() {
+            return None;
+        }
+        Some(format!("Fast {fast_str}"))
+    }
+
+    /// Suppress the `HIT / MISS` strip on `Sell As-Is`, locked, or deterministic moves.
+    pub fn should_show_hud_hit_miss(ch: &poe2_core::models::HudCraftCard) -> bool {
+        if ch.is_stop || ch.lock_reason.is_some() {
+            return false;
+        }
+        let Some(raw) = ch.hit_miss_line.as_deref() else {
+            return false;
+        };
+        let t = raw.trim();
+        if t.is_empty() || !t.contains('·') {
+            return false;
+        }
+        if t.starts_with("100%") || t.contains("0% MISS") || t.contains("0% FLOOR") {
+            return false;
+        }
+        true
     }
 
     fn parse_hex_color(hex: &str, alpha: f32) -> D2D1_COLOR_F {
@@ -3460,7 +3303,7 @@ pub mod win {
             }))
             .unwrap();
 
-            // Fresh Live Surface with matches -> GREEN
+            // Fresh Live Surface with matches -> GREEN and says `5 live`, NEVER `5c`
             let mut fresh = base.clone();
             fresh.valuation_source = "LiveSurface".into();
             fresh.surface_age_secs = Some(600);
@@ -3468,29 +3311,87 @@ pub mod win {
             fresh.live_comps_min_d = Some(8.0);
             fresh.live_comps_max_d = Some(15.0);
             let (lbl, col) = format_hud_market_badge(&fresh);
-            assert_eq!(lbl, "LIVE 5c · 8–15d");
+            assert_eq!(lbl, "5 live");
+            assert!(!lbl.contains("5c"), "must never confuse comps with chaos: {lbl}");
             assert_eq!(col, "#34d399");
+            assert!(is_hud_market_live_fresh(&fresh));
 
-            // Live Surface with 0 matches -> AMBER Extrap
+            // Live Surface with 0 matches -> AMBER `Est. only`
             let mut extrap = fresh.clone();
             extrap.live_comps_count = 0;
             let (lbl, col) = format_hud_market_badge(&extrap);
-            assert_eq!(lbl, "LIVE 0m · Extrap");
+            assert_eq!(lbl, "Est. only");
             assert_eq!(col, "#f0b94a");
+            assert!(!is_hud_market_live_fresh(&extrap));
 
-            // Stale Live Surface (>6h) -> RED/AMBER (never green)
+            // Stale Live Surface (>6h) -> RED/AMBER `7h old` (never green, never `5c`)
             let mut stale = fresh.clone();
             stale.surface_age_secs = Some(25_200);
             let (lbl, col) = format_hud_market_badge(&stale);
-            assert!(lbl.starts_with("STALE 7.0h · 5c"), "got {lbl}");
+            assert_eq!(lbl, "7h old");
+            assert!(!lbl.contains("5c"));
             assert_ne!(col, "#34d399");
+            assert!(!is_hud_market_live_fresh(&stale));
 
-            // GBDT fallback -> AMBER (never green)
+            // GBDT fallback -> AMBER `Est. only` (never green)
             let mut gbdt = base;
             gbdt.valuation_source = "GbdtFallback".into();
             let (lbl, col) = format_hud_market_badge(&gbdt);
-            assert_eq!(lbl, "EST · No Live Surface");
+            assert_eq!(lbl, "Est. only");
             assert_ne!(col, "#34d399");
+            assert!(!is_hud_market_live_fresh(&gbdt));
+        }
+
+        #[test]
+        fn snipe_banner_color_honesty_and_strip_helpers() {
+            let mut card: poe2_core::models::HudCraftCard = serde_json::from_value(serde_json::json!({
+                "item_name": "Woe Stride",
+                "base_type": "Sekhema Sandals",
+                "slot_key": "Boots (INT)",
+                "p_filled": 3, "p_max": 3, "s_filled": 2, "s_max": 3,
+                "comp_confidence": "HIGH", "local_k_comps": 12,
+                "move_name": "Exalt", "net_str": "+15.7d", "net_is_div": true, "net_positive": true,
+                "ev_str": "24.7d", "ev_is_div": true, "cost_str": "18c", "cost_is_div": false,
+                "list_price": "9.0d", "list_is_div": true, "is_stop": false, "vendor_for_gold": false,
+                "valuation_source": "LiveSurface", "surface_age_secs": 300, "live_comps_count": 6,
+                "snipe_badge": "BUY +19.7d (Ask 5d)", "snipe_tier": 1,
+                "hit_miss_line": "52% HIT -> 40d · 48% MISS -> 10d"
+            }))
+            .unwrap();
+
+            // Live fresh BUY -> green banner with readable asks/worth copy
+            let (txt, bg, bdr, _) = format_hud_snipe_banner(&card).expect("live buy banner");
+            assert_eq!(txt, "BUY · asks 5d, worth 24.7d");
+            assert_eq!(bg, "#0c3322");
+            assert_eq!(bdr, "#3ee89b");
+
+            // Stale or GBDT BUY -> NEVER green, honestly labeled `est.`
+            let mut est_card = card.clone();
+            est_card.valuation_source = "GbdtFallback".into();
+            let (txt, bg, bdr, _) = format_hud_snipe_banner(&est_card).expect("est buy banner");
+            assert_eq!(txt, "BUY · asks 5d, est. 24.7d");
+            assert_ne!(bg, "#0c3322");
+            assert_ne!(bdr, "#3ee89b");
+
+            // Split stat strip merges EV (-cost) and Sell price
+            let (ev_cell, sell_cell) = format_hud_split_strip(&card);
+            assert_eq!(ev_cell, "EV 24.7d (-18c)");
+            assert_eq!(sell_cell, "Sell 9.0d");
+
+            // Probabilistic gamble shows HIT/MISS; deterministic / Sell As-Is suppresses it
+            assert!(should_show_hud_hit_miss(&card));
+            card.hit_miss_line = Some("100% HIT -> 24d · 0% MISS -> 24d".into());
+            assert!(!should_show_hud_hit_miss(&card));
+            card.hit_miss_line = Some("52% HIT -> 40d · 48% MISS -> 10d".into());
+            card.is_stop = true;
+            card.list_price = "28d".into();
+            card.live_comps_min_d = Some(24.0);
+            assert!(!should_show_hud_hit_miss(&card));
+            assert_eq!(format_hud_fast_sale_caption(&card).as_deref(), Some("Fast 24d"));
+
+            // Never repeats list_price when fast floor equals list_price
+            card.live_comps_min_d = Some(28.0);
+            assert_eq!(format_hud_fast_sale_caption(&card), None);
         }
 
         #[test]

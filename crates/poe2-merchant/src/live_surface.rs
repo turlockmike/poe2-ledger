@@ -19,19 +19,23 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use poe2_craft_solver::parser::extract_midpoint_int;
 use poe2_craft_solver::state::{
-    CraftState, FAM_ATK_SPEED, FAM_BOW_PROJ_DMG, FAM_CAST_SPEED, FAM_CHARM_SLOTS, FAM_CRIT_CHANCE,
-    FAM_CRIT_MULTI, FAM_DESEC_CB, FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE,
-    FAM_FLAT_ATK, FAM_FLAT_ELE, FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE,
-    FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL,
-    FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL,
-    FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, GREATER_IRON_RUNE_PCT, ItemMeta,
-    LeafValuator, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET,
-    SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES,
-    SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD,
-    SLOT_WAND, crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam, mod_side, mod_val,
-    projected_defences, projected_es, sceptre_base_tier_from_name, slot_key_to_id,
+    CraftState, FAM_ALL_RES, FAM_ATK_SPEED, FAM_BOW_PROJ_DMG, FAM_CAST_SPEED, FAM_CHARM_SLOTS,
+    FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DESEC_CB, FAM_DESEC_RES_T1,
+    FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE, FAM_FLAT_ES,
+    FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE, FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES,
+    FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT,
+    FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC,
+    FLG_VEILED, GREATER_IRON_RUNE_PCT, ItemMeta, LeafValuator, SCEPTRE_TIER_META,
+    SCEPTRE_TIER_RATTLING, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW,
+    SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING,
+    SLOT_SCEPTRE, SLOT_SWORD, SLOT_WAND, crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam,
+    mod_side, mod_val, projected_defences, projected_es, sceptre_base_tier_from_name,
+    slot_key_to_id,
 };
-use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name, lookup_base};
+use poe2_craft_solver::{
+    compute_belt_flask_score, compute_mod_minion_score, is_top_tier_base, is_top_tier_base_name,
+    lookup_base,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -101,6 +105,13 @@ const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
 const STAT_ALLY_ATK_SPEED_EXP: &str = "explicit.stat_1998951374";
 const STAT_MINION_CRIT_CHANCE_EXP: &str = "explicit.stat_491450213";
 const STAT_MINION_CRIT_DMG_EXP: &str = "explicit.stat_1854213750";
+const STAT_MINION_ALL_RES_EXP: &str = "explicit.stat_1423639565";
+const STAT_MINION_LIFE_EXP: &str = "explicit.stat_770672621";
+const STAT_MINION_AOE_EXP: &str = "explicit.stat_3811191316";
+const STAT_OFFERING_DUR_EXP: &str = "explicit.stat_2957407601";
+const STAT_MELEE_SPLASH_CRAFT: &str = "crafted.stat_3249412463";
+const STAT_MELEE_SPLASH_EXP: &str = "explicit.stat_3249412463";
+const STAT_MELEE_SPLASH_FRAC: &str = "fractured.stat_3249412463";
 const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
 const STAT_ELE_RES: &str = "pseudo.pseudo_total_elemental_resistance";
 const STAT_CHAOS_RES: &str = "pseudo.pseudo_total_chaos_resistance";
@@ -218,6 +229,30 @@ impl SurfaceListing {
         self.flat_atk_dmg >= 40.0
             || low.contains("ready stance")
             || low.contains("buried blades")
+    }
+
+    /// True if this Belt listing belongs to the Minion Belt archetype (Melee Splash / Minion Life /
+    /// Minion AoE / Offering Duration).
+    #[inline]
+    pub fn has_minion_belt_mod(&self) -> bool {
+        let low = self.key_stats.to_ascii_lowercase();
+        self.minion_skills > 0
+            || self.more_spell_dmg >= 25.0
+            || self.source_query.starts_with("bl_minion_")
+            || low.contains("melee splash")
+            || low.contains("minion")
+            || low.contains("offering")
+    }
+
+    /// True if this Ring listing belongs to the Minion Ring archetype (Minion Crit Chance/Dmg,
+    /// Minion All Ele Res, Minion Max Life, or Minion Damage).
+    #[inline]
+    pub fn has_minion_ring_mod(&self) -> bool {
+        let low = self.key_stats.to_ascii_lowercase();
+        self.minion_skills > 0
+            || self.more_spell_dmg >= 30.0
+            || self.source_query.starts_with("rg_minion_")
+            || low.contains("minion")
     }
 }
 
@@ -698,6 +733,14 @@ fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
             .build("a_minion3", 20),
         a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
             .build("a_proj3", 20),
+        a().base_type("Gold Amulet")
+            .stat_range(STAT_RARITY_EXP, Some(16), None)
+            .group(spirit_pair(35))
+            .build("a_gold_rarity_spirit", 25),
+        a().stat_range(STAT_RARITY_EXP, Some(24), None)
+            .stat_range(STAT_SPIRIT_EXP, Some(35), None)
+            .stat_range(STAT_CHAOS_RES, Some(14), None)
+            .build("a_rarity_spirit_chaos", 20),
         a().group(spirit_all(45)).build("a_spirit45", 20),
     ]
 }
@@ -880,6 +923,15 @@ fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
 
 fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
     let rg = || SurfaceQueryBuilder::new("accessory.ring");
+    let minion_crit_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_CRIT_CHANCE_EXP, "value": { "min": 20 } },
+                { "id": STAT_MINION_CRIT_DMG_EXP, "value": { "min": 15 } }
+            ]
+        })
+    };
     vec![
         rg().base_type("Breach Ring")
             .stat_range(STAT_ELE_RES, Some(80), None)
@@ -891,14 +943,44 @@ fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().stat_range(STAT_ELE_RES, Some(90), None)
             .stat_range(STAT_CHAOS_RES, Some(18), None)
             .build("rg_res_chaos", 25),
+        rg().base_type("Gold Ring")
+            .stat_range(STAT_RARITY_EXP, Some(16), None)
+            .stat_range(STAT_CHAOS_RES, Some(14), None)
+            .build("rg_gold_rarity_chaos", 20),
         rg().stat_range(STAT_RARITY_EXP, Some(18), None)
             .stat_range(STAT_ELE_RES, Some(60), None)
             .build("rg_rarity_res", 20),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(20), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(15), None)
+            .build("rg_minion_crit", 25),
+        rg().group(minion_crit_any())
+            .stat_range(STAT_MINION_ALL_RES_EXP, Some(18), None)
+            .build("rg_minion_crit_res", 20),
     ]
 }
 
 fn belt_query_specs() -> Vec<SurfaceQuerySpec> {
     let bl = || SurfaceQueryBuilder::new("accessory.belt");
+    let melee_splash_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_SPLASH_CRAFT },
+                { "id": STAT_MELEE_SPLASH_EXP },
+                { "id": STAT_MELEE_SPLASH_FRAC }
+            ]
+        })
+    };
+    let minion_belt_sec = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_AOE_EXP, "value": { "min": 14 } },
+                { "id": STAT_OFFERING_DUR_EXP, "value": { "min": 30 } },
+                { "id": STAT_MELEE_SPLASH_CRAFT }
+            ]
+        })
+    };
     vec![
         bl().stat_range(STAT_LIFE, Some(100), None)
             .stat_range(STAT_ELE_RES, Some(70), None)
@@ -910,6 +992,11 @@ fn belt_query_specs() -> Vec<SurfaceQuerySpec> {
         bl().stat_range(STAT_ELE_RES, Some(60), None)
             .stat_range(STAT_CHAOS_RES, Some(20), None)
             .build("bl_res_chaos", 20),
+        bl().group(melee_splash_any())
+            .build("bl_minion_splash", 25),
+        bl().stat_range(STAT_MINION_LIFE_EXP, Some(18), None)
+            .group(minion_belt_sec())
+            .build("bl_minion_life_aoe", 25),
         bl().min_ilvl(82).unfractured().build("bl_i82_base", 20),
     ]
 }
@@ -1377,7 +1464,11 @@ pub fn parse_trade2_surface_entry(
     let mut flat_phys = 0.0f64;
     let mut flat_ele = 0.0f64;
     let mut max_life = 0.0f64;
+    let mut max_mana = 0.0f64;
     let mut charm_slots = 0u8;
+    let mut minion_score = 0.0f64;
+    let mut has_melee_splash = false;
+    let mut flask_score = 0.0f64;
     let mut ms = 0u8;
     let mut has_horror = false;
     let mut has_cbf = false;
@@ -1537,12 +1628,36 @@ pub fn parse_trade2_surface_entry(
                         continue;
                     }
                 }
-                if low.contains("to maximum life") && !low.contains("regen") && !low.contains("leech")
+                if low.contains("to maximum life")
+                    && !low.contains("regen")
+                    && !low.contains("leech")
+                    && !low.contains("minion")
                 {
                     max_life += v;
+                } else if is_amulet && low.contains("increased maximum life") && !low.contains("minion")
+                {
+                    max_life += v * 8.0;
+                }
+                if low.contains("to maximum mana") && !low.contains("regen") && !low.contains("leech")
+                {
+                    max_mana += v;
+                } else if (is_amulet || is_ring) && low.contains("increased maximum mana") {
+                    max_mana += v * 8.0;
                 }
                 if low.contains("charm slot") {
                     charm_slots = charm_slots.max((v.round() as u8).min(6));
+                }
+                if is_belt || is_ring || is_amulet {
+                    let ms_val = compute_mod_minion_score(&low, v as f32) as f64;
+                    if ms_val > 0.0 {
+                        minion_score += ms_val;
+                        if low.contains("melee splash") {
+                            has_melee_splash = true;
+                        }
+                    }
+                    if is_belt {
+                        flask_score += compute_belt_flask_score(&low, v as f32) as f64;
+                    }
                 }
                 if is_sceptre || is_jewel {
                     if low.contains("minions deal") && low.contains("increased damage") {
@@ -1708,6 +1823,10 @@ pub fn parse_trade2_surface_entry(
                     spirit += v;
                 } else if low.contains("to maximum life") && !low.contains("regen") {
                     max_life += v;
+                } else if low.contains("to maximum mana") && !low.contains("regen") {
+                    max_mana += v;
+                } else if is_belt && compute_belt_flask_score(&low, v as f32) > 0.0 {
+                    flask_score += (compute_belt_flask_score(&low, v as f32) as f64) * 0.6;
                 } else if low.contains("increased maximum energy shield")
                     && !low.contains("recharge")
                     && !low.contains("minion")
@@ -1861,8 +1980,12 @@ pub fn parse_trade2_surface_entry(
             listed_sp
         };
         (listed_sp, proj_sp)
-    } else if is_ring || is_belt {
-        let primary = max_life + (flat_es as f64) * 1.4 + (charm_slots as f64) * 40.0;
+    } else if is_ring {
+        let primary = max_life * 0.5 + (flat_es as f64) * 1.4 + minion_score * 0.9 + rarity * 1.6;
+        (listed_es.round(), primary.round())
+    } else if is_belt {
+        let primary =
+            max_life + (flat_es as f64) * 1.4 + (charm_slots as f64) * 40.0 + minion_score * 0.9;
         (listed_es.round(), primary.round())
     } else if is_wand {
         let primary = more_spell_dmg + cast_speed * 2.0 + crit_score * 0.6;
@@ -1898,6 +2021,18 @@ pub fn parse_trade2_surface_entry(
         (listed_es.round(), 0.0)
     };
 
+    if is_belt {
+        if has_melee_splash || minion_score >= 25.0 || source_query.starts_with("bl_minion_") {
+            minion_skills = 1;
+        }
+        more_spell_dmg = more_spell_dmg.max(minion_score);
+    } else if is_ring {
+        if minion_score >= 30.0 || source_query.starts_with("rg_minion_") {
+            minion_skills = 1;
+        }
+        more_spell_dmg = more_spell_dmg.max(minion_score);
+    }
+
     let eff_res_score = if is_2h_sword || is_quarterstaff {
         compute_two_hand_sword_suffix_score(
             atk_speed,
@@ -1924,7 +2059,9 @@ pub fn parse_trade2_surface_entry(
             cast_speed,
             crit_score,
             flat_es as f64,
-        )
+        ) + 0.35 * max_life
+            + 0.15 * max_mana
+            + 0.80 * minion_score
     } else if is_sceptre {
         more_spell_dmg
             + cast_speed * 2.0
@@ -1932,8 +2069,30 @@ pub fn parse_trade2_surface_entry(
             + crit_score * 1.1
             + int_attr * 0.8
             + ele_res * 0.5
-    } else if is_ring || is_belt {
-        ele_res + 1.85 * chaos_res + int_attr * 0.85 + rarity * 1.7 + flat_atk_dmg * 0.8 + max_life * 0.35
+    } else if is_ring {
+        compute_ring_suffix_score(
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            flat_atk_dmg,
+            max_life,
+            max_mana,
+            cast_speed,
+            atk_speed,
+            crit_score,
+            minion_score,
+        )
+    } else if is_belt {
+        compute_belt_suffix_score(
+            ele_res,
+            chaos_res,
+            int_attr,
+            max_life,
+            max_mana,
+            flask_score,
+            minion_score,
+        )
     } else if is_wand {
         cast_speed * 2.2 + crit_score * 0.8 + more_spell_dmg * 0.7 + int_attr * 0.7
     } else if is_quiver {
@@ -2137,10 +2296,58 @@ fn compute_amulet_suffix_score(
         + ele_res
         + 1.75 * chaos_res
         + int_attr
-        + 1.65 * rarity
+        + 1.85 * rarity
         + 2.20 * cast_speed
         + 0.85 * crit_score
         + 0.75 * flat_es
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn compute_ring_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    flat_atk_dmg: f64,
+    max_life: f64,
+    max_mana: f64,
+    cast_speed: f64,
+    atk_speed: f64,
+    crit_score: f64,
+    minion_score: f64,
+) -> f64 {
+    ele_res
+        + 1.85 * chaos_res
+        + 0.85 * int_attr
+        + 1.85 * rarity
+        + 0.90 * flat_atk_dmg
+        + 0.35 * max_life
+        + 0.18 * max_mana
+        + 2.00 * cast_speed
+        + 1.80 * atk_speed
+        + 0.80 * crit_score
+        + minion_score
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn compute_belt_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    max_life: f64,
+    max_mana: f64,
+    flask_score: f64,
+    minion_score: f64,
+) -> f64 {
+    ele_res
+        + 1.85 * chaos_res
+        + 0.85 * int_attr
+        + 0.45 * max_life
+        + 0.15 * max_mana
+        + 0.50 * flask_score
+        + minion_score
 }
 
 #[inline]
@@ -2844,6 +3051,10 @@ struct ExtractedStateStats {
     spirit_tier: u8,
     has_grenade: bool,
     eff_res: f64,
+    rarity: f64,
+    chaos_res: f64,
+    minion_score: f64,
+    has_melee_splash: bool,
     fractured: bool,
     crafted: bool,
     desecrated: bool,
@@ -3297,11 +3508,25 @@ impl LiveSurfaceValuator {
                     }
                 }
                 SLOT_AMULET => {
+                    let has_any_skill = l.minion_skills > 0
+                        || l.spell_skills > 0
+                        || l.melee_skills > 0
+                        || l.proj_skills > 0;
+                    let rarity_tier = if !has_any_skill
+                        && (l.rarity >= 30.0
+                            || l.source_query == "a_gold_rarity_spirit"
+                            || l.source_query == "a_rarity_spirit_chaos")
+                    {
+                        1
+                    } else {
+                        0
+                    };
                     let key = StratumKey {
                         minion_skills: l.minion_skills.min(3),
                         spell_skills: l.spell_skills.min(3),
                         melee_skills: l.melee_skills.min(3),
                         proj_skills: l.proj_skills.min(3),
+                        base_tier: rarity_tier,
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
@@ -3395,15 +3620,15 @@ impl LiveSurfaceValuator {
                     });
                 }
                 SLOT_RING => {
-                    if !l.fractured
-                        && !l.crafted
-                        && l.ilvl >= 82
-                        && l.source_query == "rg_breach_base"
-                    {
-                        base_prices.push((l.price_div, 1.0));
+                    if l.source_query == "rg_breach_base" {
+                        if !l.fractured && !l.crafted && l.ilvl >= 82 {
+                            base_prices.push((l.price_div, 1.0));
+                        }
+                        continue;
                     }
                     let key = StratumKey {
                         base_tier: ring_base_tier_from_name(&l.base_type),
+                        minion_skills: u8::from(l.has_minion_ring_mod()),
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
@@ -3416,11 +3641,16 @@ impl LiveSurfaceValuator {
                     });
                 }
                 SLOT_BELT => {
-                    if !l.fractured && !l.crafted && l.ilvl >= 82 && l.source_query == "bl_i82_base"
-                    {
-                        base_prices.push((l.price_div, 1.0));
+                    if l.source_query == "bl_i82_base" {
+                        if !l.fractured && !l.crafted && l.ilvl >= 82 {
+                            base_prices.push((l.price_div, 1.0));
+                        }
+                        continue;
                     }
-                    let key = StratumKey::default();
+                    let key = StratumKey {
+                        minion_skills: u8::from(l.has_minion_belt_mod()),
+                        ..Default::default()
+                    };
                     strata.entry(key).or_default().push(CompactPoint {
                         proj_es: l.proj_es,
                         eff_res: listing_eff_score_for_slot(l, SLOT_BELT),
@@ -4028,7 +4258,11 @@ impl LiveSurfaceValuator {
                         parts.push(format!("+{} Proj", k.proj_skills));
                     }
                     if parts.is_empty() {
-                        "0 Skill (Spirit)".into()
+                        if k.base_tier >= 1 {
+                            "0 Skill (High Rarity + Spirit)".into()
+                        } else {
+                            "0 Skill (Spirit)".into()
+                        }
                     } else {
                         parts.join(" · ")
                     }
@@ -4057,12 +4291,25 @@ impl LiveSurfaceValuator {
                         _ => format!("{b_tag} · 0 Minion · Spirit"),
                     }
                 }
-                SLOT_RING => match k.base_tier {
-                    2 => "Breach Ring".into(),
-                    1 => "Mnemonic/Unset Ring".into(),
-                    _ => "Standard Ring".into(),
-                },
-                SLOT_BELT => "Belt (Life + Res)".into(),
+                SLOT_RING => {
+                    let base = match k.base_tier {
+                        2 => "Breach Ring",
+                        1 => "Mnemonic/Unset Ring",
+                        _ => "Standard Ring",
+                    };
+                    if k.minion_skills > 0 {
+                        format!("{base} (Minion)")
+                    } else {
+                        base.into()
+                    }
+                }
+                SLOT_BELT => {
+                    if k.minion_skills > 0 {
+                        "Belt (Minion)".into()
+                    } else {
+                        "Belt (Life + Res)".into()
+                    }
+                }
                 SLOT_WAND => match k.spell_skills {
                     sp if sp > 0 => format!("+{sp} Spell Wand"),
                     _ => "0 Spell Wand".into(),
@@ -4151,7 +4398,7 @@ impl LiveSurfaceValuator {
                 FAM_GOOD_LIFE => max_life += v,
                 FAM_GOOD_MANA => max_mana += v,
                 FAM_CHARM_SLOTS => charm_slots += v,
-                FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => ele_res += v,
+                FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 | FAM_ALL_RES => ele_res += v,
                 FAM_GOOD_CHAOS_RES => chaos_res += v,
                 FAM_DESEC_S => {
                     let rv = if v > 0.0 { v } else { 15.0 };
@@ -4183,7 +4430,40 @@ impl LiveSurfaceValuator {
                 _ => {}
             }
         }
-        let _ = max_mana;
+        // Dynamically sum unscaled Minion mod scores for root mods STILL present in `st`
+        // (so Annul / Chaos / Essence transitions drop removed Minion mods automatically!).
+        let mut minion_score = 0.0f64;
+        let mut has_melee_splash = false;
+        let st_slice = &st.mods[..(st.len as usize)];
+        for &(root_tok, score) in &meta.root_mod_minion_scores {
+            if score <= 0.0 || root_tok == 0 {
+                continue;
+            }
+            let r_side = mod_side(root_tok);
+            let r_fam = mod_fam(root_tok);
+            let r_val = mod_val(root_tok);
+            let present = st_slice.iter().any(|&m| {
+                m == root_tok
+                    || (mod_side(m) == r_side && mod_fam(m) == r_fam && mod_val(m) == r_val)
+            });
+            if present {
+                minion_score += score as f64;
+                if meta.has_melee_splash && r_fam == FAM_CRAFTED_CHASE {
+                    has_melee_splash = true;
+                }
+            }
+        }
+        if meta.has_melee_splash && st.has_crafted_chase() {
+            has_melee_splash = true;
+            if minion_score < 55.0 {
+                minion_score += 55.0;
+            }
+        }
+        let flask_score = if meta.slot_id == SLOT_BELT {
+            meta.flask_util_score as f64
+        } else {
+            0.0
+        };
 
         // Include implicit bonuses on Jewellery / Sceptre / Quiver
         if matches!(
@@ -4192,6 +4472,7 @@ impl LiveSurfaceValuator {
         ) {
             spirit += meta.extra_bonus[5].max(0.0);
             max_life += meta.extra_bonus[3].max(0.0);
+            max_mana += meta.extra_bonus[4].max(0.0);
             ele_res += meta.extra_bonus[9].max(0.0);
             chaos_res += meta.extra_bonus[10].max(0.0);
             int_attr += meta.extra_bonus[11].max(0.0);
@@ -4222,7 +4503,8 @@ impl LiveSurfaceValuator {
                 let (tot_dps, _, _) = projected_defences(st, meta, false);
                 tot_dps as f64
             }
-            SLOT_RING | SLOT_BELT => max_life + flat_es * 1.4 + charm_slots * 40.0,
+            SLOT_RING => max_life * 0.5 + flat_es * 1.4 + minion_score * 0.9 + rarity * 1.6,
+            SLOT_BELT => max_life + flat_es * 1.4 + charm_slots * 40.0 + minion_score * 0.9,
             SLOT_WAND => more_spell_dmg + cast_speed * 2.0 + crit_score * 0.6,
             SLOT_QUIVER => flat_atk_dmg + bow_proj_dmg + max_life * 0.5 + atk_speed * 3.0 + crit_score * 0.8,
             SLOT_JEWEL => {
@@ -4273,16 +4555,20 @@ impl LiveSurfaceValuator {
                 es_recharge,
                 has_cb,
             ),
-            SLOT_AMULET => compute_amulet_suffix_score(
-                pct_max_es,
-                ele_res,
-                chaos_res,
-                int_attr,
-                rarity,
-                cast_speed,
-                crit_score,
-                flat_es,
-            ),
+            SLOT_AMULET => {
+                compute_amulet_suffix_score(
+                    pct_max_es,
+                    ele_res,
+                    chaos_res,
+                    int_attr,
+                    rarity,
+                    cast_speed,
+                    crit_score,
+                    flat_es,
+                ) + 0.35 * max_life
+                    + 0.15 * max_mana
+                    + 0.80 * minion_score
+            }
             SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => compute_two_hand_sword_suffix_score(
                 atk_speed,
                 crit_score,
@@ -4305,9 +4591,28 @@ impl LiveSurfaceValuator {
                     + int_attr * 0.8
                     + ele_res * 0.5
             }
-            SLOT_RING | SLOT_BELT => {
-                ele_res + 1.85 * chaos_res + int_attr * 0.85 + rarity * 1.7 + flat_atk_dmg * 0.8 + max_life * 0.35
-            }
+            SLOT_RING => compute_ring_suffix_score(
+                ele_res,
+                chaos_res,
+                int_attr,
+                rarity,
+                flat_atk_dmg,
+                max_life,
+                max_mana,
+                cast_speed,
+                atk_speed,
+                crit_score,
+                minion_score,
+            ),
+            SLOT_BELT => compute_belt_suffix_score(
+                ele_res,
+                chaos_res,
+                int_attr,
+                max_life,
+                max_mana,
+                flask_score,
+                minion_score,
+            ),
             SLOT_WAND => cast_speed * 2.2 + crit_score * 0.8 + more_spell_dmg * 0.7 + int_attr * 0.7,
             SLOT_QUIVER => atk_speed * 2.5 + crit_score * 1.0 + flat_atk_dmg * 0.8 + bow_proj_dmg * 0.8 + max_life * 0.4 + int_attr * 0.5,
             SLOT_JEWEL => {
@@ -4346,6 +4651,10 @@ impl LiveSurfaceValuator {
             spirit_tier: bucket_spirit(spirit),
             has_grenade,
             eff_res,
+            rarity,
+            chaos_res,
+            minion_score,
+            has_melee_splash,
             fractured,
             crafted,
             desecrated,
@@ -4387,10 +4696,17 @@ impl LiveSurfaceValuator {
         } else {
             0.85
         };
-        if min_es_anchor > 100.0 && proj_es < min_es_anchor * ood_floor_ratio {
+        if default_anchor >= 100.0
+            && min_es_anchor > 100.0
+            && proj_es < min_es_anchor * ood_floor_ratio
+        {
             return None;
         }
-        let query_es = proj_es.max(min_es_anchor);
+        let query_es = if matches!(self.slot_id, SLOT_RING | SLOT_BELT | SLOT_JEWEL) {
+            proj_es
+        } else {
+            proj_es.max(min_es_anchor)
+        };
 
         // Binary search to locate neighborhood around `query_es` in O(log n)
         let pos = pts.partition_point(|p| p.proj_es < query_es);
@@ -4584,7 +4900,9 @@ impl LiveSurfaceValuator {
         };
 
         // Smooth sub-min-ES (or sub-min-Spirit on Amulets) decay when item lacks primary prefix
-        let low_es_mult = if proj_es < min_es_anchor && min_es_anchor > 1.0 {
+        let low_es_mult = if matches!(self.slot_id, SLOT_RING | SLOT_BELT | SLOT_JEWEL) {
+            1.0
+        } else if proj_es < min_es_anchor && min_es_anchor > 1.0 {
             if self.slot_id == SLOT_AMULET {
                 let has_skill = key.minion_skills > 0
                     || key.spell_skills > 0
@@ -5220,8 +5538,10 @@ impl LiveSurfaceValuator {
 
     fn eval_ring_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
         let bt = ring_base_tier_from_meta(meta);
-        let mk = |t: u8| StratumKey {
+        let is_minion = u8::from(s.minion_score >= 30.0);
+        let mk = |t: u8, m: u8| StratumKey {
             base_tier: t,
+            minion_skills: m,
             ..Default::default()
         };
         // Endgame Rings (50% Catalyst Breach Rings, Triple-T1-Attack Rings, or Double-T1-Rarity +
@@ -5231,7 +5551,25 @@ impl LiveSurfaceValuator {
         if meta.actual_quality >= 35 {
             return None;
         }
-        let target_key = [mk(bt), mk(0), mk(2)]
+        // Minion Rings (Minion Crit Chance/Dmg, Minion All Ele Res, Minion Max Life) MUST ONLY
+        // price against populated Minion Ring strata (`n >= 3`) — NEVER against generic 5c resist rings!
+        if is_minion == 1 {
+            let m_key = [mk(bt, 1), mk(0, 1)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?;
+            if let Some(pts) = self.strata.get(&m_key) {
+                let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+                let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+                if s.proj_es > max_proj + 45.0 || s.eff_res > max_res + 35.0 {
+                    return None;
+                }
+            }
+            return self
+                .eval_in_stratum(m_key, s.proj_es, s.eff_res)
+                .map(|(f, v)| (round_surface_div(f), round_surface_div(v)));
+        }
+
+        let target_key = [mk(bt, 0), mk(0, 0), mk(2, 0)]
             .into_iter()
             .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
         if let Some(tk) = target_key
@@ -5245,19 +5583,46 @@ impl LiveSurfaceValuator {
             if s.proj_es > max_proj + 35.0 || s.eff_res > max_res + 25.0 {
                 return None;
             }
+            // High-Rarity + Chaos Res Gold/Rarity Rings cannot price off 0-rarity resist-only strata.
+            if (s.rarity >= 28.0 && s.chaos_res >= 12.0) || s.rarity >= 34.0 {
+                let hi_rarity_comps = pts
+                    .iter()
+                    .filter(|p| self.surface.listings[p.listing_idx].rarity >= 22.0)
+                    .count();
+                if hi_rarity_comps < 3 {
+                    return None;
+                }
+            }
         }
-        self.eval_in_stratum(mk(bt), s.proj_es, s.eff_res)
-            .or_else(|| self.eval_in_stratum(mk(0), s.proj_es, s.eff_res))
+        self.eval_in_stratum(mk(bt, 0), s.proj_es, s.eff_res)
+            .or_else(|| self.eval_in_stratum(mk(0, 0), s.proj_es, s.eff_res))
             .or_else(|| {
-                let ratio = self.empirical_stratum_ratio(mk(bt), mk(2))?;
-                self.eval_in_stratum(mk(2), s.proj_es, s.eff_res)
+                let ratio = self.empirical_stratum_ratio(mk(bt, 0), mk(2, 0))?;
+                self.eval_in_stratum(mk(2, 0), s.proj_es, s.eff_res)
                     .map(|(f, v)| (f * ratio, v * ratio))
             })
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
     }
 
     fn eval_belt_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
-        self.eval_in_stratum(StratumKey::default(), s.proj_es, s.eff_res)
+        let is_minion = u8::from(s.has_melee_splash || s.minion_score >= 25.0);
+        let key = StratumKey {
+            minion_skills: is_minion,
+            ..Default::default()
+        };
+        let pts = self.strata.get(&key)?;
+        // Minion Belts (Melee Splash / Minion Life / Minion AoE / Offering Duration) require a
+        // populated Minion Belt stratum (`>= 3` comps); otherwise fall back cleanly to GBDT rather
+        // than pricing off Life/Res or clean white bases!
+        if is_minion == 1 && pts.len() < 3 {
+            return None;
+        }
+        let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+        let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+        if s.proj_es > max_proj + 45.0 || s.eff_res > max_res + 35.0 {
+            return None;
+        }
+        self.eval_in_stratum(key, s.proj_es, s.eff_res)
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
     }
 
@@ -5339,6 +5704,10 @@ impl LiveSurfaceValuator {
             proj_skills: pr,
             ..Default::default()
         };
+        let mk0_rarity = StratumKey {
+            base_tier: 1,
+            ..Default::default()
+        };
         let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
         let max_skill = s
             .minion_skills
@@ -5368,22 +5737,35 @@ impl LiveSurfaceValuator {
             best
         };
 
-        let (mut q_fast, mut q_fair) = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+        let (mut q_fast, mut q_fair) = if max_skill == 0 && s.rarity >= 30.0 {
+            // High-Rarity 0-skill Amulet (e.g. Gold Amulet with Triple Rarity + Spirit + Chaos Res):
+            // NEVER price against cheap `a_spirit45` 1-ex junk listings! Require populated
+            // High-Rarity 0-skill comps (`n >= 3`), otherwise return `None` -> GBDT fallback.
+            let pts = self.strata.get(&mk0_rarity).filter(|v| v.len() >= 3)?;
+            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+            if s.eff_res > max_res + 40.0 {
+                return None;
+            }
+            self.eval_in_stratum(mk0_rarity, s.proj_es, s.eff_res)?
+        } else if max_skill == 0 {
+            let pts = self.strata.get(&mk(0, 0, 0, 0)).filter(|v| v.len() >= 3)?;
+            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+            if s.eff_res > max_res + 35.0 {
+                return None;
+            }
+            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)?
+        } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)?
         } else if max_skill >= 3 {
             // Matching populated `+3` stratum only; never invent `2.50x` over 0-skill.
             eval_matching_plus3()?
-        } else if max_skill >= 1 {
+        } else {
             // Unobserved `+1` or `+2` skill tier (<3 live comps): check empirical ratio if
             // populated, otherwise return `None` so `SurfaceWithGbdtFallback` delegates to GBDT
             // (zero hardcoded `0.35*m3`, `0.15*m3`, `1.35x`, `1.08x` blends!).
             let ratio = self.empirical_stratum_ratio(direct, mk(0, 0, 0, 0))?;
             self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
                 .map(|(f, m)| (f * ratio, m * ratio))?
-        } else if self.strata.get(&mk(0, 0, 0, 0)).is_some_and(|v| v.len() >= 3) {
-            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)?
-        } else {
-            return None;
         };
 
         // Monotonicity floor: a populated +Skill stratum never drops below the 0-skill floor at
@@ -5714,34 +6096,44 @@ impl LiveSurfaceValuator {
                 .unwrap_or_default()
             }
             SLOT_AMULET => {
-                let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
+                let mk = |m: u8, sp: u8, me: u8, pr: u8, bt: u8| StratumKey {
                     minion_skills: m,
                     spell_skills: sp,
                     melee_skills: me,
                     proj_skills: pr,
+                    base_tier: bt,
                     ..Default::default()
                 };
-                let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
+                let max_sk = s
+                    .minion_skills
+                    .max(s.spell_skills)
+                    .max(s.melee_skills)
+                    .max(s.proj_skills);
+                let bt0 = if max_sk == 0 && s.rarity >= 30.0 { 1 } else { 0 };
+                let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills, bt0);
                 if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
                     direct
+                } else if max_sk == 0 && bt0 == 1 {
+                    // Don't show 1-ex `a_spirit45` junk as matching comps for a High-Rarity Amulet
+                    return Vec::new();
                 } else if s.minion_skills >= 3
-                    && self.strata.get(&mk(3, 0, 0, 0)).is_some_and(|v| !v.is_empty())
+                    && self.strata.get(&mk(3, 0, 0, 0, 0)).is_some_and(|v| !v.is_empty())
                 {
-                    mk(3, 0, 0, 0)
+                    mk(3, 0, 0, 0, 0)
                 } else if s.spell_skills >= 3
-                    && self.strata.get(&mk(0, 3, 0, 0)).is_some_and(|v| !v.is_empty())
+                    && self.strata.get(&mk(0, 3, 0, 0, 0)).is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 3, 0, 0)
+                    mk(0, 3, 0, 0, 0)
                 } else if s.melee_skills >= 3
-                    && self.strata.get(&mk(0, 0, 3, 0)).is_some_and(|v| !v.is_empty())
+                    && self.strata.get(&mk(0, 0, 3, 0, 0)).is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 0, 3, 0)
+                    mk(0, 0, 3, 0, 0)
                 } else if s.proj_skills >= 3
-                    && self.strata.get(&mk(0, 0, 0, 3)).is_some_and(|v| !v.is_empty())
+                    && self.strata.get(&mk(0, 0, 0, 3, 0)).is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 0, 0, 3)
+                    mk(0, 0, 0, 3, 0)
                 } else {
-                    mk(0, 0, 0, 0)
+                    mk(0, 0, 0, 0, 0)
                 }
             }
             SLOT_TWO_HAND_SWORD => {
@@ -5800,13 +6192,38 @@ impl LiveSurfaceValuator {
             }
             SLOT_RING => {
                 let bt = ring_base_tier_from_meta(meta);
-                let mk = |t: u8| StratumKey { base_tier: t, ..Default::default() };
-                [mk(bt), mk(0), mk(2)]
-                    .into_iter()
-                    .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
-                    .unwrap_or_default()
+                let is_m = u8::from(s.minion_score >= 30.0);
+                let mk = |t: u8, m: u8| StratumKey {
+                    base_tier: t,
+                    minion_skills: m,
+                    ..Default::default()
+                };
+                if is_m == 1 {
+                    match [mk(bt, 1), mk(0, 1)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                    {
+                        Some(k) => k,
+                        None => return Vec::new(),
+                    }
+                } else {
+                    [mk(bt, 0), mk(0, 0), mk(2, 0)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                        .unwrap_or_default()
+                }
             }
-            SLOT_BELT => StratumKey::default(),
+            SLOT_BELT => {
+                let is_m = u8::from(s.has_melee_splash || s.minion_score >= 25.0);
+                let k = StratumKey {
+                    minion_skills: is_m,
+                    ..Default::default()
+                };
+                if is_m == 1 && !self.strata.get(&k).is_some_and(|v| !v.is_empty()) {
+                    return Vec::new();
+                }
+                k
+            }
             SLOT_WAND => {
                 let mk = |sp: u8| StratumKey { spell_skills: sp, ..Default::default() };
                 [mk(s.spell_skills.min(5)), mk(4), mk(3), mk(0)]
@@ -7021,9 +7438,9 @@ mod tests {
         assert!(is_live_surface_supported("amulet"));
         assert!(is_live_surface_supported("amulets"));
 
-        // 1. Verify query specs: 8 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
+        // 1. Verify query specs: 10 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
         let specs = amulet_query_specs();
-        assert_eq!(specs.len(), 8);
+        assert_eq!(specs.len(), 10);
         let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
         assert_eq!(
             tags,
@@ -7035,6 +7452,8 @@ mod tests {
                 "a_minion3_spirit",
                 "a_minion3",
                 "a_proj3",
+                "a_gold_rarity_spirit",
+                "a_rarity_spirit_chaos",
                 "a_spirit45",
             ]
         );
@@ -7050,6 +7469,8 @@ mod tests {
             "explicit.stat_3981240776",
             "desecrated.stat_3981240776",
             "fractured.stat_3981240776",
+            "explicit.stat_3917489142",
+            "pseudo.pseudo_total_chaos_resistance",
         ]
         .into_iter()
         .collect();
@@ -10176,5 +10597,389 @@ Fractured Item";
             rep.ranked_lines[0].action,
             rep.ranked_lines[0].ev_d
         );
+    }
+
+    #[test]
+    fn jewellery_and_belt_minion_rarity_modeling_and_ood_fallback_never_crush_to_zero() {
+        let count_stat_filters = |body: &serde_json::Value| -> usize {
+            body["query"]["stats"]
+                .as_array()
+                .map(|groups| {
+                    groups
+                        .iter()
+                        .map(|g| g["filters"].as_array().map_or(0, |f| f.len()))
+                        .sum()
+                })
+                .unwrap_or(0)
+        };
+
+        // 1. All Amulet, Belt, Ring query specs obey <= 4 unauth stat filter cap and include
+        //    High-Rarity Amulet, Minion Belt, and Minion Crit / Gold Rarity Ring lanes.
+        for spec in amulet_query_specs()
+            .iter()
+            .chain(belt_query_specs().iter())
+            .chain(ring_query_specs().iter())
+        {
+            let n = count_stat_filters(&spec.body);
+            assert!(
+                n <= 4,
+                "Query '{}' exceeds GGG unauth 4-filter cap (got {n})",
+                spec.tag
+            );
+        }
+        assert!(amulet_query_specs().iter().any(|s| s.tag == "a_gold_rarity_spirit"));
+        assert!(belt_query_specs().iter().any(|s| s.tag == "bl_minion_splash"));
+        assert!(belt_query_specs().iter().any(|s| s.tag == "bl_minion_life_aoe"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_crit"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_crit_res"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_gold_rarity_chaos"));
+
+        // 2. Trade2 listing parser extracts Melee Splash (WITHOUT false has_horror!), Minion Life/AoE/Offering,
+        //    Minion Crit Chance/Dmg, Minion All Ele Res, and Gold Amulet implicit + explicit Rarity.
+        let minion_belt_json = serde_json::json!({
+            "id": "mb1",
+            "item": {
+                "name": "Anarchy Lock",
+                "baseType": "Wide Belt",
+                "ilvl": 80,
+                "corrupted": false,
+                "implicitMods": ["28% increased Flask Charges gained", "Has 2 Charm Slots"],
+                "explicitMods": [
+                    "Minions have 24% increased maximum Life",
+                    "Offering Skills have 40% increased Duration",
+                    "Minions have 19% increased Area of Effect"
+                ],
+                "craftedMods": ["Minions' Strikes have Melee Splash"]
+            },
+            "listing": { "indexed": "2026-12-22T00:00:00Z", "price": { "amount": 2.0, "currency": "divine" } }
+        });
+        let sl_belt = parse_trade2_surface_entry(&minion_belt_json, 28.0, 250.0, "bl_minion_splash")
+            .expect("parse minion belt");
+        assert!(!sl_belt.has_horror, "Melee Splash Belt MUST NOT set has_horror");
+        assert!(sl_belt.has_minion_belt_mod(), "Minion Belt must enter Minion Belt stratum");
+        assert!(sl_belt.more_spell_dmg >= 120.0, "full Minion score extracted, got {}", sl_belt.more_spell_dmg);
+        assert!(sl_belt.proj_es >= 150.0, "proj_es includes Charm Slots + Minion score, got {}", sl_belt.proj_es);
+
+        let minion_ring_json = serde_json::json!({
+            "id": "mr1",
+            "item": {
+                "name": "Miracle Gyre",
+                "baseType": "Prismatic Ring",
+                "ilvl": 79,
+                "corrupted": false,
+                "implicitMods": ["+10% to all Elemental Resistances"],
+                "explicitMods": [
+                    "+131 to maximum Mana",
+                    "+58 to maximum Life",
+                    "Adds 16 to 25 Cold damage to Attacks",
+                    "Minions have 34% increased Critical Hit Chance",
+                    "Minions have 21% increased Critical Damage Bonus"
+                ],
+                "desecratedMods": ["+13% to Cold and Chaos Resistances"]
+            },
+            "listing": { "indexed": "2026-12-22T00:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+        });
+        let sl_ring = parse_trade2_surface_entry(&minion_ring_json, 28.0, 250.0, "rg_minion_crit")
+            .expect("parse minion ring");
+        assert!(sl_ring.has_minion_ring_mod(), "Minion Crit Ring must enter Minion Ring stratum");
+        assert!(sl_ring.more_spell_dmg >= 120.0, "Minion Crit score extracted, got {}", sl_ring.more_spell_dmg);
+
+        let gold_amu_json = serde_json::json!({
+            "id": "ga1",
+            "item": {
+                "name": "Phoenix Medallion",
+                "baseType": "Gold Amulet",
+                "ilvl": 80,
+                "corrupted": false,
+                "implicitMods": ["13% increased Rarity of Items found"],
+                "explicitMods": [
+                    "18% increased Rarity of Items found",
+                    "+42 to Spirit",
+                    "+38% to Fire Resistance",
+                    "11% increased Rarity of Items found",
+                    "+20% to Chaos Resistance"
+                ]
+            },
+            "listing": { "indexed": "2026-12-22T00:00:00Z", "price": { "amount": 4.0, "currency": "divine" } }
+        });
+        let sl_amu = parse_trade2_surface_entry(&gold_amu_json, 28.0, 250.0, "a_gold_rarity_spirit")
+            .expect("parse gold rarity amulet");
+        assert_eq!(sl_amu.rarity, 42.0, "Gold Amulet implicit + P + S = 42% Rarity");
+        assert_eq!(sl_amu.spirit, 42.0);
+        assert_eq!(sl_amu.chaos_res, 20.0);
+
+        // 3. Stale pre-warm surface (ONLY 1-ex spirit45 / bl_i82_base / cheap resist rings) MUST
+        //    return `None` (clean GBDT fallback) instead of crushing our 4 real items to 0.00d / 0.17d!
+        let pdb = poe2_craft_solver::Poe2Db::default();
+        let phoenix_txt = concat!(
+            "Item Class: Amulets\nRarity: Rare\nPhoenix Medallion\nGold Amulet\n--------\n",
+            "Item Level: 80\n--------\n",
+            "{ Implicit Modifier }\n13(12-20)% increased Rarity of Items found\n--------\n",
+            "{ Prefix Modifier \"Hoarder's\" (Tier: 1) }\n18(16-19)% increased Rarity of Items found\n",
+            "{ Prefix Modifier \"Girded\" (Tier: 2) }\n39(39-44)% increased Armour\n",
+            "{ Prefix Modifier \"Viscountess'\" (Tier: 3) }\n+42(38-42) to Spirit\n",
+            "{ Suffix Modifier \"of Magma\" (Tier: 2) }\n+38(36-40)% to Fire Resistance\n",
+            "{ Suffix Modifier \"of Raiding\" (Tier: 2) }\n11(11-14)% increased Rarity of Items found\n",
+            "{ Suffix Modifier \"of Exile\" (Tier: 2) }\n+20(20-23)% to Chaos Resistance\n",
+        );
+        let anarchy_txt = concat!(
+            "Item Class: Belts\nRarity: Rare\nAnarchy Lock\nWide Belt\n--------\n",
+            "Item Level: 80\n--------\n",
+            "{ Implicit Modifier }\n28(20-30)% increased Flask Charges gained\n",
+            "{ Implicit Modifier — Charm }\nHas 2(1-2) Charm Slots\n--------\n",
+            "{ Prefix Modifier \"Renewing\" (Tier: 4) }\n22(17-22)% increased Flask Life Recovery rate\n",
+            "{ Prefix Modifier \"Cerulean\" (Tier: 5) }\n+63(55-64) to maximum Mana\n",
+            "{ Prefix Modifier \"Bolstering\" (Tier: 1) }\nMinions have 24(23-26)% increased maximum Life\n",
+            "{ Suffix Modifier \"of Ceremony\" (Tier: 1) }\nOffering Skills have 40(36-45)% increased Duration\n",
+            "{ Suffix Modifier \"of Storming\" (Tier: 1) }\nMinions have 19(17-20)% increased Area of Effect\n",
+            "{ Crafted Suffix Modifier \"of Ravaging\" (Tier: 1) }\nMinions' Strikes have Melee Splash — Unscalable Value\n",
+        );
+        let miracle_txt = concat!(
+            "Item Class: Rings\nRarity: Rare\nMiracle Gyre\nPrismatic Ring\n--------\n",
+            "Quality (Minion Modifiers): +20% (augmented)\n--------\nItem Level: 79\n--------\n",
+            "{ Implicit Modifier }\n+10(7-10)% to all Elemental Resistances\n--------\n",
+            "{ Prefix Modifier \"Mazarine\" (Tier: 3) }\n+131(125-149) to maximum Mana\n",
+            "{ Prefix Modifier \"Stalwart\" (Tier: 5) }\n+58(40-59) to maximum Life\n",
+            "{ Prefix Modifier \"Polar\" (Tier: 2) }\nAdds 16(16-20) to 25(25-31) Cold damage to Attacks\n",
+            "{ Suffix Modifier \"of Puncturing\" (Tier: 1) }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+            "{ Suffix Modifier \"of Devastation\" (Tier: 1) }\nMinions have 21(21-25)% increased Critical Damage Bonus\n",
+            "{ Desecrated Suffix Modifier \"of Kurgal\" (Tier: 1) }\n+13(13-17)% to Cold and Chaos Resistances\n",
+        );
+        let loath_txt = concat!(
+            "Item Class: Rings\nRarity: Rare\nLoath Turn\nGold Ring\n--------\n",
+            "Quality (Minion Modifiers): +18% (augmented)\n--------\nItem Level: 78\n--------\n",
+            "{ Implicit Modifier }\n12(6-15)% increased Rarity of Items found\n--------\n",
+            "{ Prefix Modifier \"Hoarder's\" (Tier: 1) }\n18(16-19)% increased Rarity of Items found\n",
+            "{ Prefix Modifier \"Tempered\" (Tier: 2) }\nAdds 15(10-15) to 19(18-26) Physical Damage to Attacks\n",
+            "{ Prefix Modifier \"Chalybeous\" (Tier: 4) }\n+107(105-124) to maximum Mana\n",
+            "{ Suffix Modifier \"of Adaptation\" (Tier: 1) }\nMinions have +25(23-25)% to all Elemental Resistances\n",
+            "{ Suffix Modifier \"of Devastation\" (Tier: 1) }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+            "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) }\n+17(13-17)% to Lightning and Chaos Resistances\n",
+        );
+
+        let (st_ph, meta_ph) =
+            poe2_craft_solver::state_from_parsed(&poe2_craft_solver::parse_poe2_item(phoenix_txt, &pdb).unwrap());
+        let (st_an, meta_an) =
+            poe2_craft_solver::state_from_parsed(&poe2_craft_solver::parse_poe2_item(anarchy_txt, &pdb).unwrap());
+        let (st_mi, meta_mi) =
+            poe2_craft_solver::state_from_parsed(&poe2_craft_solver::parse_poe2_item(miracle_txt, &pdb).unwrap());
+        let (st_lo, meta_lo) =
+            poe2_craft_solver::state_from_parsed(&poe2_craft_solver::parse_poe2_item(loath_txt, &pdb).unwrap());
+
+        let stale_amu = LiveSurfaceValuator::from_listings(
+            "Amulet",
+            (0..5)
+                .map(|i| SurfaceListing {
+                    id: format!("sp{i}"),
+                    name: "Junk Spirit".into(),
+                    base_type: "Solar Amulet".into(),
+                    ilvl: 80,
+                    sockets: 0,
+                    ms: 0,
+                    has_horror: false,
+                    has_cbf: false,
+                    has_chill_imm: false,
+                    has_cb_imm: false,
+                    has_grenade: false,
+                    listed_es: 0.0,
+                    proj_es: 45.0,
+                    ele_res: 20.0,
+                    chaos_res: 0.0,
+                    int_attr: 0.0,
+                    rarity: 0.0,
+                    minion_skills: 0,
+                    spell_skills: 0,
+                    melee_skills: 0,
+                    proj_skills: 0,
+                    cast_speed: 0.0,
+                    atk_speed: 0.0,
+                    es_recharge: 0.0,
+                    crit_score: 0.0,
+                    more_spell_dmg: 0.0,
+                    flat_atk_dmg: 0.0,
+                    spirit: 45.0,
+                    quality: 0,
+                    eff_res_score: 20.0,
+                    fractured: false,
+                    crafted: false,
+                    desecrated: false,
+                    corrupted: false,
+                    price_amount: 1.0,
+                    price_currency: "exalted".into(),
+                    price_div: 0.003,
+                    price_label: "1ex".into(),
+                    indexed_utc: String::new(),
+                    key_stats: "+45 Spirit".into(),
+                    source_query: "a_spirit45".into(),
+                })
+                .collect(),
+        );
+        assert_eq!(
+            stale_amu.eval_state_checked(&st_ph, &meta_ph),
+            None,
+            "Phoenix Medallion (42% Rarity + 42 Spirit) must return None on stale 1-ex spirit45 surface (never 0.00d!)"
+        );
+
+        let stale_belt = LiveSurfaceValuator::from_listings(
+            "Belt",
+            (0..5)
+                .map(|i| SurfaceListing {
+                    id: format!("bl{i}"),
+                    name: "White Base".into(),
+                    base_type: "Wide Belt".into(),
+                    ilvl: 82,
+                    sockets: 0,
+                    ms: 0,
+                    has_horror: false,
+                    has_cbf: false,
+                    has_chill_imm: false,
+                    has_cb_imm: false,
+                    has_grenade: false,
+                    listed_es: 0.0,
+                    proj_es: 80.0,
+                    ele_res: 0.0,
+                    chaos_res: 0.0,
+                    int_attr: 0.0,
+                    rarity: 0.0,
+                    minion_skills: 0,
+                    spell_skills: 0,
+                    melee_skills: 0,
+                    proj_skills: 0,
+                    cast_speed: 0.0,
+                    atk_speed: 0.0,
+                    es_recharge: 0.0,
+                    crit_score: 0.0,
+                    more_spell_dmg: 0.0,
+                    flat_atk_dmg: 0.0,
+                    spirit: 0.0,
+                    quality: 0,
+                    eff_res_score: 0.0,
+                    fractured: false,
+                    crafted: false,
+                    desecrated: false,
+                    corrupted: false,
+                    price_amount: 1.0,
+                    price_currency: "exalted".into(),
+                    price_div: 0.003,
+                    price_label: "1ex".into(),
+                    indexed_utc: String::new(),
+                    key_stats: "Wide Belt".into(),
+                    source_query: "bl_i82_base".into(),
+                })
+                .collect(),
+        );
+        assert_eq!(
+            stale_belt.eval_state_checked(&st_an, &meta_an),
+            None,
+            "Anarchy Lock (Minion Belt) must return None on stale non-minion belt surface (never 0.00d!)"
+        );
+
+        let stale_ring = LiveSurfaceValuator::from_listings(
+            "Ring",
+            (0..5)
+                .map(|i| SurfaceListing {
+                    id: format!("rg{i}"),
+                    name: "Res Ring".into(),
+                    base_type: "Gold Ring".into(),
+                    ilvl: 79,
+                    sockets: 0,
+                    ms: 0,
+                    has_horror: false,
+                    has_cbf: false,
+                    has_chill_imm: false,
+                    has_cb_imm: false,
+                    has_grenade: false,
+                    listed_es: 0.0,
+                    proj_es: 50.0,
+                    ele_res: 90.0,
+                    chaos_res: 18.0,
+                    int_attr: 0.0,
+                    rarity: 0.0,
+                    minion_skills: 0,
+                    spell_skills: 0,
+                    melee_skills: 0,
+                    proj_skills: 0,
+                    cast_speed: 0.0,
+                    atk_speed: 0.0,
+                    es_recharge: 0.0,
+                    crit_score: 0.0,
+                    more_spell_dmg: 0.0,
+                    flat_atk_dmg: 0.0,
+                    spirit: 0.0,
+                    quality: 0,
+                    eff_res_score: 123.0,
+                    fractured: false,
+                    crafted: false,
+                    desecrated: false,
+                    corrupted: false,
+                    price_amount: 10.0,
+                    price_currency: "chaos".into(),
+                    price_div: 0.35,
+                    price_label: "10c".into(),
+                    indexed_utc: String::new(),
+                    key_stats: "+90% Ele Res +18% Chaos".into(),
+                    source_query: "rg_res_chaos".into(),
+                })
+                .collect(),
+        );
+        assert_eq!(
+            stale_ring.eval_state_checked(&st_mi, &meta_mi),
+            None,
+            "Miracle Gyre (Minion Crit Ring) must return None on stale non-minion ring surface (never 0.17d!)"
+        );
+        assert_eq!(
+            stale_ring.eval_state_checked(&st_lo, &meta_lo),
+            None,
+            "Loath Turn (Minion Res+Crit Gold Ring) must return None on stale non-minion ring surface (never 0.23d!)"
+        );
+
+        // 4. Once warmed with the new archetype queries, each slot prices accurately off live comps!
+        let warm_amu = LiveSurfaceValuator::from_listings(
+            "Amulet",
+            (0..4)
+                .map(|i| {
+                    let mut l = sl_amu.clone();
+                    l.id = format!("ga{i}");
+                    l.price_div = 3.0 + (i as f64) * 0.5;
+                    l
+                })
+                .collect(),
+        );
+        let (_, ph_fair) = warm_amu
+            .eval_state_checked(&st_ph, &meta_ph)
+            .expect("Phoenix Medallion prices cleanly on warmed Gold Rarity+Spirit surface");
+        assert!(ph_fair >= 2.5, "Phoenix Medallion fair={ph_fair}d");
+
+        let warm_belt = LiveSurfaceValuator::from_listings(
+            "Belt",
+            (0..4)
+                .map(|i| {
+                    let mut l = sl_belt.clone();
+                    l.id = format!("mb{i}");
+                    l.price_div = 1.5 + (i as f64) * 0.3;
+                    l
+                })
+                .collect(),
+        );
+        let (_, an_fair) = warm_belt
+            .eval_state_checked(&st_an, &meta_an)
+            .expect("Anarchy Lock prices cleanly on warmed Minion Belt surface");
+        assert!(an_fair >= 1.2, "Anarchy Lock fair={an_fair}d");
+
+        let warm_ring = LiveSurfaceValuator::from_listings(
+            "Ring",
+            (0..4)
+                .map(|i| {
+                    let mut l = sl_ring.clone();
+                    l.id = format!("mr{i}");
+                    l.price_div = 4.0 + (i as f64) * 0.5;
+                    l
+                })
+                .collect(),
+        );
+        let (_, mi_fair) = warm_ring
+            .eval_state_checked(&st_mi, &meta_mi)
+            .expect("Miracle Gyre prices cleanly on warmed Minion Crit Ring surface");
+        assert!(mi_fair >= 3.0, "Miracle Gyre fair={mi_fair}d");
     }
 }
