@@ -67,6 +67,7 @@ pub struct OverlayEngine {
     pub rumour_book: RumourBook,
     pub waystones: WaystoneCatalog,
     pub tablets: TabletCatalog,
+    pub biomes: crate::waystones::BiomeCatalog,
     pub client_log: Option<ClientLogTailer>,
     pub base_state_dir: PathBuf,
     pub state_path: PathBuf,
@@ -229,7 +230,10 @@ impl OverlayEngine {
         if state.league.is_empty() {
             state.league = league.clone();
         }
+        let biomes = crate::waystones::BiomeCatalog::load(data.join("waystones").join("biomes.json"))
+            .unwrap_or_default();
         let mut run_tracker = MapRunTracker::new(&runs_path, league.clone());
+        run_tracker.set_biome_lookup(biomes.clone(), settings.atlas_biome_bridges.clone());
         if let Some(ref csv_p) = settings.farming_csv_path
             && !csv_p.trim().is_empty()
         {
@@ -266,6 +270,7 @@ impl OverlayEngine {
             rumour_book: RumourBook::default(),
             waystones,
             tablets,
+            biomes,
             client_log,
             base_state_dir,
             state_path,
@@ -338,6 +343,8 @@ impl OverlayEngine {
         }
         self.state = state;
         self.run_tracker = MapRunTracker::new(&self.runs_path, new_league.clone());
+        self.run_tracker
+            .set_biome_lookup(self.biomes.clone(), self.settings.atlas_biome_bridges.clone());
         if let Some(ref csv_p) = self.settings.farming_csv_path
             && !csv_p.trim().is_empty()
         {
@@ -866,10 +873,25 @@ impl OverlayEngine {
                 if let Some(overlay) = parsed {
                     let updated = self.run_tracker.capture_map_overlay(overlay);
                     if let Some(best) = self.run_tracker.active_map_overlay() {
-                        let toast = if updated {
-                            best.hud_summary()
+                        let area_id = self
+                            .run_tracker
+                            .active_map_identity()
+                            .map(|(a, _)| a)
+                            .unwrap_or("");
+                        let bio = self.run_tracker.resolve_biomes(
+                            area_id,
+                            best.map_name.as_deref(),
+                            Some(best),
+                        );
+                        let bio_tag = if bio.is_empty() {
+                            String::new()
                         } else {
-                            format!("Already Captured — {}", best.hud_summary())
+                            format!(" [{}]", bio.join(", "))
+                        };
+                        let toast = if updated {
+                            format!("{}{}", best.hud_summary(), bio_tag)
+                        } else {
+                            format!("Already Captured — {}{}", best.hud_summary(), bio_tag)
                         };
                         summary_lines.push(toast);
                     }

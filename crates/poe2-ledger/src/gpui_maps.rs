@@ -350,6 +350,11 @@ impl LedgerApp {
     fn render_run_drawer(&self, run: &poe2_core::state::MapRunRecord) -> Div {
         let mut ws_pills: Vec<AnyElement> = Vec::new();
         let mut ws_mods: Vec<String> = Vec::new();
+        for biome in &run.biomes {
+            ws_pills.push(
+                status_pill(biome, None, GREEN, 0x101c15, 0x264834).into_any_element(),
+            );
+        }
         if let Some(ref ov) = run.map_overlay {
             if let Some(r) = ov.rarity_inc_pct {
                 ws_pills.push(

@@ -1,0 +1,1662 @@
+{
+  "source": "https://poe2db.tw/us/Waystones (PoE2 1.0)",
+  "maps": [
+    {
+      "name": "Alpine Ridge",
+      "areaId": "MapAlpineRidge",
+      "biomes": [
+        "Mountain",
+        "Ezomyte City"
+      ]
+    },
+    {
+      "name": "Amphitheatre",
+      "areaId": "MapAmphitheatre",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Ancient Gateway",
+      "areaId": "MapUniqueReactor_02",
+      "biomes": []
+    },
+    {
+      "name": "Archives",
+      "areaId": "MapArchives",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Mountain",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Arid Plains",
+      "areaId": "MapAridPlains",
+      "biomes": [
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Ashlands",
+      "areaId": "MapAshlands",
+      "biomes": [
+        "Island",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Asylum",
+      "areaId": "MapAsylum",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp",
+        "Mountain",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Augury",
+      "areaId": "MapAugury",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Azmerian Ranges",
+      "areaId": "MapAzmerianRanges",
+      "biomes": [
+        "Forest",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Backwash",
+      "areaId": "MapBackwash",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Barren Atoll",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Barren Marsh",
+      "areaId": null,
+      "biomes": [
+        "Grass",
+        "Desert",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Bastille",
+      "areaId": "MapBastille",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Bazaar",
+      "areaId": "MapBazaar",
+      "biomes": [
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Bleached Shoals",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Bloodwood",
+      "areaId": "MapBloodwood",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Blooming Field",
+      "areaId": "MapBloomingField",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Bluff",
+      "areaId": "MapBluff",
+      "biomes": [
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Burial Bog",
+      "areaId": "MapBurialBog",
+      "biomes": [
+        "Swamp",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Cabaret",
+      "areaId": "MapCabaret",
+      "biomes": [
+        "Forest",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Caer Tarth",
+      "areaId": "MapUberBoss_Ritual",
+      "biomes": []
+    },
+    {
+      "name": "Caldera",
+      "areaId": "MapCaldera",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island"
+      ]
+    },
+    {
+      "name": "Canal Hideout",
+      "areaId": "MapHideoutCanal_Claimable",
+      "biomes": [
+        "Grass"
+      ]
+    },
+    {
+      "name": "Canyon",
+      "areaId": "MapCanyon",
+      "biomes": [
+        "Mountain",
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Castaway",
+      "areaId": "MapUniqueCastaway",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Catacombs",
+      "areaId": "MapCatacombs",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp",
+        "Mountain",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Cenotes",
+      "areaId": "MapCenotes",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Channel",
+      "areaId": "MapChannel",
+      "biomes": [
+        "Desert",
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Chasm",
+      "areaId": "MapChasm",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Chateau",
+      "areaId": "MapChateau",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Circuit",
+      "areaId": "MapCircuit",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Cliffside",
+      "areaId": "MapCliffside",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island"
+      ]
+    },
+    {
+      "name": "Cloister",
+      "areaId": "MapCloister",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Coastal Warcamp",
+      "areaId": null,
+      "biomes": [
+        "Water",
+        "Grass",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Colony",
+      "areaId": "MapBirdColony",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island"
+      ]
+    },
+    {
+      "name": "Commune of the Lost",
+      "areaId": null,
+      "biomes": [
+        "Grass",
+        "Desert",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Confluence",
+      "areaId": "MapSevenWaters",
+      "biomes": [
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Craggy Peninsula",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Creek",
+      "areaId": "MapCreek",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Crimson Shores",
+      "areaId": "MapCrimsonShores",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Crossing",
+      "areaId": "MapCrossing",
+      "biomes": [
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Crypt",
+      "areaId": "MapCrypt",
+      "biomes": [
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Decay",
+      "areaId": "MapDecay",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Defiled Village",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Deforestation",
+      "areaId": "MapDeforestation",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Derelict Mansion",
+      "areaId": "MapDerelictMansion",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Desert Forum",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Deserted",
+      "areaId": "MapKingdomsEdge",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Digsite",
+      "areaId": "MapExcavation",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Docks",
+      "areaId": "MapDocks",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Domes",
+      "areaId": "MapDomes",
+      "biomes": [
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Domicile",
+      "areaId": "MapDomicile",
+      "biomes": [
+        "Island",
+        "Forest"
+      ]
+    },
+    {
+      "name": "Dried Cistern",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Eastern Enigma Chamber",
+      "areaId": "MapUberBoss_StoneCitadel_Quest",
+      "biomes": [
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Eastern Gateway",
+      "areaId": "MapUniqueReactor_03",
+      "biomes": []
+    },
+    {
+      "name": "Epitaph",
+      "areaId": "MapEpitaph",
+      "biomes": [
+        "Forest",
+        "Mountain",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Estate Hideout",
+      "areaId": "MapHideoutEstate_Claimable",
+      "biomes": [
+        "Island",
+        "Forest"
+      ]
+    },
+    {
+      "name": "Exhumed Ruins",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Farmlands Hideout",
+      "areaId": "MapHideoutFarmlands_Claimable",
+      "biomes": [
+        "Grass"
+      ]
+    },
+    {
+      "name": "Felled Hideout",
+      "areaId": "MapHideoutFelled_Claimable",
+      "biomes": [
+        "Island",
+        "Forest"
+      ]
+    },
+    {
+      "name": "Flotsam",
+      "areaId": "MapFlotsam",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island",
+        "Forest",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Forge",
+      "areaId": "MapForge",
+      "biomes": [
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Fortified Penitentiary",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Fortress",
+      "areaId": "MapFortress",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Frenzied Village",
+      "areaId": null,
+      "biomes": [
+        "Water",
+        "Grass",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Frigid Bluffs",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Frozen Falls",
+      "areaId": "MapFrozenFalls",
+      "biomes": [
+        "Island",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Gemling Sanctum",
+      "areaId": null,
+      "biomes": [
+        "Grass"
+      ]
+    },
+    {
+      "name": "Ghetto",
+      "areaId": "MapGhetto",
+      "biomes": [
+        "Island",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Grazed Prairie",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Greenhouse",
+      "areaId": "MapGreenhouse",
+      "biomes": [
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Grimhaven",
+      "areaId": "MapGrimhaven",
+      "biomes": [
+        "Ezomyte City",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Guarded Manse",
+      "areaId": null,
+      "biomes": [
+        "Grass"
+      ]
+    },
+    {
+      "name": "Guidance on the Peaks",
+      "areaId": "MapUniqueMerchant05",
+      "biomes": [
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Headland",
+      "areaId": "MapHeadland",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Desert",
+        "Faridun City",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Hidden Grotto",
+      "areaId": "MapHiddenGrotto",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Hilda's Campsite",
+      "areaId": "Map_HildaCampsite",
+      "biomes": [
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Hive",
+      "areaId": "MapHive",
+      "biomes": [
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Hive Colony",
+      "areaId": null,
+      "biomes": [
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Hive Fortress",
+      "areaId": null,
+      "biomes": [
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Hostage Encampment",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Hushed Sanctuary",
+      "areaId": "MapUniqueMerchant06",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Ice Cave",
+      "areaId": "MapIceCave",
+      "biomes": [
+        "Island",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Impenetrable Fortress",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Inferno",
+      "areaId": "MapInferno",
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Jado's Campsite",
+      "areaId": "MapUniqueMerchant01_Oasis",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Lazarin Castle",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Limestone Hideout",
+      "areaId": "MapHideoutLimestone_Claimable",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Lofty Summit",
+      "areaId": "MapLoftySummit",
+      "biomes": [
+        "Island",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Lost Towers",
+      "areaId": "MapLostTowers",
+      "biomes": [
+        "Island",
+        "Forest"
+      ]
+    },
+    {
+      "name": "Lush Isle",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Marrow",
+      "areaId": "MapMarrow",
+      "biomes": [
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Mausoleum",
+      "areaId": "MapMausoleum",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Merchant's Campsite",
+      "areaId": "MapUniqueMerchant01_Chimeral",
+      "biomes": [
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Merciless Tribe",
+      "areaId": null,
+      "biomes": [
+        "Grass",
+        "Desert",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Mesa",
+      "areaId": "MapMesa",
+      "biomes": [
+        "Desert",
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Mezzanine",
+      "areaId": "MapMezzanine",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Mineshaft",
+      "areaId": "MapMineshaft",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Desert",
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Mire",
+      "areaId": "MapMire",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Molten Vault",
+      "areaId": "MapVaalFoundry",
+      "biomes": [
+        "Vaal City",
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Moment of Zen",
+      "areaId": "MapUniqueMerchant03_Beach",
+      "biomes": [
+        "Island"
+      ]
+    },
+    {
+      "name": "Moor of Fallen Skies",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Mortuary",
+      "areaId": "MapMortuary",
+      "biomes": [
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Morukoa Castle",
+      "areaId": null,
+      "biomes": [
+        "Grass"
+      ]
+    },
+    {
+      "name": "Mournful Cliffside",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Necromancer's Gathering",
+      "areaId": null,
+      "biomes": [
+        "Desert",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Necropolis",
+      "areaId": "MapNecropolis",
+      "biomes": [
+        "Forest",
+        "Ezomyte City",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Neglected Lighthouse",
+      "areaId": null,
+      "biomes": [
+        "Water",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Noble Necropolis",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Oasis",
+      "areaId": "MapOasis",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Obscure Island",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Ominous Altar",
+      "areaId": null,
+      "biomes": [
+        "Grass",
+        "Desert",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Orbala's Crossing",
+      "areaId": "MapOrbalasCrossing",
+      "biomes": [
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Ornate Chambers",
+      "areaId": "MapOrnateChambers",
+      "biomes": [
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Outlands",
+      "areaId": "MapOutlands",
+      "biomes": [
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "Outlaw Convoy",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Overgrown",
+      "areaId": "MapOvergrown",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Penitentiary",
+      "areaId": "MapPenitentiary",
+      "biomes": [
+        "Island",
+        "Ezomyte City",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Pit",
+      "areaId": "MapPit",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Desert",
+        "Faridun City",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Plantation",
+      "areaId": "MapPlantation",
+      "biomes": [
+        "Island",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Player Hideout",
+      "areaId": "Maps",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Mountain",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Plaza",
+      "areaId": "MapPlaza",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Port",
+      "areaId": "MapPort",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Precursor Tower",
+      "areaId": "MapPrecursorTower",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Prison Hideout",
+      "areaId": "MapHideoutPrison_Claimable",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Rathmire Castle",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Raucous Menagerie",
+      "areaId": null,
+      "biomes": [
+        "Water",
+        "Grass",
+        "Desert",
+        "Swamp",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Ravine",
+      "areaId": "MapRavine",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Razed Fields",
+      "areaId": "MapRazedFields",
+      "biomes": [
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Recruitment Outpost",
+      "areaId": null,
+      "biomes": [
+        "Water",
+        "Forest",
+        "Swamp",
+        "Mountain",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Reservoir",
+      "areaId": "MapReservoir",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Riverhold",
+      "areaId": "MapRiverhold",
+      "biomes": [
+        "Forest",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Riverside",
+      "areaId": "MapRiverside",
+      "biomes": [
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Rockpools",
+      "areaId": "MapRockpools",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island"
+      ]
+    },
+    {
+      "name": "Rugosa",
+      "areaId": "MapRugosa",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Ruins of Kingsmarch",
+      "areaId": "MapUberBoss_FallenStar",
+      "biomes": []
+    },
+    {
+      "name": "Rupture",
+      "areaId": "MapRupture",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Rustbowl",
+      "areaId": "MapRustbowl",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Sacred Reservoir",
+      "areaId": "MapCavernCity",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Sanctuary",
+      "areaId": "MapSanctuary",
+      "biomes": [
+        "Island",
+        "Desert"
+      ]
+    },
+    {
+      "name": "Sandspit",
+      "areaId": "MapSandspit",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Savannah",
+      "areaId": "MapSavanna",
+      "biomes": [
+        "Island",
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Scorched Cay",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Sealed Vault",
+      "areaId": "MapVaalVault",
+      "biomes": [
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Secluded Temple",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Seepage",
+      "areaId": "MapSeepage",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Septic",
+      "areaId": "MapSeptic",
+      "biomes": [
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Serpent Territory",
+      "areaId": null,
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Shrine Hideout",
+      "areaId": "MapHideoutShrine_Claimable",
+      "biomes": [
+        "Desert"
+      ]
+    },
+    {
+      "name": "Simulacrum of Delusion",
+      "areaId": null,
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Sinkhole",
+      "areaId": "MapSinkhole",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Sinking Spire",
+      "areaId": "MapSwampTower",
+      "biomes": [
+        "Swamp",
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Sinter Rift",
+      "areaId": "MapSinterRift",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Site of the Chosen",
+      "areaId": "MapUniqueReactor_04",
+      "biomes": []
+    },
+    {
+      "name": "Slash",
+      "areaId": "MapSlash",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Slick",
+      "areaId": "MapSlick",
+      "biomes": [
+        "Desert",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Sloughed Gully",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Snowfall",
+      "areaId": "MapSnowfall",
+      "biomes": [
+        "Island",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Spider Woods",
+      "areaId": "MapSpiderWoods",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Sprawling Jungle",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Spring",
+      "areaId": "MapSpring_",
+      "biomes": [
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Stagnant Basin",
+      "areaId": null,
+      "biomes": [
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Steaming Springs",
+      "areaId": "MapSteamingSprings",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Steppe",
+      "areaId": "MapSteppe",
+      "biomes": [
+        "Island",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Stronghold",
+      "areaId": "MapStronghold",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Sulphuric Caverns",
+      "areaId": "MapSulphuricCaverns",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Desert",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Sump",
+      "areaId": "MapSump",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Sun Temple",
+      "areaId": "MapSunTemple",
+      "biomes": [
+        "Swamp",
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Swarm",
+      "areaId": "MapSwarm",
+      "biomes": [
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "The Assembly",
+      "areaId": "MapVaalFactory",
+      "biomes": [
+        "Vaal City",
+        "Grass",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "The Burning Monolith",
+      "areaId": "MapUberBoss_Monolith",
+      "biomes": []
+    },
+    {
+      "name": "The Copper Citadel",
+      "areaId": "MapUberBoss_CopperCitadel",
+      "biomes": [
+        "Faridun City"
+      ]
+    },
+    {
+      "name": "The Ezomyte Megaliths",
+      "areaId": "MapUniqueMegalith",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Grass"
+      ]
+    },
+    {
+      "name": "The Fractured Lake",
+      "areaId": "MapUniqueLake",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "The Iron Citadel",
+      "areaId": "MapUberBoss_IronCitadel",
+      "biomes": [
+        "Ezomyte City"
+      ]
+    },
+    {
+      "name": "The Jade Isles",
+      "areaId": "MapUberBoss_JadeCitadel",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "The Matriarch Halls",
+      "areaId": "MapMothersoul_Female",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "The Monument",
+      "areaId": "MapMonument",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Grass"
+      ]
+    },
+    {
+      "name": "The Origin Tower",
+      "areaId": "MapUberBoss_Divinity",
+      "biomes": []
+    },
+    {
+      "name": "The Patriarch Halls",
+      "areaId": "MapMothersoul_Male",
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "The Reliquary Vault",
+      "areaId": "MapVoidReliquary",
+      "biomes": []
+    },
+    {
+      "name": "The Silent Cave",
+      "areaId": "MapUniqueSelenite",
+      "biomes": [
+        "Island",
+        "Mountain",
+        "Desert"
+      ]
+    },
+    {
+      "name": "The Stone Citadel",
+      "areaId": "MapUberBoss_StoneCitadel",
+      "biomes": [
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "The Viridian Wildwood",
+      "areaId": "MapUniqueWildwood",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "The Withered Willow",
+      "areaId": "MapUberBoss_Delirium",
+      "biomes": []
+    },
+    {
+      "name": "The Ziggurat Refuge",
+      "areaId": null,
+      "biomes": [
+        "Forest",
+        "Swamp",
+        "Desert",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Treacherous Dig Site",
+      "areaId": null,
+      "biomes": [
+        "Desert",
+        "Mountain"
+      ]
+    },
+    {
+      "name": "Trenches",
+      "areaId": "MapTrenches",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Swamp"
+      ]
+    },
+    {
+      "name": "Untainted Paradise",
+      "areaId": "MapUniqueUntaintedParadise",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Vaal City",
+      "areaId": "MapVaalCity",
+      "biomes": [
+        "Swamp",
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Vaal Village",
+      "areaId": "MapVaalVillage",
+      "biomes": [
+        "Swamp",
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Vaults of Kamasa",
+      "areaId": "MapUniqueVault",
+      "biomes": [
+        "Vaal City"
+      ]
+    },
+    {
+      "name": "Vulnerable Colony",
+      "areaId": null,
+      "biomes": [
+        "Forest"
+      ]
+    },
+    {
+      "name": "Wayward Isle",
+      "areaId": "MapWaywardIsle",
+      "biomes": [
+        "Water",
+        "Ocean"
+      ]
+    },
+    {
+      "name": "Western Enigma Chamber",
+      "areaId": "MapUberBoss_IronCitadel_Quest",
+      "biomes": [
+        "Ezomyte City"
+      ]
+    },
+    {
+      "name": "Western Gateway",
+      "areaId": "MapUniqueReactor_01",
+      "biomes": []
+    },
+    {
+      "name": "Wetlands",
+      "areaId": "MapWetlands",
+      "biomes": [
+        "Island",
+        "Swamp",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Wharf",
+      "areaId": "MapWharf",
+      "biomes": [
+        "Water",
+        "Ocean",
+        "Island",
+        "Grass"
+      ]
+    },
+    {
+      "name": "Willow",
+      "areaId": "MapWillow",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    },
+    {
+      "name": "Woodland",
+      "areaId": "MapWoodland",
+      "biomes": [
+        "Island",
+        "Forest",
+        "Breach Stronghold"
+      ]
+    }
+  ]
+}

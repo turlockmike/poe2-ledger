@@ -6,7 +6,9 @@ use crate::client_log::{AreaEvent, LogEvent};
 use crate::market::{PriceBook, atomic_write_json};
 use crate::occluder::BagSnapshot;
 use crate::stash::StashSlot;
-use crate::waystones::{MapOverlayReading, TabletReading, WaystoneReading};
+use crate::waystones::{
+    AtlasBiomeBridges, BiomeCatalog, MapOverlayReading, TabletReading, WaystoneReading,
+};
 use crate::models::PriceTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -328,6 +330,8 @@ pub struct MapRunRecord {
     pub tablets: Vec<TabletReading>,
     #[serde(default)]
     pub map_overlay: Option<MapOverlayReading>,
+    #[serde(default)]
+    pub biomes: Vec<String>,
     pub loot_delta: Vec<LootDeltaItem>,
     pub gross_div: f64,
     pub cost_div: f64,
@@ -353,6 +357,8 @@ struct FinalizedRunState {
 pub struct MapRunTracker {
     runs_path: PathBuf,
     csv_export_path: Option<PathBuf>,
+    biomes: BiomeCatalog,
+    biome_bridges: AtlasBiomeBridges,
     league: String,
     active_area: Option<AreaEvent>,
     active_map_overlay: Option<MapOverlayReading>,
@@ -378,6 +384,8 @@ impl MapRunTracker {
         Self {
             runs_path,
             csv_export_path: None,
+            biomes: BiomeCatalog::default(),
+            biome_bridges: AtlasBiomeBridges::default(),
             league,
             active_area: None,
             active_map_overlay: None,
@@ -400,6 +408,23 @@ impl MapRunTracker {
     /// completed map run alongside `<league_dir>/farming_runs.csv`.
     pub fn set_csv_export_path(&mut self, path: Option<PathBuf>) {
         self.csv_export_path = path;
+    }
+
+    /// Configure the PoE2 1.0 `Map -> Biomes` catalog and optional Atlas cross-biome bridges.
+    pub fn set_biome_lookup(&mut self, catalog: BiomeCatalog, bridges: AtlasBiomeBridges) {
+        self.biomes = catalog;
+        self.biome_bridges = bridges;
+    }
+
+    /// Resolve the biomes for an area using the loaded catalog + bridges.
+    pub fn resolve_biomes(
+        &self,
+        area_id: &str,
+        display_name: Option<&str>,
+        overlay: Option<&MapOverlayReading>,
+    ) -> Vec<String> {
+        self.biomes
+            .resolve(area_id, display_name, overlay, &self.biome_bridges)
     }
 
     /// Attach an in-map top-right `Tab` overlay OCR snapshot to the currently active map run.
@@ -699,6 +724,13 @@ impl MapRunTracker {
             .unwrap_or_else(|| format!("{}-{}", active.seed, active.timestamp.timestamp()));
         self.committed_portal_loot.clear();
 
+        let biomes = self.biomes.resolve(
+            &active.area_name,
+            map_overlay.as_ref().and_then(|o| o.map_name.as_deref()),
+            map_overlay.as_ref(),
+            &self.biome_bridges,
+        );
+
         let rec = MapRunRecord {
             run_id: run_id.clone(),
             league: self.league.clone(),
@@ -712,6 +744,7 @@ impl MapRunTracker {
             waystone,
             tablets,
             map_overlay: map_overlay.clone(),
+            biomes,
             loot_delta,
             gross_div,
             cost_div,
@@ -801,7 +834,7 @@ fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub const FARMING_CSV_HEADER: &str = "run_id,timestamp,map_name,area_level,mechanics,rarity_inc_pct,rarity_more_pct,pack_size_inc_pct,pack_size_more_pct,rare_monsters_inc_pct,magic_rare_more_pct,monster_rarity_inc_pct,rare_mods_inc_pct,rare_mods_more_pct,effectiveness_more_pct,waystones_more_pct,cost_div,raw_divines,raw_exalts,raw_chaos,notable_drops,est_gross_ex,est_gross_div,est_net_div,duration_min,div_per_hr,map_mods_summary,notes";
+pub const FARMING_CSV_HEADER: &str = "run_id,timestamp,map_name,area_level,biomes,mechanics,rarity_inc_pct,rarity_more_pct,pack_size_inc_pct,pack_size_more_pct,rare_monsters_inc_pct,magic_rare_more_pct,monster_rarity_inc_pct,rare_mods_inc_pct,rare_mods_more_pct,effectiveness_more_pct,waystones_more_pct,cost_div,raw_divines,raw_exalts,raw_chaos,notable_drops,est_gross_ex,est_gross_div,est_net_div,duration_min,div_per_hr,map_mods_summary,notes";
 
 fn csv_escape(s: &str) -> String {
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -823,6 +856,7 @@ fn format_run_csv_row(seq_id: usize, rec: &MapRunRecord, ex_per_div: f64) -> Str
     let area_level = ov
         .and_then(|o| o.area_level)
         .unwrap_or(rec.area_level);
+    let biomes = rec.biomes.join("; ");
     let mechanics = ov.map(|o| o.mechanics.join("; ")).unwrap_or_default();
 
     let raw_count = |needle: &str| -> i64 {
@@ -862,6 +896,7 @@ fn format_run_csv_row(seq_id: usize, rec: &MapRunRecord, ex_per_div: f64) -> Str
         rec.ended_at.to_rfc3339(),
         csv_escape(map_name),
         area_level.to_string(),
+        csv_escape(&biomes),
         csv_escape(&mechanics),
         opt_i32(ov.and_then(|o| o.rarity_inc_pct)),
         opt_i32(ov.and_then(|o| o.rarity_more_pct)),
@@ -1201,6 +1236,8 @@ pub struct Settings {
     /// Number of leftmost inventory bag columns (0..=11) to skip during bag loot scans
     /// (e.g., `1` when column 0 holds permanent mapping supplies like scrolls/orbs/omens).
     pub bag_skip_left_cols: usize,
+    /// Optional PoE2 1.0 Atlas cross-biome bridge passives (`Cultivate the Sea`, City histories).
+    pub atlas_biome_bridges: AtlasBiomeBridges,
     pub theme: HudTheme,
 }
 
@@ -1239,6 +1276,7 @@ impl Default for Settings {
             oauth_redirect_path: "/oauth/callback".into(),
             farming_csv_path: None,
             bag_skip_left_cols: 0,
+            atlas_biome_bridges: AtlasBiomeBridges::default(),
             theme: HudTheme::default(),
         }
     }

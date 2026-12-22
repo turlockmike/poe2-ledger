@@ -1277,9 +1277,9 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
         assert_eq!(lines.len(), 3, "expected header + 2 run rows in {:?}", csv_p);
         assert_eq!(lines[0], FARMING_CSV_HEADER);
         assert!(lines[1].starts_with("1,"));
-        assert!(lines[1].contains("Plantation,80,Delirium,49,41,"));
+        assert!(lines[1].contains("Plantation,80,,Delirium,49,41,"));
         assert!(lines[2].starts_with("2,"));
-        assert!(lines[2].contains("Savannah,80,"));
+        assert!(lines[2].contains("Savannah,80,,"));
     }
 
     // 8. Verify mid-map startup seeding allows capturing overlay + finalizing after app restart
@@ -1595,4 +1595,59 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
     assert!(csv_lines_2[2].starts_with("2,"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn biome_catalog_loads_poe2_1_0_maps_and_applies_bridges_and_mastered_domain() {
+    use poe2_core::waystones::{AtlasBiomeBridges, BiomeCatalog, MapOverlayReading};
+
+    let biomes_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("data")
+        .join("waystones")
+        .join("biomes.json");
+    let cat = BiomeCatalog::load(&biomes_path).expect("load data/waystones/biomes.json");
+    assert!(cat.len() >= 180, "expected >= 180 mapped PoE2 1.0 maps, got {}", cat.len());
+
+    let none = AtlasBiomeBridges::default();
+    assert_eq!(
+        cat.resolve("MapWaywardIsle", Some("Wayward Isle"), None, &none),
+        vec!["Water".to_string(), "Ocean".to_string()]
+    );
+    assert_eq!(
+        cat.resolve("MapPlantation", Some("Plantation"), None, &none),
+        vec![
+            "Island".to_string(),
+            "Grass".to_string(),
+            "Breach Stronghold".to_string()
+        ]
+    );
+    assert_eq!(
+        cat.resolve("MapUniqueMerchant05", Some("Guidance on the Peaks"), None, &none),
+        vec!["Mountain".to_string()]
+    );
+    assert_eq!(
+        cat.resolve("MapGreenhouse", None, None, &none),
+        vec!["Forest".to_string(), "Swamp".to_string()]
+    );
+
+    // Cultivate the Sea adds chosen biome to Ocean & Island maps
+    let bridges = AtlasBiomeBridges {
+        cultivate_the_sea: Some("Swamp".into()),
+        ..Default::default()
+    };
+    let with_sea = cat.resolve("MapWaywardIsle", None, None, &bridges);
+    assert!(with_sea.contains(&"Swamp".to_string()));
+
+    // Mastered Domain tablet line adds Water
+    let ov = MapOverlayReading {
+        raw_lines: vec!["Map also counts as a Water Map".into()],
+        ..Default::default()
+    };
+    let with_tablet = cat.resolve("MapUniqueMerchant05", None, Some(&ov), &none);
+    assert_eq!(
+        with_tablet,
+        vec!["Mountain".to_string(), "Water".to_string()]
+    );
 }

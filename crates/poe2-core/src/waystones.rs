@@ -429,6 +429,159 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
     }
 }
 
+// ----------------------------------------------------------------------------- BiomeCatalog
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AtlasBiomeBridges {
+    /// Expedition SubTree `Cultivate the Sea`: Ocean & Island maps also count as this biome.
+    pub cultivate_the_sea: Option<String>,
+    /// `History of the Faridun`: Faridun Cities also count as Desert or Mountain.
+    pub faridun_city: Option<String>,
+    /// `History of the Ezomytes`: Ezomyte Cities also count as Grass or Swamp.
+    pub ezomyte_city: Option<String>,
+    /// `History of the Vaal`: Vaal Cities also count as Forest or Water.
+    pub vaal_city: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BiomeMapEntry {
+    name: String,
+    #[serde(default)]
+    area_id: Option<String>,
+    #[serde(default)]
+    biomes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BiomeFile {
+    #[serde(default)]
+    maps: Vec<BiomeMapEntry>,
+}
+
+/// Lookup table mapping PoE2 1.0 Endgame maps (by `Client.txt` `area_id` or display name)
+/// to their native Atlas Biomes (`data/waystones/biomes.json`).
+#[derive(Debug, Clone, Default)]
+pub struct BiomeCatalog {
+    by_area_id: std::collections::HashMap<String, Vec<String>>,
+    by_name: std::collections::HashMap<String, Vec<String>>,
+}
+
+fn norm_map_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+impl BiomeCatalog {
+    pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        let file: BiomeFile = serde_json::from_str(&raw)?;
+        let mut by_area_id = std::collections::HashMap::with_capacity(file.maps.len());
+        let mut by_name = std::collections::HashMap::with_capacity(file.maps.len());
+        for m in file.maps {
+            if m.biomes.is_empty() {
+                continue;
+            }
+            if let Some(ref aid) = m.area_id {
+                let k = norm_map_key(aid);
+                if !k.is_empty() {
+                    by_area_id.entry(k).or_insert_with(|| m.biomes.clone());
+                }
+            }
+            let nk = norm_map_key(&m.name);
+            if !nk.is_empty() {
+                by_name.entry(nk).or_insert(m.biomes);
+            }
+        }
+        Ok(Self {
+            by_area_id,
+            by_name,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_name.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+
+    /// Resolve native + bridged biomes for a map given its `Client.txt` internal `area_id`,
+    /// optional OCR display `map_name`, optional `MapOverlayReading` (for tablet overrides like
+    /// `Mastered Domain`), and user-configured `AtlasBiomeBridges`.
+    pub fn resolve(
+        &self,
+        area_id: &str,
+        display_name: Option<&str>,
+        overlay: Option<&MapOverlayReading>,
+        bridges: &AtlasBiomeBridges,
+    ) -> Vec<String> {
+        let mut out = self
+            .by_area_id
+            .get(&norm_map_key(area_id))
+            .or_else(|| display_name.and_then(|n| self.by_name.get(&norm_map_key(n))))
+            .or_else(|| {
+                area_id
+                    .strip_prefix("Map")
+                    .and_then(|s| self.by_name.get(&norm_map_key(s)))
+            })
+            .cloned()
+            .unwrap_or_default();
+
+        fn push_unique(out: &mut Vec<String>, b: &str) {
+            let trimmed = b.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+
+        // Apply optional Atlas cross-biome bridge passives
+        let has_tag = |list: &[String], needle: &str| {
+            list.iter().any(|x| x.eq_ignore_ascii_case(needle))
+        };
+        if let Some(ref sea) = bridges.cultivate_the_sea
+            && (has_tag(&out, "Ocean") || has_tag(&out, "Island"))
+        {
+            push_unique(&mut out, sea);
+        }
+        if let Some(ref faridun) = bridges.faridun_city
+            && has_tag(&out, "Faridun City")
+        {
+            push_unique(&mut out, faridun);
+        }
+        if let Some(ref ezomyte) = bridges.ezomyte_city
+            && has_tag(&out, "Ezomyte City")
+        {
+            push_unique(&mut out, ezomyte);
+        }
+        if let Some(ref vaal) = bridges.vaal_city
+            && has_tag(&out, "Vaal City")
+        {
+            push_unique(&mut out, vaal);
+        }
+
+        // Tablet/overlay overrides like Mastered Domain ("Map also counts as a Water Map")
+        if let Some(ov) = overlay {
+            for line in &ov.raw_lines {
+                let low = line.to_ascii_lowercase();
+                if low.contains("counts as a ") && low.contains(" map") {
+                    for biome in ["Water", "Grass", "Forest", "Swamp", "Desert", "Mountain"] {
+                        if low.contains(&biome.to_ascii_lowercase()) {
+                            push_unique(&mut out, biome);
+                        }
+                    }
+                }
+            }
+        }
+
+        out
+    }
+}
+
 // ----------------------------------------------------------------------------- Fuzzy Keying & Levenshtein
 
 pub fn mod_key(line: &str) -> String {
