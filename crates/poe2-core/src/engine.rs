@@ -229,7 +229,12 @@ impl OverlayEngine {
         if state.league.is_empty() {
             state.league = league.clone();
         }
-        let run_tracker = MapRunTracker::new(&runs_path, league.clone());
+        let mut run_tracker = MapRunTracker::new(&runs_path, league.clone());
+        if let Some(ref csv_p) = settings.farming_csv_path
+            && !csv_p.trim().is_empty()
+        {
+            run_tracker.set_csv_export_path(Some(PathBuf::from(csv_p.trim())));
+        }
         let trades_path = poe2_merchant::paths::trades_path(&base_state_dir, &league);
         let trade_matcher = TradeWhisperMatcher::new((!league.trim().is_empty()).then_some(league.as_str()));
         let client_log = client_txt.map(ClientLogTailer::new);
@@ -332,6 +337,12 @@ impl OverlayEngine {
         }
         self.state = state;
         self.run_tracker = MapRunTracker::new(&self.runs_path, new_league.clone());
+        if let Some(ref csv_p) = self.settings.farming_csv_path
+            && !csv_p.trim().is_empty()
+        {
+            self.run_tracker
+                .set_csv_export_path(Some(PathBuf::from(csv_p.trim())));
+        }
         self.price_book = PriceBook::new(new_league.clone());
         self.stash_id.clear_slot_cache();
         self.last_scene = None;
@@ -837,6 +848,26 @@ impl OverlayEngine {
             self.last_stash_cache = None;
         }
 
+        // 1b. Strictly manual in-map scan (`~`): capture the top-right `Tab` map-mods overlay via OCR.
+        // Zero background polling — only runs when `manual_scan` is explicitly triggered by the user.
+        if manual_scan && self.is_in_map() && self.settings.auto_map_runs {
+            let _ = self.poll_client_log(None);
+            let overlay_x = ((frame.width as f64) * 0.56).round() as i32;
+            let overlay_w = (frame.width as i32 - overlay_x).max(1);
+            let overlay_h = ((frame.height as f64) * 0.78).round() as i32;
+            let rect = poe2_cv::Rect::new(overlay_x, 0, overlay_w, overlay_h).intersect(frame.bounds());
+            if !rect.is_empty() {
+                let crop = frame.crop(rect);
+                if let Ok(lines) = ocr.recognize_lines(&crop)
+                    && let Some(overlay) = crate::waystones::parse_map_overlay_lines(&lines)
+                {
+                    let toast = overlay.hud_summary();
+                    self.run_tracker.capture_map_overlay(overlay);
+                    summary_lines.push(toast);
+                }
+            }
+        }
+
         // 2. Inventory panel -> Waystone/Tablet tooltips + bag snapshot
         // - Completely skipped while inside a combat map (no Waystone staging or hideout bag diff).
         // - On an explicit manual scan (`~`), ALWAYS check inventory in the same single frame even
@@ -928,7 +959,18 @@ impl OverlayEngine {
                     .price_book
                     .by_name
                     .iter()
-                    .filter(|(_, p)| crate::market::EXCHANGE_TYPES.contains(&p.category.as_str()))
+                    .filter(|(n, p)| {
+                        let cat = p.category.as_str();
+                        let is_exchange = crate::market::EXCHANGE_TYPES.contains(&cat);
+                        let is_1x1_unique = matches!(
+                            cat,
+                            "UniqueTablets"
+                                | "PrecursorTablets"
+                                | "UniqueAccessories"
+                                | "UniqueJewels"
+                        ) && self.stash_id.is_1x1(n);
+                        is_exchange || is_1x1_unique
+                    })
                     .map(|(n, _)| n.clone())
                     .collect();
                 if !candidates.is_empty() {
@@ -940,6 +982,23 @@ impl OverlayEngine {
                         &candidates,
                     );
                     self.state.update_inventory(&bag, &self.price_book);
+                    if manual_scan && !bag.items.is_empty() {
+                        let bag_div: f64 = bag
+                            .items
+                            .iter()
+                            .map(|(n, &qty)| {
+                                self.price_book.find(n).map(|p| p.divine).unwrap_or(0.0)
+                                    * qty as f64
+                            })
+                            .sum();
+                        let total_qty: u32 = bag.items.values().sum();
+                        summary_lines.push(format!(
+                            "Bag: {:.2} div ({} items across {} kinds)",
+                            bag_div,
+                            total_qty,
+                            bag.items.len()
+                        ));
+                    }
                     if self.settings.auto_map_runs {
                         if let Some(run) =
                             self.run_tracker.on_hideout_bag(&bag, &self.price_book)

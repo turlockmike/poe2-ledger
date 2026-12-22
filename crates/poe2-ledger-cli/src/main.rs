@@ -88,6 +88,9 @@ enum Cmd {
         file: Option<PathBuf>,
         #[arg(long)]
         league: Option<String>,
+        /// Optional path to export runs as a farming CSV.
+        #[arg(long)]
+        csv: Option<PathBuf>,
     },
     /// Inspect `state.json` stash net worth summary.
     State {
@@ -330,7 +333,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Runs { file, league } => {
+        Cmd::Runs { file, league, csv } => {
             let p = file.unwrap_or_else(|| {
                 let lg = league.unwrap_or_else(|| {
                     Settings::load_with_backup(&state_dir.join("settings.json"))
@@ -347,6 +350,10 @@ fn main() -> Result<()> {
                 .filter(|l| !l.trim().is_empty())
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect();
+            if let Some(csv_out) = csv {
+                poe2_core::state::export_runs_csv(&csv_out, &runs, 0.0)?;
+                println!("Exported {} runs to {}", runs.len(), csv_out.display());
+            }
             let total_net: f64 = runs.iter().map(|r| r.net_div).sum();
             let total_s: f64 = runs.iter().map(|r| r.active_s).sum();
             let div_hr = if total_s > 0.0 {

@@ -757,6 +757,7 @@ struct PreparedArt {
 pub struct StashIdentifier {
     catalog_dir: PathBuf,
     image_paths: HashMap<String, PathBuf>,
+    item_dims: HashMap<String, (i32, i32)>,
     thumb_cache: HashMap<String, Vec<f32>>,
     art_cache: HashMap<(String, usize), PreparedArt>,
     slot_cache: HashMap<String, Option<String>>,
@@ -766,18 +767,29 @@ impl StashIdentifier {
     pub fn new(catalog: &Catalog, catalog_dir: impl AsRef<Path>) -> Self {
         let dir = catalog_dir.as_ref().to_path_buf();
         let mut image_paths = HashMap::new();
+        let mut item_dims = HashMap::new();
         for item in &catalog.items {
             image_paths
                 .entry(item.name_en.clone())
                 .or_insert_with(|| dir.join(&item.image));
+            item_dims
+                .entry(item.name_en.clone())
+                .or_insert((item.width, item.height));
         }
         Self {
             catalog_dir: dir,
             image_paths,
+            item_dims,
             thumb_cache: HashMap::new(),
             art_cache: HashMap::new(),
             slot_cache: HashMap::new(),
         }
+    }
+
+    pub fn is_1x1(&self, name: &str) -> bool {
+        self.item_dims
+            .get(name)
+            .is_some_and(|&(w, h)| w == 1 && h == 1)
     }
 
     pub fn catalog_dir(&self) -> &Path {
@@ -1056,12 +1068,34 @@ impl StashIdentifier {
                     })
                     .collect();
                 scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-                match scored.as_slice() {
-                    [(best_name, best), (_, second), ..] if *best >= 0.50 && best - second >= 0.20 => {
-                        Some(best_name.clone())
+                if let Some((best_name, best_score)) = scored.first() {
+                    let best_path = self.image_paths.get(best_name.as_str());
+                    // Compare only against candidates with a DIFFERENT icon image so tiered
+                    // currencies sharing identical artwork (Chaos/Greater/Perfect Chaos, Exalted,
+                    // Regal, Augmentation, Transmutation) never cancel each other out.
+                    let second_distinct = scored
+                        .iter()
+                        .skip(1)
+                        .find(|(n, _)| self.image_paths.get(n.as_str()) != best_path)
+                        .map(|(_, s)| *s)
+                        .unwrap_or(-1.0);
+                    let margin = *best_score - second_distinct;
+                    let accepted = (*best_score >= 0.50 && margin >= 0.12)
+                        || (*best_score >= 0.72 && margin >= 0.015)
+                        || (*best_score >= 0.80 && margin >= 0.005);
+                    if accepted {
+                        Some(disambiguate_tiered_currency(
+                            &slot_crop,
+                            best_name,
+                            best_path,
+                            &self.image_paths,
+                            candidates,
+                        ))
+                    } else {
+                        None
                     }
-                    [(best_name, best)] if *best >= 0.50 => Some(best_name.clone()),
-                    _ => None,
+                } else {
+                    None
                 }
             }
         };
@@ -1113,4 +1147,116 @@ fn slot_signature(frame_bgr: &ImageBgr, kind: &str, slot: &StashSlot) -> String 
         slot.name.as_deref().unwrap_or(""),
         hex
     )
+}
+
+/// Detect the bottom-right Roman numeral tier badge (`II` -> 2, `III` -> 3, base -> 1)
+/// drawn on PoE2 1.0 tiered currencies (`Greater ...` / `Perfect ...`).
+pub fn detect_tier_roman_badge(slot_bgr: &ImageBgr) -> u8 {
+    let w = slot_bgr.width;
+    let h = slot_bgr.height;
+    if w < 24 || h < 24 {
+        return 1;
+    }
+    let x0 = (w * 58) / 100;
+    let x1 = (w * 97) / 100;
+    let y0 = (h * 65) / 100;
+    let y1 = (h * 95) / 100;
+    let rw = x1.saturating_sub(x0);
+    let rh = y1.saturating_sub(y0);
+    if rw < 6 || rh < 6 {
+        return 1;
+    }
+
+    // Crisp low-saturation bright-white lettering pixels in BGR
+    let mut col_counts = vec![0usize; rw];
+    let mut col_min_y = vec![rh; rw];
+    let mut col_max_y = vec![0usize; rw];
+    for ry in 0..rh {
+        let y = y0 + ry;
+        let row_base = y * w * 3;
+        for rx in 0..rw {
+            let off = row_base + (x0 + rx) * 3;
+            let b = slot_bgr.data[off];
+            let g = slot_bgr.data[off + 1];
+            let r = slot_bgr.data[off + 2];
+            let mn = b.min(g).min(r);
+            let mx = b.max(g).max(r);
+            if mn >= 175 && mx - mn <= 55 {
+                col_counts[rx] += 1;
+                col_min_y[rx] = col_min_y[rx].min(ry);
+                col_max_y[rx] = col_max_y[rx].max(ry);
+            }
+        }
+    }
+
+    let min_col_px = ((rh as f64) * 0.30).ceil() as usize;
+    let min_vspan = ((rh as f64) * 0.45) as usize;
+    let max_bar_w = ((rw as f64) * 0.24).ceil().max(5.0) as usize;
+
+    let mut bars = 0u8;
+    let mut rx = 0usize;
+    while rx < rw {
+        if col_counts[rx] >= min_col_px {
+            let start = rx;
+            let mut min_y = rh;
+            let mut max_y = 0usize;
+            while rx < rw && col_counts[rx] >= min_col_px {
+                min_y = min_y.min(col_min_y[rx]);
+                max_y = max_y.max(col_max_y[rx]);
+                rx += 1;
+            }
+            let bar_w = rx - start;
+            let vspan = if max_y >= min_y { max_y - min_y + 1 } else { 0 };
+            if vspan >= min_vspan && bar_w <= max_bar_w {
+                bars = bars.saturating_add(1);
+            }
+        } else {
+            rx += 1;
+        }
+    }
+
+    match bars {
+        2 => 2,
+        3 => 3,
+        _ => 1,
+    }
+}
+
+/// If multiple candidates share the winning item's icon image (e.g. `Chaos Orb`,
+/// `Greater Chaos Orb`, `Perfect Chaos Orb`), resolve the exact tier from the slot's
+/// bottom-right Roman numeral badge (`II` = Greater, `III` = Perfect, none = base).
+fn disambiguate_tiered_currency(
+    slot_crop: &ImageBgr,
+    best_name: &str,
+    best_path: Option<&PathBuf>,
+    image_paths: &HashMap<String, PathBuf>,
+    candidates: &[String],
+) -> String {
+    let Some(bp) = best_path else {
+        return best_name.to_string();
+    };
+    let siblings: Vec<&String> = candidates
+        .iter()
+        .filter(|c| image_paths.get(c.as_str()) == Some(bp))
+        .collect();
+    if siblings.len() <= 1 {
+        return best_name.to_string();
+    }
+
+    let has_greater = siblings.iter().any(|s| s.starts_with("Greater "));
+    let has_perfect = siblings.iter().any(|s| s.starts_with("Perfect "));
+    if has_greater || has_perfect {
+        let tier = detect_tier_roman_badge(slot_crop);
+        let pick = match tier {
+            3 => siblings.iter().find(|s| s.starts_with("Perfect ")),
+            2 => siblings.iter().find(|s| s.starts_with("Greater ")),
+            _ => siblings
+                .iter()
+                .find(|s| !s.starts_with("Greater ") && !s.starts_with("Perfect ")),
+        };
+        if let Some(name) = pick {
+            return (*name).clone();
+        }
+    }
+    best_name.to_string()
 }

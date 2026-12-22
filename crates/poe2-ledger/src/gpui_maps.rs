@@ -350,6 +350,43 @@ impl LedgerApp {
     fn render_run_drawer(&self, run: &poe2_core::state::MapRunRecord) -> Div {
         let mut ws_pills: Vec<AnyElement> = Vec::new();
         let mut ws_mods: Vec<String> = Vec::new();
+        if let Some(ref ov) = run.map_overlay {
+            if let Some(r) = ov.rarity_inc_pct {
+                ws_pills.push(
+                    status_pill(&format!("+{r}% inc IIR"), None, BLUE, 0x131b24, 0x2c4257)
+                        .into_any_element(),
+                );
+            }
+            if let Some(r) = ov.rarity_more_pct {
+                ws_pills.push(
+                    status_pill(&format!("+{r}% more IIR"), None, BLUE, 0x131b24, 0x2c4257)
+                        .into_any_element(),
+                );
+            }
+            if let Some(p) = ov.pack_size_inc_pct {
+                ws_pills.push(
+                    status_pill(&format!("+{p}% Pack"), None, TEXT_SOFT, 0x171410, BORDER)
+                        .into_any_element(),
+                );
+            }
+            if let Some(m) = ov.rare_monsters_inc_pct {
+                ws_pills.push(
+                    status_pill(&format!("+{m}% Rares"), None, GOLD_HI, 0x171410, BORDER)
+                        .into_any_element(),
+                );
+            }
+            for mech in &ov.mechanics {
+                ws_pills.push(
+                    status_pill(mech, None, GOLD_HI, GOLD_DARK, GOLD).into_any_element(),
+                );
+            }
+            let summary = ov.mods_summary();
+            if !summary.is_empty() && ws_mods.is_empty() {
+                for part in summary.split("; ") {
+                    ws_mods.push(part.to_string());
+                }
+            }
+        }
         if let Some(ref ws) = run.waystone {
             if let Some(t) = ws.tier {
                 ws_pills.push(
@@ -386,6 +423,7 @@ impl LedgerApp {
             }
         }
 
+        let has_pills = !ws_pills.is_empty();
         div()
             .p(px(14.0))
             .bg(rgb(0x100e0b))
@@ -408,10 +446,10 @@ impl LedgerApp {
                             .text_color(rgb(GOLD_HI))
                             .child("Waystone & Tablets"),
                     )
-                    .when(!ws_pills.is_empty(), |d| {
+                    .when(has_pills, |d| {
                         d.child(div().flex().flex_wrap().gap(px(5.0)).children(ws_pills))
                     })
-                    .when(ws_mods.is_empty() && run.tablets.is_empty(), |d| {
+                    .when(ws_mods.is_empty() && !has_pills && run.tablets.is_empty(), |d| {
                         d.child(
                             div()
                                 .text_size(px(11.5))

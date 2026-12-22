@@ -104,6 +104,290 @@ pub struct TabletReading {
     pub mods: Vec<ParsedMod>,
 }
 
+/// Structured summary parsed from the in-map top-right `Tab` overlay panel (manual scan hotkey).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapOverlayReading {
+    #[serde(default)]
+    pub map_name: Option<String>,
+    #[serde(default)]
+    pub area_level: Option<u32>,
+    #[serde(default)]
+    pub rarity_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub rarity_more_pct: Option<i32>,
+    #[serde(default)]
+    pub quantity_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub pack_size_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub pack_size_more_pct: Option<i32>,
+    #[serde(default)]
+    pub rare_monsters_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub magic_rare_more_pct: Option<i32>,
+    #[serde(default)]
+    pub monster_rarity_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub rare_mods_inc_pct: Option<i32>,
+    #[serde(default)]
+    pub rare_mods_more_pct: Option<i32>,
+    #[serde(default)]
+    pub effectiveness_more_pct: Option<i32>,
+    #[serde(default)]
+    pub waystones_more_pct: Option<i32>,
+    #[serde(default)]
+    pub mechanics: Vec<String>,
+    #[serde(default)]
+    pub raw_lines: Vec<String>,
+}
+
+impl MapOverlayReading {
+    /// Compact 1-line HUD confirmation toast shown after capturing in-map overlay mods.
+    pub fn hud_summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let name = self.map_name.as_deref().unwrap_or("Map");
+        if let Some(lvl) = self.area_level {
+            parts.push(format!("{name} Lv{lvl}"));
+        } else {
+            parts.push(name.to_string());
+        }
+        let mut iir = Vec::new();
+        if let Some(v) = self.rarity_inc_pct {
+            iir.push(format!("+{v}% inc"));
+        }
+        if let Some(v) = self.rarity_more_pct {
+            iir.push(format!("+{v}% more"));
+        }
+        if !iir.is_empty() {
+            parts.push(format!("IIR {}", iir.join(" / ")));
+        }
+        if let Some(v) = self.rare_monsters_inc_pct {
+            parts.push(format!("+{v}% Rares"));
+        }
+        if !self.mechanics.is_empty() {
+            parts.push(self.mechanics.join(", "));
+        }
+        format!("Map Mods Captured: {}", parts.join(" | "))
+    }
+
+    /// Semicolon-joined summary of non-header combat/area mods for CSV export.
+    pub fn mods_summary(&self) -> String {
+        let mut kept: Vec<String> = Vec::new();
+        for line in &self.raw_lines {
+            let low = line.to_ascii_lowercase();
+            if low.contains("monster level")
+                || low.contains("league")
+                || low.contains("realm")
+                || low.contains("free for all")
+                || low.contains("permanent allocation")
+                || low.contains("short allocation")
+                || low.contains("monsters remain")
+                || self
+                    .map_name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(line.trim()))
+            {
+                continue;
+            }
+            // Skip pure summary lines already broken out into dedicated numeric columns
+            if low.contains("rarity of items found")
+                || low.contains("pack size")
+                || low.contains("number of rare monsters")
+                || low.contains("magic and rare monsters")
+                || low.contains("monster rarity")
+                || low.contains("chance of monster modifiers")
+                || low.contains("more effectiveness")
+                || low.contains("waystones found")
+            {
+                continue;
+            }
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !kept.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                kept.push(trimmed.to_string());
+            }
+        }
+        kept.join("; ")
+    }
+}
+
+/// Parse OCR lines from the PoE2 in-map top-right `Tab` map-mods panel.
+/// Returns `None` if the lines do not look like a map overlay panel.
+pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
+    let cleaned: Vec<String> = lines
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let mut out = MapOverlayReading {
+        raw_lines: cleaned.clone(),
+        ..Default::default()
+    };
+    let mut hits = 0usize;
+    let mut has_breach = false;
+    let mut additional_breaches = 0i32;
+    let mut has_delirium = false;
+    let mut azmeri_pct: Option<i32> = None;
+    let mut has_azmeri = false;
+    let mut extra_mechs: Vec<String> = Vec::new();
+
+    for (idx, line) in cleaned.iter().enumerate() {
+        let low = line.to_ascii_lowercase();
+
+        // Header: "Monster Level: 80" (line immediately preceding it is typically the map name)
+        if low.contains("monster level") || low.contains("monsterstufe") {
+            if let Some(lvl) = extract_first_number(line)
+                && (1..=100).contains(&lvl)
+            {
+                out.area_level = Some(lvl as u32);
+                hits += 1;
+            }
+            if out.map_name.is_none() && idx > 0 {
+                let prev = cleaned[idx - 1].trim();
+                let prev_low = prev.to_ascii_lowercase();
+                if prev.len() >= 3
+                    && prev.len() <= 48
+                    && !prev_low.contains("league")
+                    && !prev_low.contains("realm")
+                    && !prev_low.contains("monsters remain")
+                    && prev.chars().any(|c| c.is_alphabetic())
+                {
+                    out.map_name = Some(prev.to_string());
+                }
+            }
+            continue;
+        }
+
+        // Loot & monster scaling lines
+        if low.contains("rarity of items found") {
+            if let Some(v) = extract_first_number(line) {
+                if low.contains("more ") {
+                    out.rarity_more_pct = Some(v);
+                } else {
+                    out.rarity_inc_pct = Some(v);
+                }
+                hits += 1;
+            }
+        } else if low.contains("quantity of items found") {
+            if let Some(v) = extract_first_number(line) {
+                out.quantity_inc_pct = Some(v);
+                hits += 1;
+            }
+        } else if low.contains("pack size") {
+            if let Some(v) = extract_first_number(line) {
+                if low.contains("more ") {
+                    out.pack_size_more_pct = Some(v);
+                } else {
+                    out.pack_size_inc_pct = Some(v);
+                }
+                hits += 1;
+            }
+        } else if low.contains("number of rare monsters") {
+            if let Some(v) = extract_first_number(line) {
+                out.rare_monsters_inc_pct = Some(v);
+                hits += 1;
+            }
+        } else if low.contains("magic and rare monsters") {
+            if let Some(v) = extract_first_number(line) {
+                out.magic_rare_more_pct = Some(v);
+                hits += 1;
+            }
+        } else if low.contains("monster rarity") {
+            if let Some(v) = extract_first_number(line) {
+                out.monster_rarity_inc_pct = Some(v);
+                hits += 1;
+            }
+        } else if low.contains("chance of monster modifiers") {
+            if let Some(v) = extract_first_number(line) {
+                if low.contains("more ") {
+                    out.rare_mods_more_pct = Some(v);
+                } else {
+                    out.rare_mods_inc_pct = Some(v);
+                }
+                hits += 1;
+            }
+        } else if low.contains("more effectiveness") {
+            if let Some(v) = extract_first_number(line) {
+                out.effectiveness_more_pct = Some(v);
+                hits += 1;
+            }
+        } else if low.contains("waystones found")
+            && let Some(v) = extract_first_number(line)
+        {
+            out.waystones_more_pct = Some(v);
+            hits += 1;
+        }
+
+        // Mechanics detection
+        if low.contains("mirror of delirium") || low.contains("delirious") {
+            has_delirium = true;
+            hits += 1;
+        }
+        if low.contains("additional breach") {
+            has_breach = true;
+            if let Some(n) = extract_first_number(line) {
+                additional_breaches += n.max(0);
+            }
+            hits += 1;
+        } else if low.contains("contains breach") {
+            has_breach = true;
+            hits += 1;
+        }
+        if low.contains("azmeri spirit") {
+            has_azmeri = true;
+            if let Some(v) = extract_first_number(line) {
+                azmeri_pct = Some(v);
+            }
+            hits += 1;
+        }
+        for (needle, label) in [
+            ("ritual altar", "Ritual"),
+            ("expedition", "Expedition"),
+            ("abyss", "Abyss"),
+            ("irradiated", "Irradiated"),
+            ("map boss", "Boss"),
+            ("powerful boss", "Boss"),
+            ("strongbox", "Strongbox"),
+            ("shrine", "Shrine"),
+            ("rogue exile", "Rogue Exile"),
+        ] {
+            if low.contains(needle) && !extra_mechs.iter().any(|m| m == label) {
+                extra_mechs.push(label.to_string());
+                hits += 1;
+            }
+        }
+    }
+
+    if has_delirium {
+        out.mechanics.push("Delirium".to_string());
+    }
+    if has_breach {
+        let total = 1 + additional_breaches;
+        if total > 1 {
+            out.mechanics.push(format!("Breach ({total})"));
+        } else {
+            out.mechanics.push("Breach".to_string());
+        }
+    }
+    if has_azmeri {
+        if let Some(pct) = azmeri_pct {
+            out.mechanics.push(format!("Azmeri Spirits ({pct}%)"));
+        } else {
+            out.mechanics.push("Azmeri Spirits".to_string());
+        }
+    }
+    out.mechanics.extend(extra_mechs);
+
+    if out.area_level.is_some() || hits >= 2 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 // ----------------------------------------------------------------------------- Fuzzy Keying & Levenshtein
 
 pub fn mod_key(line: &str) -> String {

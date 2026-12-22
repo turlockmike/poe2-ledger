@@ -998,3 +998,282 @@ fn trade2_live_comps_maps_every_poe2_1_0_slot_and_two_hand_sword_category() {
         "weapon.twosword"
     );
 }
+
+#[test]
+fn map_overlay_ocr_parses_poe2_1_0_plantation_mods_and_rejects_noise() {
+    use poe2_core::waystones::parse_map_overlay_lines;
+
+    let lines: Vec<String> = [
+        "Plantation",
+        "Monster Level: 80",
+        "Conquerors of Wraeclast League",
+        "Free for All",
+        "Washington, D.C. (US) Realm",
+        "More than 50 monsters remain",
+        "Area contains a Mirror of Delirium",
+        "Breaches have 8% reduced Monster density",
+        "Area contains 2 additional Breaches",
+        "Area contains Breaches",
+        "Monsters have 45% increased Accuracy Rating",
+        "Area has 400% increased chance to contain Azmeri Spirits",
+        "49% increased Rarity of Items found in this Area",
+        "41% more Rarity of Items found in this Area",
+        "6% increased Pack size",
+        "8% more Pack size",
+        "142% increased number of Rare Monsters",
+        "34% increased Monster Rarity",
+        "Rare Monsters have a 148% increased chance of Monster Modifiers",
+        "25% more Magic and Rare Monsters",
+        "Rare Monsters have 25% more chance of Monster Modifiers",
+        "Monsters have 17% more Effectiveness",
+        "88% more Waystones found in Area",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+
+    let parsed = parse_map_overlay_lines(&lines).expect("must parse PoE2 1.0 map overlay");
+    assert_eq!(parsed.map_name.as_deref(), Some("Plantation"));
+    assert_eq!(parsed.area_level, Some(80));
+    assert_eq!(parsed.rarity_inc_pct, Some(49));
+    assert_eq!(parsed.rarity_more_pct, Some(41));
+    assert_eq!(parsed.pack_size_inc_pct, Some(6));
+    assert_eq!(parsed.pack_size_more_pct, Some(8));
+    assert_eq!(parsed.rare_monsters_inc_pct, Some(142));
+    assert_eq!(parsed.monster_rarity_inc_pct, Some(34));
+    assert_eq!(parsed.rare_mods_inc_pct, Some(148));
+    assert_eq!(parsed.magic_rare_more_pct, Some(25));
+    assert_eq!(parsed.rare_mods_more_pct, Some(25));
+    assert_eq!(parsed.effectiveness_more_pct, Some(17));
+    assert_eq!(parsed.waystones_more_pct, Some(88));
+    assert_eq!(
+        parsed.mechanics,
+        vec![
+            "Delirium".to_string(),
+            "Breach (3)".to_string(),
+            "Azmeri Spirits (400%)".to_string()
+        ]
+    );
+    assert!(parsed.hud_summary().contains("Plantation Lv80"));
+    assert!(parsed.hud_summary().contains("+49% inc / +41% more"));
+
+    // Non-overlay chatter must return None
+    let noise = vec!["Hello world".to_string(), "Press I for Inventory".to_string()];
+    assert!(parse_map_overlay_lines(&noise).is_none());
+}
+
+#[test]
+fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() {
+    use chrono::Duration;
+    use poe2_core::client_log::{AreaEvent, LogEvent};
+    use poe2_core::market::{Price, PriceBook};
+    use poe2_core::occluder::BagSnapshot;
+    use poe2_core::state::{FARMING_CSV_HEADER, MapRunTracker};
+    use poe2_core::waystones::parse_map_overlay_lines;
+    use std::collections::HashMap;
+
+    let dir = std::env::temp_dir().join(format!("poe2_ledger_map_csv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let runs_path = dir.join("runs.jsonl");
+    let extra_csv = dir.join("custom_farming.csv");
+
+    let mut book = PriceBook::new("Conquerors of Wraeclast");
+    book.by_name.insert(
+        "Divine Orb".into(),
+        Price {
+            divine: 1.0,
+            exalted: 300.0,
+            chaos: 27.0,
+            listings: Some(500),
+            category: "Currency".into(),
+        },
+    );
+    book.by_name.insert(
+        "Exalted Orb".into(),
+        Price {
+            divine: 1.0 / 300.0,
+            exalted: 1.0,
+            chaos: 0.09,
+            listings: Some(500),
+            category: "Currency".into(),
+        },
+    );
+    book.by_name.insert(
+        "Greater Chaos Orb".into(),
+        Price {
+            divine: 0.1,
+            exalted: 30.0,
+            chaos: 2.7,
+            listings: Some(200),
+            category: "Currency".into(),
+        },
+    );
+
+    let mut tracker = MapRunTracker::new(&runs_path, "Conquerors of Wraeclast");
+    tracker.set_csv_export_path(Some(extra_csv.clone()));
+
+    let t0 = chrono::Utc::now();
+    // 1. Enter Map #1 with NO prior hideout bag scan
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0,
+                    area_name: "MapPlantation".into(),
+                    area_level: 80,
+                    seed: 1001,
+                    is_haven: false,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+
+    // 2. Press scan hotkey inside map -> capture overlay mods
+    let overlay = parse_map_overlay_lines(&[
+        "Plantation".into(),
+        "Monster Level: 80".into(),
+        "Area contains a Mirror of Delirium".into(),
+        "49% increased Rarity of Items found in this Area".into(),
+        "41% more Rarity of Items found in this Area".into(),
+    ])
+    .unwrap();
+    tracker.capture_map_overlay(overlay);
+
+    // 3. Portal back to hideout after 5 minutes
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(300),
+                    area_name: "HideoutCanal".into(),
+                    area_level: 65,
+                    seed: 1,
+                    is_haven: true,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+
+    // 4. Press scan hotkey in hideout with loot in bag
+    let mut bag1_items = HashMap::new();
+    bag1_items.insert("Divine Orb".to_string(), 1);
+    bag1_items.insert("Greater Chaos Orb".to_string(), 2);
+    let bag1 = BagSnapshot {
+        items: bag1_items,
+        cells_occupied: 2,
+    };
+    let run1 = tracker
+        .on_hideout_bag(&bag1, &book)
+        .expect("Map 1 must finalize even with no pre-map bag scan");
+    assert!((run1.gross_div - 1.2).abs() < 1e-6);
+    assert_eq!(
+        run1.map_overlay.as_ref().and_then(|o| o.map_name.as_deref()),
+        Some("Plantation")
+    );
+
+    // 5. Accidental duplicate scan in hideout before stashing must NOT poison Map 2's baseline
+    assert!(tracker.on_hideout_bag(&bag1, &book).is_none());
+
+    // 6. Enter Map #2, finish, and scan Map #2's bag (only 1 Greater Chaos Orb)
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(360),
+                    area_name: "MapSavannah".into(),
+                    area_level: 80,
+                    seed: 2002,
+                    is_haven: false,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(600),
+                    area_name: "HideoutCanal".into(),
+                    area_level: 65,
+                    seed: 1,
+                    is_haven: true,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    let mut bag2_items = HashMap::new();
+    bag2_items.insert("Greater Chaos Orb".to_string(), 1);
+    let bag2 = BagSnapshot {
+        items: bag2_items,
+        cells_occupied: 1,
+    };
+    let run2 = tracker
+        .on_hideout_bag(&bag2, &book)
+        .expect("Map 2 must finalize cleanly with empty baseline");
+    assert!(
+        (run2.gross_div - 0.1).abs() < 1e-6,
+        "Map 2 must NOT subtract Map 1's finalized loot bag (got {})",
+        run2.gross_div
+    );
+    assert!(run2.map_overlay.is_none(), "Map 1 overlay must not leak into Map 2");
+
+    // 7. Verify both default and custom farming CSVs were created with header + 2 sequential rows
+    for csv_p in [dir.join("farming_runs.csv"), extra_csv] {
+        let body = std::fs::read_to_string(&csv_p).expect("farming CSV must exist");
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 3, "expected header + 2 run rows in {:?}", csv_p);
+        assert_eq!(lines[0], FARMING_CSV_HEADER);
+        assert!(lines[1].starts_with("1,"));
+        assert!(lines[1].contains("Plantation,80,Delirium,49,41,"));
+        assert!(lines[2].starts_with("2,"));
+        assert!(lines[2].contains("Savannah,80,"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn detect_tier_roman_badge_distinguishes_base_greater_and_perfect_orbs() {
+    use poe2_core::stash::detect_tier_roman_badge;
+    use poe2_cv::ImageBgr;
+
+    let make_slot = |bars: usize| -> ImageBgr {
+        let w = 70usize;
+        let h = 70usize;
+        let mut img = ImageBgr::new(w, h, [0, 0, 0]);
+        // Paint `bars` vertical crisp white strokes in the bottom-right Roman badge area
+        let xs: &[usize] = match bars {
+            2 => &[52, 58],
+            3 => &[46, 52, 58],
+            _ => &[],
+        };
+        for &bx in xs {
+            for y in 49..63 {
+                for dx in 0..2 {
+                    let off = (y * w + (bx + dx)) * 3;
+                    img.data[off] = 245;
+                    img.data[off + 1] = 245;
+                    img.data[off + 2] = 245;
+                }
+            }
+        }
+        img
+    };
+
+    assert_eq!(detect_tier_roman_badge(&make_slot(0)), 1);
+    assert_eq!(detect_tier_roman_badge(&make_slot(2)), 2);
+    assert_eq!(detect_tier_roman_badge(&make_slot(3)), 3);
+}

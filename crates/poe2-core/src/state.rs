@@ -6,7 +6,7 @@ use crate::client_log::{AreaEvent, LogEvent};
 use crate::market::{PriceBook, atomic_write_json};
 use crate::occluder::BagSnapshot;
 use crate::stash::StashSlot;
-use crate::waystones::{TabletReading, WaystoneReading};
+use crate::waystones::{MapOverlayReading, TabletReading, WaystoneReading};
 use crate::models::PriceTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -326,6 +326,8 @@ pub struct MapRunRecord {
     pub active_s: f64,
     pub waystone: Option<WaystoneReading>,
     pub tablets: Vec<TabletReading>,
+    #[serde(default)]
+    pub map_overlay: Option<MapOverlayReading>,
     pub loot_delta: Vec<LootDeltaItem>,
     pub gross_div: f64,
     pub cost_div: f64,
@@ -335,14 +337,17 @@ pub struct MapRunRecord {
 
 pub struct MapRunTracker {
     runs_path: PathBuf,
+    csv_export_path: Option<PathBuf>,
     league: String,
     active_area: Option<AreaEvent>,
+    active_map_overlay: Option<MapOverlayReading>,
     afk_since: Option<DateTime<Utc>>,
     afk_accum_s: f64,
     paused_at: Option<DateTime<Utc>>,
     hideout_accum_s: f64,
     pending_post_bag_finalize: bool,
     pre_map_bag: Option<BagSnapshot>,
+    last_finalized_bag: Option<BagSnapshot>,
     staged_waystone: Option<(WaystoneReading, f64)>,
     staged_tablets: Vec<(TabletReading, f64)>,
     pub session_runs: Vec<MapRunRecord>,
@@ -355,18 +360,36 @@ impl MapRunTracker {
         let session_runs = load_recent_runs(&runs_path, &league, MAX_LOADED_RUNS);
         Self {
             runs_path,
+            csv_export_path: None,
             league,
             active_area: None,
+            active_map_overlay: None,
             afk_since: None,
             afk_accum_s: 0.0,
             paused_at: None,
             hideout_accum_s: 0.0,
             pending_post_bag_finalize: false,
             pre_map_bag: None,
+            last_finalized_bag: None,
             staged_waystone: None,
             staged_tablets: Vec::new(),
             session_runs,
         }
+    }
+
+    /// Optional extra CSV path (configured via `Settings::farming_csv_path`) to mirror every
+    /// completed map run alongside `<league_dir>/farming_runs.csv`.
+    pub fn set_csv_export_path(&mut self, path: Option<PathBuf>) {
+        self.csv_export_path = path;
+    }
+
+    /// Attach an in-map top-right `Tab` overlay OCR snapshot to the currently active map run.
+    pub fn capture_map_overlay(&mut self, reading: MapOverlayReading) {
+        self.active_map_overlay = Some(reading);
+    }
+
+    pub fn active_map_overlay(&self) -> Option<&MapOverlayReading> {
+        self.active_map_overlay.as_ref()
     }
 
     pub fn active_map_identity(&self) -> Option<(&str, u64)> {
@@ -393,8 +416,9 @@ impl MapRunTracker {
     }
 
     /// Handle a hideout inventory bag scan. If a map run is paused awaiting post-map loot diffing,
-    /// computes the real loot delta against `pre_map_bag` and finalizes the run; always updates
-    /// `pre_map_bag` for the next run when in hideout.
+    /// computes the loot delta against `pre_map_bag` (defaulting to an empty bag if no pre-map scan
+    /// was taken) and finalizes the run. After finalizing, resets `pre_map_bag` to `None` so dumping
+    /// loot into stash before the next map never subtracts the previous map's drops.
     pub fn on_hideout_bag(
         &mut self,
         bag: &BagSnapshot,
@@ -403,10 +427,15 @@ impl MapRunTracker {
         if self.pending_post_bag_finalize && self.active_area.is_some() {
             let ended_at = self.paused_at.unwrap_or_else(Utc::now);
             let finished = self.finalize_active_run(ended_at, Some(bag), book);
-            self.pre_map_bag = Some(bag.clone());
+            self.pre_map_bag = None;
+            self.last_finalized_bag = Some(bag.clone());
             finished
         } else if self.active_area.is_none() {
-            self.pre_map_bag = Some(bag.clone());
+            // Ignore duplicate scans of the exact bag we just finalized before the player stashes it
+            if self.last_finalized_bag.as_ref() != Some(bag) {
+                self.pre_map_bag = Some(bag.clone());
+                self.last_finalized_bag = None;
+            }
             None
         } else {
             None
@@ -478,6 +507,8 @@ impl MapRunTracker {
                         let end_ts = self.paused_at.unwrap_or(area.timestamp);
                         let prev = self.finalize_active_run(end_ts, post_map_bag, book);
                         self.active_area = Some(area.clone());
+                        self.active_map_overlay = None;
+                        self.last_finalized_bag = None;
                         self.afk_accum_s = 0.0;
                         self.afk_since = None;
                         self.paused_at = None;
@@ -514,7 +545,12 @@ impl MapRunTracker {
         let mut gross_div = 0.0;
         let mut bag_consumed_div = 0.0;
 
-        if let (Some(before), Some(after)) = (&self.pre_map_bag, post_bag) {
+        if let Some(after) = post_bag {
+            let empty_bag = BagSnapshot {
+                items: HashMap::new(),
+                cells_occupied: 0,
+            };
+            let before = self.pre_map_bag.as_ref().unwrap_or(&empty_bag);
             for (name, delta) in before.diff(after) {
                 let unit_div = book.find(&name).map(|p| p.divine).unwrap_or(0.0);
                 let val = unit_div * delta as f64;
@@ -540,6 +576,7 @@ impl MapRunTracker {
         let staged_tabs = std::mem::take(&mut self.staged_tablets);
         let tab_cost: f64 = staged_tabs.iter().map(|(_, c)| *c).sum();
         let tablets: Vec<TabletReading> = staged_tabs.into_iter().map(|(t, _)| t).collect();
+        let map_overlay = self.active_map_overlay.take();
 
         let cost_div = bag_consumed_div + ws_cost + tab_cost;
         let net_div = gross_div - cost_div;
@@ -557,6 +594,7 @@ impl MapRunTracker {
             active_s,
             waystone,
             tablets,
+            map_overlay,
             loot_delta,
             gross_div,
             cost_div,
@@ -565,6 +603,20 @@ impl MapRunTracker {
         };
 
         let _ = append_jsonl(&self.runs_path, &rec);
+        let ex_per_div = book
+            .find("Exalted Orb")
+            .filter(|p| p.divine > 1e-9)
+            .map(|p| 1.0 / p.divine)
+            .unwrap_or(0.0);
+        // Mirror every run with loot or captured map mods into farming_runs.csv
+        if !rec.loot_delta.is_empty() || rec.map_overlay.is_some() {
+            if let Some(dir) = self.runs_path.parent() {
+                let _ = append_run_csv(&dir.join("farming_runs.csv"), &rec, ex_per_div);
+            }
+            if let Some(ref extra_csv) = self.csv_export_path {
+                let _ = append_run_csv(extra_csv, &rec, ex_per_div);
+            }
+        }
         self.session_runs.push(rec.clone());
         Some(rec)
     }
@@ -603,6 +655,137 @@ fn append_jsonl<T: Serialize>(path: &Path, rec: &T) -> anyhow::Result<()> {
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(file, "{}", serde_json::to_string(rec)?)?;
+    Ok(())
+}
+
+pub const FARMING_CSV_HEADER: &str = "run_id,timestamp,map_name,area_level,mechanics,rarity_inc_pct,rarity_more_pct,pack_size_inc_pct,pack_size_more_pct,rare_monsters_inc_pct,magic_rare_more_pct,monster_rarity_inc_pct,rare_mods_inc_pct,rare_mods_more_pct,effectiveness_more_pct,waystones_more_pct,cost_div,raw_divines,raw_exalts,raw_chaos,notable_drops,est_gross_ex,est_gross_div,est_net_div,duration_min,div_per_hr,map_mods_summary,notes";
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn opt_i32(v: Option<i32>) -> String {
+    v.map(|n| n.to_string()).unwrap_or_default()
+}
+
+fn format_run_csv_row(seq_id: usize, rec: &MapRunRecord, ex_per_div: f64) -> String {
+    let ov = rec.map_overlay.as_ref();
+    let map_name = ov
+        .and_then(|o| o.map_name.as_deref())
+        .unwrap_or(rec.area.strip_prefix("Map").unwrap_or(&rec.area));
+    let area_level = ov
+        .and_then(|o| o.area_level)
+        .unwrap_or(rec.area_level);
+    let mechanics = ov.map(|o| o.mechanics.join("; ")).unwrap_or_default();
+
+    let raw_count = |needle: &str| -> i64 {
+        rec.loot_delta
+            .iter()
+            .filter(|d| d.name.eq_ignore_ascii_case(needle) && d.count_delta > 0)
+            .map(|d| d.count_delta)
+            .sum()
+    };
+    let raw_divines = raw_count("Divine Orb");
+    let raw_exalts = raw_count("Exalted Orb");
+    let raw_chaos = raw_count("Chaos Orb");
+
+    let notable_drops: String = rec
+        .loot_delta
+        .iter()
+        .filter(|d| d.count_delta > 0)
+        .map(|d| format!("{} x{}", d.name, d.count_delta))
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    let est_gross_ex = if ex_per_div > 0.0 {
+        format!("{:.1}", rec.gross_div * ex_per_div)
+    } else {
+        String::new()
+    };
+    let cost_str = if rec.cost_div.abs() > 1e-6 {
+        format!("{:.3}", rec.cost_div)
+    } else {
+        String::new()
+    };
+    let duration_min = rec.duration_s / 60.0;
+    let map_mods_summary = ov.map(|o| o.mods_summary()).unwrap_or_default();
+
+    let cols = [
+        seq_id.to_string(),
+        rec.ended_at.to_rfc3339(),
+        csv_escape(map_name),
+        area_level.to_string(),
+        csv_escape(&mechanics),
+        opt_i32(ov.and_then(|o| o.rarity_inc_pct)),
+        opt_i32(ov.and_then(|o| o.rarity_more_pct)),
+        opt_i32(ov.and_then(|o| o.pack_size_inc_pct)),
+        opt_i32(ov.and_then(|o| o.pack_size_more_pct)),
+        opt_i32(ov.and_then(|o| o.rare_monsters_inc_pct)),
+        opt_i32(ov.and_then(|o| o.magic_rare_more_pct)),
+        opt_i32(ov.and_then(|o| o.monster_rarity_inc_pct)),
+        opt_i32(ov.and_then(|o| o.rare_mods_inc_pct)),
+        opt_i32(ov.and_then(|o| o.rare_mods_more_pct)),
+        opt_i32(ov.and_then(|o| o.effectiveness_more_pct)),
+        opt_i32(ov.and_then(|o| o.waystones_more_pct)),
+        cost_str,
+        raw_divines.to_string(),
+        raw_exalts.to_string(),
+        raw_chaos.to_string(),
+        csv_escape(&notable_drops),
+        est_gross_ex,
+        format!("{:.3}", rec.gross_div),
+        format!("{:.3}", rec.net_div),
+        format!("{:.2}", duration_min),
+        format!("{:.2}", rec.div_per_hr),
+        csv_escape(&map_mods_summary),
+        csv_escape(&format!("auto:{}", rec.run_id)),
+    ];
+    cols.join(",")
+}
+
+/// Append a single completed `MapRunRecord` to `farming_runs.csv`, creating the header row if needed
+/// and auto-incrementing the integer `run_id` column based on existing rows.
+pub fn append_run_csv(path: &Path, rec: &MapRunRecord, ex_per_div: f64) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let needs_header = existing.trim().is_empty();
+    let next_id = if needs_header {
+        1
+    } else {
+        existing
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .count()
+            + 1
+    };
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if needs_header {
+        writeln!(file, "{FARMING_CSV_HEADER}")?;
+    }
+    writeln!(file, "{}", format_run_csv_row(next_id, rec, ex_per_div))?;
+    Ok(())
+}
+
+/// Export a slice of `MapRunRecord`s into a fresh CSV file with the standard farming schema.
+pub fn export_runs_csv(path: &Path, runs: &[MapRunRecord], ex_per_div: f64) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut out = String::new();
+    out.push_str(FARMING_CSV_HEADER);
+    out.push('\n');
+    for (idx, rec) in runs.iter().enumerate() {
+        out.push_str(&format_run_csv_row(idx + 1, rec, ex_per_div));
+        out.push('\n');
+    }
+    std::fs::write(path, out)?;
     Ok(())
 }
 
@@ -808,6 +991,8 @@ pub struct Settings {
     pub oauth_redirect_port: u16,
     /// Localhost callback path for GGG OAuth 2.1 PKCE (default `/oauth/callback`).
     pub oauth_redirect_path: String,
+    /// Optional custom path for auto-appending completed map runs as CSV rows.
+    pub farming_csv_path: Option<String>,
     pub theme: HudTheme,
 }
 
@@ -844,6 +1029,7 @@ impl Default for Settings {
             oauth_client_id: None,
             oauth_redirect_port: 47822,
             oauth_redirect_path: "/oauth/callback".into(),
+            farming_csv_path: None,
             theme: HudTheme::default(),
         }
     }
