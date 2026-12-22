@@ -2065,6 +2065,7 @@ mod tests {
             quality: 20,
             sockets: 2,
             corrupted: false,
+            lock_reason: None,
             slots: "3P / 2S".to_string(),
             visual_slots: Default::default(),
             chaos_per_div: 22.0,

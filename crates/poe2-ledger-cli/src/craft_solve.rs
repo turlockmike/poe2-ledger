@@ -866,6 +866,7 @@ mod tests {
             quality: 20,
             sockets: 2,
             corrupted: false,
+            lock_reason: None,
             slots: "P=3/3 (open=0) | S=1/3 (open=2)".into(),
             visual_slots: VisualSlots {
                 prefixes: p_slots,

@@ -525,7 +525,7 @@ impl SlotCapabilities {
         } else if slot_id == SLOT_BELT {
             (
                 8,
-                75,
+                65,
                 vec![
                     (3.0 / 8.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 0, FLG_FRAC)),
                     (1.0 / 8.0, pack_mod(1, FAM_CHARM_SLOTS, 1, 65, 1, FLG_FRAC)),
@@ -672,7 +672,7 @@ fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
         FAM_PHYS_PCT | FAM_FLAT_ATK | FAM_FLAT_ELE => 7200 + v * 10,
         FAM_SPELL_DMG | FAM_BOW_PROJ_DMG => 6800 + v * 10,
         FAM_CRIT_CHANCE | FAM_CRIT_MULTI | FAM_ATK_SPEED | FAM_CAST_SPEED => 6600 + v * 15,
-        FAM_DESEC_RES_T1 | FAM_GOOD_RES_T1 => 6200 + v * 10,
+        FAM_DESEC_RES_T1 | FAM_GOOD_RES_T1 | FAM_ALL_RES => 6200 + v * 10,
         FAM_DESEC_S => 5800 + v * 20,
         FAM_GOOD_CHAOS_RES => 5600 + v * 15,
         FAM_GOOD_LIFE => {
@@ -1114,20 +1114,22 @@ impl ModPools {
             }
         }
 
-        // Exact without-replacement 3-distinct-family Well of Souls unveil when M <= 10!
-        // E.g. on Boots (INT) Prefixes with MS + Hybrid blocked, M=4 -> C(4,3)=4 triples ->
-        // 100.0% guaranteed to see Flat ES or %ES (never 2x Mana or 2x Life)!
+        // Always compute the single-roll 3-distinct-family Well of Souls distribution `D_3` FIRST:
+        // - Exact without-replacement 3-distinct-family when `M <= 10`,
+        // - Fast top-of-3 order-statistic fallback when `M > 10`.
+        // When `is_echo == true`, transform `D_3` via exact 2-draw order statistic
+        // `(1 - c_prev)^2 - (1 - c_curr)^2` (eliminating the `M <= 10` exact vs `K=6` i.i.d. inversion bug!).
         let m = groups.len();
-        if !is_echo && m <= 10 {
-            let mut accum: Vec<(f64, u64)> = Vec::with_capacity(24);
+        let mut d3: Vec<(f64, u64)> = Vec::with_capacity(24);
+        if m <= 10 {
             let mut add_tok = |p: f64, tok: u64| {
                 if p <= 1e-12 {
                     return;
                 }
-                if let Some(ex) = accum.iter_mut().find(|x| x.1 == tok) {
+                if let Some(ex) = d3.iter_mut().find(|x| x.1 == tok) {
                     ex.0 += p;
                 } else {
-                    accum.push((p, tok));
+                    d3.push((p, tok));
                 }
             };
             let pick_best2 = |a: (u64, u32), b: (u64, u32)| -> (u64, u32) {
@@ -1196,52 +1198,70 @@ impl ModPools {
                     }
                 }
             }
-
-            if accum.is_empty() {
-                out.push((1.0, dead_tok));
-            } else {
-                accum.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
-                out.extend(accum);
-            }
-            return;
-        }
-
-        // Fallback for large pools (M > 10) or Echoes (K=6): fast top-of-K order-statistic formula
-        let mut merged: Vec<(f64, u64, u32)> = Vec::with_capacity(groups.len() * 2);
-        let mut total_w = 0.0f64;
-        for g in &groups {
-            for &(pt, tok, score) in &g.tiers {
-                let w = pt * g.total_w;
-                if w <= 0.0 {
-                    continue;
-                }
-                total_w += w;
-                if let Some(existing) = merged.iter_mut().find(|x| x.1 == tok) {
-                    existing.0 += w;
-                } else {
-                    merged.push((w, tok, score));
+        } else {
+            let mut merged: Vec<(f64, u64, u32)> = Vec::with_capacity(groups.len() * 2);
+            let mut total_w = 0.0f64;
+            for g in &groups {
+                for &(pt, tok, score) in &g.tiers {
+                    let w = pt * g.total_w;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    total_w += w;
+                    if let Some(existing) = merged.iter_mut().find(|x| x.1 == tok) {
+                        existing.0 += w;
+                    } else {
+                        merged.push((w, tok, score));
+                    }
                 }
             }
+            if total_w > 0.0 {
+                merged.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+                let inv = 1.0 / total_w;
+                let mut c_prev = 0.0f64;
+                for &(w, tok, _) in &merged {
+                    let p_single = w * inv;
+                    let c_curr = (c_prev + p_single).min(1.0);
+                    let p_pick = (1.0 - c_prev).powi(3) - (1.0 - c_curr).powi(3);
+                    if p_pick > 1e-9 {
+                        d3.push((p_pick, tok));
+                    }
+                    c_prev = c_curr;
+                }
+            }
         }
-        if total_w <= 0.0 {
+
+        if d3.is_empty() {
             out.push((1.0, dead_tok));
             return;
         }
 
-        merged.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        if !is_echo {
+            d3.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+            out.extend(d3);
+            return;
+        }
 
-        let k: i32 = if is_echo { 6 } else { 3 };
-        let inv = 1.0 / total_w;
+        // Exact 2-draw distribution over `D_3` sorted by descending desirability:
+        // guaranteed to first-order stochastically dominate `D_3` across ALL pool sizes `M`!
+        let mut ranked_d3: Vec<(f64, u64, u32)> = d3
+            .into_iter()
+            .map(|(p, tok)| (p, tok, unveil_desirability(tok, meta)))
+            .collect();
+        ranked_d3.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        let sum_p: f64 = ranked_d3.iter().map(|x| x.0).sum();
+        let inv = if sum_p > 0.0 { 1.0 / sum_p } else { 1.0 };
         let mut c_prev = 0.0f64;
-        for &(w, tok, _) in &merged {
-            let p_single = w * inv;
-            let c_curr = (c_prev + p_single).min(1.0);
-            let p_pick = (1.0 - c_prev).powi(k) - (1.0 - c_curr).powi(k);
-            if p_pick > 1e-9 {
-                out.push((p_pick, tok));
+        for &(p_raw, tok, _) in &ranked_d3 {
+            let p1 = p_raw * inv;
+            let c_curr = (c_prev + p1).min(1.0);
+            let p_echo = (1.0 - c_prev).powi(2) - (1.0 - c_curr).powi(2);
+            if p_echo > 1e-9 {
+                out.push((p_echo, tok));
             }
             c_prev = c_curr;
         }
+        out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
     }
 }
 
@@ -1503,7 +1523,10 @@ pub(crate) fn resolve_caps<'a>(meta: &ItemMeta, pools: Option<&'a ModPools>) -> 
     {
         return std::borrow::Cow::Borrowed(&p.caps);
     }
-    std::borrow::Cow::Owned(SlotCapabilities::fallback(meta.slot_id, None))
+    std::borrow::Cow::Owned(SlotCapabilities::fallback(
+        meta.slot_id,
+        meta.canonical_slot_key(),
+    ))
 }
 
 pub fn action_label(st: &CraftState, act: &Action, meta: &ItemMeta, pr: &SolverPrices) -> String {
@@ -1557,6 +1580,7 @@ pub fn describe_mod_token(tok: u64, slot_id: u8) -> String {
         FAM_ELDRA_DECOMP => "Off-stat Bloodmark".into(),
         FAM_DESEC_CB => "T1 Desecrated".into(),
         FAM_DESEC_RES_T1 => if v > 0 { format!("+{v}% Desecrated Res") } else { "T1 Desecrated Res".into() },
+        FAM_ALL_RES => if v > 0 { format!("+{}% All Ele Res", v / 3) } else { "All Ele Res".into() },
         FAM_DESEC_S => "Mid Desecrated".into(),
         FAM_GOOD_RES_T1 => if v > 0 { format!("+{v}% Ele Res") } else { "T1 Ele Res".into() },
         FAM_GOOD_RES => if v > 0 { format!("+{v}% Ele Res") } else { "Ele Res".into() },
@@ -2539,7 +2563,7 @@ fn mdp_legal_actions(
     }
     out.retain(|a| a.kind != ACT_CHAOS_LOOP);
 
-    let (open_p, open_s) = st.open_ps(meta.slot_id);
+    let (open_p, open_s) = st.open_ps_for(meta);
     if !is_root {
         if open_p >= 2 {
             out.retain(|a| a.kind != ACT_EXALT_P);
@@ -2851,7 +2875,7 @@ impl<'a> ExpectimaxEngine<'a> {
         let mut acts = Vec::with_capacity(28);
         legal_actions_with_pools(&st, &self.meta, self.pr, Some(self.pools), &mut acts);
 
-        let (op, os) = st.open_ps(self.meta.slot_id);
+        let (op, os) = st.open_ps_for(&self.meta);
         if op >= 2 {
             acts.retain(|a| a.kind != ACT_EXALT_P);
         }
@@ -2948,11 +2972,50 @@ impl<'a> ExpectimaxEngine<'a> {
             if act.kind == ACT_STOP {
                 continue;
             }
+            let next_d = d - 1;
+            // Exact optimal stopping for Omen of Abyssal Echoes over single-roll D_3:
+            // EV_echo = sum_{i in D_3} p_i * max(V(i), EV_no_echo) - cost_echo
+            // (guaranteed EV_echo + cost_echo >= EV_no_echo for ANY pool & valuator!).
+            if act.kind == ACT_UNVEIL_ECHO {
+                let no_echo_act = Action {
+                    kind: ACT_UNVEIL_NO_ECHO,
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: 0.0,
+                };
+                self.transitions_cached(&st, &no_echo_act, &mut pbuf, &mut pbuf2, &mut trans);
+                if trans.is_empty() {
+                    continue;
+                }
+                let mut d3_vals: Vec<(f64, f64)> = Vec::with_capacity(trans.len());
+                let mut ev_no_echo = 0.0f64;
+                for &(pr, ns) in &trans {
+                    let sv = if next_d == 0 {
+                        if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                            self.solve(ns, 0).0
+                        } else {
+                            self.eval_q50(&ns)
+                        }
+                    } else {
+                        self.solve(ns, next_d).0
+                    };
+                    d3_vals.push((pr, sv));
+                    ev_no_echo += pr * sv;
+                }
+                let mut ev = -act.cost_d;
+                for &(pr, sv) in &d3_vals {
+                    ev += pr * sv.max(ev_no_echo);
+                }
+                if ev > best_v + 1e-6 {
+                    best_v = ev;
+                    best_a = act;
+                }
+                continue;
+            }
             self.transitions_cached(&st, &act, &mut pbuf, &mut pbuf2, &mut trans);
             if trans.is_empty() {
                 continue;
             }
-            let next_d = d - 1;
             let mut ev = -act.cost_d;
             if next_d == 0 {
                 for &(pr, ns) in &trans {
@@ -3269,7 +3332,7 @@ pub fn run_expectimax_with_valuator(
         promote_depth.fill(1);
         let mut sorted = screen_scores.clone();
         sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-        let band_d3 = (best_screen.max(cur_val) * 0.20).clamp(0.35, 2.5);
+        let band_d3 = (best_screen.max(cur_val) * 0.20).clamp(0.15, 2.5);
         let full_d = depth.saturating_sub(1);
         let d3_cap = full_d.min(2);
         // Promote top 5 + contention band to at least depth-3 (`child_d = 2`)
@@ -3278,14 +3341,17 @@ pub fn run_expectimax_with_valuator(
                 promote_depth[idx] = promote_depth[idx].max(d3_cap);
             }
         }
-        // For depth-4 (`full_d >= 3`), promote ONLY top 3 overall + top representative of each
-        // multi-step core family (`Essence`, `Rib P`, `Rib S`, `Lord`, `Forgemark/Bloodvial`) to `child_d = 3`.
+        // For depth-4 (`full_d >= 3`), promote ONLY contenders within `band_d4`
+        // (stop promoting `-5d` dead buckets to full `child_d = 3`!).
+        let band_d4 = (best_screen.max(cur_val) * 0.15).clamp(0.25, 1.5);
+        let bucket_band_d4 = (best_screen.max(cur_val) * 0.08).clamp(0.20, 1.0);
         let mut seen_core_bucket = [false; 8];
         for (rank, &(idx, sc)) in sorted.iter().enumerate() {
             if !sc.is_finite() {
                 continue;
             }
-            if depth >= 4 && rank < 3 {
+            let gap = best_screen - sc;
+            if depth >= 4 && rank < 3 && gap <= band_d4 {
                 promote_depth[idx] = full_d;
             }
             let act = root_acts[idx];
@@ -3304,7 +3370,11 @@ pub fn run_expectimax_with_valuator(
                 && !seen_core_bucket[b]
             {
                 seen_core_bucket[b] = true;
-                promote_depth[idx] = promote_depth[idx].max(full_d);
+                if gap <= bucket_band_d4 {
+                    promote_depth[idx] = promote_depth[idx].max(full_d);
+                } else if gap <= band_d3 {
+                    promote_depth[idx] = promote_depth[idx].max(d3_cap);
+                }
             }
         }
         // Keep competitive Greater vs Perfect Exalt sibling grades at identical depth (zero asymmetric bias),
@@ -3328,6 +3398,7 @@ pub fn run_expectimax_with_valuator(
         }
     }
 
+    let mut downsides_by_key: HashMap<(String, String), f64> = HashMap::with_capacity(root_acts.len());
     for (act_idx, act) in root_acts.into_iter().enumerate() {
         let lbl = action_label_with_pools(&root, &act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
@@ -3335,7 +3406,18 @@ pub fn run_expectimax_with_valuator(
             ranked.push(stop_ranked_line(lbl, &root, &meta, cur_val, cur_q30, false));
             continue;
         }
-        eng.transitions_cached(&root, &act, &mut pbuf, &mut pbuf2, &mut trans);
+        let is_unveil_echo = act.kind == ACT_UNVEIL_ECHO;
+        let query_act = if is_unveil_echo {
+            Action {
+                kind: ACT_UNVEIL_NO_ECHO,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: 0.0,
+            }
+        } else {
+            act
+        };
+        eng.transitions_cached(&root, &query_act, &mut pbuf, &mut pbuf2, &mut trans);
         if trans.is_empty() {
             continue;
         }
@@ -3396,11 +3478,13 @@ pub fn run_expectimax_with_valuator(
             full_root_next_d
         };
         // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
-        // Greater vs Perfect Exalt never suffer asymmetric truncation; cap only wide (>24-bucket, e.g. Rings/Amulets)
-        // or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
+        // Greater vs Perfect Exalt never suffer asymmetric truncation; cap Depth-4 (`root_next_d >= 3`) at 8
+        // and wide (>24-bucket) or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
         let max_root_rec = if matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1
         {
             6usize
+        } else if root_next_d >= 3 {
+            8usize
         } else if root_next_d >= 2 {
             if matches!(
                 act.kind,
@@ -3410,9 +3494,9 @@ pub fn run_expectimax_with_valuator(
                     | ACT_CATALYSE_P
                     | ACT_CATALYSE_S
             ) {
+                8usize
+            } else if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_S) && trans.len() > 16 {
                 10usize
-            } else if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_S) && trans.len() > 24 {
-                12usize
             } else {
                 trans.len()
             }
@@ -3440,7 +3524,7 @@ pub fn run_expectimax_with_valuator(
             let eff_child_d = if ti < max_root_rec {
                 root_next_d
             } else {
-                root_next_d.saturating_sub(1)
+                root_next_d.saturating_sub(1).min(1)
             };
             let (sv, sa) = eng.solve(ns, eff_child_d);
             ev += p * sv;
@@ -3525,6 +3609,33 @@ pub fn run_expectimax_with_valuator(
                 added,
             });
         }
+        // Exact optimal stopping for Omen of Abyssal Echoes over D_3:
+        // EV_echo = sum_{i in D_3} p_i * max(V(i), EV_no_echo) - cost_echo
+        // with induced post-reroll outcome probabilities matching EV_echo exactly!
+        if is_unveil_echo {
+            let ev_no_echo: f64 = raw_outs.iter().map(|o| o.prob * o.ev_from_here_d).sum();
+            let p_reroll: f64 = raw_outs
+                .iter()
+                .filter(|o| o.ev_from_here_d < ev_no_echo)
+                .map(|o| o.prob)
+                .sum();
+            ev = -act.cost_d;
+            for o in &mut raw_outs {
+                let p_eff = if o.ev_from_here_d >= ev_no_echo {
+                    o.prob * (1.0 + p_reroll)
+                } else {
+                    o.prob * p_reroll
+                };
+                o.prob = p_eff;
+                ev += p_eff * o.ev_from_here_d;
+            }
+        }
+        let expected_downside_d: f64 = raw_outs
+            .iter()
+            .filter(|o| o.ev_from_here_d < cur_val)
+            .map(|o| o.prob * (cur_val - o.ev_from_here_d))
+            .sum();
+        downsides_by_key.insert((kstr.clone(), lbl.clone()), expected_downside_d);
         let outs = summarize_raw_outcomes(&act, cur_val, &meta, raw_outs);
         // Generic stationary-renewal Bellman EV for repeatable un-omened Chaos Spam across ALL slots
         // (fractured 1-unfrac-mod bases OR 0-strong-unfrac brick bases — zero slot hardcoding!).
@@ -3553,6 +3664,35 @@ pub fn run_expectimax_with_valuator(
 
     let root_unfrac_undesec = (root.flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
     sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
+    // Risk / Brick-Downside Calibration:
+    // Promote STOP ahead of risky gambles (`expected_downside_d > 0.25`) unless
+    // `gain_d > max(0.05, 0.015 * cur_val, 0.08 * expected_downside_d)`.
+    // Zero-downside open-slot moves (`expected_downside_d <= 0.25`) stay unaffected!
+    if let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
+        && stop_idx > 0
+    {
+        let mut keep_above = Vec::with_capacity(stop_idx);
+        let mut demote_below = Vec::new();
+        let tail = ranked.split_off(stop_idx);
+        let mut tail_iter = tail.into_iter();
+        let stop_line = tail_iter.next().unwrap();
+        for line in ranked {
+            let ds = downsides_by_key
+                .get(&(line.kind.clone(), line.action.clone()))
+                .copied()
+                .unwrap_or(0.0);
+            let min_req_gain = 0.05_f64.max(0.015 * cur_val).max(0.08 * ds);
+            if ds > 0.25 && line.gain_d <= min_req_gain {
+                demote_below.push(line);
+            } else {
+                keep_above.push(line);
+            }
+        }
+        ranked = keep_above;
+        ranked.push(stop_line);
+        ranked.extend(demote_below);
+        ranked.extend(tail_iter);
+    }
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() * 0.01;
 
     ExpectimaxOutput {
@@ -4444,6 +4584,25 @@ pub fn compute_legal_moves(
 
         let ev_1step_d = if act.kind == ACT_STOP {
             sell_ev
+        } else if act.kind == ACT_UNVEIL_ECHO {
+            let no_echo_act = Action {
+                kind: ACT_UNVEIL_NO_ECHO,
+                grade_perfect: false,
+                target_idx: -1,
+                cost_d: 0.0,
+            };
+            transitions(st, &no_echo_act, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
+            if trans.is_empty() {
+                sell_ev
+            } else {
+                let vals: Vec<(f64, f64)> = trans
+                    .iter()
+                    .map(|&(prob, ns)| (prob, eval_terminal_net(&ns, meta, bank, pr).1))
+                    .collect();
+                let ev_no_echo: f64 = vals.iter().map(|&(p, v)| p * v).sum();
+                let sum_ev: f64 = vals.iter().map(|&(p, v)| p * v.max(ev_no_echo)).sum();
+                (sum_ev * 100.0).round() * 0.01
+            }
         } else {
             transitions(st, act, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
             if trans.is_empty() {
@@ -4893,17 +5052,22 @@ mod tests {
         legal_actions(&belt_st, &belt_meta, &pr, &mut acts);
         assert!(!acts.iter().any(|a| a.kind == ACT_CATALYSE_P || a.kind == ACT_CATALYSE_S));
 
-        // P0-7: Belt Sevira blocked at ilvl 74, legal at ilvl 75; ACT_HIDE_S_35 always legal with dead suffix
+        // P0-7: Belt Sevira blocked at ilvl 64, legal at ilvl 65+ (mod ilvl is 65; 75 is currency drop level);
+        // ACT_HIDE_S_35 always legal with dead suffix
         let belt_dead_s = CraftState::from_slice(&[
             pack_mod(0, FAM_GOOD_LIFE, 1, 60, 90, 0),
             pack_mod(1, FAM_DEAD_S, 4, 40, 0, 0),
         ]);
-        legal_actions(&belt_dead_s, &belt_meta, &pr, &mut acts);
-        assert!(!acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira blocked at ilvl 74");
+        let belt_meta64 = ItemMeta { slot_id: SLOT_BELT, ilvl: 64, ..ItemMeta::default() };
+        legal_actions(&belt_dead_s, &belt_meta64, &pr, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira blocked at ilvl 64");
         assert!(acts.iter().any(|a| a.kind == ACT_HIDE_S_35), "HIDE_S_35 always allowed when dead_s exists");
-        let belt_meta75 = ItemMeta { slot_id: SLOT_BELT, ilvl: 75, ..ItemMeta::default() };
-        legal_actions(&belt_dead_s, &belt_meta75, &pr, &mut acts);
-        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira legal at ilvl 75");
+        let belt_meta65 = ItemMeta { slot_id: SLOT_BELT, ilvl: 65, ..ItemMeta::default() };
+        legal_actions(&belt_dead_s, &belt_meta65, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira legal at ilvl 65");
+        let belt_meta70 = ItemMeta { slot_id: SLOT_BELT, ilvl: 70, ..ItemMeta::default() };
+        legal_actions(&belt_dead_s, &belt_meta70, &pr, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sevira legal at ilvl 70");
 
         // PoE2 1.0 Invariant: unrevealed FLG_FM_VEILED is NOT fractured yet, so ACT_ANNUL & ACT_ESSENCE_RARE (Horror)
         // CAN remove/overwrite it; once unveiled (FLG_FRAC), it IS strictly immune!

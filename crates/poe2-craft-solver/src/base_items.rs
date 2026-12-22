@@ -167,13 +167,31 @@ impl BaseItemsDb {
     /// Strip `"Exceptional "` / `"Superior "` prefixes and return the longest canonical base name
     /// matching on word boundaries inside a Normal/Magic/Rare item header line.
     pub fn extract_canonical_base(&self, raw_line: &str) -> Option<&str> {
+        self.extract_canonical_base_for_class(raw_line, "")
+    }
+
+    /// Like [`Self::extract_canonical_base`], but prefers canonical bases whose `item_class`
+    /// matches `item_class` (case-insensitively) when non-empty, preventing cross-class collisions
+    /// such as Magic `"Sapphire Sabre"` (`One Hand Swords`) matching `"Sapphire"` (`Jewels`).
+    pub fn extract_canonical_base_for_class(&self, raw_line: &str, item_class: &str) -> Option<&str> {
         let clean = strip_base_prefixes(raw_line);
         if clean.is_empty() {
             return None;
         }
         let low = clean.to_ascii_lowercase();
+        let ic_trim = item_class.trim();
         if let Some(&idx) = self.by_lower.get(&low) {
             return Some(self.specs[idx].name.as_str());
+        }
+        if !ic_trim.is_empty() {
+            for (needle, idx) in &self.names_lower_desc {
+                if self.specs[*idx].item_class.eq_ignore_ascii_case(ic_trim)
+                    && needle.len() <= low.len()
+                    && contains_word_bounded(&low, needle)
+                {
+                    return Some(self.specs[*idx].name.as_str());
+                }
+            }
         }
         for (needle, idx) in &self.names_lower_desc {
             if needle.len() <= low.len() && contains_word_bounded(&low, needle) {
@@ -263,6 +281,11 @@ pub fn lookup_base(name: &str) -> Option<&'static BaseItemSpec> {
 /// contained on word boundaries in any Normal/Magic/Rare item header line.
 pub fn extract_canonical_base(raw_line: &str) -> Option<&'static str> {
     base_items_db().extract_canonical_base(raw_line)
+}
+
+/// Like [`extract_canonical_base`], preferring canonical bases whose `item_class` matches `item_class`.
+pub fn extract_canonical_base_for_class(raw_line: &str, item_class: &str) -> Option<&'static str> {
+    base_items_db().extract_canonical_base_for_class(raw_line, item_class)
 }
 
 #[cfg(test)]

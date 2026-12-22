@@ -330,12 +330,13 @@ fn test_poe2_1_0_mechanics_desecrate_forgemark_essence_bloodvial() {
     req_ess.blocked_groups = vec!["EssenceOfHorror".to_string()];
     approx_eq(compute_odds(&db, &req_ess).hit_prob, 0.0, 1e-12);
 
-    // Bloodvial (Sevira requires ilvl >= 75)
+    // Bloodvial (explicit min_item_ilvl gate)
     let mut req_bv = OddsRequest::exalt("Boots (INT)", 70, AffixSide::Suffix, vec!["Bloodmark".to_string()]);
     req_bv.mechanic = CraftMechanic::Bloodvial {
         total_candidates: 8,
         matching_candidates: 2,
         min_item_ilvl: 75,
+        sevira: false,
     };
     approx_eq(compute_odds(&db, &req_bv).hit_prob, 0.0, 1e-12);
     req_bv.ilvl = 75;
@@ -709,4 +710,192 @@ fn test_edge_cases_zero_panics_and_json_roundtrip() {
 
     let fn_json = serde_json::to_string(&rep_no_steps).expect("serialize FunnelReport");
     let _: FunnelReport = serde_json::from_str(&fn_json).expect("deserialize FunnelReport");
+}
+
+#[test]
+fn test_wave2a_odds_aliases_pricing_bloodvial_and_desecrate_pools() {
+    let json = r#"{
+      "Boots (INT)": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]},
+          {"family": "BaseLocalDefences", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"}]},
+          {"family": "MovementVelocity", "tiers": [{"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"}]}
+        ],
+        "suffix": [
+          {"family": "ItemFoundRarityIncrease", "tiers": [{"ilvl": 40, "weight": 1000, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"}]},
+          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecUniqueP", "str": "+10% increased Speed"}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraCBF", "str": "Cannot be Frozen"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraDecomp", "str": "Grants Skill: Decompose"}
+        ]
+      },
+      "Belt": {
+        "prefix": [
+          {"family": "IncreasedLife", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}]},
+          {"family": "IncreasedMana", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Mana", "name": "Cobalt"}]}
+        ],
+        "suffix": [
+          {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+        ],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "AdditionalCharm", "str": "+1 Charm Slots"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "RingBonuses", "str": "(15—20)% increased bonuses gained from left Equipped Ring"}
+        ]
+      },
+      "Sapphire Jewel": {
+        "prefix": [
+          {"family": "SpellCriticalStrikeChanceIncrease", "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(10—15)% increased Critical Hit Chance for Spells", "name": "Arcane"}]},
+          {"family": "IncreasedCastSpeed", "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(4—6)% increased Cast Speed", "name": "Quick"}]}
+        ],
+        "suffix": [
+          {"family": "CriticalStrikeChanceIncrease", "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(10—15)% increased Critical Hit Chance", "name": "of Precision"}]}
+        ]
+      },
+      "Focus": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]}
+        ],
+        "suffix": [],
+        "bloodmark": [
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "IllegalBM", "str": "Cannot be Frozen"}
+        ]
+      }
+    }"#;
+    let db = Poe2Db::load_from_str(json).expect("parse wave2a odds db");
+    let prices = SolverPrices::test_fixture();
+
+    // 1. Real poe2db_1_0.json family aliases work in BOTH target_families and blocked_groups!
+    let mut req_alias = OddsRequest::exalt(
+        "Boots (INT)",
+        82,
+        AffixSide::Prefix,
+        vec!["PctES".to_string()],
+    );
+    req_alias.blocked_groups = vec!["FlatES".to_string()];
+    let rep_alias = compute_odds(&db, &req_alias);
+    // DefencesPercent (1000) / (DefencesPercent 1000 + MovementVelocity 1000) = 0.50 (BaseLocalDefences blocked!)
+    approx_eq(rep_alias.target_weight, 1000.0, 1e-9);
+    approx_eq(rep_alias.total_weight, 2000.0, 1e-9);
+    approx_eq(rep_alias.hit_prob, 0.5, 1e-12);
+
+    // 2. Desecrate includes `desecrated_prefix` pool + Ancient Bone uses live `Ancient Rib` price!
+    let mut req_desec = OddsRequest::exalt(
+        "Boots (INT)",
+        82,
+        AffixSide::Prefix,
+        vec!["DesecUniqueP".to_string()],
+    );
+    req_desec.mechanic = CraftMechanic::Desecrate {
+        ancient_bone: true,
+        echoes: 0,
+        choices: 3,
+    };
+    let rep_desec = compute_odds_with_prices(&db, &req_desec, &prices);
+    assert!(rep_desec.hit_prob > 0.0, "Desecrate MUST include desecrated_prefix pool");
+    let expected_anc_rib_div = prices.price_div("Ancient Rib").unwrap()
+        + prices.price_div("Omen of Sinistral Necromancy").unwrap();
+    approx_eq(rep_desec.attempt_cost_div, expected_anc_rib_div, 1e-9);
+
+    // 3. Belt Forgemark uses Hide (Incurable Hide), NOT Auric Gold!
+    let mut req_belt_fm = OddsRequest::exalt(
+        "Belt",
+        82,
+        AffixSide::Prefix,
+        vec!["IncreasedLife".to_string()],
+    );
+    req_belt_fm.mechanic = CraftMechanic::Forgemark {
+        grade: CurrencyGrade::Greater,
+    };
+    let rep_belt_fm = compute_odds_with_prices(&db, &req_belt_fm, &prices);
+    approx_eq(
+        rep_belt_fm.attempt_cost_div,
+        prices.price_div("Incurable Hide").unwrap(),
+        1e-9,
+    );
+
+    // 4. Jewel Desecrate uses `Preserved Cranium` & Forgemark uses `Raw Bloodstone`!
+    let mut req_jewel_desec = OddsRequest::exalt(
+        "Sapphire Jewel",
+        82,
+        AffixSide::Prefix,
+        vec!["CastSpeed".to_string()],
+    );
+    req_jewel_desec.mechanic = CraftMechanic::Desecrate {
+        ancient_bone: false,
+        echoes: 0,
+        choices: 3,
+    };
+    let rep_jd = compute_odds_with_prices(&db, &req_jewel_desec, &prices);
+    approx_eq(
+        rep_jd.attempt_cost_div,
+        prices.price_div("Preserved Cranium").unwrap()
+            + prices.price_div("Omen of Sinistral Necromancy").unwrap(),
+        1e-9,
+    );
+    let mut req_jewel_fm = OddsRequest::exalt(
+        "Sapphire Jewel",
+        82,
+        AffixSide::Prefix,
+        vec!["SpellCrit".to_string()],
+    );
+    req_jewel_fm.mechanic = CraftMechanic::Forgemark {
+        grade: CurrencyGrade::Greater,
+    };
+    let rep_jf = compute_odds_with_prices(&db, &req_jewel_fm, &prices);
+    approx_eq(rep_jf.hit_prob, 0.5, 1e-12);
+    approx_eq(
+        rep_jf.attempt_cost_div,
+        prices.price_div("Raw Bloodstone").unwrap(),
+        1e-9,
+    );
+
+    // 5. Bloodvial slot legality (Focus rejected) & Belt Sevira legal at ilvl 65 (blocked at 64)
+    let mut req_focus_bv = OddsRequest::exalt(
+        "Focus",
+        82,
+        AffixSide::Suffix,
+        vec!["IllegalBM".to_string()],
+    );
+    req_focus_bv.mechanic = CraftMechanic::Bloodvial {
+        total_candidates: 1,
+        matching_candidates: 1,
+        min_item_ilvl: 65,
+        sevira: false,
+    };
+    assert!(
+        poe2_craft_sim::odds::validate_odds_request(&db, &req_focus_bv).is_err(),
+        "Focus MUST be rejected by validate_odds_request for Bloodvials"
+    );
+    let rep_focus_bv = compute_odds_with_prices(&db, &req_focus_bv, &prices);
+    approx_eq(rep_focus_bv.hit_prob, 0.0, 1e-12);
+
+    let mut req_belt_bv65 = OddsRequest::exalt(
+        "Belt",
+        65,
+        AffixSide::Suffix,
+        vec!["AdditionalCharm".to_string()],
+    );
+    req_belt_bv65.mechanic = CraftMechanic::Bloodvial {
+        total_candidates: 2,
+        matching_candidates: 1,
+        min_item_ilvl: 65,
+        sevira: true,
+    };
+    assert!(poe2_craft_sim::odds::validate_odds_request(&db, &req_belt_bv65).is_ok());
+    let rep_belt_bv65 = compute_odds_with_prices(&db, &req_belt_bv65, &prices);
+    approx_eq(rep_belt_bv65.hit_prob, 0.5, 1e-12);
+    approx_eq(
+        rep_belt_bv65.attempt_cost_div,
+        prices.price_div("Bloodvial of Sevira").unwrap(),
+        1e-9,
+    );
+
+    let mut req_belt_bv64 = req_belt_bv65.clone();
+    req_belt_bv64.ilvl = 64;
+    let rep_belt_bv64 = compute_odds_with_prices(&db, &req_belt_bv64, &prices);
+    approx_eq(rep_belt_bv64.hit_prob, 0.0, 1e-12);
 }

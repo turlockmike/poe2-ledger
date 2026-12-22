@@ -438,6 +438,7 @@ fn build_mechanic(args: &OddsArgs) -> CraftMechanic {
             total_candidates: args.bloodvial_total,
             matching_candidates: args.bloodvial_hits,
             min_item_ilvl: args.bloodvial_min_ilvl,
+            sevira: false,
         },
     }
 }
@@ -488,8 +489,10 @@ fn format_mechanic_label(mech: &CraftMechanic) -> String {
             total_candidates,
             matching_candidates,
             min_item_ilvl,
+            sevira,
         } => format!(
-            "Bloodvial [{matching_candidates}/{total_candidates} mods, min ilvl {min_item_ilvl}]"
+            "Bloodvial{} [{matching_candidates}/{total_candidates} mods, min ilvl {min_item_ilvl}]",
+            if *sevira { " (Sevira)" } else { "" }
         ),
     }
 }

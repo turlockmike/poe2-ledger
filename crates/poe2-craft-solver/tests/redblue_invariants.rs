@@ -381,8 +381,8 @@ fn build_redblue_poe2db() -> Poe2Db {
         "essence": [],
         "perfect_essence": [],
         "bloodmark": [
-          {"gen": "suffix", "ilvl": 75, "weight": 1000, "weight_known": true, "family": "SeviraCharm", "str": "+1 Charm Slot"},
-          {"gen": "suffix", "ilvl": 75, "weight": 1000, "weight_known": true, "family": "SeviraDead", "str": "10% increased Stun Recovery"}
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "SeviraCharm", "str": "+1 Charm Slot"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "SeviraDead", "str": "10% increased Stun Recovery"}
         ]
       },
       "Quiver": {
@@ -780,7 +780,7 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         ..ItemMeta::default()
     };
 
-    // 1-mod Magic (0P + 1S): ONLY {STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL_S}
+    // 1-mod Magic (0P + 1S): ONLY {STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL} (plain Annul, no wasted Omen)
     let m1 = CraftState::from_slice(&[pack_mod(1, FAM_DEAD_S, 2, 52, 0, 0)])
         .with_rarity(RARITY_MAGIC);
     let mut acts = Vec::new();
@@ -794,11 +794,11 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_REGAL,
             ACT_G_ESSENCE,
             ACT_ALCHEMY,
-            poe2_craft_solver::solver::ACT_ANNUL_S,
+            ACT_ANNUL,
         ]
         .into_iter()
         .collect(),
-        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL_S}}, got {:?}",
+        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL}}, got {:?}",
         acts
     );
 
@@ -1452,40 +1452,57 @@ fn inv_05b_bloodvial_ilvl_and_slot_gates() {
         );
     }
 
-    // Sevira (Belt) ILLEGAL at ilvl 74, LEGAL at ilvl 75
-    let (belt_pools74, _) = pdb.build_mod_pools("Belt", 74);
-    let belt74 = ItemMeta {
+    // Sevira (Belt) ILLEGAL at ilvl 64, LEGAL at ilvl 65+ (mod ilvl is 65; 75 is currency drop level)
+    let (belt_pools64, _) = pdb.build_mod_pools("Belt", 64);
+    let belt64 = ItemMeta {
         slot_id: SLOT_BELT,
-        ilvl: 74,
+        ilvl: 64,
         ..ItemMeta::default()
     };
     legal_actions_with_pools(
         &rare_with_dead_s,
-        &belt74,
+        &belt64,
         &pr,
-        Some(&belt_pools74),
+        Some(&belt_pools64),
         &mut acts,
     );
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ELDRA),
-        "Bloodvial of Sevira MUST be illegal at ilvl 74"
+        "Bloodvial of Sevira MUST be illegal at ilvl 64"
     );
-    let (belt_pools75, _) = pdb.build_mod_pools("Belt", 75);
-    let belt75 = ItemMeta {
+    let (belt_pools65, _) = pdb.build_mod_pools("Belt", 65);
+    let belt65 = ItemMeta {
         slot_id: SLOT_BELT,
-        ilvl: 75,
+        ilvl: 65,
         ..ItemMeta::default()
     };
     legal_actions_with_pools(
         &rare_with_dead_s,
-        &belt75,
+        &belt65,
         &pr,
-        Some(&belt_pools75),
+        Some(&belt_pools65),
         &mut acts,
     );
     assert!(
         acts.iter().any(|a| a.kind == ACT_ELDRA),
-        "Bloodvial of Sevira MUST be legal at ilvl 75"
+        "Bloodvial of Sevira MUST be legal at ilvl 65"
+    );
+    let (belt_pools70, _) = pdb.build_mod_pools("Belt", 70);
+    let belt70 = ItemMeta {
+        slot_id: SLOT_BELT,
+        ilvl: 70,
+        ..ItemMeta::default()
+    };
+    legal_actions_with_pools(
+        &rare_with_dead_s,
+        &belt70,
+        &pr,
+        Some(&belt_pools70),
+        &mut acts,
+    );
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_ELDRA),
+        "Bloodvial of Sevira MUST be legal at ilvl 70"
     );
 
     // Bloodvials ILLEGAL on Sceptre / Focus / Shield / Quiver even at ilvl 82!
@@ -1952,7 +1969,7 @@ fn inv_08a_compound_tags_rune_es_subtraction_bonded_requires_and_fm_veils() {
         tok_sevira.is_fm_veiled(),
         "Bloodmarked by Sevira MUST set FLG_FM_VEILED"
     );
-    assert_eq!(tok_sevira.fam, FAM_ELDRA_VEIL);
+    assert_eq!(tok_sevira.fam, FAM_SEVIRA_VEIL);
 }
 
 #[test]
@@ -2305,7 +2322,7 @@ fn inv_10_real_clipboard_replay_mikes_tricky_items() {
         assert!(
             r2.ranked_lines.iter().all(|m| matches!(
                 m.kind.as_str(),
-                "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE" | "ALCHEMY" | "ANNUL_P" | "ANNUL_S"
+                "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE" | "ALCHEMY" | "ANNUL"
             )),
             "[{tag}] skilled skycrown illegal actions"
         );
@@ -2342,7 +2359,7 @@ fn inv_10_real_clipboard_replay_mikes_tricky_items() {
         assert!(
             r4.ranked_lines.iter().all(|m| matches!(
                 m.kind.as_str(),
-                "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE" | "ALCHEMY" | "ANNUL_P" | "ANNUL_S"
+                "STOP" | "AUGMENT" | "REGAL" | "G_ESSENCE" | "ALCHEMY" | "ANNUL"
             )),
             "[{tag}] twilight magic illegal actions"
         );
@@ -4194,14 +4211,14 @@ fn inv_16_currency_ilvl_caps_damnation_slicer_and_zero_cost_guard() {
         );
         if slot_id == SLOT_BELT {
             assert!(
-                !acts.iter().any(|a| a.kind == ACT_ELDRA),
-                "Belt Bloodvial of Sevira (DropLevel 75) gated until ilvl 75"
+                acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "Belt Bloodvial of Sevira MUST be legal at ilvl 65 (mod ilvl is 65; 75 is currency drop level)"
             );
-            m.ilvl = 75;
+            m.ilvl = 70;
             legal_actions(&base_rare, &m, &pr, &mut acts);
             assert!(
                 acts.iter().any(|a| a.kind == ACT_ELDRA),
-                "Belt Bloodvial of Sevira MUST be legal at ilvl 75"
+                "Belt Bloodvial of Sevira MUST be legal at ilvl 70"
             );
         } else {
             assert!(

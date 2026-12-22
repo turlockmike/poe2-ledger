@@ -65,6 +65,7 @@ pub const FAM_LORD_ULAMAN_VEIL: u8 = 55; // Omen of the Sovereign (Ulaman) Desec
 pub const FAM_LORD_AMANAMU_VEIL: u8 = 56; // Omen of the Liege (Amanamu) Desecration Veil
 pub const FAM_LORD_KURGAL_VEIL: u8 = 57; // Omen of the Blackblooded (Kurgal) Desecration Veil
 pub const FAM_HYB_ES_FLAT: u8 = 58; // BaseLocalDefencesAndDefencePercent (+Flat ES & +% increased ES on Body Armour)
+pub const FAM_ALL_RES: u8 = 59; // +X% to all Elemental Resistances (distinct from single Ele Res; ineligible for Void Flux)
 
 pub const FLG_FRAC: u8 = 1 << 0;
 pub const FLG_CRAFTED: u8 = 1 << 1;
@@ -281,6 +282,82 @@ pub fn slot_id_to_short(slot_id: u8) -> &'static str {
     }
 }
 
+/// Canonical 54 PoE2 1.0 `poe2db_1_0.json` slot keys (1-based index stored in `ItemMeta::slot_key_idx`).
+pub const CANONICAL_SLOT_KEYS: &[&str] = &[
+    "Amulet",
+    "Belt",
+    "Body Armour (DEX)",
+    "Body Armour (DEX/INT)",
+    "Body Armour (INT)",
+    "Body Armour (STR)",
+    "Body Armour (STR/DEX)",
+    "Body Armour (STR/DEX/INT)",
+    "Body Armour (STR/INT)",
+    "Boots (DEX)",
+    "Boots (DEX/INT)",
+    "Boots (INT)",
+    "Boots (STR)",
+    "Boots (STR/DEX)",
+    "Boots (STR/INT)",
+    "Bow",
+    "Buckler",
+    "Claw",
+    "Crest Shield",
+    "Crossbow",
+    "Dagger",
+    "Emerald Jewel",
+    "Flail",
+    "Focus",
+    "Gloves (DEX)",
+    "Gloves (DEX/INT)",
+    "Gloves (INT)",
+    "Gloves (STR)",
+    "Gloves (STR/DEX)",
+    "Gloves (STR/INT)",
+    "Helmet (DEX)",
+    "Helmet (DEX/INT)",
+    "Helmet (INT)",
+    "Helmet (STR)",
+    "Helmet (STR/DEX)",
+    "Helmet (STR/INT)",
+    "One-Hand Axe",
+    "One-Hand Mace",
+    "One-Hand Sword",
+    "Quarterstaff",
+    "Quiver",
+    "Ring",
+    "Ruby Jewel",
+    "Sapphire Jewel",
+    "Sceptre",
+    "Spear",
+    "Staff",
+    "Talisman",
+    "Targe",
+    "Tower Shield",
+    "Two-Hand Axe",
+    "Two-Hand Mace",
+    "Two-Hand Sword",
+    "Wand",
+];
+
+/// Map a canonical `poe2db_1_0.json` slot key to a 1-based index in [`CANONICAL_SLOT_KEYS`] (`0` if unknown).
+pub fn slot_key_to_canonical_idx(slot_key: &str) -> u8 {
+    CANONICAL_SLOT_KEYS
+        .iter()
+        .position(|&k| k.eq_ignore_ascii_case(slot_key.trim()))
+        .map_or(0, |i| (i + 1) as u8)
+}
+
+/// Map a 1-based [`CANONICAL_SLOT_KEYS`] index back to its canonical `&'static str`.
+#[inline]
+pub fn canonical_idx_to_slot_key(idx: u8) -> Option<&'static str> {
+    if idx == 0 {
+        None
+    } else {
+        CANONICAL_SLOT_KEYS.get((idx - 1) as usize).copied()
+    }
+}
+
 /// Canonical string family name -> u8 ID (matching `rust_bridge.py::FAM_TO_ID`).
 pub fn family_name_to_id(family: &str) -> Option<u8> {
     Some(match family {
@@ -305,10 +382,18 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
         "Dead_S" => FAM_DEAD_S,
         "Desec_Veil" => FAM_DESEC_VEIL,
         "Desec_Veil_P" => FAM_DESEC_VEIL_P,
+        "Desec_Veil_Anc_S" => FAM_DESEC_VEIL_ANC_S,
+        "Desec_Veil_Anc_P" => FAM_DESEC_VEIL_ANC_P,
+        "Lord_Ulaman_Veil" => FAM_LORD_ULAMAN_VEIL,
+        "Lord_Amanamu_Veil" => FAM_LORD_AMANAMU_VEIL,
+        "Lord_Kurgal_Veil" => FAM_LORD_KURGAL_VEIL,
         "Eldra_Veil" => FAM_ELDRA_VEIL,
+        "Sevira_Veil" => FAM_SEVIRA_VEIL,
+        "Hide1_Veil" => FAM_HIDE1_VEIL,
         "Hide35_Veil" => FAM_HIDE35_VEIL,
         "Hide50_Veil" => FAM_HIDE50_VEIL,
         "ChaosLoopCont" => FAM_CHAOS_CONT,
+        "AllEleRes" => FAM_ALL_RES,
         "FlatEV" => FAM_FLAT_EV,
         "PctEV" => FAM_PCT_EV,
         "FlatAR" => FAM_FLAT_AR,
@@ -424,31 +509,34 @@ pub const fn mod_is_good(m: u64) -> bool {
         if f == FAM_HORROR || f == FAM_ELDRA_S || f == FAM_DESEC_CB {
             return true;
         }
-        if f == FAM_MS && (t <= 3 || mod_val(m) >= 25) {
+        if f == FAM_MS && ((t > 0 && t <= 3) || mod_val(m) >= 25) {
             return true;
         }
-        if ((f >= FAM_FLAT_ES && f <= FAM_HYB_MANA) || f == FAM_HYB_ES_FLAT) && t <= 4 {
+        if ((f >= FAM_FLAT_ES && f <= FAM_HYB_MANA) || f == FAM_HYB_ES_FLAT) && (t > 0 && t <= 4) {
             return true;
         }
         if f == FAM_MINION || f == FAM_SPELL_LVL || f == FAM_PROJ_LVL || f == FAM_MELEE_LVL {
-            return t <= 3;
+            return t > 0 && t <= 3;
         }
         if f >= FAM_FLAT_EV && f <= FAM_PCT_AR_EV_ES {
-            return t <= 4;
+            return t > 0 && t <= 4;
         }
         return false;
     }
     if f == FAM_MINION {
-        return t <= 3;
+        return t > 0 && t <= 3;
+    }
+    if f == FAM_ALL_RES {
+        return (t > 0 && t <= 4) || mod_val(m) >= 36;
     }
     if f >= FAM_HORROR && f <= FAM_GOOD_INT {
         return true;
     }
     if f >= FAM_GOOD_LIFE && f <= FAM_GOOD_RARITY {
-        return t <= 4;
+        return t > 0 && t <= 4;
     }
     if f == FAM_ES_RECHARGE {
-        return t <= 3 || mod_val(m) >= 18;
+        return (t > 0 && t <= 3) || mod_val(m) >= 18;
     }
     false
 }
@@ -486,7 +574,8 @@ pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
                 | SLOT_STAFF
                 | SLOT_SCEPTRE
         );
-        return mana_slot && mod_tier(m) <= 3;
+        let mt = mod_tier(m);
+        return mana_slot && mt > 0 && mt <= 3;
     }
     mod_is_good(m)
 }
@@ -506,7 +595,10 @@ pub const fn mod_dead_priority(m: u64, slot_id: u8) -> u8 {
         1
     } else if f == FAM_GOOD_LIFE {
         2
-    } else if matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_GOOD_CHAOS_RES) {
+    } else if matches!(
+        f,
+        FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_GOOD_CHAOS_RES | FAM_ALL_RES
+    ) {
         5
     } else {
         3
@@ -940,6 +1032,7 @@ impl CraftState {
                         | FAM_GOOD_CHAOS_RES
                         | FAM_GOOD_RARITY
                         | FAM_ES_RECHARGE
+                        | FAM_ALL_RES
                 ) {
                     mask |= 1u64 << fam;
                 }
@@ -1113,6 +1206,22 @@ pub struct ItemMeta {
     /// Secondary flat Armour from merged 2-line hybrid flat-defence prefixes.
     #[serde(default)]
     pub extra_flat_ar: i32,
+    /// Secondary `% increased Energy Shield` from merged 2/3-line hybrid defence prefixes.
+    #[serde(default)]
+    pub extra_inc_es: i32,
+    /// Secondary `% increased Evasion Rating` from merged 2/3-line hybrid defence prefixes.
+    #[serde(default)]
+    pub extra_inc_ev: i32,
+    /// Secondary `% increased Armour` from merged 2/3-line hybrid defence prefixes.
+    #[serde(default)]
+    pub extra_inc_ar: i32,
+    /// Number of rune sockets permanently consumed by `Astrid's Creativity` (1 fewer Iron Rune slot).
+    #[serde(default)]
+    pub astrids_rune_sockets: u8,
+    /// 1-based index into [`CANONICAL_SLOT_KEYS`] (`0` = unset) so fallback capability checks
+    /// distinguish Axes / Claws / Flails / 2H vs 1H weapons cleanly.
+    #[serde(default)]
+    pub slot_key_idx: u8,
     /// Number of rune sockets currently filled on the item (used for exact missing Iron Rune cost).
     #[serde(default)]
     pub filled_rune_sockets: u8,
@@ -1173,6 +1282,12 @@ impl ItemMeta {
             ds
         };
         (mp, ms)
+    }
+
+    /// Canonical `poe2db_1_0.json` slot key if recorded on this `ItemMeta`.
+    #[inline]
+    pub fn canonical_slot_key(&self) -> Option<&'static str> {
+        canonical_idx_to_slot_key(self.slot_key_idx)
     }
 }
 
@@ -1297,8 +1412,9 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             };
             let project_iron_runes = !meta.corrupted
                 && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
+            let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
             let rune_phys_inc = if project_iron_runes {
-                ((meta.sockets as i32) * per_rune).max(meta.weapon_rune_phys_inc)
+                (eff_iron_sockets * per_rune).max(meta.weapon_rune_phys_inc)
             } else {
                 meta.weapon_rune_phys_inc
             };
@@ -1322,11 +1438,11 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     }
 
     let mut flat_es = meta.extra_flat_es;
-    let mut inc_es = 0i32;
+    let mut inc_es = meta.extra_inc_es;
     let mut flat_ev = meta.extra_flat_ev;
-    let mut inc_ev = 0i32;
+    let mut inc_ev = meta.extra_inc_ev;
     let mut flat_ar = meta.extra_flat_ar;
-    let mut inc_ar = 0i32;
+    let mut inc_ar = meta.extra_inc_ar;
     let mut has_horror = false;
     for i in 0..n {
         let m = st.mods[i];
@@ -1381,10 +1497,11 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
     } else {
         18
     };
+    let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
     let rune_inc = if meta.corrupted {
         0
     } else {
-        ((meta.sockets as i32) * per_rune).max(meta.actual_rune_es_inc)
+        (eff_iron_sockets * per_rune).max(meta.actual_rune_es_inc)
     };
 
     let es = if meta.base_es > 0 {
@@ -1485,12 +1602,16 @@ pub fn build_feature_vec_into(
         } else {
             meta.sockets
         };
-        let min_es = if matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
+        let min_def = if matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
             150.0
         } else {
             240.0
         };
-        eff_socks >= 2 && out[0] >= min_es
+        let eff_def = out[0]
+            .max(out[1])
+            .max(out[2])
+            .max(out[0] + 0.5 * (out[1] + out[2]));
+        eff_socks >= 2 && eff_def >= min_def
     } else {
         has_horror
     };
@@ -1514,7 +1635,7 @@ pub fn build_feature_vec_into(
             }
             FAM_CAST_SPEED => out[7] += v,
             FAM_ATK_SPEED => out[8] += v,
-            FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 => out[9] += v,
+            FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 | FAM_ALL_RES => out[9] += v,
             FAM_GOOD_CHAOS_RES => out[10] += v,
             FAM_DESEC_S => {
                 let rv = if v > 0.0 { v } else { 15.0 };
@@ -1597,7 +1718,7 @@ pub fn build_feature_vec_into(
             out[29] = 0.0;
             out[30] = 0.0;
         } else {
-            let (open_p, open_s) = st.open_ps(meta.slot_id);
+            let (open_p, open_s) = st.open_ps_for(meta);
             out[28] = meta.ilvl as f64;
             out[29] = open_p as f64;
             out[30] = open_s as f64;

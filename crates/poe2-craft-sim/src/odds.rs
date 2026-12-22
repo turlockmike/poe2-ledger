@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use poe2_craft_solver::poe2db::{Poe2Db, PooledTier};
 use poe2_craft_solver::solver::SolverPrices;
 use poe2_craft_solver::state::{
-    CAT_ARMOUR, CAT_JEWELLERY, slot_category, slot_key_to_id, slot_max_ps,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_JEWEL,
+    SLOT_QUIVER, SLOT_SCEPTRE, SLOT_SHIELD, slot_category, slot_key_to_id, slot_max_ps,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,12 +124,14 @@ pub enum CraftMechanic {
     /// PoE2 1.0 deterministic Essence / Alloy craft guaranteeing `guaranteed_family`.
     Essence { guaranteed_family: String },
     /// PoE2 1.0 Bloodvial (`Eldra` / `Rithva` / `Sevira` / `Komaki`): equal-weight Fractured
-    /// Bloodmark suffix pool gated by item level (`65` standard, `75` for Sevira).
+    /// Bloodmark suffix pool gated by item level (`ilvl >= 65` across all Bloodvials, including Sevira).
     Bloodvial {
         total_candidates: usize,
         matching_candidates: usize,
         #[serde(default = "default_bloodvial_min_ilvl")]
         min_item_ilvl: u8,
+        #[serde(default)]
+        sevira: bool,
     },
 }
 
@@ -399,15 +402,21 @@ pub fn estimate_attempt_cost_div(
             echoes,
             ..
         } => {
-            let base_bone = match cat {
-                CAT_ARMOUR => p_or_zero("Preserved Rib"),
-                CAT_JEWELLERY => p_or_zero("Preserved Collarbone"),
-                _ => p_or_zero("Preserved Jawbone"),
-            };
-            let bone = if *ancient_bone {
-                base_bone * 4.0
+            let bone = if cat == CAT_JEWEL {
+                p_or_zero("Preserved Cranium")
             } else {
-                base_bone
+                let (pres_nm, anc_nm) = match cat {
+                    CAT_ARMOUR => ("Preserved Rib", "Ancient Rib"),
+                    CAT_JEWELLERY => ("Preserved Collarbone", "Ancient Collarbone"),
+                    _ => ("Preserved Jawbone", "Ancient Jawbone"),
+                };
+                if *ancient_bone {
+                    prices
+                        .price_chaos(anc_nm)
+                        .unwrap_or_else(|| p_or_zero(pres_nm) * 4.0)
+                } else {
+                    p_or_zero(pres_nm)
+                }
             };
             let side_omen = match side {
                 AffixSide::Prefix => p_or_zero("Omen of Sinistral Necromancy"),
@@ -417,42 +426,40 @@ pub fn estimate_attempt_cost_div(
             bone + side_omen + (*echoes as f64) * p_or_zero("Omen of Abyssal Echoes")
         }
         CraftMechanic::Forgemark { grade } => {
-            if *grade == CurrencyGrade::ForgemarkUpgrade {
-                match cat {
-                    CAT_ARMOUR => p_any_or_zero(&["Sanguar Thread", "Crimson Leather"]),
-                    CAT_JEWELLERY => p_any_or_zero(&["Sanguar Oil", "Crimson Silver"]),
-                    _ => p_any_or_zero(&["Sanguar Resin", "Crimson Copper"]),
+            if cat == CAT_JEWEL {
+                p_or_zero("Raw Bloodstone")
+            } else if *grade == CurrencyGrade::ForgemarkUpgrade {
+                if slot_id == SLOT_BELT || cat == CAT_ARMOUR {
+                    p_any_or_zero(&["Sanguar Thread", "Crimson Leather"])
+                } else if cat == CAT_JEWELLERY {
+                    p_any_or_zero(&["Sanguar Oil", "Crimson Silver"])
+                } else {
+                    p_any_or_zero(&["Sanguar Resin", "Crimson Copper"])
                 }
             } else {
                 let min_lvl = grade.min_ilvl();
-                match cat {
-                    CAT_ARMOUR => {
-                        if min_lvl >= 50 {
-                            p_or_zero("Undying Hide")
-                        } else if min_lvl >= 35 {
-                            p_or_zero("Incurable Hide")
-                        } else {
-                            p_or_zero("Scarlet Hide")
-                        }
+                if slot_id == SLOT_BELT || cat == CAT_ARMOUR {
+                    if min_lvl >= 50 {
+                        p_or_zero("Undying Hide")
+                    } else if min_lvl >= 35 {
+                        p_or_zero("Incurable Hide")
+                    } else {
+                        p_or_zero("Scarlet Hide")
                     }
-                    CAT_JEWELLERY => {
-                        if min_lvl >= 50 {
-                            p_or_zero("Eternal Gold")
-                        } else if min_lvl >= 35 {
-                            p_or_zero("Auric Gold")
-                        } else {
-                            p_or_zero("Vermilion Gold")
-                        }
+                } else if cat == CAT_JEWELLERY {
+                    if min_lvl >= 50 {
+                        p_or_zero("Eternal Gold")
+                    } else if min_lvl >= 35 {
+                        p_or_zero("Auric Gold")
+                    } else {
+                        p_or_zero("Vermilion Gold")
                     }
-                    _ => {
-                        if min_lvl >= 50 {
-                            p_or_zero("Sovereign Iron")
-                        } else if min_lvl >= 35 {
-                            p_or_zero("Sanguine Iron")
-                        } else {
-                            p_or_zero("Crimson Iron")
-                        }
-                    }
+                } else if min_lvl >= 50 {
+                    p_or_zero("Sovereign Iron")
+                } else if min_lvl >= 35 {
+                    p_or_zero("Sanguine Iron")
+                } else {
+                    p_or_zero("Crimson Iron")
                 }
             }
         }
@@ -472,8 +479,8 @@ pub fn estimate_attempt_cost_div(
                 }
             }
         }
-        CraftMechanic::Bloodvial { min_item_ilvl, .. } => {
-            if *min_item_ilvl >= 75 {
+        CraftMechanic::Bloodvial { sevira, .. } => {
+            if *sevira || slot_id == SLOT_BELT {
                 p_or_zero("Bloodvial of Sevira")
             } else {
                 match cat {
@@ -723,6 +730,26 @@ pub fn validate_max_tier(max_tier: Option<u8>) -> Result<(), String> {
     Ok(())
 }
 
+/// True iff a PoE2 1.0 Bloodvial is legal on `slot_key` (`sevira == true` restricts to Belts & Amulets;
+/// Focus, Shields, Sceptres, Quivers, Jewels, Axes, Claws, and Flails have 0 Bloodmark mods).
+pub fn bloodvial_slot_legal(slot_key: &str, sevira: bool) -> bool {
+    let sid = slot_key_to_id(slot_key);
+    if matches!(
+        sid,
+        SLOT_FOCUS | SLOT_SHIELD | SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL
+    ) {
+        return false;
+    }
+    let low = slot_key.to_ascii_lowercase();
+    if low.contains("axe") || low.contains("claw") || low.contains("flail") {
+        return false;
+    }
+    if sevira {
+        return matches!(sid, SLOT_BELT | SLOT_AMULET);
+    }
+    true
+}
+
 /// Validate an [`OddsRequest`] against `db` (plus optional extra loaded slot keys),
 /// returning the canonical slot key on success or a descriptive validation error.
 pub fn validate_odds_request_with_slots(
@@ -733,12 +760,22 @@ pub fn validate_odds_request_with_slots(
     validate_cost_div(req.attempt_cost_div)?;
     validate_max_tier(req.max_tier)?;
 
+    let canonical_slot = resolve_slot_key_with_candidates(db, &req.slot_key, extra_slot_keys)?;
+    let slot_id = slot_key_to_id(&canonical_slot);
+
     match &req.mechanic {
         CraftMechanic::Desecrate { choices: 0, .. } => {
             return Err("Invalid --choices value (0): must be >= 1 for Desecrate.".to_string());
         }
         CraftMechanic::Forgemark { grade } => {
-            if let Some(max_ilvl) = grade.forgemark_max_ilvl()
+            if slot_id == SLOT_JEWEL && *grade == CurrencyGrade::ForgemarkUpgrade {
+                return Err(
+                    "Upgrading Forgemarks (Sanguar Thread / Oil / Resin) are illegal on Jewels."
+                        .to_string(),
+                );
+            }
+            if slot_id != SLOT_JEWEL
+                && let Some(max_ilvl) = grade.forgemark_max_ilvl()
                 && req.ilvl > max_ilvl
             {
                 let label = if *grade == CurrencyGrade::ForgemarkUpgrade {
@@ -767,10 +804,22 @@ pub fn validate_odds_request_with_slots(
                 "Invalid Bloodvial counts: --bloodvial-hits ({matching_candidates}) cannot exceed --bloodvial-total ({total_candidates})."
             ));
         }
+        CraftMechanic::Bloodvial { sevira, .. }
+            if !bloodvial_slot_legal(&canonical_slot, *sevira) =>
+        {
+            if *sevira {
+                return Err(format!(
+                    "Bloodvial of Sevira is only legal on Belts and Amulets (not '{canonical_slot}')."
+                ));
+            }
+            return Err(format!(
+                "Bloodvials are not legal on '{canonical_slot}' in PoE2 1.0."
+            ));
+        }
         _ => {}
     }
 
-    resolve_slot_key_with_candidates(db, &req.slot_key, extra_slot_keys)
+    Ok(canonical_slot)
 }
 
 /// Validate an [`OddsRequest`] against `db`, returning the canonical slot key on success.
@@ -800,6 +849,45 @@ pub fn resolve_target_alias(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Expand a shorthand alias (or legacy canonical name) into ALL equivalent `poe2db_1_0.json`
+/// modifier family names (including real 1.0 names like `DefencesPercent`, `BaseLocalDefences`,
+/// `ItemFoundRarityIncrease`, `ItemFoundRarityIncreasePrefix`, `PhysicalDamage`,
+/// `IncreasedCastSpeed`, `IncreasedAttackSpeed`, `CriticalStrikeChanceIncrease`,
+/// `SpellCriticalStrikeChanceIncrease`).
+pub fn resolve_target_alias_families(raw: &str) -> &'static [&'static str] {
+    let norm = raw.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    match norm.as_str() {
+        "es%" | "%es" | "pct_es" | "pctes" | "increased_es" | "localincreasedenergyshieldpercent" | "defencespercent" => {
+            &["LocalIncreasedEnergyShieldPercent", "DefencesPercent"]
+        }
+        "flat_es" | "flates" | "localenergyshield" | "baselocaldefences" => {
+            &["LocalEnergyShield", "BaseLocalDefences"]
+        }
+        "ms" | "movespeed" | "movement_speed" => &["MovementVelocity"],
+        "life" | "max_life" => &["IncreasedLife"],
+        "mana" | "max_mana" => &["IncreasedMana"],
+        "spirit" => &["BaseSpirit"],
+        "rarity" | "itemfoundrarity" => &[
+            "ItemFoundRarity",
+            "ItemFoundRarityIncrease",
+            "ItemFoundRarityIncreasePrefix",
+        ],
+        "cast_speed" | "cs" | "castspeed" => &["CastSpeed", "IncreasedCastSpeed"],
+        "attack_speed" | "as" | "attackspeed" => &["AttackSpeed", "IncreasedAttackSpeed"],
+        "crit" | "spell_crit" | "spellcrit" | "criticalstrikechance" => &[
+            "CriticalStrikeChance",
+            "CriticalStrikeChanceIncrease",
+            "SpellCriticalStrikeChanceIncrease",
+        ],
+        "phys%" | "%phys" => &["LocalPhysicalDamagePercent"],
+        "flat_phys" | "localaddedphysicaldamage" => {
+            &["LocalAddedPhysicalDamage", "PhysicalDamage"]
+        }
+        "chaos_res" => &["ChaosResistance"],
+        _ => &[],
+    }
+}
+
 fn known_slot_families_lower(db: &Poe2Db, slot_key: &str) -> HashSet<String> {
     let empty = HashSet::new();
     let mut known = HashSet::new();
@@ -807,6 +895,17 @@ fn known_slot_families_lower(db: &Poe2Db, slot_key: &str) -> HashSet<String> {
         let (tiers, _) = db.build_mod_pool(slot_key, side, 0, 100, &empty);
         for t in tiers {
             known.insert(t.family.to_ascii_lowercase());
+        }
+    }
+    if let Some(slot_db) = db.slot_db(slot_key) {
+        for d in slot_db
+            .desecrated_prefix
+            .iter()
+            .chain(slot_db.desecrated_suffix.iter())
+        {
+            if !d.family.is_empty() {
+                known.insert(d.family.to_ascii_lowercase());
+            }
         }
     }
     known
@@ -836,25 +935,10 @@ impl TargetMatcher {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Some(canonical) = resolve_target_alias(trimmed) {
-                let canon_low = canonical.to_ascii_lowercase();
-                exact_families_lower.insert(canon_low.clone());
-                // Also include live PoE2 1.0 `poe2db_1_0.json` family equivalents when present
-                // on the slot (e.g. DefencesPercent / BaseLocalDefences / ItemFoundRarityIncrease).
-                let extra_aliases: &[&str] = match canonical {
-                    "LocalIncreasedEnergyShieldPercent" => &["defencespercent"],
-                    "LocalEnergyShield" => &["baselocaldefences"],
-                    "ItemFoundRarity" => &[
-                        "itemfoundrarityincrease",
-                        "itemfoundrarityincreaseprefix",
-                    ],
-                    "LocalAddedPhysicalDamage" => &["physicaldamage"],
-                    _ => &[],
-                };
-                for &alt in extra_aliases {
-                    if known.contains(alt) {
-                        exact_families_lower.insert(alt.to_string());
-                    }
+            let expanded = resolve_target_alias_families(trimmed);
+            if !expanded.is_empty() {
+                for &fam in expanded {
+                    exact_families_lower.insert(fam.to_ascii_lowercase());
                 }
                 continue;
             }
@@ -871,25 +955,10 @@ impl TargetMatcher {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Some(canonical) = resolve_target_alias(trimmed) {
-                let canon_low = canonical.to_ascii_lowercase();
-                exact_families_lower.insert(canon_low.clone());
-                // Also include live PoE2 1.0 `poe2db_1_0.json` family equivalents when present
-                // on the slot (e.g. DefencesPercent / BaseLocalDefences / ItemFoundRarityIncrease).
-                let extra_aliases: &[&str] = match canonical {
-                    "LocalIncreasedEnergyShieldPercent" => &["defencespercent"],
-                    "LocalEnergyShield" => &["baselocaldefences"],
-                    "ItemFoundRarity" => &[
-                        "itemfoundrarityincrease",
-                        "itemfoundrarityincreaseprefix",
-                    ],
-                    "LocalAddedPhysicalDamage" => &["physicaldamage"],
-                    _ => &[],
-                };
-                for &alt in extra_aliases {
-                    if known.contains(alt) {
-                        exact_families_lower.insert(alt.to_string());
-                    }
+            let expanded = resolve_target_alias_families(trimmed);
+            if !expanded.is_empty() {
+                for &fam in expanded {
+                    exact_families_lower.insert(fam.to_ascii_lowercase());
                 }
                 continue;
             }
@@ -942,6 +1011,14 @@ impl TargetMatcher {
     pub(crate) fn matches_family_name(&self, family: &str) -> bool {
         if self.is_empty() {
             return false;
+        }
+        let expanded = resolve_target_alias_families(family);
+        if !expanded.is_empty() {
+            for &fam in expanded {
+                if self.exact_families_lower.contains(&fam.to_ascii_lowercase()) {
+                    return true;
+                }
+            }
         }
         let canonical = resolve_target_alias(family).unwrap_or(family);
         let low = canonical.trim().to_ascii_lowercase();
@@ -1086,9 +1163,17 @@ pub(crate) fn resolve_blocked_set(
     for g in blocked_groups {
         let trimmed = g.trim();
         if !trimmed.is_empty() {
-            let resolved = resolve_target_alias(trimmed).unwrap_or(trimmed);
-            exact.insert(resolved.to_string());
-            lower.insert(resolved.to_ascii_lowercase());
+            let expanded = resolve_target_alias_families(trimmed);
+            if !expanded.is_empty() {
+                for &fam in expanded {
+                    exact.insert(fam.to_string());
+                    lower.insert(fam.to_ascii_lowercase());
+                }
+            } else {
+                let resolved = resolve_target_alias(trimmed).unwrap_or(trimmed);
+                exact.insert(resolved.to_string());
+                lower.insert(resolved.to_ascii_lowercase());
+            }
         }
     }
     if lower.is_empty() {
@@ -1100,6 +1185,17 @@ pub(crate) fn resolve_blocked_set(
         for t in tiers {
             if lower.contains(&t.family.to_ascii_lowercase()) {
                 exact.insert(t.family);
+            }
+        }
+    }
+    if let Some(slot_db) = db.slot_db(slot_key) {
+        for d in slot_db
+            .desecrated_prefix
+            .iter()
+            .chain(slot_db.desecrated_suffix.iter())
+        {
+            if !d.family.is_empty() && lower.contains(&d.family.to_ascii_lowercase()) {
+                exact.insert(d.family.clone());
             }
         }
     }
@@ -1608,6 +1704,74 @@ fn eval_desecrate_pool(
     }
 }
 
+/// Append `poe2db_1_0.json` desecrated-exclusive `desecrated_prefix` / `desecrated_suffix`
+/// pools onto a [`SidePool`] for `CraftMechanic::Desecrate` (33.3% share matching `solver.rs`).
+#[allow(clippy::too_many_arguments)]
+fn append_desecrated_pool_entries(
+    db: &Poe2Db,
+    slot_key: &str,
+    side: AffixSide,
+    min_ilvl: u8,
+    max_ilvl: u8,
+    open_p: u8,
+    open_s: u8,
+    blocked: &HashSet<String>,
+    pool: &mut SidePool,
+) {
+    let Some(slot_db) = db.slot_db(slot_key) else {
+        return;
+    };
+    let append_side = |src: &[poe2_craft_solver::DesecratedMod], dst: &mut Vec<PooledTier>| {
+        let eligible: Vec<&poe2_craft_solver::DesecratedMod> = src
+            .iter()
+            .filter(|d| {
+                let mi = if d.ilvl > 0 { d.ilvl } else { 65 };
+                mi <= max_ilvl
+                    && (min_ilvl == 0 || mi >= min_ilvl || mi == 1)
+                    && (d.family.is_empty() || !blocked.contains(&d.family))
+            })
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+        let reg_tot: f64 = dst.iter().map(|t| t.weight as f64).sum();
+        let raw_tot: f64 = eligible.iter().map(|d| d.weight.max(1) as f64).sum();
+        let scale = if reg_tot > 0.0 && raw_tot > 0.0 {
+            (0.50 * reg_tot) / raw_tot
+        } else {
+            1000.0
+        };
+        for d in eligible {
+            let mi = if d.ilvl > 0 { d.ilvl } else { 65 };
+            let fam = if d.family.is_empty() || d.family.eq_ignore_ascii_case("AbyssJewelMod") {
+                format!("Desecrated:{}", d.text.trim())
+            } else {
+                d.family.clone()
+            };
+            let w = ((d.weight.max(1) as f64) * scale).round().max(1.0) as u32;
+            dst.push(PooledTier {
+                family: fam,
+                tier: 1,
+                ilvl: mi,
+                weight: w,
+                text: d.text.clone(),
+                name: if d.lord.is_empty() {
+                    "Desecrated".to_string()
+                } else {
+                    d.lord.clone()
+                },
+                catalyst_mask: 0,
+            });
+        }
+    };
+    if matches!(side, AffixSide::Prefix | AffixSide::Both) && open_p > 0 {
+        append_side(&slot_db.desecrated_prefix, &mut pool.prefix);
+    }
+    if matches!(side, AffixSide::Suffix | AffixSide::Both) && open_s > 0 {
+        append_side(&slot_db.desecrated_suffix, &mut pool.suffix);
+    }
+}
+
 fn evaluate_mechanic(
     db: &Poe2Db,
     req: &OddsRequest,
@@ -1654,7 +1818,7 @@ fn evaluate_mechanic(
             } else {
                 0
             };
-            let pool = fetch_side_pools(
+            let mut pool = fetch_side_pools(
                 db,
                 &req.slot_key,
                 req.side,
@@ -1664,12 +1828,25 @@ fn evaluate_mechanic(
                 open_s,
                 blocked,
             );
+            append_desecrated_pool_entries(
+                db,
+                &req.slot_key,
+                req.side,
+                min_ilvl,
+                req.ilvl,
+                open_p,
+                open_s,
+                blocked,
+                &mut pool,
+            );
             eval_desecrate_pool(&pool, matcher, *choices, *echoes)
         }
         CraftMechanic::Forgemark { grade } => {
-            if grade
-                .forgemark_max_ilvl()
-                .is_some_and(|max_ilvl| req.ilvl > max_ilvl)
+            if (slot_id == SLOT_JEWEL && *grade == CurrencyGrade::ForgemarkUpgrade)
+                || (slot_id != SLOT_JEWEL
+                    && grade
+                        .forgemark_max_ilvl()
+                        .is_some_and(|max_ilvl| req.ilvl > max_ilvl))
             {
                 return EvaluatedPool {
                     hit_prob: 0.0,
@@ -1737,8 +1914,13 @@ fn evaluate_mechanic(
             total_candidates,
             matching_candidates,
             min_item_ilvl,
+            sevira,
         } => {
-            if req.ilvl < *min_item_ilvl || *total_candidates == 0 || *matching_candidates == 0 {
+            if !bloodvial_slot_legal(&req.slot_key, *sevira)
+                || req.ilvl < *min_item_ilvl
+                || *total_candidates == 0
+                || *matching_candidates == 0
+            {
                 return EvaluatedPool {
                     hit_prob: 0.0,
                     draw1_prob: 0.0,
@@ -2170,6 +2352,7 @@ mod tests {
             total_candidates: 0,
             matching_candidates: 0,
             min_item_ilvl: 65,
+            sevira: false,
         };
         let err_bv0 = try_compute_odds(&db, &req_bv0).expect_err("bloodvial total 0 must fail");
         assert!(err_bv0.contains("--bloodvial-total"), "err: {err_bv0}");
@@ -2180,6 +2363,7 @@ mod tests {
             total_candidates: 3,
             matching_candidates: 10,
             min_item_ilvl: 65,
+            sevira: false,
         };
         let err_bv_gt =
             try_compute_odds(&db, &req_bv_gt).expect_err("bloodvial hits > total must fail");

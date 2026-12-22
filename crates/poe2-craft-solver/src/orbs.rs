@@ -532,10 +532,11 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
             (idxs, cnt, 0)
         }
         RemoveSelector::LowestIlvl(side_f) => {
+            let skip_mask = FLG_FRAC | FLG_VEILED | FLG_FM_VEILED;
             let mut lo_i = 255u8;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & FLG_FRAC) == 0
+                if (mod_flags(m) & skip_mask) == 0
                     && side_f.matches(mod_side(m))
                     && mod_ilvl(m) > 0
                     && mod_ilvl(m) < lo_i
@@ -548,7 +549,7 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
             }
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & FLG_FRAC) == 0
+                if (mod_flags(m) & skip_mask) == 0
                     && side_f.matches(mod_side(m))
                     && mod_ilvl(m) == lo_i
                 {
@@ -561,7 +562,7 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
         RemoveSelector::Desecrated => {
             for i in 0..(st.len as usize) {
                 let f = mod_flags(st.mods[i]);
-                if (f & FLG_DESEC) != 0 && (f & FLG_FRAC) == 0 {
+                if (f & (FLG_DESEC | FLG_VEILED)) != 0 && (f & FLG_FRAC) == 0 {
                     idxs[cnt] = i;
                     cnt += 1;
                     break;
@@ -1072,7 +1073,8 @@ pub fn apply_orb_op(
             let pr = 1.0 / (cnt as f64);
             for &idx in idxs.iter().take(cnt) {
                 let m = st.mods[idx];
-                let t = mod_tier(m).clamp(1, 6);
+                let raw_t = mod_tier(m);
+                let t = if raw_t == 0 { 4 } else { raw_t.clamp(1, 6) };
                 let (c_ilvl, c_val) = pools
                     .tier_table
                     .iter()
@@ -1089,7 +1091,8 @@ pub fn apply_orb_op(
                         };
                         (mod_ilvl(m).max(16), fallback_val)
                     });
-                let new_flg = mod_flags(m) & !FLG_DESEC;
+                // Preserve FLG_DESEC if a Desecrated single Ele Res was converted
+                let new_flg = mod_flags(m);
                 let chaos_tok = pack_mod(1, FAM_GOOD_CHAOS_RES, t, c_ilvl, c_val, new_flg);
                 add_trans(out, pr, st.with_replaced(idx, chaos_tok));
             }
@@ -1546,12 +1549,15 @@ pub fn describe_orb_move(
         OrbOp::Annul { remove } => {
             let an_c = pr.price_chaos("Orb of Annulment").unwrap_or(0.0);
             match remove {
-                RemoveSelector::AnyUnfrac(SideFilter::Any) => OrbMoveDesc::new(
-                    "NONE",
-                    format!("Orb of Annulment ({an_c:.1}c — removes 1 random mod -> {}-mod rare)", st.len.saturating_sub(1)),
-                    "Orb of Annulment",
-                    "Remove 1 random unfractured modifier",
-                ),
+                RemoveSelector::AnyUnfrac(SideFilter::Any) => {
+                    let kind_word = if st.is_magic() { "magic" } else { "rare" };
+                    OrbMoveDesc::new(
+                        "NONE",
+                        format!("Orb of Annulment ({an_c:.1}c — removes 1 random mod -> {}-mod {kind_word})", st.len.saturating_sub(1)),
+                        "Orb of Annulment",
+                        "Remove 1 random unfractured modifier",
+                    )
+                }
                 RemoveSelector::AnyUnfrac(side @ (SideFilter::Prefix | SideFilter::Suffix)) => {
                     let omen = format!("Omen of {} Annulment", side.omen_prefix());
                     let tot = pr.price_chaos(&omen).unwrap_or(0.0) + an_c;
@@ -1748,15 +1754,18 @@ pub fn describe_orb_move(
                     .get(li)
                     .copied()
                     .unwrap_or(("Omen of the Sovereign", "Ulaman"));
-                let omen = if need_side_omen {
-                    format!("{lord_omen} + {side_omen_full}")
+                let (omen, side_prefix) = if need_side_omen {
+                    (
+                        format!("{lord_omen} + {side_omen_full}"),
+                        format!("{side_omen_short} + "),
+                    )
                 } else {
-                    lord_omen.into()
+                    (lord_omen.into(), String::new())
                 };
                 return OrbMoveDesc::new(
                     omen,
-                    format!("{lord_omen} + {bone_nm} ({lord_nm} {side_word} Desecration)"),
-                    format!("{lord_omen} + {bone_nm}"),
+                    format!("{side_prefix}{lord_omen} + {bone_nm} ({lord_nm} {side_word} Desecration)"),
+                    format!("{side_prefix}{lord_omen} + {bone_nm}"),
                     format!("Force {lord_nm} Abyssal Lord Desecrated {side_word} pool (Weapons, Quivers & Jewellery ONLY)"),
                 );
             }
@@ -1840,7 +1849,7 @@ pub fn describe_orb_move(
                     pr.price_chaos("Fracturing Orb").unwrap_or(0.0)
                 ),
                 "Fracturing Orb",
-                format!("Fracture 1 random mod (1/{} chance per mod)", st.len.max(1)),
+                format!("Fracture 1 random mod (1/{frac_cnt} chance per mod)"),
             )
         }
     }
@@ -1881,6 +1890,22 @@ pub fn generate_legal_actions(
             out.push(Action { kind: ACT_UNVEIL_NO_ECHO, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
             if let Some(echoes_c) = pr.price_chaos("Omen of Abyssal Echoes") {
                 out.push(Action { kind: ACT_UNVEIL_ECHO, grade_perfect: false, target_idx: -1, cost_d: echoes_c / cpd });
+            }
+            if !has_fm_veiled
+                && let (Some(an_c), Some(ol_c)) = (
+                    pr.price_chaos("Orb of Annulment"),
+                    pr.price_chaos("Omen of Light"),
+                )
+            {
+                let (_, desec_cnt, _) = select_remove_indices(st, RemoveSelector::Desecrated);
+                if desec_cnt > 0 {
+                    out.push(Action {
+                        kind: ACT_OMEN_LIGHT,
+                        grade_perfect: false,
+                        target_idx: -1,
+                        cost_d: (ol_c + an_c) / cpd,
+                    });
+                }
             }
         } else {
             if has_fm_veiled {
@@ -1983,15 +2008,22 @@ fn emit_magic_actions(
         out.push(Action { kind: ACT_ALCHEMY, grade_perfect: false, target_idx: -1, cost_d: c / cpd });
     }
     if let Some(an_c) = pr.price_chaos("Orb of Annulment") {
-        for &(side_f, act_kind, omen_nm) in &[
-            (SideFilter::Prefix, ACT_ANNUL_P, "Omen of Sinistral Annulment"),
-            (SideFilter::Suffix, ACT_ANNUL_S, "Omen of Dextral Annulment"),
-        ] {
-            let (_, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(side_f));
-            if cnt > 0
-                && let Some(om_c) = pr.price_chaos(omen_nm)
-            {
-                out.push(Action { kind: act_kind, grade_perfect: false, target_idx: -1, cost_d: (om_c + an_c) / cpd });
+        let (_, unfrac_any, _) =
+            select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Any));
+        if unfrac_any == 1 {
+            // 1-mod Magic item: plain Orb of Annulment 100% targets the sole mod without wasting an Omen!
+            out.push(Action { kind: ACT_ANNUL, grade_perfect: false, target_idx: -1, cost_d: an_c / cpd });
+        } else if unfrac_any >= 2 {
+            for &(side_f, act_kind, omen_nm) in &[
+                (SideFilter::Prefix, ACT_ANNUL_P, "Omen of Sinistral Annulment"),
+                (SideFilter::Suffix, ACT_ANNUL_S, "Omen of Dextral Annulment"),
+            ] {
+                let (_, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(side_f));
+                if cnt > 0
+                    && let Some(om_c) = pr.price_chaos(omen_nm)
+                {
+                    out.push(Action { kind: act_kind, grade_perfect: false, target_idx: -1, cost_d: (om_c + an_c) / cpd });
+                }
             }
         }
     }
@@ -2139,8 +2171,6 @@ fn emit_forgemarks(
     let has_i50 = cat != CAT_JEWEL && !fm50_nm.is_empty() && fm50_nm != fm35_nm;
     let bv_min_ilvl = if caps.bloodmark_min_ilvl > 0 {
         caps.bloodmark_min_ilvl
-    } else if meta.slot_id == SLOT_BELT {
-        75
     } else {
         65
     };
@@ -2149,9 +2179,16 @@ fn emit_forgemarks(
     let has_amulet_sevira = meta.slot_id == SLOT_AMULET && caps.sevira_bloodmark_count > 0 && meta.ilvl >= sevira_min_ilvl;
 
     // Collect all replaceable (dead first, then weak tier >= 4 non-chase) unfractured non-desecrated mods per side.
+    // Also track:
+    // - `t3_fallback_cands`: T3 non-chase good mods (protects T1/T2 keepers while letting e.g. 3× T3 Res Boots
+    //   use Bloodvial of Eldra / Incurable Hide),
+    // - `bv_t2_fallback`: lowest-value T2 non-chase suffix when >= 2 unfractured non-chase suffixes exist
+    //   (lets e.g. 3× T2 Res Boots still consider Bloodvial of Eldra CBF without overwriting a sole T1/T2 keeper).
     // Tuple order: `(is_weak: u8, dead_prio_or_neg_tier: i16, val: u16, neg_tier: i16, idx: i8)`.
     type ForgemarkCand = (u8, i16, u16, i16, i8);
     let mut side_cands: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
+    let mut t3_fallback_cands: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
+    let mut bv_t2_fallback: Vec<ForgemarkCand> = Vec::new();
     let mut has_bv_veil = false;
     let mut has_any_fm_veil = false;
 
@@ -2171,8 +2208,14 @@ fn emit_forgemarks(
         let s = (mod_side(m) as usize).min(1);
         if mod_is_good_for_slot(m, meta.slot_id) {
             let mt = mod_tier(m);
-            if mt >= 4 && !is_chase_family(mfam) {
-                side_cands[s].push((1u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+            if !is_chase_family(mfam) && !((mf & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1) {
+                if mt >= 4 {
+                    side_cands[s].push((1u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+                } else if mt == 3 {
+                    t3_fallback_cands[s].push((2u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+                } else if s == 1 && mt == 2 {
+                    bv_t2_fallback.push((3u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+                }
             }
             continue;
         }
@@ -2189,8 +2232,19 @@ fn emit_forgemarks(
         side_cands[s].sort_unstable();
         if let Some(&first) = side_cands[s].first() {
             dead_idx[s] = first.4;
+        } else if !t3_fallback_cands[s].is_empty() {
+            t3_fallback_cands[s].sort_unstable();
+            dead_idx[s] = t3_fallback_cands[s][0].4;
         }
     }
+    let bv_target_idx = if dead_idx[1] >= 0 {
+        dead_idx[1]
+    } else if bv_t2_fallback.len() >= 2 {
+        bv_t2_fallback.sort_unstable();
+        bv_t2_fallback[0].4
+    } else {
+        -1
+    };
 
     let side_acts = [
         (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
@@ -2234,16 +2288,16 @@ fn emit_forgemarks(
         }
     }
 
-    if dead_idx[1] >= 0 && !has_bv_veil {
+    if bv_target_idx >= 0 && !has_bv_veil {
         if has_bv_slot
             && let Some(cbv) = pr.price_chaos(bv_nm)
         {
-            out.push(Action { kind: ACT_ELDRA, grade_perfect: false, target_idx: dead_idx[1], cost_d: cbv / cpd });
+            out.push(Action { kind: ACT_ELDRA, grade_perfect: false, target_idx: bv_target_idx, cost_d: cbv / cpd });
         }
         if has_amulet_sevira
             && let Some(csev) = pr.price_chaos("Bloodvial of Sevira")
         {
-            out.push(Action { kind: ACT_ELDRA, grade_perfect: true, target_idx: dead_idx[1], cost_d: csev / cpd });
+            out.push(Action { kind: ACT_ELDRA, grade_perfect: true, target_idx: bv_target_idx, cost_d: csev / cpd });
         }
     }
 
@@ -2364,13 +2418,17 @@ fn emit_res_fluxes(
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
         let mf = mod_flags(m);
+        let f = mod_fam(m);
+        // Any explicit Chaos Res (including Crafted/Desecrated Chaos Res) blocks Void Flux!
+        if f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S {
+            has_explicit_chaos = true;
+            continue;
+        }
+        // Crafted Ele Res cannot be converted by Resistance Fluxes.
         if (mf & FLG_CRAFTED) != 0 {
             continue;
         }
-        let f = mod_fam(m);
-        if f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S {
-            has_explicit_chaos = true;
-        } else if matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1) {
+        if matches!(f, FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1) {
             n_ele_total += 1;
             if (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0 {
                 n_unfrac_ele += 1;
@@ -2448,9 +2506,10 @@ fn emit_chaos_and_omens(
         !hits_crafted_keeper && any_upgradeable
     };
 
-    // 1. Plain Omen of Whittling (lowest-ilvl unfractured mod across both sides)
-    let (lo_idxs, lo_cnt, lo_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(SideFilter::Any));
-    if lo_cnt > 0
+    // 1. Plain Omen of Whittling (lowest-ilvl unfractured non-veiled mod across both sides)
+    let (lo_idxs, lo_cnt, _lo_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(SideFilter::Any));
+    if !has_fm_veiled
+        && lo_cnt > 0
         && let Some(wh_c) = wh_opt
         && is_upgradeable_whittle(&lo_idxs, lo_cnt)
     {
@@ -2479,12 +2538,12 @@ fn emit_chaos_and_omens(
             if s_dead > 0 && s_good <= 2 {
                 push_chaos_grades(out, era_act, era_act, er_c, -1, -1);
             }
-            // Stacked Whittling + Erasure: useful specifically when the opposite side has strictly lower ilvl
-            // (otherwise plain Whittling already targets this side for less!)
+            // Stacked Whittling + Erasure: useful when the opposite side has lower OR tied ilvl
+            // (eliminates 50/50 risk on exact ilvl ties as well as protecting strictly lower opposite-side keepers!).
             if let Some(wh_c) = wh_opt {
                 let (ls_idxs, ls_cnt, ls_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(side_f));
                 let (_, _, lo_opp_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(opp_f));
-                if ls_cnt > 0 && lo_opp_i < ls_i && lo_i < ls_i && is_upgradeable_whittle(&ls_idxs, ls_cnt) {
+                if ls_cnt > 0 && lo_opp_i <= ls_i && is_upgradeable_whittle(&ls_idxs, ls_cnt) {
                     push_chaos_grades(out, wh_era_act, wh_era_act, wh_c + er_c, -1, -1);
                 }
             }
@@ -2500,9 +2559,11 @@ fn emit_chaos_and_omens(
         if unfrac_cnt >= 1 {
             let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
                 let m = st.mods[i];
+                let mt = mod_tier(m);
                 (mod_flags(m) & FLG_FM_VEILED) == 0
                     && mod_is_good_for_slot(m, meta.slot_id)
-                    && mod_tier(m) <= 2
+                    && mt > 0
+                    && mt <= 2
             });
             let allow_chaos = unfrac_cnt == 1
                 || (!has_strong_unfrac && (st.len <= 2 || !fractured || unfrac_cnt <= 3));
@@ -2594,7 +2655,8 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
     // misses remain equivalent brick bases with the same mod count and fractured anchor!
     let has_strong_unfrac = u_idxs.iter().take(unfrac_cnt).any(|&i| {
         let m = root.mods[i];
-        mod_is_good_for_slot(m, meta.slot_id) && mod_tier(m) <= 2
+        let mt = mod_tier(m);
+        mod_is_good_for_slot(m, meta.slot_id) && mt > 0 && mt <= 2
     });
     !has_strong_unfrac
 }

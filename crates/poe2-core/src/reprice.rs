@@ -1055,6 +1055,7 @@ mod tests {
             quality: 20,
             sockets: 2,
             corrupted: false,
+            lock_reason: None,
             slots: String::new(),
             visual_slots: VisualSlots {
                 prefixes: Vec::new(),

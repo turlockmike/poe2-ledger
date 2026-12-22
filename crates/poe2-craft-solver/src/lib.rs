@@ -21,8 +21,8 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 pub use base_items::{
-    BaseItemSpec, BaseItemsDb, base_items_db, extract_canonical_base, init_base_items_from_file,
-    lookup_base,
+    BaseItemSpec, BaseItemsDb, base_items_db, extract_canonical_base,
+    extract_canonical_base_for_class, init_base_items_from_file, lookup_base,
 };
 pub use gbdt::{
     CompConfidence, FEATURE_LABELS, FEATURE_NAMES, GbdtBank, KNN_DIST_THRESHOLD, KNN_MAX_DIMS,
@@ -31,7 +31,8 @@ pub use gbdt::{
 };
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
-    build_visual_plan, parse_poe2_item, resolve_slot_key, state_from_parsed,
+    build_item_warnings_with_val, build_visual_plan, parse_poe2_item, resolve_slot_key,
+    state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
@@ -163,6 +164,10 @@ pub struct SolveReport {
     pub quality: u8,
     pub sockets: u8,
     pub corrupted: bool,
+    /// Exact non-craftable lock reason when `corrupted` is true:
+    /// `"SANCTIFIED"`, `"CORRUPTED"`, `"MIRRORED"`, `"UNIDENTIFIED"`, `"UNIQUE"`, or `"UNMODIFIABLE"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
     pub slots: String,
     pub visual_slots: VisualSlots,
     pub chaos_per_div: f64,
@@ -603,7 +608,8 @@ impl CraftSolverEngine {
             )
         };
         let mut warnings = parsed.warnings.clone();
-        warnings.extend(build_item_warnings(
+        let sell_ref_d = exp.current_value_d.max(exp.current_median_q50_d);
+        warnings.extend(build_item_warnings_with_val(
             &parsed.slot_key,
             &root,
             &meta,
@@ -611,8 +617,8 @@ impl CraftSolverEngine {
             es_p,
             &self.prices,
             unk_weights,
+            sell_ref_d,
         ));
-        let sell_ref_d = exp.current_value_d.max(exp.current_median_q50_d);
         if let Some(cliff_tip) =
             es_cliff_breakpoint_tip(&parsed.slot_key, &root, &meta, es_g, sell_ref_d)
         {
@@ -632,8 +638,8 @@ impl CraftSolverEngine {
             .unwrap_or_default();
 
         let (p_cnt, s_cnt) = root.count_ps();
-        let (open_p, open_s) = root.open_ps(meta.slot_id);
-        let (max_p, max_s) = slot_max_ps(meta.slot_id);
+        let (open_p, open_s) = root.open_ps_for(&meta);
+        let (max_p, max_s) = meta.max_ps();
         let item_title = if parsed.name.is_empty() {
             format!(
                 "{} (i{} | Q{}% | S={})",
@@ -658,6 +664,7 @@ impl CraftSolverEngine {
             quality: meta.actual_quality,
             sockets: meta.sockets,
             corrupted: meta.corrupted,
+            lock_reason: parsed.lock_reason,
             slots: format!("P={p_cnt}/{max_p} (open={open_p}) | S={s_cnt}/{max_s} (open={open_s})"),
             visual_slots,
             chaos_per_div: (self.prices.cpd * 100.0).round() * 0.01,
