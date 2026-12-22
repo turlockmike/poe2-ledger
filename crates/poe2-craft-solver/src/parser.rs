@@ -1064,17 +1064,39 @@ fn mana_regen_mult(slot_id: u8) -> f64 {
     }
 }
 
+fn extract_skill_level_val(low: &str, fallback_val: u16) -> u16 {
+    if let Some(pos) = low.find("to level of") {
+        let prefix = &low[..pos];
+        if let Some(plus_idx) = prefix.rfind('+') {
+            let v = extract_midpoint_int(&prefix[plus_idx..]);
+            if v > 0 {
+                return v;
+            }
+        }
+        let tail = prefix.trim_end();
+        let start = tail
+            .rfind(|c: char| !c.is_ascii_digit() && !matches!(c, '(' | ')' | '-' | '–' | '—' | '+'))
+            .map_or(0, |i| i + 1);
+        let v = extract_midpoint_int(&tail[start..]);
+        if v > 0 {
+            return v;
+        }
+    }
+    fallback_val.max(1)
+}
+
 fn classify_skill_level_mod(low: &str, val: u16, slot_id: u8) -> Option<(&'static str, u16)> {
+    let lvl = extract_skill_level_val(low, val);
     if low.contains("to level of all minion skills")
         || (low.contains("minion skills") && low.contains('+'))
     {
-        return Some(("MinionSkills", val.max(1)));
+        return Some(("MinionSkills", lvl));
     }
     if is_spell_skills_line(low) {
-        return Some(("SpellSkills", val.max(1)));
+        return Some(("SpellSkills", lvl));
     }
     if low.contains("to level of all projectile skills") {
-        return Some(("ProjSkills", val.max(1)));
+        return Some(("ProjSkills", lvl));
     }
     if low.contains("to level of all attack skills") {
         let fam = if matches!(slot_id, SLOT_BOW | SLOT_CROSSBOW) {
@@ -1082,10 +1104,10 @@ fn classify_skill_level_mod(low: &str, val: u16, slot_id: u8) -> Option<(&'stati
         } else {
             "MeleeSkills"
         };
-        return Some((fam, val.max(1)));
+        return Some((fam, lvl));
     }
     if low.contains("to level of all melee skills") {
-        return Some(("MeleeSkills", val.max(1)));
+        return Some(("MeleeSkills", lvl));
     }
     None
 }
@@ -5339,5 +5361,45 @@ Item Level: 80
             classify_universal_mod(1, "+35% to critical damage bonus", "CriticalStrikeMultiplier", 1, 35, "Gloves (STR/INT)").0,
             "CritMulti"
         );
+    }
+
+    #[test]
+    fn hybrid_skill_level_mod_extracts_skill_clause_not_preceding_stat_value() {
+        // Celestial Alloy on Wand: `+(142—188) to maximum Mana+1 to Level of all Spell Skills`
+        // Passing midpoint `165` from the Mana clause MUST extract `+1` Spell Skills, NEVER `+165`!
+        let (fam, val) = classify_universal_mod(
+            0,
+            "+(142—188) to maximum mana+1 to level of all spell skills",
+            "IncreasedMana",
+            1,
+            165,
+            "Wand",
+        );
+        assert_eq!(fam, "SpellSkills");
+        assert_eq!(val, 1, "hybrid Mana + +1 Spell Skills must extract 1, not Mana midpoint 165");
+
+        // Multi-line hybrid with range `(1—2)`
+        let (fam2, val2) = classify_universal_mod(
+            0,
+            "+(80—100) to maximum life + +(1—2) to level of all minion skills",
+            "MinionSkills",
+            1,
+            90,
+            "Sceptre",
+        );
+        assert_eq!(fam2, "MinionSkills");
+        assert!(val2 <= 2, "hybrid Life + +(1-2) Minion Skills must extract <= 2, got {val2}");
+
+        // Pure +5 Spell Skills mod still extracts 5
+        let (fam3, val3) = classify_universal_mod(
+            0,
+            "+5 to level of all spell skills",
+            "SpellSkills",
+            1,
+            5,
+            "Wand",
+        );
+        assert_eq!(fam3, "SpellSkills");
+        assert_eq!(val3, 5);
     }
 }
