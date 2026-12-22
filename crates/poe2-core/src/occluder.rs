@@ -236,19 +236,22 @@ impl InventoryPanel {
         PixelBox::new(x0, y0, x1 - x0, y1 - y0)
     }
 
-    /// Scan all 60 cells of the player inventory bag for currency/exchange items + stack counts.
+    /// Scan player inventory bag cells for currency/exchange/1x1 unique items + stack counts,
+    /// optionally skipping `skip_left_cols` leftmost columns (e.g. permanent mapping supplies).
     pub fn scan_bag(
         bgr: &ImageBgr,
         inv: &InventoryWindow,
         identifier: &mut StashIdentifier,
         digits: Option<&StackDigitReader>,
         candidates: &[String],
+        skip_left_cols: usize,
     ) -> BagSnapshot {
         let mut items: HashMap<String, u32> = HashMap::new();
         let mut occupied = 0usize;
+        let start_col = skip_left_cols.min(12);
 
         for row in 0..5 {
-            for col in 0..12 {
+            for col in start_col..12 {
                 let bounds = Self::bag_cell_bounds(inv, col, row);
                 let inner = Rect::new(
                     bounds.x + 5,

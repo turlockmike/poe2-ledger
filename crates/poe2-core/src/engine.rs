@@ -988,6 +988,7 @@ impl OverlayEngine {
                         &mut self.stash_id,
                         self.stack_digits.as_ref(),
                         &candidates,
+                        self.settings.bag_skip_left_cols,
                     );
                     self.state.update_inventory(&bag, &self.price_book);
                     if manual_scan && !bag.items.is_empty() {

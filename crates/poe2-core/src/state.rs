@@ -1001,6 +1001,9 @@ pub struct Settings {
     pub oauth_redirect_path: String,
     /// Optional custom path for auto-appending completed map runs as CSV rows.
     pub farming_csv_path: Option<String>,
+    /// Number of leftmost inventory bag columns (0..=11) to skip during bag loot scans
+    /// (e.g., `1` when column 0 holds permanent mapping supplies like scrolls/orbs/omens).
+    pub bag_skip_left_cols: usize,
     pub theme: HudTheme,
 }
 
@@ -1038,6 +1041,7 @@ impl Default for Settings {
             oauth_redirect_port: 47822,
             oauth_redirect_path: "/oauth/callback".into(),
             farming_csv_path: None,
+            bag_skip_left_cols: 0,
             theme: HudTheme::default(),
         }
     }
