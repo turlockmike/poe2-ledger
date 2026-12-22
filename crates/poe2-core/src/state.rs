@@ -335,6 +335,21 @@ pub struct MapRunRecord {
     pub div_per_hr: f64,
 }
 
+#[derive(Debug, Clone)]
+struct FinalizedRunState {
+    area: AreaEvent,
+    run_id: String,
+    ended_at: DateTime<Utc>,
+    afk_accum_s: f64,
+    hideout_accum_s: f64,
+    waystone: Option<(WaystoneReading, f64)>,
+    tablets: Vec<(TabletReading, f64)>,
+    map_overlay: Option<MapOverlayReading>,
+    committed_loot: HashMap<String, u32>,
+    current_portal_bag: BagSnapshot,
+    pre_map_bag: Option<BagSnapshot>,
+}
+
 pub struct MapRunTracker {
     runs_path: PathBuf,
     csv_export_path: Option<PathBuf>,
@@ -347,7 +362,9 @@ pub struct MapRunTracker {
     hideout_accum_s: f64,
     pending_post_bag_finalize: bool,
     pre_map_bag: Option<BagSnapshot>,
-    last_finalized_bag: Option<BagSnapshot>,
+    committed_portal_loot: HashMap<String, u32>,
+    emitted_run_id: Option<String>,
+    last_finalized: Option<FinalizedRunState>,
     staged_waystone: Option<(WaystoneReading, f64)>,
     staged_tablets: Vec<(TabletReading, f64)>,
     pub session_runs: Vec<MapRunRecord>,
@@ -370,7 +387,9 @@ impl MapRunTracker {
             hideout_accum_s: 0.0,
             pending_post_bag_finalize: false,
             pre_map_bag: None,
-            last_finalized_bag: None,
+            committed_portal_loot: HashMap::new(),
+            emitted_run_id: None,
+            last_finalized: None,
             staged_waystone: None,
             staged_tablets: Vec::new(),
             session_runs,
@@ -384,8 +403,16 @@ impl MapRunTracker {
     }
 
     /// Attach an in-map top-right `Tab` overlay OCR snapshot to the currently active map run.
-    pub fn capture_map_overlay(&mut self, reading: MapOverlayReading) {
-        self.active_map_overlay = Some(reading);
+    /// Idempotent against double-clicks: never overwrites a richer capture with a weaker one.
+    pub fn capture_map_overlay(&mut self, reading: MapOverlayReading) -> bool {
+        let keep_new = self
+            .active_map_overlay
+            .as_ref()
+            .is_none_or(|prev| reading.richness() >= prev.richness());
+        if keep_new {
+            self.active_map_overlay = Some(reading);
+        }
+        keep_new
     }
 
     pub fn active_map_overlay(&self) -> Option<&MapOverlayReading> {
@@ -423,10 +450,15 @@ impl MapRunTracker {
         }
     }
 
-    /// Handle a hideout inventory bag scan. If a map run is paused awaiting post-map loot diffing,
-    /// computes the loot delta against `pre_map_bag` (defaulting to an empty bag if no pre-map scan
-    /// was taken) and finalizes the run. After finalizing, resets `pre_map_bag` to `None` so dumping
-    /// loot into stash before the next map never subtracts the previous map's drops.
+    /// Handle a hideout inventory bag scan.
+    ///
+    /// Robust & idempotent against double-clicks, post-stash scans, and multi-portal maps:
+    /// - First hideout scan after a map finalizes the run and remembers `last_finalized`.
+    /// - Pressing `~` again on the exact same bag is a zero-write no-op.
+    /// - Pressing `~` after dumping some/all loot into stash (`new_qty < prev_qty`) is ignored
+    ///   (never overwrites the logged map run and never poisons the next map's baseline).
+    /// - Pressing `~` after clearing an obstructing tooltip (`new_qty > prev_qty`) updates the
+    ///   existing `run_id` row in-place in `runs.jsonl` and `farming_runs.csv`.
     pub fn on_hideout_bag(
         &mut self,
         bag: &BagSnapshot,
@@ -436,14 +468,36 @@ impl MapRunTracker {
             let ended_at = self.paused_at.unwrap_or_else(Utc::now);
             let finished = self.finalize_active_run(ended_at, Some(bag), book);
             self.pre_map_bag = None;
-            self.last_finalized_bag = Some(bag.clone());
             finished
         } else if self.active_area.is_none() {
-            // Ignore duplicate scans of the exact bag we just finalized before the player stashes it
-            if self.last_finalized_bag.as_ref() != Some(bag) {
-                self.pre_map_bag = Some(bag.clone());
-                self.last_finalized_bag = None;
+            if let Some(ref prev) = self.last_finalized {
+                if &prev.current_portal_bag == bag {
+                    return None;
+                }
+                let prev_qty: u32 = prev.current_portal_bag.items.values().sum();
+                let new_qty: u32 = bag.items.values().sum();
+                if new_qty > prev_qty {
+                    // Re-scan of the SAME hideout visit found more items (e.g. tooltip dismissed):
+                    // re-hydrate and upsert the exact same run_id in place!
+                    let mut st = self.last_finalized.take().unwrap();
+                    self.active_area = Some(st.area);
+                    self.emitted_run_id = Some(st.run_id);
+                    self.afk_accum_s = st.afk_accum_s;
+                    self.hideout_accum_s = st.hideout_accum_s;
+                    self.staged_waystone = st.waystone.take();
+                    self.staged_tablets = st.tablets;
+                    self.active_map_overlay = st.map_overlay.take();
+                    self.committed_portal_loot = st.committed_loot;
+                    self.pre_map_bag = st.pre_map_bag.take();
+                    let finished = self.finalize_active_run(st.ended_at, Some(bag), book);
+                    self.pre_map_bag = None;
+                    return finished;
+                }
+                // Smaller or empty bag after finalizing (player is dumping to stash / scanning
+                // stash tabs): ignore completely so we never overwrite or poison next map.
+                return None;
             }
+            self.pre_map_bag = Some(bag.clone());
             None
         } else {
             None
@@ -498,11 +552,17 @@ impl MapRunTracker {
                     }
                 } else {
                     // Entering a map (or returning via portal to the same map seed)
-                    let same_map = self
+                    let same_active = self
                         .active_area
                         .as_ref()
                         .is_some_and(|a| a.area_name == area.area_name && a.seed == area.seed);
-                    if same_map {
+                    let same_finalized = self
+                        .active_area
+                        .is_none()
+                        && self.last_finalized.as_ref().is_some_and(|f| {
+                            f.area.area_name == area.area_name && f.area.seed == area.seed
+                        });
+                    if same_active {
                         if let Some(paused) = self.paused_at.take() {
                             self.hideout_accum_s += (area.timestamp - paused)
                                 .num_milliseconds()
@@ -511,12 +571,40 @@ impl MapRunTracker {
                         }
                         self.pending_post_bag_finalize = false;
                         None
+                    } else if same_finalized {
+                        // Multi-portal return to the SAME map after scanning Portal #1 in hideout:
+                        // re-open the run, fold Portal #1's loot into `committed_portal_loot`, and
+                        // upsert the exact same `run_id` when Portal #2 finishes!
+                        let st = self.last_finalized.take().unwrap();
+                        let mut committed = st.committed_loot;
+                        for (name, qty) in st.current_portal_bag.items {
+                            *committed.entry(name).or_insert(0) += qty;
+                        }
+                        let pause_s = (area.timestamp - st.ended_at)
+                            .num_milliseconds()
+                            .max(0) as f64
+                            / 1000.0;
+                        self.active_area = Some(st.area);
+                        self.emitted_run_id = Some(st.run_id);
+                        self.afk_accum_s = st.afk_accum_s;
+                        self.afk_since = None;
+                        self.paused_at = None;
+                        self.hideout_accum_s = st.hideout_accum_s + pause_s;
+                        self.staged_waystone = st.waystone;
+                        self.staged_tablets = st.tablets;
+                        self.active_map_overlay = st.map_overlay;
+                        self.committed_portal_loot = committed;
+                        self.pre_map_bag = st.pre_map_bag;
+                        self.pending_post_bag_finalize = false;
+                        None
                     } else {
                         let end_ts = self.paused_at.unwrap_or(area.timestamp);
                         let prev = self.finalize_active_run(end_ts, post_map_bag, book);
                         self.active_area = Some(area.clone());
                         self.active_map_overlay = None;
-                        self.last_finalized_bag = None;
+                        self.committed_portal_loot.clear();
+                        self.emitted_run_id = None;
+                        self.last_finalized = None;
                         self.afk_accum_s = 0.0;
                         self.afk_since = None;
                         self.paused_at = None;
@@ -536,15 +624,17 @@ impl MapRunTracker {
         book: &PriceBook,
     ) -> Option<MapRunRecord> {
         let active = self.active_area.take()?;
+        let mut afk_total = self.afk_accum_s;
         if let Some(since) = self.afk_since.take() {
-            self.afk_accum_s += (ended_at - since).num_milliseconds().max(0) as f64 / 1000.0;
+            afk_total += (ended_at - since).num_milliseconds().max(0) as f64 / 1000.0;
         }
+        let mut hideout_total = self.hideout_accum_s;
         if let Some(paused) = self.paused_at.take() {
-            self.hideout_accum_s += (ended_at - paused).num_milliseconds().max(0) as f64 / 1000.0;
+            hideout_total += (ended_at - paused).num_milliseconds().max(0) as f64 / 1000.0;
         }
         let duration_s =
             ((ended_at - active.timestamp).num_milliseconds().max(1000)) as f64 / 1000.0;
-        let active_s = (duration_s - self.afk_accum_s - self.hideout_accum_s).max(1.0);
+        let active_s = (duration_s - afk_total - hideout_total).max(1.0);
         self.afk_accum_s = 0.0;
         self.hideout_accum_s = 0.0;
         self.pending_post_bag_finalize = false;
@@ -553,13 +643,26 @@ impl MapRunTracker {
         let mut gross_div = 0.0;
         let mut bag_consumed_div = 0.0;
 
-        if let Some(after) = post_bag {
+        let committed_snapshot = self.committed_portal_loot.clone();
+        let pre_bag_snapshot = self.pre_map_bag.clone();
+
+        if post_bag.is_some() || !committed_snapshot.is_empty() {
+            let mut combined_items = committed_snapshot.clone();
+            if let Some(after) = post_bag {
+                for (name, &qty) in &after.items {
+                    *combined_items.entry(name.clone()).or_insert(0) += qty;
+                }
+            }
+            let combined_after = BagSnapshot {
+                cells_occupied: post_bag.map(|b| b.cells_occupied).unwrap_or(0),
+                items: combined_items,
+            };
             let empty_bag = BagSnapshot {
                 items: HashMap::new(),
                 cells_occupied: 0,
             };
-            let before = self.pre_map_bag.as_ref().unwrap_or(&empty_bag);
-            for (name, delta) in before.diff(after) {
+            let before = pre_bag_snapshot.as_ref().unwrap_or(&empty_bag);
+            for (name, delta) in before.diff(&combined_after) {
                 let unit_div = book.find(&name).map(|p| p.divine).unwrap_or(0.0);
                 let val = unit_div * delta as f64;
                 if delta > 0 {
@@ -577,23 +680,29 @@ impl MapRunTracker {
             loot_delta.sort_by(|a, b| b.value_div.abs().total_cmp(&a.value_div.abs()));
         }
 
-        let (waystone, ws_cost) = match self.staged_waystone.take() {
-            Some((w, c)) => (Some(w), c),
+        let staged_ws = self.staged_waystone.take();
+        let (waystone, ws_cost) = match &staged_ws {
+            Some((w, c)) => (Some(w.clone()), *c),
             None => (None, 0.0),
         };
         let staged_tabs = std::mem::take(&mut self.staged_tablets);
         let tab_cost: f64 = staged_tabs.iter().map(|(_, c)| *c).sum();
-        let tablets: Vec<TabletReading> = staged_tabs.into_iter().map(|(t, _)| t).collect();
+        let tablets: Vec<TabletReading> = staged_tabs.iter().map(|(t, _)| t.clone()).collect();
         let map_overlay = self.active_map_overlay.take();
 
         let cost_div = bag_consumed_div + ws_cost + tab_cost;
         let net_div = gross_div - cost_div;
         let div_per_hr = net_div / (active_s / 3600.0);
+        let run_id = self
+            .emitted_run_id
+            .take()
+            .unwrap_or_else(|| format!("{}-{}", active.seed, active.timestamp.timestamp()));
+        self.committed_portal_loot.clear();
 
         let rec = MapRunRecord {
-            run_id: format!("{}-{}", active.seed, active.timestamp.timestamp()),
+            run_id: run_id.clone(),
             league: self.league.clone(),
-            area: active.area_name,
+            area: active.area_name.clone(),
             area_level: active.area_level,
             seed: active.seed,
             started_at: active.timestamp,
@@ -602,7 +711,7 @@ impl MapRunTracker {
             active_s,
             waystone,
             tablets,
-            map_overlay,
+            map_overlay: map_overlay.clone(),
             loot_delta,
             gross_div,
             cost_div,
@@ -610,22 +719,48 @@ impl MapRunTracker {
             div_per_hr,
         };
 
-        let _ = append_jsonl(&self.runs_path, &rec);
+        let _ = upsert_run_jsonl(&self.runs_path, &rec);
         let ex_per_div = book
             .find("Exalted Orb")
             .filter(|p| p.divine > 1e-9)
             .map(|p| 1.0 / p.divine)
             .unwrap_or(0.0);
-        // Mirror every run with loot or captured map mods into farming_runs.csv
+        // Mirror every run with loot or captured map mods into farming_runs.csv (upserted by run_id)
         if !rec.loot_delta.is_empty() || rec.map_overlay.is_some() {
             if let Some(dir) = self.runs_path.parent() {
-                let _ = append_run_csv(&dir.join("farming_runs.csv"), &rec, ex_per_div);
+                let _ = upsert_run_csv(&dir.join("farming_runs.csv"), &rec, ex_per_div);
             }
             if let Some(ref extra_csv) = self.csv_export_path {
-                let _ = append_run_csv(extra_csv, &rec, ex_per_div);
+                let _ = upsert_run_csv(extra_csv, &rec, ex_per_div);
             }
         }
-        self.session_runs.push(rec.clone());
+        if let Some(existing) = self
+            .session_runs
+            .iter_mut()
+            .rev()
+            .find(|r| r.run_id == rec.run_id)
+        {
+            *existing = rec.clone();
+        } else {
+            self.session_runs.push(rec.clone());
+        }
+        if let Some(after) = post_bag {
+            self.last_finalized = Some(FinalizedRunState {
+                area: active,
+                run_id,
+                ended_at,
+                afk_accum_s: afk_total,
+                hideout_accum_s: hideout_total,
+                waystone: staged_ws,
+                tablets: staged_tabs,
+                map_overlay,
+                committed_loot: committed_snapshot,
+                current_portal_bag: after.clone(),
+                pre_map_bag: pre_bag_snapshot,
+            });
+        } else {
+            self.last_finalized = None;
+        }
         Some(rec)
     }
 
@@ -753,6 +888,68 @@ fn format_run_csv_row(seq_id: usize, rec: &MapRunRecord, ex_per_div: f64) -> Str
         csv_escape(&format!("auto:{}", rec.run_id)),
     ];
     cols.join(",")
+}
+
+fn upsert_run_jsonl(path: &Path, rec: &MapRunRecord) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let serialized = serde_json::to_string(rec)?;
+    let needle = format!("\"run_id\":\"{}\"", rec.run_id);
+    if let Ok(existing) = std::fs::read_to_string(path)
+        && existing.contains(&needle)
+    {
+        let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+        if let Some(pos) = lines.iter().rposition(|l| l.contains(&needle)) {
+            lines[pos] = serialized;
+            let tmp = path.with_extension("jsonl.tmp");
+            let mut body = lines.join("\n");
+            body.push('\n');
+            std::fs::write(&tmp, body)?;
+            let _ = std::fs::rename(&tmp, path).or_else(|_| {
+                let r = std::fs::copy(&tmp, path).map(|_| ());
+                let _ = std::fs::remove_file(&tmp);
+                r
+            });
+            return Ok(());
+        }
+    }
+    append_jsonl(path, rec)
+}
+
+/// Upsert a single completed `MapRunRecord` into `farming_runs.csv`:
+/// - If a row with `auto:<run_id>` already exists (re-scan or multi-portal update), replaces that
+///   row in-place while preserving its original integer `run_id` column.
+/// - Otherwise appends a new row with the next sequential `run_id`.
+pub fn upsert_run_csv(path: &Path, rec: &MapRunRecord, ex_per_div: f64) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    if existing.trim().is_empty() {
+        return append_run_csv(path, rec, ex_per_div);
+    }
+    let tag = format!("auto:{}", rec.run_id);
+    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+    if let Some(pos) = lines.iter().rposition(|l| l.ends_with(&tag)) {
+        let seq_id = lines[pos]
+            .split(',')
+            .next()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(pos);
+        lines[pos] = format_run_csv_row(seq_id, rec, ex_per_div);
+        let tmp = path.with_extension("csv.tmp");
+        let mut body = lines.join("\n");
+        body.push('\n');
+        std::fs::write(&tmp, body)?;
+        let _ = std::fs::rename(&tmp, path).or_else(|_| {
+            let r = std::fs::copy(&tmp, path).map(|_| ());
+            let _ = std::fs::remove_file(&tmp);
+            r
+        });
+        return Ok(());
+    }
+    append_run_csv(path, rec, ex_per_div)
 }
 
 /// Append a single completed `MapRunRecord` to `farming_runs.csv`, creating the header row if needed

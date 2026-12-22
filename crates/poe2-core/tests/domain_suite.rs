@@ -1329,3 +1329,270 @@ fn detect_tier_roman_badge_distinguishes_base_greater_and_perfect_orbs() {
     assert_eq!(detect_tier_roman_badge(&make_slot(2)), 2);
     assert_eq!(detect_tier_roman_badge(&make_slot(3)), 3);
 }
+
+#[test]
+fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs() {
+    use chrono::Duration;
+    use poe2_core::client_log::{AreaEvent, LogEvent};
+    use poe2_core::market::{Price, PriceBook};
+    use poe2_core::occluder::BagSnapshot;
+    use poe2_core::state::MapRunTracker;
+    use poe2_core::waystones::parse_map_overlay_lines;
+    use std::collections::HashMap;
+
+    let dir = std::env::temp_dir().join(format!("poe2_ledger_robust_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let runs_path = dir.join("runs.jsonl");
+    let csv_path = dir.join("farming_runs.csv");
+
+    let mut book = PriceBook::new("Conquerors of Wraeclast");
+    book.by_name.insert(
+        "Divine Orb".into(),
+        Price {
+            divine: 1.0,
+            exalted: 300.0,
+            chaos: 27.0,
+            listings: Some(500),
+            category: "Currency".into(),
+        },
+    );
+    book.by_name.insert(
+        "Chaos Orb".into(),
+        Price {
+            divine: 0.04,
+            exalted: 12.0,
+            chaos: 1.0,
+            listings: Some(500),
+            category: "Currency".into(),
+        },
+    );
+    book.by_name.insert(
+        "Exalted Orb".into(),
+        Price {
+            divine: 1.0 / 300.0,
+            exalted: 1.0,
+            chaos: 0.09,
+            listings: Some(500),
+            category: "Currency".into(),
+        },
+    );
+
+    let mut tracker = MapRunTracker::new(&runs_path, "Conquerors of Wraeclast");
+    let t0 = chrono::Utc::now();
+
+    // Enter Map 1
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0,
+                    area_name: "MapWaywardIsle".into(),
+                    area_level: 80,
+                    seed: 5555,
+                    is_haven: false,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+
+    // 1. In-map double-click: rich capture must NOT be overwritten by a weaker capture
+    let rich = parse_map_overlay_lines(&[
+        "Wayward Isle".into(),
+        "Monster Level: 80".into(),
+        "49% INCREASED RARITY OF ITEMS FOUND IN THIS AREA".into(),
+        "65% MORE RARITY OF ITEMS FOUND IN THIS AREA".into(),
+        "AREA CONTAINS 2 ADDITIONAL BREACHES".into(),
+        "MAP 0B ECTIVES".into(),
+        "+ Defeat Lord of the Pit".into(),
+    ])
+    .unwrap();
+    assert!(!rich.mods_summary().contains("Defeat Lord"));
+    assert!(tracker.capture_map_overlay(rich));
+    let weak = parse_map_overlay_lines(&["Monster Level: 80".into()]).unwrap();
+    assert!(!tracker.capture_map_overlay(weak));
+    assert_eq!(
+        tracker
+            .active_map_overlay()
+            .and_then(|o| o.rarity_more_pct),
+        Some(65)
+    );
+
+    // 2. Portal 1 to hideout after 120s
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(120),
+                    area_name: "HideoutSummit".into(),
+                    area_level: 65,
+                    seed: 1,
+                    is_haven: true,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+
+    // First hideout ~ press (1 Divine + 2 Chaos = 1.08 div)
+    let bag_p1 = BagSnapshot {
+        items: HashMap::from([("Divine Orb".into(), 1), ("Chaos Orb".into(), 2)]),
+        cells_occupied: 2,
+    };
+    let r1 = tracker.on_hideout_bag(&bag_p1, &book).expect("first scan logs run");
+    assert!((r1.gross_div - 1.08).abs() < 1e-6);
+
+    // 3. Double-click ~ on exact same bag -> no-op
+    assert!(tracker.on_hideout_bag(&bag_p1, &book).is_none());
+
+    // 4. Re-scan after dismissing a tooltip that hid 3 more Chaos -> upserts in-place (1.20 div)
+    let bag_p1_full = BagSnapshot {
+        items: HashMap::from([("Divine Orb".into(), 1), ("Chaos Orb".into(), 5)]),
+        cells_occupied: 2,
+    };
+    let r1_upd = tracker
+        .on_hideout_bag(&bag_p1_full, &book)
+        .expect("larger re-scan must upsert run in-place");
+    assert_eq!(r1_upd.run_id, r1.run_id);
+    assert!((r1_upd.gross_div - 1.20).abs() < 1e-6);
+
+    // 5. Player dumps half bag & presses ~ on stash tabs -> ignored, never overwrites
+    let bag_half = BagSnapshot {
+        items: HashMap::from([("Chaos Orb".into(), 2)]),
+        cells_occupied: 1,
+    };
+    let bag_empty = BagSnapshot {
+        items: HashMap::new(),
+        cells_occupied: 0,
+    };
+    assert!(tracker.on_hideout_bag(&bag_half, &book).is_none());
+    assert!(tracker.on_hideout_bag(&bag_empty, &book).is_none());
+
+    // 6. Multi-portal: player re-enters SAME map seed after 30s hideout break, loots 10 more Chaos
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(150),
+                    area_name: "MapWaywardIsle".into(),
+                    area_level: 80,
+                    seed: 5555,
+                    is_haven: false,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(270),
+                    area_name: "HideoutSummit".into(),
+                    area_level: 65,
+                    seed: 1,
+                    is_haven: true,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    let bag_p2 = BagSnapshot {
+        items: HashMap::from([("Chaos Orb".into(), 10)]),
+        cells_occupied: 1,
+    };
+    let r1_merged = tracker
+        .on_hideout_bag(&bag_p2, &book)
+        .expect("portal 2 must merge & upsert");
+    assert_eq!(r1_merged.run_id, r1.run_id);
+    // Combined: 1 Divine (1.0) + 15 Chaos (0.60) = 1.60 div; active time = 270 - 30 = 240s
+    assert!((r1_merged.gross_div - 1.60).abs() < 1e-6);
+    assert!((r1_merged.active_s - 240.0).abs() < 1e-3);
+    assert_eq!(
+        r1_merged
+            .map_overlay
+            .as_ref()
+            .and_then(|o| o.rarity_more_pct),
+        Some(65),
+        "map overlay must survive multi-portal merge"
+    );
+
+    // Double-click after portal 2 -> no-op
+    assert!(tracker.on_hideout_bag(&bag_p2, &book).is_none());
+
+    // Verify EXACTLY ONE row in session_runs, runs.jsonl, and farming_runs.csv!
+    assert_eq!(tracker.session_runs.len(), 1);
+    let jsonl_lines: Vec<String> = std::fs::read_to_string(&runs_path)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(jsonl_lines.len(), 1, "runs.jsonl must have exactly 1 upserted row");
+    let csv_lines: Vec<String> = std::fs::read_to_string(&csv_path)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(csv_lines.len(), 2, "farming_runs.csv must have header + exactly 1 upserted row");
+    assert!(csv_lines[1].starts_with("1,"));
+    assert!(csv_lines[1].contains("1.600"));
+
+    // 7. Entering a NEW map cleanly logs as Row 2 with zero bleed-over from Map 1
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(300),
+                    area_name: "MapSinkhole".into(),
+                    area_level: 80,
+                    seed: 6666,
+                    is_haven: false,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    assert!(
+        tracker
+            .on_log_event(
+                &LogEvent::Area(AreaEvent {
+                    timestamp: t0 + Duration::seconds(420),
+                    area_name: "HideoutSummit".into(),
+                    area_level: 65,
+                    seed: 1,
+                    is_haven: true,
+                    is_logbook: false,
+                }),
+                None,
+                &book,
+            )
+            .is_none()
+    );
+    let bag_m2 = BagSnapshot {
+        items: HashMap::from([("Chaos Orb".into(), 3)]),
+        cells_occupied: 1,
+    };
+    let r2 = tracker.on_hideout_bag(&bag_m2, &book).expect("Map 2 logs cleanly");
+    assert!((r2.gross_div - 0.12).abs() < 1e-6);
+    assert_eq!(tracker.session_runs.len(), 2);
+    let csv_lines_2: Vec<String> = std::fs::read_to_string(&csv_path)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(csv_lines_2.len(), 3);
+    assert!(csv_lines_2[2].starts_with("2,"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

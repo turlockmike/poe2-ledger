@@ -170,6 +170,32 @@ impl MapOverlayReading {
         format!("Map Mods Captured: {}", parts.join(" | "))
     }
 
+    /// Count of populated scaling fields + mechanics used to prevent weaker re-scans from
+    /// overwriting a richer in-map overlay capture.
+    pub fn richness(&self) -> usize {
+        let fields = [
+            self.rarity_inc_pct,
+            self.rarity_more_pct,
+            self.quantity_inc_pct,
+            self.pack_size_inc_pct,
+            self.pack_size_more_pct,
+            self.rare_monsters_inc_pct,
+            self.magic_rare_more_pct,
+            self.monster_rarity_inc_pct,
+            self.rare_mods_inc_pct,
+            self.rare_mods_more_pct,
+            self.effectiveness_more_pct,
+            self.waystones_more_pct,
+        ]
+        .iter()
+        .filter(|v| v.is_some())
+        .count();
+        usize::from(self.area_level.is_some()) * 3
+            + usize::from(self.map_name.is_some())
+            + fields * 2
+            + self.mechanics.len()
+    }
+
     /// Semicolon-joined summary of non-header combat/area mods for CSV export.
     pub fn mods_summary(&self) -> String {
         let mut kept: Vec<String> = Vec::new();
@@ -182,6 +208,10 @@ impl MapOverlayReading {
                 || low.contains("permanent allocation")
                 || low.contains("short allocation")
                 || low.contains("monsters remain")
+                || low == "checkpoint"
+                || low.contains("map objectives")
+                || low.contains("map content")
+                || low.contains("ectives")
                 || self
                     .map_name
                     .as_deref()
@@ -238,10 +268,12 @@ pub fn parse_map_overlay_lines(lines: &[String]) -> Option<MapOverlayReading> {
     for (idx, line) in cleaned.iter().enumerate() {
         let low = line.to_ascii_lowercase();
 
-        // Stop before the right-hand quest tracker ("MAP OBJECTIVES" / "MAP CONTENT") so
-        // quest descriptions like "Abyssal Power" or "The Grand Expedition" are never misread
-        // as map mods when the Tab overlay isn't expanded.
-        if low.contains("map objectives") || low.contains("map content") {
+        // Stop before the right-hand quest tracker ("MAP OBJECTIVES" / "MAP CONTENT", including
+        // OCR variants like "MAP 0B ECTIVES") so quest descriptions are never parsed as map mods.
+        if low.contains("map objectives")
+            || low.contains("map content")
+            || (low.starts_with("map ") && low.contains("ectives"))
+        {
             break;
         }
         filtered_raw.push(line.clone());

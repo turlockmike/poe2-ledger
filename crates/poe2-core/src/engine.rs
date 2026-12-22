@@ -864,9 +864,17 @@ impl OverlayEngine {
                     .ok()
                     .and_then(|lines| crate::waystones::parse_map_overlay_lines(&lines));
                 if let Some(overlay) = parsed {
-                    let toast = overlay.hud_summary();
-                    self.run_tracker.capture_map_overlay(overlay);
-                    summary_lines.push(toast);
+                    let updated = self.run_tracker.capture_map_overlay(overlay);
+                    if let Some(best) = self.run_tracker.active_map_overlay() {
+                        let toast = if updated {
+                            best.hud_summary()
+                        } else {
+                            format!("Already Captured — {}", best.hud_summary())
+                        };
+                        summary_lines.push(toast);
+                    }
+                } else if let Some(existing) = self.run_tracker.active_map_overlay() {
+                    summary_lines.push(format!("Already Captured — {}", existing.hud_summary()));
                 } else {
                     summary_lines.push(
                         "No Map Mods detected — open Tab (expand ^ arrow top-right) and press ~"
