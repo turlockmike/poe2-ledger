@@ -742,8 +742,8 @@ fn test_wave2a_odds_aliases_pricing_bloodvial_and_desecrate_pools() {
           {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
         ],
         "bloodmark": [
-          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "AdditionalCharm", "str": "+1 Charm Slots"},
-          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "RingBonuses", "str": "(15—20)% increased bonuses gained from left Equipped Ring"}
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "AdditionalCharm", "tags": ["conquerors_vampire_mod"], "str": "+1 Charm Slots"},
+          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "RingBonuses", "tags": ["conquerors_vampire_mod"], "str": "(15—20)% increased bonuses gained from left Equipped Ring"}
         ]
       },
       "Sapphire Jewel": {
@@ -760,9 +760,7 @@ fn test_wave2a_odds_aliases_pricing_bloodvial_and_desecrate_pools() {
           {"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]}
         ],
         "suffix": [],
-        "bloodmark": [
-          {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "IllegalBM", "str": "Cannot be Frozen"}
-        ]
+        "bloodmark": []
       }
     }"#;
     let db = Poe2Db::load_from_str(json).expect("parse wave2a odds db");

@@ -798,7 +798,7 @@ impl ModToken {
     }
 }
 
-#[derive(Copy, Clone, Eq, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
 pub struct CraftState {
     pub mods: [u64; 6],
     pub len: u8,
@@ -1304,6 +1304,33 @@ impl ItemMeta {
     }
 }
 
+/// Greater Iron Rune local `% increased` bonus per socket (armour defences or weapon phys, non-Horror).
+pub const GREATER_IRON_RUNE_PCT: i32 = 18;
+/// Perfect Iron Rune local `% increased` bonus per socket (armour defences or weapon phys, non-Horror).
+pub const PERFECT_IRON_RUNE_PCT: i32 = 20;
+/// Greater Iron Rune local `% increased` bonus per socket with `Essence of Horror` (`+60%` socketed augment effect).
+pub const GREATER_IRON_RUNE_HORROR_PCT: i32 = 28;
+/// Perfect Iron Rune local `% increased` bonus per socket with `Essence of Horror` (`+60%` socketed augment effect).
+pub const PERFECT_IRON_RUNE_HORROR_PCT: i32 = 32;
+
+/// Local `% increased` bonus per Iron Rune socket for `(corrupted, has_horror, perfect_runes)`.
+#[inline]
+pub const fn iron_rune_pct_per_socket(corrupted: bool, has_horror: bool, perfect_runes: bool) -> i32 {
+    if corrupted {
+        0
+    } else if has_horror {
+        if perfect_runes {
+            PERFECT_IRON_RUNE_HORROR_PCT
+        } else {
+            GREATER_IRON_RUNE_HORROR_PCT
+        }
+    } else if perfect_runes {
+        PERFECT_IRON_RUNE_PCT
+    } else {
+        GREATER_IRON_RUNE_PCT
+    }
+}
+
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.
 #[inline]
 pub const fn quality_currency_for_slot(slot_id: u8) -> Option<&'static str> {
@@ -1416,13 +1443,7 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                     _ => {}
                 }
             }
-            let per_rune = if meta.corrupted {
-                0
-            } else if perfect_runes {
-                20
-            } else {
-                18
-            };
+            let per_rune = iron_rune_pct_per_socket(meta.corrupted, false, perfect_runes);
             let project_iron_runes = !meta.corrupted
                 && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
             let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
@@ -1497,19 +1518,7 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             has_horror = true;
         }
     }
-    let per_rune = if meta.corrupted {
-        0
-    } else if has_horror {
-        if perfect_runes {
-            32
-        } else {
-            28
-        }
-    } else if perfect_runes {
-        20
-    } else {
-        18
-    };
+    let per_rune = iron_rune_pct_per_socket(meta.corrupted, has_horror, perfect_runes);
     let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
     let rune_inc = if meta.corrupted {
         0
@@ -1828,15 +1837,14 @@ pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: 
     let q = meta.actual_quality.max(meta.quality);
     let ilvl = meta.ilvl;
 
+    // When a live Trade2 base floor is provided (`> 0.0`), use it verbatim as the base-tier floor —
+    // NEVER override a live Trade2 white-base floor with `.max(hardcoded base_tier_floor)`!
     let mut floor = if live_base_floor.is_finite() && live_base_floor > 0.0 {
         live_base_floor
     } else {
-        0.0
-    };
-
-    let base_tier_floor: f64 = match meta.slot_id {
+        let base_tier_floor: f64 = match meta.slot_id {
         SLOT_BODY => {
-            if meta.base_es >= 165 && socks >= 3 {
+            if crate::base_items::is_top_tier_base(meta) && socks >= 3 {
                 if q >= 28 && ilvl >= 79 {
                     8.0
                 } else if q >= 25 && ilvl >= 79 {
@@ -1953,8 +1961,9 @@ pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: 
         }
         SLOT_QUIVER if ilvl >= 82 => 0.08,
         _ => 0.0,
+        };
+        base_tier_floor
     };
-    floor = floor.max(base_tier_floor);
 
     // Magic 1-mod / 2-mod chase affix floors (e.g. +5 Proj Crossbow, 35% MS Boots, +3 Skill Amulet, +4 Minion Sceptre)
     if st.is_magic() && st.len >= 1 {
@@ -1991,7 +2000,7 @@ pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: 
                 (SLOT_WAND | SLOT_STAFF, FAM_SPELL_LVL) if v >= 4 => {
                     magic_chase = magic_chase.max(0.60);
                 }
-                (SLOT_BODY, FAM_PCT_ES) if v >= 92 && socks >= 3 && meta.base_es >= 165 => {
+                (SLOT_BODY, FAM_PCT_ES) if v >= 92 && socks >= 3 && crate::base_items::is_top_tier_base(meta) => {
                     magic_chase = magic_chase.max(1.50);
                 }
                 _ => {}
@@ -2111,4 +2120,52 @@ pub fn eval_state_quantiles(
     bank: Option<&GbdtBank>,
 ) -> (f64, f64) {
     eval_gbdt(st, meta, bank)
+}
+
+#[cfg(test)]
+mod wave4a_state_tests {
+    use super::*;
+
+    #[test]
+    fn live_base_floor_takes_strict_precedence_over_hardcoded_fallback() {
+        // 3S Q28 Vile Robe normally has a hardcoded 8.0d fallback when live_base_floor == 0.0.
+        let st_normal = CraftState::empty().with_rarity(RARITY_NORMAL);
+        let meta_vile = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 171,
+            ilvl: 82,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 28,
+            actual_quality: 28,
+            ..ItemMeta::default()
+        };
+        let fallback_only = crafting_base_floor_d(&st_normal, &meta_vile, 0.0);
+        assert!(
+            fallback_only >= 5.0,
+            "offline fallback should still provide a floor when live_base_floor == 0.0, got {fallback_only}"
+        );
+        // When live Trade2 surface reports 1.75d (LOWER than 8.0d!), return 1.75d verbatim — NEVER .max(8.0)!
+        let live_lower = crafting_base_floor_d(&st_normal, &meta_vile, 1.75);
+        assert!(
+            (live_lower - 1.75).abs() < 1e-9,
+            "live_base_floor > 0.0 MUST be returned verbatim (expected 1.75d, got {live_lower}d)"
+        );
+        // And when live Trade2 surface reports 24.50d (HIGHER than 8.0d), return 24.50d verbatim!
+        let live_higher = crafting_base_floor_d(&st_normal, &meta_vile, 24.50);
+        assert!((live_higher - 24.50).abs() < 1e-9);
+    }
+
+    #[test]
+    fn iron_rune_pct_constants_are_centralized_and_exact() {
+        assert_eq!(iron_rune_pct_per_socket(false, false, false), GREATER_IRON_RUNE_PCT);
+        assert_eq!(iron_rune_pct_per_socket(false, false, true), PERFECT_IRON_RUNE_PCT);
+        assert_eq!(iron_rune_pct_per_socket(false, true, false), GREATER_IRON_RUNE_HORROR_PCT);
+        assert_eq!(iron_rune_pct_per_socket(false, true, true), PERFECT_IRON_RUNE_HORROR_PCT);
+        assert_eq!(iron_rune_pct_per_socket(true, true, true), 0);
+        assert_eq!(GREATER_IRON_RUNE_PCT, 18);
+        assert_eq!(PERFECT_IRON_RUNE_PCT, 20);
+        assert_eq!(GREATER_IRON_RUNE_HORROR_PCT, 28);
+        assert_eq!(PERFECT_IRON_RUNE_HORROR_PCT, 32);
+    }
 }

@@ -2314,13 +2314,22 @@ fn rebalance_plain_overflow_sides(it: &mut ParsedItem, pdb: &Poe2Db) {
                     .lookup_mod_meta_with_tier(&it.slot_key, from_side, "", &m.text, m.desecrated)
                     .0
                     .is_empty();
+                let db_inferred_side = pdb
+                    .infer_mod_side_and_meta(&it.slot_key, &m.text, m.desecrated, m.crafted)
+                    .map(|(s, _, _, _)| s);
+                let in_to_db = !pdb
+                    .lookup_mod_meta_with_tier(&it.slot_key, to_side, "", &m.text, m.desecrated)
+                    .0
+                    .is_empty();
                 let pref = if !in_from_db {
                     5u8
-                } else if to_side == "prefix" && low.contains("movement speed") {
+                } else if db_inferred_side == Some(to_side)
+                    || (to_side == "prefix" && low.contains("movement speed"))
+                {
                     4u8
                 } else if is_dual_side_plain_mod(&low) {
                     3u8
-                } else if infer_plain_mod_side(&low, &it.slot_key) == to_side {
+                } else if in_to_db {
                     2u8
                 } else {
                     1u8
@@ -5098,7 +5107,8 @@ pub fn build_visual_plan(
     )
 }
 
-/// Build PoE2 1.0 crafting rule warnings for an item state.
+/// Build PoE2 1.0 crafting rule warnings for an item state (without valuation; finishing
+/// profitability tips require an explicit valuation via [`build_item_warnings_with_val`]).
 pub fn build_item_warnings(
     slot_key: &str,
     root: &CraftState,
@@ -5108,10 +5118,12 @@ pub fn build_item_warnings(
     prices: &SolverPrices,
     unk_weights: usize,
 ) -> Vec<String> {
-    build_item_warnings_with_val(slot_key, root, meta, es_g, es_p, prices, unk_weights, 10.0)
+    build_item_warnings_with_val(slot_key, root, meta, es_g, es_p, prices, unk_weights, 0.0)
 }
 
-/// Build PoE2 1.0 crafting rule warnings for an item state, gating rune arbitrage on `cur_val_d >= 5.0`.
+/// Build PoE2 1.0 crafting rule warnings for an item state, gating rune arbitrage on `cur_val_d >= 5.0`
+/// (when called directly without a [`LeafValuator`]; [`crate::CraftSolverEngine`] uses exact
+/// valuator-backed finishing optimization via [`crate::finishing_tips_with_valuator`]).
 #[allow(clippy::too_many_arguments)]
 pub fn build_item_warnings_with_val(
     slot_key: &str,
@@ -5123,6 +5135,7 @@ pub fn build_item_warnings_with_val(
     unk_weights: usize,
     cur_val_d: f64,
 ) -> Vec<String> {
+    let _ = (es_g, es_p);
     let mut warnings = Vec::new();
     // Corrupted / Sanctified / Mirrored / Unmodifiable / Unique items cannot be crafted or socketed.
     if meta.corrupted || root.is_unique() {
@@ -5181,20 +5194,16 @@ pub fn build_item_warnings_with_val(
             "{max_s}/{max_s} Suffixes full — Essence of Horror needs NO Dextral Crystallisation!"
         ));
     }
-    if es_g < 300 && es_p >= 300 && slot_key == "Boots (INT)" {
-        warnings.push(format!(
-            "USE 2x PERFECT IRON RUNES! Crosses the 300+ ES filter jump ({es_g} -> {es_p} ES, +15-20d!)."
-        ));
-    }
     let is_atk_wep = is_attack_weapon_slot(meta.slot_id);
     let is_iron_armour = cat == CAT_ARMOUR
         && meta.slot_id != SLOT_FOCUS
         && (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0);
     let eff_iron_socks = meta.sockets.saturating_sub(meta.astrids_rune_sockets);
+    let perf_pct = iron_rune_pct_per_socket(false, !is_atk_wep && root.has_horror(), true);
     let already_perf_runes = if is_atk_wep {
-        meta.weapon_rune_phys_inc >= (eff_iron_socks as i32) * 20
+        meta.weapon_rune_phys_inc >= (eff_iron_socks as i32) * PERFECT_IRON_RUNE_PCT
     } else {
-        meta.actual_rune_es_inc >= (eff_iron_socks as i32) * 20
+        meta.actual_rune_es_inc >= (eff_iron_socks as i32) * perf_pct
     };
     if (is_iron_armour || is_atk_wep)
         && eff_iron_socks >= 1

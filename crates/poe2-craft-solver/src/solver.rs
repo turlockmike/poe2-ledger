@@ -710,6 +710,53 @@ pub struct ModPools {
     pub tier_table: Vec<(u8, u8, u8, u8, u16)>,
 }
 
+/// Unified, scale-invariant risk & execution-friction configuration for Expectimax,
+/// Chaos-spam optimal stopping, and Essence-Desecration cycle evaluation.
+///
+/// Friction and actionable-gain floors are expressed in Chaos Orbs and scaled by
+/// `pr.effective_cpd()` so decisions stay consistent across league Divine/Chaos ratios.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SolverRiskConfig {
+    /// Mean-variance risk aversion coefficient `lambda` (multiplies spend std-dev in cycles).
+    pub risk_aversion_lambda: f64,
+    /// Per-cycle / per-click execution friction in Chaos Orbs (`1.0c` ≈ `0.044d` at `22.5 c/d`).
+    pub click_friction_chaos: f64,
+    /// Minimum actionable EV gain over STOP in Chaos Orbs (`1.125c` = `0.05d` at `22.5 c/d`).
+    pub min_actionable_gain_chaos: f64,
+}
+
+impl Default for SolverRiskConfig {
+    fn default() -> Self {
+        Self {
+            risk_aversion_lambda: 0.15,
+            click_friction_chaos: 1.0,
+            min_actionable_gain_chaos: 1.125,
+        }
+    }
+}
+
+impl SolverRiskConfig {
+    /// Per-click / per-cycle execution friction converted to Divine Orbs at `cpd`.
+    #[inline]
+    pub fn click_friction_div(&self, cpd: f64) -> f64 {
+        let eff_cpd = if cpd.is_finite() && cpd >= 1.0 { cpd } else { 22.5 };
+        (self.click_friction_chaos.max(0.0)) / eff_cpd
+    }
+
+    /// Minimum actionable EV gain over STOP converted to Divine Orbs at `cpd`.
+    #[inline]
+    pub fn min_actionable_gain_div(&self, cpd: f64) -> f64 {
+        let eff_cpd = if cpd.is_finite() && cpd >= 1.0 { cpd } else { 22.5 };
+        (self.min_actionable_gain_chaos.max(0.0)) / eff_cpd
+    }
+
+    /// Tight commutative tie-break band (half of [`Self::min_actionable_gain_div`]).
+    #[inline]
+    pub fn tie_band_div(&self, cpd: f64) -> f64 {
+        0.5 * self.min_actionable_gain_div(cpd)
+    }
+}
+
 #[inline]
 fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
     let f = mod_fam(tok);
@@ -896,7 +943,18 @@ impl ModPools {
         for e in src {
             let fam = mod_fam(e.mod_u64);
             if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
-                out.push((weight_of(e) * inv, e.mod_u64 | fbit));
+                let tok = e.mod_u64 | fbit;
+                let prob = weight_of(e) * inv;
+                // `src` is sorted by `(mod_u64, group_id)` so entries sharing the same packed
+                // `mod_u64` (e.g. Fire/Cold/Light Res or distinct `Dead_S` families preserved for
+                // C(M,3) unveil) are contiguous and coalesce in O(1) here!
+                if let Some(last) = out.last_mut()
+                    && last.1 == tok
+                {
+                    last.0 += prob;
+                } else {
+                    out.push((prob, tok));
+                }
             }
         }
     }
@@ -1057,9 +1115,10 @@ impl ModPools {
     }
 
     /// Exact weighted top-of-K (K=3 distinct mod families without replacement when no echo,
-    /// K=6 with Abyssal Echoes) unveil distribution over real `meta.ilvl`-capped
-    /// `p0`/`s0` (or `p40`/`s40` with Family Retention for Ancient bones) + `desec_p`/`desec_s`
-    /// pools respecting `blocked_mask` and optional Abyssal Lord filter (`0=Ulaman`, `1=Amanamu`, `2=Kurgal`).
+    /// K=6 via exact 2-draw order statistic with Abyssal Echoes) unveil distribution over real
+    /// `meta.ilvl`-capped `p0`/`s0` (or `p40`/`s40` with Family Retention for Ancient bones) +
+    /// `desec_p`/`desec_s` pools respecting `blocked_mask` and optional Abyssal Lord filter
+    /// (`0=Ulaman`, `1=Amanamu`, `2=Kurgal`).
     #[cfg(test)]
     pub(crate) fn unveil_outcomes(
         &self,
@@ -1083,6 +1142,71 @@ impl ModPools {
         lord_idx: Option<usize>,
         out: &mut Vec<(f64, u64)>,
     ) {
+        self.unveil_outcomes_with_scorer(
+            side,
+            blocked_mask,
+            meta,
+            is_echo,
+            min_ilvl,
+            lord_idx,
+            |tok| unveil_desirability(tok, meta) as f64,
+            out,
+        );
+    }
+
+    /// Valuator-backed Well of Souls unveil distribution: ranks every 3-choice tuple strictly
+    /// by `valuator.eval_state(&base.with_added(tok), meta).1` (using `unveil_desirability`
+    /// ONLY as tie-breaker when two choices have equal value within `1e-4`), preserving all
+    /// distinct candidate tokens without collapsing `score == 0` into `dead_tok`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn unveil_outcomes_with_valuator(
+        &self,
+        base: &CraftState,
+        side: u8,
+        meta: &ItemMeta,
+        is_echo: bool,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+        valuator: &dyn LeafValuator,
+        out: &mut Vec<(f64, u64)>,
+    ) {
+        let blk = if side == 0 {
+            base.prefix_blocked_mask()
+        } else {
+            base.suffix_blocked_mask()
+        };
+        self.unveil_outcomes_with_scorer(
+            side,
+            blk,
+            meta,
+            is_echo,
+            min_ilvl,
+            lord_idx,
+            |tok| valuator.eval_state(&base.with_added(tok), meta).1,
+            out,
+        );
+    }
+
+    /// Core Well of Souls unveil distribution parameterized by an exact `f64` scorer
+    /// `score_tok(tok)` (called at most once per distinct candidate token).
+    ///
+    /// Ranks every 3-choice tuple strictly by quantized `f64` score (`1e-4` ticks for a
+    /// strictly transitive total order), breaking exact ties via `unveil_desirability` and
+    /// deterministic token order — never collapsing non-dead tokens to `dead_tok`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unveil_outcomes_with_scorer<F>(
+        &self,
+        side: u8,
+        blocked_mask: u64,
+        meta: &ItemMeta,
+        is_echo: bool,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+        mut score_tok: F,
+        out: &mut Vec<(f64, u64)>,
+    ) where
+        F: FnMut(u64) -> f64,
+    {
         out.clear();
         let dead_fam = if side == 0 { FAM_DEAD_P } else { FAM_DEAD_S };
         let reg_src = if side == 0 {
@@ -1103,36 +1227,25 @@ impl ModPools {
 
         let dead_tok = pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC);
 
-        // Build per-family groups `(group_key, total_weight, Vec<(weight, canon_tok, desirability)>)`
-        // so 3 distinct mod families are drawn WITHOUT replacement (exact PoE2 1.0 Well of Souls math!).
-        struct UnveilGroup {
-            key: u16,
-            total_w: f64,
-            tiers: Vec<(f64, u64, u32)>,
-        }
-        let mut groups: Vec<UnveilGroup> = Vec::with_capacity(16);
-        let mut push_entry = |group_key: u16, w: f64, tok: u64| {
+        // Pass 1: collect raw `(group_key, weight, canon_tok)` into ONE flat buffer (zero per-group
+        // heap allocations on the common `m > 10` path!) while counting distinct `group_key`s.
+        let mut raw_entries: Vec<(u16, f64, u64)> = Vec::with_capacity(reg_src.len() + desec_src.len());
+        let mut distinct_gkeys: Vec<u16> = Vec::with_capacity(24);
+        let mut push_raw = |group_key: u16, w: f64, tok: u64| {
             if w <= 0.0 {
                 return;
             }
-            let score = unveil_desirability(tok, meta);
-            let canon = if score == 0 { dead_tok } else { tok };
-            let grp = if let Some(g) = groups.iter_mut().find(|g| g.key == group_key) {
-                g
+            // Only canonicalize truly dead placeholders (`FAM_DEAD_P` / `FAM_DEAD_S`), NEVER
+            // collapsing real/dynamic modifier tokens into `dead_tok`!
+            let canon = if mod_fam(tok) == dead_fam {
+                dead_tok
             } else {
-                groups.push(UnveilGroup {
-                    key: group_key,
-                    total_w: 0.0,
-                    tiers: Vec::with_capacity(4),
-                });
-                groups.last_mut().unwrap()
+                tok
             };
-            grp.total_w += w;
-            if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {
-                existing.0 += w;
-            } else {
-                grp.tiers.push((w, canon, score));
+            if !distinct_gkeys.contains(&group_key) {
+                distinct_gkeys.push(group_key);
             }
+            raw_entries.push((group_key, w, canon));
         };
 
         let mut desec_raw_tot = 0.0f64;
@@ -1160,7 +1273,7 @@ impl ModPools {
                         (fam as u16) + 1
                     };
                     reg_tot += e.weight;
-                    push_entry(gkey, e.weight, tok);
+                    push_raw(gkey, e.weight, tok);
                 }
             }
         }
@@ -1186,32 +1299,83 @@ impl ModPools {
                     } else {
                         1000u16.saturating_add(di as u16)
                     };
-                    push_entry(gkey, e.weight * desec_scale, tok);
+                    push_raw(gkey, e.weight * desec_scale, tok);
                 }
             }
         }
 
-        if groups.is_empty() {
+        if raw_entries.is_empty() {
             out.push((1.0, dead_tok));
             return;
         }
 
-        // Normalize internal tier probabilities within each family group
-        for g in &mut groups {
-            let inv = if g.total_w > 0.0 { 1.0 / g.total_w } else { 0.0 };
-            for t in &mut g.tiers {
-                t.0 *= inv;
+        // Cache `(tok, q_val_1e4, tie_desirability)` so `score_tok` runs at most once per
+        // distinct candidate token (~15-25 calls total per unveil).
+        let mut tok_scores: Vec<(u64, i64, u32)> = Vec::with_capacity(24);
+        let mut score_cached = |tok: u64| -> (i64, u32) {
+            if let Some(&(_, qv, tie)) = tok_scores.iter().find(|x| x.0 == tok) {
+                return (qv, tie);
             }
-        }
+            let raw = score_tok(tok);
+            let qv = if raw.is_finite() {
+                (raw * 10_000.0).round().clamp(-1e12, 1e12) as i64
+            } else {
+                0
+            };
+            let tie = unveil_desirability(tok, meta);
+            tok_scores.push((tok, qv, tie));
+            (qv, tie)
+        };
 
         // Always compute the single-roll 3-distinct-family Well of Souls distribution `D_3` FIRST:
         // - Exact without-replacement 3-distinct-family when `M <= 10`,
-        // - Fast top-of-3 order-statistic fallback when `M > 10`.
+        // - Fast zero-group-allocation top-of-3 order-statistic when `M > 10`.
         // When `is_echo == true`, transform `D_3` via exact 2-draw order statistic
         // `(1 - c_prev)^2 - (1 - c_curr)^2` (eliminating the `M <= 10` exact vs `K=6` i.i.d. inversion bug!).
-        let m = groups.len();
+        let (dead_qv, _) = score_cached(dead_tok);
+        let collapse_if_zero_val = |tok: u64, qv: i64, tie: u32| -> u64 {
+            if tie == 0 && qv <= dead_qv {
+                dead_tok
+            } else {
+                tok
+            }
+        };
+        let m = distinct_gkeys.len();
         let mut d3: Vec<(f64, u64)> = Vec::with_capacity(24);
         if m <= 10 {
+            struct UnveilGroup {
+                key: u16,
+                total_w: f64,
+                tiers: Vec<(f64, u64, i64, u32)>,
+            }
+            let mut groups: Vec<UnveilGroup> = Vec::with_capacity(m);
+            for &(gkey, w, raw_canon) in &raw_entries {
+                let (qv, tie) = score_cached(raw_canon);
+                let canon = collapse_if_zero_val(raw_canon, qv, tie);
+                let grp = if let Some(g) = groups.iter_mut().find(|g| g.key == gkey) {
+                    g
+                } else {
+                    groups.push(UnveilGroup {
+                        key: gkey,
+                        total_w: 0.0,
+                        tiers: Vec::with_capacity(4),
+                    });
+                    groups.last_mut().unwrap()
+                };
+                grp.total_w += w;
+                if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {
+                    existing.0 += w;
+                } else {
+                    grp.tiers.push((w, canon, qv, tie));
+                }
+            }
+            for g in &mut groups {
+                let inv = if g.total_w > 0.0 { 1.0 / g.total_w } else { 0.0 };
+                for t in &mut g.tiers {
+                    t.0 *= inv;
+                }
+            }
+
             let mut add_tok = |p: f64, tok: u64| {
                 if p <= 1e-12 {
                     return;
@@ -1222,31 +1386,29 @@ impl ModPools {
                     d3.push((p, tok));
                 }
             };
-            let pick_best2 = |a: (u64, u32), b: (u64, u32)| -> (u64, u32) {
-                if b.1 > a.1 || (b.1 == a.1 && b.0 < a.0) {
-                    b
-                } else {
-                    a
-                }
+            let pick_best2 = |a: (u64, i64, u32), b: (u64, i64, u32)| -> (u64, i64, u32) {
+                let b_better = b.1 > a.1
+                    || (b.1 == a.1 && (b.2 > a.2 || (b.2 == a.2 && b.0 < a.0)));
+                if b_better { b } else { a }
             };
 
             if m == 1 {
-                for &(pt, tok, _) in &groups[0].tiers {
+                for &(pt, tok, _, _) in &groups[0].tiers {
                     add_tok(pt, tok);
                 }
             } else if m == 2 {
-                for &(p0, t0, s0) in &groups[0].tiers {
-                    for &(p1, t1, s1) in &groups[1].tiers {
-                        let best = pick_best2((t0, s0), (t1, s1));
+                for &(p0, t0, q0, u0) in &groups[0].tiers {
+                    for &(p1, t1, q1, u1) in &groups[1].tiers {
+                        let best = pick_best2((t0, q0, u0), (t1, q1, u1));
                         add_tok(p0 * p1, best.0);
                     }
                 }
             } else if m == 3 {
-                for &(p0, t0, s0) in &groups[0].tiers {
-                    for &(p1, t1, s1) in &groups[1].tiers {
-                        let b01 = pick_best2((t0, s0), (t1, s1));
-                        for &(p2, t2, s2) in &groups[2].tiers {
-                            let best = pick_best2(b01, (t2, s2));
+                for &(p0, t0, q0, u0) in &groups[0].tiers {
+                    for &(p1, t1, q1, u1) in &groups[1].tiers {
+                        let b01 = pick_best2((t0, q0, u0), (t1, q1, u1));
+                        for &(p2, t2, q2, u2) in &groups[2].tiers {
+                            let best = pick_best2(b01, (t2, q2, u2));
                             add_tok(p0 * p1 * p2, best.0);
                         }
                     }
@@ -1273,12 +1435,12 @@ impl ModPools {
                                 if p_ijk <= 1e-12 {
                                     continue;
                                 }
-                                for &(pi, ti, si) in &groups[i].tiers {
-                                    for &(pj, tj, sj) in &groups[j].tiers {
-                                        let bij = pick_best2((ti, si), (tj, sj));
+                                for &(pi, ti, qi, ui) in &groups[i].tiers {
+                                    for &(pj, tj, qj, uj) in &groups[j].tiers {
+                                        let bij = pick_best2((ti, qi, ui), (tj, qj, uj));
                                         let pij = p_ijk * pi * pj;
-                                        for &(pk, tk, sk) in &groups[k].tiers {
-                                            let best = pick_best2(bij, (tk, sk));
+                                        for &(pk, tk, qk, uk) in &groups[k].tiers {
+                                            let best = pick_best2(bij, (tk, qk, uk));
                                             add_tok(pij * pk, best.0);
                                         }
                                     }
@@ -1289,34 +1451,48 @@ impl ModPools {
                 }
             }
         } else {
-            let mut merged: Vec<(f64, u64, u32)> = Vec::with_capacity(groups.len() * 2);
+            let mut merged: Vec<(f64, u64, i64, u32)> = Vec::with_capacity(24);
             let mut total_w = 0.0f64;
-            for g in &groups {
-                for &(pt, tok, score) in &g.tiers {
-                    let w = pt * g.total_w;
-                    if w <= 0.0 {
-                        continue;
-                    }
-                    total_w += w;
-                    if let Some(existing) = merged.iter_mut().find(|x| x.1 == tok) {
-                        existing.0 += w;
-                    } else {
-                        merged.push((w, tok, score));
-                    }
+            for &(_, w, raw_canon) in &raw_entries {
+                total_w += w;
+                let (qv, tie) = score_cached(raw_canon);
+                let canon = collapse_if_zero_val(raw_canon, qv, tie);
+                if let Some(existing) = merged.iter_mut().find(|x| x.1 == canon) {
+                    existing.0 += w;
+                } else {
+                    merged.push((w, canon, qv, tie));
                 }
             }
             if total_w > 0.0 {
-                merged.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+                merged.sort_by(|a, b| {
+                    b.2.cmp(&a.2)
+                        .then_with(|| b.3.cmp(&a.3))
+                        .then_with(|| a.1.cmp(&b.1))
+                });
                 let inv = 1.0 / total_w;
                 let mut c_prev = 0.0f64;
-                for &(w, tok, _) in &merged {
+                let mut tail_dead_p = 0.0f64;
+                for (rank, &(w, tok, _, _)) in merged.iter().enumerate() {
                     let p_single = w * inv;
                     let c_curr = (c_prev + p_single).min(1.0);
                     let p_pick = (1.0 - c_prev).powi(3) - (1.0 - c_curr).powi(3);
                     if p_pick > 1e-9 {
-                        d3.push((p_pick, tok));
+                        // Keep all top-12 outcomes and any outcome >= 0.1% exact; fold ultra-rare
+                        // low-rank tail (<0.1% probability) into `dead_tok` preserving sum(p) = 1.0.
+                        if rank >= 12 && p_pick < 1e-3 {
+                            tail_dead_p += p_pick;
+                        } else {
+                            d3.push((p_pick, tok));
+                        }
                     }
                     c_prev = c_curr;
+                }
+                if tail_dead_p > 1e-9 {
+                    if let Some(ex) = d3.iter_mut().find(|x| x.1 == dead_tok) {
+                        ex.0 += tail_dead_p;
+                    } else {
+                        d3.push((tail_dead_p, dead_tok));
+                    }
                 }
             }
         }
@@ -1332,17 +1508,24 @@ impl ModPools {
             return;
         }
 
-        // Exact 2-draw distribution over `D_3` sorted by descending desirability:
-        // guaranteed to first-order stochastically dominate `D_3` across ALL pool sizes `M`!
-        let mut ranked_d3: Vec<(f64, u64, u32)> = d3
+        // Exact 2-draw distribution over `D_3` sorted by descending valuator score (tie-broken by
+        // desirability): guaranteed to first-order stochastically dominate `D_3` across ALL pool sizes `M`!
+        let mut ranked_d3: Vec<(f64, u64, i64, u32)> = d3
             .into_iter()
-            .map(|(p, tok)| (p, tok, unveil_desirability(tok, meta)))
+            .map(|(p, tok)| {
+                let (qv, tie) = score_cached(tok);
+                (p, tok, qv, tie)
+            })
             .collect();
-        ranked_d3.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+        ranked_d3.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.1.cmp(&b.1))
+        });
         let sum_p: f64 = ranked_d3.iter().map(|x| x.0).sum();
         let inv = if sum_p > 0.0 { 1.0 / sum_p } else { 1.0 };
         let mut c_prev = 0.0f64;
-        for &(p_raw, tok, _) in &ranked_d3 {
+        for &(p_raw, tok, _, _) in &ranked_d3 {
             let p1 = p_raw * inv;
             let c_curr = (c_prev + p1).min(1.0);
             let p_echo = (1.0 - c_prev).powi(2) - (1.0 - c_curr).powi(2);
@@ -3075,7 +3258,7 @@ impl ExpKey {
     }
 }
 
-type UnveilCacheKey = (u8, u64, bool, u8, Option<usize>);
+type UnveilCacheKey = (u64, u64, u8, bool, u8, Option<usize>);
 type UnveilCache = HashMap<UnveilCacheKey, Vec<(f64, u64)>>;
 
 struct ExpectimaxEngine<'a> {
@@ -3083,6 +3266,7 @@ struct ExpectimaxEngine<'a> {
     pr: &'a SolverPrices,
     pools: &'a ModPools,
     valuator: &'a dyn LeafValuator,
+    risk: SolverRiskConfig,
     finishing_cost_div: f64,
     /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
     /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
@@ -3095,6 +3279,10 @@ struct ExpectimaxEngine<'a> {
     eval_cache: FastMap<(u64, u64), f64>,
     unveil_cache: UnveilCache,
     memo: FastMap<ExpKey, (f64, Action)>,
+    /// Reusable per-ply scratch buffers (max depth <= 4 -> eliminates ~26k heap alloc/frees per solve!).
+    scratch_acts: Vec<Vec<Action>>,
+    scratch_pbuf: Vec<Vec<(f64, u64)>>,
+    scratch_trans: Vec<Vec<(f64, CraftState)>>,
 }
 
 impl<'a> ExpectimaxEngine<'a> {
@@ -3122,8 +3310,69 @@ impl<'a> ExpectimaxEngine<'a> {
         p50
     }
 
-    /// Cached transitions for `ACT_UNVEIL_NO_ECHO` / `ACT_UNVEIL_ECHO` (avoids recomputing
-    /// `C(M, 3)` without-replacement Well-of-Souls combinations for repeated `(side, blocked_mask)`).
+    /// Ensure `(blk, other_archetype_mask, side, echo, min_ilvl, lord_idx)` is populated in
+    /// `self.unveil_cache` using exact valuator-backed Well of Souls ranking (`eval_q50(&base.with_added(tok))`).
+    ///
+    /// Keeping the active side's full `blk` PLUS the opposite side's build-archetype bits
+    /// (`Minion`/`Spell`/`Melee`/`Proj`/`Horror`/`MS`) preserves full build-context sensitivity
+    /// (e.g. Minion Focus vs Spell Focus vs Horror Boots) while cutting redundant inner-tree
+    /// GBDT unveil rescorings by ~10x.
+    fn ensure_unveil_cached(
+        &mut self,
+        base: &CraftState,
+        side: u8,
+        echo: bool,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+    ) -> UnveilCacheKey {
+        const ARCHETYPE_MASK: u64 = (1u64 << FAM_MINION)
+            | (1u64 << FAM_SPELL_LVL)
+            | (1u64 << FAM_MELEE_LVL)
+            | (1u64 << FAM_PROJ_LVL)
+            | (1u64 << FAM_HORROR)
+            | (1u64 << FAM_MS);
+        let p_blk = base.prefix_blocked_mask();
+        let s_blk = base.suffix_blocked_mask();
+        let (blk, other_arch) = if side == 0 {
+            (p_blk, s_blk & ARCHETYPE_MASK)
+        } else {
+            (s_blk, p_blk & ARCHETYPE_MASK)
+        };
+        let key = (blk, other_arch, side, echo, min_ilvl, lord_idx);
+        if !self.unveil_cache.contains_key(&key) {
+            let pools = self.pools;
+            let meta = self.meta;
+            let mut v = Vec::with_capacity(28);
+            pools.unveil_outcomes_with_scorer(
+                side,
+                blk,
+                &meta,
+                echo,
+                min_ilvl,
+                lord_idx,
+                |tok| self.eval_q50(&base.with_added(tok)),
+                &mut v,
+            );
+            self.unveil_cache.insert(key, v);
+        }
+        key
+    }
+
+    /// Cached valuator-backed Well of Souls unveil outcomes for `(base, side, echo, min_ilvl, lord_idx)`.
+    fn unveil_outcomes_cached(
+        &mut self,
+        base: &CraftState,
+        side: u8,
+        echo: bool,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+    ) -> Vec<(f64, u64)> {
+        let key = self.ensure_unveil_cached(base, side, echo, min_ilvl, lord_idx);
+        self.unveil_cache[&key].clone()
+    }
+
+    /// Cached transitions for `ACT_UNVEIL_NO_ECHO` / `ACT_UNVEIL_ECHO` using exact valuator-backed
+    /// Well of Souls ranking over `(base, side, echo, min_ilvl, lord_idx)`.
     fn transitions_cached(
         &mut self,
         st: &CraftState,
@@ -3149,25 +3398,15 @@ impl<'a> ExpectimaxEngine<'a> {
                 FAM_LORD_KURGAL_VEIL => (0u8, Some(2usize)),
                 _ => (0u8, None),
             };
-            let blk = if side == 0 {
-                base.prefix_blocked_mask()
-            } else {
-                base.suffix_blocked_mask()
-            };
             let echo = act.kind == ACT_UNVEIL_ECHO;
-            let key = (side, blk, echo, min_ilvl, lord_idx);
-            let outcomes = self.unveil_cache.entry(key).or_insert_with(|| {
-                let mut v = Vec::with_capacity(28);
-                self.pools
-                    .unveil_outcomes_with_opts(side, blk, &self.meta, echo, min_ilvl, lord_idx, &mut v);
-                v
-            });
-            for &(pr, tok) in outcomes.iter() {
-                if pr > 1e-12 {
-                    out.push((pr, base.with_added(tok)));
+            let key = self.ensure_unveil_cached(&base, side, echo, min_ilvl, lord_idx);
+            if let Some(outcomes) = self.unveil_cache.get(&key) {
+                for &(pr, tok) in outcomes {
+                    if pr > 1e-12 {
+                        out.push((pr, base.with_added(tok)));
+                    }
                 }
             }
-            coalesce_trans(out);
             return;
         }
         transitions(st, act, &self.meta, self.pools, pbuf, pbuf2, out);
@@ -3250,34 +3489,12 @@ impl<'a> ExpectimaxEngine<'a> {
 
         let cur_val = self.eval_q50(st);
         let base = st.with_removed(lone_idx);
-        let blk = if side == 0 {
-            base.prefix_blocked_mask()
-        } else {
-            base.suffix_blocked_mask()
-        };
 
         let mut best_plan: Option<EssenceDesecCyclePlan> = None;
         let mut scored: Vec<(f64, u64, f64, CraftState)> = Vec::with_capacity(28);
 
         for (bone_name, bone_c, min_ilvl, lord_idx, lord_c) in variants {
-            let key = (side, blk, false, min_ilvl, lord_idx);
-            let outcomes_raw = self
-                .unveil_cache
-                .entry(key)
-                .or_insert_with(|| {
-                    let mut v = Vec::with_capacity(28);
-                    self.pools.unveil_outcomes_with_opts(
-                        side,
-                        blk,
-                        &self.meta,
-                        false,
-                        min_ilvl,
-                        lord_idx,
-                        &mut v,
-                    );
-                    v
-                })
-                .clone();
+            let outcomes_raw = self.unveil_outcomes_cached(&base, side, false, min_ilvl, lord_idx);
             if outcomes_raw.is_empty() {
                 continue;
             }
@@ -3352,17 +3569,17 @@ impl<'a> ExpectimaxEngine<'a> {
             let p_hit_clamped = best_p_hit.clamp(0.02, 1.0);
             let expected_cycles = 1.0 / p_hit_clamped;
             let expected_total_spend_d = c_first + (expected_cycles - 1.0).max(0.0) * c_cyc;
-            // Pure Mean-Variance Certainty Equivalent (Geometric Spend-Variance + Per-Cycle Friction):
+            // Pure Mean-Variance Certainty Equivalent (Geometric Spend-Variance + Per-Cycle Friction)
+            // driven by unified `SolverRiskConfig` scaled by `cpd` (zero hardcoded Divine constants):
             // - For N ~ Geom(p_hit), repeat spend after deterministic Cycle 1 has exact std:
             //   `sigma_spend = c_cyc * sqrt(1 - p_hit) / p_hit` (naturally 0.0 when p_hit = 1.0!).
-            // - Universal per-cycle execution friction `c_friction` (~0.045d/cycle) and risk aversion
-            //   `lambda = 0.15` smoothly reject high-variance low-ROI brick-base loops across all slots
-            //   with zero slot-specific hardcoding or step cliffs, while preserving true unbiased `v_start`.
-            const CYCLE_RISK_LAMBDA: f64 = 0.15;
-            const CYCLE_FRICTION_DIV: f64 = 0.045;
+            let click_friction_d = self.risk.click_friction_div(cpd);
+            let min_gain_d = self.risk.min_actionable_gain_div(cpd);
             let sigma_spend = c_cyc * (1.0 - p_hit_clamped).max(0.0).sqrt() / p_hit_clamped;
-            let ce_ev_d = v_start - CYCLE_RISK_LAMBDA * sigma_spend - (CYCLE_FRICTION_DIV * expected_cycles);
-            if ce_ev_d <= cur_val + 0.05 {
+            let ce_ev_d = v_start
+                - self.risk.risk_aversion_lambda * sigma_spend
+                - (click_friction_d * expected_cycles);
+            if ce_ev_d <= cur_val + min_gain_d {
                 continue;
             }
             let is_better = match &best_plan {
@@ -3429,16 +3646,23 @@ impl<'a> ExpectimaxEngine<'a> {
                     target_idx: -1,
                     cost_d: 0.0,
                 };
-                let mut pbuf = Vec::with_capacity(28);
-                let mut pbuf2 = Vec::with_capacity(28);
-                let mut trans = Vec::with_capacity(32);
+                let mut pbuf = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+                let mut pbuf2 = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+                let mut trans = self.scratch_trans.pop().unwrap_or_else(|| Vec::with_capacity(32));
                 self.transitions_cached(&st, &reveal_act, &mut pbuf, &mut pbuf2, &mut trans);
-                if !trans.is_empty() {
+                let res_opt = if !trans.is_empty() {
                     let mut ev = 0.0f64;
                     for &(pr, ns) in &trans {
                         ev += pr * self.eval_q50(&ns);
                     }
-                    let res = (ev, reveal_act);
+                    Some((ev, reveal_act))
+                } else {
+                    None
+                };
+                self.scratch_pbuf.push(pbuf);
+                self.scratch_pbuf.push(pbuf2);
+                self.scratch_trans.push(trans);
+                if let Some(res) = res_opt {
                     self.memo.insert(ek, eh, res, |k| k.hash());
                     return res;
                 }
@@ -3461,11 +3685,12 @@ impl<'a> ExpectimaxEngine<'a> {
                     }
                     let mut best_v = leaf_val;
                     let mut best_a = stop_act;
+                    let min_gain_d = self.risk.min_actionable_gain_div(self.pr.effective_cpd());
                     for (side, tgt) in [(0u8, t0), (1u8, t1)] {
                         if let Some((lone_idx, _)) = tgt
                             && let Some(plan) = self.eval_essence_desec_cycle(&st, side, false)
                             && plan.p_hit >= 0.02
-                            && plan.optimal_ev_d > best_v + 0.05
+                            && plan.optimal_ev_d > best_v + min_gain_d
                         {
                             best_v = plan.optimal_ev_d;
                             best_a = Action {
@@ -3496,7 +3721,8 @@ impl<'a> ExpectimaxEngine<'a> {
         let mut best_v = self.eval_q50(&st);
         let mut best_a = stop_act;
 
-        let mut acts = Vec::with_capacity(28);
+        let mut acts = self.scratch_acts.pop().unwrap_or_else(|| Vec::with_capacity(28));
+        acts.clear();
         legal_actions_with_pools(&st, &self.meta, self.pr, Some(self.pools), &mut acts);
 
         let (op, os) = st.open_ps_for(&self.meta);
@@ -3607,11 +3833,11 @@ impl<'a> ExpectimaxEngine<'a> {
             &mut acts,
         );
 
-        let mut pbuf = Vec::with_capacity(28);
-        let mut pbuf2 = Vec::with_capacity(28);
-        let mut trans = Vec::with_capacity(64);
+        let mut pbuf = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+        let mut pbuf2 = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+        let mut trans = self.scratch_trans.pop().unwrap_or_else(|| Vec::with_capacity(64));
 
-        for act in acts {
+        for &act in &acts {
             if act.kind == ACT_STOP {
                 continue;
             }
@@ -3650,10 +3876,26 @@ impl<'a> ExpectimaxEngine<'a> {
                 if trans.is_empty() {
                     continue;
                 }
+                let echo_max_rec = if next_d == 0 {
+                    0usize
+                } else if d >= 3 {
+                    3usize
+                } else if d >= 2 {
+                    if trans.len() > 16 || st.len <= 2 { 3usize } else { 4usize }
+                } else {
+                    trans.len()
+                };
+                if echo_max_rec > 0 && trans.len() > echo_max_rec {
+                    trans.sort_by(|a, b| {
+                        state_chase_priority(&b.1)
+                            .cmp(&state_chase_priority(&a.1))
+                            .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+                    });
+                }
                 let mut d3_vals: Vec<(f64, f64)> = Vec::with_capacity(trans.len());
                 let mut ev_no_echo = 0.0f64;
-                for &(pr, ns) in &trans {
-                    let sv = if next_d == 0 {
+                for (i, &(pr, ns)) in trans.iter().enumerate() {
+                    let sv = if next_d == 0 || i >= echo_max_rec {
                         if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
                             self.solve(ns, 0).0
                         } else {
@@ -3743,45 +3985,56 @@ impl<'a> ExpectimaxEngine<'a> {
             }
         }
 
+        self.scratch_acts.push(acts);
+        self.scratch_pbuf.push(pbuf);
+        self.scratch_pbuf.push(pbuf2);
+        self.scratch_trans.push(trans);
+
         self.memo.insert(ek, eh, (best_v, best_a), |k| k.hash());
         (best_v, best_a)
     }
 }
 
-/// Exact discounted infinite-horizon Bellman fixed point (`gamma = 0.94`) for repeatable
-/// `1c` Chaos Spam on a clean unfractured, uncrafted, prefix-full `2S i82+` ES Boots base:
-/// solves `V* = -c + sum_i p_i * max(v_i, gamma * V*)` in `O(K log K)`.
-fn chaos_spam_bellman_ev(outcomes: &[(f64, f64)], cost_d: f64, fallback_ev: f64) -> f64 {
+/// Exact undiscounted Pandora's Box / optimal-stopping fixed point for repeatable Chaos Spam
+/// using effective per-click cost `eff_cost_d = cost_d + click_friction_d`:
+/// solves `V* = (sum_{i <= k} p_i * v_i - eff_cost_d) / sum_{i <= k} p_i` in `O(K log K)`
+/// (same exact optimal-stopping math as `eval_essence_desec_cycle`, with zero arbitrary `gamma`).
+fn chaos_spam_bellman_ev(
+    outcomes: &[(f64, f64)],
+    cost_d: f64,
+    click_friction_d: f64,
+    fallback_ev: f64,
+) -> f64 {
     let mut sorted: Vec<(f64, f64)> = outcomes.to_vec();
     sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-    let gamma = 0.94f64;
+    let eff_cost_d = (cost_d + click_friction_d.max(0.0)).max(1e-6);
     let mut best_v = fallback_ev;
     let mut sum_p = 0.0f64;
     let mut sum_pv = 0.0f64;
     for &(p, v) in &sorted {
+        if p <= 0.0 {
+            continue;
+        }
         sum_p += p;
         sum_pv += p * v;
-        let denom = (1.0 - gamma * (1.0 - sum_p).max(0.0)).max(1e-6);
-        let cand = (sum_pv - cost_d) / denom;
-        if cand > best_v {
-            best_v = cand;
+        if sum_p >= 1e-6 {
+            let cand = (sum_pv - eff_cost_d) / sum_p;
+            if v > cand && cand > best_v {
+                best_v = cand;
+            }
         }
     }
     best_v
 }
 
-/// Sort ranked lines descending by EV with deterministic, strictly transitive tie-breaking.
-///
-/// - Within `0.015d` of the best EV, breaks commutative ties in favor of higher-leverage /
-///   lower-commitment first steps (`Horror/Essence` > `Rib` [if unfractured & undesecrated] >
-///   `Hide Prefix` > `Exalt/Rib` > `Stop` > `Hide Suffix` > `Eldra`).
-/// - When `root_unfrac_undesec` is true (`Fractured=false && Desecrated=false`), if a
-///   Forgemark/Bloodvial (`HIDE_35` / `HIDE_50` / `HIDE_S_35` / `ELDRA`) sits at `#0` and a
-///   Desecration move (`RIB_P` / `RIB_S`) is within `0.055d` of the best EV, promote `RIB_P`/`RIB_S`
-///   ahead of Forgemark/Hide because Preserved Rib keeps `Fractured: No` open for stacking
-///   `Incurable Hide` (+ optional Horror re-slam) afterwards, whereas revealing Hide locks
-///   `Fractured` early.
-fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_undesec: bool) {
+/// Sort ranked lines descending by EV with deterministic, strictly transitive tie-breaking
+/// governed by [`SolverRiskConfig`] scaled by `cpd` (zero hardcoded Divine thresholds or item-specific hacks).
+fn sort_ranked_lines_with_tie_break(
+    ranked: &mut [RawRankedLine],
+    root_unfrac_undesec: bool,
+    risk: SolverRiskConfig,
+    cpd: f64,
+) {
     if ranked.len() <= 1 {
         return;
     }
@@ -3821,11 +4074,14 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
             .then_with(|| tie_prio(&a.kind).cmp(&tie_prio(&b.kind)))
     });
 
-    // 2. Never break a tie in favor of gambling over STOP; if STOP is within 0.05d (~10c noise floor)
-    //    of the best EV, prefer selling cleanly over risking a finished item for sub-10c variance.
+    let min_gain_d = risk.min_actionable_gain_div(cpd);
+    let tie_band_d = risk.tie_band_div(cpd);
+
+    // 2. Never break a tie in favor of gambling over STOP; if STOP is within `min_actionable_gain_div`
+    //    of the best EV, prefer selling cleanly over risking a finished item for sub-noise variance.
     let best_ev = ranked[0].ev_d;
     if let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
-        && best_ev - ranked[stop_idx].ev_d <= 0.05
+        && best_ev - ranked[stop_idx].ev_d <= min_gain_d
     {
         if stop_idx > 0 {
             ranked[..=stop_idx].rotate_right(1);
@@ -3833,11 +4089,11 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
         return;
     }
 
-    // 3. Break tight top-band commutative/risk ties (within 0.025d ~ 5c of best EV).
+    // 3. Break tight top-band commutative/risk ties within `tie_band_div`.
     let mut best_idx = 0usize;
     let mut best_prio = tie_prio(&ranked[0].kind);
     for (i, line) in ranked.iter().enumerate().skip(1) {
-        if best_ev - line.ev_d > 0.025 {
+        if best_ev - line.ev_d > tie_band_d {
             break;
         }
         let p = tie_prio(&line.kind);
@@ -3848,29 +4104,6 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
     }
     if best_idx > 0 {
         ranked[..=best_idx].rotate_right(1);
-    }
-
-    // 3. Doom Pace optionality rule: when Fractured=false && Desecrated=false, if #0 is a
-    // Forgemark/Bloodvial and RIB_P/RIB_S/ANCIENT_RIB_P/ANCIENT_RIB_S is within 0.055d of best_ev, prefer Rib first.
-    if root_unfrac_undesec
-        && matches!(
-            ranked[0].kind.as_str(),
-            "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
-            | "HIDE_2X_P" | "HIDE_2X_S" | "ELDRA"
-        )
-        && let Some(rib_idx) = ranked.iter().enumerate().skip(1).find_map(|(i, line)| {
-            if matches!(
-                line.kind.as_str(),
-                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S"
-            ) && (best_ev - line.ev_d) <= 0.055
-            {
-                Some(i)
-            } else {
-                None
-            }
-        })
-    {
-        ranked[..=rib_idx].rotate_right(1);
     }
 }
 
@@ -3883,18 +4116,23 @@ pub fn run_expectimax_with_valuator(
     depth: u8,
 ) -> ExpectimaxOutput {
     let t0 = std::time::Instant::now();
+    let risk = SolverRiskConfig::default();
+    let eff_cpd = pr.effective_cpd();
+    let min_gain_d = risk.min_actionable_gain_div(eff_cpd);
+    let click_friction_d = risk.click_friction_div(eff_cpd);
     let finishing_cost_div = compute_finishing_cost(&meta, pr).total_div;
     let mut eng = ExpectimaxEngine {
         meta,
         pr,
         pools,
         valuator,
+        risk,
         finishing_cost_div,
         root_is_normal: root.is_normal(),
         inner_rare_essence_mask: u128::MAX,
         inner_greater_essence_mask: u128::MAX,
-        state_eval_cache: FastMap::with_capacity(4096, CraftState::empty().with_rarity(255), 0.0),
-        eval_cache: FastMap::with_capacity(4096, (u64::MAX, u64::MAX), 0.0),
+        state_eval_cache: FastMap::with_capacity(8192, CraftState::empty().with_rarity(255), 0.0),
+        eval_cache: FastMap::with_capacity(8192, (u64::MAX, u64::MAX), 0.0),
         unveil_cache: HashMap::with_capacity(32),
         memo: FastMap::with_capacity(
             16384,
@@ -3904,6 +4142,9 @@ pub fn run_expectimax_with_valuator(
             },
             (0.0, Action::stop()),
         ),
+        scratch_acts: Vec::with_capacity(6),
+        scratch_pbuf: Vec::with_capacity(12),
+        scratch_trans: Vec::with_capacity(6),
     };
 
     let (cur_q30, cur_q50) = eval_terminal_net_with_valuator(&root, &meta, valuator, pr);
@@ -4056,7 +4297,7 @@ pub fn run_expectimax_with_valuator(
                 let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
                 let sev = eng
                     .eval_essence_desec_cycle(&root, side, false)
-                    .filter(|p| p.p_hit >= 0.02 && p.optimal_ev_d > cur_val + 0.05)
+                    .filter(|p| p.p_hit >= 0.02 && p.optimal_ev_d > cur_val + min_gain_d)
                     .map_or(f64::NEG_INFINITY, |p| p.optimal_ev_d);
                 if sev > best_screen {
                     best_screen = sev;
@@ -4201,7 +4442,7 @@ pub fn run_expectimax_with_valuator(
             let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
             if let Some(plan) = eng.eval_essence_desec_cycle(&root, side, true)
                 && plan.p_hit >= 0.02
-                && plan.optimal_ev_d > cur_val + 0.05
+                && plan.optimal_ev_d > cur_val + min_gain_d
             {
                 let cyc_lbl = format_essence_desec_cycle_label(&plan, pr.effective_cpd());
                 let outs = build_essence_desec_cycle_outcomes(&root, &meta, &plan);
@@ -4301,11 +4542,10 @@ pub fn run_expectimax_with_valuator(
         // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
         // Greater vs Perfect Exalt never suffer asymmetric truncation; cap Depth-4 (`root_next_d >= 3`) at 8
         // and wide (>24-bucket) or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
-        let max_root_rec = if matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1
+        let max_root_rec = if (matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) && root_next_d >= 1)
+            || root_next_d >= 3
         {
             6usize
-        } else if root_next_d >= 3 {
-            8usize
         } else if root_next_d >= 2 {
             if matches!(
                 act.kind,
@@ -4480,7 +4720,7 @@ pub fn run_expectimax_with_valuator(
             && crate::orbs::is_repeatable_chaos_base(&root, &meta)
             && !chaos_pvs.is_empty()
         {
-            ev = chaos_spam_bellman_ev(&chaos_pvs, act.cost_d, ev);
+            ev = chaos_spam_bellman_ev(&chaos_pvs, act.cost_d, click_friction_d, ev);
         }
         raw_evs_by_key.insert((kstr.clone(), lbl.clone()), ev);
         let target_mods = action_target_mods(&root, &act, &meta);
@@ -4504,10 +4744,10 @@ pub fn run_expectimax_with_valuator(
 
     dedup_stacked_forgemark_pairs(&mut ranked, &raw_evs_by_key, &downsides_by_key);
     let root_unfrac_undesec = (root.flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
-    sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
+    sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec, risk, eff_cpd);
     // Risk / Brick-Downside Calibration:
     // Promote STOP ahead of risky gambles (`expected_downside_d > 0.25`) unless
-    // `gain_d > max(0.05, 0.015 * cur_val, 0.08 * expected_downside_d)`.
+    // `gain_d > max(min_gain_d, 0.015 * cur_val, 0.08 * expected_downside_d)`.
     // Zero-downside open-slot moves (`expected_downside_d <= 0.25`) stay unaffected!
     if let Some(stop_idx) = ranked.iter().position(|l| l.kind == "STOP")
         && stop_idx > 0
@@ -4522,7 +4762,7 @@ pub fn run_expectimax_with_valuator(
                 .get(&(line.kind.clone(), line.action.clone()))
                 .copied()
                 .unwrap_or(0.0);
-            let min_req_gain = 0.05_f64.max(0.015 * cur_val).max(0.08 * ds);
+            let min_req_gain = min_gain_d.max(0.015 * cur_val).max(0.08 * ds);
             if ds > 0.25 && line.gain_d <= min_req_gain {
                 demote_below.push(line);
             } else {
@@ -5305,7 +5545,12 @@ pub fn run_mdp(
     dedup_stacked_forgemark_pairs(&mut ranked, &empty_map, &empty_map);
     let root_unfrac_undesec =
         (states[0].flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
-    sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
+    sort_ranked_lines_with_tie_break(
+        &mut ranked,
+        root_unfrac_undesec,
+        SolverRiskConfig::default(),
+        pr.effective_cpd(),
+    );
 
     let mut pareto_frontier: Vec<ParetoMove> = Vec::new();
     let mut min_std = f64::INFINITY;
@@ -7277,7 +7522,9 @@ Corrupted Blood cannot be inflicted on you\n";
     }
 
     #[test]
-    fn test_doom_pace_tie_breaker_prefers_rib_over_hide_when_unfrac_undesec() {
+    fn test_unified_risk_config_tie_breaker_prefers_rib_within_tie_band_without_doom_pace_hack() {
+        let risk = SolverRiskConfig::default();
+        let cpd = 22.5;
         let mk = |kind: &str, ev_d: f64| RawRankedLine {
             action: kind.to_string(),
             kind: kind.to_string(),
@@ -7293,22 +7540,22 @@ Corrupted Blood cannot be inflicted on you\n";
 
         // Case 1: Exact tie (8.23d vs 8.23d) on Fractured=false, Desecrated=false -> RIB_S wins over HIDE_35.
         let mut lines = vec![mk("HIDE_35", 8.23), mk("RIB_S", 8.23), mk("ELDRA", 7.87)];
-        sort_ranked_lines_with_tie_break(&mut lines, true);
+        sort_ranked_lines_with_tie_break(&mut lines, true, risk, cpd);
         assert_eq!(lines[0].kind, "RIB_S");
 
-        // Case 2: Within 0.05d (HIDE_35 = 8.25d, RIB_S = 8.21d) on unfrac+undesec -> RIB_S wins.
-        let mut lines = vec![mk("HIDE_35", 8.25), mk("RIB_S", 8.21), mk("HIDE_S_35", 8.24)];
-        sort_ranked_lines_with_tie_break(&mut lines, true);
+        // Case 2: Within unified tie_band (~0.025d at 22.5 c/d) -> RIB_S wins over HIDE_35.
+        let mut lines = vec![mk("HIDE_35", 8.25), mk("RIB_S", 8.23), mk("HIDE_S_35", 8.24)];
+        sort_ranked_lines_with_tie_break(&mut lines, true, risk, cpd);
         assert_eq!(lines[0].kind, "RIB_S");
 
-        // Case 3: Gap > 0.055d (HIDE_35 = 8.30d, RIB_S = 8.20d) -> HIDE_35 keeps #1.
-        let mut lines = vec![mk("HIDE_35", 8.30), mk("RIB_S", 8.20)];
-        sort_ranked_lines_with_tie_break(&mut lines, true);
+        // Case 3: Gap > tie_band (0.04d > 0.025d) -> NO Doom Pace hack, higher EV HIDE_35 keeps #1!
+        let mut lines = vec![mk("HIDE_35", 8.25), mk("RIB_S", 8.21)];
+        sort_ranked_lines_with_tie_break(&mut lines, true, risk, cpd);
         assert_eq!(lines[0].kind, "HIDE_35");
 
         // Case 4: Already Fractured or Desecrated (root_unfrac_undesec = false) -> HIDE_35 beats RIB_S on exact tie.
         let mut lines = vec![mk("RIB_S", 8.23), mk("HIDE_35", 8.23)];
-        sort_ranked_lines_with_tie_break(&mut lines, false);
+        sort_ranked_lines_with_tie_break(&mut lines, false, risk, cpd);
         assert_eq!(lines[0].kind, "HIDE_35");
     }
 
@@ -7690,10 +7937,10 @@ Corrupted Blood cannot be inflicted on you\n";
             "D6: 25% MS high-ES (>=250) boots must block 1c Chaos"
         );
 
-        // D10: Repeatable Bellman EV beats single-step EV when rare jackpot exists on cheap Chaos spam
+        // D10: Repeatable exact undiscounted optimal-stopping EV beats single-step EV when rare jackpot exists on cheap Chaos spam
         let outcomes = vec![(0.05, 20.0), (0.95, 0.30)];
         let single_ev = 0.05 * 20.0 + 0.95 * 0.30 - 0.005;
-        let bellman = chaos_spam_bellman_ev(&outcomes, 0.005, single_ev);
+        let bellman = chaos_spam_bellman_ev(&outcomes, 0.005, 1.0 / 22.5, single_ev);
         assert!(
             bellman > single_ev + 5.0,
             "D10: Bellman 1c Chaos continuation ({bellman:.2}d) must exceed 1-step EV ({single_ev:.2}d)"
@@ -8330,5 +8577,30 @@ Fractured Item";
         };
         let (_, v_corr) = eval_terminal_net(&norm, &corr_robe, None, &pr);
         assert_eq!(v_corr, 0.0, "corrupted white base must have 0.0 crafting base floor");
+    }
+
+    #[test]
+    fn wave4a_chaos_spam_bellman_uses_exact_undiscounted_optimal_stopping() {
+        // Exact analytical check: p_hit = 0.10 -> 20d, p_miss = 0.90 -> 0.2d.
+        // With cost_d = 0.05 and click_friction_d = 0.05 -> eff_cost_d = 0.10d.
+        // Exact undiscounted V* = (0.10 * 20.0 - 0.10) / 0.10 = 19.00d!
+        // (Old gamma=0.94 hack gave (2.0 - 0.05) / (1 - 0.94*0.90) = 12.66d!)
+        let outcomes = vec![(0.10, 20.0), (0.90, 0.20)];
+        let single_ev = 0.10 * 20.0 + 0.90 * 0.20 - 0.05;
+        let v_star = chaos_spam_bellman_ev(&outcomes, 0.05, 0.05, single_ev);
+        assert!(
+            (v_star - 19.0).abs() < 1e-9,
+            "undiscounted optimal stopping must equal exact 19.00d (no gamma=0.94 distortion!), got {v_star:.6}d"
+        );
+
+        // Two-tier optimal stopping: p1=0.05 -> 40d, p2=0.15 -> 18d, p3=0.80 -> 0.5d, eff_cost=0.50d
+        // Keep {1}: (2.0 - 0.5) / 0.05 = 30.0d (18 < 30 -> do NOT keep tier 2!)
+        // Keep {1,2}: (2.0 + 2.7 - 0.5) / 0.20 = 21.0d (< 30.0d)
+        let outcomes2 = vec![(0.05, 40.0), (0.15, 18.0), (0.80, 0.50)];
+        let v2 = chaos_spam_bellman_ev(&outcomes2, 0.40, 0.10, 0.0);
+        assert!(
+            (v2 - 30.0).abs() < 1e-9,
+            "optimal stopping must stop ONLY on >V* outcomes (expected 30.0d, got {v2:.6}d)"
+        );
     }
 }

@@ -6300,3 +6300,265 @@ Grenades have 16(15-25)% chance to activate a second time";
         }
     }
 }
+
+/// INV-23 (Wave 4A): Valuator-backed Well of Souls unveil strictly obeys the active `LeafValuator`
+/// (zero hardcoded `unveil_desirability` overrides!), preserves dynamic tokens without collapsing
+/// `score == 0` into `dead_tok`, and fixes Minion Focus choosing `+Res` over `0d` Cast Speed!
+#[test]
+fn inv_23_valuator_backed_unveil_respects_active_valuator() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_CAST_SPEED, FAM_DESEC_VEIL_P, FAM_FLAT_ES, FAM_GOOD_MANA, FAM_GOOD_RES_T1,
+        FAM_MINION, FAM_MS, FLG_DESEC, FLG_VEILED, ItemMeta, LeafValuator, SLOT_BOOTS, SLOT_FOCUS,
+        mod_fam, pack_mod,
+    };
+    use poe2_craft_solver::{ModPools, PoolEntry, SolverPrices, run_expectimax_with_valuator};
+
+    // 1. Priority-Reversal Valuator: prices normally low-desirability `FAM_GOOD_MANA` at 50d and
+    //    normally top-desirability `FAM_MS` (35% MS) and `FAM_FLAT_ES` at 1d!
+    struct ReversedPrefixValuator;
+    impl LeafValuator for ReversedPrefixValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let has_mana = (0..(st.len as usize)).any(|i| mod_fam(st.mods[i]) == FAM_GOOD_MANA);
+            let has_ms = (0..(st.len as usize)).any(|i| mod_fam(st.mods[i]) == FAM_MS);
+            if has_mana {
+                (45.0, 50.0)
+            } else if has_ms {
+                (0.8, 1.0)
+            } else {
+                (0.4, 0.5)
+            }
+        }
+        fn label(&self) -> &str {
+            "ReversedPrefixValuator"
+        }
+    }
+
+    let mut pools = ModPools::default();
+    let tok_ms = pack_mod(0, FAM_MS, 1, 82, 35, 0);
+    let tok_es = pack_mod(0, FAM_FLAT_ES, 1, 60, 55, 0);
+    let tok_mana = pack_mod(0, FAM_GOOD_MANA, 1, 60, 80, 0);
+    pools.p0 = vec![
+        PoolEntry { weight: 1000.0, mod_u64: tok_ms, catalyst_mask: 0, group_id: 1 },
+        PoolEntry { weight: 1000.0, mod_u64: tok_es, catalyst_mask: 0, group_id: 2 },
+        PoolEntry { weight: 1000.0, mod_u64: tok_mana, catalyst_mask: 0, group_id: 3 },
+    ];
+    let meta_boots = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 73,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    let base_empty = CraftState::empty();
+    let mut outs = Vec::new();
+    pools.unveil_outcomes_with_valuator(
+        &base_empty,
+        0,
+        &meta_boots,
+        false,
+        0,
+        None,
+        &ReversedPrefixValuator,
+        &mut outs,
+    );
+    // All 3 families are offered in a 3-choice unveil -> MUST pick 50d FAM_GOOD_MANA with P = 1.0!
+    assert_eq!(outs.len(), 1, "3-of-3 unveil must deterministically select highest valuator choice: {outs:?}");
+    assert!(
+        (outs[0].0 - 1.0).abs() < 1e-9,
+        "expected P=1.0 for 50d Mana, got {}",
+        outs[0].0
+    );
+    assert_eq!(
+        mod_fam(outs[0].1),
+        FAM_GOOD_MANA,
+        "valuator-backed unveil MUST pick 50d Mana over 1d 35% MS (zero hardcoded desirability override!)"
+    );
+
+    // Also verify end-to-end inside `run_expectimax_with_valuator` on a Veiled Boots state!
+    let veiled_st = CraftState::empty().with_added(pack_mod(0, FAM_DESEC_VEIL_P, 1, 82, 0, FLG_VEILED));
+    let pr = SolverPrices::test_fixture();
+    let exp = run_expectimax_with_valuator(veiled_st, meta_boots, &pr, &pools, &ReversedPrefixValuator, 2);
+    let unveil_line = exp
+        .ranked_lines
+        .iter()
+        .find(|l| l.kind == "UNVEIL_NO_ECHO")
+        .expect("veiled item must evaluate UNVEIL_NO_ECHO");
+    assert!(
+        unveil_line.ev_d >= 49.0,
+        "Expectimax unveil EV must reflect 50d valuator pick (not 1d MS!), got {:.2}d",
+        unveil_line.ev_d
+    );
+
+    // 2. Minion Focus Suffix Unveil: Cast Speed adds 0d on a Minion Focus while T1 Res adds +8d.
+    //    Old hardcoded `unveil_desirability` scored Cast Speed (6600) > Res (6200) and picked Cast Speed!
+    //    Valuator-backed unveil MUST strictly pick T1 Res over Cast Speed!
+    struct MinionFocusValuator;
+    impl LeafValuator for MinionFocusValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let has_minion = (0..(st.len as usize)).any(|i| mod_fam(st.mods[i]) == FAM_MINION);
+            let has_res = (0..(st.len as usize)).any(|i| mod_fam(st.mods[i]) == FAM_GOOD_RES_T1);
+            let base = if has_minion { 12.0 } else { 2.0 };
+            let bonus = if has_res { 8.0 } else { 0.0 }; // Cast Speed adds 0d for Minion build!
+            (base + bonus - 1.0, base + bonus)
+        }
+        fn label(&self) -> &str {
+            "MinionFocusValuator"
+        }
+    }
+
+    let mut fpools = ModPools::default();
+    let tok_cast = pack_mod(1, FAM_CAST_SPEED, 1, 72, 22, 0);
+    let tok_res = pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 43, 0);
+    let tok_mana_s = pack_mod(1, FAM_GOOD_MANA, 1, 60, 40, 0);
+    fpools.s0 = vec![
+        PoolEntry { weight: 1000.0, mod_u64: tok_cast, catalyst_mask: 0, group_id: 1 },
+        PoolEntry { weight: 1000.0, mod_u64: tok_res, catalyst_mask: 0, group_id: 2 },
+        PoolEntry { weight: 1000.0, mod_u64: tok_mana_s, catalyst_mask: 0, group_id: 3 },
+    ];
+    let meta_focus = ItemMeta {
+        slot_id: SLOT_FOCUS,
+        base_es: 91,
+        ilvl: 82,
+        sockets: 1,
+        ..ItemMeta::default()
+    };
+    let minion_focus_base = CraftState::empty()
+        .with_added(pack_mod(0, FAM_MINION, 1, 65, 1, FLG_DESEC))
+        .with_added(pack_mod(0, FAM_FLAT_ES, 1, 65, 65, 0));
+    fpools.unveil_outcomes_with_valuator(
+        &minion_focus_base,
+        1,
+        &meta_focus,
+        false,
+        0,
+        None,
+        &MinionFocusValuator,
+        &mut outs,
+    );
+    assert_eq!(outs.len(), 1);
+    assert_eq!(
+        mod_fam(outs[0].1),
+        FAM_GOOD_RES_T1,
+        "Minion Focus MUST unveil +8d T1 Res over 0d Cast Speed!"
+    );
+}
+
+/// INV-24 (Wave 4A): Unified `SolverRiskConfig` scales cleanly with `cpd`, and valuator-backed
+/// `finishing_tips_with_valuator` gates Perfect Iron / Masterwork tips strictly on real `ΔV > 0`
+/// (zero hardcoded `"+15-20d!"` static strings!).
+#[test]
+fn inv_24_wave4a_risk_config_scaling_and_valuator_backed_finishing_tips() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_FLAT_ES, FAM_HORROR, FAM_MS, FAM_PCT_ES, FLG_CRAFTED, ItemMeta,
+        LeafValuator, SLOT_BOOTS, pack_mod, projected_es,
+    };
+    use poe2_craft_solver::{
+        SolverPrices, SolverRiskConfig, build_item_warnings, finishing_tips_with_valuator,
+    };
+
+    // 1. SolverRiskConfig scales cleanly inversely with cpd (invariant in Chaos Orbs!)
+    let risk = SolverRiskConfig::default();
+    let g_22 = risk.min_actionable_gain_div(22.5);
+    let g_45 = risk.min_actionable_gain_div(45.0);
+    assert!((g_22 - 0.05).abs() < 1e-9);
+    assert!((g_45 - 0.025).abs() < 1e-9);
+    assert!((risk.tie_band_div(22.5) - 0.025).abs() < 1e-9);
+    assert!((risk.click_friction_div(25.0) - 0.04).abs() < 1e-9);
+
+    // 2. Boots crossing 300 ES with Perfect Iron (296 -> 306 ES):
+    //    - build_item_warnings MUST NOT emit fake static "+15-20d!" claim or fake cur_val_d=10d arbitrage!
+    //    - finishing_tips_with_valuator MUST stay silent under a flat valuator (ΔV <= 0)
+    //      and emit exact real-ΔV tips under a valuator that actually values 300+ ES higher!
+    let st_boots = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_FLAT_ES, 1, 60, 32, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 65, 92, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let meta_boots = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 68,
+        ilvl: 82,
+        sockets: 2,
+        actual_sockets: 2,
+        quality: 20,
+        actual_quality: 20,
+        ..ItemMeta::default()
+    };
+    let es_g = projected_es(&st_boots, &meta_boots, false);
+    let es_p = projected_es(&st_boots, &meta_boots, true);
+    assert!(es_g < 300 && es_p >= 300, "fixture should straddle 300 ES ({es_g} -> {es_p})");
+
+    let pr = SolverPrices::from_iter(
+        20.0,
+        200.0,
+        [
+            ("Greater Iron Rune", 1.0),
+            ("Masterwork Rune", 15.0),
+            ("Perfect Iron Rune", 35.0),
+            ("Armourer's Scrap", 0.2),
+        ],
+    );
+    let static_warns = build_item_warnings("Boots (INT)", &st_boots, &meta_boots, es_g, es_p, &pr, 0);
+    assert!(
+        !static_warns.iter().any(|w| w.contains("+15-20d")),
+        "build_item_warnings must NEVER emit fake static '+15-20d!' claim: {static_warns:?}"
+    );
+    assert!(
+        !static_warns.iter().any(|w| w.contains("MASTERWORK RUNE ARBITRAGE")),
+        "build_item_warnings without real valuation must NOT fabricate cur_val_d=10.0 arbitrage: {static_warns:?}"
+    );
+
+    // Flat 30d valuator: Perfect Iron adds 0d value -> extra rune cost makes ΔV < 0 -> ZERO Perfect Iron / Masterwork tips!
+    struct FlatValuator;
+    impl LeafValuator for FlatValuator {
+        fn eval_state(&self, _st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            (28.0, 30.0)
+        }
+        fn label(&self) -> &str {
+            "FlatValuator"
+        }
+    }
+    let flat_tips = finishing_tips_with_valuator(
+        "Boots (INT)",
+        &st_boots,
+        &meta_boots,
+        es_g,
+        es_p,
+        &pr,
+        &FlatValuator,
+    );
+    assert!(
+        !flat_tips.iter().any(|w| w.contains("PERFECT IRON") || w.contains("MASTERWORK RUNE ARBITRAGE")),
+        "flat valuator (ΔV <= 0) must suppress Perfect Iron & Masterwork tips: {flat_tips:?}"
+    );
+
+    // Cliff-aware valuator: 300+ ES jumps from 10d -> 18d (+8d gross, ~+6.4d net after Masterwork Runes)
+    struct CliffValuator;
+    impl LeafValuator for CliffValuator {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            let es = projected_es(st, meta, false);
+            if es >= 300 { (16.0, 18.0) } else { (9.0, 10.0) }
+        }
+        fn label(&self) -> &str {
+            "CliffValuator"
+        }
+    }
+    let cliff_tips = finishing_tips_with_valuator(
+        "Boots (INT)",
+        &st_boots,
+        &meta_boots,
+        es_g,
+        es_p,
+        &pr,
+        &CliffValuator,
+    );
+    assert!(
+        cliff_tips.iter().any(|w| w.contains("PERFECT IRON TIP:") && w.contains("net EV")),
+        "positive-ΔV valuator must emit valuator-backed PERFECT IRON TIP: {cliff_tips:?}"
+    );
+    assert!(
+        cliff_tips.iter().any(|w| w.contains("MASTERWORK RUNE ARBITRAGE:")),
+        "positive-ΔV valuator with cheaper Masterwork Rune must emit MASTERWORK RUNE ARBITRAGE: {cliff_tips:?}"
+    );
+}

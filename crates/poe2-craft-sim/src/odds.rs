@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use poe2_craft_solver::poe2db::{Poe2Db, PooledTier};
 use poe2_craft_solver::solver::SolverPrices;
 use poe2_craft_solver::state::{
-    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_JEWEL,
-    SLOT_QUIVER, SLOT_SCEPTRE, SLOT_SHIELD, slot_category, slot_key_to_id, slot_max_ps,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_BELT, SLOT_JEWEL, slot_category, slot_key_to_id,
+    slot_max_ps,
 };
 use serde::{Deserialize, Serialize};
 
@@ -354,8 +354,53 @@ pub fn two_draw_hit_prob(p1: f64, p2: f64) -> f64 {
     (1.0 - (1.0 - a) * (1.0 - b)).clamp(0.0, 1.0)
 }
 
+/// Resolve the canonical PoE2 1.0 Essence/Alloy currency name dynamically from
+/// `db.slot_db(slot_key).{perfect_essence, essence}` for a target `guaranteed_family` or name.
+pub fn resolve_essence_currency_name(
+    db: &Poe2Db,
+    slot_key: &str,
+    guaranteed_family: &str,
+) -> Option<String> {
+    let slot_db = db.slot_db(slot_key)?;
+    let q = guaranteed_family.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let q_low = q.to_ascii_lowercase();
+    let alias_fams = resolve_target_alias_families(q);
+    for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+        if (e.name.eq_ignore_ascii_case(q) || e.family.eq_ignore_ascii_case(q))
+            && !e.name.is_empty()
+        {
+            return Some(e.name.clone());
+        }
+    }
+    for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+        if !e.name.is_empty()
+            && (alias_fams.iter().any(|af| e.family.eq_ignore_ascii_case(af))
+                || e.name.to_ascii_lowercase().contains(&q_low)
+                || e.family.to_ascii_lowercase().contains(&q_low))
+        {
+            return Some(e.name.clone());
+        }
+    }
+    None
+}
+
 /// Estimate per-attempt cost in Divine Orbs from canonical [`SolverPrices`].
 pub fn estimate_attempt_cost_div(
+    mechanic: &CraftMechanic,
+    slot_key: &str,
+    side: AffixSide,
+    prices: &SolverPrices,
+) -> f64 {
+    estimate_attempt_cost_div_with_db(None, mechanic, slot_key, side, prices)
+}
+
+/// Estimate per-attempt cost in Divine Orbs using `db` (`poe2db_1_0.json`) for dynamic
+/// Essence/Alloy currency resolution and strict `SolverPrices` lookups (zero fake fallback multipliers).
+pub fn estimate_attempt_cost_div_with_db(
+    db: Option<&Poe2Db>,
     mechanic: &CraftMechanic,
     slot_key: &str,
     side: AffixSide,
@@ -411,9 +456,7 @@ pub fn estimate_attempt_cost_div(
                     _ => ("Preserved Jawbone", "Ancient Jawbone"),
                 };
                 if *ancient_bone {
-                    prices
-                        .price_chaos(anc_nm)
-                        .unwrap_or_else(|| p_or_zero(pres_nm) * 4.0)
+                    p_or_zero(anc_nm)
                 } else {
                     p_or_zero(pres_nm)
                 }
@@ -466,17 +509,38 @@ pub fn estimate_attempt_cost_div(
         CraftMechanic::Essence { guaranteed_family } => {
             if let Some(direct) = prices.price_chaos(guaranteed_family) {
                 direct
-            } else {
-                let low = guaranteed_family.to_ascii_lowercase();
-                if low.contains("horror") {
-                    p_or_zero("Essence of Horror")
-                } else if low.contains("battle") {
-                    p_or_zero("Perfect Essence of Battle")
-                } else if low.contains("sorcery") {
-                    p_or_zero("Perfect Essence of Sorcery")
-                } else {
-                    p_or_zero("Greater Essence of Haste")
+            } else if let Some(db) = db
+                && let Some(slot_db) = db.slot_db(slot_key)
+            {
+                let q = guaranteed_family.trim();
+                let alias_fams = resolve_target_alias_families(q);
+                let mut priced_exact: Option<f64> = None;
+                for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+                    if (e.name.eq_ignore_ascii_case(q) || e.family.eq_ignore_ascii_case(q))
+                        && let Some(p) = prices.price_chaos(&e.name)
+                    {
+                        priced_exact = Some(priced_exact.map_or(p, |cur| cur.min(p)));
+                    }
                 }
+                if let Some(p) = priced_exact {
+                    p
+                } else if let Some(resolved_nm) = resolve_essence_currency_name(db, slot_key, q)
+                    && let Some(p) = prices.price_chaos(&resolved_nm)
+                {
+                    p
+                } else {
+                    let mut best_alias: Option<f64> = None;
+                    for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+                        if alias_fams.iter().any(|af| e.family.eq_ignore_ascii_case(af))
+                            && let Some(p) = prices.price_chaos(&e.name)
+                        {
+                            best_alias = Some(best_alias.map_or(p, |cur| cur.min(p)));
+                        }
+                    }
+                    best_alias.unwrap_or(0.0)
+                }
+            } else {
+                0.0
             }
         }
         CraftMechanic::Bloodvial { sevira, .. } => {
@@ -730,24 +794,25 @@ pub fn validate_max_tier(max_tier: Option<u8>) -> Result<(), String> {
     Ok(())
 }
 
-/// True iff a PoE2 1.0 Bloodvial is legal on `slot_key` (`sevira == true` restricts to Belts & Amulets;
-/// Focus, Shields, Sceptres, Quivers, Jewels, Axes, Claws, and Flails have 0 Bloodmark mods).
-pub fn bloodvial_slot_legal(slot_key: &str, sevira: bool) -> bool {
-    let sid = slot_key_to_id(slot_key);
-    if matches!(
-        sid,
-        SLOT_FOCUS | SLOT_SHIELD | SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL
-    ) {
-        return false;
-    }
-    let low = slot_key.to_ascii_lowercase();
-    if low.contains("axe") || low.contains("claw") || low.contains("flail") {
+/// True iff a PoE2 1.0 Bloodvial is legal on `slot_key`, derived directly from
+/// `db.slot_db(slot_key).bloodmark` (and `conquerors_vampire_mod` tag when `sevira == true`)
+/// with zero hardcoded slot exclusion lists.
+pub fn bloodvial_slot_legal(db: &Poe2Db, slot_key: &str, sevira: bool) -> bool {
+    let Some(slot_db) = db.slot_db(slot_key) else {
+        return true;
+    };
+    if slot_db.bloodmark.is_empty() {
         return false;
     }
     if sevira {
-        return matches!(sid, SLOT_BELT | SLOT_AMULET);
+        slot_db.bloodmark.iter().any(|bm| {
+            bm.tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("conquerors_vampire_mod"))
+        })
+    } else {
+        true
     }
-    true
 }
 
 /// Validate an [`OddsRequest`] against `db` (plus optional extra loaded slot keys),
@@ -805,7 +870,7 @@ pub fn validate_odds_request_with_slots(
             ));
         }
         CraftMechanic::Bloodvial { sevira, .. }
-            if !bloodvial_slot_legal(&canonical_slot, *sevira) =>
+            if !bloodvial_slot_legal(db, &canonical_slot, *sevira) =>
         {
             if *sevira {
                 return Err(format!(
@@ -1736,7 +1801,12 @@ fn append_desecrated_pool_entries(
         }
         let reg_tot: f64 = dst.iter().map(|t| t.weight as f64).sum();
         let raw_tot: f64 = eligible.iter().map(|d| d.weight.max(1) as f64).sum();
-        let scale = if reg_tot > 0.0 && raw_tot > 0.0 {
+        // Real datamined `poe2db_1_0.json` pools ALREADY store exact relative weights
+        // (`raw_tot >= 100.0`), so use them verbatim (`scale = 1.0`, matching `solver.rs`).
+        // Only apply the synthetic-pool fallback share when `raw_tot < 100.0`.
+        let scale = if raw_tot >= 100.0 {
+            1.0
+        } else if reg_tot > 0.0 && raw_tot > 0.0 {
             (0.50 * reg_tot) / raw_tot
         } else {
             1000.0
@@ -1916,7 +1986,7 @@ fn evaluate_mechanic(
             min_item_ilvl,
             sevira,
         } => {
-            if !bloodvial_slot_legal(&req.slot_key, *sevira)
+            if !bloodvial_slot_legal(db, &req.slot_key, *sevira)
                 || req.ilvl < *min_item_ilvl
                 || *total_candidates == 0
                 || *matching_candidates == 0
@@ -1973,7 +2043,9 @@ pub fn compute_odds_with_prices(
 ) -> OddsReport {
     let cost_div = req
         .attempt_cost_div
-        .unwrap_or_else(|| estimate_attempt_cost_div(&req.mechanic, &req.slot_key, req.side, prices))
+        .unwrap_or_else(|| {
+            estimate_attempt_cost_div_with_db(Some(db), &req.mechanic, &req.slot_key, req.side, prices)
+        })
         .max(0.0);
     compute_odds_inner(db, req, cost_div)
 }
@@ -2499,6 +2571,224 @@ mod tests {
             req_hi.mechanic = CraftMechanic::Forgemark { grade };
             let rep_hi = try_compute_odds(&db, &req_hi).expect("Greater/Perfect legal at ilvl 82");
             assert!(rep_hi.hit_prob > 0.0);
+        }
+    }
+
+    #[test]
+    fn wave4a_odds_zero_hardcode_desec_scale_ancient_bone_bloodvial_and_dynamic_essence() {
+        // 1. Exact desec_scale = 1.0 when real datamined weights (raw_tot >= 100) are loaded!
+        //    Regular prefix total = 4000, desecrated prefix raw weight = 250 (>= 100) ->
+        //    total_weight MUST be 4250 (exact scale=1.0), NOT 4000 + 2000 = 6000 (old 33.3% hack)!
+        let json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {"family": "IncreasedLife", "tiers": [{"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(60-79) to maximum Life", "name": "Virile"}]},
+                    {"family": "IncreasedMana", "tiers": [{"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(60-79) to maximum Mana", "name": "Cobalt"}]}
+                ],
+                "suffix": [],
+                "desecrated_prefix": [
+                    {"ilvl": 65, "weight": 250, "weight_known": true, "family": "DesecSpecial", "str": "+10% increased Coolness"}
+                ],
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "EldraCBF", "tags": ["conquerors_karui_mod"], "str": "Cannot be Frozen"}
+                ],
+                "essence": [
+                    {"gen": "suffix", "ilvl": 40, "name": "Greater Essence of Opulence", "family": "ItemFoundRarityIncrease", "str": "(15-18)% increased Rarity of Items found"}
+                ],
+                "perfect_essence": [
+                    {"gen": "suffix", "ilvl": 65, "name": "Perfect Essence of Electricity", "family": "LightningResistance", "str": "+(36-40)% to Lightning Resistance"}
+                ]
+            },
+            "Belt": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "CharmSlot", "tags": ["conquerors_vampire_mod"], "str": "+1 Charm Slots"}
+                ]
+            },
+            "Focus": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": []
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load wave4a db");
+
+        let mut req_desec = OddsRequest::exalt(
+            "Boots (INT)",
+            82,
+            AffixSide::Prefix,
+            vec!["DesecSpecial".into()],
+        );
+        req_desec.mechanic = CraftMechanic::Desecrate {
+            ancient_bone: false,
+            echoes: 0,
+            choices: 3,
+        };
+        let rep_desec = compute_odds(&db, &req_desec);
+        assert!(
+            (rep_desec.target_weight - 250.0).abs() < 1e-6,
+            "raw_tot >= 100 must keep exact target weight 250 (scale=1.0), got {}",
+            rep_desec.target_weight
+        );
+        assert!(
+            (rep_desec.total_weight - 4250.0).abs() < 1e-6,
+            "raw_tot >= 100 must keep exact total weight 4250 (not 6000 from 33.3% hack!), got {}",
+            rep_desec.total_weight
+        );
+
+        // 2. Ancient Bone returns 0.0 cleanly when absent from SolverPrices (NO fake * 4.0 fallback!)
+        let pr_only_pres = SolverPrices::from_iter(20.0, 200.0, [("Preserved Rib", 5.0)]);
+        let anc_mech = CraftMechanic::Desecrate {
+            ancient_bone: true,
+            echoes: 0,
+            choices: 3,
+        };
+        assert_eq!(
+            estimate_attempt_cost_div_with_db(
+                Some(&db),
+                &anc_mech,
+                "Boots (INT)",
+                AffixSide::Both,
+                &pr_only_pres
+            ),
+            0.0,
+            "missing Ancient Rib price must return 0.0 (never fake 4x Preserved Rib!)"
+        );
+
+        // 3. Bloodvial slot legality derives strictly from db.slot_db(slot).bloodmark + conquerors_vampire_mod
+        assert!(bloodvial_slot_legal(&db, "Boots (INT)", false));
+        assert!(!bloodvial_slot_legal(&db, "Boots (INT)", true));
+        assert!(bloodvial_slot_legal(&db, "Belt", false));
+        assert!(bloodvial_slot_legal(&db, "Belt", true));
+        assert!(!bloodvial_slot_legal(&db, "Focus", false));
+        assert!(!bloodvial_slot_legal(&db, "Focus", true));
+
+        // 4. Dynamic Essence resolution from poe2db slot tables (NO hardcoded Greater Essence of Haste fallback!)
+        assert_eq!(
+            resolve_essence_currency_name(&db, "Boots (INT)", "ItemFoundRarityIncrease").as_deref(),
+            Some("Greater Essence of Opulence")
+        );
+        assert_eq!(
+            resolve_essence_currency_name(&db, "Boots (INT)", "LightningResistance").as_deref(),
+            Some("Perfect Essence of Electricity")
+        );
+        assert_eq!(
+            resolve_essence_currency_name(&db, "Boots (INT)", "NonexistentFamily"),
+            None
+        );
+
+        let pr_ess = SolverPrices::from_iter(
+            20.0,
+            200.0,
+            [
+                ("Greater Essence of Opulence", 12.0),
+                ("Perfect Essence of Electricity", 34.0),
+                ("Greater Essence of Haste", 99.0),
+            ],
+        );
+        let opul_cost = estimate_attempt_cost_div_with_db(
+            Some(&db),
+            &CraftMechanic::Essence {
+                guaranteed_family: "ItemFoundRarityIncrease".into(),
+            },
+            "Boots (INT)",
+            AffixSide::Suffix,
+            &pr_ess,
+        );
+        assert!((opul_cost - 12.0 / 20.0).abs() < 1e-9);
+        let elec_cost = estimate_attempt_cost_div_with_db(
+            Some(&db),
+            &CraftMechanic::Essence {
+                guaranteed_family: "LightningResistance".into(),
+            },
+            "Boots (INT)",
+            AffixSide::Suffix,
+            &pr_ess,
+        );
+        assert!((elec_cost - 34.0 / 20.0).abs() < 1e-9);
+        let unknown_cost = estimate_attempt_cost_div_with_db(
+            Some(&db),
+            &CraftMechanic::Essence {
+                guaranteed_family: "NonexistentFamily".into(),
+            },
+            "Boots (INT)",
+            AffixSide::Suffix,
+            &pr_ess,
+        );
+        assert_eq!(
+            unknown_cost, 0.0,
+            "unknown Essence family must return 0.0, NEVER silently price as Greater Essence of Haste!"
+        );
+
+        // 5. All-54-slot property test when real poe2db_1_0.json is present via env or sibling repo
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let poe2db_path = std::env::var("POE2DB_PATH")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                [
+                    manifest_dir.join("../../data/poe2db_1_0.json"),
+                    manifest_dir.join("../../../poe2-market-db/poe2db_1_0.json"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file())
+            });
+        if let Some(path) = poe2db_path {
+            let live_db = Poe2Db::load_from_file(&path).expect("load real poe2db_1_0.json");
+            let slots = loaded_slot_keys(&live_db);
+            assert_eq!(slots.len(), 54, "expected all 54 PoE2 1.0 slots");
+            for slot in &slots {
+                let sdb = live_db.slot_db(slot).expect("slot present");
+                // Property A: bloodvial_slot_legal agrees 100% with poe2db bloodmark + vampire tag
+                let expected_any = !sdb.bloodmark.is_empty();
+                let expected_sevira = sdb.bloodmark.iter().any(|bm| {
+                    bm.tags
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case("conquerors_vampire_mod"))
+                });
+                assert_eq!(
+                    bloodvial_slot_legal(&live_db, slot, false),
+                    expected_any,
+                    "bloodvial_slot_legal({slot}, false) must match poe2db bloodmark table"
+                );
+                assert_eq!(
+                    bloodvial_slot_legal(&live_db, slot, true),
+                    expected_sevira,
+                    "bloodvial_slot_legal({slot}, true) must match conquerors_vampire_mod tag"
+                );
+
+                // Property B: desec_scale == 1.0 on every slot with datamined desecrated weights (raw_tot >= 100)
+                let raw_p_tot: u32 = sdb
+                    .desecrated_prefix
+                    .iter()
+                    .filter(|d| (if d.ilvl > 0 { d.ilvl } else { 65 }) <= 82)
+                    .map(|d| d.weight.max(1))
+                    .sum();
+                if raw_p_tot >= 100 {
+                    let blocked = HashSet::new();
+                    let mut pool = fetch_side_pools(&live_db, slot, AffixSide::Prefix, 0, 82, 3, 3, &blocked);
+                    let reg_before: u32 = pool.prefix.iter().map(|t| t.weight).sum();
+                    append_desecrated_pool_entries(&live_db, slot, AffixSide::Prefix, 0, 82, 3, 3, &blocked, &mut pool);
+                    let after: u32 = pool.prefix.iter().map(|t| t.weight).sum();
+                    assert_eq!(
+                        after - reg_before,
+                        raw_p_tot,
+                        "{slot}: desecrated_prefix weights must be exact scale=1.0 ({raw_p_tot}), got {}",
+                        after - reg_before
+                    );
+                }
+
+                // Property C: every named essence in slot_db resolves dynamically to a real currency name
+                if let Some(first_e) = sdb.perfect_essence.iter().chain(sdb.essence.iter()).find(|e| !e.family.is_empty() && !e.name.is_empty()) {
+                    assert!(
+                        resolve_essence_currency_name(&live_db, slot, &first_e.family).is_some(),
+                        "{slot}: dynamic essence resolution failed for family '{}'",
+                        first_e.family
+                    );
+                }
+            }
         }
     }
 }

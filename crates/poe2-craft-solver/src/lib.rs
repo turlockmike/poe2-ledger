@@ -21,8 +21,9 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 pub use base_items::{
-    BaseItemSpec, BaseItemsDb, base_items_db, extract_canonical_base,
-    extract_canonical_base_for_class, init_base_items_from_file, lookup_base,
+    BaseItemSpec, BaseItemsDb, TOP_TIER_BASE_RATIO, base_items_db, base_tier_ratio_for_meta,
+    extract_canonical_base, extract_canonical_base_for_class, init_base_items_from_file,
+    is_top_tier_base, is_top_tier_base_name, item_class_for_meta, lookup_base, strip_base_prefixes,
 };
 pub use gbdt::{
     CompConfidence, FEATURE_LABELS, FEATURE_NAMES, GbdtBank, KNN_DIST_THRESHOLD, KNN_MAX_DIMS,
@@ -44,17 +45,20 @@ pub use solver::{
     CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, DEFAULT_SOLVE_DEPTH,
     EssenceEntry, ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary,
     ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
-    compute_legal_moves, eval_terminal_net, eval_terminal_net_with_valuator, normalize_price_key,
-    recommended_search_depth, run_expectimax, run_expectimax_with_valuator, run_mdp,
+    SolverRiskConfig, compute_legal_moves, eval_terminal_net, eval_terminal_net_with_valuator,
+    normalize_price_key, recommended_search_depth, run_expectimax, run_expectimax_with_valuator,
+    run_mdp,
 };
 pub use state::{
-    CraftState, FeaturizeMode, FinishingCost, GbdtValuator, ItemMeta, LeafValuator, ModToken,
-    RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE, build_feature_vec,
-    build_feature_vec_into, build_feature_vec_with_mode, build_full_feature_vec,
-    compute_finishing_cost, eval_gbdt, eval_state_quantiles, family_name_to_id,
-    is_attack_weapon_slot, mod_dead_priority, mod_is_good_for_slot, projected_defences,
-    projected_es, quality_currency_for_slot, slot_category, slot_id_to_short, slot_key_to_id,
-    slot_key_to_short, slot_max_ps, slot_short_to_id,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FeaturizeMode,
+    FinishingCost, GREATER_IRON_RUNE_HORROR_PCT, GREATER_IRON_RUNE_PCT, GbdtValuator, ItemMeta,
+    LeafValuator, ModToken, PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, RARITY_MAGIC,
+    RARITY_NORMAL, RARITY_RARE, RARITY_UNIQUE, build_feature_vec, build_feature_vec_into,
+    build_feature_vec_with_mode, build_full_feature_vec, compute_finishing_cost, eval_gbdt,
+    eval_state_quantiles, family_name_to_id, iron_rune_pct_per_socket, is_attack_weapon_slot,
+    mod_dead_priority, mod_is_good_for_slot, projected_defences, projected_es,
+    quality_currency_for_slot, slot_category, slot_id_to_short, slot_key_to_id, slot_key_to_short,
+    slot_max_ps, slot_short_to_id,
 };
 
 pub use train::{
@@ -133,6 +137,164 @@ pub fn es_cliff_breakpoint_tip(
     }
 
     None
+}
+
+/// Valuator-backed finishing optimizer (`Q21/Q22` ES cliff, `Perfect Iron Runes`, and
+/// `Masterwork Rune Arbitrage`): evaluates actual `ΔV_finish = eval_q50(upgraded) - eval_q50(base) - extra_cost_d`
+/// using the active [`LeafValuator`] and live [`SolverPrices`] — zero fake static claims.
+#[allow(clippy::too_many_arguments)]
+pub fn finishing_tips_with_valuator(
+    slot_key: &str,
+    root: &CraftState,
+    meta: &ItemMeta,
+    es_g: i32,
+    es_p: i32,
+    prices: &SolverPrices,
+    valuator: &dyn LeafValuator,
+) -> Vec<String> {
+    let mut tips = Vec::new();
+    if meta.corrupted || root.is_unique() {
+        return tips;
+    }
+
+    let cpd = prices.effective_cpd();
+    let v_base = valuator.eval_state(root, meta).1;
+    let is_atk_wep = is_attack_weapon_slot(meta.slot_id);
+    let cat = slot_category(meta.slot_id);
+    let is_iron_armour = cat == CAT_ARMOUR
+        && meta.slot_id != state::SLOT_FOCUS
+        && (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0);
+    let eff_iron_socks = meta.sockets.saturating_sub(meta.astrids_rune_sockets);
+
+    // 1. Safe Q21/Q22% ES cliff check — gated on valuator delta (or non-negative cliff cross
+    //    when Q21/Q22 quality cost is sub-1c so coarse GBDT splits stay safe).
+    if es_g > 0
+        && meta.actual_quality < 22
+        && meta.quality < 22
+        && matches!(
+            slot_key,
+            "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
+        )
+    {
+        let mut meta_q21 = *meta;
+        meta_q21.quality = 21;
+        let es_q21_g = projected_es(root, &meta_q21, false);
+        let mut meta_q22 = *meta;
+        meta_q22.quality = 22;
+        let es_q22_g = projected_es(root, &meta_q22, false);
+        let es_q22_p = projected_es(root, &meta_q22, true);
+
+        let q_unit_c = quality_currency_for_slot(meta.slot_id)
+            .and_then(|nm| prices.price_chaos(nm))
+            .unwrap_or(0.0);
+        let extra_q_steps = 22u8.saturating_sub(meta.actual_quality.max(20)) as f64;
+        let q_extra_d = (extra_q_steps * q_unit_c) / cpd;
+        let v_q22_g = valuator.eval_state(root, &meta_q22).1;
+        let dv_q22_g = v_q22_g - v_base - q_extra_d;
+
+        if let Some(&cliff) = ES_CLIFFS
+            .iter()
+            .rev()
+            .find(|&&c| es_g < c && es_q22_g >= c)
+        {
+            if dv_q22_g > 0.0 || (q_extra_d <= 0.05 && v_q22_g >= v_base - 1e-6) {
+                let gain_suffix = if dv_q22_g >= 0.05 {
+                    format!(" [+{dv_q22_g:.2}d net]")
+                } else {
+                    String::new()
+                };
+                let tip = if meta.quality < 21 && es_q21_g >= cliff {
+                    format!(
+                        "ES CLIFF TIP: Quality to Q21% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q21_g} ES; Q22% -> {es_q22_g} ES{gain_suffix})."
+                    )
+                } else {
+                    format!(
+                        "ES CLIFF TIP: Quality to Q22% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_g} ES{gain_suffix})."
+                    )
+                };
+                tips.push(tip);
+            }
+        } else if eff_iron_socks >= 1
+            && es_q22_p > es_q22_g
+            && let Some(&cliff) = ES_CLIFFS
+                .iter()
+                .rev()
+                .find(|&&c| es_g < c && es_q22_p >= c)
+        {
+            let perf_pct = iron_rune_pct_per_socket(false, root.has_horror(), true);
+            let mut meta_q22_p = meta_q22;
+            meta_q22_p.actual_rune_es_inc = (eff_iron_socks as i32) * perf_pct;
+            let v_q22_p = valuator.eval_state(root, &meta_q22_p).1;
+            let gir_c = prices.price_chaos("Greater Iron Rune").unwrap_or(0.0);
+            let pir_c = prices.price_chaos("Perfect Iron Rune").unwrap_or(0.0);
+            let mw_c = prices.price_chaos("Masterwork Rune").map(|m| gir_c + m);
+            let unit_perf_c = match mw_c {
+                Some(mc) if pir_c > 0.0 => pir_c.min(mc),
+                Some(mc) => mc,
+                None => pir_c,
+            };
+            let extra_rune_d = ((unit_perf_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
+            let dv_q22_p = v_q22_p - v_base - q_extra_d - extra_rune_d;
+            if dv_q22_p > 0.0 {
+                tips.push(format!(
+                    "ES CLIFF TIP: Quality to Q22% + {}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_p} ES, +{dv_q22_p:.2}d net).",
+                    eff_iron_socks
+                ));
+            }
+        }
+    }
+
+    // 2. Valuator-backed Perfect Iron Rune & Masterwork Rune Arbitrage check (no hardcoded "+15-20d!").
+    let perf_pct = iron_rune_pct_per_socket(false, !is_atk_wep && root.has_horror(), true);
+    let already_perf_runes = if is_atk_wep {
+        meta.weapon_rune_phys_inc >= (eff_iron_socks as i32) * PERFECT_IRON_RUNE_PCT
+    } else {
+        meta.actual_rune_es_inc >= (eff_iron_socks as i32) * perf_pct
+    };
+    if (is_iron_armour || is_atk_wep) && eff_iron_socks >= 1 && !already_perf_runes {
+        let mut meta_perf = *meta;
+        if is_atk_wep {
+            meta_perf.weapon_rune_phys_inc = (eff_iron_socks as i32) * PERFECT_IRON_RUNE_PCT;
+        } else {
+            meta_perf.actual_rune_es_inc = (eff_iron_socks as i32) * perf_pct;
+        }
+        let v_perf = valuator.eval_state(root, &meta_perf).1;
+        let gir_opt = prices.price_chaos("Greater Iron Rune");
+        let mwr_opt = prices.price_chaos("Masterwork Rune");
+        let pir_opt = prices.price_chaos("Perfect Iron Rune");
+        let gir_c = gir_opt.unwrap_or(0.0);
+        let mw_unit_opt = gir_opt.zip(mwr_opt).map(|(g, m)| g + m);
+        let best_perf_unit_c = match (pir_opt, mw_unit_opt) {
+            (Some(p), Some(m)) => p.min(m),
+            (Some(p), None) => p,
+            (None, Some(m)) => m,
+            (None, None) => 0.0,
+        };
+        let extra_perf_d = ((best_perf_unit_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
+        let dv_perf = v_perf - v_base - extra_perf_d;
+
+        if dv_perf > 0.05 && es_p > es_g {
+            tips.push(format!(
+                "PERFECT IRON TIP: {}x Perfect Iron raises projected ES ({es_g} -> {es_p} ES) for +{dv_perf:.2}d net EV.",
+                eff_iron_socks
+            ));
+        }
+
+        if let (Some(mw_c), Some(perf_c)) = (mw_unit_opt, pir_opt)
+            && perf_c - mw_c >= 3.0
+        {
+            let mw_extra_d = ((mw_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
+            let dv_mw = v_perf - v_base - mw_extra_d;
+            if dv_mw > 0.0 {
+                let save_d = (perf_c - mw_c) * (eff_iron_socks as f64) / cpd;
+                tips.push(format!(
+                    "MASTERWORK RUNE ARBITRAGE: Socket Greater Iron Rune + Masterwork Rune ({mw_c:.1}c/ea vs {perf_c:.1}c Perfect Iron) — saves ~{save_d:.2}d on {eff_iron_socks}S (+{dv_mw:.2}d net)!"
+                ));
+            }
+        }
+    }
+
+    tips
 }
 
 /// Default Chaos threshold below which a `STOP` verdict is labeled `Vendor for Gold`.
@@ -687,7 +849,6 @@ impl CraftSolverEngine {
             )
         };
         let mut warnings = parsed.warnings.clone();
-        let sell_ref_d = exp.current_value_d.max(exp.current_median_q50_d);
         warnings.extend(build_item_warnings_with_val(
             &parsed.slot_key,
             &root,
@@ -696,12 +857,63 @@ impl CraftSolverEngine {
             es_p,
             &self.prices,
             unk_weights,
-            sell_ref_d,
+            0.0,
         ));
-        if let Some(cliff_tip) =
-            es_cliff_breakpoint_tip(&parsed.slot_key, &root, &meta, es_g, sell_ref_d)
-        {
-            warnings.push(cliff_tip);
+        match custom_valuator {
+            Some(val) => {
+                struct FinishValuator<'a> {
+                    primary: &'a dyn LeafValuator,
+                    fallback: Option<&'a GbdtBank>,
+                }
+                impl LeafValuator for FinishValuator<'_> {
+                    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+                        self.primary
+                            .eval_state_checked(st, meta)
+                            .unwrap_or_else(|| eval_gbdt(st, meta, self.fallback))
+                    }
+                    fn eval_state_checked(
+                        &self,
+                        st: &CraftState,
+                        meta: &ItemMeta,
+                    ) -> Option<(f64, f64)> {
+                        Some(self.eval_state(st, meta))
+                    }
+                    fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
+                        self.primary.base_floor_d(st, meta)
+                    }
+                    fn uses_flags_in_eval(&self) -> bool {
+                        self.primary.uses_flags_in_eval()
+                    }
+                    fn label(&self) -> &str {
+                        self.primary.label()
+                    }
+                }
+                let fv = FinishValuator {
+                    primary: val,
+                    fallback: self.bank.as_ref(),
+                };
+                warnings.extend(finishing_tips_with_valuator(
+                    &parsed.slot_key,
+                    &root,
+                    &meta,
+                    es_g,
+                    es_p,
+                    &self.prices,
+                    &fv,
+                ));
+            }
+            None => {
+                let gv = GbdtValuator(self.bank.as_ref());
+                warnings.extend(finishing_tips_with_valuator(
+                    &parsed.slot_key,
+                    &root,
+                    &meta,
+                    es_g,
+                    es_p,
+                    &self.prices,
+                    &gv,
+                ));
+            }
         }
 
         let x = build_feature_vec(&root, &meta);

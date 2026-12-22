@@ -33,8 +33,9 @@ pub use markov::{
 pub use odds::{
     AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade,
     FORGEMARK_BASE_MAX_ILVL, FORGEMARK_UPGRADE_MAX_ILVL, MatchedMod, OddsReport, OddsRequest,
-    compute_odds, compute_odds_with_prices, confidence_tries, estimate_attempt_cost_div,
-    exact_desecrate_hit_prob, tries_for_confidence, two_draw_hit_prob,
+    bloodvial_slot_legal, compute_odds, compute_odds_with_prices, confidence_tries,
+    estimate_attempt_cost_div, estimate_attempt_cost_div_with_db, exact_desecrate_hit_prob,
+    resolve_essence_currency_name, tries_for_confidence, two_draw_hit_prob,
 };
 pub use rng::{SimRng, SplitMix64};
 pub use sweetspot::{

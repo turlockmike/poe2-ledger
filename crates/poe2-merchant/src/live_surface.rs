@@ -24,12 +24,13 @@ use poe2_craft_solver::state::{
     FAM_FLAT_ATK, FAM_FLAT_ELE, FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE,
     FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL,
     FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL,
-    FLG_CRAFTED, FLG_FRAC, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS,
-    SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF,
-    SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD, SLOT_WAND, crafting_base_floor_d, mod_fam,
-    mod_side, mod_val, projected_defences, projected_es, slot_key_to_id,
+    FLG_CRAFTED, FLG_FRAC, GREATER_IRON_RUNE_PCT, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BELT,
+    SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
+    SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_SWORD, SLOT_WAND,
+    crafting_base_floor_d, iron_rune_pct_per_socket, mod_fam, mod_side, mod_val,
+    projected_defences, projected_es, slot_key_to_id,
 };
-use poe2_craft_solver::lookup_base;
+use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name, lookup_base};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -805,7 +806,6 @@ fn crossbow_query_specs() -> Vec<SurfaceQuerySpec> {
             .group(no_proj5())
             .build("xb_2s_dps600_noproj", 20),
         xb().sockets(2, None)
-            .min_dps(450)
             .min_ilvl(81)
             .unfractured()
             .build("xb_2s_i81_base", 20),
@@ -1754,7 +1754,7 @@ pub fn parse_trade2_surface_entry(
             }
         }
     }
-    let per_rune = if has_horror && !is_focus { 28 } else { 18 };
+    let per_rune = iron_rune_pct_per_socket(false, has_horror && !is_focus, false);
     let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
     let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
     let (listed_stat_out, proj_es) = if is_atk_weapon {
@@ -1769,7 +1769,7 @@ pub fn parse_trade2_surface_entry(
         let proj_v = if let Some(spec) =
             lookup_base(&base_type).filter(|s| s.aps > 0.0 && (s.phys_min + s.phys_max) > 0.0)
         {
-            let wep_rune_inc = ((sockets as i32) * 18).max(obs_rune_phys);
+            let wep_rune_inc = ((sockets as i32) * GREATER_IRON_RUNE_PCT).max(obs_rune_phys);
             let base_phys_avg = 0.5 * (spec.phys_min + spec.phys_max);
             let proj_phys_avg = (base_phys_avg + flat_phys)
                 * (1.0 + ((phys_pct + wep_rune_inc) as f64) * 0.01)
@@ -2698,7 +2698,7 @@ struct CompactPoint {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
-struct StratumKey {
+pub(crate) struct StratumKey {
     sockets: u8,
     ms_tier: u8,
     has_horror: bool,
@@ -2713,8 +2713,7 @@ struct StratumKey {
 
 #[inline]
 fn body_base_tier_from_name(base_type: &str) -> u8 {
-    let low = base_type.trim().to_ascii_lowercase();
-    if low.contains("vile robe") {
+    if is_top_tier_base_name(base_type) {
         2
     } else {
         1
@@ -2723,7 +2722,7 @@ fn body_base_tier_from_name(base_type: &str) -> u8 {
 
 #[inline]
 fn body_base_tier_from_meta(meta: &ItemMeta) -> u8 {
-    if meta.base_es >= 165 {
+    if is_top_tier_base(meta) {
         2
     } else {
         1
@@ -3214,7 +3213,7 @@ impl LiveSurfaceValuator {
                         && l.ilvl >= 79
                         && l.sockets >= 3
                         && l.quality >= 25
-                        && l.base_type.eq_ignore_ascii_case("vile robe")
+                        && is_top_tier_base_name(&l.base_type)
                         && (l.source_query == "b_3s_q25_base" || l.proj_es < 300.0)
                     {
                         base_prices.push((l.price_div, 1.0));
@@ -3258,7 +3257,8 @@ impl LiveSurfaceValuator {
                         && !l.crafted
                         && l.ilvl >= 82
                         && l.sockets >= 2
-                        && (l.source_query == "tws_2s_pdps700_base" || l.melee_skills < 3)
+                        && l.source_query == "tws_2s_pdps700_base"
+                        && l.proj_es < 350.0
                     {
                         base_prices.push((l.price_div, 1.0));
                     }
@@ -3279,11 +3279,14 @@ impl LiveSurfaceValuator {
                     }
                 }
                 SLOT_CROSSBOW => {
+                    // Only clean white/magic crafting bases (<300 DPS, never 450+ DPS bricked rares!)
+                    // should populate `base_prices` for the Normal base floor!
                     if !l.fractured
                         && !l.crafted
                         && l.ilvl >= 81
                         && l.sockets >= 2
-                        && (l.source_query == "xb_2s_i81_base" || l.proj_skills < 5)
+                        && l.source_query == "xb_2s_i81_base"
+                        && l.proj_es < 300.0
                     {
                         base_prices.push((l.price_div, 1.0));
                     }
@@ -3760,6 +3763,89 @@ impl LiveSurfaceValuator {
             .unwrap_or(self.clean_base_floor_div)
     }
 
+    /// Live clean base floor across any top-tier base (`is_top_tier_base_name`) recorded in
+    /// `clean_base_floor_by_base` (generalizes across all armour/weapon classes with zero hardcoded names).
+    pub fn top_tier_clean_base_floor(&self) -> f64 {
+        let mut best: Option<f64> = None;
+        for (bt, &v) in &self.clean_base_floor_by_base {
+            if v.is_finite() && v > 0.0 && is_top_tier_base_name(bt) {
+                best = Some(best.map_or(v, |cur| cur.min(v)));
+            }
+        }
+        best.unwrap_or(self.clean_base_floor_div)
+    }
+
+    /// Compute the empirical median price ratio `P(stratum_a) / P(stratum_b)` over overlapping
+    /// `proj_es` bins between two populated strata (`n >= 3` each).
+    ///
+    /// Returns `None` when either stratum has `< 3` points or fewer than 2 overlapping comparable
+    /// bins exist — callers should fall back to `None` (`SurfaceWithGbdtFallback`) rather than
+    /// inventing arbitrary static cross-stratum multipliers.
+    pub(crate) fn empirical_stratum_ratio(
+        &self,
+        stratum_a: StratumKey,
+        stratum_b: StratumKey,
+    ) -> Option<f64> {
+        let pts_a = self.strata.get(&stratum_a)?;
+        let pts_b = self.strata.get(&stratum_b)?;
+        if pts_a.len() < 3 || pts_b.len() < 3 {
+            return None;
+        }
+        let a_min = pts_a.first()?.proj_es;
+        let a_max = pts_a.last()?.proj_es;
+        let b_min = pts_b.first()?.proj_es;
+        let b_max = pts_b.last()?.proj_es;
+        let span = (a_max - a_min).max(b_max - b_min).max(1.0);
+        let bw = (span * 0.20).clamp(15.0, 120.0);
+        let overlap_lo = a_min.max(b_min) - bw * 0.5;
+        let overlap_hi = a_max.min(b_max) + bw * 0.5;
+        if overlap_lo > overlap_hi {
+            return None;
+        }
+
+        let mut ratios: Vec<f64> = Vec::with_capacity(pts_a.len());
+        let mut b_neigh: Vec<f64> = Vec::with_capacity(pts_b.len());
+        for pa in pts_a {
+            if pa.proj_es < overlap_lo || pa.proj_es > overlap_hi || pa.price_div <= 0.0 {
+                continue;
+            }
+            b_neigh.clear();
+            for pb in pts_b {
+                if (pb.proj_es - pa.proj_es).abs() <= bw && pb.price_div > 0.0 {
+                    b_neigh.push(pb.price_div);
+                }
+            }
+            if b_neigh.is_empty() {
+                continue;
+            }
+            b_neigh.sort_by(|x, y| x.total_cmp(y));
+            let mid = b_neigh.len() / 2;
+            let ref_med = if b_neigh.len().is_multiple_of(2) {
+                0.5 * (b_neigh[mid - 1] + b_neigh[mid])
+            } else {
+                b_neigh[mid]
+            };
+            if ref_med > 1e-6 {
+                ratios.push(pa.price_div / ref_med);
+            }
+        }
+        if ratios.len() < 2 {
+            return None;
+        }
+        ratios.sort_by(|x, y| x.total_cmp(y));
+        let mid = ratios.len() / 2;
+        let med_ratio = if ratios.len().is_multiple_of(2) {
+            0.5 * (ratios[mid - 1] + ratios[mid])
+        } else {
+            ratios[mid]
+        };
+        if med_ratio.is_finite() && med_ratio > 0.0 {
+            Some(med_ratio.clamp(0.05, 20.0))
+        } else {
+            None
+        }
+    }
+
     pub fn horror_discount_ratio(&self) -> f64 {
         self.horror_discount_ratio
     }
@@ -3834,7 +3920,7 @@ impl LiveSurfaceValuator {
                     _ => "Pure ES (0 Skill)".into(),
                 },
                 SLOT_BODY => {
-                    let b_tag = if k.base_tier >= 2 { "Vile Robe" } else { "Mid ES" };
+                    let b_tag = if k.base_tier >= 2 { "Top Base" } else { "Mid Base" };
                     let sp_tag = match k.spirit_tier {
                         2 => "55+ Spirit",
                         1 => "45-54 Spirit",
@@ -4767,21 +4853,31 @@ impl LiveSurfaceValuator {
         let res = if self.strata.get(&direct).is_some_and(|v| v.len() >= 4) {
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)
         } else if s.minion_skills >= 2 {
-            self.eval_in_stratum(mk(1, s.spell_skills), s.proj_es, s.eff_res)
-                .or_else(|| self.eval_in_stratum(mk(1, 0), s.proj_es, s.eff_res))
-                .map(|(f, m)| (f * 1.85, m * 1.85))
+            let ref_k = if self.strata.get(&mk(1, s.spell_skills)).is_some_and(|v| v.len() >= 3) {
+                mk(1, s.spell_skills)
+            } else {
+                mk(1, 0)
+            };
+            let ratio = self.empirical_stratum_ratio(direct, ref_k)?;
+            self.eval_in_stratum(ref_k, s.proj_es, s.eff_res)
+                .map(|(f, m)| (f * ratio, m * ratio))
         } else if s.spell_skills >= 2 {
-            self.eval_in_stratum(mk(s.minion_skills, 1), s.proj_es, s.eff_res)
-                .or_else(|| self.eval_in_stratum(mk(0, 1), s.proj_es, s.eff_res))
-                .map(|(f, m)| (f * 1.80, m * 1.80))
+            let ref_k = if self.strata.get(&mk(s.minion_skills, 1)).is_some_and(|v| v.len() >= 3) {
+                mk(s.minion_skills, 1)
+            } else {
+                mk(0, 1)
+            };
+            let ratio = self.empirical_stratum_ratio(direct, ref_k)?;
+            self.eval_in_stratum(ref_k, s.proj_es, s.eff_res)
+                .map(|(f, m)| (f * ratio, m * ratio))
         } else if s.minion_skills >= 1 && s.spell_skills >= 1 {
             match (
                 self.eval_in_stratum(mk(1, 0), s.proj_es, s.eff_res),
                 self.eval_in_stratum(mk(0, 1), s.proj_es, s.eff_res),
             ) {
-                (Some(a), Some(b)) => Some((a.0.max(b.0) * 1.10, a.1.max(b.1) * 1.10)),
-                (Some(a), None) => Some((a.0 * 1.10, a.1 * 1.10)),
-                (None, Some(b)) => Some((b.0 * 1.10, b.1 * 1.10)),
+                (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.max(b.1))),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
                 (None, None) => None,
             }
         } else if let Some(v) = self.eval_in_stratum(direct, s.proj_es, s.eff_res) {
@@ -4815,53 +4911,45 @@ impl LiveSurfaceValuator {
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
                 return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
             }
-            // Prefer a well-populated (>= 3 listings) sibling stratum over a 1-2 point sparse
-            // stratum that can be severely skewed by a single outlier (e.g. [7d, 100d] Mid-ES).
+            // Prefer empirical cross-stratum ratios derived from populated sibling strata (`n >= 3`)
+            // before falling back to `None` (`SurfaceWithGbdtFallback`) on sparse/unpopulated strata!
             let alt_bt_k = mk(socks, alt_bt, st_tier);
             if self.strata.get(&alt_bt_k).is_some_and(|v| v.len() >= 3)
+                && let Some(ratio) = self
+                    .empirical_stratum_ratio(mk(alt_sk, b_tier, st_tier), mk(alt_sk, alt_bt, st_tier))
+                    .or_else(|| self.empirical_stratum_ratio(mk(alt_sk, b_tier, 0), mk(alt_sk, alt_bt, 0)))
                 && let Some((f, m)) = self.eval_in_stratum(alt_bt_k, s.proj_es, s.eff_res)
             {
-                let mult = if b_tier >= 2 { 1.25 } else { 0.35 };
-                return Some((f * mult, m * mult));
+                return Some((f * ratio, m * ratio));
             }
             let alt_sk_k = mk(alt_sk, b_tier, st_tier);
             if self.strata.get(&alt_sk_k).is_some_and(|v| v.len() >= 3)
+                && let Some(ratio) = self
+                    .empirical_stratum_ratio(mk(socks, alt_bt, st_tier), mk(alt_sk, alt_bt, st_tier))
+                    .or_else(|| self.empirical_stratum_ratio(mk(socks, b_tier, 0), mk(alt_sk, b_tier, 0)))
                 && let Some((f, m)) = self.eval_in_stratum(alt_sk_k, s.proj_es, s.eff_res)
             {
-                let mult = if socks >= 3 { 1.45 } else { 0.55 };
-                return Some((f * mult, m * mult));
+                return Some((f * ratio, m * ratio));
             }
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
-                .or_else(|| {
-                    self.eval_in_stratum(alt_bt_k, s.proj_es, s.eff_res)
-                        .map(|(f, m)| {
-                            let mult = if b_tier >= 2 { 1.25 } else { 0.35 };
-                            (f * mult, m * mult)
-                        })
-                })
-                .or_else(|| {
-                    self.eval_in_stratum(alt_sk_k, s.proj_es, s.eff_res)
-                        .map(|(f, m)| {
-                            let mult = if socks >= 3 { 1.45 } else { 0.55 };
-                            (f * mult, m * mult)
-                        })
-                })
-                .or_else(|| {
-                    self.eval_in_stratum(mk(alt_sk, alt_bt, st_tier), s.proj_es, s.eff_res)
-                        .map(|(f, m)| {
-                            let mult = if socks >= 3 { 1.25 } else { 0.50 };
-                            (f * mult, m * mult)
-                        })
-                })
+            // Sparse (<3 point) stratum with no empirical cross-stratum ratio -> return `None`
+            // so `SurfaceWithGbdtFallback` delegates to the trained GBDT rather than inventing static ratios!
+            None
         };
 
         let mut pair = if s.spirit_tier == 2 {
-            eval_for_sp(2)
-                .or_else(|| eval_for_sp(1).map(|(f, m)| (f * 1.45, m * 1.45)))
-                .or_else(|| eval_for_sp(0).map(|(f, m)| (f * 1.45, m * 1.45)))
+            eval_for_sp(2).or_else(|| {
+                let ratio = self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 1))
+                    .or_else(|| self.empirical_stratum_ratio(mk(socks, b_tier, 2), mk(socks, b_tier, 0)))?;
+                eval_for_sp(1)
+                    .or_else(|| eval_for_sp(0))
+                    .map(|(f, m)| (f * ratio, m * ratio))
+            })
         } else if s.spirit_tier == 1 {
             eval_for_sp(1)
-                .or_else(|| eval_for_sp(2).map(|(f, m)| (f * 0.68, m * 0.68)))
+                .or_else(|| {
+                    let ratio = self.empirical_stratum_ratio(mk(socks, b_tier, 1), mk(socks, b_tier, 2))?;
+                    eval_for_sp(2).map(|(f, m)| (f * ratio, m * ratio))
+                })
                 .or_else(|| eval_for_sp(0))
         } else {
             eval_for_sp(0)
@@ -4895,11 +4983,13 @@ impl LiveSurfaceValuator {
         self.eval_in_stratum(mk(m), s.proj_es, s.eff_res)
             .or_else(|| {
                 if m >= 4 {
+                    let ratio = self.empirical_stratum_ratio(mk(4), mk(3))?;
                     self.eval_in_stratum(mk(3), s.proj_es, s.eff_res)
-                        .map(|(f, v)| (f * 2.5, v * 2.5))
+                        .map(|(f, v)| (f * ratio, v * ratio))
                 } else if m == 3 {
+                    let ratio = self.empirical_stratum_ratio(mk(3), mk(4))?;
                     self.eval_in_stratum(mk(4), s.proj_es, s.eff_res)
-                        .map(|(f, v)| (f * 0.35, v * 0.35))
+                        .map(|(f, v)| (f * ratio, v * ratio))
                 } else {
                     self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
                 }
@@ -4937,7 +5027,11 @@ impl LiveSurfaceValuator {
         }
         self.eval_in_stratum(mk(bt), s.proj_es, s.eff_res)
             .or_else(|| self.eval_in_stratum(mk(0), s.proj_es, s.eff_res))
-            .or_else(|| self.eval_in_stratum(mk(2), s.proj_es, s.eff_res).map(|(f, v)| (f * 0.70, v * 0.70)))
+            .or_else(|| {
+                let ratio = self.empirical_stratum_ratio(mk(bt), mk(2))?;
+                self.eval_in_stratum(mk(2), s.proj_es, s.eff_res)
+                    .map(|(f, v)| (f * ratio, v * ratio))
+            })
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
     }
 
@@ -4955,11 +5049,13 @@ impl LiveSurfaceValuator {
         self.eval_in_stratum(mk(sp), s.proj_es, s.eff_res)
             .or_else(|| {
                 if sp >= 5 {
+                    let ratio = self.empirical_stratum_ratio(mk(5), mk(4))?;
                     self.eval_in_stratum(mk(4), s.proj_es, s.eff_res)
-                        .map(|(f, v)| (f * 2.2, v * 2.2))
+                        .map(|(f, v)| (f * ratio, v * ratio))
                 } else if sp == 4 {
+                    let ratio = self.empirical_stratum_ratio(mk(4), mk(3))?;
                     self.eval_in_stratum(mk(3), s.proj_es, s.eff_res)
-                        .map(|(f, v)| (f * 2.0, v * 2.0))
+                        .map(|(f, v)| (f * ratio, v * ratio))
                 } else {
                     self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
                 }
@@ -5632,10 +5728,10 @@ impl LeafValuator for LiveSurfaceValuator {
         let q = meta.actual_quality.max(meta.quality);
         let live_floor = match meta.slot_id {
             SLOT_BODY => {
-                // `b_3s_q25_base` queries 3S Q25+ i79+ Vile Robe (base_es=171 >= 165) exclusively —
-                // NEVER leak that 20d+ floor onto 2S bases or non-Vile Mid-ES bases (e.g. 2S Flowing Raiment)!
-                if meta.base_es >= 165 && socks >= 3 && q >= 25 && meta.ilvl >= 79 {
-                    self.clean_base_floor_for_base("vile robe")
+                // `b_3s_q25_base` queries 3S Q25+ i79+ top-tier pure-ES Body Armour exclusively —
+                // NEVER leak that floor onto 2S bases or non-top-tier Mid-ES bases!
+                if is_top_tier_base(meta) && socks >= 3 && q >= 25 && meta.ilvl >= 79 {
+                    self.top_tier_clean_base_floor()
                 } else {
                     0.0
                 }
@@ -7424,11 +7520,19 @@ mod tests {
                 spec.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
                 "nonunique"
             );
-            assert!(
-                spec.body["query"]["filters"]["equipment_filters"]["filters"]["dps"]["min"]
-                    .as_u64()
-                    .is_some_and(|v| v >= 450)
-            );
+            if spec.tag == "xb_2s_i81_base" {
+                assert!(
+                    spec.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"]
+                        .as_u64()
+                        .is_some_and(|v| v >= 81)
+                );
+            } else {
+                assert!(
+                    spec.body["query"]["filters"]["equipment_filters"]["filters"]["dps"]["min"]
+                        .as_u64()
+                        .is_some_and(|v| v >= 450)
+                );
+            }
             let mut n_stat_filters = 0usize;
             if let Some(groups) = spec.body["query"]["stats"].as_array() {
                 for g in groups {
@@ -8197,6 +8301,208 @@ mod tests {
         assert!(
             val.eval_state_checked(&st_in_dist, &meta_cat50).is_none(),
             "50% Catalyst Breach Ring must signal fallback (None)"
+        );
+    }
+
+    #[test]
+    fn wave4a_is_top_tier_base_is_100pct_data_driven_from_base_items_db() {
+        use poe2_craft_solver::{base_items_db, base_tier_ratio_for_meta, is_top_tier_base, is_top_tier_base_name};
+
+        let db = base_items_db();
+
+        // 1. Body Armour (Pure ES): Vile Robe (171) is top-tier (>= 0.92 * 171 = 157.32), Flowing Raiment (153) is NOT.
+        assert!(is_top_tier_base_name("Vile Robe"));
+        assert!(!is_top_tier_base_name("Flowing Raiment"));
+        let meta_vile = ItemMeta { slot_id: SLOT_BODY, base_es: 171, ..ItemMeta::default() };
+        let meta_raim = ItemMeta { slot_id: SLOT_BODY, base_es: 153, ..ItemMeta::default() };
+        assert!(is_top_tier_base(&meta_vile));
+        assert!(!is_top_tier_base(&meta_raim));
+
+        // 2. Focus, Boots, Gloves, Helmet top-tier bases identified purely from base_items_1_0.json
+        assert!(is_top_tier_base_name("Tasalian Focus"));
+        assert!(is_top_tier_base_name("Sekhema Sandals"));
+        assert!(is_top_tier_base_name("Sirenscale Gloves"));
+        assert!(is_top_tier_base_name("Ancestral Tiara"));
+
+        // 3. Class-relative percentiles rank mid/upper bases smoothly (no hardcoded thresholds!)
+        let r_sacred = db.base_tier_ratio_by_name("Sacred Focus").expect("Sacred Focus");
+        let r_leyline = db.base_tier_ratio_by_name("Leyline Focus").expect("Leyline Focus");
+        assert!(r_sacred > 0.85 && r_sacred > r_leyline, "Sacred Focus ({r_sacred:.3}) > Leyline ({r_leyline:.3})");
+
+        let r_lux = db.base_tier_ratio_by_name("Luxurious Slippers").expect("Luxurious Slippers");
+        let r_bound = db.base_tier_ratio_by_name("Bound Sandals").expect("Bound Sandals");
+        assert!(r_lux > 0.85 && r_lux > r_bound, "Luxurious Slippers ({r_lux:.3}) > Bound ({r_bound:.3})");
+
+        let r_opul = db.base_tier_ratio_by_name("Opulent Gloves").expect("Opulent Gloves");
+        let r_grim = db.base_tier_ratio_by_name("Grim Gloves").expect("Grim Gloves");
+        assert!(r_opul > 0.85 && r_opul > r_grim, "Opulent Gloves ({r_opul:.3}) > Grim ({r_grim:.3})");
+
+        // 4. Meta ratio matches name ratio identically for Focus / Boots / Gloves
+        let meta_sek = ItemMeta { slot_id: SLOT_BOOTS, base_es: 83, ..ItemMeta::default() };
+        assert!(is_top_tier_base(&meta_sek));
+        assert!((base_tier_ratio_for_meta(&meta_sek).unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn wave4a_empirical_stratum_ratio_tracks_exact_market_ratios_and_signals_none_when_sparse() {
+        let mk_scep = |id: &str, m: u8, sp: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Sceptre {id}"),
+            base_type: "Rattling Sceptre".into(),
+            ilvl: 82,
+            sockets: 0,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: sp,
+            proj_es: sp,
+            ele_res: 0.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: m,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: sp,
+            quality: 20,
+            eff_res_score: 40.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.1}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("+{m} Minion · {sp:.0} Spirit"),
+            source_query: "test".into(),
+        };
+
+        // Synthetic market where +4 Minion is EXACTLY 3.2x +3 Minion across overlapping Spirit [110..140]
+        let val = LiveSurfaceValuator::from_listings(
+            "Sceptre",
+            vec![
+                mk_scep("m4_1", 4, 110.0, 32.0),
+                mk_scep("m4_2", 4, 125.0, 48.0),
+                mk_scep("m4_3", 4, 140.0, 64.0),
+                mk_scep("m3_1", 3, 110.0, 10.0),
+                mk_scep("m3_2", 3, 125.0, 15.0),
+                mk_scep("m3_3", 3, 140.0, 20.0),
+            ],
+        );
+        let k4 = StratumKey { minion_skills: 4, ..Default::default() };
+        let k3 = StratumKey { minion_skills: 3, ..Default::default() };
+        let ratio_4_over_3 = val
+            .empirical_stratum_ratio(k4, k3)
+            .expect("populated overlapping strata must yield empirical ratio");
+        assert!(
+            (ratio_4_over_3 - 3.2).abs() < 0.05,
+            "expected empirical +4/+3 ratio ~3.20, got {ratio_4_over_3:.3}"
+        );
+        let ratio_3_over_4 = val
+            .empirical_stratum_ratio(k3, k4)
+            .expect("reverse ratio must also exist");
+        assert!(
+            (ratio_3_over_4 - (1.0 / 3.2)).abs() < 0.02,
+            "expected reverse ratio ~0.3125, got {ratio_3_over_4:.4}"
+        );
+
+        // Unpopulated +4 stratum (only +3 exists): empirical_stratum_ratio returns None AND
+        // eval_state_checked returns None (delegating to GBDT instead of inventing static 2.5x!)
+        let val_sparse = LiveSurfaceValuator::from_listings(
+            "Sceptre",
+            vec![
+                mk_scep("m3_1", 3, 110.0, 10.0),
+                mk_scep("m3_2", 3, 125.0, 15.0),
+                mk_scep("m3_3", 3, 140.0, 20.0),
+            ],
+        );
+        assert!(val_sparse.empirical_stratum_ratio(k4, k3).is_none());
+        let st_m4 = CraftState::from_slice(&[pack_mod(0, FAM_MINION, 1, 78, 4, 0)]);
+        let meta_scep = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..ItemMeta::default() };
+        assert!(
+            val_sparse.eval_state_checked(&st_m4, &meta_scep).is_none(),
+            "unpopulated +4 Minion stratum MUST return None (GBDT fallback), never static 2.5x!"
+        );
+    }
+
+    #[test]
+    fn wave4a_bricked_rare_crossbows_never_pollute_clean_base_floor() {
+        let mk_xb = |id: &str, dps: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Xbow {id}"),
+            base_type: "Desolate Crossbow".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: dps,
+            proj_es: dps,
+            ele_res: 0.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: 0.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.3}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{dps:.0} DPS"),
+            source_query: "xb_2s_i81_base".into(),
+        };
+        // 480-DPS bricked 1ex rares must NOT set clean_base_floor_div to 0.05d!
+        let val = LiveSurfaceValuator::from_listings(
+            "Crossbow",
+            vec![
+                mk_xb("r1", 480.0, 0.005),
+                mk_xb("r2", 500.0, 0.007),
+                mk_xb("r3", 520.0, 0.010),
+            ],
+        );
+        assert_eq!(val.clean_base_floor_div(), 0.0);
+        let st_norm = CraftState::empty().with_rarity(poe2_craft_solver::state::RARITY_NORMAL);
+        let meta_xb = ItemMeta {
+            slot_id: SLOT_CROSSBOW,
+            ilvl: 82,
+            sockets: 2,
+            actual_sockets: 2,
+            ..ItemMeta::default()
+        };
+        assert!(
+            val.base_floor_d(&st_norm, &meta_xb) >= 0.20,
+            "clean 2S i82 Crossbow base floor must not be crushed to 0.05d by bricked rares"
         );
     }
 }

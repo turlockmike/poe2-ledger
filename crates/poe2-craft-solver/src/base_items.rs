@@ -72,8 +72,12 @@ struct RawBaseItemsFile {
     items: HashMap<String, RawBaseItemRecord>,
 }
 
-/// Indexed PoE2 1.0 base-item database supporting O(1) case-insensitive lookup and longest
-/// word-bounded canonical base extraction from Normal/Magic item headers.
+/// Class-relative defence/pDPS ratio threshold (`>= 92%` of class+profile max) defining a
+/// top-tier crafting base dynamically from `base_items_1_0.json` (zero hardcoded base names).
+pub const TOP_TIER_BASE_RATIO: f64 = 0.92;
+
+/// Indexed PoE2 1.0 base-item database supporting O(1) case-insensitive lookup, longest
+/// word-bounded canonical base extraction, and class-relative base-tier percentiles.
 #[derive(Clone, Debug)]
 pub struct BaseItemsDb {
     /// All canonical base specs sorted by descending name byte length (tie-broken alphabetically).
@@ -82,6 +86,10 @@ pub struct BaseItemsDb {
     by_lower: HashMap<String, usize>,
     /// `(lowercase_name, spec_idx)` sorted in exact `specs` order (longest-first).
     names_lower_desc: Vec<(String, usize)>,
+    /// `(lowercase_item_class, (has_es, has_ev, has_ar)) -> max (es + ev + ar)` in that class & defence profile.
+    max_def_by_class_profile: HashMap<(String, (bool, bool, bool)), f64>,
+    /// `lowercase_item_class -> max base_phys_dps()` for attack weapon classes.
+    max_pdps_by_class: HashMap<String, f64>,
 }
 
 impl BaseItemsDb {
@@ -118,16 +126,38 @@ impl BaseItemsDb {
 
         let mut by_lower = HashMap::with_capacity(specs.len());
         let mut names_lower_desc = Vec::with_capacity(specs.len());
+        let mut max_def_by_class_profile: HashMap<(String, (bool, bool, bool)), f64> =
+            HashMap::new();
+        let mut max_pdps_by_class: HashMap<String, f64> = HashMap::new();
         for (idx, spec) in specs.iter().enumerate() {
             let low = spec.name.to_ascii_lowercase();
             by_lower.insert(low.clone(), idx);
             names_lower_desc.push((low, idx));
+
+            let ic_low = spec.item_class.trim().to_ascii_lowercase();
+            let def_sum = spec.es + spec.ev + spec.ar;
+            if def_sum > 0.0 {
+                let prof = (spec.es > 0.0, spec.ev > 0.0, spec.ar > 0.0);
+                let entry = max_def_by_class_profile.entry((ic_low.clone(), prof)).or_insert(0.0);
+                if def_sum > *entry {
+                    *entry = def_sum;
+                }
+            }
+            let pdps = spec.base_phys_dps();
+            if pdps > 0.0 {
+                let entry = max_pdps_by_class.entry(ic_low).or_insert(0.0);
+                if pdps > *entry {
+                    *entry = pdps;
+                }
+            }
         }
 
         Ok(Self {
             specs,
             by_lower,
             names_lower_desc,
+            max_def_by_class_profile,
+            max_pdps_by_class,
         })
     }
 
@@ -200,6 +230,174 @@ impl BaseItemsDb {
         }
         None
     }
+
+    /// Maximum combined Q0 defence `(es + ev + ar)` for `item_class` matching defence profile
+    /// `(has_es, has_ev, has_ar)`, or `0.0` if no bases match.
+    pub fn max_def_for_class_profile(
+        &self,
+        item_class: &str,
+        has_es: bool,
+        has_ev: bool,
+        has_ar: bool,
+    ) -> f64 {
+        let ic_low = item_class.trim().to_ascii_lowercase();
+        self.max_def_by_class_profile
+            .get(&(ic_low, (has_es, has_ev, has_ar)))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Maximum Q0 base physical DPS for an attack weapon `item_class`, or `0.0` if non-weapon.
+    pub fn max_pdps_for_class(&self, item_class: &str) -> f64 {
+        let ic_low = item_class.trim().to_ascii_lowercase();
+        self.max_pdps_by_class.get(&ic_low).copied().unwrap_or(0.0)
+    }
+
+    /// Class-relative base stat ratio in `0.0..=1.0` for `base_name` against the highest Q0 base
+    /// in the same `item_class` and defence profile (or weapon class pDPS).
+    pub fn base_tier_ratio_by_name(&self, base_name: &str) -> Option<f64> {
+        let spec = self.lookup(base_name)?;
+        let def_sum = spec.es + spec.ev + spec.ar;
+        if def_sum > 0.0 {
+            let max_d = self.max_def_for_class_profile(
+                &spec.item_class,
+                spec.es > 0.0,
+                spec.ev > 0.0,
+                spec.ar > 0.0,
+            );
+            if max_d > 0.0 {
+                return Some((def_sum / max_d).clamp(0.0, 1.0));
+            }
+        }
+        let pdps = spec.base_phys_dps();
+        if pdps > 0.0 {
+            let max_p = self.max_pdps_for_class(&spec.item_class);
+            if max_p > 0.0 {
+                return Some((pdps / max_p).clamp(0.0, 1.0));
+            }
+        }
+        None
+    }
+
+    /// True iff `base_name` is in the top tier (`>= 92%` of class+profile max Q0 defence or pDPS).
+    pub fn is_top_tier_base_name(&self, base_name: &str) -> bool {
+        self.base_tier_ratio_by_name(base_name)
+            .is_some_and(|r| r >= TOP_TIER_BASE_RATIO)
+    }
+}
+
+/// Map an [`crate::state::ItemMeta`] to its canonical `base_items_1_0.json` `item_class` string.
+pub fn item_class_for_meta(meta: &crate::state::ItemMeta) -> Option<&'static str> {
+    use crate::state::*;
+    if let Some(sk) = meta.canonical_slot_key() {
+        let low = sk.to_ascii_lowercase();
+        if low.starts_with("body armour") {
+            return Some("Body Armours");
+        }
+        if low.starts_with("boots") {
+            return Some("Boots");
+        }
+        if low.starts_with("gloves") {
+            return Some("Gloves");
+        }
+        if low.starts_with("helmet") {
+            return Some("Helmets");
+        }
+        if low == "focus" {
+            return Some("Foci");
+        }
+        if low == "buckler" {
+            return Some("Bucklers");
+        }
+        if low.contains("shield") || low == "targe" {
+            return Some("Shields");
+        }
+        if low == "two-hand sword" {
+            return Some("Two Hand Swords");
+        }
+        if low == "one-hand sword" {
+            return Some("One Hand Swords");
+        }
+        if low == "two-hand mace" {
+            return Some("Two Hand Maces");
+        }
+        if low == "one-hand mace" {
+            return Some("One Hand Maces");
+        }
+        if low == "two-hand axe" {
+            return Some("Two Hand Axes");
+        }
+        if low == "one-hand axe" {
+            return Some("One Hand Axes");
+        }
+        if low == "crossbow" {
+            return Some("Crossbows");
+        }
+        if low == "bow" {
+            return Some("Bows");
+        }
+        if low == "quarterstaff" {
+            return Some("Quarterstaves");
+        }
+        if low == "spear" {
+            return Some("Spears");
+        }
+        if low == "dagger" {
+            return Some("Daggers");
+        }
+    }
+    match meta.slot_id {
+        SLOT_BODY => Some("Body Armours"),
+        SLOT_BOOTS => Some("Boots"),
+        SLOT_GLOVES => Some("Gloves"),
+        SLOT_HELMET => Some("Helmets"),
+        SLOT_FOCUS => Some("Foci"),
+        SLOT_SHIELD => Some("Shields"),
+        SLOT_BOW => Some("Bows"),
+        SLOT_CROSSBOW => Some("Crossbows"),
+        SLOT_QUARTERSTAFF => Some("Quarterstaves"),
+        SLOT_SPEAR => Some("Spears"),
+        SLOT_SWORD => Some("Two Hand Swords"),
+        SLOT_MACE => Some("Two Hand Maces"),
+        _ => None,
+    }
+}
+
+/// Class-relative base stat ratio in `0.0..=1.0` for `meta` against `base_items_db()`.
+pub fn base_tier_ratio_for_meta(meta: &crate::state::ItemMeta) -> Option<f64> {
+    let ic = item_class_for_meta(meta)?;
+    let db = base_items_db();
+    let def_sum = (meta.base_es.max(0) + meta.base_ev.max(0) + meta.base_ar.max(0)) as f64;
+    if def_sum > 0.0 {
+        let max_d = db.max_def_for_class_profile(
+            ic,
+            meta.base_es > 0,
+            meta.base_ev > 0,
+            meta.base_ar > 0,
+        );
+        if max_d > 0.0 {
+            return Some((def_sum / max_d).clamp(0.0, 1.0));
+        }
+    }
+    if meta.base_aps > 0.0 && meta.base_phys_avg_dmg > 0.0 {
+        let pdps = meta.base_phys_avg_dmg * meta.base_aps;
+        let max_p = db.max_pdps_for_class(ic);
+        if max_p > 0.0 {
+            return Some((pdps / max_p).clamp(0.0, 1.0));
+        }
+    }
+    None
+}
+
+/// True iff `meta` is a top-tier base (`base_def >= 0.92 * max_def_in_class_and_profile`)
+/// computed dynamically from `base_items_1_0.json` (zero hardcoded base names or thresholds).
+pub fn is_top_tier_base(meta: &crate::state::ItemMeta) -> bool {
+    base_tier_ratio_for_meta(meta).is_some_and(|r| r >= TOP_TIER_BASE_RATIO)
+}
+
+/// True iff `base_name` is a top-tier base (`>= 0.92 * max_def` or `max_pdps`) in `base_items_1_0.json`.
+pub fn is_top_tier_base_name(base_name: &str) -> bool {
+    base_items_db().is_top_tier_base_name(base_name)
 }
 
 /// Strip leading `"Exceptional "` and `"Superior "` item-quality prefixes (case-insensitive).

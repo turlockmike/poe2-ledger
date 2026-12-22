@@ -1033,14 +1033,9 @@ impl Poe2Db {
             (Some((fam, ilvl, tier, _)), None) => Some(("prefix", fam, ilvl, tier)),
             (None, Some((fam, ilvl, tier, _))) => Some(("suffix", fam, ilvl, tier)),
             (Some((pf, pi, pt, pd)), Some((sf, si, st, sd))) => {
-                // Disambiguate dual-side mods cleanly:
-                // 1. Rarity > 18% is strictly Prefix in PoE2 1.0 (Suffix caps at 18%, Prefix caps at 19%).
-                let low = text.to_ascii_lowercase();
-                if low.contains("rarity of items") && rolled_val > 18.0 {
-                    return Some(("prefix", pf, pi, pt));
-                }
-                // 2. If one side matches the rolled value inside a tier range (`dist == 0`) and
-                //    the other side is strictly out of range (`dist > 0.5`), pick the exact fit.
+                // Disambiguate dual-side mods purely via `poe2db_1_0.json` tier-range distance:
+                // if one side matches the rolled value inside a tier range (`dist == 0`) and
+                // the other side is strictly out of range (`dist > 0.5`), pick the exact fit.
                 if pd < 1e-6 && sd > 0.5 {
                     return Some(("prefix", pf, pi, pt));
                 }
@@ -1471,7 +1466,7 @@ impl Poe2Db {
                 }
             })
             .collect();
-        out.sort_by_key(|e| e.mod_u64);
+        out.sort_by_key(|e| (e.mod_u64, e.group_id));
         out
     }
 
@@ -1827,7 +1822,7 @@ impl Poe2Db {
                 }
             })
             .collect();
-        out.sort_by_key(|e| e.mod_u64);
+        out.sort_by_key(|e| (e.mod_u64, e.group_id));
         (out, tot as f64, unk)
     }
 
@@ -1855,7 +1850,7 @@ impl Poe2Db {
 
         let mut raw_fam_ids: HashMap<String, u16> = HashMap::new();
         let mut next_gid = 1u16;
-        let mut buckets: HashMap<(&'static str, u8), Bucket> = HashMap::new();
+        let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
         for m in &pool {
@@ -1886,7 +1881,7 @@ impl Poe2Db {
             };
 
             tot += w;
-            let entry = buckets.entry((fam, hi_flag)).or_insert(Bucket {
+            let entry = buckets.entry((fam, hi_flag, gid)).or_insert(Bucket {
                 w: 0,
                 val_sum: 0,
                 ilvl_sum: 0,
@@ -1906,8 +1901,19 @@ impl Poe2Db {
             .filter(|b| b.w > 0)
             .map(|b| {
                 let avg_val = ((b.val_sum as f64) / (b.w as f64)).round().clamp(0.0, 1023.0) as u16;
-                let avg_ilvl = ((b.ilvl_sum as f64) / (b.w as f64)).round().clamp(0.0, 127.0) as u8;
                 let fam_id = family_name_to_id(b.fam).unwrap_or(FAM_DEAD_S);
+                // Canonicalize Dead_S ilvl into high (>=50) vs low (<50) so distinct dead suffix
+                // families keep their own `group_id` for exact C(M,3) without-replacement unveil
+                // math while coalescing cleanly in Expectimax transitions (zero state-space blowup).
+                let avg_ilvl = if fam_id == FAM_DEAD_S {
+                    if ((b.ilvl_sum as f64) / (b.w as f64)).round() >= 50.0 {
+                        55
+                    } else {
+                        25
+                    }
+                } else {
+                    ((b.ilvl_sum as f64) / (b.w as f64)).round().clamp(0.0, 127.0) as u8
+                };
                 PoolEntry {
                     weight: b.w as f64,
                     mod_u64: pack_mod(1, fam_id, b.tier.min(15), avg_ilvl, avg_val, 0),
@@ -1916,7 +1922,7 @@ impl Poe2Db {
                 }
             })
             .collect();
-        out.sort_by_key(|e| e.mod_u64);
+        out.sort_by_key(|e| (e.mod_u64, e.group_id));
         (out, tot as f64, unk)
     }
 
@@ -2139,4 +2145,63 @@ fn match_template_in_families_with_tier(
     best_exact
         .map(|(f, i, tr)| (f, i, tr, 0.0))
         .or_else(|| best_close.map(|(d, f, i, tr)| (f, i, tr, d)))
+}
+
+#[cfg(test)]
+mod wave4a_poe2db_tests {
+    use super::*;
+
+    #[test]
+    fn suffix_entries_preserve_distinct_group_ids_per_poe2db_family() {
+        let json = r#"{
+            "Ring": {
+                "prefix": [],
+                "suffix": [
+                    {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]},
+                    {"family": "ColdResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of Ice"}]},
+                    {"family": "LightningResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Lightning Resistance", "name": "of the Tempest"}]},
+                    {"family": "Strength", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(25—30) to Strength", "name": "of the Titan"}]},
+                    {"family": "Dexterity", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(25—30) to Dexterity", "name": "of the Falcon"}]},
+                    {"family": "Intelligence", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}]}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load suffix gid test db");
+        let (pools, _) = db.build_mod_pools("Ring", 82);
+        let gids: HashSet<u16> = pools.s0.iter().map(|e| e.group_id).collect();
+        assert_eq!(
+            gids.len(),
+            6,
+            "Fire/Cold/Light Res & Str/Dex/Int MUST each preserve their own distinct group_id (got {gids:?})"
+        );
+    }
+
+    #[test]
+    fn infer_mod_side_disambiguates_19pct_rarity_purely_by_tier_range_without_special_case() {
+        let json = r#"{
+            "Helmet (INT)": {
+                "prefix": [
+                    {"family": "ItemFoundRarityIncreasePrefix", "tiers": [
+                        {"ilvl": 47, "weight": 1000, "weight_known": true, "str": "(16—19)% increased Rarity of Items found", "name": "Dragon's"}
+                    ]}
+                ],
+                "suffix": [
+                    {"family": "ItemFoundRarityIncrease", "tiers": [
+                        {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"}
+                    ]}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load rarity disambig db");
+        // 19% fits Prefix (16-19) with dist=0 and misses Suffix (15-18) with dist=1.0 > 0.5 -> Prefix!
+        let hit19 = db
+            .infer_mod_side_and_meta("Helmet (INT)", "19% increased Rarity of Items found", false, false)
+            .expect("19% Rarity must disambiguate cleanly via tier-range distance");
+        assert_eq!(hit19.0, "prefix");
+        // 15% fits Suffix (15-18) with dist=0 and misses Prefix (16-19) with dist=1.0 > 0.5 -> Suffix!
+        let hit15 = db
+            .infer_mod_side_and_meta("Helmet (INT)", "15% increased Rarity of Items found", false, false)
+            .expect("15% Rarity must disambiguate cleanly via tier-range distance");
+        assert_eq!(hit15.0, "suffix");
+    }
 }
