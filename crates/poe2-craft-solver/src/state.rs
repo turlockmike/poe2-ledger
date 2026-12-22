@@ -1189,6 +1189,23 @@ pub enum FeaturizeMode {
     Actual,
 }
 
+/// Deterministic 64-bit case-insensitive FNV-1a hash of a `poe2db` modifier family name
+/// (`0` for empty strings). Used to match root item modifiers against `ModPools.fam_hash_to_group`
+/// for exact family-level pool blocking without adding heap allocations to `ItemMeta`.
+#[inline]
+pub fn fnv1a_lower_hash(s: &str) -> u64 {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in trimmed.as_bytes() {
+        h ^= b.to_ascii_lowercase() as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if h == 0 { 1 } else { h }
+}
+
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ItemMeta {
     pub slot_id: u8,
@@ -1303,6 +1320,11 @@ pub struct ItemMeta {
     /// PoE2 1.0 Sceptre implicit-skill base tier (`2` = Rattling, `1` = Omen/Stoic/Clasped, `0` = Off-Meta / non-Sceptre).
     #[serde(default)]
     pub sceptre_base_tier: u8,
+    /// Root explicit modifier `(packed_mod_u64, fnv1a_lower_hash(poe2db_family))` pairs (up to 6).
+    /// Enables exact `poe2db` family-level pool blocking (e.g. `ReducedAilmentDuration`,
+    /// `LifeRegeneration`, `FireResistance`) without enlarging `CraftState` or memo keys.
+    #[serde(default)]
+    pub root_mod_fam_hashes: [(u64, u64); 6],
 }
 
 impl ItemMeta {

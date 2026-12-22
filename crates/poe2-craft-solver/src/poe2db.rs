@@ -1332,18 +1332,34 @@ impl Poe2Db {
 
     /// Build compact exact-weight `(ModPools, unk_weights)` for `(slot_key, ilvl)` matching `rust_bridge.py::_build_slot_pools`.
     pub fn build_mod_pools(&self, slot_key: &str, ilvl: u8) -> (ModPools, usize) {
-        let (p0, p0_tot, unk_p) = self.build_prefix_entries(slot_key, 0, ilvl);
-        let (p35, _, _) = self.build_prefix_entries(slot_key, 35, ilvl);
-        let (p40, _, _) = self.build_prefix_entries(slot_key, 40, ilvl);
-        let (p44, _, _) = self.build_prefix_entries(slot_key, 44, ilvl);
-        let (p50, _, _) = self.build_prefix_entries(slot_key, 50, ilvl);
-        let (p70, _, _) = self.build_prefix_entries(slot_key, 70, ilvl);
-        let (s0, s0_tot, unk_s) = self.build_suffix_entries(slot_key, 0, ilvl);
-        let (s35, _, _) = self.build_suffix_entries(slot_key, 35, ilvl);
-        let (s40, _, _) = self.build_suffix_entries(slot_key, 40, ilvl);
-        let (s44, _, _) = self.build_suffix_entries(slot_key, 44, ilvl);
-        let (s50, _, _) = self.build_suffix_entries(slot_key, 50, ilvl);
-        let (s70, _, _) = self.build_suffix_entries(slot_key, 70, ilvl);
+        let mut p_fam_ids: HashMap<u64, u16> = HashMap::new();
+        let mut s_fam_ids: HashMap<u64, u16> = HashMap::new();
+        let mut next_p_gid = 1u16;
+        let mut next_s_gid = 1u16;
+        let (p0, p0_tot, unk_p) =
+            self.build_prefix_entries(slot_key, 0, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (p35, _, _) =
+            self.build_prefix_entries(slot_key, 35, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (p40, _, _) =
+            self.build_prefix_entries(slot_key, 40, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (p44, _, _) =
+            self.build_prefix_entries(slot_key, 44, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (p50, _, _) =
+            self.build_prefix_entries(slot_key, 50, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (p70, _, _) =
+            self.build_prefix_entries(slot_key, 70, ilvl, &mut p_fam_ids, &mut next_p_gid);
+        let (s0, s0_tot, unk_s) =
+            self.build_suffix_entries(slot_key, 0, ilvl, &mut s_fam_ids, &mut next_s_gid);
+        let (s35, _, _) =
+            self.build_suffix_entries(slot_key, 35, ilvl, &mut s_fam_ids, &mut next_s_gid);
+        let (s40, _, _) =
+            self.build_suffix_entries(slot_key, 40, ilvl, &mut s_fam_ids, &mut next_s_gid);
+        let (s44, _, _) =
+            self.build_suffix_entries(slot_key, 44, ilvl, &mut s_fam_ids, &mut next_s_gid);
+        let (s50, _, _) =
+            self.build_suffix_entries(slot_key, 50, ilvl, &mut s_fam_ids, &mut next_s_gid);
+        let (s70, _, _) =
+            self.build_suffix_entries(slot_key, 70, ilvl, &mut s_fam_ids, &mut next_s_gid);
         let desec_p = self.build_desecrated_entries(slot_key, 0, ilvl, None);
         let desec_s = self.build_desecrated_entries(slot_key, 1, ilvl, None);
         let desec_p_lords = [
@@ -1358,6 +1374,12 @@ impl Poe2Db {
         ];
         let caps = self.build_slot_capabilities(slot_key);
         let tier_table = self.build_tier_table(slot_key);
+
+        // Build compact sorted `(fam_hash, group_id)` lookup vectors (zero SipHash overhead in hot loops!)
+        let mut p_vec: Vec<(u64, u16)> = p_fam_ids.into_iter().collect();
+        p_vec.sort_unstable_by_key(|&(h, _)| h);
+        let mut s_vec: Vec<(u64, u16)> = s_fam_ids.into_iter().collect();
+        s_vec.sort_unstable_by_key(|&(h, _)| h);
 
         (
             ModPools {
@@ -1381,6 +1403,7 @@ impl Poe2Db {
                 desec_s_lords,
                 caps,
                 tier_table,
+                fam_hash_to_group: [p_vec, s_vec],
             },
             unk_p + unk_s,
         )
@@ -1695,6 +1718,8 @@ impl Poe2Db {
         slot_key: &str,
         min_ilvl: u8,
         max_ilvl: u8,
+        fam_hash_ids: &mut HashMap<u64, u16>,
+        next_gid: &mut u16,
     ) -> (Vec<PoolEntry>, f64, usize) {
         let empty = HashSet::new();
         let (pool, unk) = self.build_mod_pool(slot_key, "prefix", min_ilvl, max_ilvl, &empty);
@@ -1716,15 +1741,14 @@ impl Poe2Db {
             slot_key,
             "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
         );
-        let mut raw_fam_ids: HashMap<String, u16> = HashMap::new();
-        let mut next_gid = 1u16;
         let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
         for m in &pool {
-            let gid = *raw_fam_ids.entry(m.family.clone()).or_insert_with(|| {
-                let id = next_gid;
-                next_gid = next_gid.saturating_add(1);
+            let fhash = crate::state::fnv1a_lower_hash(&m.family);
+            let gid = *fam_hash_ids.entry(fhash).or_insert_with(|| {
+                let id = *next_gid;
+                *next_gid = next_gid.saturating_add(1);
                 id
             });
             let t = m.tier.max(1);
@@ -1831,6 +1855,8 @@ impl Poe2Db {
         slot_key: &str,
         min_ilvl: u8,
         max_ilvl: u8,
+        fam_hash_ids: &mut HashMap<u64, u16>,
+        next_gid: &mut u16,
     ) -> (Vec<PoolEntry>, f64, usize) {
         let empty = HashSet::new();
         let (pool, unk) = self.build_mod_pool(slot_key, "suffix", min_ilvl, max_ilvl, &empty);
@@ -1848,15 +1874,14 @@ impl Poe2Db {
             group_id: u16,
         }
 
-        let mut raw_fam_ids: HashMap<String, u16> = HashMap::new();
-        let mut next_gid = 1u16;
         let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
         for m in &pool {
-            let gid = *raw_fam_ids.entry(m.family.clone()).or_insert_with(|| {
-                let id = next_gid;
-                next_gid = next_gid.saturating_add(1);
+            let fhash = crate::state::fnv1a_lower_hash(&m.family);
+            let gid = *fam_hash_ids.entry(fhash).or_insert_with(|| {
+                let id = *next_gid;
+                *next_gid = next_gid.saturating_add(1);
                 id
             });
             let low = m.text.to_ascii_lowercase();

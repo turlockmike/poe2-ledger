@@ -708,6 +708,9 @@ pub struct ModPools {
     pub caps: SlotCapabilities,
     /// Exact `(side, fam_id, tier, ilvl, val)` tier table from `poe2db_1_0.json` for `ACT_UPGRADE_FM`.
     pub tier_table: Vec<(u8, u8, u8, u8, u16)>,
+    /// Sorted `(fnv1a_lower_hash(poe2db_family), group_id)` lookup tables per side
+    /// (`[0]` = Prefix, `[1]` = Suffix), shared across all `min_ilvl` slices for zero-hash exact family blocking.
+    pub fam_hash_to_group: [Vec<(u64, u16)>; 2],
 }
 
 /// Unified, scale-invariant risk & execution-friction configuration for Expectimax,
@@ -873,8 +876,67 @@ impl ModPools {
         }
     }
 
+    /// Resolve exact `poe2db` `group_id`s currently present on `st` on `side` (`0`=Prefix, `1`=Suffix)
+    /// from `meta.root_mod_fam_hashes`. Zero heap allocation; enables exact family-level pool blocking
+    /// (including distinct `Dead_S` families like `ReducedAilmentDuration` and distinct Ele Res families).
     #[inline]
-    fn unblocked_side_weight(&self, side: u8, min_i: u8, blocked_mask: u64) -> f64 {
+    pub(crate) fn blocked_group_ids(
+        &self,
+        st: &CraftState,
+        meta: &ItemMeta,
+        side: u8,
+    ) -> ([u16; 6], usize) {
+        let mut out = [0u16; 6];
+        let mut cnt = 0usize;
+        let table = &self.fam_hash_to_group[(side as usize).min(1)];
+        if table.is_empty() {
+            return (out, 0);
+        }
+        let strip_frac = !(FLG_FRAC as u64);
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            if mod_side(m) != side || (mod_flags(m) & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                continue;
+            }
+            let m_key = m & strip_frac;
+            for &(rm, h) in &meta.root_mod_fam_hashes {
+                if h != 0 && (rm & strip_frac) == m_key {
+                    if let Ok(pos) = table.binary_search_by_key(&h, |&(k, _)| k) {
+                        let gid = table[pos].1;
+                        if gid != 0 && !out[..cnt].contains(&gid) && cnt < 6 {
+                            out[cnt] = gid;
+                            cnt += 1;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        (out, cnt)
+    }
+
+    #[inline]
+    fn is_entry_blocked(
+        e: &PoolEntry,
+        dead_fam: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+    ) -> bool {
+        if e.group_id != 0 && blocked_groups.contains(&e.group_id) {
+            return true;
+        }
+        let fam = mod_fam(e.mod_u64);
+        fam != dead_fam && (blocked_mask & (1u64 << fam)) != 0
+    }
+
+    #[inline]
+    fn unblocked_side_weight_with_groups(
+        &self,
+        side: u8,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+    ) -> f64 {
         let (src, dead_fam) = if side == 0 {
             (self.prefix_slice(min_i), FAM_DEAD_P)
         } else {
@@ -882,30 +944,53 @@ impl ModPools {
         };
         let mut tot = 0.0f64;
         for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+            if !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups) {
                 tot += e.weight;
             }
         }
         tot
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub(crate) fn unblocked_prefix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
-        self.unblocked_side_weight(0, min_i, blocked_mask)
+        self.unblocked_side_weight_with_groups(0, min_i, blocked_mask, &[])
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub(crate) fn unblocked_suffix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
-        self.unblocked_side_weight(1, min_i, blocked_mask)
+        self.unblocked_side_weight_with_groups(1, min_i, blocked_mask, &[])
     }
 
     #[inline]
-    fn side_outcomes(
+    pub(crate) fn unblocked_prefix_weight_with_groups(
+        &self,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+    ) -> f64 {
+        self.unblocked_side_weight_with_groups(0, min_i, blocked_mask, blocked_groups)
+    }
+
+    #[inline]
+    pub(crate) fn unblocked_suffix_weight_with_groups(
+        &self,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+    ) -> f64 {
+        self.unblocked_side_weight_with_groups(1, min_i, blocked_mask, blocked_groups)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn side_outcomes_with_groups(
         &self,
         side: u8,
         min_i: u8,
         blocked_mask: u64,
+        blocked_groups: &[u16],
         fractured: bool,
         cat_bit: u16,
         out: &mut Vec<(f64, u64)>,
@@ -930,8 +1015,7 @@ impl ModPools {
         };
         let mut tot = 0.0f64;
         for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+            if !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups) {
                 tot += weight_of(e);
             }
         }
@@ -941,8 +1025,7 @@ impl ModPools {
         let inv = 1.0 / tot;
         let fbit = if fractured { FLG_FRAC as u64 } else { 0u64 };
         for e in src {
-            let fam = mod_fam(e.mod_u64);
-            if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+            if !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups) {
                 let tok = e.mod_u64 | fbit;
                 let prob = weight_of(e) * inv;
                 // `src` is sorted by `(mod_u64, group_id)` so entries sharing the same packed
@@ -967,7 +1050,7 @@ impl ModPools {
         fractured: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
-        self.side_outcomes(0, min_i, blocked_mask, fractured, 0, out);
+        self.side_outcomes_with_groups(0, min_i, blocked_mask, &[], fractured, 0, out);
     }
 
     #[inline]
@@ -978,10 +1061,35 @@ impl ModPools {
         fractured: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
-        self.side_outcomes(1, min_i, blocked_mask, fractured, 0, out);
+        self.side_outcomes_with_groups(1, min_i, blocked_mask, &[], fractured, 0, out);
+    }
+
+    #[inline]
+    pub(crate) fn prefix_outcomes_with_groups(
+        &self,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+        fractured: bool,
+        out: &mut Vec<(f64, u64)>,
+    ) {
+        self.side_outcomes_with_groups(0, min_i, blocked_mask, blocked_groups, fractured, 0, out);
+    }
+
+    #[inline]
+    pub(crate) fn suffix_outcomes_with_groups(
+        &self,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+        fractured: bool,
+        out: &mut Vec<(f64, u64)>,
+    ) {
+        self.side_outcomes_with_groups(1, min_i, blocked_mask, blocked_groups, fractured, 0, out);
     }
 
     /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     pub(crate) fn prefix_outcomes_catalysed(
         &self,
@@ -990,19 +1098,33 @@ impl ModPools {
         cat_bit: u16,
         out: &mut Vec<(f64, u64)>,
     ) {
-        self.side_outcomes(0, min_i, blocked_mask, false, cat_bit, out);
+        self.side_outcomes_with_groups(0, min_i, blocked_mask, &[], false, cat_bit, out);
     }
 
     /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
     #[inline]
-    pub(crate) fn suffix_outcomes_catalysed(
+    pub(crate) fn prefix_outcomes_catalysed_with_groups(
         &self,
         min_i: u8,
         blocked_mask: u64,
+        blocked_groups: &[u16],
         cat_bit: u16,
         out: &mut Vec<(f64, u64)>,
     ) {
-        self.side_outcomes(1, min_i, blocked_mask, false, cat_bit, out);
+        self.side_outcomes_with_groups(0, min_i, blocked_mask, blocked_groups, false, cat_bit, out);
+    }
+
+    /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
+    #[inline]
+    pub(crate) fn suffix_outcomes_catalysed_with_groups(
+        &self,
+        min_i: u8,
+        blocked_mask: u64,
+        blocked_groups: &[u16],
+        cat_bit: u16,
+        out: &mut Vec<(f64, u64)>,
+    ) {
+        self.side_outcomes_with_groups(1, min_i, blocked_mask, blocked_groups, false, cat_bit, out);
     }
 
     /// Return true if at least one unblocked mod in `prefix_slice(min_i)` / `suffix_slice(min_i)`
@@ -1624,8 +1746,8 @@ pub fn recommended_search_depth(st: &CraftState, meta: &ItemMeta, requested: u8)
         let (p_cnt, s_cnt) = st.count_ps();
         let (max_p, max_s) = meta.max_ps();
         let flg = st.flags_union();
-        if p_cnt == max_p
-            && s_cnt >= max_s.saturating_sub(1)
+        if ((p_cnt == max_p && s_cnt >= max_s.saturating_sub(1))
+            || (s_cnt == max_s && p_cnt >= max_p.saturating_sub(1)))
             && (flg & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
         {
             return 4;
@@ -3310,6 +3432,10 @@ struct ExpectimaxEngine<'a> {
     /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
     /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
     root_is_normal: bool,
+    /// When the search root is a clean unfractured `P_max/(S_max-1)` or `(P_max-1)/S_max` item with a
+    /// cycle scrubber on the almost-full side, allow `ACT_HIDE_2X_P/S` on that side at inner nodes
+    /// (after a side-filling Exalt) without blowing up full `3P/3S` or `2`-open-slot items.
+    allow_inner_hide_2x_side: Option<u8>,
     /// Bitmask of top-ranked `caps.essences` indices allowed for `ACT_ESSENCE_RARE` at inner nodes (`u128::MAX` = all).
     inner_rare_essence_mask: u128,
     /// Bitmask of top-ranked `caps.essences` indices allowed for `ACT_G_ESSENCE` at inner nodes (`u128::MAX` = all).
@@ -3527,10 +3653,40 @@ impl<'a> ExpectimaxEngine<'a> {
         }
 
         let cur_val = self.eval_q50(st);
+        let opp_side = 1u8 - side;
         let base = st.with_removed(lone_idx);
+        let has_opp_finisher = !self.meta.corrupted
+            && !caps.essences.is_empty()
+            && (0..(base.len as usize))
+                .filter(|&i| (mod_flags(base.mods[i]) & FLG_CRAFTED) != 0)
+                .count()
+                < (self.meta.crafted_mod_cap.max(1) as usize)
+            && (0..(base.len as usize)).any(|i| {
+                mod_side(base.mods[i]) == opp_side && (mod_flags(base.mods[i]) & FLG_FRAC) == 0
+            })
+            && caps.essences.iter().any(|ess| {
+                ess.is_perfect
+                    && ess.side == opp_side
+                    && (ess.fam == FAM_HORROR || is_chase_family(ess.fam))
+                    && self.pr.price_chaos(&ess.name).is_some()
+                    && !(0..(base.len as usize)).any(|i| {
+                        mod_side(base.mods[i]) == opp_side
+                            && mod_fams_collide(mod_fam(base.mods[i]), ess.fam)
+                    })
+            });
+        let base_stop_val = if has_opp_finisher {
+            self.eval_post_cycle_finisher(st, opp_side, &caps)
+        } else {
+            cur_val
+        };
 
         let mut best_plan: Option<EssenceDesecCyclePlan> = None;
         let mut scored: Vec<(f64, u64, f64, CraftState)> = Vec::with_capacity(28);
+        let mut tok_val_cache: Vec<(u64, f64)> = if has_opp_finisher {
+            Vec::with_capacity(28)
+        } else {
+            Vec::new()
+        };
 
         for (bone_name, bone_c, min_ilvl, lord_idx, lord_c) in variants {
             let outcomes_raw = self.unveil_outcomes_cached(&base, side, false, min_ilvl, lord_idx);
@@ -3554,7 +3710,17 @@ impl<'a> ExpectimaxEngine<'a> {
                     continue;
                 }
                 let ns_i = base.with_added(tok_i);
-                let v_i = self.eval_q50(&ns_i);
+                let v_i = if has_opp_finisher && mod_is_good_for_slot(tok_i, self.meta.slot_id) {
+                    if let Some(&(_, cached_v)) = tok_val_cache.iter().find(|&&(k, _)| k == tok_i) {
+                        cached_v
+                    } else {
+                        let v = self.eval_post_cycle_finisher(&ns_i, opp_side, &caps);
+                        tok_val_cache.push((tok_i, v));
+                        v
+                    }
+                } else {
+                    self.eval_q50(&ns_i)
+                };
                 scored.push((p_i, tok_i, v_i, ns_i));
             }
             if scored.is_empty() {
@@ -3568,10 +3734,11 @@ impl<'a> ExpectimaxEngine<'a> {
 
             // Closed-form optimal stopping sweep:
             // V_loop*(k) = (sum_{i<=k} p_i * V_i - c_cyc) / sum_{i<=k} p_i
-            // enforcing P_hit >= 0.02, V_{k*} > V_loop*(k*), AND V_loop*(k*) > cur_val.max(0.0).
-            // Never let negative V_loop put 0.00d bricks onto the Keep-List or masquerade a
-            // 1-shot Sinistral/Dextral Necromancy + Bone as a repeat Essence Cycle!
-            let min_loop_v = cur_val.max(0.0);
+            // enforcing P_hit >= 0.02, V_{k*} > V_loop*(k*), AND V_loop*(k*) > base_stop_val.max(0.0).
+            // Comparing against `base_stop_val` (current item + optimal 1-step opposite-side anchor
+            // finisher, e.g. Essence of Horror) prevents cycling away an already-finished side while
+            // valuing unfinished Prefix/Suffix loops with their guaranteed post-cycle finisher!
+            let min_loop_v = base_stop_val.max(cur_val).max(0.0);
             let mut sum_p = 0.0f64;
             let mut sum_pv = 0.0f64;
             let mut best_v_loop = f64::NEG_INFINITY;
@@ -3618,7 +3785,7 @@ impl<'a> ExpectimaxEngine<'a> {
             let ce_ev_d = v_start
                 - self.risk.risk_aversion_lambda * sigma_spend
                 - (click_friction_d * expected_cycles);
-            if ce_ev_d <= cur_val + min_gain_d {
+            if ce_ev_d <= base_stop_val.max(cur_val) + min_gain_d {
                 continue;
             }
             let is_better = match &best_plan {
@@ -3658,6 +3825,106 @@ impl<'a> ExpectimaxEngine<'a> {
             }
         }
         best_plan
+    }
+
+    /// Value a post-cycle state `st` including any legal, zero-recursion 1-step opposite-side anchor
+    /// Perfect/Corrupted Essence or Alloy finisher (e.g. `Essence of Horror` after finishing a
+    /// 2-fractured Prefix Essence-Desecration Cycle on 2S Gloves/Boots, or `Perfect Essence of Battle`
+    /// / `Sovereign Alloy` on Weapons, or `Perfect Essence of Sorcery` on Wands/Staves).
+    fn eval_post_cycle_finisher(
+        &mut self,
+        st: &CraftState,
+        opp_side: u8,
+        caps: &SlotCapabilities,
+    ) -> f64 {
+        let mut best = self.eval_q50(st);
+        if caps.essences.is_empty() || self.meta.corrupted {
+            return best;
+        }
+        let crafted_cap = self.meta.crafted_mod_cap.max(1);
+        let crafted_cnt = (0..(st.len as usize))
+            .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
+            .count() as u8;
+        if crafted_cnt >= crafted_cap {
+            return best;
+        }
+        let (open_p, open_s) = st.open_ps_for(&self.meta);
+        let open_opp = if opp_side == 0 { open_p } else { open_s };
+        let mut opp_unfrac = [0usize; 6];
+        let mut opp_unfrac_cnt = 0usize;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            if mod_side(m) == opp_side && (mod_flags(m) & FLG_FRAC) == 0 {
+                opp_unfrac[opp_unfrac_cnt] = i;
+                opp_unfrac_cnt += 1;
+            }
+        }
+        if opp_unfrac_cnt == 0 {
+            return best;
+        }
+        let cpd = self.pr.effective_cpd();
+        let omen_c_opt = if open_opp > 0 {
+            let omen_nm = if opp_side == 0 {
+                "Omen of Sinistral Crystallisation"
+            } else {
+                "Omen of Dextral Crystallisation"
+            };
+            self.pr.price_chaos(omen_nm)
+        } else {
+            Some(0.0)
+        };
+        let Some(omen_c) = omen_c_opt else {
+            return best;
+        };
+        let inv_n = 1.0 / (opp_unfrac_cnt as f64);
+        for ess in &caps.essences {
+            if !ess.is_perfect
+                || ess.side != opp_side
+                || !(ess.fam == FAM_HORROR || is_chase_family(ess.fam))
+            {
+                continue;
+            }
+            let already_has = (0..(st.len as usize)).any(|i| {
+                mod_side(st.mods[i]) == opp_side && mod_fams_collide(mod_fam(st.mods[i]), ess.fam)
+            });
+            if already_has {
+                continue;
+            }
+            let Some(ess_c) = self.pr.price_chaos(&ess.name) else {
+                continue;
+            };
+            let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, FLG_CRAFTED);
+            let mut ev = -((ess_c + omen_c) / cpd);
+            for &idx in &opp_unfrac[..opp_unfrac_cnt] {
+                let ns = st.with_replaced(idx, tok);
+                ev += inv_n * self.eval_q50(&ns);
+            }
+            if ev > best {
+                best = ev;
+            }
+        }
+        best
+    }
+
+    /// Leaf evaluator that preserves the exact O(1) Double-Fracture Essence-Desecration Cycle
+    /// continuation whenever `st` has `max_side - 1` fractured mods on a full side (e.g. immediately
+    /// after `ACT_HIDE_2X_P/S` or `ACT_UNVEIL_FM` reveal at depth 0/1!).
+    #[inline]
+    fn eval_leaf_with_cycle(&mut self, st: &CraftState) -> f64 {
+        let flg = st.flags_union();
+        if (flg & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+            return self.solve(*st, 0).0;
+        }
+        if (flg & FLG_FRAC) != 0
+            && st.is_rare()
+            && !self.meta.corrupted
+            && slot_category(self.meta.slot_id) != CAT_JEWEL
+            && (crate::orbs::find_essence_desec_cycle_target(st, &self.meta, 0).is_some()
+                || crate::orbs::find_essence_desec_cycle_target(st, &self.meta, 1).is_some())
+        {
+            return self.solve(*st, 0).0;
+        }
+        self.eval_q50(st)
     }
 
     fn solve(&mut self, st: CraftState, d: u8) -> (f64, Action) {
@@ -3811,13 +4078,17 @@ impl<'a> ExpectimaxEngine<'a> {
                     | ACT_FRACTURE
                     | ACT_HIDE_50
                     | ACT_HIDE_S_50
-                    | ACT_HIDE_2X_P
-                    | ACT_HIDE_2X_S
                     | ACT_ANNUL_P
                     | ACT_ANNUL_S
                     | ACT_OMEN_LIGHT
             ) {
                 return false;
+            }
+            if matches!(a.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) {
+                let side = u8::from(a.kind == ACT_HIDE_2X_S);
+                if self.allow_inner_hide_2x_side != Some(side) {
+                    return false;
+                }
             }
             if has_rib_p && a.kind == ACT_GNAWED_RIB_P {
                 return false;
@@ -3838,8 +4109,13 @@ impl<'a> ExpectimaxEngine<'a> {
                 }
             }
             // Skip expensive Ancient Bones at inner nodes when Preserved Bone is already available
-            // and the Ancient Bone alone costs more than 25% of current state value (still competes freely at ROOT!).
-            if has_rib_p && a.kind == ACT_ANCIENT_RIB_P && a.cost_d > (cur_eval * 0.25).max(1.2) {
+            // and the Ancient Bone alone costs more than 25% of current state value (still competes freely at ROOT,
+            // and on Horror items with an open Prefix where Ancient Rib has 1 deterministic veil!).
+            if has_rib_p
+                && a.kind == ACT_ANCIENT_RIB_P
+                && !(st.has_horror() && op >= 1)
+                && a.cost_d > (cur_eval * 0.25).max(1.2)
+            {
                 return false;
             }
             if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (cur_eval * 0.25).max(1.2) {
@@ -3969,22 +4245,36 @@ impl<'a> ExpectimaxEngine<'a> {
             if trans.is_empty() {
                 continue;
             }
+            let is_hide_2x = matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S);
+            let eff_next_d = if is_hide_2x {
+                // 2x Forgemark reveals & fractures 2 mods immediately; leaf O(1) Essence-Desec Cycle
+                // captures its exact continuation without expanding 80 subtrees at inner nodes!
+                0
+            } else {
+                next_d
+            };
             let mut ev = -act.cost_d;
-            if next_d == 0 {
+            if eff_next_d == 0 {
                 for &(pr, ns) in &trans {
-                    if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
-                        let (sv, _) = self.solve(ns, 0);
-                        ev += pr * sv;
+                    let sv = if is_hide_2x {
+                        self.eval_leaf_with_cycle(&ns)
+                    } else if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                        self.solve(ns, 0).0
                     } else {
-                        ev += pr * self.eval_q50(&ns);
-                    }
+                        self.eval_q50(&ns)
+                    };
+                    ev += pr * sv;
                 }
             } else {
                 // Keep exact probabilities across ALL outcomes: recurse into the top-K highest-leverage
-                // branches (chase jackpots first, then highest probability) and value the remaining tail
-                // at exact terminal `eval_q50` (never renormalizing surviving probabilities to 1.0).
+                // branches and value the remaining tail at exact terminal `eval_leaf_with_cycle`
+                // (never renormalizing surviving probabilities to 1.0).
+                let is_inner_exalt = matches!(
+                    act.kind,
+                    ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2
+                );
                 let max_rec = if d >= 3 {
-                    3
+                    if is_inner_exalt { 16 } else { 3 }
                 } else if d == 2
                     && st.is_magic()
                     && matches!(act.kind, ACT_REGAL | ACT_G_ESSENCE)
@@ -4001,7 +4291,9 @@ impl<'a> ExpectimaxEngine<'a> {
                         12
                     }
                 } else if d >= 2 {
-                    if trans.len() > 16 || st.len <= 2 {
+                    if is_inner_exalt && trans.len() <= 16 {
+                        6
+                    } else if trans.len() > 16 || st.len <= 2 {
                         3
                     } else {
                         4
@@ -4010,15 +4302,33 @@ impl<'a> ExpectimaxEngine<'a> {
                     trans.len()
                 };
                 if trans.len() > max_rec {
-                    trans.sort_by(|a, b| {
-                        state_chase_priority(&b.1)
-                            .cmp(&state_chase_priority(&a.1))
-                            .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
-                    });
+                    if is_inner_exalt && d >= 3 {
+                        // Hybrid chase + bulk-mass selection for deep inner Exalts:
+                        // keep top-3 chase jackpots (e.g. 9% Flat ES) first, then highest-probability
+                        // outcomes so BOTH jackpot lines AND bulk `2x Exalt S -> Horror -> Rib` lines
+                        // are accurately evaluated!
+                        trans.sort_by(|a, b| {
+                            state_chase_priority(&b.1)
+                                .cmp(&state_chase_priority(&a.1))
+                                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+                        });
+                        let k_chase = 3usize.min(max_rec);
+                        trans[k_chase..].sort_by(|a, b| {
+                            b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal)
+                        });
+                    } else {
+                        trans.sort_by(|a, b| {
+                            state_chase_priority(&b.1)
+                                .cmp(&state_chase_priority(&a.1))
+                                .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
+                        });
+                    }
                 }
                 for (i, &(pr, ns)) in trans.iter().enumerate() {
                     let sv = if i < max_rec {
-                        self.solve(ns, next_d).0
+                        self.solve(ns, eff_next_d).0
+                    } else if is_hide_2x {
+                        self.eval_leaf_with_cycle(&ns)
                     } else if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
                         self.solve(ns, 0).0
                     } else {
@@ -4179,6 +4489,31 @@ pub fn run_expectimax_with_valuator(
     let min_gain_d = risk.min_actionable_gain_div(eff_cpd);
     let click_friction_d = risk.click_friction_div(eff_cpd);
     let finishing_cost_div = compute_finishing_cost(&meta, pr).total_div;
+    let (root_p_cnt_init, root_s_cnt_init) = root.count_ps();
+    let (root_max_p_init, root_max_s_init) = meta.max_ps();
+    let root_caps_init = resolve_caps(&meta, Some(pools));
+    let root_clean_unfrac_init = root.is_rare()
+        && !meta.corrupted
+        && !meta.fractured_item
+        && (root.flags_union() & (FLG_FRAC | FLG_DESEC | FLG_CRAFTED | FLG_VEILED | FLG_FM_VEILED))
+            == 0;
+    let allow_inner_hide_2x_side = if root_clean_unfrac_init {
+        if root_p_cnt_init == root_max_p_init
+            && root_s_cnt_init == root_max_s_init.saturating_sub(1)
+            && !root_caps_init.cycle_essences[1].is_empty()
+        {
+            Some(1u8)
+        } else if root_s_cnt_init == root_max_s_init
+            && root_p_cnt_init == root_max_p_init.saturating_sub(1)
+            && !root_caps_init.cycle_essences[0].is_empty()
+        {
+            Some(0u8)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut eng = ExpectimaxEngine {
         meta,
         pr,
@@ -4187,6 +4522,7 @@ pub fn run_expectimax_with_valuator(
         risk,
         finishing_cost_div,
         root_is_normal: root.is_normal(),
+        allow_inner_hide_2x_side,
         inner_rare_essence_mask: u128::MAX,
         inner_greater_essence_mask: u128::MAX,
         state_eval_cache: FastMap::with_capacity(8192, CraftState::empty().with_rarity(255), 0.0),
@@ -4248,6 +4584,29 @@ pub fn run_expectimax_with_valuator(
                 if idx < 128 && (kept < 4 || is_anchor) {
                     mask |= 1u128 << idx;
                     kept += 1;
+                }
+            }
+        }
+        // Retain opposite-side chase/Horror anchor essences (e.g. `Essence of Horror` on `S1/3 [Frac]`
+        // Gloves/Boots) when that side had 0 unfractured mods at root and was absent from `root_acts`,
+        // without leaking pruned dead Alloys back into inner nodes on full 3P/3S weapons!
+        let (_, r_unfrac_p, _) = crate::orbs::select_remove_indices(
+            &root,
+            crate::orbs::RemoveSelector::AnyUnfrac(crate::orbs::SideFilter::Prefix),
+        );
+        let (_, r_unfrac_s, _) = crate::orbs::select_remove_indices(
+            &root,
+            crate::orbs::RemoveSelector::AnyUnfrac(crate::orbs::SideFilter::Suffix),
+        );
+        if r_unfrac_p == 0 || r_unfrac_s == 0 {
+            for (idx, e) in resolve_caps(&meta, Some(pools)).essences.iter().enumerate() {
+                let missing_side = (e.side == 0 && r_unfrac_p == 0) || (e.side == 1 && r_unfrac_s == 0);
+                if idx < 128
+                    && e.is_perfect
+                    && missing_side
+                    && (e.fam == FAM_HORROR || is_chase_family(e.fam))
+                {
+                    mask |= 1u128 << (idx as u32);
                 }
             }
         }
@@ -4337,45 +4696,76 @@ pub fn run_expectimax_with_valuator(
 
     let (root_p_cnt, root_s_cnt) = root.count_ps();
     let (root_max_p, root_max_s) = meta.max_ps();
-    let has_root_horror = root_acts.iter().any(|a| {
-        a.kind == ACT_ESSENCE_RARE
-            && pools
-                .caps
-                .essences
-                .get(a.target_idx.max(0) as usize)
-                .is_some_and(|e| e.fam == FAM_HORROR)
-    });
+    let root_caps = resolve_caps(&meta, Some(pools));
+    let root_flg_pre = root.flags_union();
+    let root_clean_unfrac = !meta.fractured_item
+        && (root_flg_pre & (FLG_FRAC | FLG_DESEC | FLG_CRAFTED | FLG_VEILED | FLG_FM_VEILED)) == 0;
+    let slot_has_horror = !root.has_horror()
+        && root_caps
+            .essences
+            .iter()
+            .any(|e| e.is_perfect && e.fam == FAM_HORROR);
     let has_root_suffix_essence = root_acts.iter().any(|a| {
         a.kind == ACT_ESSENCE_RARE
-            && pools
-                .caps
+            && root_caps
                 .essences
                 .get(a.target_idx.max(0) as usize)
                 .is_some_and(|e| e.side == 1)
     });
     let has_root_prefix_essence = root_acts.iter().any(|a| {
         a.kind == ACT_ESSENCE_RARE
-            && pools
-                .caps
+            && root_caps
                 .essences
                 .get(a.target_idx.max(0) as usize)
                 .is_some_and(|e| e.side == 0)
     });
-    // Filling a `2/3` side via Exalt unlocks `0-Omen Perfect/Corrupted Essence` (saving Crystallisation)
-    // AND `0-Omen Desecration -> Unveil` on the opposite open side (saving Necromancy) while giving a
-    // 50% chance to preserve an existing keeper on the filled side. That 3-step continuation
-    // (`Exalt -> 0-Omen Essence -> 0-Omen Bone -> Unveil`) needs 3 post-Exalt plies (`root_next_d = 3`).
+    let (_, root_unfrac_p, _) = crate::orbs::select_remove_indices(
+        &root,
+        crate::orbs::RemoveSelector::AnyUnfrac(crate::orbs::SideFilter::Prefix),
+    );
+    let (_, root_unfrac_s, _) = crate::orbs::select_remove_indices(
+        &root,
+        crate::orbs::RemoveSelector::AnyUnfrac(crate::orbs::SideFilter::Suffix),
+    );
+    // Filling a `2/3` (or `1/3` via 2x Exalt) side unlocks:
+    // 1. `0-Omen Perfect/Corrupted Essence -> 0-Omen Bone -> Unveil` (saving Crystallisation & Necromancy), AND
+    // 2. Clean `2x Forgemark -> Reveal -> 5c Essence-Desecration Cycle` (e.g. `P3/3 S2/3` or `P2/3 S3/3`).
+    // Giving these cheap side-fill prep steps `root_next_d = 3` avoids prep-step depth starvation.
     let is_essence_fill_prep = |act: Action| -> bool {
         if !root.is_rare() || meta.corrupted || depth < 3 {
             return false;
         }
-        (act.kind == ACT_EXALT_S
+        let ess_fill = (act.kind == ACT_EXALT_S
             && root_s_cnt == root_max_s.saturating_sub(1)
-            && (has_root_horror || (has_root_suffix_essence && root_p_cnt < root_max_p)))
+            && (slot_has_horror || (has_root_suffix_essence && root_p_cnt < root_max_p)))
+            || (act.kind == ACT_EXALT_S2
+                && root_s_cnt == root_max_s.saturating_sub(2)
+                && slot_has_horror)
             || (act.kind == ACT_EXALT_P
                 && root_p_cnt == root_max_p.saturating_sub(1)
                 && has_root_prefix_essence
-                && root_s_cnt < root_max_s)
+                && root_s_cnt < root_max_s);
+        let cycle_fill = root_clean_unfrac
+            && ((act.kind == ACT_EXALT_S
+                && root_s_cnt == root_max_s.saturating_sub(1)
+                && root_p_cnt == root_max_p
+                && !root_caps.cycle_essences[1].is_empty())
+                || (act.kind == ACT_EXALT_P
+                    && root_p_cnt == root_max_p.saturating_sub(1)
+                    && root_s_cnt == root_max_s
+                    && !root_caps.cycle_essences[0].is_empty()));
+        ess_fill || cycle_fill
+    };
+    // Surgical 1-sided Annul (e.g. `0` removable Suffixes + `2-3` removable Prefixes on a Fractured
+    // item): has only 2-3 outcomes and can open a prefix/suffix slot for `2x Exalt -> Horror -> Rib -> Unveil`,
+    // which needs `root_next_d = 3` (4-ply total) and must not be truncated by Pass-1 root-beam screening.
+    let is_surgical_annul_prep = |act: Action| -> bool {
+        act.kind == ACT_ANNUL
+            && root.is_rare()
+            && !meta.corrupted
+            && depth >= 3
+            && (root_unfrac_p == 0 || root_unfrac_s == 0)
+            && (root_unfrac_p + root_unfrac_s) <= 3
     };
 
     // 2-Pass Iterative Deepening Root Beam for `depth >= 3`:
@@ -4384,6 +4774,7 @@ pub fn run_expectimax_with_valuator(
     // gambles keep their honest 2-ply EV without burning 150ms on dead 3/4-ply subtrees.
     let use_root_beam = depth >= 3 && root_acts.len() > 8;
     let mut promote_depth: Vec<u8> = vec![depth.saturating_sub(1); root_acts.len()];
+    let mut skip_dominated_root: Vec<bool> = vec![false; root_acts.len()];
     if use_root_beam {
         let mut screen_scores: Vec<(usize, f64)> = Vec::with_capacity(root_acts.len());
         let mut best_screen = cur_val;
@@ -4517,12 +4908,64 @@ pub fn run_expectimax_with_valuator(
                 }
             }
         }
-        // Always promote cheap side-filling Exalt prep (`2/3` side before `0-Omen Essence -> 0-Omen Bone -> Unveil`)
-        // past Pass-1 screening so `Exalt -> 0-Omen Horror -> 0-Omen Rib -> Unveil` competes fairly against
-        // 2-Omen `Crystallisation + Horror -> Necromancy + Rib -> Unveil`.
+        // Always promote cheap side-filling Exalt prep and surgical 1-sided Annul prep past Pass-1
+        // screening so multi-step continuations (`Exalt -> 2x Hide -> 5c Cycle`, `Exalt -> 0-Omen Horror -> Rib`,
+        // `Annul -> 2x Exalt -> 0-Omen Horror -> Rib`) compete fairly without depth starvation.
         for (i, &a) in root_acts.iter().enumerate() {
-            if is_essence_fill_prep(a) && !a.grade_perfect {
+            if (is_essence_fill_prep(a) && !a.grade_perfect) || is_surgical_annul_prep(a) {
                 promote_depth[i] = promote_depth[i].max(3);
+            }
+        }
+        // Promote only the top-ranked `ACT_HIDE_2X_P` and `ACT_HIDE_2X_S` pair to `d=1` (`promote_depth = 1`),
+        // keeping clearly dominated alternate pairs at their exact `d=0` (with O(1) Cycle) EV so 6-pair
+        // clean 3P/3S weapons stay well under 75ms!
+        for k2x in [ACT_HIDE_2X_P, ACT_HIDE_2X_S] {
+            let best_i = root_acts
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.kind == k2x)
+                .max_by(|&(i, _), &(j, _)| {
+                    screen_scores[i]
+                        .1
+                        .partial_cmp(&screen_scores[j].1)
+                        .unwrap_or(Ordering::Equal)
+                })
+                .map(|(i, _)| i);
+            if let Some(bi) = best_i {
+                let best_sc = screen_scores[bi].1;
+                for (i, a) in root_acts.iter().enumerate() {
+                    if a.kind == k2x && i != bi {
+                        promote_depth[i] = 0;
+                        if best_sc.is_finite() && (best_sc - screen_scores[i].1) > 0.50 {
+                            skip_dominated_root[i] = true;
+                        }
+                    }
+                }
+            }
+        }
+        // Keep Forgemark tier siblings (`HIDE_1/35/50` and `HIDE_S_1/35/50`) at identical depth
+        // up to `d3_cap` (`d=2`), so Undying Hide / Sovereign Iron (i50+) preserves exact gross-EV
+        // tier dominance over i35+ without triggering expensive `d=3` (Depth-4) trees on `-4d` losers.
+        for group in [
+            [ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50],
+            [ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50],
+        ] {
+            let max_d_g = root_acts
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| group.contains(&a.kind))
+                .map(|(i, _)| promote_depth[i])
+                .max()
+                .unwrap_or(1)
+                .min(d3_cap);
+            if max_d_g > 1 {
+                for (i, a) in root_acts.iter().enumerate() {
+                    if group.contains(&a.kind)
+                        && (depth <= 3 || !matches!(a.kind, ACT_HIDE_50 | ACT_HIDE_S_50))
+                    {
+                        promote_depth[i] = promote_depth[i].max(max_d_g);
+                    }
+                }
             }
         }
         // Keep competitive Greater vs Perfect Exalt sibling grades at identical depth (zero asymmetric bias),
@@ -4549,6 +4992,9 @@ pub fn run_expectimax_with_valuator(
     let mut downsides_by_key: HashMap<(String, String), f64> = HashMap::with_capacity(root_acts.len());
     let mut raw_evs_by_key: HashMap<(String, String), f64> = HashMap::with_capacity(root_acts.len());
     for (act_idx, act) in root_acts.into_iter().enumerate() {
+        if skip_dominated_root[act_idx] {
+            continue;
+        }
         let lbl = action_label_with_pools(&root, &act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
         if act.kind == ACT_STOP {
@@ -4617,8 +5063,8 @@ pub fn run_expectimax_with_valuator(
         } else if matches!(act.kind, ACT_TRANSMUTE | ACT_AUGMENT) {
             // Magic prep step: give Augment/Transmute fair Rare lookahead alongside direct Regal/Essence
             depth.min(3)
-        } else if is_essence_fill_prep(act) {
-            // Side-fill Exalt prep step (`Exalt -> 0-Omen Essence -> 0-Omen Bone -> Unveil` = 3 post-root plies)
+        } else if is_essence_fill_prep(act) || is_surgical_annul_prep(act) {
+            // Side-fill Exalt prep / surgical 1-sided Annul prep needs 3 post-root plies
             3
         } else if depth >= 2 && matches!(act.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) {
             // 2x Forgemark reveals & fractures both mods immediately; 1 post-reveal ply captures
@@ -4667,7 +5113,7 @@ pub fn run_expectimax_with_valuator(
         // Keep compact Exalts (<= 24 buckets, e.g. Gloves/Boots/Helmets) 100% full-depth across all buckets so
         // Greater vs Perfect Exalt never suffer asymmetric truncation; cap Depth-4 (`root_next_d >= 3`) at 8
         // and wide (>24-bucket) or multi-outcome Chaos/2x-Exalt/Catalyst tails while preserving chase jackpots first.
-        let essence_prep = is_essence_fill_prep(act);
+        let essence_prep = is_essence_fill_prep(act) || is_surgical_annul_prep(act);
         let max_root_rec = if essence_prep && trans.len() <= 48 {
             // Keep ALL 1-mod Exalt buckets at full `root_next_d = 3` so tail buckets never drop to
             // `d = 1` (which would skip `0-Omen Bone -> Unveil` and lose ~2d of true EV!). Memoized

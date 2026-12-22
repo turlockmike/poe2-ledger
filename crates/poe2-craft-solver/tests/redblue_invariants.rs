@@ -6079,8 +6079,8 @@ Grenades have 16(15-25)% chance to activate a second time";
     let hide2x_acts: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_P).collect();
     assert_eq!(
         hide2x_acts.len(),
-        2,
-        "Dusk Ward (T2 Hyb ES + T4 %ES + T11 Mana) MUST emit BOTH Keeper Pair A and Blocker Pair B, got {}",
+        3,
+        "Dusk Ward (T2 Hyb ES + T4 %ES + T11 Mana) MUST emit all 3 C(3,2) pairs (including Keeper Pair A and Blocker Pair B), got {}",
         hide2x_acts.len()
     );
     let mana_idx = (0..(st_dw.len as usize))
@@ -6889,5 +6889,664 @@ Item Level: 80
     assert!(
         next_steps.iter().any(|s| s.contains("Reveal Forgemark")),
         "Multi-veil plan must terminate with Reveal Forgemark, got: {joined}"
+    );
+}
+
+/// INVARIANT #27 (Loath Shroud `P3/3 S2/3` Cycle-Setup Side-Fill Exalt + Exact `poe2db` Brick-Family Blocker):
+/// 1. On clean unfractured `P3/3 S2/3` Body Armour (`Loath Shroud`), `Greater Exalt` into `S3` MUST NOT
+///    be starved before `2x Forgemark -> 5c Suffix Cycle` and MUST beat premature single-suffix `Incurable Hide`.
+/// 2. On clean unfractured `P3/3 S3/3` Body Armour with a high-weight brick suffix (`ReducedAilmentDuration`,
+///    weight 6000) alongside `ES Recharge` (weight 2000) and `T4 Chaos Res` (weight 750), `emit_forgemarks`
+///    emits all 3 `C(3,2)` pairs, exact `poe2db` `group_id` blocking strictly removes `ReducedAilmentDuration`
+///    weight during Reveal when left unfractured, and Expectimax picks `2x Incurable Hide` targeting `S2+S3`
+///    (leaving `S1 Bleed Dur` unfractured as the brick-family blocker!).
+#[test]
+fn inv_27_side_fill_cycle_prep_and_brick_family_blocker_choice() {
+    use poe2_craft_solver::solver::{
+        ACT_HIDE_2X_S, DEFAULT_SOLVE_DEPTH, SolverPrices, legal_actions_with_pools, transitions,
+    };
+    use poe2_craft_solver::state::{
+        CraftState, FAM_DEAD_S, FAM_DESEC_S, FAM_ES_RECHARGE, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT,
+        FAM_GOOD_RES, FAM_GOOD_RES_T1, FLG_DESEC, ItemMeta, LeafValuator, mod_fam, mod_flags,
+        mod_side, mod_tier,
+    };
+
+    struct LoathShroudValuator;
+    impl LeafValuator for LoathShroudValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let mut v = 18.0f64;
+            let mut good_s = 0u32;
+            let mut has_desec_dual = false;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) != 1 {
+                    continue;
+                }
+                let f = mod_fam(m);
+                let t = mod_tier(m);
+                let flg = mod_flags(m);
+                if (flg & FLG_DESEC) != 0 && f == FAM_DESEC_S {
+                    has_desec_dual = true;
+                    v += 8.0;
+                    good_s += 1;
+                } else if matches!(f, FAM_GOOD_RES_T1 | FAM_GOOD_RES | FAM_GOOD_INT) {
+                    v += if t <= 2 { 6.5 } else { 3.5 };
+                    good_s += 1;
+                } else if f == FAM_GOOD_CHAOS_RES {
+                    v += if t <= 2 { 6.0 } else { 2.0 };
+                    if t <= 2 {
+                        good_s += 1;
+                    }
+                } else if f == FAM_ES_RECHARGE {
+                    v += 2.0;
+                }
+            }
+            if good_s >= 3 {
+                v += 4.0;
+            }
+            if has_desec_dual && good_s >= 2 {
+                v += 3.0;
+            }
+            (v * 0.9, v)
+        }
+        fn label(&self) -> &'static str {
+            "LoathShroudValuator"
+        }
+    }
+
+    let synth_json = r#"{
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family": "Spirit", "tiers": [{"ilvl": 76, "weight": 500, "weight_known": true, "str": "+(57—61) to Spirit"}]},
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(80—91)% increased Energy Shield"}]},
+          {"family": "BaseLocalDefences", "tiers": [{"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(61—73) to maximum Energy Shield"}]}
+        ],
+        "suffix": [
+          {"family": "ReducedAilmentDuration", "tiers": [
+            {"ilvl": 50, "weight": 6000, "weight_known": true, "str": "(50—46)% reduced Duration of Bleeding on You"}
+          ]},
+          {"family": "LifeRegeneration", "tiers": [
+            {"ilvl": 50, "weight": 5000, "weight_known": true, "str": "(29.1—33) Life Regeneration per second"}
+          ]},
+          {"family": "FireResistance", "tiers": [
+            {"ilvl": 72, "weight": 4000, "weight_known": true, "str": "+(41—45)% to Fire Resistance"}
+          ]},
+          {"family": "ColdResistance", "tiers": [
+            {"ilvl": 72, "weight": 4000, "weight_known": true, "str": "+(41—45)% to Cold Resistance"}
+          ]},
+          {"family": "Intelligence", "tiers": [
+            {"ilvl": 72, "weight": 4000, "weight_known": true, "str": "+(31—33) to Intelligence"}
+          ]},
+          {"family": "EnergyShieldRegeneration", "tiers": [
+            {"ilvl": 55, "weight": 2000, "weight_known": true, "str": "(20—23)% increased Energy Shield Recharge Rate"}
+          ]},
+          {"family": "ChaosResistance", "tiers": [
+            {"ilvl": 44, "weight": 750, "weight_known": true, "str": "+(12—15)% to Chaos Resistance"}
+          ]}
+        ],
+        "desecrated_suffix": [
+          {"family": "DualFireChaosResistance", "ilvl": 65, "weight": 1200, "str": "+(13—17)% to Fire and Chaos Resistances"},
+          {"family": "ReducedAilmentDuration", "ilvl": 65, "weight": 4000, "str": "(50—46)% reduced Duration of Bleeding on You"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 65, "name": "Expansive Alloy", "family": "PresenceRadius", "str": "20% increased Presence Area of Effect"}
+        ]
+      }
+    }"#;
+    let synth_db = Poe2Db::load_from_str(synth_json).expect("parse inv_27 synth db");
+
+    const LOATH_SHROUD_S2: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Shroud
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 549 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Queen's\" (Tier: 1) }
++60(57-61) to Spirit
+{ Prefix Modifier \"Indomitable\" (Tier: 3) — Energy Shield }
+89(80-91)% increased Energy Shield
+{ Prefix Modifier \"Dazzling\" (Tier: 4) — Energy Shield }
++71(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of Allaying\" (Tier: 3) — Physical, Ailment }
+50(50-46)% reduced Duration of Bleeding on You
+{ Suffix Modifier \"of Ardour\" (Tier: 2) — Energy Shield }
+23(20-23)% increased Energy Shield Recharge Rate";
+
+    const LOATH_SHROUD_S3: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Shroud
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 549 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Queen's\" (Tier: 1) }
++60(57-61) to Spirit
+{ Prefix Modifier \"Indomitable\" (Tier: 3) — Energy Shield }
+89(80-91)% increased Energy Shield
+{ Prefix Modifier \"Dazzling\" (Tier: 4) — Energy Shield }
++71(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of Allaying\" (Tier: 3) — Physical, Ailment }
+50(50-46)% reduced Duration of Bleeding on You
+{ Suffix Modifier \"of Ardour\" (Tier: 2) — Energy Shield }
+23(20-23)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of Eviction\" (Tier: 4) — Chaos, Resistance }
++13(12-15)% to Chaos Resistance";
+
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Offline exact brick-family blocking check on P3/3 S3/3 Loath Shroud:
+    let parsed_s3 = parse_poe2_item(LOATH_SHROUD_S3, &synth_db).expect("parse Loath Shroud S3");
+    let (st_s3, meta_s3) = state_from_parsed(&parsed_s3);
+    let (body_pools, _) = synth_db.build_mod_pools("Body Armour (INT)", 80);
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st_s3, &meta_s3, &pr, Some(&body_pools), &mut acts);
+    let hide2x_s: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_S).collect();
+    assert_eq!(
+        hide2x_s.len(),
+        3,
+        "Clean P3/3 S3/3 Loath Shroud must emit all 3 C(3,2) HIDE_2X_S pairs, got {}",
+        hide2x_s.len()
+    );
+    let bleed_idx = (0..(st_s3.len as usize))
+        .find(|&i| mod_side(st_s3.mods[i]) == 1 && mod_fam(st_s3.mods[i]) == FAM_DEAD_S)
+        .expect("Bleed Duration suffix index") as i8;
+    let pair_keep_bleed = hide2x_s
+        .iter()
+        .copied()
+        .find(|a| {
+            let i1 = (a.target_idx >> 3) & 7;
+            let i2 = a.target_idx & 7;
+            i1 != bleed_idx && i2 != bleed_idx
+        })
+        .expect("Pair keeping S1 Bleed Dur as brick blocker must be emitted");
+    let pair_veil_bleed = hide2x_s
+        .iter()
+        .copied()
+        .find(|a| {
+            let i1 = (a.target_idx >> 3) & 7;
+            let i2 = a.target_idx & 7;
+            i1 == bleed_idx || i2 == bleed_idx
+        })
+        .expect("Pair veiling S1 Bleed Dur must also be emitted for comparison");
+
+    let mut pbuf = Vec::new();
+    let mut pbuf2 = Vec::new();
+    let mut t_keep = Vec::new();
+    let mut t_veil = Vec::new();
+    transitions(&st_s3, &pair_keep_bleed, &meta_s3, &body_pools, &mut pbuf, &mut pbuf2, &mut t_keep);
+    transitions(&st_s3, &pair_veil_bleed, &meta_s3, &body_pools, &mut pbuf, &mut pbuf2, &mut t_veil);
+    // Measure probability of rolling at least one fractured Dead_S mod during 2x Reveal:
+    // keeping ReducedAilmentDuration (weight 6000) unfractured MUST strictly cut fractured Dead_S brick rate!
+    let frac_dead_prob = |ts: &[(f64, CraftState)]| -> f64 {
+        ts.iter()
+            .filter(|(_, ns)| {
+                (0..(ns.len as usize)).any(|i| {
+                    let m = ns.mods[i];
+                    mod_side(m) == 1
+                        && (mod_flags(m) & poe2_craft_solver::state::FLG_FRAC) != 0
+                        && mod_fam(m) == FAM_DEAD_S
+                })
+            })
+            .map(|(p, _)| *p)
+            .sum()
+    };
+    let p_dead_keep = frac_dead_prob(&t_keep);
+    let p_dead_veil = frac_dead_prob(&t_veil);
+    assert!(
+        p_dead_keep + 0.15 < p_dead_veil,
+        "Keeping ReducedAilmentDuration (6000w) unfractured MUST cut fractured Dead_S brick rate by >15% (keep={:.3}, veil={:.3})",
+        p_dead_keep,
+        p_dead_veil
+    );
+
+    // 2. Full Expectimax on P3/3 S3/3 Loath Shroud: HIDE_2X_S MUST target S1+S2 (keeping S0 Bleed Dur as blocker)!
+    let mut eng = CraftSolverEngine::from_parts(None, synth_db, pr);
+    let rep_s3 = eng
+        .solve_item_with_valuator(LOATH_SHROUD_S3, DEFAULT_SOLVE_DEPTH, &LoathShroudValuator)
+        .expect("solve Loath Shroud S3");
+    let top_s3 = rep_s3.ranked_lines.first().expect("top S3 move");
+    let hide2x_line = rep_s3
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "HIDE_2X_S")
+        .expect("HIDE_2X_S ranked on S3");
+    assert_eq!(
+        hide2x_line.target_slot_id, "S1+S2",
+        "2x Incurable Hide on Loath Shroud S3 MUST target S1+S2 (leaving S0 Bleed Dur as brick blocker), got {} (top={})",
+        hide2x_line.target_slot_id, top_s3.kind
+    );
+    assert_eq!(
+        top_s3.kind, "HIDE_2X_S",
+        "2x Incurable Hide (blocking Bleed Dur -> 5c Cycle) must be #1 on Loath Shroud S3, got {}",
+        top_s3.kind
+    );
+
+    // 3. Full Expectimax on P3/3 S2/3 Loath Shroud: Greater Exalt into S3 MUST beat premature single Incurable Hide!
+    let rep_s2 = eng
+        .solve_item_with_valuator(LOATH_SHROUD_S2, DEFAULT_SOLVE_DEPTH, &LoathShroudValuator)
+        .expect("solve Loath Shroud S2");
+    let exalt_s = rep_s2
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "EXALT_S" && !m.action.contains("Perfect"))
+        .expect("Greater Exalt S3 ranked on S2");
+    let hide_s1 = rep_s2
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "HIDE_S_35")
+        .expect("Incurable Hide S ranked on S2");
+    assert!(
+        exalt_s.ev_d > hide_s1.ev_d,
+        "Greater Exalt S3 ({:.2}d) MUST beat premature single-suffix Incurable Hide ({:.2}d) on P3/3 S2/3 Loath Shroud!",
+        exalt_s.ev_d,
+        hide_s1.ev_d
+    );
+}
+
+/// INVARIANT #28 (Dread Caress `2S` Vaal Gloves `[FRAC/DESEC]` — Surgical 1-Sided Annul Lookahead + 1c Chaos Scrub):
+/// 1. Case A (`P3/3 S1/3 [FRAC/DESEC]` with 0 removable Suffixes): `inner_rare_essence_mask` retains
+///    `Essence of Horror` even when `unfrac_s == 0` at root, and `Orb of Annulment` (100% Prefix-only)
+///    sees `2x Exalt S -> 0-Omen Horror -> Rib -> Unveil`, scoring strictly above `Sell As-Is`!
+/// 2. Case B (`P3/3 S3/3 [FRAC/DESEC]` with 0 strong non-desecrated Prefixes): `Chaos Orb (1c)` IS
+///    emitted and repeatable on fractured `[Desec]` bricks (keeping `[F] +28 Int` locked), strictly
+///    beating `Orb of Annulment (10c)`.
+#[test]
+fn inv_28_surgical_annul_lookahead_and_fractured_desec_chaos_scrub() {
+    use poe2_craft_solver::orbs::is_repeatable_chaos_base;
+    use poe2_craft_solver::solver::{
+        ACT_CHAOS_1C, DEFAULT_SOLVE_DEPTH, SolverPrices, legal_actions_with_pools,
+    };
+    use poe2_craft_solver::state::{
+        CraftState, FAM_FLAT_ES, FAM_HYB_LIFE, FAM_PCT_ES, ItemMeta, LeafValuator, mod_fam,
+        mod_side, mod_tier,
+    };
+
+    struct VaalGlovesHorrorValuator;
+    impl LeafValuator for VaalGlovesHorrorValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let mut has_t1_pct = false;
+            let mut has_flat_es = false;
+            let mut has_hyb = false;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == 0 {
+                    match mod_fam(m) {
+                        FAM_PCT_ES if mod_tier(m) <= 2 => has_t1_pct = true,
+                        FAM_FLAT_ES if mod_tier(m) <= 2 => has_flat_es = true,
+                        FAM_HYB_LIFE => has_hyb = true,
+                        _ => {}
+                    }
+                }
+            }
+            let horror = st.has_horror();
+            let v = if has_t1_pct && has_flat_es && horror {
+                34.0
+            } else if has_t1_pct && has_flat_es {
+                14.0
+            } else if has_t1_pct && has_hyb && horror {
+                6.0
+            } else if has_t1_pct && has_hyb {
+                4.5
+            } else if has_t1_pct {
+                3.2
+            } else if has_flat_es && horror {
+                12.0
+            } else if has_flat_es {
+                5.5
+            } else {
+                1.5
+            };
+            (v * 0.9, v)
+        }
+        fn label(&self) -> &'static str {
+            "VaalGlovesHorrorValuator"
+        }
+    }
+
+    let synth_json = r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 75, "weight": 1500, "weight_known": true, "str": "(92—100)% increased Energy Shield"}]},
+          {"family": "BaseLocalDefences", "tiers": [{"ilvl": 75, "weight": 1500, "weight_known": true, "str": "+(48—60) to maximum Energy Shield"}]},
+          {"family": "BaseLocalDefencesAndLife", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(33—38)% increased Energy Shield+(33—41) to maximum Life"}]},
+          {"family": "IncreasedLife", "tiers": [{"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(80—99) to maximum Life"}]},
+          {"family": "IncreasedMana", "tiers": [{"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(80—89) to maximum Mana"}]}
+        ],
+        "suffix": [
+          {"family": "Intelligence", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(28—30) to Intelligence"}]},
+          {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(36—40)% to Fire Resistance"}]},
+          {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(36—40)% to Cold Resistance"}]},
+          {"family": "Dexterity", "tiers": [{"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(25—27) to Dexterity"}]},
+          {"family": "LifeLeech", "tiers": [{"ilvl": 50, "weight": 2000, "weight_known": true, "str": "Leech (9—9.9)% of Physical Attack Damage as Life"}]}
+        ],
+        "desecrated_prefix": [
+          {"family": "BaseLocalDefences", "ilvl": 65, "weight": 1500, "str": "+(48—60) to maximum Energy Shield"},
+          {"family": "IncreasedLife", "ilvl": 65, "weight": 2000, "str": "+(80—99) to maximum Life"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SocketedAugmentEffect", "str": "60% increased effect of Socketed Augment Items"},
+          {"gen": "prefix", "ilvl": 65, "name": "Prismatic Alloy", "family": "AddedEleDmg", "str": "Adds (10—15) to (20—25) Fire damage to Attacks"},
+          {"gen": "prefix", "ilvl": 65, "name": "Adaptive Alloy", "family": "AddedColdDmg", "str": "Adds (10—15) to (20—25) Cold damage to Attacks"},
+          {"gen": "prefix", "ilvl": 65, "name": "Runic Alloy", "family": "AddedLightDmg", "str": "Adds (1—5) to (30—35) Lightning damage to Attacks"},
+          {"gen": "prefix", "ilvl": 65, "name": "Expansive Alloy", "family": "AddedPhysDmg", "str": "Adds (8—12) to (16—20) Physical damage to Attacks"},
+          {"gen": "prefix", "ilvl": 65, "name": "Protective Alloy", "family": "IncreasedLife", "str": "+(70—80) to maximum Life"}
+        ]
+      }
+    }"#;
+    let synth_db = Poe2Db::load_from_str(synth_json).expect("parse inv_28 synth db");
+
+    const DREAD_CARESS_A: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Dread Caress
+Vaal Gloves
+--------
+Quality: +2% (augmented)
+Energy Shield: 120 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+94(92-100)% increased Energy Shield
+{ Prefix Modifier \"Robust\" (Tier: 4) — Life }
++91(80-99) to maximum Life
+{ Desecrated Prefix Modifier \"Exarch's\" (Tier: 2) — Life, Energy Shield }
+37(33-38)% increased Energy Shield
++33(33-41) to maximum Life
+{ Fractured Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++28(28-30) to Intelligence
+--------
+Fractured Item";
+
+    const DREAD_CARESS_B: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Dread Caress
+Vaal Gloves
+--------
+Quality: +2% (augmented)
+Energy Shield: 71 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Robust\" (Tier: 4) — Life }
++91(80-99) to maximum Life
+{ Desecrated Prefix Modifier \"Exarch's\" (Tier: 2) — Life, Energy Shield }
+37(33-38)% increased Energy Shield
++33(33-41) to maximum Life
+{ Prefix Modifier \"Opalescent\" (Tier: 3) — Mana }
++80(80-89) to maximum Mana
+{ Fractured Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++28(28-30) to Intelligence
+{ Suffix Modifier \"of the Leopard\" (Tier: 4) — Attribute }
++25(25-27) to Dexterity
+{ Suffix Modifier \"of the Vampire\" (Tier: 1) — Life, Physical, Attack }
+Leech 9.54(9-9.9)% of Physical Attack Damage as Life
+--------
+Fractured Item";
+
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(None, synth_db.clone(), pr.clone());
+
+    // Case A: 100% Prefix-only Annul on P3/3 S1/3 [FRAC/DESEC] must see Horror + Rib upside and beat Sell!
+    let rep_a = eng
+        .solve_item_with_valuator(DREAD_CARESS_A, DEFAULT_SOLVE_DEPTH, &VaalGlovesHorrorValuator)
+        .expect("solve Dread Caress A");
+    let annul_a = rep_a
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "ANNUL")
+        .expect("ANNUL must be ranked on Dread Caress A");
+    let sell_a = rep_a
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "STOP")
+        .expect("STOP must be ranked on Dread Caress A");
+    assert!(
+        annul_a.ev_d > sell_a.ev_d + 1.0,
+        "100% Prefix-only Orb of Annulment ({:.2}d) must see 2x Exalt -> Horror -> Rib continuation and beat Sell ({:.2}d)!",
+        annul_a.ev_d,
+        sell_a.ev_d
+    );
+
+    // Case B: Fractured 6-mod [Desec] brick with 0 strong non-desecrated Prefixes MUST emit repeatable Chaos Orb (1c) and beat Annul!
+    let parsed_b = parse_poe2_item(DREAD_CARESS_B, &synth_db).expect("parse Dread Caress B");
+    let (st_b, meta_b) = state_from_parsed(&parsed_b);
+    let (gloves_pools, _) = synth_db.build_mod_pools("Gloves (INT)", 82);
+    let mut acts_b = Vec::new();
+    legal_actions_with_pools(&st_b, &meta_b, &pr, Some(&gloves_pools), &mut acts_b);
+    assert!(
+        acts_b.iter().any(|a| a.kind == ACT_CHAOS_1C && a.target_idx == -1),
+        "Fractured 6-mod [Desec] brick MUST emit Regular Chaos Orb (1c)!"
+    );
+    assert!(
+        is_repeatable_chaos_base(&st_b, &meta_b),
+        "Fractured 6-mod [Desec] brick with 0 strong non-desecrated prefixes MUST be a repeatable Chaos base!"
+    );
+    let rep_b = eng
+        .solve_item_with_valuator(DREAD_CARESS_B, DEFAULT_SOLVE_DEPTH, &VaalGlovesHorrorValuator)
+        .expect("solve Dread Caress B");
+    let top_b = rep_b.ranked_lines.first().expect("top move B");
+    let annul_b = rep_b
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "ANNUL")
+        .expect("ANNUL ranked on B");
+    assert_eq!(
+        top_b.kind, "CHAOS_1C",
+        "Chaos Orb (1c) MUST be #1 on fractured [Desec] brick Dread Caress B, got {} ({:.2}d)",
+        top_b.kind, top_b.ev_d
+    );
+    assert!(
+        top_b.ev_d > annul_b.ev_d,
+        "Chaos Orb (1c) ({:.2}d) MUST strictly beat Orb of Annulment ({:.2}d) on Dread Caress B!",
+        top_b.ev_d,
+        annul_b.ev_d
+    );
+}
+
+/// INVARIANT #29 (Victory Grasp `2S` Gloves `2`-Fractured Prefixes — Post-Cycle Horror Finisher Before Premature Horror):
+/// 1. On `2S` Gloves with `P1+P2` Fractured, `P3 = T6 32% ES`, `S1-S3` full unfractured, `0` Crafted mods:
+///    `ESSENCE_DESEC_CYCLE_P` (`Prismatic Alloy + Sinistral Necromancy + Preserved Rib`) MUST value each
+///    kept Prefix hit WITH the guaranteed `0-Omen Essence of Horror` finisher afterward and strictly crush
+///    premature `Essence of Horror` (which would burn the `1/1 Crafted` cap and block the Prefix loop!).
+/// 2. Once `P3` ALREADY has `T1 96% ES`, `ESSENCE_DESEC_CYCLE_P` MUST NOT recommend cycling away `T1 96% ES`;
+///    `Essence of Horror` wins cleanly instead!
+#[test]
+fn inv_29_prefix_cycle_post_horror_finisher_before_premature_horror() {
+    use poe2_craft_solver::solver::{DEFAULT_SOLVE_DEPTH, SolverPrices};
+    use poe2_craft_solver::state::{
+        CraftState, FAM_FLAT_ES, FAM_PCT_ES, ItemMeta, LeafValuator, mod_fam, mod_side, mod_tier,
+    };
+
+    struct VictoryGraspValuator;
+    impl LeafValuator for VictoryGraspValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let mut has_flat = false;
+            let mut has_t1_pct = false;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) == 0 {
+                    match mod_fam(m) {
+                        FAM_FLAT_ES if mod_tier(m) <= 2 => has_flat = true,
+                        FAM_PCT_ES if mod_tier(m) <= 2 => has_t1_pct = true,
+                        _ => {}
+                    }
+                }
+            }
+            let horror = st.has_horror();
+            let v = if has_flat && has_t1_pct && horror {
+                32.0
+            } else if has_flat && has_t1_pct {
+                10.0
+            } else if has_flat && horror {
+                7.5
+            } else if has_flat {
+                5.5
+            } else {
+                2.0
+            };
+            (v * 0.9, v)
+        }
+        fn label(&self) -> &'static str {
+            "VictoryGraspValuator"
+        }
+    }
+
+    let synth_json = r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family": "DefencesPercent", "tiers": [
+            {"ilvl": 75, "weight": 2000, "weight_known": true, "str": "(92—100)% increased Energy Shield"},
+            {"ilvl": 20, "weight": 1000, "weight_known": true, "str": "(27—42)% increased Energy Shield"}
+          ]},
+          {"family": "BaseLocalDefences", "tiers": [{"ilvl": 75, "weight": 1500, "weight_known": true, "str": "+(48—60) to maximum Energy Shield"}]},
+          {"family": "LocalAddedPhysicalDamage", "tiers": [{"ilvl": 45, "weight": 1500, "weight_known": true, "str": "Adds (7—11) to (14—20) Physical Damage to Attacks"}]},
+          {"family": "IncreasedLife", "tiers": [{"ilvl": 44, "weight": 3000, "weight_known": true, "str": "+(80—99) to maximum Life"}]},
+          {"family": "IncreasedMana", "tiers": [{"ilvl": 44, "weight": 3000, "weight_known": true, "str": "+(80—89) to maximum Mana"}]},
+          {"family": "LocalAddedFireDamage", "tiers": [{"ilvl": 45, "weight": 2500, "weight_known": true, "str": "Adds (10—15) to (20—25) Fire damage to Attacks"}]},
+          {"family": "LocalAddedColdDamage", "tiers": [{"ilvl": 45, "weight": 2500, "weight_known": true, "str": "Adds (10—15) to (20—25) Cold damage to Attacks"}]},
+          {"family": "LocalAddedLightningDamage", "tiers": [{"ilvl": 45, "weight": 2500, "weight_known": true, "str": "Adds (1—5) to (30—35) Lightning damage to Attacks"}]},
+          {"family": "IncreasedAccuracy", "tiers": [{"ilvl": 45, "weight": 2500, "weight_known": true, "str": "+(200—250) to Accuracy Rating"}]}
+        ],
+        "suffix": [
+          {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(41—45)% to Fire Resistance"}]},
+          {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(41—45)% to Cold Resistance"}]},
+          {"family": "Intelligence", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(28—30) to Intelligence"}]}
+        ],
+        "desecrated_prefix": [
+          {"family": "DefencesPercent", "ilvl": 65, "weight": 2000, "str": "(92—100)% increased Energy Shield"},
+          {"family": "IncreasedLife", "ilvl": 65, "weight": 4000, "str": "+(80—99) to maximum Life"},
+          {"family": "IncreasedMana", "ilvl": 65, "weight": 4000, "str": "+(80—89) to maximum Mana"},
+          {"family": "IncreasedAccuracy", "ilvl": 65, "weight": 4000, "str": "+(200—250) to Accuracy Rating"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SocketedAugmentEffect", "str": "60% increased effect of Socketed Augment Items"},
+          {"gen": "prefix", "ilvl": 65, "name": "Prismatic Alloy", "family": "ElementalAilmentEffect", "str": "(15—20)% increased Magnitude of Elemental Ailments you inflict"}
+        ]
+      }
+    }"#;
+    let synth_db = Poe2Db::load_from_str(synth_json).expect("parse inv_29 synth db");
+
+    const VICTORY_GRASP_UNFINISHED: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Victory Grasp
+Opulent Gloves
+--------
+Energy Shield: 128 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Razor-sharp\" (Tier: 3) — Damage, Physical, Attack }
+Adds 8(7-11) to 17(14-20) Physical Damage to Attacks
+{ Fractured Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }
++49(48-60) to maximum Energy Shield
+{ Prefix Modifier \"Strong-Willed\" (Tier: 6) — Energy Shield }
+32(27-42)% increased Energy Shield
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++44(41-45)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++29(28-30) to Intelligence
+--------
+Fractured Item";
+
+    const VICTORY_GRASP_FINISHED_P3: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Victory Grasp
+Opulent Gloves
+--------
+Energy Shield: 240 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Razor-sharp\" (Tier: 3) — Damage, Physical, Attack }
+Adds 8(7-11) to 17(14-20) Physical Damage to Attacks
+{ Fractured Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }
++49(48-60) to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+96(92-100)% increased Energy Shield
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++44(41-45)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++29(28-30) to Intelligence
+--------
+Fractured Item";
+
+    let mut eng = CraftSolverEngine::from_parts(None, synth_db, SolverPrices::test_fixture());
+
+    // 1. Unfinished P3 (T6 32% ES): ESSENCE_DESEC_CYCLE_P MUST be #1 and crush premature Essence of Horror!
+    let rep_unfin = eng
+        .solve_item_with_valuator(VICTORY_GRASP_UNFINISHED, DEFAULT_SOLVE_DEPTH, &VictoryGraspValuator)
+        .expect("solve unfinished Victory Grasp");
+    let top_unfin = rep_unfin.ranked_lines.first().expect("top unfinished");
+    let horror_unfin = rep_unfin
+        .ranked_lines
+        .iter()
+        .find(|m| m.action.contains("Essence of Horror"))
+        .expect("Essence of Horror ranked on unfinished Victory Grasp");
+    let dbg_unfin: Vec<String> = rep_unfin
+        .ranked_lines
+        .iter()
+        .map(|m| format!("{} | {} | ev={:.2}d cost={:.2}d", m.kind, m.action, m.ev_d, m.cost_d))
+        .collect();
+    assert_eq!(
+        top_unfin.kind,
+        "ESSENCE_DESEC_CYCLE_P",
+        "Prefix Essence-Desecration Cycle MUST be #1 before premature Essence of Horror, got {} ({:.2}d)\nlines:\n{}",
+        top_unfin.kind,
+        top_unfin.ev_d,
+        dbg_unfin.join("\n")
+    );
+    assert!(
+        top_unfin.ev_d > horror_unfin.ev_d + 8.0,
+        "Prefix Cycle with post-Horror finisher ({:.2}d) must crush premature Essence of Horror ({:.2}d)!",
+        top_unfin.ev_d,
+        horror_unfin.ev_d
+    );
+
+    // 2. Already-finished P3 (T1 96% ES): MUST NOT cycle away T1 96% ES; Essence of Horror wins!
+    let rep_fin = eng
+        .solve_item_with_valuator(VICTORY_GRASP_FINISHED_P3, DEFAULT_SOLVE_DEPTH, &VictoryGraspValuator)
+        .expect("solve finished P3 Victory Grasp");
+    let top_fin = rep_fin.ranked_lines.first().expect("top finished");
+    assert!(
+        top_fin.action.contains("Essence of Horror"),
+        "Once P3 already has T1 96% ES, Essence of Horror MUST be #1 (never cycling away T1 %ES), got {} ({:.2}d)",
+        top_fin.action,
+        top_fin.ev_d
+    );
+    assert!(
+        !rep_fin
+            .ranked_lines
+            .iter()
+            .any(|m| m.kind == "ESSENCE_DESEC_CYCLE_P"),
+        "Already-finished T1 96% ES P3 must NOT emit a pointless ESSENCE_DESEC_CYCLE_P!"
     );
 }

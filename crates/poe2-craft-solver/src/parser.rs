@@ -3972,6 +3972,13 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
 
     let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
+    let mut root_mod_fam_hashes = [(0u64, 0u64); 6];
+    for (idx, (&p_tok, m)) in packed.iter().zip(it.mods.iter().take(kept)).enumerate().take(6) {
+        let h = crate::state::fnv1a_lower_hash(&m.family);
+        if h != 0 {
+            root_mod_fam_hashes[idx] = (p_tok, h);
+        }
+    }
     let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
         "normal" => RARITY_NORMAL,
         "magic" => RARITY_MAGIC,
@@ -4150,6 +4157,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         } else {
             0
         },
+        root_mod_fam_hashes,
     };
     (state, meta)
 }

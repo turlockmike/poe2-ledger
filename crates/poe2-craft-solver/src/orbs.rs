@@ -639,10 +639,11 @@ fn roll_one_mod_raw_into(
     match side {
         SideFilter::Prefix => {
             let blk = base.prefix_blocked_mask();
+            let (bg, bgn) = pools.blocked_group_ids(base, meta, 0);
             if catalyst_bit != 0 {
-                pools.prefix_outcomes_catalysed(min_ilvl, blk, catalyst_bit, pbuf);
+                pools.prefix_outcomes_catalysed_with_groups(min_ilvl, blk, &bg[..bgn], catalyst_bit, pbuf);
             } else {
-                pools.prefix_outcomes(min_ilvl, blk, fractured, pbuf);
+                pools.prefix_outcomes_with_groups(min_ilvl, blk, &bg[..bgn], fractured, pbuf);
             }
             for &(pr, tok) in pbuf.iter() {
                 push_one(out, prob_scale * pr, base.with_added(tok), dedup_linear);
@@ -650,10 +651,11 @@ fn roll_one_mod_raw_into(
         }
         SideFilter::Suffix => {
             let sblk = base.suffix_blocked_mask();
+            let (sbg, sbgn) = pools.blocked_group_ids(base, meta, 1);
             if catalyst_bit != 0 {
-                pools.suffix_outcomes_catalysed(min_ilvl, sblk, catalyst_bit, pbuf);
+                pools.suffix_outcomes_catalysed_with_groups(min_ilvl, sblk, &sbg[..sbgn], catalyst_bit, pbuf);
             } else {
-                pools.suffix_outcomes(min_ilvl, sblk, fractured, pbuf);
+                pools.suffix_outcomes_with_groups(min_ilvl, sblk, &sbg[..sbgn], fractured, pbuf);
             }
             for &(pr, tok) in pbuf.iter() {
                 push_one(out, prob_scale * pr, base.with_added(tok), dedup_linear);
@@ -665,23 +667,25 @@ fn roll_one_mod_raw_into(
             let s_open = os > 0;
             let blk = base.prefix_blocked_mask();
             let sblk = base.suffix_blocked_mask();
+            let (pbg, pbgn) = pools.blocked_group_ids(base, meta, 0);
+            let (sbg, sbgn) = pools.blocked_group_ids(base, meta, 1);
             if p_open {
-                pools.prefix_outcomes(min_ilvl, blk, fractured, pbuf);
+                pools.prefix_outcomes_with_groups(min_ilvl, blk, &pbg[..pbgn], fractured, pbuf);
             } else {
                 pbuf.clear();
             }
             if s_open {
-                pools.suffix_outcomes(min_ilvl, sblk, fractured, pbuf2);
+                pools.suffix_outcomes_with_groups(min_ilvl, sblk, &sbg[..sbgn], fractured, pbuf2);
             } else {
                 pbuf2.clear();
             }
             let p_w = if p_open && !pbuf.is_empty() {
-                pools.unblocked_prefix_weight(min_ilvl, blk)
+                pools.unblocked_prefix_weight_with_groups(min_ilvl, blk, &pbg[..pbgn])
             } else {
                 0.0
             };
             let s_w = if s_open && !pbuf2.is_empty() {
-                pools.unblocked_suffix_weight(min_ilvl, sblk)
+                pools.unblocked_suffix_weight_with_groups(min_ilvl, sblk, &sbg[..sbgn])
             } else {
                 0.0
             };
@@ -1012,11 +1016,11 @@ pub fn apply_orb_op(
                     st_veiled = st_veiled.with_added(st.mods[i]);
                 }
             }
-            apply_forgemark_reveal(&st_veiled, cat, pools, &caps, true, pbuf, out);
+            apply_forgemark_reveal(&st_veiled, meta, cat, pools, &caps, true, pbuf, out);
         }
 
         OrbOp::RevealForgemarks => {
-            apply_forgemark_reveal(st, cat, pools, &caps, false, pbuf, out);
+            apply_forgemark_reveal(st, meta, cat, pools, &caps, false, pbuf, out);
         }
 
         // ONE unified Desecration transition handles Preserved/Ancient/Gnawed + Prefix/Suffix + Abyssal Lords!
@@ -1242,8 +1246,10 @@ fn apply_alchemy(
     prune_states_top_k(out, 24);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_forgemark_reveal(
     st: &CraftState,
+    meta: &ItemMeta,
     cat: u8,
     pools: &ModPools,
     caps: &SlotCapabilities,
@@ -1301,9 +1307,11 @@ fn apply_forgemark_reveal(
             let is_suffix = mod_side(vm) == 1;
             for &(p0, s0) in &cur {
                 if is_suffix {
-                    pools.suffix_outcomes(mi, s0.suffix_blocked_mask(), true, pbuf);
+                    let (sbg, sbgn) = pools.blocked_group_ids(&s0, meta, 1);
+                    pools.suffix_outcomes_with_groups(mi, s0.suffix_blocked_mask(), &sbg[..sbgn], true, pbuf);
                 } else {
-                    pools.prefix_outcomes(mi, s0.prefix_blocked_mask(), true, pbuf);
+                    let (pbg, pbgn) = pools.blocked_group_ids(&s0, meta, 0);
+                    pools.prefix_outcomes_with_groups(mi, s0.prefix_blocked_mask(), &pbg[..pbgn], true, pbuf);
                 }
                 for &(dp, tok) in pbuf.iter() {
                     add_trans(&mut nxt, p0 * dp, s0.with_added(tok));
@@ -1312,11 +1320,11 @@ fn apply_forgemark_reveal(
         }
         if fm_cnt == 2 {
             let cap = if exact_two_mod {
-                if step == 0 { 40 } else { 180 }
+                if step == 0 { 24 } else { 48 }
             } else if step == 0 {
-                24
+                18
             } else {
-                48
+                36
             };
             prune_states_top_k(&mut nxt, cap);
         } else if fm_cnt >= 3 {
@@ -2371,22 +2379,6 @@ fn emit_forgemarks(
         -1
     };
 
-    let fam_pool_weight = |side_u: usize, fam: u8| -> f64 {
-        let Some(p) = pools else {
-            return 0.0;
-        };
-        let slice = if side_u == 0 {
-            p.prefix_slice(35)
-        } else {
-            p.suffix_slice(35)
-        };
-        slice
-            .iter()
-            .filter(|e| mod_fam(e.mod_u64) == fam)
-            .map(|e| e.weight)
-            .sum()
-    };
-
     let side_acts = [
         (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
         (1usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_HIDE_2X_S),
@@ -2409,48 +2401,32 @@ fn emit_forgemarks(
         {
             out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
         }
-        let pair_a: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
-            Some((side_cands[s][0].4, side_cands[s][1].4))
-        } else if cycle_setup_ok {
-            Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
-        } else {
-            None
-        };
-        let pair_b: Option<(i8, i8)> = if cycle_setup_ok && pools.is_some() {
-            let mut best_blk_pos: Option<usize> = None;
-            let mut best_blk_w = 0.0f64;
-            for (pos, cand) in non_chase_all[s].iter().enumerate() {
-                let m = st.mods[cand.4 as usize];
-                let mfam = mod_fam(m);
-                let single_st = CraftState::from_slice(&[m]);
-                let blk_mask = if s == 0 {
-                    single_st.prefix_blocked_mask()
-                } else {
-                    single_st.suffix_blocked_mask()
-                };
-                if (blk_mask & (1u64 << mfam)) == 0 {
-                    continue;
-                }
-                let w = fam_pool_weight(s, mfam);
-                if w > best_blk_w {
-                    best_blk_w = w;
-                    best_blk_pos = Some(pos);
+        // Stacked 2x Forgemark before Single Reveal (Pure Expectimax — Zero Heuristics!):
+        // - When `cycle_setup_ok` (`3/3` non-chase mods, cycle scrubber available, clean opposite side),
+        //   emit ALL 3 distinct pairs (`C(3,2) = 3`) so Expectimax evaluates every keeper vs brick-blocker
+        //   trade-off using exact `poe2db` blocked-family pool math (e.g., leaving high-weight
+        //   `ReducedAilmentDuration` / `LifeRegeneration` / `IncreasedMana` unfractured to block bricks
+        //   during Reveal, then scrubbing it with the 5c Cycle).
+        // - Otherwise, if `>= 2` weak/dead candidates exist (`side_cands[s]`), emit the Keeper Pair
+        //   targeting the 2 deadest mods while protecting T1/T2 keepers and chase mods at 0% risk.
+        let mut pairs: [(i8, i8); 3] = [(-1, -1); 3];
+        let mut pair_cnt = 0usize;
+        if cycle_setup_ok {
+            let m0 = non_chase_all[s][0].4;
+            let m1 = non_chase_all[s][1].4;
+            let m2 = non_chase_all[s][2].4;
+            for (a, b) in [(m0, m1), (m0, m2), (m1, m2)] {
+                let norm = (a.min(b), a.max(b));
+                if !pairs[..pair_cnt].contains(&norm) {
+                    pairs[pair_cnt] = norm;
+                    pair_cnt += 1;
                 }
             }
-            best_blk_pos.and_then(|blk_pos| {
-                let others: Vec<i8> = non_chase_all[s]
-                    .iter()
-                    .enumerate()
-                    .filter(|&(pos, _)| pos != blk_pos)
-                    .map(|(_, c)| c.4)
-                    .collect();
-                (others.len() >= 2).then_some((others[0], others[1]))
-            })
-        } else {
-            None
-        };
-        let norm_pair = |(a, b): (i8, i8)| (a.min(b), a.max(b));
-        let distinct_pair_b = pair_b.filter(|&pb| pair_a.is_none_or(|pa| norm_pair(pa) != norm_pair(pb)));
+        } else if !has_any_fm_veil && side_cands[s].len() >= 2 {
+            let (a, b) = (side_cands[s][0].4, side_cands[s][1].4);
+            pairs[0] = (a.min(b), a.max(b));
+            pair_cnt = 1;
+        }
 
         if (cat == CAT_JEWEL || meta.ilvl >= 35)
             && let Some(c35) = pr.price_chaos(fm35_nm)
@@ -2458,24 +2434,7 @@ fn emit_forgemarks(
             if tidx >= 0 {
                 out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
             }
-            // Stacked 2x Forgemark before Single Reveal (Pure Expectimax — Zero Heuristics!):
-            // Identify BOTH candidate pairs on side `s` and emit BOTH when distinct so Expectimax
-            // evaluates both exact continuation trees (including pool-blocking & Essence-Desec Cycle):
-            // - Pair A (Standard Keeper Pair): target the 2 lowest-value/deadest mods on side `s`,
-            //   keeping the highest-value mod (e.g. `T1 Cold` on Crossbow or a strong `T1/T2` keeper).
-            // - Pair B (Cycle-Blocker Pair): when `cycle_setup_ok` (`3/3` non-chase mods, cycle scrubber
-            //   available, clean opposite side) and a non-chase mod on side `s` genuinely blocks pool
-            //   weight during Reveal (e.g. `IncreasedMana` on Focus/Helmet/Boots, `IncreasedLife` on Body),
-            //   keep that highest-weight pool-blocker un-veiled as slot #3 and target the other 2 mods.
-            if let Some((idx1, idx2)) = pair_a {
-                out.push(Action {
-                    kind: k2x,
-                    grade_perfect: false,
-                    target_idx: (idx1 << 3) | idx2,
-                    cost_d: (2.0 * c35) / cpd,
-                });
-            }
-            if let Some((idx1, idx2)) = distinct_pair_b {
+            for &(idx1, idx2) in &pairs[..pair_cnt] {
                 out.push(Action {
                     kind: k2x,
                     grade_perfect: false,
@@ -2969,9 +2928,34 @@ fn emit_chaos_and_omens(
                     && (!mod_is_good_for_slot(m, meta.slot_id)
                         || (!is_chase_family(mod_fam(m)) && mod_tier(m) >= 2))
             });
+            let strong_non_desec_cnt = u_idxs
+                .iter()
+                .take(unfrac_cnt)
+                .filter(|&&i| {
+                    let m = st.mods[i];
+                    let mt = mod_tier(m);
+                    (mod_flags(m) & (FLG_FM_VEILED | FLG_DESEC | FLG_VEILED)) == 0
+                        && mod_is_good_for_slot(m, meta.slot_id)
+                        && mt > 0
+                        && mt <= 2
+                })
+                .count();
+            let has_strong_non_desec_prefix_or_chase = u_idxs.iter().take(unfrac_cnt).any(|&i| {
+                let m = st.mods[i];
+                let mt = mod_tier(m);
+                (mod_flags(m) & (FLG_FM_VEILED | FLG_DESEC | FLG_VEILED)) == 0
+                    && mod_is_good_for_slot(m, meta.slot_id)
+                    && mt > 0
+                    && mt <= 2
+                    && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
+            });
             let allow_chaos = unfrac_cnt == 1
-                || (!fractured && has_scrubbable_desec && strong_unfrac_cnt <= 2)
-                || (!has_strong_unfrac && (st.len <= 2 || !fractured || unfrac_cnt <= 3));
+                || (has_scrubbable_desec
+                    && ((!fractured && strong_unfrac_cnt <= 2)
+                        || (fractured
+                            && !has_strong_non_desec_prefix_or_chase
+                            && strong_non_desec_cnt <= 1)))
+                || !has_strong_unfrac;
             if allow_chaos && let Some(ch_c) = pr.price_chaos("Chaos Orb") {
                 out.push(Action { kind: ACT_CHAOS_1C, grade_perfect: false, target_idx: -1, cost_d: ch_c / cpd });
             }
@@ -3058,22 +3042,29 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
     }
     // Case B: Any item (Fractured or Clean) with 0 strong prefix/chase unfractured mods and < 2
     // strong unfractured mods -> misses remain equivalent brick bases with the same anchor!
+    // On fractured items, a non-chase T2+ Desecrated mod is itself scrubbable filler rather than a keeper.
+    let is_unfrac_keeper = |m: u64| -> bool {
+        let mt = mod_tier(m);
+        if !mod_is_good_for_slot(m, meta.slot_id) || mt == 0 || mt > 2 {
+            return false;
+        }
+        if fractured
+            && (mod_flags(m) & FLG_DESEC) != 0
+            && !is_chase_family(mod_fam(m))
+            && mt >= 2
+        {
+            return false;
+        }
+        true
+    };
     let strong_unfrac_cnt = u_idxs
         .iter()
         .take(unfrac_cnt)
-        .filter(|&&i| {
-            let m = root.mods[i];
-            let mt = mod_tier(m);
-            mod_is_good_for_slot(m, meta.slot_id) && mt > 0 && mt <= 2
-        })
+        .filter(|&&i| is_unfrac_keeper(root.mods[i]))
         .count();
     let has_strong_prefix_or_chase = u_idxs.iter().take(unfrac_cnt).any(|&i| {
         let m = root.mods[i];
-        let mt = mod_tier(m);
-        mod_is_good_for_slot(m, meta.slot_id)
-            && mt > 0
-            && mt <= 2
-            && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
+        is_unfrac_keeper(m) && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
     });
     !(has_strong_prefix_or_chase || strong_unfrac_cnt >= 2)
 }
