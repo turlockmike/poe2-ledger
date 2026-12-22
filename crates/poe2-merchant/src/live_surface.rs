@@ -95,6 +95,8 @@ const STAT_COLD_SPELL_LVL_EXP: &str = "explicit.stat_2254480358";
 const STAT_PHYS_SPELL_LVL_EXP: &str = "explicit.stat_1600707273";
 const STAT_CAST_SPEED_EXP: &str = "explicit.stat_2891184298";
 const STAT_MINION_SPEED_EXP: &str = "explicit.stat_3091578504";
+const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
+const STAT_ALLY_ATK_SPEED_EXP: &str = "explicit.stat_1998951374";
 const STAT_MINION_CRIT_CHANCE_EXP: &str = "explicit.stat_491450213";
 const STAT_MINION_CRIT_DMG_EXP: &str = "explicit.stat_1854213750";
 const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
@@ -573,8 +575,8 @@ fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
         f().min_es(360).group(minion()).build("f_m1_es360", 30),
         f().min_es(200).stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1)).build("f_s1_es200", 20),
         f().min_es(340).stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1)).build("f_s1_es340", 20),
-        f().min_es(240).group(noskill()).build("f_es240_noskill", 20),
         f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
+        f().min_es(490).group(noskill()).build("f_es490_noskill", 20),
     ]
 }
 
@@ -821,14 +823,21 @@ fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    // Sceptres roll `#% increased Spirit` (explicit.stat_3984865854) and
+    // `Allies in your Presence have #% increased Attack Speed` (explicit.stat_1998951374) —
+    // NOT Jewel-only `Minions have #% increased Attack and Cast Speed`!
     vec![
         sc().group(m4())
-            .stat_range(STAT_MINION_SPEED_EXP, Some(15), None)
-            .build("sc_m4_speed", 20),
-        sc().group(m4()).build("sc_m4_all", 25),
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(15), None)
+            .build("sc_m4_spirit_ally", 25),
+        sc().group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_m4_spirit", 25),
+        sc().group(m4()).build("sc_m4_all", 20),
         sc().stat_range(STAT_MINION_LVL_EXP, Some(3), Some(3))
-            .build("sc_m3_all", 20),
-        sc().min_ilvl(78).unfractured().build("sc_i78_base", 20),
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_m3_spirit", 20),
     ]
 }
 
@@ -2433,14 +2442,19 @@ pub fn warm_slot_surface(
             let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
             if status == 429 {
                 let ra_secs = ra_opt.unwrap_or(10).max(1);
+                let rl_rules = resp
+                    .headers()
+                    .get("x-rate-limit-rules")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("-");
                 let rl_st = resp
                     .headers()
                     .get("x-rate-limit-ip-state")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("-");
                 eprintln!(
-                    "[live_surface] 429 on search '{}' (Retry-After={}s, ip-state={})",
-                    spec.tag, ra_secs, rl_st
+                    "[live_surface] 429 on search '{}' (Retry-After={}s, rules={}, ip-state={})",
+                    spec.tag, ra_secs, rl_rules, rl_st
                 );
                 if ra_secs <= 15 && attempt == 0 {
                     record_pace(&rl_path, ra_secs * 1000, None);
@@ -2526,14 +2540,19 @@ pub fn warm_slot_surface(
                     let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
                     if f_status == 429 {
                         let ra_secs = ra_opt.unwrap_or(10).max(1);
+                        let rl_rules = resp
+                            .headers()
+                            .get("x-rate-limit-rules")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("-");
                         let rl_st = resp
                             .headers()
                             .get("x-rate-limit-ip-state")
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("-");
                         eprintln!(
-                            "[live_surface] 429 on fetch '{}' (Retry-After={}s, ip-state={})",
-                            spec.tag, ra_secs, rl_st
+                            "[live_surface] 429 on fetch '{}' (Retry-After={}s, rules={}, ip-state={})",
+                            spec.tag, ra_secs, rl_rules, rl_st
                         );
                         if ra_secs <= 15 && attempt == 0 {
                             record_pace(&rl_path, ra_secs * 1000, None);
@@ -3462,9 +3481,16 @@ impl LiveSurfaceValuator {
                     SLOT_FOCUS => 160.0,
                     SLOT_HELMET => 220.0,
                     SLOT_BODY => 750.0,
-                    SLOT_AMULET => 0.0,
+                    SLOT_AMULET
+                    | SLOT_RING
+                    | SLOT_BELT
+                    | SLOT_WAND
+                    | SLOT_QUIVER
+                    | SLOT_JEWEL => 0.0,
+                    SLOT_SCEPTRE => 100.0,
                     SLOT_TWO_HAND_SWORD => 450.0,
-                    SLOT_CROSSBOW => 350.0,
+                    SLOT_QUARTERSTAFF => 400.0,
+                    SLOT_CROSSBOW | SLOT_BOW => 350.0,
                     _ => 150.0,
                 };
                 stratum_min_es.insert(*key, pts[lo_idx].proj_es.max(floor_anchor));
@@ -4001,11 +4027,14 @@ impl LiveSurfaceValuator {
         }
 
         let proj_es = match meta.slot_id {
-            SLOT_AMULET | SLOT_SCEPTRE => spirit.max(if meta.slot_id == SLOT_SCEPTRE {
-                meta.actual_es.max(100.0)
-            } else {
-                0.0
-            }),
+            SLOT_AMULET => spirit,
+            SLOT_SCEPTRE => {
+                // On Sceptres, FAM_GOOD_SPIRIT stores `#% increased Spirit` (e.g. 60% -> 160+ Spirit
+                // on a 100 base Spirit Sceptre, scaled by Q20 quality). Match Trade2 `Spirit: N` header!
+                let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
+                let from_pct = 100.0 * q_mult * (1.0 + spirit.max(0.0) * 0.01);
+                from_pct.max(meta.actual_es).max(100.0)
+            }
             SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => {
                 let (tot_dps, phys_dps, _) = projected_defences(st, meta, false);
                 if phys_dps > 0 {
@@ -4152,9 +4181,16 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => 180.0,
             SLOT_HELMET => 260.0,
             SLOT_BODY => 800.0,
-            SLOT_AMULET => 0.0,
+            SLOT_AMULET
+            | SLOT_RING
+            | SLOT_BELT
+            | SLOT_WAND
+            | SLOT_QUIVER
+            | SLOT_JEWEL => 0.0,
+            SLOT_SCEPTRE => 100.0,
             SLOT_TWO_HAND_SWORD => 450.0,
-            SLOT_CROSSBOW => 350.0,
+            SLOT_QUARTERSTAFF => 400.0,
+            SLOT_CROSSBOW | SLOT_BOW => 350.0,
             _ => 170.0,
         };
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
@@ -4720,6 +4756,19 @@ impl LiveSurfaceValuator {
             ..Default::default()
         };
         let direct = mk(s.minion_skills, s.spell_skills);
+        // Endgame Pure-ES Foci (e.g. 522 ES 3x-T1 Sacred Focus) sit on a steep cliff above
+        // 400..470 ES 1c cheap-end samples; if the cached Pure-ES stratum has no comps within
+        // 30 ES of `s.proj_es`, signal None so HybridValuator falls back to GBDT rather than
+        // extrapolating 1c vendor-trash comps!
+        if s.minion_skills == 0
+            && s.spell_skills == 0
+            && let Some(pts) = self.strata.get(&direct)
+        {
+            let max_es = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+            if s.proj_es > max_es + 30.0 {
+                return None;
+            }
+        }
         let res = if self.strata.get(&direct).is_some_and(|v| v.len() >= 4) {
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)
         } else if s.minion_skills >= 2 {
@@ -4771,16 +4820,32 @@ impl LiveSurfaceValuator {
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
                 return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
             }
+            // Prefer a well-populated (>= 3 listings) sibling stratum over a 1-2 point sparse
+            // stratum that can be severely skewed by a single outlier (e.g. [7d, 100d] Mid-ES).
+            let alt_bt_k = mk(socks, alt_bt, st_tier);
+            if self.strata.get(&alt_bt_k).is_some_and(|v| v.len() >= 3)
+                && let Some((f, m)) = self.eval_in_stratum(alt_bt_k, s.proj_es, s.eff_res)
+            {
+                let mult = if b_tier >= 2 { 1.25 } else { 0.35 };
+                return Some((f * mult, m * mult));
+            }
+            let alt_sk_k = mk(alt_sk, b_tier, st_tier);
+            if self.strata.get(&alt_sk_k).is_some_and(|v| v.len() >= 3)
+                && let Some((f, m)) = self.eval_in_stratum(alt_sk_k, s.proj_es, s.eff_res)
+            {
+                let mult = if socks >= 3 { 1.45 } else { 0.55 };
+                return Some((f * mult, m * mult));
+            }
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)
                 .or_else(|| {
-                    self.eval_in_stratum(mk(socks, alt_bt, st_tier), s.proj_es, s.eff_res)
+                    self.eval_in_stratum(alt_bt_k, s.proj_es, s.eff_res)
                         .map(|(f, m)| {
-                            let mult = if b_tier >= 2 { 1.25 } else { 0.72 };
+                            let mult = if b_tier >= 2 { 1.25 } else { 0.35 };
                             (f * mult, m * mult)
                         })
                 })
                 .or_else(|| {
-                    self.eval_in_stratum(mk(alt_sk, b_tier, st_tier), s.proj_es, s.eff_res)
+                    self.eval_in_stratum(alt_sk_k, s.proj_es, s.eff_res)
                         .map(|(f, m)| {
                             let mult = if socks >= 3 { 1.45 } else { 0.55 };
                             (f * mult, m * mult)
@@ -4821,6 +4886,17 @@ impl LiveSurfaceValuator {
             ..Default::default()
         };
         let m = s.minion_skills.min(4);
+        // If a high-Spirit Sceptre (>= 145 Spirit, i.e. has `% increased Spirit`) is evaluated
+        // against a stratum whose listings are all 100-Spirit 0%-Spirit junk (max_sp < proj - 30),
+        // return None so HybridValuator falls back to GBDT rather than valuing it at 5ex!
+        if s.proj_es >= 145.0
+            && let Some(pts) = self.strata.get(&mk(m))
+        {
+            let max_sp = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+            if s.proj_es > max_sp + 30.0 {
+                return None;
+            }
+        }
         self.eval_in_stratum(mk(m), s.proj_es, s.eff_res)
             .or_else(|| {
                 if m >= 4 {
@@ -4842,6 +4918,28 @@ impl LiveSurfaceValuator {
             base_tier: t,
             ..Default::default()
         };
+        // Endgame Rings (50% Catalyst Breach Rings, Triple-T1-Attack Rings, or Double-T1-Rarity +
+        // Chaos + Res Rings) sit far above cheap `price: asc` resist-floor samples; if the item
+        // carries high Catalyst quality or exceeds the stratum's observed score ceiling, signal
+        // None so HybridValuator falls back to the 590+ comp HIGH-confidence Ring GBDT!
+        if meta.actual_quality >= 35 {
+            return None;
+        }
+        let target_key = [mk(bt), mk(0), mk(2)]
+            .into_iter()
+            .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
+        if let Some(tk) = target_key
+            && let Some(pts) = self.strata.get(&tk)
+        {
+            let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+            let max_res = pts
+                .iter()
+                .map(|p| p.eff_res)
+                .fold(0.0f64, f64::max);
+            if s.proj_es > max_proj + 35.0 || s.eff_res > max_res + 25.0 {
+                return None;
+            }
+        }
         self.eval_in_stratum(mk(bt), s.proj_es, s.eff_res)
             .or_else(|| self.eval_in_stratum(mk(0), s.proj_es, s.eff_res))
             .or_else(|| self.eval_in_stratum(mk(2), s.proj_es, s.eff_res).map(|(f, v)| (f * 0.70, v * 0.70)))
@@ -5535,10 +5633,40 @@ impl LeafValuator for LiveSurfaceValuator {
     }
 
     fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
-        let live_floor = if meta.slot_id == SLOT_BODY && meta.base_es >= 195 {
-            self.clean_base_floor_for_base("vile robe")
-        } else {
-            self.clean_base_floor_div
+        let socks = meta.sockets.max(meta.actual_sockets);
+        let q = meta.actual_quality.max(meta.quality);
+        let live_floor = match meta.slot_id {
+            SLOT_BODY => {
+                // `b_3s_q25_base` queries 3S Q25+ i79+ Vile Robe (base_es=171 >= 165) exclusively —
+                // NEVER leak that 20d+ floor onto 2S bases or non-Vile Mid-ES bases (e.g. 2S Flowing Raiment)!
+                if meta.base_es >= 165 && socks >= 3 && q >= 25 && meta.ilvl >= 79 {
+                    self.clean_base_floor_for_base("vile robe")
+                } else {
+                    0.0
+                }
+            }
+            SLOT_BOOTS => {
+                if socks >= 2 && meta.ilvl >= 82 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_GLOVES | SLOT_HELMET => {
+                if socks >= 2 && meta.ilvl >= 80 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_BOW | SLOT_QUARTERSTAFF => {
+                if socks >= 2 && meta.ilvl >= 81 {
+                    self.clean_base_floor_div
+                } else {
+                    0.0
+                }
+            }
+            _ => self.clean_base_floor_div,
         };
         crafting_base_floor_d(st, meta, live_floor)
     }
@@ -7726,5 +7854,354 @@ mod tests {
         }
         assert!(is_live_surface_supported("Ruby Jewel"));
         assert!(is_live_surface_supported("Emerald Jewel"));
+    }
+
+    #[test]
+    fn wave3b_focus_pure_es_high_es_above_cheap_ceiling_signals_fallback_and_spec_has_es490() {
+        // Focus query specs MUST include an endgame 490+ ES Pure-ES cliff query (not just 240/400 ES)
+        let specs = focus_query_specs();
+        assert!(
+            specs.iter().any(|s| s.tag == "f_es490_noskill"),
+            "focus_query_specs must include f_es490_noskill to sample 500+ ES Pure-ES Foci"
+        );
+
+        // If a cached Focus surface only has cheap 400..472 ES Pure-ES comps, evaluating a 522 ES
+        // 3x-T1 Sacred Focus MUST return None (fallback to GBDT) rather than extrapolating 1c junk!
+        let listings = vec![
+            make_focus_listing("p1", 0, 0, 415.0, 40.0, 0.0, 0.036),
+            make_focus_listing("p2", 0, 0, 435.0, 50.0, 0.0, 0.036),
+            make_focus_listing("p3", 0, 0, 455.0, 85.0, 18.0, 0.036),
+            make_focus_listing("p4", 0, 0, 472.0, 57.0, 0.0, 0.036),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Focus", listings);
+        let meta = ItemMeta {
+            slot_id: SLOT_FOCUS,
+            base_es: 81,
+            ilvl: 82,
+            sockets: 1,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_522 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 82, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 78, 98, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 78, 41, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+            pack_mod(1, FAM_CAST_SPEED, 1, 75, 24, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 75, 31, 0),
+        ]);
+        assert!(
+            val.eval_state_checked(&st_522, &meta).is_none(),
+            "522 ES Pure-ES Focus above 472 ES cheap-end ceiling MUST signal fallback (None)"
+        );
+
+        // Once 490+ ES comps exist (e.g. 520 ES @ 2.0d), Pure-ES Focus evaluates directly from live surface!
+        let mut with_high = vec![
+            make_focus_listing("p1", 0, 0, 415.0, 40.0, 0.0, 0.036),
+            make_focus_listing("p2", 0, 0, 435.0, 50.0, 0.0, 0.036),
+            make_focus_listing("p3", 0, 0, 455.0, 85.0, 18.0, 0.036),
+            make_focus_listing("p4", 0, 0, 472.0, 57.0, 0.0, 0.036),
+            make_focus_listing("p5", 0, 0, 515.0, 80.0, 20.0, 2.0),
+            make_focus_listing("p6", 0, 0, 530.0, 90.0, 22.0, 4.0),
+        ];
+        with_high.push(make_focus_listing("p7", 0, 0, 525.0, 85.0, 20.0, 3.0));
+        let val_hi = LiveSurfaceValuator::from_listings("Focus", with_high);
+        let (_, fair) = val_hi
+            .eval_state_checked(&st_522, &meta)
+            .expect("populated 515..530 ES Pure-ES Focus stratum must evaluate live");
+        assert!(
+            fair >= 1.5,
+            "522 ES Pure-ES Focus with populated 515..530 ES comps should value >= 1.5d, got {fair:.2}d"
+        );
+    }
+
+    #[test]
+    fn wave3b_body_armour_vile_floor_never_leaks_to_2s_raiment_and_sparse_2pt_outlier_defers() {
+        let mk_body = |id: &str, base: &str, socks: u8, q: u8, es: f64, price: f64, src: &str| SurfaceListing {
+            id: id.into(),
+            name: format!("Body {id}"),
+            base_type: base.into(),
+            ilvl: 82,
+            sockets: socks,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: 35.0,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: q,
+            eff_res_score: 35.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.1}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{es:.0} ES · {socks}S"),
+            source_query: src.into(),
+        };
+        let listings = vec![
+            // 3S Vile Robe Q25+ clean base comps -> 20d floor
+            mk_body("vb1", "Vile Robe", 3, 26, 280.0, 20.0, "b_3s_q25_base"),
+            mk_body("vb2", "Vile Robe", 3, 27, 290.0, 22.0, "b_3s_q25_base"),
+            // Populated 3S Vile Robe finished comps -> 55..75d
+            mk_body("v3_1", "Vile Robe", 3, 25, 920.0, 55.0, "b_es920"),
+            mk_body("v3_2", "Vile Robe", 3, 25, 1000.0, 65.0, "b_es920"),
+            mk_body("v3_3", "Vile Robe", 3, 25, 1080.0, 75.0, "b_es1050"),
+            // Sparse 2-point 3S Mid-ES stratum with a 100d outlier!
+            mk_body("m3_1", "Flowing Raiment", 3, 20, 937.0, 7.0, "b_es920"),
+            mk_body("m3_2", "Flowing Raiment", 3, 20, 1169.0, 100.0, "b_es1120"),
+        ];
+        let val = LiveSurfaceValuator::from_listings("Body Armour (INT)", listings);
+
+        let st_normal = CraftState::empty().with_rarity(poe2_craft_solver::state::RARITY_NORMAL);
+        let meta_vile_3s_q26 = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 171,
+            ilvl: 82,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 26,
+            actual_quality: 26,
+            ..ItemMeta::default()
+        };
+        let meta_raiment_2s = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 143,
+            ilvl: 82,
+            sockets: 2,
+            actual_sockets: 2,
+            quality: 20,
+            actual_quality: 0,
+            ..ItemMeta::default()
+        };
+        let f_vile = val.base_floor_d(&st_normal, &meta_vile_3s_q26);
+        let f_raim = val.base_floor_d(&st_normal, &meta_raiment_2s);
+        assert!(
+            f_vile >= 18.0,
+            "3S Q26 Vile Robe must keep live ~20d base floor, got {f_vile:.2}d"
+        );
+        assert!(
+            f_raim <= 0.50,
+            "2S Flowing Raiment MUST NOT inherit 3S Vile Robe 20d floor, got {f_raim:.2}d"
+        );
+
+        // 3S Flowing Raiment rare must defer to populated 3S Vile Robe × 0.35 (never 51d from [7d, 100d]!)
+        let st_t1 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 78, 120, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 78, 108, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 78, 42, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 43, 0),
+        ]);
+        let meta_raiment_3s = ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 143,
+            ilvl: 82,
+            sockets: 3,
+            actual_sockets: 3,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let (_, v_vile) = val.eval_state(&st_t1, &meta_vile_3s_q26);
+        let (_, v_raim) = val.eval_state(&st_t1, &meta_raiment_3s);
+        assert!(
+            v_raim <= 30.0 && v_vile >= v_raim * 1.5,
+            "3S Flowing Raiment ({v_raim:.2}d) must stay <=30d and >=1.5x below 3S Vile Robe ({v_vile:.2}d)"
+        );
+    }
+
+    #[test]
+    fn wave3b_sceptre_uses_real_spirit_and_ally_speed_stat_ids_and_guards_100sp_ceiling() {
+        let specs = sceptre_query_specs();
+        let body_dump = specs
+            .iter()
+            .map(|s| s.body.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            body_dump.contains(STAT_PCT_SPIRIT_EXP) && body_dump.contains(STAT_ALLY_ATK_SPEED_EXP),
+            "sceptre_query_specs must query #% increased Spirit and Allies Attack Speed (not Jewel minion speed!)"
+        );
+        assert!(
+            !body_dump.contains(STAT_MINION_SPEED_EXP),
+            "sceptre_query_specs must NOT use Jewel-only STAT_MINION_SPEED_EXP"
+        );
+
+        // Truncated 100-Spirit +4 Minion surface MUST signal fallback (None) on a 60% Spirit +4 Minion Sceptre
+        let mk_sc = |id: &str, sp: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Sceptre {id}"),
+            base_type: "Rattling Sceptre".into(),
+            ilvl: 82,
+            sockets: 1,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: sp,
+            proj_es: sp,
+            ele_res: 0.0,
+            chaos_res: 0.0,
+            int_attr: 20.0,
+            rarity: 0.0,
+            minion_skills: 4,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: sp,
+            quality: 20,
+            eff_res_score: 25.0,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: "+4 to Level of all Minion Skills".into(),
+            source_query: "sc_m4_all".into(),
+        };
+        let val_low = LiveSurfaceValuator::from_listings(
+            "Sceptre",
+            vec![
+                mk_sc("s1", 100.0, 0.02),
+                mk_sc("s2", 100.0, 0.03),
+                mk_sc("s3", 100.0, 0.03),
+                mk_sc("s4", 100.0, 0.03),
+            ],
+        );
+        let meta = ItemMeta {
+            slot_id: SLOT_SCEPTRE,
+            ilvl: 82,
+            sockets: 1,
+            quality: 20,
+            ..ItemMeta::default()
+        };
+        let st_m4_sp60 = CraftState::from_slice(&[
+            pack_mod(0, FAM_MINION, 1, 78, 4, 0),
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 60, 0),
+        ]);
+        assert!(
+            val_low.eval_state_checked(&st_m4_sp60, &meta).is_none(),
+            "192-Spirit +4 Minion Sceptre above 100-Spirit ceiling MUST return None (fallback to GBDT)"
+        );
+    }
+
+    #[test]
+    fn wave3b_ring_zero_floor_anchor_prevents_0d_collapse_and_endgame_ring_signals_fallback() {
+        let mk_ring = |id: &str, base: &str, life: f64, res: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Ring {id}"),
+            base_type: base.into(),
+            ilvl: 82,
+            sockets: 0,
+            ms: 0,
+            has_horror: false,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: 0.0,
+            proj_es: life,
+            ele_res: res,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 0,
+            eff_res_score: res,
+            fractured: false,
+            crafted: false,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: "+40% to Fire Resistance".into(),
+            source_query: "rg_res_chaos".into(),
+        };
+        // Standard Rings with proj_es = 0.0 (no Life/ES) must NOT be crushed to 0.00d by 150.0 Boots ES anchor!
+        let val = LiveSurfaceValuator::from_listings(
+            "Ring",
+            vec![
+                mk_ring("r1", "Topaz Ring", 0.0, 120.0, 0.25),
+                mk_ring("r2", "Ruby Ring", 0.0, 130.0, 0.30),
+                mk_ring("r3", "Sapphire Ring", 0.0, 140.0, 0.35),
+                mk_ring("r4", "Prismatic Ring", 0.0, 145.0, 0.40),
+            ],
+        );
+        let meta = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        let st_in_dist = CraftState::from_slice(&[
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+            pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 22, 0),
+        ]);
+        let (_, fair) = val
+            .eval_state_checked(&st_in_dist, &meta)
+            .expect("in-distribution 0-Life Resist Ring must evaluate live");
+        assert!(
+            fair >= 0.20,
+            "0-Life Resist Ring must NOT collapse to 0.00d from Boots 150 ES anchor, got {fair:.3}d"
+        );
+
+        // 50% Catalyst Breach Ring or high-attack OOD Ring must signal None (fallback to GBDT!)
+        let meta_cat50 = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 82,
+            actual_quality: 50,
+            quality: 50,
+            ..ItemMeta::default()
+        };
+        assert!(
+            val.eval_state_checked(&st_in_dist, &meta_cat50).is_none(),
+            "50% Catalyst Breach Ring must signal fallback (None)"
+        );
     }
 }
