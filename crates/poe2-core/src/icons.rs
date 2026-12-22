@@ -308,15 +308,19 @@ pub fn resolve_move_icon_stack(
     if low.contains("homogenising") || low.contains("homogenizing") {
         push_omen("Omen of Homogenising Exaltation");
     }
-    if low.contains("dextral necromancy") {
+    if low.contains("dextral necromancy") || low.contains("dextral necro") || low.contains("d.necro") {
         push_omen("Omen of Dextral Necromancy");
     }
-    if low.contains("sinistral necromancy") {
+    if low.contains("sinistral necromancy")
+        || low.contains("sinistral necro")
+        || low.contains("s.necro")
+    {
         push_omen("Omen of Sinistral Necromancy");
     }
     if low.contains("omen of the liege")
         || (low.contains("liege")
             && (kind_low == "lord_desec"
+                || kind_low.starts_with("essence_desec_cycle")
                 || low.contains("desecrat")
                 || low.contains("amanamu")
                 || low.contains("omen")))
@@ -328,6 +332,7 @@ pub fn resolve_move_icon_stack(
             && !low.contains("sovereign iron")
             && !low.contains("sovereign alloy")
             && (kind_low == "lord_desec"
+                || kind_low.starts_with("essence_desec_cycle")
                 || low.contains("desecrat")
                 || low.contains("ulaman")
                 || low.contains("omen")))
@@ -357,10 +362,30 @@ pub fn resolve_move_icon_stack(
     } else if let Some(ess_idx) = low.find("essence of ") {
         let tail = &combined[ess_idx..];
         Some(extract_item_phrase(tail))
-    } else if low.contains("sovereign alloy") {
-        Some("Sovereign Alloy".to_string())
+    } else if low.contains("runebinder's alloy") {
+        Some("The Runebinder's Alloy".to_string())
+    } else if low.contains("runefather's alloy") {
+        Some("The Runefather's Alloy".to_string())
+    } else if low.contains("adaptive alloy") {
+        Some("Adaptive Alloy".to_string())
     } else if low.contains("celestial alloy") {
         Some("Celestial Alloy".to_string())
+    } else if low.contains("cyclonic alloy") {
+        Some("Cyclonic Alloy".to_string())
+    } else if low.contains("expansive alloy") {
+        Some("Expansive Alloy".to_string())
+    } else if low.contains("mystic alloy") {
+        Some("Mystic Alloy".to_string())
+    } else if low.contains("prismatic alloy") {
+        Some("Prismatic Alloy".to_string())
+    } else if low.contains("protective alloy") {
+        Some("Protective Alloy".to_string())
+    } else if low.contains("runic alloy") {
+        Some("Runic Alloy".to_string())
+    } else if low.contains("sovereign alloy") {
+        Some("Sovereign Alloy".to_string())
+    } else if low.contains("swift alloy") {
+        Some("Swift Alloy".to_string())
     } else if low.contains("transcendent alloy") {
         Some("Transcendent Alloy".to_string())
     } else if low.contains("incurable hide") {
@@ -501,8 +526,10 @@ pub fn resolve_move_icon_names(
 
 fn extract_item_phrase(tail: &str) -> String {
     let mut out = String::new();
-    for ch in tail.chars() {
-        if matches!(ch, '(' | ')' | '+' | '·' | '|' | '[' | ']' | ',' | '—' | '→') {
+    for (idx, ch) in tail.char_indices() {
+        if tail[idx..].starts_with("->")
+            || matches!(ch, '(' | ')' | '+' | '·' | '|' | '[' | ']' | ',' | '—' | '→')
+        {
             break;
         }
         out.push(ch);
@@ -708,5 +735,41 @@ mod tests {
             resolve_move_icon_stack("Sanguar Oil", "Sanguar Oil", "UPGRADE_FM").1.as_deref(),
             Some("Sanguar Oil")
         );
+
+        // Double-Fracture Essence-Desecration Cycle icon stacks (Essences, Alloys, + Lord Omen)
+        let (o_vr, c_vr) = resolve_move_icon_stack(
+            "Essence Cycle [PREFIX]: Perfect Essence of the Body -> Sinistral Necromancy + Preserved Rib (~6.2 cyc, 3.5d avg)",
+            "Cycle: Perf. Body + S.Necro",
+            "ESSENCE_DESEC_CYCLE_P",
+        );
+        assert_eq!(o_vr, vec!["Omen of Sinistral Necromancy"]);
+        assert_eq!(c_vr.as_deref(), Some("Perfect Essence of the Body"));
+
+        let (o_sc, c_sc) = resolve_move_icon_stack(
+            "Essence Cycle [SUFFIX]: Perfect Essence of Command -> Dextral Necromancy + Preserved Jawbone (~5.0 cyc, 2.1d avg)",
+            "Cycle: Perf. Command + D.Necro",
+            "ESSENCE_DESEC_CYCLE_S",
+        );
+        assert_eq!(o_sc, vec!["Omen of Dextral Necromancy"]);
+        assert_eq!(c_sc.as_deref(), Some("Perfect Essence of Command"));
+
+        let (o_xb, c_xb) = resolve_move_icon_stack(
+            "Essence Cycle [SUFFIX]: Perfect Essence of Haste -> Dextral Necromancy + Omen of the Liege + Preserved Jawbone (~4.1 cyc, 2.2d avg)",
+            "Cycle: Perf. Haste + D.Necro + Liege",
+            "ESSENCE_DESEC_CYCLE_S",
+        );
+        assert_eq!(
+            o_xb,
+            vec!["Omen of Dextral Necromancy", "Omen of the Liege"]
+        );
+        assert_eq!(c_xb.as_deref(), Some("Perfect Essence of Haste"));
+
+        let (o_al, c_al) = resolve_move_icon_stack(
+            "Essence Cycle [SUFFIX]: Prismatic Alloy -> Dextral Necromancy + Preserved Jawbone (~4.5 cyc, 1.9d avg)",
+            "Cycle: Prismatic Alloy + D.Necro",
+            "ESSENCE_DESEC_CYCLE_S",
+        );
+        assert_eq!(o_al, vec!["Omen of Dextral Necromancy"]);
+        assert_eq!(c_al.as_deref(), Some("Prismatic Alloy"));
     }
 }

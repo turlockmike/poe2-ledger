@@ -243,6 +243,8 @@ pub fn canonical_move_id(mv: &RankedMove) -> String {
         "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => "incurable_hide_suffix".into(),
         "HIDE_2X_P" => "forgemark_2x_prefix".into(),
         "HIDE_2X_S" => "forgemark_2x_suffix".into(),
+        "ESSENCE_DESEC_CYCLE_P" => "essence_desec_cycle_prefix".into(),
+        "ESSENCE_DESEC_CYCLE_S" => "essence_desec_cycle_suffix".into(),
         "ELDRA" => "bloodvial_eldra".into(),
         "RIB_P" => {
             if act_low.contains("sinistral") {

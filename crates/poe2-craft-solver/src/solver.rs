@@ -248,7 +248,21 @@ impl SolverPrices {
                 ("Omen of Dextral Erasure", 80.80),
                 ("Perfect Essence of Battle", 10.10),
                 ("Perfect Essence of Sorcery", 0.30),
+                ("Perfect Essence of the Body", 1.20),
+                ("Perfect Essence of Ruin", 1.40),
+                ("Perfect Essence of Command", 0.80),
+                ("Perfect Essence of Haste", 1.50),
+                ("Perfect Essence of Seeking", 1.10),
+                ("Perfect Essence of Enhancement", 1.30),
+                ("Perfect Essence of Alacrity", 1.00),
+                ("Perfect Essence of Abrasion", 1.60),
+                ("Perfect Essence of Opulence", 2.10),
                 ("Sovereign Alloy", 3.90),
+                ("Expansive Alloy", 1.10),
+                ("Prismatic Alloy", 1.20),
+                ("Adaptive Alloy", 1.40),
+                ("Protective Alloy", 1.30),
+                ("Runic Alloy", 1.00),
                 ("Omen of Catalysing Exaltation", 2.30),
                 ("Flesh Catalyst", 0.25),
                 ("Neural Catalyst", 0.25),
@@ -338,6 +352,16 @@ pub struct EssenceEntry {
     pub mod_text: String,
 }
 
+/// Slot-legal non-Breach, non-Abyss `perfect_essence` / `alloy` scrubber entry used by the
+/// Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop), retained even when
+/// its modifier family maps to `FAM_DEAD_P`/`FAM_DEAD_S`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CycleEssenceEntry {
+    pub name: String,
+    pub family_str: String,
+    pub fam_id: u8,
+}
+
 /// Data-driven PoE2 1.0 per-slot capabilities populated from `poe2db_1_0.json`
 /// (with minimal fallback only for synthetic unit-test fixtures lacking capability tables).
 #[derive(Clone, Debug, Default)]
@@ -345,6 +369,9 @@ pub struct SlotCapabilities {
     pub initialized: bool,
     pub from_poe2db: bool,
     pub essences: Vec<EssenceEntry>,
+    /// Per-side (`[0]=Prefix`, `[1]=Suffix`) non-Breach, non-Abyss `perfect_essence` / `alloy`
+    /// scrubbers available on this slot for Double-Fracture Essence-Desecration cycling.
+    pub cycle_essences: [Vec<CycleEssenceEntry>; 2],
     pub bloodmark_count: u8,
     pub bloodmark_min_ilvl: u8,
     pub bloodmark_outcomes: Vec<(f64, u64)>,
@@ -570,10 +597,71 @@ impl SlotCapabilities {
                 (0, 0, Vec::new())
             };
 
+        let mut cycle_essences: [Vec<CycleEssenceEntry>; 2] = [Vec::new(), Vec::new()];
+        if !is_claw && slot_id != SLOT_JEWEL {
+            for e in &essences {
+                if e.is_perfect
+                    && !e.name.eq_ignore_ascii_case("Essence of the Abyss")
+                    && !e.name.eq_ignore_ascii_case("Essence of the Breach")
+                {
+                    cycle_essences[e.side as usize].push(CycleEssenceEntry {
+                        name: e.name.clone(),
+                        family_str: String::new(),
+                        fam_id: e.fam,
+                    });
+                }
+            }
+            if slot_id == SLOT_BODY {
+                cycle_essences[0].push(CycleEssenceEntry {
+                    name: "Perfect Essence of the Body".into(),
+                    family_str: "MaximumLifeIncreasePercent".into(),
+                    fam_id: FAM_DEAD_P,
+                });
+                cycle_essences[0].push(CycleEssenceEntry {
+                    name: "Perfect Essence of Ruin".into(),
+                    family_str: "PhysicalDamageTakenAsChaos".into(),
+                    fam_id: FAM_DEAD_P,
+                });
+                cycle_essences[1].push(CycleEssenceEntry {
+                    name: "Expansive Alloy".into(),
+                    family_str: "PresenceRadius".into(),
+                    fam_id: FAM_DEAD_S,
+                });
+            } else if slot_id == SLOT_SCEPTRE {
+                cycle_essences[0].push(CycleEssenceEntry {
+                    name: "Adaptive Alloy".into(),
+                    family_str: "MinionGainPuppetMasterOnCommand".into(),
+                    fam_id: FAM_DEAD_P,
+                });
+                cycle_essences[1].push(CycleEssenceEntry {
+                    name: "Perfect Essence of Command".into(),
+                    family_str: "AuraEffect".into(),
+                    fam_id: FAM_DEAD_S,
+                });
+            } else if matches!(slot_id, SLOT_CROSSBOW | SLOT_BOW) {
+                cycle_essences[0].push(CycleEssenceEntry {
+                    name: "Perfect Essence of Abrasion".into(),
+                    family_str: "MartialWeaponGainedDamage".into(),
+                    fam_id: FAM_DEAD_P,
+                });
+                cycle_essences[1].push(CycleEssenceEntry {
+                    name: "Perfect Essence of Haste".into(),
+                    family_str: "Onslaught".into(),
+                    fam_id: FAM_DEAD_S,
+                });
+                cycle_essences[1].push(CycleEssenceEntry {
+                    name: "Prismatic Alloy".into(),
+                    family_str: "AilmentEffect".into(),
+                    fam_id: FAM_DEAD_S,
+                });
+            }
+        }
+
         Self {
             initialized: true,
             from_poe2db: false,
             essences,
+            cycle_essences,
             bloodmark_count,
             bloodmark_min_ilvl,
             bloodmark_outcomes,
@@ -1329,6 +1417,12 @@ pub const ACT_WHITTLE_ERASURE_S: u8 = 50;
 pub const ACT_HIDE_2X_P: u8 = 51;
 /// Stacked 2x Forgemark on 2 distinct non-fractured, non-desecrated Suffixes before Single Reveal.
 pub const ACT_HIDE_2X_S: u8 = 52;
+/// Closed-form Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop) on a full
+/// Prefix side with `max_p - 1` fractured Prefixes (`target_idx`: index of the lone unfractured Prefix).
+pub const ACT_ESSENCE_DESEC_CYCLE_P: u8 = 53;
+/// Closed-form Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop) on a full
+/// Suffix side with `max_s - 1` fractured Suffixes (`target_idx`: index of the lone unfractured Suffix).
+pub const ACT_ESSENCE_DESEC_CYCLE_S: u8 = 54;
 
 /// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
 pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
@@ -1404,6 +1498,8 @@ pub fn action_kind_str(kind: u8) -> &'static str {
         ACT_WHITTLE_ERASURE_S => "WHITTLE_ERASURE_S",
         ACT_HIDE_2X_P => "HIDE_2X_P",
         ACT_HIDE_2X_S => "HIDE_2X_S",
+        ACT_ESSENCE_DESEC_CYCLE_P => "ESSENCE_DESEC_CYCLE_P",
+        ACT_ESSENCE_DESEC_CYCLE_S => "ESSENCE_DESEC_CYCLE_S",
         ACT_UPGRADE_FM => "UPGRADE_FM",
         ACT_AUGMENT => "AUGMENT",
         ACT_REGAL => "REGAL",
@@ -1529,6 +1625,152 @@ pub(crate) fn resolve_caps<'a>(meta: &ItemMeta, pools: Option<&'a ModPools>) -> 
     ))
 }
 
+/// Compact human-friendly Essence/Alloy name for HUD & concise labels
+/// (e.g. `"Perfect Essence of the Body"` -> `"Perf. Body"`, `"Sovereign Alloy"` -> `"Sovereign Alloy"`).
+pub fn abbreviate_cycle_essence(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(rest) = trimmed.strip_prefix("Perfect Essence of the ") {
+        format!("Perf. {rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("Perfect Essence of ") {
+        format!("Perf. {rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("Essence of the ") {
+        rest.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("Essence of ") {
+        rest.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("The ") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Optimal closed-form Pandora's Box solution for the Double-Fracture Essence-Desecration Cycle
+/// ("Free Omen of Light" Loop) on a full target side with `max_side - 1` fractured mods.
+#[derive(Clone, Debug)]
+struct EssenceDesecCyclePlan {
+    side: u8,
+    lone_idx: usize,
+    essence_name: String,
+    bone_name: &'static str,
+    lord_idx: Option<usize>,
+    first_step_needs_essence: bool,
+    first_cycle_cost_d: f64,
+    v_loop_d: f64,
+    optimal_ev_d: f64,
+    p_hit: f64,
+    miss_prob: f64,
+    expected_cycles: f64,
+    expected_total_spend_d: f64,
+    /// Optimal Keep-List outcomes sorted descending by `V_i`: `(prob, mod_tok, v_i, es_proj)`.
+    keep_outcomes: Vec<(f64, u64, f64, i32)>,
+}
+
+fn format_essence_desec_cycle_label(plan: &EssenceDesecCyclePlan, cpd: f64) -> String {
+    let side_upper = if plan.side == 0 { "PREFIX" } else { "SUFFIX" };
+    let necro_short = if plan.side == 0 {
+        "Sinistral Necromancy"
+    } else {
+        "Dextral Necromancy"
+    };
+    let lord_tag = plan
+        .lord_idx
+        .and_then(|li| crate::orbs::ABYSSAL_LORD_OMENS.get(li))
+        .map(|&(omen_nm, _)| format!(" + {omen_nm}"))
+        .unwrap_or_default();
+    let spend_str = if plan.expected_total_spend_d >= 0.85 {
+        format!("{:.1}d avg", plan.expected_total_spend_d)
+    } else {
+        format!("{:.0}c avg", (plan.expected_total_spend_d * cpd).round().max(1.0))
+    };
+    if plan.first_step_needs_essence {
+        format!(
+            "Essence Cycle [{side_upper}]: {} -> {necro_short}{lord_tag} + {} (~{:.1} cyc, {spend_str})",
+            plan.essence_name, plan.bone_name, plan.expected_cycles
+        )
+    } else {
+        format!(
+            "Essence Cycle [{side_upper}]: {necro_short}{lord_tag} + {} (repeat w/ {}, ~{:.1} cyc, {spend_str})",
+            plan.bone_name, plan.essence_name, plan.expected_cycles
+        )
+    }
+}
+
+fn build_essence_desec_cycle_outcomes(
+    root: &CraftState,
+    meta: &ItemMeta,
+    plan: &EssenceDesecCyclePlan,
+) -> Vec<ActionOutcome> {
+    let mut outs: Vec<ActionOutcome> = Vec::with_capacity(5);
+    let rem_tok = (plan.lone_idx < (root.len as usize)).then(|| root.mods[plan.lone_idx]);
+    let direct_cnt = if plan.keep_outcomes.len() <= 4 {
+        plan.keep_outcomes.len()
+    } else {
+        3
+    };
+    for &(p_i, tok_i, v_i, es_p) in plan.keep_outcomes.iter().take(direct_cnt) {
+        outs.push(ActionOutcome {
+            prob: (p_i * 10000.0).round() * 0.0001,
+            label: format!("Keep: {}", describe_mod_token(tok_i, meta.slot_id)),
+            es_proj: es_p,
+            ev_from_here_d: (v_i * 100.0).round() * 0.01,
+            next_best: "STOP".to_string(),
+            next_steps: vec!["Sell As-Is".to_string()],
+            removed_mod: rem_tok,
+            added_mod: Some(tok_i),
+        });
+    }
+    if plan.keep_outcomes.len() > direct_cnt {
+        let mut p_rest = 0.0f64;
+        let mut ev_w = 0.0f64;
+        let mut es_w = 0.0f64;
+        let mut names: Vec<String> = Vec::new();
+        for &(p_i, tok_i, v_i, es_p) in plan.keep_outcomes.iter().skip(direct_cnt) {
+            p_rest += p_i;
+            ev_w += p_i * v_i;
+            es_w += p_i * (es_p as f64);
+            if names.len() < 2 {
+                let d = describe_mod_token(tok_i, meta.slot_id);
+                if !names.contains(&d) {
+                    names.push(d);
+                }
+            }
+        }
+        if p_rest > 1e-4 {
+            let tail_lbl = if names.is_empty() {
+                "Keep: Other Target(s)".to_string()
+            } else {
+                format!("Keep: {}", names.join(" / "))
+            };
+            outs.push(ActionOutcome {
+                prob: (p_rest * 10000.0).round() * 0.0001,
+                label: tail_lbl,
+                es_proj: (es_w / p_rest).round() as i32,
+                ev_from_here_d: ((ev_w / p_rest) * 100.0).round() * 0.01,
+                next_best: "STOP".to_string(),
+                next_steps: vec!["Sell As-Is".to_string()],
+                removed_mod: rem_tok,
+                added_mod: None,
+            });
+        }
+    }
+    if plan.miss_prob > 0.001 {
+        let necro_abbr = if plan.side == 0 { "S.Necro" } else { "D.Necro" };
+        let ess_abbr = abbreviate_cycle_essence(&plan.essence_name);
+        let repeat_step = format!("Repeat: {ess_abbr} -> {necro_abbr} + {}", plan.bone_name);
+        outs.push(ActionOutcome {
+            prob: (plan.miss_prob * 10000.0).round() * 0.0001,
+            label: format!("Miss -> Repeat Cycle (~{:.1} cyc avg)", plan.expected_cycles),
+            es_proj: projected_es(root, meta, false),
+            ev_from_here_d: (plan.v_loop_d * 100.0).round() * 0.01,
+            next_best: repeat_step.clone(),
+            next_steps: vec![repeat_step],
+            removed_mod: None,
+            added_mod: None,
+        });
+    }
+    outs
+}
+
 pub fn action_label(st: &CraftState, act: &Action, meta: &ItemMeta, pr: &SolverPrices) -> String {
     action_label_with_pools(st, act, meta, pr, None)
 }
@@ -1552,7 +1794,19 @@ pub fn concise_action_label(
     pools: Option<&ModPools>,
 ) -> String {
     let pr = SolverPrices::empty(22.5, 250.0);
-    crate::orbs::describe_orb_move(st, act, meta, &pr, pools).concise
+    concise_action_label_with_prices(st, act, meta, &pr, pools)
+}
+
+/// Price-aware variant of [`concise_action_label`] so dynamic moves like `ACT_ESSENCE_DESEC_CYCLE_P/S`
+/// display the actual cheapest live-priced scrubber Essence/Alloy instead of alphabetical fallback.
+pub fn concise_action_label_with_prices(
+    st: &CraftState,
+    act: &Action,
+    meta: &ItemMeta,
+    pr: &SolverPrices,
+    pools: Option<&ModPools>,
+) -> String {
+    crate::orbs::describe_orb_move(st, act, meta, pr, pools).concise
 }
 
 /// Human-readable description of a packed solver `ModToken` (including its rolled value when known).
@@ -2564,7 +2818,12 @@ fn mdp_legal_actions(
         prune_dynamic_actions_by_gbdt(st, meta, pr, pools, bank, is_root, out);
         return;
     }
-    out.retain(|a| a.kind != ACT_CHAOS_LOOP);
+    out.retain(|a| {
+        !matches!(
+            a.kind,
+            ACT_CHAOS_LOOP | ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S
+        )
+    });
 
     let (open_p, open_s) = st.open_ps_for(meta);
     if !is_root {
@@ -2835,6 +3094,212 @@ impl<'a> ExpectimaxEngine<'a> {
         transitions(st, act, &self.meta, self.pools, pbuf, pbuf2, out);
     }
 
+    /// Exact `~10µs` closed-form Pandora's Box optimal-stopping evaluator for the Double-Fracture
+    /// Essence-Desecration Cycle ("Free Omen of Light" Loop) on `side` (`0`=Prefix, `1`=Suffix).
+    ///
+    /// Evaluates over `bone ∈ {Preserved, Ancient (ilvl >= 40)}` and
+    /// `lord ∈ {None, Ulaman/Amanamu/Kurgal (Weapon/Quiver/Jewellery)}` without recursion,
+    /// returning the highest-EV legal cycle plan with `P_hit >= 0.02`.
+    fn eval_essence_desec_cycle(
+        &mut self,
+        st: &CraftState,
+        side: u8,
+        need_keep_list: bool,
+    ) -> Option<EssenceDesecCyclePlan> {
+        let (lone_idx, lone_is_desec) =
+            crate::orbs::find_essence_desec_cycle_target(st, &self.meta, side)?;
+        let caps = resolve_caps(&self.meta, Some(self.pools));
+        let has_pool = !caps.from_poe2db
+            || if side == 0 {
+                caps.has_desecrated_p || !self.pools.p0.is_empty()
+            } else {
+                caps.has_desecrated_s || !self.pools.s0.is_empty()
+            };
+        if !has_pool {
+            return None;
+        }
+        let (ess_entry, ess_c) = crate::orbs::cheapest_cycle_essence(
+            st,
+            side,
+            lone_idx,
+            lone_is_desec,
+            &caps,
+            self.pr,
+        )?;
+        let ess_name = ess_entry.name.clone();
+        let necro_nm = if side == 0 {
+            "Omen of Sinistral Necromancy"
+        } else {
+            "Omen of Dextral Necromancy"
+        };
+        let necro_c = self.pr.price_chaos(necro_nm)?;
+        let cpd = self.pr.effective_cpd();
+        let ess_d = ess_c / cpd;
+        let (pres_nm, anc_nm, _) = crate::orbs::slot_bone_names(self.meta.slot_id);
+        let cat = slot_category(self.meta.slot_id);
+
+        // Enumerate candidate `(bone_name, bone_c, min_ilvl, lord_idx, lord_c)` configurations.
+        let mut variants: Vec<(&'static str, f64, u8, Option<usize>, f64)> = Vec::with_capacity(5);
+        if !pres_nm.is_empty()
+            && let Some(bc) = self.pr.price_chaos(pres_nm)
+        {
+            variants.push((pres_nm, bc, 0u8, None, 0.0));
+            if matches!(cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY) {
+                for (li, &(lord_omen, _)) in crate::orbs::ABYSSAL_LORD_OMENS.iter().enumerate() {
+                    let has_lord_pool = if side == 0 {
+                        !self.pools.desec_p_lords[li].is_empty()
+                    } else {
+                        !self.pools.desec_s_lords[li].is_empty()
+                    };
+                    if has_lord_pool
+                        && let Some(lc) = self.pr.price_chaos(lord_omen)
+                    {
+                        variants.push((pres_nm, bc, 0u8, Some(li), lc));
+                    }
+                }
+            }
+        }
+        if self.meta.ilvl >= 40
+            && !anc_nm.is_empty()
+            && let Some(ac) = self.pr.price_chaos(anc_nm)
+        {
+            variants.push((anc_nm, ac, 40u8, None, 0.0));
+        }
+        if variants.is_empty() {
+            return None;
+        }
+
+        let base = st.with_removed(lone_idx);
+        let blk = if side == 0 {
+            base.prefix_blocked_mask()
+        } else {
+            base.suffix_blocked_mask()
+        };
+
+        let mut best_plan: Option<EssenceDesecCyclePlan> = None;
+        let mut scored: Vec<(f64, u64, f64, CraftState)> = Vec::with_capacity(28);
+
+        for (bone_name, bone_c, min_ilvl, lord_idx, lord_c) in variants {
+            let key = (side, blk, false, min_ilvl, lord_idx);
+            let outcomes_raw = self
+                .unveil_cache
+                .entry(key)
+                .or_insert_with(|| {
+                    let mut v = Vec::with_capacity(28);
+                    self.pools.unveil_outcomes_with_opts(
+                        side,
+                        blk,
+                        &self.meta,
+                        false,
+                        min_ilvl,
+                        lord_idx,
+                        &mut v,
+                    );
+                    v
+                })
+                .clone();
+            if outcomes_raw.is_empty() {
+                continue;
+            }
+
+            let c_cyc = (ess_c + necro_c + bone_c + lord_c) / cpd;
+            if !c_cyc.is_finite() || c_cyc <= 0.0 {
+                continue;
+            }
+            let c_first = if lone_is_desec {
+                c_cyc
+            } else {
+                (c_cyc - ess_d).max(1e-4)
+            };
+
+            scored.clear();
+            for &(p_i, tok_i) in &outcomes_raw {
+                if p_i <= 1e-12 {
+                    continue;
+                }
+                let ns_i = base.with_added(tok_i);
+                let v_i = self.eval_q50(&ns_i);
+                scored.push((p_i, tok_i, v_i, ns_i));
+            }
+            if scored.is_empty() {
+                continue;
+            }
+            scored.sort_by(|a, b| {
+                b.2.partial_cmp(&a.2)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+
+            // Closed-form optimal stopping sweep:
+            // V_loop*(k) = (sum_{i<=k} p_i * V_i - c_cyc) / sum_{i<=k} p_i
+            // enforcing P_hit >= 0.02 and V_{k*} > V_loop*(k*).
+            let mut sum_p = 0.0f64;
+            let mut sum_pv = 0.0f64;
+            let mut best_v_loop = f64::NEG_INFINITY;
+            let mut best_k = 0usize;
+            let mut best_p_hit = 0.0f64;
+            for (idx, &(p_i, _, v_i, _)) in scored.iter().enumerate() {
+                sum_p += p_i;
+                sum_pv += p_i * v_i;
+                if sum_p >= 0.02 {
+                    let v_loop = (sum_pv - c_cyc) / sum_p;
+                    if v_i > v_loop && v_loop > best_v_loop {
+                        best_v_loop = v_loop;
+                        best_k = idx + 1;
+                        best_p_hit = sum_p;
+                    }
+                }
+            }
+            if best_k == 0 || !best_v_loop.is_finite() {
+                continue;
+            }
+            // Exact first-cycle adjustment: if lone unfractured mod is NOT desecrated,
+            // Cycle 1 skips the Essence scrub (`c_first = c_cyc - ess_d`), giving exact EV = V_loop* + ess_d!
+            let v_start = if lone_is_desec {
+                best_v_loop
+            } else {
+                best_v_loop + ess_d
+            };
+            let is_better = match &best_plan {
+                None => true,
+                Some(prev) => v_start > prev.optimal_ev_d + 1e-9,
+            };
+            if is_better {
+                let p_hit_clamped = best_p_hit.clamp(0.02, 1.0);
+                let expected_cycles = 1.0 / p_hit_clamped;
+                let expected_total_spend_d = c_first + (expected_cycles - 1.0).max(0.0) * c_cyc;
+                let keep_outcomes = if need_keep_list {
+                    scored
+                        .iter()
+                        .take(best_k)
+                        .map(|&(p_i, tok_i, v_i, ns_i)| {
+                            (p_i, tok_i, v_i, projected_es(&ns_i, &self.meta, false))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                best_plan = Some(EssenceDesecCyclePlan {
+                    side,
+                    lone_idx,
+                    essence_name: ess_name.clone(),
+                    bone_name,
+                    lord_idx,
+                    first_step_needs_essence: lone_is_desec,
+                    first_cycle_cost_d: c_first,
+                    v_loop_d: best_v_loop,
+                    optimal_ev_d: v_start,
+                    p_hit: p_hit_clamped,
+                    miss_prob: (1.0 - p_hit_clamped).max(0.0),
+                    expected_cycles,
+                    expected_total_spend_d,
+                    keep_outcomes,
+                });
+            }
+        }
+        best_plan
+    }
+
     fn solve(&mut self, st: CraftState, d: u8) -> (f64, Action) {
         let stop_act = Action::stop();
         if st.is_chaos_cont() {
@@ -2874,7 +3339,49 @@ impl<'a> ExpectimaxEngine<'a> {
                     return res;
                 }
             }
-            return (self.eval_q50(&st), stop_act);
+            // Fast O(1) leaf continuation for Double-Fracture Essence-Desecration Cycle
+            // (e.g. immediately after `ACT_HIDE_2X_P/S` reveals 2 fractured mods on a full side!).
+            let leaf_val = self.eval_q50(&st);
+            if st.is_rare()
+                && !self.meta.corrupted
+                && (flg & FLG_FRAC) != 0
+                && slot_category(self.meta.slot_id) != CAT_JEWEL
+            {
+                let t0 = crate::orbs::find_essence_desec_cycle_target(&st, &self.meta, 0);
+                let t1 = crate::orbs::find_essence_desec_cycle_target(&st, &self.meta, 1);
+                if t0.is_some() || t1.is_some() {
+                    let ek = ExpKey { st, d: 0 };
+                    let eh = ek.hash();
+                    if let Some(&res) = self.memo.get(ek, eh) {
+                        return res;
+                    }
+                    let mut best_v = leaf_val;
+                    let mut best_a = stop_act;
+                    for (side, tgt) in [(0u8, t0), (1u8, t1)] {
+                        if let Some((lone_idx, _)) = tgt
+                            && let Some(plan) = self.eval_essence_desec_cycle(&st, side, false)
+                            && plan.p_hit >= 0.02
+                            && plan.optimal_ev_d > best_v + 0.05
+                        {
+                            best_v = plan.optimal_ev_d;
+                            best_a = Action {
+                                kind: if side == 0 {
+                                    ACT_ESSENCE_DESEC_CYCLE_P
+                                } else {
+                                    ACT_ESSENCE_DESEC_CYCLE_S
+                                },
+                                grade_perfect: false,
+                                target_idx: lone_idx as i8,
+                                cost_d: plan.first_cycle_cost_d,
+                            };
+                        }
+                    }
+                    let res = (best_v, best_a);
+                    self.memo.insert(ek, eh, res, |k| k.hash());
+                    return res;
+                }
+            }
+            return (leaf_val, stop_act);
         }
         let ek = ExpKey { st, d };
         let eh = ek.hash();
@@ -3002,6 +3509,26 @@ impl<'a> ExpectimaxEngine<'a> {
 
         for act in acts {
             if act.kind == ACT_STOP {
+                continue;
+            }
+            // Exact closed-form Double-Fracture Essence-Desecration Cycle (<15µs, zero recursion!)
+            if matches!(
+                act.kind,
+                ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S
+            ) {
+                let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
+                if let Some(plan) = self.eval_essence_desec_cycle(&st, side, false)
+                    && plan.p_hit >= 0.02
+                    && plan.optimal_ev_d > best_v + 1e-6
+                {
+                    best_v = plan.optimal_ev_d;
+                    best_a = Action {
+                        kind: act.kind,
+                        grade_perfect: false,
+                        target_idx: plan.lone_idx as i8,
+                        cost_d: plan.first_cycle_cost_d,
+                    };
+                }
                 continue;
             }
             let next_d = d - 1;
@@ -3157,25 +3684,27 @@ fn sort_ranked_lines_with_tie_break(ranked: &mut [RawRankedLine], root_unfrac_un
     let tie_prio = |kind: &str| -> u8 {
         if root_unfrac_undesec {
             match kind {
-                "ESSENCE_RARE" | "HORROR" => 0,
-                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 1,
+                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 0,
+                "ESSENCE_RARE" | "HORROR" => 1,
+                "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 2,
+                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 3,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 4,
+                "STOP" => 5,
+                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 6,
+                "ELDRA" => 7,
+                _ => 8,
+            }
+        } else {
+            match kind {
+                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => 0,
+                "ESSENCE_RARE" | "HORROR" => 1,
                 "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 2,
-                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" => 3,
+                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
+                | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 3,
                 "STOP" => 4,
                 "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 5,
                 "ELDRA" => 6,
                 _ => 7,
-            }
-        } else {
-            match kind {
-                "ESSENCE_RARE" | "HORROR" => 0,
-                "HIDE_35" | "HIDE_50" | "HIDE_1" | "HIDE_2X_P" => 1,
-                "EXALT_S2" | "EXALT_P2" | "EXALT_S" | "EXALT_P" | "RIB_P" | "RIB_S"
-                | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" => 2,
-                "STOP" => 3,
-                "HIDE_S_35" | "HIDE_S_50" | "HIDE_S_1" | "HIDE_2X_S" => 4,
-                "ELDRA" => 5,
-                _ => 6,
             }
         }
     };
@@ -3416,6 +3945,21 @@ pub fn run_expectimax_with_valuator(
                 screen_scores.push((idx, cur_val));
                 continue;
             }
+            if matches!(
+                act.kind,
+                ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S
+            ) {
+                let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
+                let sev = eng
+                    .eval_essence_desec_cycle(&root, side, false)
+                    .filter(|p| p.p_hit >= 0.02 && p.optimal_ev_d > cur_val + 0.05)
+                    .map_or(f64::NEG_INFINITY, |p| p.optimal_ev_d);
+                if sev > best_screen {
+                    best_screen = sev;
+                }
+                screen_scores.push((idx, sev));
+                continue;
+            }
             eng.transitions_cached(&root, act, &mut pbuf, &mut pbuf2, &mut trans);
             if trans.is_empty() {
                 screen_scores.push((idx, f64::NEG_INFINITY));
@@ -3543,6 +4087,32 @@ pub fn run_expectimax_with_valuator(
         let kstr = action_kind_str(act.kind).to_string();
         if act.kind == ACT_STOP {
             ranked.push(stop_ranked_line(lbl, &root, &meta, cur_val, cur_q30, false));
+            continue;
+        }
+        if matches!(
+            act.kind,
+            ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S
+        ) {
+            let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
+            if let Some(plan) = eng.eval_essence_desec_cycle(&root, side, true)
+                && plan.p_hit >= 0.02
+                && plan.optimal_ev_d > cur_val + 0.05
+            {
+                let cyc_lbl = format_essence_desec_cycle_label(&plan, pr.effective_cpd());
+                let outs = build_essence_desec_cycle_outcomes(&root, &meta, &plan);
+                downsides_by_key.insert((kstr.clone(), cyc_lbl.clone()), 0.0);
+                ranked.push(RawRankedLine {
+                    action: cyc_lbl,
+                    kind: kstr,
+                    cost_d: ((plan.first_cycle_cost_d * 10_000.0).round() * 0.0001).max(0.0001),
+                    ev_d: (plan.optimal_ev_d * 100.0).round() * 0.01,
+                    floor_ev_d: None,
+                    gain_d: ((plan.optimal_ev_d - cur_val) * 100.0).round() * 0.01,
+                    exp_total_spend_d: Some((plan.expected_total_spend_d * 100.0).round() * 0.01),
+                    std_d: None,
+                    outcomes: outs,
+                });
+            }
             continue;
         }
         let is_unveil_echo = act.kind == ACT_UNVEIL_ECHO;
@@ -3683,7 +4253,13 @@ pub fn run_expectimax_with_valuator(
             if sa.kind == ACT_STOP {
                 next_steps.push("Sell As-Is".to_string());
             } else {
-                next_steps.push(concise_action_label(&ns, &sa, &meta, Some(pools)));
+                next_steps.push(concise_action_label_with_prices(
+                    &ns,
+                    &sa,
+                    &meta,
+                    pr,
+                    Some(pools),
+                ));
                 // Look up dominant 2nd continuation step strictly from already-memoized `eng.memo`
                 // (never launching new unmemoized recursive subtrees during report formatting!).
                 if eff_child_d >= 1 && (trans.len() <= 8 || p >= 0.03) {
@@ -3727,7 +4303,13 @@ pub fn run_expectimax_with_valuator(
                             if sa2.kind != ACT_STOP {
                                 add_weighted_key(
                                     &mut step2_weights,
-                                    concise_action_label(&ns2, &sa2, &meta, Some(pools)),
+                                    concise_action_label_with_prices(
+                                        &ns2,
+                                        &sa2,
+                                        &meta,
+                                        pr,
+                                        Some(pools),
+                                    ),
                                     p2,
                                 );
                             }
@@ -4542,14 +5124,26 @@ pub fn run_mdp(
             if nb_act.kind == ACT_STOP {
                 next_steps.push("Sell As-Is".to_string());
             } else {
-                next_steps.push(concise_action_label(&states[ns], nb_act, &meta, Some(pools)));
+                next_steps.push(concise_action_label_with_prices(
+                    &states[ns],
+                    nb_act,
+                    &meta,
+                    pr,
+                    Some(pools),
+                ));
                 let mut step2_weights: Vec<(String, f64)> = Vec::new();
                 for &(p2, ns2) in nb_edges {
                     let nb_act2 = &adj[ns2][pol_idx[ns2]].0;
                     if nb_act2.kind != ACT_STOP {
                         add_weighted_key(
                             &mut step2_weights,
-                            concise_action_label(&states[ns2], nb_act2, &meta, Some(pools)),
+                            concise_action_label_with_prices(
+                                &states[ns2],
+                                nb_act2,
+                                &meta,
+                                pr,
+                                Some(pools),
+                            ),
                             p2,
                         );
                     }

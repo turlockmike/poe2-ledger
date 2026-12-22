@@ -3263,6 +3263,21 @@ fn build_craft_solver_hud_card_with_meta(
         .map(|m| m.short_name.replace("2x ", "2× "))
         .unwrap_or_else(|| "Sell As-Is".to_string());
     let move_subline = top.and_then(|m| {
+        if matches!(
+            m.kind.as_str(),
+            "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S"
+        ) {
+            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+            let cyc_note = m
+                .action
+                .rfind("(~")
+                .and_then(|pos| m.action[pos + 1..].strip_suffix(')'))
+                .unwrap_or("Free Omen of Light Loop");
+            if !slots_1b.is_empty() {
+                return Some(format!("{slots_1b} · {cyc_note}"));
+            }
+            return Some(cyc_note.to_string());
+        }
         if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
             let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
             if !slots_1b.is_empty() {
@@ -3389,12 +3404,16 @@ fn build_craft_solver_hud_card_with_meta(
     } else {
         None
     };
-    let cliff_tip = poe2_core::models::detect_es_cliff_tip(
-        report.projected_es_greater,
-        report.projected_es_perfect,
-        report.quality,
-        report.corrupted,
-    );
+    let cliff_tip = if report.current_value_d >= 3.0 || ev_d >= 5.0 {
+        poe2_core::models::detect_es_cliff_tip(
+            report.projected_es_greater,
+            report.projected_es_perfect,
+            report.quality,
+            report.corrupted,
+        )
+    } else {
+        None
+    };
     let is_jackpot = poe2_core::models::is_jackpot_craft(report.current_value_d, ev_d);
 
     let target_mod_text = if let Some(m) = top

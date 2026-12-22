@@ -141,12 +141,14 @@ pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
     {
         line3_parts.push(format!("Target: {}", m.target_mod_text));
     }
-    if let Some(tip) = poe2_core::models::detect_es_cliff_tip(
-        report.projected_es_greater,
-        report.projected_es_perfect,
-        report.quality,
-        report.corrupted,
-    ) {
+    if (report.current_value_d >= 3.0 || top_ev >= 5.0)
+        && let Some(tip) = poe2_core::models::detect_es_cliff_tip(
+            report.projected_es_greater,
+            report.projected_es_perfect,
+            report.quality,
+            report.corrupted,
+        )
+    {
         line3_parts.push(format!("ES Cliff: {tip}"));
     }
     if let Some(m2) = report.ranked_lines.get(1)
@@ -617,12 +619,18 @@ fn render_item_card_left(
             &format!("ES {} (proj)", report.projected_es_greater),
             POE_MOD,
         ));
-        if let Some(tip) = poe2_core::models::detect_es_cliff_tip(
-            report.projected_es_greater,
-            report.projected_es_perfect,
-            report.quality,
-            report.corrupted,
-        ) {
+        let top_ev_d = report
+            .ranked_lines
+            .first()
+            .map_or(report.current_value_d, |m| m.ev_d);
+        if (report.current_value_d >= 3.0 || top_ev_d >= 5.0)
+            && let Some(tip) = poe2_core::models::detect_es_cliff_tip(
+                report.projected_es_greater,
+                report.projected_es_perfect,
+                report.quality,
+                report.corrupted,
+            )
+        {
             stat_chips = stat_chips.child(badge_chip(
                 &format!("ES CLIFF · {tip}"),
                 0xa8f7ff,

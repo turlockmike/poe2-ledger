@@ -445,7 +445,6 @@ pub fn detect_es_cliff_tip(
         let gap = c - projected_es_greater;
         (1..=15).contains(&gap)
     })?;
-    let gap = cliff - projected_es_greater;
     let base_q = f64::from(quality.max(20));
     let q22_scale = 1.22 / (1.0 + base_q * 0.01);
     let q22_es = if quality < 22 {
@@ -467,7 +466,7 @@ pub fn detect_es_cliff_tip(
     } else if quality < 22 && q22_perf_es >= cliff {
         Some(format!("Q22%+Perf -> {q22_perf_es} ES ({cliff}+ cliff!)"))
     } else {
-        Some(format!("{gap} ES to {cliff}+ cliff (Q22 -> {q22_es})"))
+        None
     }
 }
 
@@ -693,6 +692,8 @@ mod tests {
             detect_es_cliff_tip(985, 995, 20, false).as_deref(),
             Some("Q22% -> 1001 ES (1000+ cliff!)")
         );
+        // 286 ES where neither Q22% (291) nor Perf Iron (290) crosses 300+ cliff -> None
+        assert_eq!(detect_es_cliff_tip(286, 290, 20, false), None);
         // Outside 1..=15 window (0 below or 16 below) -> None
         assert_eq!(detect_es_cliff_tip(400, 405, 20, false), None);
         assert_eq!(detect_es_cliff_tip(384, 390, 20, false), None);

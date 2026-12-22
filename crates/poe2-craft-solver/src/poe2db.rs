@@ -11,7 +11,7 @@ use crate::parser::{classify_universal_mod, extract_midpoint_int};
 use crate::solver::{
     CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
     CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_PHYS, CAT_TAG_SPEED,
-    EssenceEntry, ModPools, PoolEntry, SlotCapabilities,
+    CycleEssenceEntry, EssenceEntry, ModPools, PoolEntry, SlotCapabilities,
 };
 use crate::state::*;
 
@@ -1494,7 +1494,13 @@ impl Poe2Db {
 
         // 1 & 2. Dynamically load ALL slot-legal Greater Essences + Perfect Essences / Corrupted Essences / Alloys
         // directly from `poe2db_1_0.json` (deduplicated by (name, side, fam)).
+        // Also populate `cycle_essences[side]` with ALL non-Abyss, non-Breach `perfect_essence` / `alloy`
+        // entries per side (including `FAM_DEAD_P`/`FAM_DEAD_S` scrubbers like `Perfect Essence of the Body`,
+        // `Perfect Essence of Ruin`, `Perfect Essence of Command`, `Runic Alloy`, `Expansive Alloy`, etc.)
+        // without bloating `ACT_ESSENCE_RARE`.
         let mut ess_map: HashMap<(String, u8, u8), EssenceEntry> = HashMap::new();
+        let mut cycle_maps: [HashMap<String, CycleEssenceEntry>; 2] =
+            [HashMap::new(), HashMap::new()];
         let mut push_essence = |e: &EssenceMod, is_greater: bool, is_perfect: bool| {
             let name_trim = e.name.trim();
             if name_trim.is_empty()
@@ -1522,6 +1528,18 @@ impl Poe2Db {
                 });
                 (fid, cval)
             };
+            // Retain every non-Breach, non-Abyss `perfect_essence` / `alloy` for the Double-Fracture
+            // Essence-Desecration Cycle scrubber pool (even when `fam_id` is `FAM_DEAD_P`/`FAM_DEAD_S`).
+            if is_perfect && !name_trim.eq_ignore_ascii_case("Essence of the Breach") {
+                let ckey = name_trim.to_ascii_lowercase();
+                cycle_maps[side as usize]
+                    .entry(ckey)
+                    .or_insert_with(|| CycleEssenceEntry {
+                        name: name_trim.to_string(),
+                        family_str: e.family.clone(),
+                        fam_id,
+                    });
+            }
             if fam_id == FAM_DEAD_P || fam_id == FAM_DEAD_S {
                 return;
             }
@@ -1567,6 +1585,11 @@ impl Poe2Db {
                 .then_with(|| a.fam.cmp(&b.fam))
         });
         caps.essences = essences;
+        for (dst, cmap) in caps.cycle_essences.iter_mut().zip(cycle_maps.iter_mut()) {
+            let mut list: Vec<CycleEssenceEntry> = cmap.drain().map(|(_, v)| v).collect();
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+            *dst = list;
+        }
 
         // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0 slot pools:
         //    Eldra = Helmet/Body/Gloves/Boots ONLY; Komaki = Weapons excl. Sceptre/Quiver;

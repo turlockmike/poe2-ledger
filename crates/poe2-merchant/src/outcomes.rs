@@ -123,6 +123,81 @@ pub fn summarize_move_outcomes_for_slot(
     sorted.sort_by(|a, b| b.ev_from_here_d.total_cmp(&a.ev_from_here_d));
     let branches = build_outcome_branches(mv, sell_as_is_d);
 
+    // Closed-form Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop):
+    // clearly separate Keep-List hits (per-cycle hit chance + avg Keep EV) from the 0%-brick Repeat branch.
+    if matches!(
+        mv.kind.as_str(),
+        "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S"
+    ) {
+        let mut keep_p = 0.0f64;
+        let mut keep_ev_sum = 0.0f64;
+        let mut keep_es_max = 0i32;
+        let mut miss_p = 0.0f64;
+        let mut miss_ev = mv.ev_d;
+        let mut miss_next = String::new();
+        for o in &sorted {
+            if o.label.starts_with("Miss") {
+                miss_p += o.prob;
+                miss_ev = o.ev_from_here_d;
+                if miss_next.is_empty() {
+                    miss_next = o
+                        .next_steps
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| o.next_best.clone());
+                }
+            } else {
+                keep_p += o.prob;
+                keep_ev_sum += o.prob * o.ev_from_here_d;
+                keep_es_max = keep_es_max.max(o.es_proj);
+            }
+        }
+        let avg_keep = if keep_p > 0.0 {
+            keep_ev_sum / keep_p
+        } else {
+            mv.ev_d
+        };
+        let es_part = if keep_es_max > 0 {
+            format!(" (~{keep_es_max} {metric_unit})")
+        } else {
+            String::new()
+        };
+        let spend_part = mv
+            .exp_total_spend_d
+            .map(|s| format!(", ~{} avg spend", fmt_val(s, cpd)))
+            .unwrap_or_default();
+        let hit_summary = format!(
+            "{:.0}%/cycle -> Keep EV {}{}{} | next: Sell As-Is",
+            (keep_p * 100.0).clamp(1.0, 100.0),
+            fmt_val(avg_keep, cpd),
+            es_part,
+            spend_part
+        );
+        let miss_summary = if miss_p > 0.005 {
+            format!(
+                "{:.0}% miss -> {} (EV {} loop, 0% brick)",
+                (miss_p * 100.0).min(100.0),
+                if miss_next.is_empty() {
+                    "Repeat Cycle"
+                } else {
+                    &miss_next
+                },
+                fmt_val(miss_ev, cpd)
+            )
+        } else {
+            "0% brick loop (see OUTCOMES)".to_string()
+        };
+        if plan_steps.len() < 3 {
+            plan_steps.push("Repeat on miss until Keep-List -> Sell As-Is".to_string());
+        }
+        return MoveOutcomeSummary {
+            plan_steps,
+            branches,
+            hit_summary,
+            miss_summary,
+        };
+    }
+
     let best = &sorted[0];
     if !best.next_steps.is_empty() {
         for step in &best.next_steps {

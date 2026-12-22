@@ -11,10 +11,11 @@ use poe2_craft_solver::gbdt::N_FEATURES;
 use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
 use poe2_craft_solver::solver::{
     ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C,
-    ACT_CHAOS_LOOP, ACT_ELDRA, ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S,
-    ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35,
-    ACT_OMEN_LIGHT, ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM,
-    action_label, action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
+    ACT_CHAOS_LOOP, ACT_ELDRA, ACT_ESSENCE_DESEC_CYCLE_P, ACT_ESSENCE_DESEC_CYCLE_S,
+    ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE,
+    ACT_G_ESSENCE, ACT_HIDE_2X_P, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_OMEN_LIGHT,
+    ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM, action_label,
+    action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
 };
 use poe2_craft_solver::state::*;
 use poe2_craft_solver::*;
@@ -5272,5 +5273,609 @@ Item Level: 82
         let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
         live_eng.set_prices(SolverPrices::test_fixture());
         check_parity(&mut live_eng, "live");
+    }
+}
+
+#[test]
+fn inv_21_essence_desec_cycle_vile_robe_and_generalized_slots() {
+    let synth_db = Poe2Db::load_from_str(
+        r#"{
+          "_meta": {"version": "inv21-essence-desec-cycle"},
+          "Body Armour (INT)": {
+            "prefix": [
+              {"family": "BaseLocalDefences", "tiers": [
+                {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(113—130) to maximum Energy Shield", "name": "Resplendent"},
+                {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(55—68) to maximum Energy Shield", "name": "Pulsing"}
+              ]},
+              {"family": "DefencesPercent", "tiers": [
+                {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(101—110)% increased Energy Shield", "name": "Unassailable"}
+              ]},
+              {"family": "BaseLocalDefencesAndDefencePercent", "tiers": [
+                {"ilvl": 78, "weight": 1000, "weight_known": true, "str": "+(24—30) to maximum Energy Shield + (39—42)% increased Energy Shield", "name": "Seraphim's"}
+              ]},
+              {"family": "IncreasedLife", "tiers": [
+                {"ilvl": 54, "weight": 4000, "weight_known": true, "str": "+(130—149) to maximum Life", "name": "Vigorous"}
+              ]},
+              {"family": "IncreasedMana", "tiers": [
+                {"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(70—85) to maximum Mana", "name": "Aqua"}
+              ]},
+              {"family": "Thorns", "tiers": [
+                {"ilvl": 35, "weight": 2000, "weight_known": true, "str": "20 to 30 Physical Thorns damage", "name": "Spiny"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}]},
+              {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Cold Resistance", "name": "of Haast"}]},
+              {"family": "Intelligence", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(31—33) to Intelligence", "name": "of the Virtuoso"}]}
+            ],
+            "desecrated_prefix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecLife", "str": "+(30—40) to maximum Life", "lord": ""}
+            ],
+            "desecrated_suffix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecRes", "str": "+(25—30)% to Fire Resistance", "lord": ""}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 65, "name": "Perfect Essence of the Body", "family": "MaximumLifeIncreasePercent", "str": "(8—10)% increased maximum Life"},
+              {"gen": "prefix", "ilvl": 65, "name": "Perfect Essence of Ruin", "family": "PhysicalDamageTakenAsChaos", "str": "(10—15)% of Physical Damage from Hits taken as Chaos Damage"},
+              {"gen": "prefix", "ilvl": 65, "name": "Essence of the Abyss", "family": "EssenceAbyss", "str": "Mark of the Abyssal Lord"},
+              {"gen": "suffix", "ilvl": 65, "name": "Expansive Alloy", "family": "PresenceRadius", "str": "(35—50)% increased Presence Area of Effect", "is_alloy": true}
+            ]
+          },
+          "Sceptre": {
+            "prefix": [
+              {"family": "SpiritPercent", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(50—60) to Spirit", "name": "Commanding"}]},
+              {"family": "MinionDamage", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(80—95)% increased Spell Damage", "name": "Runic"}]},
+              {"family": "IncreasedMana", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(100—120) to maximum Mana", "name": "Zaffre"}]}
+            ],
+            "suffix": [
+              {"family": "Intelligence", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(31—33) to Intelligence", "name": "of the Virtuoso"}]},
+              {"family": "CastSpeed", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "(22—25)% increased Cast Speed", "name": "of Finesse"}]},
+              {"family": "MinionSkills", "tiers": [{"ilvl": 78, "weight": 400, "weight_known": true, "str": "+4 to Level of all Minion Skills", "name": "of the Overlord"}]},
+              {"family": "LifeRegeneration", "tiers": [{"ilvl": 28, "weight": 3000, "weight_known": true, "str": "(4.0—6.0) Life Regeneration per second", "name": "of the Newt"}]},
+              {"family": "LightRadius", "tiers": [{"ilvl": 28, "weight": 3000, "weight_known": true, "str": "15% increased Light Radius", "name": "of Glow"}]}
+            ],
+            "desecrated_prefix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecMana", "str": "+(40—50) to maximum Mana", "lord": ""}
+            ],
+            "desecrated_suffix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecUnholy", "str": "Allies in your Presence gain Unholy Might", "lord": ""},
+              {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "DesecDeadS", "str": "10% reduced Attribute Requirements", "lord": ""}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 65, "name": "Adaptive Alloy", "family": "MinionGainPuppetMasterOnCommand", "str": "(30—50)% Surpassing Chance to gain a Puppet Master stack", "is_alloy": true},
+              {"gen": "suffix", "ilvl": 65, "name": "Perfect Essence of Command", "family": "AuraEffect", "str": "Aura Skills have (15—20)% increased Magnitudes"},
+              {"gen": "suffix", "ilvl": 65, "name": "Prismatic Alloy", "family": "MinionDamagingAilments", "str": "Minions have (40—49)% increased Magnitude of Damaging Ailments", "is_alloy": true}
+            ]
+          },
+          "Crossbow": {
+            "prefix": [
+              {"family": "LocalPhysicalDamagePercent", "tiers": [{"ilvl": 78, "weight": 1000, "weight_known": true, "str": "(155—169)% increased Physical Damage", "name": "Merciless"}]},
+              {"family": "LocalAddedPhysicalDamage", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Adds (40—55) to (80—95) Physical Damage", "name": "Flaring"}]},
+              {"family": "LocalAddedColdDamage", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Adds (60—80) to (120—150) Cold Damage", "name": "Glaciated"}]}
+            ],
+            "suffix": [
+              {"family": "CriticalStrikeChance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(4.0—4.6)% to Critical Hit Chance", "name": "of Incision"}]},
+              {"family": "AttackSpeed", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "(22—25)% increased Attack Speed", "name": "of Celebration"}]},
+              {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(31—35)% to Fire Resistance", "name": "of the Furnace"}]},
+              {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(31—35)% to Cold Resistance", "name": "of the Yeti"}]},
+              {"family": "LightningResistance", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(31—35)% to Lightning Resistance", "name": "of the Storm"}]},
+              {"family": "Intelligence", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}]},
+              {"family": "CriticalStrikeMultiplier", "tiers": [{"ilvl": 72, "weight": 2000, "weight_known": true, "str": "+(20—25)% to Critical Damage Bonus", "name": "of Destruction"}]},
+              {"family": "LifeRegeneration", "tiers": [{"ilvl": 28, "weight": 4000, "weight_known": true, "str": "(4.0—6.0) Life Regeneration per second", "name": "of the Newt"}]}
+            ],
+            "desecrated_prefix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecAcc", "str": "+(200—250) to Accuracy Rating", "lord": ""}
+            ],
+            "desecrated_suffix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "AmanamuOnslaught", "str": "Gain Onslaught for 4 seconds on Kill", "lord": "Amanamu"},
+              {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "AmanamuDead1", "str": "12% reduced Attribute Requirements", "lord": "Amanamu"},
+              {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "AmanamuDead2", "str": "15% increased Stun Duration on Enemies", "lord": "Amanamu"},
+              {"ilvl": 65, "weight": 2000, "weight_known": true, "family": "AmanamuDead3", "str": "10% increased Light Radius", "lord": "Amanamu"},
+              {"ilvl": 65, "weight": 4000, "weight_known": true, "family": "UlamanDead1", "str": "15% increased Light Radius", "lord": "Ulaman"},
+              {"ilvl": 65, "weight": 4000, "weight_known": true, "family": "KurgalDead1", "str": "12% reduced Attribute Requirements", "lord": "Kurgal"}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 65, "name": "Perfect Essence of Abrasion", "family": "MartialWeaponGainedDamage", "str": "Gain (25—33)% of Damage as Extra Physical Damage"},
+              {"gen": "suffix", "ilvl": 65, "name": "Perfect Essence of Haste", "family": "Onslaught", "str": "(20—25)% chance to gain Onslaught on Killing Hits"},
+              {"gen": "suffix", "ilvl": 65, "name": "Prismatic Alloy", "family": "AilmentEffect", "str": "(20—30)% increased Magnitude of Ailments", "is_alloy": true}
+            ]
+          },
+          "Claw": {
+            "prefix": [{"family": "LocalPhysicalDamagePercent", "tiers": [{"ilvl": 78, "weight": 1000, "weight_known": true, "str": "(155—169)% increased Physical Damage", "name": "Merciless"}]}],
+            "suffix": [{"family": "AttackSpeed", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "(22—25)% increased Attack Speed", "name": "of Celebration"}]}],
+            "perfect_essence": []
+          },
+          "Sapphire Jewel": {
+            "prefix": [{"family": "SpellDmg", "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "15% increased Spell Damage", "name": "Arcane"}]}],
+            "suffix": [{"family": "CastSpeed", "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "4% increased Cast Speed", "name": "of Casting"}]}],
+            "perfect_essence": []
+          },
+          "Amulet": {
+            "prefix": [
+              {"family": "Good_Spirit", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Empress'"}]},
+              {"family": "BaseLocalDefences", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(60—70) to maximum Energy Shield", "name": "Dazzling"}]},
+              {"family": "IncreasedLife", "tiers": [{"ilvl": 54, "weight": 2000, "weight_known": true, "str": "+(100—119) to maximum Life", "name": "Vigorous"}]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}]}
+            ],
+            "desecrated_prefix": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "family": "DesecResEff", "str": "Spirit Reservation Efficiency of Skills is increased by 10%", "lord": ""}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 65, "name": "Perfect Essence of Enhancement", "family": "GlobalDefences", "str": "(25—30)% increased Global Defences"}
+            ]
+          },
+          "Helmet (INT)": {
+            "prefix": [
+              {"family": "BaseLocalDefences", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(61—73) to maximum Energy Shield", "name": "Dazzling"}]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}]}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 65, "name": "Essence of the Breach", "family": "BreachOnly", "str": "Fractures a random modifier"},
+              {"gen": "prefix", "ilvl": 65, "name": "Essence of the Abyss", "family": "EssenceAbyss", "str": "Mark of the Abyssal Lord"}
+            ]
+          }
+        }"#,
+    )
+    .expect("load inv21 synthetic poe2db");
+
+    // GBDT pricing (log1p Divine space: `expm1(baseline + sum_stumps)`):
+    // - Body Armour: 2x T1 ES (~1150-1320 ES) = ~8d (`ln(9)≈2.2`); 3x T1 ES (>1380 ES w/ Hybrid) = ~48d (`ln(49)≈3.9`)!
+    // - Sceptre: base = ~5d (`ln(6)≈1.8`); hitting +4 Minion or Desec Unholy Might = ~44d (`ln(45)≈3.8`)!
+    // - Crossbow: base = ~6d (`ln(7)≈1.95`); hitting Amanamu Onslaught (x[27]>=0.5) = ~41d (`ln(42)≈3.74`)!
+    let body_stumps = [
+        Stump { feat: 0, thr: 1200.0, left_v: 0.0, right_v: 1.70 },
+        Stump { feat: 0, thr: 900.0, left_v: 0.0, right_v: 1.50 },
+    ];
+    let sceptre_stumps = [
+        Stump { feat: 14, thr: 3.5, left_v: 0.0, right_v: 2.00 },
+        Stump { feat: 27, thr: 0.5, left_v: 0.0, right_v: 1.95 },
+    ];
+    let xbow_stumps = [
+        Stump { feat: 27, thr: 0.5, left_v: 0.0, right_v: 1.80 },
+    ];
+    let bank = GbdtBank::load_from_bytes(&build_synthetic_poe2tr02(&[
+        (SLOT_BODY as u32, 0.50, 0.70, &body_stumps),
+        (SLOT_SCEPTRE as u32, 1.50, 1.80, &sceptre_stumps),
+        (SLOT_CROSSBOW as u32, 1.65, 1.95, &xbow_stumps),
+    ]))
+    .expect("load inv21 synthetic GBDT");
+
+    let pr = SolverPrices::test_fixture();
+    let mut eng = CraftSolverEngine::from_parts(Some(bank), synth_db.clone(), pr.clone());
+
+    // 1. 3S Q26 Vile Robe: 2 Frac T1 ES + 1 Failed Desec Prefix + 3 Good Suffixes -> ESSENCE_DESEC_CYCLE_P!
+    const VILE_ROBE_MID_CYCLE: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Bramble Shroud
+Vile Robe
+--------
+Quality: +26% (augmented)
+Energy Shield: 1120 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 82
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+18% increased Armour, Evasion and Energy Shield (rune)
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Resplendent\" (Tier: 1) — Defences, Energy Shield }
++128(113-130) to maximum Energy Shield
+{ Fractured Prefix Modifier \"Unassailable\" (Tier: 1) — Defences, Energy Shield }
+109(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"DesecLife\" (Tier: 3) — Life }
++35(30-40) to maximum Life
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++44(41-45)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++32(31-33) to Intelligence
+--------
+Fractured Item";
+
+    let rep_vr = eng
+        .solve_item(VILE_ROBE_MID_CYCLE, DEFAULT_SOLVE_DEPTH, false)
+        .expect("solve 3S Q26 Vile Robe mid-cycle");
+    let top_vr = rep_vr.ranked_lines.first().expect("Vile Robe top move");
+    assert_eq!(
+        top_vr.kind, "ESSENCE_DESEC_CYCLE_P",
+        "3S Q26 Vile Robe mid-cycle MUST recommend ESSENCE_DESEC_CYCLE_P #1, got: {:?}",
+        rep_vr
+            .ranked_lines
+            .iter()
+            .take(5)
+            .map(|m| (&m.kind, &m.action, m.ev_d))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        top_vr.action.contains("Perfect Essence of the Body")
+            && top_vr.action.contains("Sinistral Necromancy")
+            && top_vr.action.contains("Preserved Rib"),
+        "Vile Robe cycle action must name cheapest scrubber + Sinistral Necro + Preserved Rib, got: {}",
+        top_vr.action
+    );
+    assert!(
+        top_vr.short_name.contains("Perf. Body") && top_vr.short_name.contains("S.Necro"),
+        "Vile Robe cycle short_name mismatch: {}",
+        top_vr.short_name
+    );
+    assert_eq!(
+        top_vr.target_slot_id, "P2",
+        "Vile Robe cycle must target the lone unfractured Prefix P2, got: {}",
+        top_vr.target_slot_id
+    );
+    assert!(
+        top_vr.outcomes.iter().any(|o| o.label.starts_with("Keep:"))
+            && top_vr.outcomes.iter().any(|o| o.label.starts_with("Miss")),
+        "Vile Robe cycle must expose Keep-List + Miss repeat outcomes: {:?}",
+        top_vr.outcomes
+    );
+    if let Some(ol) = rep_vr.ranked_lines.iter().find(|m| m.kind == "OMEN_LIGHT") {
+        assert!(
+            top_vr.ev_d > ol.ev_d + 5.0,
+            "Essence Cycle EV ({:.2}d) must crush Omen of Light ({:.2}d)!",
+            top_vr.ev_d,
+            ol.ev_d
+        );
+    }
+    if let Some(sa) = rep_vr.ranked_lines.iter().find(|m| m.kind == "ANNUL_P") {
+        assert!(
+            top_vr.ev_d > sa.ev_d + 2.0,
+            "Essence Cycle EV ({:.2}d) must beat Sinistral Annul ({:.2}d)!",
+            top_vr.ev_d,
+            sa.ev_d
+        );
+    }
+
+    // 2. Sceptre: 3 Good Prefixes + 2 Frac Suffixes + 1 Failed Desec Suffix -> ESSENCE_DESEC_CYCLE_S!
+    const SCEPTRE_MID_CYCLE: &str = "\
+Item Class: Sceptres
+Rarity: Rare
+Blight Baton
+Rattling Sceptre
+--------
+Quality: +20% (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Commanding\" (Tier: 1) }
++58(50-60) to Spirit
+{ Prefix Modifier \"Runic\" (Tier: 1) }
+92(80-95)% increased Spell Damage
+{ Prefix Modifier \"Zaffre\" (Tier: 1) }
++115(100-120) to maximum Mana
+{ Fractured Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++33(31-33) to Intelligence
+{ Fractured Suffix Modifier \"of Finesse\" (Tier: 1) — Caster, Speed }
+24(22-25)% increased Cast Speed
+{ Desecrated Suffix Modifier \"DesecDeadS\" (Tier: 3) }
+10% reduced Attribute Requirements
+--------
+Fractured Item";
+
+    let rep_sc = eng
+        .solve_item(SCEPTRE_MID_CYCLE, DEFAULT_SOLVE_DEPTH, false)
+        .expect("solve Sceptre mid-cycle");
+    let top_sc = rep_sc.ranked_lines.first().expect("Sceptre top move");
+    assert_eq!(
+        top_sc.kind, "ESSENCE_DESEC_CYCLE_S",
+        "Sceptre mid-cycle MUST recommend ESSENCE_DESEC_CYCLE_S #1, got: {:?}",
+        rep_sc
+            .ranked_lines
+            .iter()
+            .take(5)
+            .map(|m| (&m.kind, &m.action, m.ev_d))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        top_sc.action.contains("Perfect Essence of Command")
+            && top_sc.action.contains("Dextral Necromancy")
+            && top_sc.action.contains("Preserved Jawbone"),
+        "Sceptre cycle must use Perf. Command + Dextral Necromancy + Preserved Jawbone, got: {}",
+        top_sc.action
+    );
+    assert_eq!(
+        top_sc.target_slot_id, "S2",
+        "Sceptre cycle must target lone unfractured Suffix S2, got: {}",
+        top_sc.target_slot_id
+    );
+
+    // 3. Crossbow: 3 Good Prefixes + 2 Frac Suffixes + 1 Failed Desec Suffix -> ESSENCE_DESEC_CYCLE_S + Omen of the Liege!
+    const XBOW_MID_CYCLE: &str = "\
+Item Class: Crossbows
+Rarity: Rare
+Dread Volley
+Siege Crossbow
+--------
+Quality: +20% (augmented)
+Physical Damage: 240-410 (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Merciless\" (Tier: 1) — Physical, Attack }
+165(155-169)% increased Physical Damage
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Physical, Attack }
+Adds 48(40-55) to 90(80-95) Physical Damage
+{ Prefix Modifier \"Glaciated\" (Tier: 1) — Cold, Attack }
+Adds 72(60-80) to 140(120-150) Cold Damage
+{ Fractured Suffix Modifier \"of Incision\" (Tier: 1) — Critical }
++4.5(4.0-4.6)% to Critical Hit Chance
+{ Fractured Suffix Modifier \"of Celebration\" (Tier: 1) — Attack, Speed }
+24(22-25)% increased Attack Speed
+{ Desecrated Suffix Modifier \"UlamanDead\" (Tier: 3) }
+15% increased Light Radius
+--------
+Fractured Item";
+
+    let rep_xb = eng
+        .solve_item(XBOW_MID_CYCLE, DEFAULT_SOLVE_DEPTH, false)
+        .expect("solve Crossbow mid-cycle");
+    let top_xb = rep_xb.ranked_lines.first().expect("Crossbow top move");
+    assert_eq!(
+        top_xb.kind, "ESSENCE_DESEC_CYCLE_S",
+        "Crossbow mid-cycle MUST recommend ESSENCE_DESEC_CYCLE_S #1, got: {:?}",
+        rep_xb
+            .ranked_lines
+            .iter()
+            .take(5)
+            .map(|m| (&m.kind, &m.action, m.ev_d))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        top_xb.action.contains("Omen of the Liege")
+            && top_xb.action.contains("Dextral Necromancy")
+            && top_xb.action.contains("Preserved Jawbone"),
+        "Crossbow cycle must discover Omen of the Liege + Dextral Necromancy + Preserved Jawbone, got: {}",
+        top_xb.action
+    );
+    assert!(
+        top_xb.short_name.contains("Liege") && top_xb.short_name.contains("D.Necro"),
+        "Crossbow cycle short_name should mention D.Necro + Liege, got: {}",
+        top_xb.short_name
+    );
+
+    // 4. Legality blocks & Lament Amulet 2/2 Prefix check
+    let mut acts = Vec::new();
+    let (body_pools, _) = synth_db.build_mod_pools("Body Armour (INT)", 82);
+    let body_meta = ItemMeta {
+        slot_id: SLOT_BODY,
+        ilvl: 82,
+        base_es: 280,
+        sockets: 3,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+
+    // 4a. Opposite side has Crafted mod -> BLOCKED!
+    let opp_crafted = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 128, FLG_FRAC),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 109, FLG_FRAC),
+        pack_mod(0, FAM_GOOD_LIFE, 3, 65, 35, FLG_DESEC),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 44, FLG_CRAFTED),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 43, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 72, 32, 0),
+    ]);
+    legal_actions_with_pools(&opp_crafted, &body_meta, &pr, Some(&body_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S)),
+        "Cycle MUST be blocked when opposite side has a Crafted mod!"
+    );
+
+    // 4b. Opposite side has Desecrated mod -> BLOCKED!
+    let opp_desec = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 128, FLG_FRAC),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 109, FLG_FRAC),
+        pack_mod(0, FAM_GOOD_LIFE, 3, 54, 135, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 44, FLG_DESEC),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 43, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 72, 32, 0),
+    ]);
+    legal_actions_with_pools(&opp_desec, &body_meta, &pr, Some(&body_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S)),
+        "Cycle MUST be blocked when opposite side has a Desecrated mod!"
+    );
+
+    // 4c. Blocked on Claws and Jewels!
+    for (sk, sid, st_case) in [
+        (
+            "Claw",
+            SLOT_SWORD,
+            CraftState::from_slice(&[
+                pack_mod(0, FAM_PHYS_PCT, 1, 78, 165, FLG_FRAC),
+                pack_mod(0, FAM_FLAT_ATK, 1, 75, 50, FLG_FRAC),
+                pack_mod(0, FAM_DEAD_P, 3, 65, 0, FLG_DESEC),
+            ]),
+        ),
+        (
+            "Sapphire Jewel",
+            SLOT_JEWEL,
+            CraftState::from_slice(&[
+                pack_mod(0, FAM_SPELL_DMG, 1, 1, 15, FLG_FRAC),
+                pack_mod(0, FAM_DEAD_P, 3, 1, 0, FLG_DESEC),
+            ]),
+        ),
+    ] {
+        let (pools, _) = synth_db.build_mod_pools(sk, 82);
+        let meta = ItemMeta {
+            slot_id: sid,
+            ilvl: 82,
+            fractured_item: true,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&st_case, &meta, &pr, Some(&pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S)),
+            "Cycle MUST be blocked on {sk}!"
+        );
+    }
+
+    // 4d. Blocked if Essence of the Breach / Abyss are the ONLY essences on that side!
+    let (helm_pools, _) = synth_db.build_mod_pools("Helmet (INT)", 82);
+    assert!(
+        helm_pools.caps.cycle_essences[0].is_empty(),
+        "Essence of the Breach & Essence of the Abyss MUST be excluded from cycle_essences!"
+    );
+    let helm_meta = ItemMeta {
+        slot_id: SLOT_HELMET,
+        ilvl: 82,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    let helm_2frac = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 60, 70, FLG_FRAC),
+        pack_mod(0, FAM_PCT_ES, 1, 65, 95, FLG_FRAC),
+        pack_mod(0, FAM_DEAD_P, 3, 65, 0, FLG_DESEC),
+    ]);
+    legal_actions_with_pools(&helm_2frac, &helm_meta, &pr, Some(&helm_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_DESEC_CYCLE_P),
+        "Cycle MUST be blocked when Essence of the Breach/Abyss are the only essences!"
+    );
+
+    // 4e. Blocked if < max_side - 1 fractured mods (only 1 fractured on 3-Prefix Body Armour)!
+    let only_1_frac = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 128, FLG_FRAC),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 109, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 3, 65, 35, FLG_DESEC),
+    ]);
+    legal_actions_with_pools(&only_1_frac, &body_meta, &pr, Some(&body_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_DESEC_CYCLE_P),
+        "Cycle MUST be blocked when only 1 of 3 Prefixes is Fractured!"
+    );
+
+    // 4f. LEGAL on Lament Amulet (`max_p_override = 2`) with 2/2 Prefixes & 1/2 Fractured!
+    let (am_pools, _) = synth_db.build_mod_pools("Amulet", 82);
+    let lament_meta = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        max_p_override: 2,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    let lament_st = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 50, FLG_FRAC),
+        pack_mod(0, FAM_GOOD_LIFE, 3, 65, 90, FLG_DESEC),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 44, 0),
+    ]);
+    legal_actions_with_pools(&lament_st, &lament_meta, &pr, Some(&am_pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_DESEC_CYCLE_P),
+        "Lament Amulet (2/2 Prefixes, 1/2 Fractured) MUST allow ESSENCE_DESEC_CYCLE_P!"
+    );
+
+    // 5. Pre-setup Double-Fracture blocker tech: clean unfractured 3P/3S Vile Robe with 3 mediocre
+    //    Prefixes (Life [weight 4000], Mana [weight 2000], T3 Flat ES [weight 1000]) ->
+    //    ACT_HIDE_2X_P MUST be emitted AND keep highest-weight blocker (Life) un-veiled as slot #3!
+    let clean_3p3s = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 2, 54, 140, 0), // idx 0: highest weight blocker (4000)!
+        pack_mod(0, FAM_GOOD_MANA, 2, 44, 80, 0),  // idx 1: weight 2000
+        pack_mod(0, FAM_FLAT_ES, 3, 46, 62, 0),    // idx 2: T3 mediocre ES (weight 1000)
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 44, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 43, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 72, 32, 0),
+    ]);
+    let clean_meta = ItemMeta {
+        fractured_item: false,
+        ..body_meta
+    };
+    legal_actions_with_pools(&clean_3p3s, &clean_meta, &pr, Some(&body_pools), &mut acts);
+    let hide2x = acts
+        .iter()
+        .find(|a| a.kind == ACT_HIDE_2X_P)
+        .expect("Clean 3P/3S Vile Robe with 3 mediocre Prefixes MUST emit ACT_HIDE_2X_P!");
+    let life_idx = (0..(clean_3p3s.len as usize))
+        .find(|&i| mod_fam(clean_3p3s.mods[i]) == FAM_GOOD_LIFE)
+        .expect("Life mod index") as i8;
+    let i1 = (hide2x.target_idx >> 3) & 7;
+    let i2 = hide2x.target_idx & 7;
+    assert_ne!(
+        i1, life_idx,
+        "ACT_HIDE_2X_P must keep highest-weight blocker Life (idx {life_idx}) un-veiled as slot #3, got ({i1}, {i2})"
+    );
+    assert_ne!(
+        i2, life_idx,
+        "ACT_HIDE_2X_P must keep highest-weight blocker Life (idx {life_idx}) un-veiled as slot #3, got ({i1}, {i2})"
+    );
+
+    // 6. Live artifact check across slots if poe2db_1_0.json is present
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+        let (live_vr_pools, _) = live_db.build_mod_pools("Body Armour (INT)", 82);
+        assert!(
+            live_vr_pools
+                .caps
+                .cycle_essences[0]
+                .iter()
+                .any(|e| e.name == "Perfect Essence of the Body"),
+            "Live Body Armour (INT) must retain Perfect Essence of the Body in cycle_essences[0]"
+        );
+        let (live_sc_pools, _) = live_db.build_mod_pools("Sceptre", 82);
+        assert!(
+            live_sc_pools
+                .caps
+                .cycle_essences[1]
+                .iter()
+                .any(|e| e.name == "Perfect Essence of Command"),
+            "Live Sceptre must retain Perfect Essence of Command in cycle_essences[1]"
+        );
+        let (live_claw_pools, _) = live_db.build_mod_pools("Claw", 82);
+        assert!(
+            live_claw_pools.caps.cycle_essences[0].is_empty()
+                && live_claw_pools.caps.cycle_essences[1].is_empty(),
+            "Live Claw must have empty cycle_essences"
+        );
+
+        // Live Tempest Refuge Focus: 3 mediocre Prefixes (T3 ES, T2 Hyb ES/Mana, T2 +146 Mana)
+        // must emit ACT_HIDE_2X_P targeting P0 + P1 and keeping high-weight +146 Mana as slot #3 blocker!
+        const TEMPEST_REFUGE: &str = "\
+Item Class: Foci
+Rarity: Rare
+Tempest Refuge
+Tasalian Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 211 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Pulsing\" (Tier: 3) — Defences, Energy Shield }
++63(61-73) to maximum Energy Shield
+{ Prefix Modifier \"Seraphim's\" (Tier: 2) — Defences, Energy Shield, Mana }
+37(33-38)% increased Energy Shield
++32(27-32) to maximum Mana
+{ Prefix Modifier \"Zaffre\" (Tier: 2) — Mana }
++146(125-149) to maximum Mana
+{ Suffix Modifier \"of the Storm\" (Tier: 4) — Elemental, Lightning, Resistance }
++27(26-30)% to Lightning Resistance
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+24(22-24)% increased Cast Speed
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++44(41-45)% to Fire Resistance";
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(pr);
+        let tr_rep = live_eng
+            .solve_item(TEMPEST_REFUGE, DEFAULT_SOLVE_DEPTH, false)
+            .expect("solve live Tempest Refuge");
+        let hide2x_tr = tr_rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_2X_P")
+            .expect("Tempest Refuge must emit HIDE_2X_P double-fracture setup");
+        assert_eq!(
+            hide2x_tr.target_slot_id, "P0+P1",
+            "Tempest Refuge HIDE_2X_P must target P0+P1 (keeping +146 Mana as blocker), got {}",
+            hide2x_tr.target_slot_id
+        );
     }
 }

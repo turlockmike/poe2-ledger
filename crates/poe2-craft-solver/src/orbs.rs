@@ -14,25 +14,26 @@ use crate::solver::{
     ACT_ALCHEMY, ACT_ANCIENT_RIB_P, ACT_ANCIENT_RIB_S, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S,
     ACT_AUGMENT, ACT_BLAZING_FLUX, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
     ACT_CHILLING_FLUX, ACT_CRACKLING_FLUX, ACT_ELDRA, ACT_ERASURE_P, ACT_ERASURE_S,
-    ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE,
-    ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1, ACT_HIDE_2X_P, ACT_HIDE_2X_S,
-    ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_LORD_DESEC,
-    ACT_OMEN_LIGHT, ACT_REGAL,
+    ACT_ESSENCE_DESEC_CYCLE_P, ACT_ESSENCE_DESEC_CYCLE_S, ACT_ESSENCE_RARE, ACT_EXALT_P,
+    ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE, ACT_GNAWED_RIB_P,
+    ACT_GNAWED_RIB_S, ACT_HIDE_1, ACT_HIDE_2X_P, ACT_HIDE_2X_S, ACT_HIDE_35, ACT_HIDE_50,
+    ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_REGAL,
     ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_ECHO, ACT_UNVEIL_FM,
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
-    ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS, ModPools,
-    SlotCapabilities, SolverPrices, add_trans, coalesce_trans, describe_mod_token,
-    prune_states_top_k, resolve_caps,
+    ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS,
+    CycleEssenceEntry, ModPools, SlotCapabilities, SolverPrices, abbreviate_cycle_essence,
+    add_trans, coalesce_trans, describe_mod_token, prune_states_top_k, resolve_caps,
 };
 use crate::state::{
-    CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DESEC_RES_T1, FAM_DESEC_S,
-    FAM_DESEC_VEIL, FAM_DESEC_VEIL_ANC_P, FAM_DESEC_VEIL_ANC_S, FAM_DESEC_VEIL_P,
-    FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES, FAM_GOOD_RES_T1,
-    FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL, FAM_LORD_KURGAL_VEIL,
-    FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC,
-    FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_SHIELD, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide, mod_flags,
-    mod_ilvl, mod_is_good_for_slot, mod_side, mod_tier, mod_val, pack_mod, slot_category,
+    CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DEAD_P, FAM_DEAD_S,
+    FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_DESEC_VEIL, FAM_DESEC_VEIL_ANC_P, FAM_DESEC_VEIL_ANC_S,
+    FAM_DESEC_VEIL_P, FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
+    FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL,
+    FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
+    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING,
+    SLOT_SCEPTRE, SLOT_SHIELD, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
+    mod_flags, mod_ilvl, mod_is_good_for_slot, mod_side, mod_tier, mod_val, pack_mod,
+    slot_category,
 };
 
 pub const ABYSSAL_LORD_OMENS: &[(&str, &str)] = &[
@@ -286,6 +287,17 @@ pub enum OrbOp {
         flux: ResFluxKind,
     },
     Fracture,
+    /// Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop):
+    /// scrubs the lone unfractured mod on a full `max_side(s) - 1`-fractured side with the
+    /// cheapest non-colliding Perfect Essence / Alloy, then deterministically replaces it via
+    /// `Sinistral/Dextral Necromancy + Bone (+ optional Abyssal Lord Omen)` and unveils.
+    EssenceDesecCycle {
+        side: u8,
+        target_idx: i8,
+        bone_name: &'static str,
+        min_ilvl: u8,
+        lord_idx: Option<usize>,
+    },
 }
 
 /// Decode a compact `Action` into its composable [`OrbOp`] representation.
@@ -427,6 +439,17 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
         ACT_CHILLING_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Chilling },
         ACT_CRACKLING_FLUX => OrbOp::ResFlux { flux: ResFluxKind::Crackling },
         ACT_FRACTURE => OrbOp::Fracture,
+        ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S => {
+            let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
+            let (pres_nm, _, _) = slot_bone_names(meta.slot_id);
+            OrbOp::EssenceDesecCycle {
+                side,
+                target_idx: act.target_idx,
+                bone_name: pres_nm,
+                min_ilvl: 0,
+                lord_idx: None,
+            }
+        }
         _ => OrbOp::Stop,
     }
 }
@@ -1115,6 +1138,28 @@ pub fn apply_orb_op(
             for &k in idxs.iter().take(cnt) {
                 let m = st.mods[k];
                 add_trans(out, pr, st.with_replaced(k, m | (FLG_FRAC as u64)));
+            }
+        }
+
+        OrbOp::EssenceDesecCycle {
+            side,
+            target_idx,
+            min_ilvl,
+            lord_idx,
+            ..
+        } => {
+            if target_idx < 0 || (target_idx as usize) >= (st.len as usize) {
+                return;
+            }
+            let base = st.with_removed(target_idx as usize);
+            let blk = if side == 0 {
+                base.prefix_blocked_mask()
+            } else {
+                base.suffix_blocked_mask()
+            };
+            pools.unveil_outcomes_with_opts(side, blk, meta, false, min_ilvl, lord_idx, pbuf);
+            for &(pr, tok) in pbuf.iter() {
+                add_trans(out, pr, base.with_added(tok));
             }
         }
     }
@@ -1852,6 +1897,55 @@ pub fn describe_orb_move(
                 format!("Fracture 1 random mod (1/{frac_cnt} chance per mod)"),
             )
         }
+
+        OrbOp::EssenceDesecCycle {
+            side,
+            target_idx,
+            bone_name,
+            lord_idx,
+            ..
+        } => {
+            let side_upper = if side == 0 { "PREFIX" } else { "SUFFIX" };
+            let necro_short = if side == 0 {
+                "Sinistral Necromancy"
+            } else {
+                "Dextral Necromancy"
+            };
+            let necro_abbr = if side == 0 { "S.Necro" } else { "D.Necro" };
+            let lone_idx = target_idx.max(0) as usize;
+            let lone_is_desec = lone_idx < (st.len as usize)
+                && (mod_flags(st.mods[lone_idx]) & FLG_DESEC) != 0;
+            let ess_name = cheapest_cycle_essence(st, side, lone_idx, lone_is_desec, &caps, pr)
+                .map(|(ce, _)| ce.name.as_str())
+                .or_else(|| caps.cycle_essences[side as usize].first().map(|c| c.name.as_str()))
+                .unwrap_or("Perfect Essence");
+            let ess_abbr = abbreviate_cycle_essence(ess_name);
+            let lord_tag = lord_idx
+                .and_then(|li| ABYSSAL_LORD_OMENS.get(li))
+                .map(|&(omen_nm, _)| format!(" + {omen_nm}"))
+                .unwrap_or_default();
+            let omen = if let Some(li) = lord_idx
+                && let Some(&(lord_omen, _)) = ABYSSAL_LORD_OMENS.get(li)
+            {
+                format!("Omen of {necro_short} + {lord_omen}")
+            } else {
+                format!("Omen of {necro_short}")
+            };
+            let label = if lone_is_desec {
+                format!("Essence Cycle [{side_upper}]: {ess_name} -> {necro_short}{lord_tag} + {bone_name}")
+            } else {
+                format!(
+                    "Essence Cycle [{side_upper}]: {necro_short}{lord_tag} + {bone_name} (repeat w/ {ess_name})"
+                )
+            };
+            let concise = format!("Cycle: {ess_abbr} + {necro_abbr}");
+            OrbMoveDesc::new(
+                omen,
+                label,
+                concise,
+                "Scrub failed Desecrated mod with cheapest Perfect Essence/Alloy, then deterministically replace via Necromancy + Bone until hitting keep-list",
+            )
+        }
     }
 }
 
@@ -1923,6 +2017,7 @@ pub fn generate_legal_actions(
                 emit_desecration(st, meta, pr, pools, &caps, open_p, open_s, cpd, out);
             }
             if !has_fm_veiled {
+                emit_essence_desec_cycle(st, meta, pr, pools, &caps, cpd, out);
                 emit_res_fluxes(st, meta, pr, cpd, out);
             }
             emit_chaos_and_omens(st, meta, pr, fractured, has_fm_veiled, cpd, out);
@@ -2188,7 +2283,9 @@ fn emit_forgemarks(
     type ForgemarkCand = (u8, i16, u16, i16, i8);
     let mut side_cands: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
     let mut t3_fallback_cands: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
+    let mut non_chase_all: [Vec<ForgemarkCand>; 2] = [Vec::new(), Vec::new()];
     let mut bv_t2_fallback: Vec<ForgemarkCand> = Vec::new();
+    let mut side_has_crafted_or_desec = [false; 2];
     let mut has_bv_veil = false;
     let mut has_any_fm_veil = false;
 
@@ -2196,6 +2293,10 @@ fn emit_forgemarks(
         let m = st.mods[i];
         let mf = mod_flags(m);
         let mfam = mod_fam(m);
+        let s = (mod_side(m) as usize).min(1);
+        if (mf & (FLG_CRAFTED | FLG_DESEC)) != 0 {
+            side_has_crafted_or_desec[s] = true;
+        }
         if (mf & FLG_FM_VEILED) != 0 {
             has_any_fm_veil = true;
         }
@@ -2205,31 +2306,43 @@ fn emit_forgemarks(
         if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
             continue;
         }
-        let s = (mod_side(m) as usize).min(1);
         if mod_is_good_for_slot(m, meta.slot_id) {
             let mt = mod_tier(m);
             if !is_chase_family(mfam) && !((mf & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1) {
                 if mt >= 4 {
-                    side_cands[s].push((1u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+                    let cand = (1u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8);
+                    side_cands[s].push(cand);
+                    non_chase_all[s].push(cand);
                 } else if mt == 3 {
-                    t3_fallback_cands[s].push((2u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
-                } else if s == 1 && mt == 2 {
-                    bv_t2_fallback.push((3u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
+                    let cand = (2u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8);
+                    t3_fallback_cands[s].push(cand);
+                    non_chase_all[s].push(cand);
+                } else if mt == 2 {
+                    let cand = (3u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8);
+                    non_chase_all[s].push(cand);
+                    if s == 1 {
+                        bv_t2_fallback.push(cand);
+                    }
+                } else {
+                    non_chase_all[s].push((4u8, -(mt as i16), mod_val(m), -(mt as i16), i as i8));
                 }
             }
             continue;
         }
-        side_cands[s].push((
+        let cand = (
             0u8,
             mod_dead_priority(m, meta.slot_id) as i16,
             mod_val(m),
             -(mod_tier(m) as i16),
             i as i8,
-        ));
+        );
+        side_cands[s].push(cand);
+        non_chase_all[s].push(cand);
     }
     let mut dead_idx = [-1i8; 2];
     for s in 0..2 {
         side_cands[s].sort_unstable();
+        non_chase_all[s].sort_unstable();
         if let Some(&first) = side_cands[s].first() {
             dead_idx[s] = first.4;
         } else if !t3_fallback_cands[s].is_empty() {
@@ -2246,18 +2359,39 @@ fn emit_forgemarks(
         -1
     };
 
+    let fam_pool_weight = |side_u: usize, fam: u8| -> f64 {
+        let Some(p) = pools else {
+            return 0.0;
+        };
+        let slice = if side_u == 0 {
+            p.prefix_slice(35)
+        } else {
+            p.suffix_slice(35)
+        };
+        slice
+            .iter()
+            .filter(|e| mod_fam(e.mod_u64) == fam)
+            .map(|e| e.weight)
+            .sum()
+    };
+
     let side_acts = [
         (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
         (1usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_HIDE_2X_S),
     ];
     for &(s, k1, k35, k50, k2x) in &side_acts {
         let tidx = dead_idx[s];
-        if tidx < 0 {
+        let cycle_setup_ok = !has_any_fm_veil
+            && !caps.cycle_essences[s].is_empty()
+            && !side_has_crafted_or_desec[1 - s]
+            && non_chase_all[s].len() == 3;
+        if tidx < 0 && !cycle_setup_ok {
             continue;
         }
         // PoE2 1.0: Base Forgemarks (`Crimson Iron` / `Scarlet Hide` / `Vermilion Gold`)
         // have Maximum Item Level 64 (illegal on ilvl 65+ items; use Greater/Perfect Forgemarks).
-        if !fm1_nm.is_empty()
+        if tidx >= 0
+            && !fm1_nm.is_empty()
             && meta.ilvl <= 64
             && let Some(c1) = pr.price_chaos(fm1_nm)
         {
@@ -2266,11 +2400,67 @@ fn emit_forgemarks(
         if (cat == CAT_JEWEL || meta.ilvl >= 35)
             && let Some(c35) = pr.price_chaos(fm35_nm)
         {
-            out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
-            // Stacked 2x Forgemark before Single Reveal when >= 2 bad/weak mods exist on this side
-            if !has_any_fm_veil && side_cands[s].len() >= 2 {
-                let idx1 = side_cands[s][0].4;
-                let idx2 = side_cands[s][1].4;
+            if tidx >= 0 {
+                out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
+            }
+            // Stacked 2x Forgemark before Single Reveal:
+            // - Standard case: >= 2 bad/weak mods on this side (when all 3 mods on side `s` are
+            //   non-T1 non-chase and cycle setup is eligible, keep the highest-weight blocker mod
+            //   un-veiled as slot #3!).
+            // - Double-Fracture Setup case: 3 non-chase mods on side `s` with cycle scrubber available
+            //   and clean opposite side -> when zero T1 keepers exist, keep the highest-weight blocker
+            //   mod (e.g. `IncreasedMana` on Focus, `IncreasedLife` on Body) un-veiled as slot #3 and
+            //   target the other 2 mods; when a T1 keeper exists, protect the T1 keeper and target the
+            //   2 lowest-value non-chase mods.
+            let pair_2x: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
+                let no_t1_keeper = non_chase_all[s].len() == 3
+                    && non_chase_all[s].iter().all(|c| c.0 <= 3);
+                if cycle_setup_ok && no_t1_keeper && pools.is_some() {
+                    let mut best_blk_pos = 0usize;
+                    let mut best_blk_w = -1.0f64;
+                    for (pos, cand) in non_chase_all[s].iter().enumerate() {
+                        let w = fam_pool_weight(s, mod_fam(st.mods[cand.4 as usize]));
+                        if w > best_blk_w {
+                            best_blk_w = w;
+                            best_blk_pos = pos;
+                        }
+                    }
+                    let others: Vec<i8> = non_chase_all[s]
+                        .iter()
+                        .enumerate()
+                        .filter(|&(pos, _)| pos != best_blk_pos)
+                        .map(|(_, c)| c.4)
+                        .collect();
+                    Some((others[0], others[1]))
+                } else {
+                    Some((side_cands[s][0].4, side_cands[s][1].4))
+                }
+            } else if cycle_setup_ok {
+                let no_t1_keeper = non_chase_all[s].iter().all(|c| c.0 <= 3);
+                if no_t1_keeper && pools.is_some() {
+                    let mut best_blk_pos = 0usize;
+                    let mut best_blk_w = -1.0f64;
+                    for (pos, cand) in non_chase_all[s].iter().enumerate() {
+                        let w = fam_pool_weight(s, mod_fam(st.mods[cand.4 as usize]));
+                        if w > best_blk_w {
+                            best_blk_w = w;
+                            best_blk_pos = pos;
+                        }
+                    }
+                    let others: Vec<i8> = non_chase_all[s]
+                        .iter()
+                        .enumerate()
+                        .filter(|&(pos, _)| pos != best_blk_pos)
+                        .map(|(_, c)| c.4)
+                        .collect();
+                    Some((others[0], others[1]))
+                } else {
+                    Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
+                }
+            } else {
+                None
+            };
+            if let Some((idx1, idx2)) = pair_2x {
                 let packed_pair = (idx1 << 3) | idx2;
                 out.push(Action {
                     kind: k2x,
@@ -2280,7 +2470,8 @@ fn emit_forgemarks(
                 });
             }
         }
-        if has_i50
+        if tidx >= 0
+            && has_i50
             && meta.ilvl >= 50
             && let Some(c50) = pr.price_chaos(fm50_nm)
         {
@@ -2399,6 +2590,185 @@ fn emit_desecration(
                 }
             }
         }
+    }
+}
+
+/// Check structural PoE2 1.0 preconditions for Double-Fracture Essence-Desecration Cycle
+/// ("Free Omen of Light" Loop) on `side` (`0` = Prefix, `1` = Suffix).
+///
+/// Returns `Some((lone_unfrac_idx, lone_is_desec))` iff:
+/// - Rare, uncorrupted, non-Jewel, no pending Veiled or Forgemark-Veiled mods,
+/// - `side_count(side) == max_side(side)` (3/3, or 2/2 on Lament Amulet Prefix),
+/// - `fractured_count(side) == max_side(side) - 1` (exactly 1 unfractured mod on `side`),
+/// - Opposite side (and fractured mods on `side`) have 0 Crafted and 0 Desecrated mods.
+#[inline]
+pub fn find_essence_desec_cycle_target(
+    st: &CraftState,
+    meta: &ItemMeta,
+    side: u8,
+) -> Option<(usize, bool)> {
+    if !st.is_rare() || meta.corrupted || slot_category(meta.slot_id) == CAT_JEWEL {
+        return None;
+    }
+    if (st.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+        return None;
+    }
+    let (max_p, max_s) = meta.max_ps();
+    let max_side = if side == 0 { max_p } else { max_s };
+    if max_side < 2 {
+        return None;
+    }
+    let mut side_cnt = 0u8;
+    let mut frac_cnt = 0u8;
+    let mut lone_idx: Option<usize> = None;
+    let mut lone_is_desec = false;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        let mf = mod_flags(m);
+        if mod_side(m) == side {
+            side_cnt += 1;
+            if (mf & FLG_FRAC) != 0 {
+                if (mf & (FLG_CRAFTED | FLG_DESEC)) != 0 {
+                    return None;
+                }
+                frac_cnt += 1;
+            } else {
+                lone_idx = Some(i);
+                lone_is_desec = (mf & FLG_DESEC) != 0;
+            }
+        } else if (mf & (FLG_CRAFTED | FLG_DESEC)) != 0 {
+            return None;
+        }
+    }
+    if side_cnt == max_side && frac_cnt == max_side - 1 {
+        lone_idx.map(|idx| (idx, lone_is_desec))
+    } else {
+        None
+    }
+}
+
+/// Pick the cheapest priced, non-Breach, non-Abyss, non-colliding `perfect_essence` / `alloy`
+/// scrubber on `side` for the Double-Fracture Essence-Desecration Cycle.
+pub fn cheapest_cycle_essence<'a>(
+    st: &CraftState,
+    side: u8,
+    lone_idx: usize,
+    lone_is_desec: bool,
+    caps: &'a SlotCapabilities,
+    pr: &SolverPrices,
+) -> Option<(&'a CycleEssenceEntry, f64)> {
+    let list = caps.cycle_essences.get(side as usize)?;
+    if list.is_empty() {
+        return None;
+    }
+    let mut best: Option<(&'a CycleEssenceEntry, f64)> = None;
+    for ce in list {
+        if ce.name.eq_ignore_ascii_case("Essence of the Breach")
+            || ce.name.eq_ignore_ascii_case("Essence of the Abyss")
+        {
+            continue;
+        }
+        // Check family collision against fractured mods on `side` (and against `lone_idx` when
+        // applying the scrubber Essence directly on top of a failed Desecrated mod).
+        // Dead-bucket essence-exclusive families (`FAM_DEAD_P`/`FAM_DEAD_S`) never collide with
+        // natural semantic families on fractured mods.
+        if ce.fam_id != FAM_DEAD_P && ce.fam_id != FAM_DEAD_S {
+            let collides = (0..(st.len as usize)).any(|i| {
+                let m = st.mods[i];
+                mod_side(m) == side
+                    && (i != lone_idx || lone_is_desec)
+                    && mod_fams_collide(mod_fam(m), ce.fam_id)
+            });
+            if collides {
+                continue;
+            }
+        }
+        let Some(price_c) = pr.price_chaos(&ce.name) else {
+            continue;
+        };
+        let better = match best {
+            None => true,
+            Some((prev, prev_c)) => {
+                price_c < prev_c - 1e-9
+                    || ((price_c - prev_c).abs() <= 1e-9 && ce.name < prev.name)
+            }
+        };
+        if better {
+            best = Some((ce, price_c));
+        }
+    }
+    best
+}
+
+fn emit_essence_desec_cycle(
+    st: &CraftState,
+    meta: &ItemMeta,
+    pr: &SolverPrices,
+    pools: Option<&ModPools>,
+    caps: &SlotCapabilities,
+    cpd: f64,
+    out: &mut Vec<Action>,
+) {
+    let (pres_nm, anc_nm, _) = slot_bone_names(meta.slot_id);
+    let pres_c = if pres_nm.is_empty() {
+        None
+    } else {
+        pr.price_chaos(pres_nm)
+    };
+    let anc_c = if meta.ilvl >= 40 && !anc_nm.is_empty() {
+        pr.price_chaos(anc_nm)
+    } else {
+        None
+    };
+    let min_bone_c = match (pres_c, anc_c) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return,
+    };
+
+    for side in 0..2u8 {
+        let Some((lone_idx, lone_is_desec)) = find_essence_desec_cycle_target(st, meta, side)
+        else {
+            continue;
+        };
+        let has_pool = !caps.from_poe2db
+            || if side == 0 {
+                caps.has_desecrated_p || pools.is_some_and(|p| !p.p0.is_empty())
+            } else {
+                caps.has_desecrated_s || pools.is_some_and(|p| !p.s0.is_empty())
+            };
+        if !has_pool {
+            continue;
+        }
+        let Some((_, ess_c)) =
+            cheapest_cycle_essence(st, side, lone_idx, lone_is_desec, caps, pr)
+        else {
+            continue;
+        };
+        let necro_nm = if side == 0 {
+            "Omen of Sinistral Necromancy"
+        } else {
+            "Omen of Dextral Necromancy"
+        };
+        let Some(necro_c) = pr.price_chaos(necro_nm) else {
+            continue;
+        };
+        let first_c = if lone_is_desec {
+            ess_c + necro_c + min_bone_c
+        } else {
+            necro_c + min_bone_c
+        };
+        out.push(Action {
+            kind: if side == 0 {
+                ACT_ESSENCE_DESEC_CYCLE_P
+            } else {
+                ACT_ESSENCE_DESEC_CYCLE_S
+            },
+            grade_perfect: false,
+            target_idx: lone_idx as i8,
+            cost_d: first_c / cpd,
+        });
     }
 }
 

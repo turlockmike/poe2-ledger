@@ -4172,6 +4172,41 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             );
             (nm.into(), if is_i50 { "2x VEIL i50" } else { "2x VEIL" }.into())
         }
+        "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => {
+            let is_p = k == "ESSENCE_DESEC_CYCLE_P";
+            let necro_abbr = if is_p { "S.Necro" } else { "D.Necro" };
+            let ess_raw = if let Some((_, tail)) = raw_label.split_once("repeat w/ ") {
+                tail.split([',', ')']).next().unwrap_or(tail).trim()
+            } else if let Some((_, tail)) = raw_label.split_once(": ") {
+                tail.split(" -> ")
+                    .next()
+                    .unwrap_or(tail)
+                    .split('(')
+                    .next()
+                    .unwrap_or(tail)
+                    .trim()
+            } else {
+                ""
+            };
+            let ess_short = if ess_raw.is_empty() {
+                "Perf. Ess".to_string()
+            } else {
+                crate::solver::abbreviate_cycle_essence(ess_raw)
+            };
+            let lord_short = if low.contains("omen of the liege") {
+                " + Liege"
+            } else if low.contains("omen of the sovereign") {
+                " + Sovereign"
+            } else if low.contains("omen of the blackblooded") {
+                " + Kurgal"
+            } else {
+                ""
+            };
+            (
+                format!("Cycle: {ess_short} + {necro_abbr}{lord_short}"),
+                if is_p { "PREFIX LOOP" } else { "SUFFIX LOOP" }.into(),
+            )
+        }
         "ESSENCE_RARE" => {
             let core = strip_bracket_tags(raw_label);
             let after_plus = core.rsplit(" + ").next().unwrap_or(&core);
@@ -4754,6 +4789,18 @@ pub fn build_visual_plan(
                     t_id = "RAND_S".to_string();
                     t_txt = format!("1 random Suffix ({max_s}/{max_s} full)");
                     t_mode = "random".to_string();
+                }
+            }
+            "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => {
+                let side_slots = if k == "ESSENCE_DESEC_CYCLE_P" {
+                    &p_slots
+                } else {
+                    &s_slots
+                };
+                if let Some(tgt) = side_slots.iter().find(|s| !s.empty && !s.fractured) {
+                    t_id = tgt.id.clone();
+                    t_txt = fmt_visual_target(tgt);
+                    t_mode = "remove".to_string();
                 }
             }
             "ESSENCE_RARE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
