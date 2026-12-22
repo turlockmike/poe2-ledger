@@ -963,7 +963,7 @@ impl OverlayEngine {
             {
                 self.last_bag_scan = std::time::Instant::now();
                 self.last_bag_sig = Some(bag_sig);
-                let candidates: Vec<String> = self
+                let mut candidates: Vec<String> = self
                     .price_book
                     .by_name
                     .iter()
@@ -981,6 +981,15 @@ impl OverlayEngine {
                     })
                     .map(|(n, _)| n.clone())
                     .collect();
+                // Include Waystone (Tier 1..16) & Wombgift catalog items as negative distractors so
+                // map/wombgift icons match themselves and get ignored instead of false-matching loot.
+                for item in &self.catalog.items {
+                    if crate::occluder::is_ignored_bag_item(&item.name_en)
+                        && !candidates.iter().any(|c| c == &item.name_en)
+                    {
+                        candidates.push(item.name_en.clone());
+                    }
+                }
                 if !candidates.is_empty() {
                     let bag = InventoryPanel::scan_bag(
                         frame,

@@ -296,6 +296,9 @@ impl InventoryPanel {
                     stack_count: None,
                 };
                 if let Some(name) = identifier.verify_or_identify(bgr, "Inventory", &fake_slot, candidates) {
+                    if is_ignored_bag_item(&name) {
+                        continue;
+                    }
                     let count = digits
                         .and_then(|d| d.read_slot(bgr, bounds.to_rect()))
                         .unwrap_or(1);
@@ -309,6 +312,13 @@ impl InventoryPanel {
             cells_occupied: occupied,
         }
     }
+}
+
+/// Items included in `scan_bag` as icon distractors (preventing false matches onto priced
+/// uniques/currency) and then explicitly ignored from loot totals.
+pub fn is_ignored_bag_item(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.starts_with("waystone") || low.ends_with("wombgift")
 }
 
 // ----------------------------------------------------------------------------- OccluderDetector

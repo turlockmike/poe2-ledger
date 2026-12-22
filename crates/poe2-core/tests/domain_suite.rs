@@ -747,6 +747,13 @@ fn settings_scan_key_defaults_to_tilde_and_migrates_legacy_json() {
     let custom_json = r#"{"bagSkipLeftCols":1}"#;
     let parsed_custom: Settings = serde_json::from_str(custom_json).expect("bagSkipLeftCols parse");
     assert_eq!(parsed_custom.bag_skip_left_cols, 1);
+
+    // Waystones & Wombgifts are explicitly ignored as bag loot distractors
+    assert!(poe2_core::occluder::is_ignored_bag_item("Waystone (Tier 15)"));
+    assert!(poe2_core::occluder::is_ignored_bag_item("Waystone (Tier 16)"));
+    assert!(poe2_core::occluder::is_ignored_bag_item("Lavish Wombgift"));
+    assert!(!poe2_core::occluder::is_ignored_bag_item("Divine Orb"));
+    assert!(!poe2_core::occluder::is_ignored_bag_item("Greater Chaos Orb"));
 }
 
 #[test]
