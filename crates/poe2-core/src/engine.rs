@@ -242,6 +242,7 @@ impl OverlayEngine {
             && let Some(ref area) = log.current_area
         {
             state.current_zone = Some(area.area_name.clone());
+            run_tracker.seed_active_area(area.clone());
         }
 
         Ok(Self {

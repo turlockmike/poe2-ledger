@@ -392,6 +392,14 @@ impl MapRunTracker {
         self.active_map_overlay.as_ref()
     }
 
+    /// Seed `active_area` on app startup when `Client.txt` shows the player is already mid-map,
+    /// so restarting mid-map still captures map mods and finalizes on hideout return.
+    pub fn seed_active_area(&mut self, area: AreaEvent) {
+        if !area.is_haven && self.active_area.is_none() {
+            self.active_area = Some(area);
+        }
+    }
+
     pub fn active_map_identity(&self) -> Option<(&str, u64)> {
         self.active_area
             .as_ref()

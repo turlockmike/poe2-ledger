@@ -1242,6 +1242,18 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
         assert!(lines[2].contains("Savannah,80,"));
     }
 
+    // 8. Verify mid-map startup seeding allows capturing overlay + finalizing after app restart
+    let mut restarted = MapRunTracker::new(&runs_path, "Conquerors of Wraeclast");
+    restarted.seed_active_area(AreaEvent {
+        timestamp: t0 + Duration::seconds(700),
+        area_name: "MapDesert".into(),
+        area_level: 80,
+        seed: 3003,
+        is_haven: false,
+        is_logbook: false,
+    });
+    assert_eq!(restarted.active_map_identity(), Some(("MapDesert", 3003)));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
