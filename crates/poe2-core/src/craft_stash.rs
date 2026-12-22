@@ -151,11 +151,96 @@ pub fn format_compact_signed(div: f64, cpd: f64) -> String {
 /// Classify a solved [`TradeStashEntry`] into a [`CraftStashItem`] with verdict, orb bucket,
 /// short badge tag, and human-readable summary line.
 pub fn classify_solved_item(entry: &TradeStashEntry, report: &SolveReport) -> CraftStashItem {
+    classify_solved_item_with_prices(entry, report, None)
+}
+
+/// Classify a solved [`TradeStashEntry`] with optional live `poe.ninja` [`SolverPrices`] lookup so
+/// non-gear items (e.g. currencies like `Bloodvial of Eldra` or Reliquary Keys whose `slot_key` is
+/// empty/unknown/non-craftable) are NEVER marked `JUNK` (`Vendor for Gold`).
+pub fn classify_solved_item_with_prices(
+    entry: &TradeStashEntry,
+    report: &SolveReport,
+    prices: Option<&SolverPrices>,
+) -> CraftStashItem {
     let cpd = if report.chaos_per_div.is_finite() && report.chaos_per_div > 0.0 {
         report.chaos_per_div
+    } else if let Some(pr) = prices
+        && pr.cpd.is_finite()
+        && pr.cpd > 0.0
+    {
+        pr.cpd
     } else {
         22.5
     };
+    let slot_trim = report.slot_key.trim();
+    let is_non_gear = slot_trim.is_empty()
+        || slot_trim.eq_ignore_ascii_case("Unknown")
+        || slot_trim.eq_ignore_ascii_case("Non-Craftable")
+        || entry.rarity.eq_ignore_ascii_case("Currency")
+        || entry.rarity.eq_ignore_ascii_case("Gem");
+    if is_non_gear {
+        let display_name = if !entry.name.trim().is_empty() {
+            entry.name.clone()
+        } else {
+            entry.base_type.clone()
+        };
+        let base = if !entry.base_type.trim().is_empty() {
+            entry.base_type.clone()
+        } else {
+            display_name.clone()
+        };
+        let ninja_chaos = prices.and_then(|pr| {
+            pr.price_chaos(&base)
+                .or_else(|| pr.price_chaos(&display_name))
+        });
+        let (as_is_d, short_tag, best_move, summary_line) = match ninja_chaos {
+            Some(ch) if ch > 0.0 => {
+                let d = ch / cpd;
+                (
+                    d,
+                    "SELL".to_string(),
+                    "Sell As-Is".to_string(),
+                    format!("Sell As-Is {} (poe.ninja)", format_listable_price(d, cpd)),
+                )
+            }
+            _ => (
+                0.0,
+                "CHECK".to_string(),
+                "Inspect manually (non-gear)".to_string(),
+                "Non-gear item — inspect manually (never auto-vendor)".to_string(),
+            ),
+        };
+        return CraftStashItem {
+            id: entry.id.clone(),
+            name: display_name,
+            base,
+            rarity: entry.rarity.clone(),
+            ilvl: entry.ilvl,
+            slot: if slot_trim.is_empty() {
+                "Non-Gear".to_string()
+            } else {
+                slot_trim.to_string()
+            },
+            tab: entry.tab.clone(),
+            x: entry.x,
+            y: entry.y,
+            w: entry.w.max(1),
+            h: entry.h.max(1),
+            price_tag: entry.price_tag.clone(),
+            verdict: CraftVerdict::Sell,
+            orb_bucket: OrbBucket::Other,
+            short_tag,
+            as_is_d,
+            opt_ev_d: as_is_d,
+            net_gain_d: 0.0,
+            step_cost_d: 0.0,
+            best_move,
+            top_kind: "STOP".to_string(),
+            summary_line,
+            item_text: entry.item_text.clone(),
+        };
+    }
+
     let junk_floor_d = 2.0 / cpd;
     let as_is_d = report.current_value_d.max(0.0);
 
@@ -478,7 +563,11 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
             match rep {
                 Ok(report) => {
                     for orig_idx in indices {
-                        results[orig_idx] = Some(classify_solved_item(&entries[orig_idx], &report));
+                        results[orig_idx] = Some(classify_solved_item_with_prices(
+                            &entries[orig_idx],
+                            &report,
+                            Some(engine.prices()),
+                        ));
                     }
                 }
                 Err(err) => {
@@ -1509,5 +1598,33 @@ mod tests {
             "newer surface MUST invalidate cached craft_stash_sheet.json items"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_gear_currency_and_keys_are_never_marked_junk() {
+        let mut pr = SolverPrices::empty(25.0, 300.0);
+        pr.insert("Bloodvial of Eldra", 55.0);
+
+        let mut bloodvial = sample_entry("bv1", "~price 999 wisdom", 10, 19);
+        bloodvial.name = String::new();
+        bloodvial.base_type = "Bloodvial of Eldra".into();
+        bloodvial.rarity = "Currency".into();
+        let mut rep_empty_slot = make_report(0.0, "STOP", "Sell As-Is", 0.0, 0.0, true);
+        rep_empty_slot.chaos_per_div = 25.0;
+        rep_empty_slot.slot_key = String::new();
+
+        let item_bv = classify_solved_item_with_prices(&bloodvial, &rep_empty_slot, Some(&pr));
+        assert_eq!(item_bv.verdict, CraftVerdict::Sell);
+        assert_eq!(item_bv.short_tag, "SELL");
+        assert!((item_bv.as_is_d - 2.2).abs() < 0.05);
+
+        let mut key = sample_entry("rk1", "~price 999 wisdom", 10, 3);
+        key.name = String::new();
+        key.base_type = "Twilight Reliquary Key".into();
+        key.rarity = "Rare".into();
+        let item_key = classify_solved_item_with_prices(&key, &rep_empty_slot, Some(&pr));
+        assert_eq!(item_key.verdict, CraftVerdict::Sell);
+        assert_eq!(item_key.short_tag, "CHECK");
+        assert!(!item_key.best_move.contains("Vendor"));
     }
 }
