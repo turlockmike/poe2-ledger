@@ -1989,6 +1989,44 @@ fn is_unambiguous_adjacent_hybrid(slot_id: u8, a: &str, b: &str) -> bool {
         || (bl.contains("to evasion rating") && al.contains("to maximum energy shield"))
 }
 
+/// True when three adjacent Armour lines are an unambiguous PoE2 1.0 3-line
+/// `BaseLocalDefencesAndDefencePercent` hybrid (`Flat Def A`, `Flat Def B`, `% increased Def A and Def B`)
+/// within the true hybrid tier caps (`<= 52` flat AR/EV, `<= 15` flat ES, `<= 42%` inc) so standalone
+/// `BaseLocalDefences` + `DefencesPercent` prefixes are never falsely merged when `poe2db` is absent.
+fn is_unambiguous_adjacent_hybrid_triple(slot_id: u8, a: &str, b: &str, c: &str) -> bool {
+    if slot_category(slot_id) != CAT_ARMOUR {
+        return false;
+    }
+    let al = a.to_ascii_lowercase();
+    let bl = b.to_ascii_lowercase();
+    let cl = c.to_ascii_lowercase();
+    if al.contains("increased") || bl.contains("increased") || !cl.contains("% increased ") {
+        return false;
+    }
+    let va = extract_midpoint_int(a);
+    let vb = extract_midpoint_int(b);
+    let vc = extract_midpoint_int(c);
+    if vc == 0 || vc > 42 {
+        return false;
+    }
+    let is_ev_es = al.contains("to evasion rating")
+        && bl.contains("to maximum energy shield")
+        && cl.contains("increased evasion and energy shield")
+        && va <= 50
+        && vb <= 15;
+    let is_ar_es = al.contains("to armour")
+        && bl.contains("to maximum energy shield")
+        && cl.contains("increased armour and energy shield")
+        && va <= 52
+        && vb <= 15;
+    let is_ar_ev = al.contains("to armour")
+        && bl.contains("to evasion rating")
+        && cl.contains("increased armour and evasion")
+        && va <= 52
+        && vb <= 50;
+    is_ev_es || is_ar_es || is_ar_ev
+}
+
 /// Compute effective `(max_p, max_s)` honoring implicit cap modifiers (e.g. Lament Amulet `-1 Prefix`).
 fn implicit_max_ps(slot_id: u8, implicits: &[String]) -> (u8, u8) {
     let (def_max_p, def_max_s) = slot_max_ps(slot_id);
@@ -2093,6 +2131,69 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
         }
         a.is_good = a.is_good || b.is_good || is_good_parsed_mod(&a.side, &a.text, a.tier);
     };
+
+    let merge_triple = |it: &mut ParsedItem, i: usize, force_side: Option<&str>| {
+        let c = it.mods.remove(i + 2);
+        let b = it.mods.remove(i + 1);
+        let a = &mut it.mods[i];
+        a.text = format!("{} + {} + {}", a.text, b.text, c.text);
+        a.fractured |= b.fractured | c.fractured;
+        a.desecrated |= b.desecrated | c.desecrated;
+        a.crafted |= b.crafted | c.crafted;
+        if let Some(fs) = force_side {
+            a.side = fs.to_string();
+        } else {
+            a.side = "prefix".to_string();
+        }
+        let (fam, ilvl, tier) =
+            pdb.lookup_mod_meta_with_tier(&it.slot_key, &a.side, "", &a.text, a.desecrated);
+        if !fam.is_empty() {
+            a.family = fam;
+            a.ilvl = ilvl;
+            if tier > 0 {
+                a.tier = tier;
+            }
+        }
+        a.is_good = a.is_good || b.is_good || c.is_good || is_good_parsed_mod(&a.side, &a.text, a.tier);
+    };
+
+    // Pass 0 (3-line adjacent hybrid triples): MUST run BEFORE 2-line pair merging so
+    // `BaseLocalDefencesAndDefencePercent` (`+Flat A`, `+Flat B`, `% increased A and B` on dual-defence
+    // Body Armour) collapses into 1 Prefix matching `Ctrl+Alt+C` instead of splitting into `2P`.
+    loop {
+        let mut found: Option<(usize, Option<&'static str>)> = None;
+        for i in 0..it.mods.len().saturating_sub(2) {
+            let ma = &it.mods[i];
+            let mb = &it.mods[i + 1];
+            let mc = &it.mods[i + 2];
+            if ma.fractured != mb.fractured
+                || ma.fractured != mc.fractured
+                || ma.desecrated != mb.desecrated
+                || ma.desecrated != mc.desecrated
+                || ma.crafted != mb.crafted
+                || ma.crafted != mc.crafted
+            {
+                continue;
+            }
+            if let Some((side, exact_fit)) =
+                pdb.match_hybrid_triple_template(&it.slot_key, &ma.text, &mb.text, &mc.text)
+                && exact_fit
+            {
+                found = Some((i, Some(side)));
+                break;
+            }
+            if pdb.is_empty()
+                && is_unambiguous_adjacent_hybrid_triple(slot_id, &ma.text, &mb.text, &mc.text)
+            {
+                found = Some((i, Some("prefix")));
+                break;
+            }
+        }
+        let Some((i, side_opt)) = found else {
+            break;
+        };
+        merge_triple(it, i, side_opt);
+    }
 
     // Pass 1 (P0-6): Merge verified adjacent hybrid pairs even on 3/4/5-mod Rares (`len <= target_cap`)!
     // Uses `poe2db` range-verified hybrid templates FIRST, plus unambiguous non-colliding pairs,

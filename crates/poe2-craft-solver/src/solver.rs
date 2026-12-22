@@ -2746,8 +2746,13 @@ struct ExpectimaxEngine<'a> {
     pools: &'a ModPools,
     valuator: &'a dyn LeafValuator,
     finishing_cost_div: f64,
-    /// Bitmask of top-ranked `caps.essences` indices allowed at inner nodes (`u128::MAX` = all).
-    inner_essence_mask: u128,
+    /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
+    /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
+    root_is_normal: bool,
+    /// Bitmask of top-ranked `caps.essences` indices allowed for `ACT_ESSENCE_RARE` at inner nodes (`u128::MAX` = all).
+    inner_rare_essence_mask: u128,
+    /// Bitmask of top-ranked `caps.essences` indices allowed for `ACT_G_ESSENCE` at inner nodes (`u128::MAX` = all).
+    inner_greater_essence_mask: u128,
     state_eval_cache: FastMap<CraftState, f64>,
     eval_cache: FastMap<(u64, u64), f64>,
     unveil_cache: UnveilCache,
@@ -2899,6 +2904,10 @@ impl<'a> ExpectimaxEngine<'a> {
         let has_reg_chaos = acts
             .iter()
             .any(|a| a.kind == ACT_CHAOS_1C && a.target_idx <= 0);
+        let has_greater_exalt = acts.iter().any(|a| {
+            !a.grade_perfect
+                && matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2)
+        });
         acts.retain(|a| {
             if matches!(
                 a.kind,
@@ -2932,9 +2941,15 @@ impl<'a> ExpectimaxEngine<'a> {
             if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
                 return false;
             }
-            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) && self.inner_essence_mask != u128::MAX {
+            if a.kind == ACT_ESSENCE_RARE && self.inner_rare_essence_mask != u128::MAX {
                 let idx = a.target_idx.max(0) as u32;
-                if idx >= 128 || (self.inner_essence_mask & (1u128 << idx)) == 0 {
+                if idx >= 128 || (self.inner_rare_essence_mask & (1u128 << idx)) == 0 {
+                    return false;
+                }
+            }
+            if a.kind == ACT_G_ESSENCE && self.inner_greater_essence_mask != u128::MAX {
+                let idx = a.target_idx.max(0) as u32;
+                if idx >= 128 || (self.inner_greater_essence_mask & (1u128 << idx)) == 0 {
                     return false;
                 }
             }
@@ -2944,6 +2959,15 @@ impl<'a> ExpectimaxEngine<'a> {
                 return false;
             }
             if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (best_v * 0.25).max(1.2) {
+                return false;
+            }
+            // Skip expensive Perfect Exalts at inner nodes on low-value states when Greater Exalt is
+            // available (still competes freely at ROOT and on high-value >=5d inner states!).
+            if has_greater_exalt
+                && a.grade_perfect
+                && matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2)
+                && a.cost_d > (best_v * 0.25).max(1.2)
+            {
                 return false;
             }
             // Greater / Perfect Chaos compete cleanly at root without tripling inner-node branching!
@@ -3044,11 +3068,23 @@ impl<'a> ExpectimaxEngine<'a> {
                     && st.is_magic()
                     && matches!(act.kind, ACT_REGAL | ACT_G_ESSENCE)
                 {
-                    // Symmetric lookahead with root REGAL/G_ESSENCE: don't asymmetrically truncate
-                    // AUGMENT -> REGAL/G_ESSENCE at 4 outcomes while root REGAL evaluates all outcomes.
-                    trans.len()
+                    // Symmetric lookahead with root REGAL/G_ESSENCE: full expansion on compact pools
+                    // (e.g. Helmet <= 12 outcomes, preserving exact Magic Augment vs Regal symmetry)
+                    // while capping wide 35-45 outcome Jewellery/Weapon pools chase-first so
+                    // Normal->Transmute->Regal and Magic->Augment->Regal stay <85ms p95.
+                    if self.root_is_normal {
+                        trans.len().min(6)
+                    } else if trans.len() <= 22 {
+                        trans.len()
+                    } else {
+                        12
+                    }
                 } else if d >= 2 {
-                    4
+                    if trans.len() > 16 || st.len <= 2 {
+                        3
+                    } else {
+                        4
+                    }
                 } else {
                     trans.len()
                 };
@@ -3221,7 +3257,9 @@ pub fn run_expectimax_with_valuator(
         pools,
         valuator,
         finishing_cost_div,
-        inner_essence_mask: u128::MAX,
+        root_is_normal: root.is_normal(),
+        inner_rare_essence_mask: u128::MAX,
+        inner_greater_essence_mask: u128::MAX,
         state_eval_cache: FastMap::with_capacity(4096, CraftState::empty().with_rarity(255), 0.0),
         eval_cache: FastMap::with_capacity(4096, (u64::MAX, u64::MAX), 0.0),
         unveil_cache: HashMap::with_capacity(32),
@@ -3240,9 +3278,13 @@ pub fn run_expectimax_with_valuator(
 
     let mut root_acts = Vec::with_capacity(28);
     legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
-    let root_ess_before = root_acts
+    let root_rare_ess_before = root_acts
         .iter()
-        .filter(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE))
+        .filter(|a| a.kind == ACT_ESSENCE_RARE)
+        .count();
+    let root_greater_ess_before = root_acts
+        .iter()
+        .filter(|a| a.kind == ACT_G_ESSENCE)
         .count();
     prune_dynamic_actions_with_valuator(
         &root,
@@ -3256,20 +3298,102 @@ pub fn run_expectimax_with_valuator(
         true,
         &mut root_acts,
     );
-    // Restrict inner nodes to the top root-pruned Essences/Alloys (plus Horror/Sovereign Alloy if present)
-    // whenever the slot has > 6 legal Essences, preventing 13x redundant inner Essence evaluations.
-    if root_ess_before > 6 {
+    // Restrict inner nodes to top-4 slot-relevant Perfect/Alloy Essences and top-4 Greater Essences
+    // across ALL root rarities (Normal, Magic, and Rare), preventing 15-22x redundant inner Essence
+    // evaluations at `d == 1` Rare leaves reached from Normal/Magic starts.
+    if root_rare_ess_before > 4 {
         let mut mask = 0u128;
+        let mut kept = 0usize;
         for a in &root_acts {
-            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) {
+            if a.kind == ACT_ESSENCE_RARE {
                 let idx = a.target_idx.max(0) as u32;
-                if idx < 128 {
+                let is_anchor = pools
+                    .caps
+                    .essences
+                    .get(idx as usize)
+                    .is_some_and(|e| e.fam == FAM_HORROR || e.is_alloy);
+                if idx < 128 && (kept < 4 || is_anchor) {
                     mask |= 1u128 << idx;
+                    kept += 1;
                 }
             }
         }
         if mask != 0 {
-            eng.inner_essence_mask = mask;
+            eng.inner_rare_essence_mask = mask;
+        }
+    } else if root.is_normal() || root.is_magic() {
+        let caps = resolve_caps(&meta, Some(pools));
+        let mut scored: Vec<(usize, f64, bool)> = Vec::new();
+        let probe_rare = if root.is_magic() {
+            root.as_rare()
+        } else {
+            CraftState::empty().as_rare()
+        };
+        let cpd = pr.effective_cpd();
+        for (idx, e) in caps.essences.iter().enumerate() {
+            if e.is_greater || idx >= 128 {
+                continue;
+            }
+            let Some(cost_c) = pr.price_chaos(&e.name) else {
+                continue;
+            };
+            let tok = pack_mod(e.side, e.fam, e.tier, e.ilvl, e.val, FLG_CRAFTED);
+            let sc = eng.eval_q50(&probe_rare.with_added(tok)) - (cost_c / cpd);
+            scored.push((idx, sc, e.fam == FAM_HORROR || e.is_alloy));
+        }
+        if scored.len() > 4 {
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            let mut mask = 0u128;
+            for (rank, &(idx, _, is_anchor)) in scored.iter().enumerate() {
+                if rank < 4 || is_anchor {
+                    mask |= 1u128 << (idx as u32);
+                }
+            }
+            if mask != 0 {
+                eng.inner_rare_essence_mask = mask;
+            }
+        }
+    }
+    if root_greater_ess_before > 4 {
+        let mut mask = 0u128;
+        let mut kept = 0usize;
+        for a in &root_acts {
+            if a.kind == ACT_G_ESSENCE {
+                let idx = a.target_idx.max(0) as u32;
+                if idx < 128 && kept < 4 {
+                    mask |= 1u128 << idx;
+                    kept += 1;
+                }
+            }
+        }
+        if mask != 0 {
+            eng.inner_greater_essence_mask = mask;
+        }
+    } else if root.is_normal() {
+        let caps = resolve_caps(&meta, Some(pools));
+        let mut scored: Vec<(usize, f64)> = Vec::new();
+        let probe_rare = CraftState::empty().as_rare();
+        let cpd = pr.effective_cpd();
+        for (idx, e) in caps.essences.iter().enumerate() {
+            if !e.is_greater || idx >= 128 {
+                continue;
+            }
+            let Some(cost_c) = pr.price_chaos(&e.name) else {
+                continue;
+            };
+            let tok = pack_mod(e.side, e.fam, e.tier, e.ilvl, e.val, 0);
+            let sc = eng.eval_q50(&probe_rare.with_added(tok)) - (cost_c / cpd);
+            scored.push((idx, sc));
+        }
+        if scored.len() > 4 {
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            let mut mask = 0u128;
+            for &(idx, _) in scored.iter().take(4) {
+                mask |= 1u128 << (idx as u32);
+            }
+            if mask != 0 {
+                eng.inner_greater_essence_mask = mask;
+            }
         }
     }
 
@@ -3394,7 +3518,7 @@ pub fn run_expectimax_with_valuator(
         }
         // Keep competitive Greater vs Perfect Exalt sibling grades at identical depth (zero asymmetric bias),
         // without promoting hopeless -1.5d Perfect Exalts on 0.2d bases.
-        let sib_band = (best_screen.max(cur_val) * 0.35).max(1.0);
+        let sib_band = (best_screen.max(cur_val) * 0.25).clamp(0.25, 1.0);
         for k in [ACT_EXALT_P, ACT_EXALT_S, ACT_EXALT_P2, ACT_EXALT_S2] {
             let max_d_k = root_acts
                 .iter()
@@ -3508,9 +3632,13 @@ pub fn run_expectimax_with_valuator(
                     | ACT_EXALT_S2
                     | ACT_CATALYSE_P
                     | ACT_CATALYSE_S
-            ) {
+            ) || (matches!(
+                act.kind,
+                ACT_TRANSMUTE | ACT_EXALT_P | ACT_EXALT_S | ACT_UNVEIL_FM
+            ) && trans.len() > 12)
+            {
                 8usize
-            } else if matches!(act.kind, ACT_EXALT_P | ACT_EXALT_S) && trans.len() > 16 {
+            } else if matches!(act.kind, ACT_AUGMENT | ACT_REGAL) && trans.len() > 18 {
                 10usize
             } else {
                 trans.len()

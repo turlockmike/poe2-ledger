@@ -5106,3 +5106,171 @@ Item Level: 82
         "Unexpected Perfect Iron cliff tip: {hi_tip}"
     );
 }
+
+#[test]
+fn inv_20_plain_3line_hybrid_body_parity_and_no_false_merge() {
+    const BODY_ALTC: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Tri Shroud
+Assassin Garb
+--------
+Quality: +20% (augmented)
+Evasion Rating: 980 (augmented)
+Energy Shield: 310 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Stalker's\" (Tier: 1) — Evasion, Energy Shield }
++45(40-50) to Evasion Rating
++14(13-15) to maximum Energy Shield
+40(39-42)% increased Evasion and Energy Shield
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++42(41-45)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++41(41-45)% to Cold Resistance";
+
+    const BODY_PLAIN: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Tri Shroud
+Assassin Garb
+--------
+Quality: +20% (augmented)
+Evasion Rating: 980 (augmented)
+Energy Shield: 310 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 82
+--------
++45 to Evasion Rating
++14 to maximum Energy Shield
+40% increased Evasion and Energy Shield
++42% to Fire Resistance
++41% to Cold Resistance";
+
+    // Standalone BaseLocalDefences (Banshee's T1) + DefencesPercent (Incorporeal T1) MUST stay 2P/2S!
+    const BODY_SEPARATE_2P_PLAIN: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Tri Shroud
+Assassin Garb
+--------
+Quality: +20% (augmented)
+Evasion Rating: 1200 (augmented)
+Energy Shield: 410 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 82
+--------
++150 to Evasion Rating
++45 to maximum Energy Shield
+105% increased Evasion and Energy Shield
++42% to Fire Resistance
++41% to Cold Resistance";
+
+    let synth_db = Poe2Db::load_from_str(
+        r#"{
+          "Body Armour (DEX/INT)": {
+            "prefix": [
+              {"family": "BaseLocalDefences", "tiers": [
+                {"ilvl": 75, "weight": 1000, "str": "+(142—161) to Evasion Rating+(43—48) to maximum Energy Shield", "name": "Banshee's"}
+              ]},
+              {"family": "DefencesPercent", "tiers": [
+                {"ilvl": 75, "weight": 1000, "str": "(101—110)% increased Evasion and Energy Shield", "name": "Incorporeal"}
+              ]},
+              {"family": "BaseLocalDefencesAndDefencePercent", "tiers": [
+                {"ilvl": 78, "weight": 1000, "str": "+(40—50) to Evasion Rating+(13—15) to maximum Energy Shield(39—42)% increased Evasion and Energy Shield", "name": "Stalker's"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 1000, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}]},
+              {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 1000, "str": "+(41—45)% to Cold Resistance", "name": "of Haast"}]}
+            ]
+          }
+        }"#,
+    )
+    .expect("load synthetic Body Armour (DEX/INT) poe2db");
+
+    let check_parity = |eng: &mut CraftSolverEngine, tag: &str| {
+        let parsed_alt = eng.parse_item(BODY_ALTC).expect("parse altc");
+        let parsed_pln = eng.parse_item(BODY_PLAIN).expect("parse plain");
+        assert_eq!(parsed_alt.prefixes().len(), 1, "[{tag}] altc prefixes");
+        assert_eq!(parsed_alt.suffixes().len(), 2, "[{tag}] altc suffixes");
+        assert_eq!(
+            parsed_pln.prefixes().len(),
+            1,
+            "[{tag}] plain 3-line hybrid MUST collapse to 1P"
+        );
+        assert_eq!(parsed_pln.suffixes().len(), 2, "[{tag}] plain 3-line hybrid suffixes");
+
+        let rep_alt = eng.solve_item(BODY_ALTC, 3, false).expect("solve altc");
+        let rep_pln = eng.solve_item(BODY_PLAIN, 3, false).expect("solve plain");
+        assert_eq!(rep_alt.slots, rep_pln.slots, "[{tag}] slots parity");
+        assert!(
+            rep_pln.slots.contains("P=1/3") && rep_pln.slots.contains("S=2/3"),
+            "[{tag}] plain 3-line hybrid slots expected P=1/3 S=2/3, got {}",
+            rep_pln.slots
+        );
+        assert!(
+            (rep_alt.current_value_d - rep_pln.current_value_d).abs() < 1e-6,
+            "[{tag}] current_value_d mismatch: altc={} vs plain={}",
+            rep_alt.current_value_d,
+            rep_pln.current_value_d
+        );
+        let top_alt = rep_alt.ranked_lines.first().expect("altc top move");
+        let top_pln = rep_pln.ranked_lines.first().expect("plain top move");
+        assert!(
+            (top_alt.ev_d - top_pln.ev_d).abs() < 1e-6,
+            "[{tag}] ev_d mismatch: altc={} vs plain={}",
+            top_alt.ev_d,
+            top_pln.ev_d
+        );
+        assert_eq!(
+            top_alt.kind, top_pln.kind,
+            "[{tag}] verdict kind mismatch: altc={} vs plain={}",
+            top_alt.kind, top_pln.kind
+        );
+        assert_eq!(
+            top_alt.action, top_pln.action,
+            "[{tag}] verdict action mismatch: altc={} vs plain={}",
+            top_alt.action, top_pln.action
+        );
+
+        let sep = eng
+            .parse_item(BODY_SEPARATE_2P_PLAIN)
+            .expect("parse separate 2P");
+        assert_eq!(
+            sep.prefixes().len(),
+            2,
+            "[{tag}] standalone Banshee's + Incorporeal MUST stay 2P (never falsely merged!)"
+        );
+        assert_eq!(sep.suffixes().len(), 2, "[{tag}] separate 2P suffixes");
+    };
+
+    let mut synth_eng = CraftSolverEngine::from_parts(
+        Some(build_redblue_gbdt()),
+        synth_db,
+        SolverPrices::test_fixture(),
+    );
+    check_parity(&mut synth_eng, "synthetic");
+
+    // Also verify empty-db heuristic fallback does not break or false-merge
+    let p_empty = parse_poe2_item(BODY_PLAIN, &Poe2Db::empty()).expect("parse plain empty db");
+    assert_eq!(p_empty.prefixes().len(), 1);
+    assert_eq!(p_empty.suffixes().len(), 2);
+    let sep_empty =
+        parse_poe2_item(BODY_SEPARATE_2P_PLAIN, &Poe2Db::empty()).expect("parse separate empty db");
+    assert_eq!(sep_empty.prefixes().len(), 2);
+    assert_eq!(sep_empty.suffixes().len(), 2);
+
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(SolverPrices::test_fixture());
+        check_parity(&mut live_eng, "live");
+    }
+}

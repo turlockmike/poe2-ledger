@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -444,11 +445,74 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
 }
 
 /// In-memory `poe2db_1_0.json` modifier database across all 54 equipable PoE2 1.0 slots.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Poe2Db {
     slots: HashMap<String, SlotModDb>,
     has_capability_tables: bool,
-    feature_schemas: Vec<SlotFeatureSchema>,
+    feature_schemas: Vec<OnceLock<SlotFeatureSchema>>,
+}
+
+impl Clone for Poe2Db {
+    fn clone(&self) -> Self {
+        let feature_schemas = self
+            .feature_schemas
+            .iter()
+            .map(|cell| {
+                let c = OnceLock::new();
+                if let Some(s) = cell.get() {
+                    let _ = c.set(s.clone());
+                }
+                c
+            })
+            .collect();
+        Self {
+            slots: self.slots.clone(),
+            has_capability_tables: self.has_capability_tables,
+            feature_schemas,
+        }
+    }
+}
+
+struct Poe2DbTop(HashMap<String, SlotModDb>, bool);
+
+impl<'de> Deserialize<'de> for Poe2DbTop {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TopVisitor;
+        impl<'de> serde::de::Visitor<'de> for TopVisitor {
+            type Value = Poe2DbTop;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map of PoE2 slot keys to SlotModDb objects")
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut slots = HashMap::with_capacity(map.size_hint().unwrap_or(64));
+                let mut has_capability_tables = false;
+                while let Some(k) = map.next_key::<String>()? {
+                    if k.starts_with('_') {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
+                    }
+                    let slot_db: SlotModDb = map.next_value()?;
+                    if !slot_db.bloodmark.is_empty()
+                        || !slot_db.essence.is_empty()
+                        || !slot_db.perfect_essence.is_empty()
+                        || !slot_db.desecrated_prefix.is_empty()
+                        || !slot_db.desecrated_suffix.is_empty()
+                    {
+                        has_capability_tables = true;
+                    }
+                    slots.insert(k, slot_db);
+                }
+                Ok(Poe2DbTop(slots, has_capability_tables))
+            }
+        }
+        deserializer.deserialize_map(TopVisitor)
+    }
 }
 
 impl Poe2Db {
@@ -466,27 +530,10 @@ impl Poe2Db {
     }
 
     pub fn load_from_str(json_str: &str) -> Result<Self, String> {
-        let top: HashMap<String, serde_json::Value> =
+        use crate::train::NUM_CANONICAL_SLOTS;
+        let Poe2DbTop(slots, has_capability_tables) =
             serde_json::from_str(json_str).map_err(|e| format!("parse poe2db json: {e}"))?;
-        let mut slots = HashMap::with_capacity(top.len());
-        let mut has_capability_tables = false;
-        for (k, v) in top {
-            if k == "_meta" || !v.is_object() {
-                continue;
-            }
-            if let Ok(slot_db) = serde_json::from_value::<SlotModDb>(v) {
-                if !slot_db.bloodmark.is_empty()
-                    || !slot_db.essence.is_empty()
-                    || !slot_db.perfect_essence.is_empty()
-                    || !slot_db.desecrated_prefix.is_empty()
-                    || !slot_db.desecrated_suffix.is_empty()
-                {
-                    has_capability_tables = true;
-                }
-                slots.insert(k, slot_db);
-            }
-        }
-        let feature_schemas = Self::build_feature_schemas(&slots);
+        let feature_schemas = (0..NUM_CANONICAL_SLOTS).map(|_| OnceLock::new()).collect();
         Ok(Self {
             slots,
             has_capability_tables,
@@ -494,19 +541,16 @@ impl Poe2Db {
         })
     }
 
-    fn build_feature_schemas(slots: &HashMap<String, SlotModDb>) -> Vec<SlotFeatureSchema> {
+    fn build_single_feature_schema(
+        slots: &HashMap<String, SlotModDb>,
+        target_sid: usize,
+    ) -> SlotFeatureSchema {
         use crate::gbdt::{FEATURE_NAMES, MAX_SLOT_FEATURES, N_BASE_FEATURES};
-        use crate::train::NUM_CANONICAL_SLOTS;
 
         type SlotFamEntries = HashMap<String, (Vec<String>, Option<String>)>;
-        // Collect (canonical_key, normalized_templates, raw_family_lower) per canonical slot_id 0..20
-        let mut per_slot: Vec<SlotFamEntries> =
-            (0..NUM_CANONICAL_SLOTS).map(|_| HashMap::new()).collect();
+        let mut map: SlotFamEntries = HashMap::new();
 
-        let mut register = |slot_id: usize, family: &str, text: &str| {
-            if slot_id >= NUM_CANONICAL_SLOTS {
-                return;
-            }
+        let mut register = |family: &str, text: &str| {
             let fam_trim = family.trim();
             let norm = normalize_mod_template(text);
             let use_fam = !fam_trim.is_empty() && !fam_trim.eq_ignore_ascii_case("AbyssJewelMod");
@@ -518,7 +562,7 @@ impl Poe2Db {
             } else {
                 return;
             };
-            let entry = per_slot[slot_id]
+            let entry = map
                 .entry(key)
                 .or_insert_with(|| (Vec::new(), use_fam.then(|| fam_trim.to_ascii_lowercase())));
             if !norm.is_empty() && !entry.0.contains(&norm) {
@@ -526,85 +570,85 @@ impl Poe2Db {
             }
         };
 
-        let mut sorted_keys: Vec<&String> = slots.keys().collect();
+        let mut sorted_keys: Vec<&String> = slots
+            .keys()
+            .filter(|sk| slot_key_to_id(sk) as usize == target_sid)
+            .collect();
         sorted_keys.sort();
         for sk in sorted_keys {
             let slot_db = &slots[sk];
-            let sid = slot_key_to_id(sk) as usize;
             for fam in &slot_db.prefix {
                 if fam.tiers.is_empty() {
-                    register(sid, &fam.family, "");
+                    register(&fam.family, "");
                 } else {
                     for t in &fam.tiers {
-                        register(sid, &fam.family, &t.text);
+                        register(&fam.family, &t.text);
                     }
                 }
             }
             for fam in &slot_db.suffix {
                 if fam.tiers.is_empty() {
-                    register(sid, &fam.family, "");
+                    register(&fam.family, "");
                 } else {
                     for t in &fam.tiers {
-                        register(sid, &fam.family, &t.text);
+                        register(&fam.family, &t.text);
                     }
                 }
             }
             for m in &slot_db.desecrated_prefix {
-                register(sid, &m.family, &m.text);
+                register(&m.family, &m.text);
             }
             for m in &slot_db.desecrated_suffix {
-                register(sid, &m.family, &m.text);
+                register(&m.family, &m.text);
             }
             for m in &slot_db.bloodmark {
-                register(sid, &m.family, &m.text);
+                register(&m.family, &m.text);
             }
             for m in &slot_db.perfect_essence {
-                register(sid, &m.family, &m.text);
+                register(&m.family, &m.text);
             }
             for m in &slot_db.breach {
-                register(sid, &m.family, &m.text);
+                register(&m.family, &m.text);
             }
         }
 
-        let mut schemas = Vec::with_capacity(NUM_CANONICAL_SLOTS);
-        for (sid, map) in per_slot.into_iter().enumerate() {
-            let mut keys: Vec<String> = map.keys().cloned().collect();
-            keys.sort();
-            let cap = (N_BASE_FEATURES + keys.len()).min(MAX_SLOT_FEATURES);
-            let mut feature_names: Vec<String> = Vec::with_capacity(cap);
-            for &base_name in &FEATURE_NAMES {
-                feature_names.push(base_name.to_string());
-            }
-            let mut template_to_feat: HashMap<String, u16> = HashMap::new();
-            let mut family_to_feat: HashMap<String, u16> = HashMap::new();
-            for key in keys {
-                if feature_names.len() >= MAX_SLOT_FEATURES {
-                    break;
-                }
-                let idx = feature_names.len() as u16;
-                feature_names.push(key.clone());
-                if let Some((templates, fam_low)) = map.get(&key) {
-                    if let Some(fl) = fam_low {
-                        family_to_feat.entry(fl.clone()).or_insert(idx);
-                    }
-                    for tpl in templates {
-                        template_to_feat.entry(tpl.clone()).or_insert(idx);
-                    }
-                }
-            }
-            schemas.push(SlotFeatureSchema {
-                slot_id: sid as u8,
-                feature_names,
-                template_to_feat,
-                family_to_feat,
-            });
+        let mut keys: Vec<String> = map.keys().cloned().collect();
+        keys.sort();
+        let cap = (N_BASE_FEATURES + keys.len()).min(MAX_SLOT_FEATURES);
+        let mut feature_names: Vec<String> = Vec::with_capacity(cap);
+        for &base_name in &FEATURE_NAMES {
+            feature_names.push(base_name.to_string());
         }
-        schemas
+        let mut template_to_feat: HashMap<String, u16> = HashMap::new();
+        let mut family_to_feat: HashMap<String, u16> = HashMap::new();
+        for key in keys {
+            if feature_names.len() >= MAX_SLOT_FEATURES {
+                break;
+            }
+            let idx = feature_names.len() as u16;
+            feature_names.push(key.clone());
+            if let Some((templates, fam_low)) = map.get(&key) {
+                if let Some(fl) = fam_low {
+                    family_to_feat.entry(fl.clone()).or_insert(idx);
+                }
+                for tpl in templates {
+                    template_to_feat.entry(tpl.clone()).or_insert(idx);
+                }
+            }
+        }
+        SlotFeatureSchema {
+            slot_id: target_sid as u8,
+            feature_names,
+            template_to_feat,
+            family_to_feat,
+        }
     }
 
-    /// Return the dynamic per-slot feature schema for canonical `slot_id` (`0..20`).
+    /// Return the dynamic per-slot feature schema for canonical `slot_id` (`0..20`),
+    /// built lazily on first access for that slot so cold single-item lookups stay fast.
     pub fn slot_feature_schema(&self, slot_id: u8) -> Option<&SlotFeatureSchema> {
-        self.feature_schemas.get(slot_id as usize)
+        let cell = self.feature_schemas.get(slot_id as usize)?;
+        Some(cell.get_or_init(|| Self::build_single_feature_schema(&self.slots, slot_id as usize)))
     }
 
     /// Total feature count (base + dynamic mod families) for `slot_id`.
@@ -1106,6 +1150,68 @@ impl Poe2Db {
                 };
                 return Some((s, fits_template_ranges(&e.text)));
             }
+        }
+        None
+    }
+
+    /// Return `Some((side, exact_range_fit))` if three adjacent lines `(a, b, c)` combine into a
+    /// real 3-line hybrid template present in `poe2db_1_0.json` for `slot_key` (e.g. Body Armour
+    /// `BaseLocalDefencesAndDefencePercent` such as `Stalker's` EV + ES + %EV/ES, `Grand` AR + ES +
+    /// %AR/ES, or `Centurion's` AR + EV + %AR/EV).
+    ///
+    /// When `exact_range_fit == true`, ALL THREE rolled values simultaneously fall within the same
+    /// tier's three `(lo, hi)` bounds so separate standalone prefixes (`BaseLocalDefences` +
+    /// `DefencesPercent`) are NEVER falsely merged.
+    pub fn match_hybrid_triple_template(
+        &self,
+        slot_key: &str,
+        a: &str,
+        b: &str,
+        c: &str,
+    ) -> Option<(&'static str, bool)> {
+        let slot = self.slots.get(slot_key)?;
+        let abc = format!("{a} + {b} + {c}");
+        let norm_abc = normalize_mod_template(&abc);
+        if norm_abc.is_empty() {
+            return None;
+        }
+        let val_a = extract_mod_rolled_value(a);
+        let val_b = extract_mod_rolled_value(b);
+        let val_c = extract_mod_rolled_value(c);
+
+        let fits_triple_ranges = |tmpl_text: &str| -> bool {
+            let ranges = parse_all_tier_ranges(tmpl_text);
+            if ranges.len() >= 3 {
+                let (r0, r1, r2) = (ranges[0], ranges[1], ranges[2]);
+                (val_a >= r0.0 - 1e-6 && val_a <= r0.1 + 1e-6)
+                    && (val_b >= r1.0 - 1e-6 && val_b <= r1.1 + 1e-6)
+                    && (val_c >= r2.0 - 1e-6 && val_c <= r2.1 + 1e-6)
+            } else {
+                false
+            }
+        };
+
+        let check_fams = |fams: &[ModFamily]| -> Option<bool> {
+            let mut matched_tmpl = false;
+            for fam in fams {
+                for t in &fam.tiers {
+                    if normalize_mod_template(&t.text) != norm_abc {
+                        continue;
+                    }
+                    matched_tmpl = true;
+                    if fits_triple_ranges(&t.text) {
+                        return Some(true);
+                    }
+                }
+            }
+            matched_tmpl.then_some(false)
+        };
+
+        if let Some(fit) = check_fams(&slot.prefix) {
+            return Some(("prefix", fit));
+        }
+        if let Some(fit) = check_fams(&slot.suffix) {
+            return Some(("suffix", fit));
         }
         None
     }
