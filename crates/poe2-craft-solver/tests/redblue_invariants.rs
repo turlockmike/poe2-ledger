@@ -4789,6 +4789,7 @@ Gain 35(28-35) Mana per enemy killed";
             exp_total_spend_d: None,
             std_d: None,
             outcomes: Vec::new(),
+            target_mods: Vec::new(),
         },
         RawRankedLine {
             action: "Omen of the Blackblooded + Preserved Jawbone (Kurgal Suffix Desecration)".into(),
@@ -4800,6 +4801,7 @@ Gain 35(28-35) Mana per enemy killed";
             exp_total_spend_d: None,
             std_d: None,
             outcomes: Vec::new(),
+            target_mods: Vec::new(),
         },
     ];
     let (_vs, moves) = build_visual_plan(&parsed_hc, &meta_hc, &raw_lords, 22.5, 2.0);
@@ -5877,5 +5879,424 @@ Item Level: 82
             "Tempest Refuge HIDE_2X_P must target P0+P1 (keeping +146 Mana as blocker), got {}",
             hide2x_tr.target_slot_id
         );
+    }
+}
+
+/// INVARIANT #22 (Stacked 2x Forgemark Blocker-Pair vs Keeper-Pair Expectimax + True poe2db Desecrated Weights):
+/// 1. On a clean 3P/3S Focus (`Dusk Ward`: T2 Hyb ES + T4 %ES + T11 +12 Mana), `emit_forgemarks` emits
+///    BOTH Pair A (Keeper Pair: keep T2 Hyb ES) AND Pair B (Cycle-Blocker Pair: keep T11 Mana), and
+///    Expectimax + visual target propagation MUST pick `P0+P1` (keeping `+12 Mana` un-veiled as the
+///    11,000-weight pool blocker — NEVER `P2+P1` / `+12 Mana + 62% ES`!).
+/// 2. During `ForgemarkStacked2` reveal of Pair B (`P0+P1`), `FAM_GOOD_MANA` MUST be strictly in
+///    `prefix_blocked_mask()` (0% probability of rolling/fracturing Mana in any outcome!).
+/// 3. On `Dread Core` (`Desolate Crossbow`: T1 Cold + T5 Phys + T5 Light), `HIDE_2X_P` MUST target
+///    `P1+P2` (`T5 Phys + T5 Light`) and keep `P0 (T1 Cold)` at 0% risk!
+/// 4. Post-reveal bricked Foci (`Dusk Ward` `[F,T5] +42 ES / [F,T3] 78% ES` and `Doom Chant`
+///    `[F,T3] +109 Mana / [F,T1] 98% ES`) MUST NOT emit bogus negative-`V_loop` / low-ROI
+///    `ESSENCE_DESEC_CYCLE_P` recommendations, and any 2/3-fractured `RIB_P` MUST highlight the
+///    exact lone unfractured slot `P2` (never `RAND_P`)!
+#[test]
+fn inv_22_stacked_forgemark_blocker_pair_vs_keeper_pair() {
+    use poe2_craft_solver::solver::{
+        ACT_HIDE_2X_P, DEFAULT_SOLVE_DEPTH, SolverPrices, legal_actions_with_pools, transitions,
+    };
+    use poe2_craft_solver::state::{
+        FAM_FLAT_ELE, FAM_GOOD_MANA, FLG_FRAC, mod_fam, mod_flags, mod_side, mod_tier,
+    };
+
+    const DUSK_WARD_CLEAN: &str = "\
+Item Class: Foci
+Rarity: Rare
+Dusk Ward
+Druidic Focus
+--------
+Energy Shield: 122 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Seraphim's\" (Tier: 2) — Defences, Energy Shield, Mana }
+34(33-38)% increased Energy Shield
++28(27-32) to maximum Mana
+{ Prefix Modifier \"Unfaltering\" (Tier: 4) — Defences, Energy Shield }
+62(56-67)% increased Energy Shield
+{ Prefix Modifier \"Beryl\" (Tier: 11) — Mana }
++12(10-14) to maximum Mana
+{ Suffix Modifier \"of the Penguin\" (Tier: 4) — Elemental, Cold, Resistance }
++29(26-30)% to Cold Resistance
+{ Suffix Modifier \"of the Furnace\" (Tier: 3) — Elemental, Fire, Resistance }
++33(31-35)% to Fire Resistance
+{ Suffix Modifier \"of Finesse\" (Tier: 1) — Caster, Speed }
+27(25-27)% increased Cast Speed";
+
+    const DUSK_WARD_BRICKED: &str = "\
+Item Class: Foci
+Rarity: Rare
+Dusk Ward
+Druidic Focus
+--------
+Energy Shield: 220 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
+{ Fractured Prefix Modifier \"Shining\" (Tier: 5) — Defences, Energy Shield }
++42(42-47) to maximum Energy Shield
+{ Fractured Prefix Modifier \"Dazzling\" (Tier: 3) — Defences, Energy Shield }
+78(68-79)% increased Energy Shield
+{ Prefix Modifier \"Seraphim's\" (Tier: 2) — Defences, Energy Shield, Mana }
+34(33-38)% increased Energy Shield
++28(27-32) to maximum Mana
+{ Suffix Modifier \"of the Penguin\" (Tier: 4) — Elemental, Cold, Resistance }
++29(26-30)% to Cold Resistance
+{ Suffix Modifier \"of the Furnace\" (Tier: 3) — Elemental, Fire, Resistance }
++33(31-35)% to Fire Resistance
+{ Suffix Modifier \"of Finesse\" (Tier: 1) — Caster, Speed }
+27(25-27)% increased Cast Speed
+--------
+Fractured Item";
+
+    const DOOM_CHANT_BRICKED: &str = "\
+Item Class: Foci
+Rarity: Rare
+Doom Chant
+Sacred Focus
+--------
+Energy Shield: 291 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Cobalt\" (Tier: 3) — Mana }
++109(105-124) to maximum Mana
+{ Fractured Prefix Modifier \"Unassailable\" (Tier: 1) — Defences, Energy Shield }
+98(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pulsing\" (Tier: 3) — Defences, Energy Shield }
++66(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of the Furnace\" (Tier: 3) — Elemental, Fire, Resistance }
++31(31-35)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++42(41-45)% to Cold Resistance
+{ Suffix Modifier \"of Finesse\" (Tier: 1) — Caster, Speed }
+26(25-27)% increased Cast Speed
+--------
+Fractured Item";
+
+    const DREAD_CORE: &str = "\
+Item Class: Crossbows
+Rarity: Rare
+Dread Core
+Desolate Crossbow
+--------
+Physical Damage: 120-210 (augmented)
+Elemental Damage: 111-167 (cold), 5-97 (lightning)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Entombing\" (Tier: 1) — Elemental, Cold, Attack }
+Adds 111(102-114) to 167(154-173) Cold Damage
+{ Prefix Modifier \"Tempered\" (Tier: 5) — Physical, Attack }
+Adds 19(13-20) to 33(23-34) Physical Damage
+{ Prefix Modifier \"Shocking\" (Tier: 5) — Elemental, Lightning, Attack }
+Adds 5(1-6) to 97(85-112) Lightning Damage
+{ Suffix Modifier \"of the Titan\" (Tier: 2) — Attribute }
++30(28-30) to Strength
+{ Suffix Modifier \"of the Marksman\" (Tier: 1) — Gem }
++5 to Level of all Projectile Skills
+{ Desecrated Suffix Modifier \"of Demolition\" (Tier: 1) }
+Grenades have 16(15-25)% chance to activate a second time";
+
+    // Synthetic Focus + Crossbow DB so this invariant ALWAYS runs in offline CI (zero external file dependency).
+    let synth_json = r#"{
+      "Focus": {
+        "prefix": [
+          {"family": "IncreasedMana", "tiers": [
+            {"ilvl": 74, "weight": 8000, "weight_known": true, "str": "+(150—164) to maximum Mana"},
+            {"ilvl": 35, "weight": 3000, "weight_known": true, "str": "+(50—65) to maximum Mana"}
+          ]},
+          {"family": "BaseLocalDefences", "tiers": [
+            {"ilvl": 75, "weight": 2000, "weight_known": true, "str": "+(81—90) to maximum Energy Shield"},
+            {"ilvl": 35, "weight": 2000, "weight_known": true, "str": "+(42—47) to maximum Energy Shield"}
+          ]},
+          {"family": "DefencesPercent", "tiers": [
+            {"ilvl": 75, "weight": 2000, "weight_known": true, "str": "(92—100)% increased Energy Shield"},
+            {"ilvl": 35, "weight": 2000, "weight_known": true, "str": "(56—67)% increased Energy Shield"}
+          ]},
+          {"family": "BaseLocalDefencesAndMana", "tiers": [
+            {"ilvl": 72, "weight": 1500, "weight_known": true, "str": "(39—42)% increased Energy Shield+(33—39) to maximum Mana"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "FireResistance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance"}]},
+          {"family": "ColdResistance", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Cold Resistance"}]},
+          {"family": "IncreasedCastSpeed", "tiers": [{"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(25—27)% increased Cast Speed"}]}
+        ],
+        "desecrated_prefix": [
+          {"family": "IncreaseSocketedGemLevel", "ilvl": 65, "weight": 1000, "str": "+1 to Level of all Minion Skills"},
+          {"family": "CurseEffectiveness", "ilvl": 65, "weight": 6000, "str": "15% increased Effect of your Curses"}
+        ],
+        "perfect_essence": [
+          {"gen": "prefix", "ilvl": 65, "name": "Sovereign Alloy", "family": "SpellDamage", "str": "(18—22)% increased Spell Damage"}
+        ]
+      },
+      "Crossbow": {
+        "prefix": [
+          {"family": "LocalAddedColdDamage", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Adds (102—114) to (154—173) Cold Damage"}]},
+          {"family": "LocalAddedPhysicalDamage", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Adds (40—55) to (80—95) Physical Damage"}]},
+          {"family": "LocalIncreasedPhysicalDamagePercent", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(155—169)% increased Physical Damage"}]}
+        ],
+        "suffix": [
+          {"family": "Strength", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(28—30) to Strength"}]},
+          {"family": "ProjectileSkillLevel", "tiers": [{"ilvl": 81, "weight": 500, "weight_known": true, "str": "+5 to Level of all Projectile Skills"}]}
+        ]
+      }
+    }"#;
+    let synth_db = Poe2Db::load_from_str(synth_json).expect("parse synth inv_22 db");
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Offline verification on Dusk Ward: BOTH Pair A and Pair B emitted; Pair B strictly blocks FAM_GOOD_MANA!
+    let parsed_dw = parse_poe2_item(DUSK_WARD_CLEAN, &synth_db).expect("parse Dusk Ward");
+    let (st_dw, meta_dw) = state_from_parsed(&parsed_dw);
+    let (focus_pools, _) = synth_db.build_mod_pools("Focus", 81);
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st_dw, &meta_dw, &pr, Some(&focus_pools), &mut acts);
+    let hide2x_acts: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_P).collect();
+    assert_eq!(
+        hide2x_acts.len(),
+        2,
+        "Dusk Ward (T2 Hyb ES + T4 %ES + T11 Mana) MUST emit BOTH Keeper Pair A and Blocker Pair B, got {}",
+        hide2x_acts.len()
+    );
+    let mana_idx = (0..(st_dw.len as usize))
+        .find(|&i| mod_fam(st_dw.mods[i]) == FAM_GOOD_MANA)
+        .expect("Mana index on Dusk Ward") as i8;
+    let pair_b = hide2x_acts
+        .iter()
+        .copied()
+        .find(|a| {
+            let i1 = (a.target_idx >> 3) & 7;
+            let i2 = a.target_idx & 7;
+            i1 != mana_idx && i2 != mana_idx
+        })
+        .expect("Pair B (keeping Mana blocker un-veiled) MUST be emitted on Dusk Ward");
+
+    // Verify ForgemarkStacked2 pool-blocking on Pair B: FAM_GOOD_MANA is 100% absent from newly fractured mods!
+    let mut pbuf = Vec::new();
+    let mut pbuf2 = Vec::new();
+    let mut trans = Vec::new();
+    transitions(&st_dw, &pair_b, &meta_dw, &focus_pools, &mut pbuf, &mut pbuf2, &mut trans);
+    assert!(!trans.is_empty(), "Pair B transitions must be non-empty");
+    for &(_, ns) in &trans {
+        let mut kept_unfrac_mana = false;
+        let mut frac_mana = false;
+        let mut frac_prefix_cnt = 0usize;
+        for i in 0..(ns.len as usize) {
+            let m = ns.mods[i];
+            if mod_side(m) == 0 {
+                if (mod_flags(m) & FLG_FRAC) != 0 {
+                    frac_prefix_cnt += 1;
+                    if mod_fam(m) == FAM_GOOD_MANA {
+                        frac_mana = true;
+                    }
+                } else if mod_fam(m) == FAM_GOOD_MANA {
+                    kept_unfrac_mana = true;
+                }
+            }
+        }
+        assert!(
+            kept_unfrac_mana,
+            "Pair B must keep +12 Max Mana unfractured in slot #3!"
+        );
+        assert!(
+            !frac_mana,
+            "Pair B MUST strictly block FAM_GOOD_MANA during 2x Forgemark Reveal (0% fractured Mana)!"
+        );
+        assert_eq!(frac_prefix_cnt, 2, "Pair B must fracture exactly 2 prefixes");
+    }
+
+    // 2. Offline verification on Dread Core: HIDE_2X_P targets P1+P2 (T5 Phys + T5 Light) and NEVER targets T1 Cold!
+    let parsed_dc = parse_poe2_item(DREAD_CORE, &synth_db).expect("parse Dread Core");
+    let (st_dc, meta_dc) = state_from_parsed(&parsed_dc);
+    let (xbow_pools, _) = synth_db.build_mod_pools("Crossbow", 82);
+    legal_actions_with_pools(&st_dc, &meta_dc, &pr, Some(&xbow_pools), &mut acts);
+    let dc_2x: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_P).collect();
+    assert_eq!(
+        dc_2x.len(),
+        1,
+        "Dread Core (Desecrated Suffix + non-blocking Flat Ele/Atk) must emit only Keeper Pair targeting T5 Phys + T5 Light"
+    );
+    let cold_idx = (0..(st_dc.len as usize))
+        .find(|&i| mod_fam(st_dc.mods[i]) == FAM_FLAT_ELE && mod_tier(st_dc.mods[i]) == 1)
+        .expect("T1 Cold index on Dread Core") as i8;
+    let dc_i1 = (dc_2x[0].target_idx >> 3) & 7;
+    let dc_i2 = dc_2x[0].target_idx & 7;
+    assert_ne!(dc_i1, cold_idx, "Dread Core HIDE_2X_P must NEVER target T1 Cold!");
+    assert_ne!(dc_i2, cold_idx, "Dread Core HIDE_2X_P must NEVER target T1 Cold!");
+
+    // 2b. LORD_DESEC on 3P/3S (need_side_omen == true) MUST show BOTH S.Necro/D.Necro AND Lord Omen in short_name!
+    {
+        use poe2_craft_solver::parser::build_visual_plan;
+        use poe2_craft_solver::solver::RawRankedLine;
+        let raw_lord_3p3s = vec![
+            RawRankedLine {
+                action: "Dextral Necromancy + Omen of the Liege + Preserved Jawbone (Amanamu Suffix Desecration)".into(),
+                kind: "LORD_DESEC".into(),
+                cost_d: 0.2,
+                ev_d: 5.0,
+                floor_ev_d: None,
+                gain_d: 1.0,
+                exp_total_spend_d: None,
+                std_d: None,
+                outcomes: Vec::new(),
+                target_mods: Vec::new(),
+            },
+            RawRankedLine {
+                action: "Sinistral Necromancy + Omen of the Sovereign + Preserved Jawbone (Ulaman Prefix Desecration)".into(),
+                kind: "LORD_DESEC".into(),
+                cost_d: 0.2,
+                ev_d: 4.5,
+                floor_ev_d: None,
+                gain_d: 0.5,
+                exp_total_spend_d: None,
+                std_d: None,
+                outcomes: Vec::new(),
+                target_mods: Vec::new(),
+            },
+            RawRankedLine {
+                action: "Omen of the Liege + Preserved Jawbone (Amanamu Suffix Desecration)".into(),
+                kind: "LORD_DESEC".into(),
+                cost_d: 0.02,
+                ev_d: 6.0,
+                floor_ev_d: None,
+                gain_d: 2.0,
+                exp_total_spend_d: None,
+                std_d: None,
+                outcomes: Vec::new(),
+                target_mods: Vec::new(),
+            },
+        ];
+        let (_vs, moves) = build_visual_plan(&parsed_dc, &meta_dc, &raw_lord_3p3s, 28.0, 2.0);
+        assert_eq!(
+            moves[0].short_name, "D.Necro + Omen of the Liege",
+            "3P/3S Suffix LORD_DESEC short_name MUST include D.Necro, got {}",
+            moves[0].short_name
+        );
+        assert_eq!(
+            moves[1].short_name, "S.Necro + Omen of the Sovereign",
+            "3P/3S Prefix LORD_DESEC short_name MUST include S.Necro, got {}",
+            moves[1].short_name
+        );
+        assert_eq!(
+            moves[2].short_name, "Omen of the Liege",
+            "No-omen open-side LORD_DESEC short_name must stay concise without D.Necro/S.Necro, got {}",
+            moves[2].short_name
+        );
+    }
+
+    // 3. Live artifact verification (if eval_trees_1_0.bin + poe2db_1_0.json present)
+    if let Some((gp, dp)) = find_live_artifacts() {
+        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        live_eng.set_prices(pr);
+
+        // 3a. Clean Dusk Ward: if HIDE_2X_P is emitted, it MUST target P0+P1 (keeping P2 +12 Mana as blocker), NEVER P1+P2!
+        let dw_rep = live_eng
+            .solve_item(DUSK_WARD_CLEAN, DEFAULT_SOLVE_DEPTH, false)
+            .expect("solve clean Dusk Ward");
+        if let Some(h2x) = dw_rep.ranked_lines.iter().find(|m| m.kind == "HIDE_2X_P") {
+            assert_eq!(
+                h2x.target_slot_id, "P0+P1",
+                "Dusk Ward HIDE_2X_P MUST target P0+P1 (keeping +12 Max Mana as blocker), NEVER P1+P2! Got {} ({})",
+                h2x.target_slot_id, h2x.target_mod_text
+            );
+            assert!(
+                !h2x.target_mod_text.contains("+12 "),
+                "Dusk Ward HIDE_2X_P target_mod_text must NEVER target +12 Max Mana, got: {}",
+                h2x.target_mod_text
+            );
+        }
+
+        // 3b. Dread Core: HIDE_2X_P MUST target P1+P2 (T5 Phys + T5 Light), NEVER P0 (T1 Cold)!
+        let dc_rep = live_eng
+            .solve_item(DREAD_CORE, DEFAULT_SOLVE_DEPTH, false)
+            .expect("solve Dread Core");
+        let dc_h2x = dc_rep
+            .ranked_lines
+            .iter()
+            .find(|m| m.kind == "HIDE_2X_P")
+            .expect("Dread Core must emit HIDE_2X_P");
+        assert_eq!(
+            dc_h2x.target_slot_id, "P1+P2",
+            "Dread Core HIDE_2X_P must target P1+P2 (keeping T1 Cold), got {} ({})",
+            dc_h2x.target_slot_id, dc_h2x.target_mod_text
+        );
+
+        // 3c. Post-reveal bricked Dusk Ward & Doom Chant under realistic Focus pricing
+        //     (`+1 Minion` ~245 ES = 3.95d, `0-skill` = 0.0d, S.Necro 0.58d + Sov Alloy 0.19d):
+        //     NEVER recommend ESSENCE_DESEC_CYCLE_P (no negative-V_loop 100%-keep bug, no low-ROI
+        //     bait!), and 2/3-fractured RIB_P must highlight exact lone unfractured slot P2 (never RAND_P)!
+        struct BrickedFocusValuator;
+        impl poe2_craft_solver::state::LeafValuator for BrickedFocusValuator {
+            fn eval_state(
+                &self,
+                st: &poe2_craft_solver::CraftState,
+                _meta: &poe2_craft_solver::ItemMeta,
+            ) -> (f64, f64) {
+                let has_minion = (0..(st.len as usize)).any(|i| {
+                    poe2_craft_solver::state::mod_fam(st.mods[i])
+                        == poe2_craft_solver::state::FAM_MINION
+                });
+                let has_spell = (0..(st.len as usize)).any(|i| {
+                    poe2_craft_solver::state::mod_fam(st.mods[i])
+                        == poe2_craft_solver::state::FAM_SPELL_LVL
+                });
+                if has_minion {
+                    (3.5, 3.95)
+                } else if has_spell {
+                    (0.5, 0.70)
+                } else {
+                    (0.0, 0.0)
+                }
+            }
+            fn label(&self) -> &str {
+                "BrickedFocusValuator"
+            }
+        }
+        let live_pr = SolverPrices::from_currency_rates(28.0, 110.0)
+            .with_price("Omen of Sinistral Necromancy", 16.0)
+            .with_price("Sovereign Alloy", 5.3)
+            .with_price("Preserved Rib", 0.5);
+        live_eng.set_prices(live_pr);
+        let bf_val = BrickedFocusValuator;
+        for (name, txt) in [
+            ("Dusk Ward bricked", DUSK_WARD_BRICKED),
+            ("Doom Chant bricked", DOOM_CHANT_BRICKED),
+        ] {
+            let rep = live_eng
+                .solve_item_with_valuator(txt, DEFAULT_SOLVE_DEPTH, &bf_val)
+                .expect("solve bricked Focus");
+            assert!(
+                !rep.ranked_lines
+                    .iter()
+                    .any(|m| m.kind == "ESSENCE_DESEC_CYCLE_P"),
+                "{name} must NOT emit negative-V_loop / low-ROI ESSENCE_DESEC_CYCLE_P (got {:?})",
+                rep.ranked_lines
+                    .iter()
+                    .take(3)
+                    .map(|m| (&m.kind, &m.action, m.ev_d))
+                    .collect::<Vec<_>>()
+            );
+            if let Some(rib) = rep.ranked_lines.iter().find(|m| m.kind == "RIB_P") {
+                assert_eq!(
+                    rib.target_slot_id, "P2",
+                    "{name}: 2/3-fractured RIB_P must highlight exact lone unfractured Prefix P2 (not RAND_P), got {}",
+                    rib.target_slot_id
+                );
+            }
+        }
     }
 }

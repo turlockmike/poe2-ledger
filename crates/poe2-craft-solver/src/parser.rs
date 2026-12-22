@@ -4256,18 +4256,33 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             };
             (format!("{tier} {bone_part}"), badge.into())
         }
-        "LORD_DESEC" => (
-            pick_by_keyword(
+        "LORD_DESEC" => {
+            let lord_nm = pick_by_keyword(
                 &low,
                 &[
                     ("sovereign", "Omen of the Sovereign"),
                     ("liege", "Omen of the Liege"),
                 ],
                 "Omen of the Blackblooded",
-            )
-            .into(),
-            "ABYSS LORD".into(),
-        ),
+            );
+            let is_sin = low.contains("sinistral necromancy") || low.contains("sinistral necro");
+            let is_dex = low.contains("dextral necromancy") || low.contains("dextral necro");
+            let nm = if is_sin {
+                format!("S.Necro + {lord_nm}")
+            } else if is_dex {
+                format!("D.Necro + {lord_nm}")
+            } else {
+                lord_nm.to_string()
+            };
+            let badge = if is_sin {
+                "S.NECRO + LORD"
+            } else if is_dex {
+                "D.NECRO + LORD"
+            } else {
+                "ABYSS LORD"
+            };
+            (nm, badge.into())
+        }
         "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" => {
             let grade = if is_perfect { "Perfect" } else { "Greater" };
             let nm = if k.contains('2') {
@@ -4478,8 +4493,13 @@ pub fn build_visual_plan(
     let s_slots = build_side("S", parsed.suffixes(), max_s);
 
     // Map each packed ModToken (matching `state_from_parsed` order) to the pasted item's real short text
-    // so outcome branches (Annuls, Essences, Fractures, Whittles, Flux) name the EXACT real mod!
+    // AND to its exact `(p_slots / s_slots)` index so targeted actions (`HIDE_2X_P/S`, Forgemarks,
+    // Bloodvials, Upgrades, Cycles) highlight the EXACT solver-evaluated slot(s) with zero desync!
     let mut tok_extra_fams: HashMap<String, u8> = HashMap::new();
+    let mut p_slot_toks: Vec<Option<u64>> = vec![None; p_slots.len()];
+    let mut s_slot_toks: Vec<Option<u64>> = vec![None; s_slots.len()];
+    let mut p_seen = 0usize;
+    let mut s_seen = 0usize;
     let tok_real_texts: Vec<(u64, String, String)> = parsed
         .mods
         .iter()
@@ -4487,6 +4507,17 @@ pub fn build_visual_plan(
         .map(|pm| {
             let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut tok_extra_fams);
             let packed = tok.pack();
+            if pm.side == "prefix" {
+                if p_seen < p_slot_toks.len() {
+                    p_slot_toks[p_seen] = Some(packed);
+                }
+                p_seen += 1;
+            } else {
+                if s_seen < s_slot_toks.len() {
+                    s_slot_toks[s_seen] = Some(packed);
+                }
+                s_seen += 1;
+            }
             (
                 packed,
                 short_mod_text(&pm.text),
@@ -4494,6 +4525,51 @@ pub fn build_visual_plan(
             )
         })
         .collect();
+
+    fn resolve_target_slots<'a>(
+        side_slots: &'a [VisualModSlot],
+        side_toks: &[Option<u64>],
+        targets: &[u64],
+    ) -> Vec<&'a VisualModSlot> {
+        let mut used = [false; 6];
+        let mut out: Vec<&'a VisualModSlot> = Vec::with_capacity(targets.len());
+        for &tok in targets {
+            let exact = side_toks
+                .iter()
+                .enumerate()
+                .find(|&(i, t)| !used[i] && *t == Some(tok))
+                .map(|(i, _)| i);
+            let matched = exact.or_else(|| {
+                let s = mod_side(tok);
+                let f = mod_fam(tok);
+                let flg = mod_flags(tok);
+                let v = mod_val(tok);
+                let tr = mod_tier(tok);
+                side_toks
+                    .iter()
+                    .enumerate()
+                    .find(|&(i, t)| {
+                        !used[i]
+                            && t.is_some_and(|cand| {
+                                mod_side(cand) == s
+                                    && mod_fam(cand) == f
+                                    && mod_flags(cand) == flg
+                                    && mod_val(cand) == v
+                                    && mod_tier(cand) == tr
+                            })
+                    })
+                    .map(|(i, _)| i)
+            });
+            if let Some(i) = matched
+                && i < side_slots.len()
+            {
+                used[i] = true;
+                out.push(&side_slots[i]);
+            }
+        }
+        out.sort_by_key(|s| s.slot_num);
+        out
+    }
 
     fn resolve_real_mod_text(tok: u64, tok_texts: &[(u64, String, String)]) -> Option<&str> {
         if let Some((_, txt, _)) = tok_texts.iter().find(|(t, _, _)| *t == tok) {
@@ -4666,28 +4742,39 @@ pub fn build_visual_plan(
 
         match k {
             "HIDE_1" | "HIDE_35" | "HIDE_50" => {
-                if let Some(tgt) = pick_worst(&p_slots) {
+                let exact = resolve_target_slots(&p_slots, &p_slot_toks, &ln.target_mods);
+                if let Some(tgt) = exact.first().copied().or_else(|| pick_worst(&p_slots)) {
                     t_id = tgt.id.clone();
                     t_txt = fmt_visual_target(tgt);
                 }
             }
             "ELDRA" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50" => {
-                if let Some(tgt) = pick_worst(&s_slots) {
+                let exact = resolve_target_slots(&s_slots, &s_slot_toks, &ln.target_mods);
+                if let Some(tgt) = exact.first().copied().or_else(|| pick_worst(&s_slots)) {
                     t_id = tgt.id.clone();
                     t_txt = fmt_visual_target(tgt);
                 }
             }
             "HIDE_2X_P" | "HIDE_2X_S" => {
-                let side_slice = if k == "HIDE_2X_P" { &p_slots } else { &s_slots };
-                let worst = sorted_worst(side_slice);
-                if worst.len() >= 2 {
-                    t_id = format!("{}+{}", worst[0].id, worst[1].id);
+                let (side_slice, side_toks) = if k == "HIDE_2X_P" {
+                    (&p_slots, &p_slot_toks)
+                } else {
+                    (&s_slots, &s_slot_toks)
+                };
+                let exact = resolve_target_slots(side_slice, side_toks, &ln.target_mods);
+                let chosen = if exact.len() >= 2 {
+                    exact
+                } else {
+                    sorted_worst(side_slice)
+                };
+                if chosen.len() >= 2 {
+                    t_id = format!("{}+{}", chosen[0].id, chosen[1].id);
                     t_txt = format!(
                         "{} + {}",
-                        fmt_visual_target(worst[0]),
-                        fmt_visual_target(worst[1])
+                        fmt_visual_target(chosen[0]),
+                        fmt_visual_target(chosen[1])
                     );
-                } else if let Some(tgt) = worst.first() {
+                } else if let Some(tgt) = chosen.first() {
                     t_id = tgt.id.clone();
                     t_txt = fmt_visual_target(tgt);
                 }
@@ -4711,7 +4798,14 @@ pub fn build_visual_plan(
                 }
             }
             "UPGRADE_FM" => {
-                if let Some(tgt) = pick_upgrade() {
+                let exact_p = resolve_target_slots(&p_slots, &p_slot_toks, &ln.target_mods);
+                let exact_s = resolve_target_slots(&s_slots, &s_slot_toks, &ln.target_mods);
+                if let Some(tgt) = exact_p
+                    .first()
+                    .copied()
+                    .or_else(|| exact_s.first().copied())
+                    .or_else(pick_upgrade)
+                {
                     t_id = tgt.id.clone();
                     t_txt = format!("{} ({}→+1)", tgt.text, tgt.tier);
                     t_mode = "add".to_string();
@@ -4754,9 +4848,19 @@ pub fn build_visual_plan(
                     t_txt = "Open Prefix Slot".to_string();
                     t_mode = "add".to_string();
                 } else {
-                    t_id = "RAND_P".to_string();
-                    t_txt = format!("1 random Prefix ({max_p}/{max_p} full)");
-                    t_mode = "random".to_string();
+                    let unfrac_p: Vec<&VisualModSlot> = p_slots
+                        .iter()
+                        .filter(|x| !x.empty && !x.fractured)
+                        .collect();
+                    if unfrac_p.len() == 1 {
+                        t_id = unfrac_p[0].id.clone();
+                        t_txt = fmt_visual_target(unfrac_p[0]);
+                        t_mode = "remove".to_string();
+                    } else {
+                        t_id = "RAND_P".to_string();
+                        t_txt = format!("1 random Prefix ({max_p}/{max_p} full)");
+                        t_mode = "random".to_string();
+                    }
                 }
             }
             "EXALT_S" | "EXALT_S2" | "CATALYSE_S" | "RIB_S" | "ANCIENT_RIB_S" | "GNAWED_RIB_S" => {
@@ -4765,9 +4869,19 @@ pub fn build_visual_plan(
                     t_txt = "Open Suffix Slot".to_string();
                     t_mode = "add".to_string();
                 } else {
-                    t_id = "RAND_S".to_string();
-                    t_txt = format!("1 random Suffix ({max_s}/{max_s} full)");
-                    t_mode = "random".to_string();
+                    let unfrac_s: Vec<&VisualModSlot> = s_slots
+                        .iter()
+                        .filter(|x| !x.empty && !x.fractured)
+                        .collect();
+                    if unfrac_s.len() == 1 {
+                        t_id = unfrac_s[0].id.clone();
+                        t_txt = fmt_visual_target(unfrac_s[0]);
+                        t_mode = "remove".to_string();
+                    } else {
+                        t_id = "RAND_S".to_string();
+                        t_txt = format!("1 random Suffix ({max_s}/{max_s} full)");
+                        t_mode = "random".to_string();
+                    }
                 }
             }
             "LORD_DESEC" => {
@@ -4792,12 +4906,17 @@ pub fn build_visual_plan(
                 }
             }
             "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S" => {
-                let side_slots = if k == "ESSENCE_DESEC_CYCLE_P" {
-                    &p_slots
+                let (side_slots, side_toks) = if k == "ESSENCE_DESEC_CYCLE_P" {
+                    (&p_slots, &p_slot_toks)
                 } else {
-                    &s_slots
+                    (&s_slots, &s_slot_toks)
                 };
-                if let Some(tgt) = side_slots.iter().find(|s| !s.empty && !s.fractured) {
+                let exact = resolve_target_slots(side_slots, side_toks, &ln.target_mods);
+                if let Some(tgt) = exact
+                    .first()
+                    .copied()
+                    .or_else(|| side_slots.iter().find(|s| !s.empty && !s.fractured))
+                {
                     t_id = tgt.id.clone();
                     t_txt = fmt_visual_target(tgt);
                     t_mode = "remove".to_string();
@@ -5152,6 +5271,7 @@ Item Level: 80
             exp_total_spend_d: Some(0.3),
             std_d: Some(0.2),
             outcomes: Vec::new(),
+            target_mods: Vec::new(),
         }];
         let (_slots, ranked) = build_visual_plan(&parsed, &meta, &raw_lines, 23.0, 2.0);
         assert_eq!(ranked.len(), 1);

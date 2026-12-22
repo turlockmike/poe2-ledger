@@ -1747,10 +1747,18 @@ pub fn describe_orb_move(
                 ForgemarkKind::Tier50 => (fm50, 50u8),
                 _ => (fm35, 35u8),
             };
+            let pair_str = match (t1, t2) {
+                (Some(a), Some(b)) => format!(
+                    "{} + {}",
+                    describe_mod_token(a, meta.slot_id),
+                    describe_mod_token(b, meta.slot_id)
+                ),
+                _ => format!("2 dead {side_plural}"),
+            };
             let label = if cat == CAT_JEWEL && kind == ForgemarkKind::Tier35 {
-                format!("2x {nm} (stack 2 dead {side_plural} -> 1 Reveal & Fracture, 0% risk to kept mods)")
+                format!("2x {nm} ({pair_str} -> 1 Reveal & Fracture, 0% risk to kept mods)")
             } else {
-                format!("2x {nm} (i{mi}+, stack 2 dead {side_plural} -> 1 Reveal & Fracture, 0% risk to kept mods)")
+                format!("2x {nm} (i{mi}+, {pair_str} -> 1 Reveal & Fracture, 0% risk to kept mods)")
             };
             let concise = match (t1, t2) {
                 (Some(a), Some(b)) => format!(
@@ -2403,69 +2411,71 @@ fn emit_forgemarks(
             if tidx >= 0 {
                 out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
             }
-            // Stacked 2x Forgemark before Single Reveal:
-            // - Standard case: >= 2 bad/weak mods on this side (when all 3 mods on side `s` are
-            //   non-T1 non-chase and cycle setup is eligible, keep the highest-weight blocker mod
-            //   un-veiled as slot #3!).
-            // - Double-Fracture Setup case: 3 non-chase mods on side `s` with cycle scrubber available
-            //   and clean opposite side -> when zero T1 keepers exist, keep the highest-weight blocker
-            //   mod (e.g. `IncreasedMana` on Focus, `IncreasedLife` on Body) un-veiled as slot #3 and
-            //   target the other 2 mods; when a T1 keeper exists, protect the T1 keeper and target the
-            //   2 lowest-value non-chase mods.
-            let pair_2x: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
-                let no_t1_keeper = non_chase_all[s].len() == 3
-                    && non_chase_all[s].iter().all(|c| c.0 <= 3);
-                if cycle_setup_ok && no_t1_keeper && pools.is_some() {
-                    let mut best_blk_pos = 0usize;
-                    let mut best_blk_w = -1.0f64;
-                    for (pos, cand) in non_chase_all[s].iter().enumerate() {
-                        let w = fam_pool_weight(s, mod_fam(st.mods[cand.4 as usize]));
-                        if w > best_blk_w {
-                            best_blk_w = w;
-                            best_blk_pos = pos;
-                        }
-                    }
-                    let others: Vec<i8> = non_chase_all[s]
-                        .iter()
-                        .enumerate()
-                        .filter(|&(pos, _)| pos != best_blk_pos)
-                        .map(|(_, c)| c.4)
-                        .collect();
-                    Some((others[0], others[1]))
-                } else {
-                    Some((side_cands[s][0].4, side_cands[s][1].4))
-                }
+            // Stacked 2x Forgemark before Single Reveal (Pure Expectimax — Zero Heuristics!):
+            // Identify BOTH candidate pairs on side `s` and emit BOTH when distinct so Expectimax
+            // evaluates both exact continuation trees (including pool-blocking & Essence-Desec Cycle):
+            // - Pair A (Standard Keeper Pair): target the 2 lowest-value/deadest mods on side `s`,
+            //   keeping the highest-value mod (e.g. `T1 Cold` on Crossbow or a strong `T1/T2` keeper).
+            // - Pair B (Cycle-Blocker Pair): when `cycle_setup_ok` (`3/3` non-chase mods, cycle scrubber
+            //   available, clean opposite side) and a non-chase mod on side `s` genuinely blocks pool
+            //   weight during Reveal (e.g. `IncreasedMana` on Focus/Helmet/Boots, `IncreasedLife` on Body),
+            //   keep that highest-weight pool-blocker un-veiled as slot #3 and target the other 2 mods.
+            let pair_a: Option<(i8, i8)> = if !has_any_fm_veil && side_cands[s].len() >= 2 {
+                Some((side_cands[s][0].4, side_cands[s][1].4))
             } else if cycle_setup_ok {
-                let no_t1_keeper = non_chase_all[s].iter().all(|c| c.0 <= 3);
-                if no_t1_keeper && pools.is_some() {
-                    let mut best_blk_pos = 0usize;
-                    let mut best_blk_w = -1.0f64;
-                    for (pos, cand) in non_chase_all[s].iter().enumerate() {
-                        let w = fam_pool_weight(s, mod_fam(st.mods[cand.4 as usize]));
-                        if w > best_blk_w {
-                            best_blk_w = w;
-                            best_blk_pos = pos;
-                        }
-                    }
-                    let others: Vec<i8> = non_chase_all[s]
-                        .iter()
-                        .enumerate()
-                        .filter(|&(pos, _)| pos != best_blk_pos)
-                        .map(|(_, c)| c.4)
-                        .collect();
-                    Some((others[0], others[1]))
-                } else {
-                    Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
-                }
+                Some((non_chase_all[s][0].4, non_chase_all[s][1].4))
             } else {
                 None
             };
-            if let Some((idx1, idx2)) = pair_2x {
-                let packed_pair = (idx1 << 3) | idx2;
+            let pair_b: Option<(i8, i8)> = if cycle_setup_ok && pools.is_some() {
+                let mut best_blk_pos: Option<usize> = None;
+                let mut best_blk_w = 0.0f64;
+                for (pos, cand) in non_chase_all[s].iter().enumerate() {
+                    let m = st.mods[cand.4 as usize];
+                    let mfam = mod_fam(m);
+                    let single_st = CraftState::from_slice(&[m]);
+                    let blk_mask = if s == 0 {
+                        single_st.prefix_blocked_mask()
+                    } else {
+                        single_st.suffix_blocked_mask()
+                    };
+                    if (blk_mask & (1u64 << mfam)) == 0 {
+                        continue;
+                    }
+                    let w = fam_pool_weight(s, mfam);
+                    if w > best_blk_w {
+                        best_blk_w = w;
+                        best_blk_pos = Some(pos);
+                    }
+                }
+                best_blk_pos.and_then(|blk_pos| {
+                    let others: Vec<i8> = non_chase_all[s]
+                        .iter()
+                        .enumerate()
+                        .filter(|&(pos, _)| pos != blk_pos)
+                        .map(|(_, c)| c.4)
+                        .collect();
+                    (others.len() >= 2).then_some((others[0], others[1]))
+                })
+            } else {
+                None
+            };
+            let norm_pair = |(a, b): (i8, i8)| (a.min(b), a.max(b));
+            if let Some((idx1, idx2)) = pair_a {
                 out.push(Action {
                     kind: k2x,
                     grade_perfect: false,
-                    target_idx: packed_pair,
+                    target_idx: (idx1 << 3) | idx2,
+                    cost_d: (2.0 * c35) / cpd,
+                });
+            }
+            if let Some((idx1, idx2)) = pair_b
+                && pair_a.is_none_or(|pa| norm_pair(pa) != norm_pair((idx1, idx2)))
+            {
+                out.push(Action {
+                    kind: k2x,
+                    grade_perfect: false,
+                    target_idx: (idx1 << 3) | idx2,
                     cost_d: (2.0 * c35) / cpd,
                 });
             }

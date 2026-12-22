@@ -2029,13 +2029,8 @@ fn compute_focus_suffix_score(
 ) -> f64 {
     if minion_skills > 0 {
         // Minion Focus buyers prize Resistances, Chaos Res, Int, and ES Recharge Rate;
-        // Spell Crit & Mana Cost Efficiency add zero value for Minion builds.
-        ele_res
-            + 1.70 * chaos_res
-            + 0.9 * int_attr
-            + 1.25 * es_recharge
-            + 0.40 * cast_speed
-            + 0.35 * more_spell_dmg
+        // Player Cast Speed, Spell Crit, & Spell Damage do not scale Minions and add zero premium.
+        ele_res + 1.70 * chaos_res + 0.9 * int_attr + 1.25 * es_recharge
     } else {
         ele_res
             + 1.70 * chaos_res

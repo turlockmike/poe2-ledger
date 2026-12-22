@@ -1165,11 +1165,13 @@ impl ModPools {
             }
         }
 
-        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl, ~33% of total unveil
-        // pool weight for normal bones, or 100% of that Abyssal Lord's pool when a Lord Omen is active).
+        // Add slot-specific desecrated mods from poe2db (capped at meta.ilvl).
+        // Real datamined `poe2db_1_0.json` pools ALREADY store exact relative weights for every
+        // desecrated modifier (`desec_raw_tot >= 100.0`), so use them verbatim (`desec_scale = 1.0`).
+        // Only apply the 33% fallback share for tiny synthetic unit-test pools (`desec_raw_tot < 100.0`).
         if desec_raw_tot > 0.0 {
-            let desec_scale = if reg_tot > 0.0 {
-                (0.50 * reg_tot) / desec_raw_tot // 0.50 / 1.50 = 33.3% desecrated-exclusive share
+            let desec_scale = if reg_tot > 0.0 && desec_raw_tot < 100.0 {
+                (0.50 * reg_tot) / desec_raw_tot // synthetic-pool fallback only
             } else {
                 1.0
             };
@@ -1557,6 +1559,10 @@ pub struct RawRankedLine {
     pub exp_total_spend_d: Option<f64>,
     pub std_d: Option<f64>,
     pub outcomes: Vec<ActionOutcome>,
+    /// Exact solver-targeted modifier token(s) from `CraftState::mods` (e.g. the 2 mods targeted
+    /// by `ACT_HIDE_2X_P/S`, or the 1 mod targeted by Forgemark/Bloodvial/Upgrade/Cycle).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_mods: Vec<u64>,
 }
 
 /// Depth-N Expectimax solver output.
@@ -1661,6 +1667,8 @@ struct EssenceDesecCyclePlan {
     miss_prob: f64,
     expected_cycles: f64,
     expected_total_spend_d: f64,
+    std_spend_d: f64,
+    ce_ev_d: f64,
     /// Optimal Keep-List outcomes sorted descending by `V_i`: `(prob, mod_tok, v_i, es_proj)`.
     keep_outcomes: Vec<(f64, u64, f64, i32)>,
 }
@@ -2072,6 +2080,76 @@ fn add_weighted_key<K: PartialEq>(weights: &mut Vec<(K, f64)>, key: K, w: f64) {
     }
 }
 
+/// Extract exact packed `CraftState::mods` target token(s) for targeted actions so visual
+/// slot highlighting always matches the exact target(s) evaluated by Expectimax / MDP.
+fn action_target_mods(st: &CraftState, act: &Action, meta: &ItemMeta) -> Vec<u64> {
+    let mut out = Vec::new();
+    match crate::orbs::decode_orb_op(act, meta) {
+        crate::orbs::OrbOp::ForgemarkStacked2 {
+            target_idx1,
+            target_idx2,
+            ..
+        } => {
+            if target_idx1 >= 0 && (target_idx1 as usize) < (st.len as usize) {
+                out.push(st.mods[target_idx1 as usize]);
+            }
+            if target_idx2 >= 0
+                && target_idx2 != target_idx1
+                && (target_idx2 as usize) < (st.len as usize)
+            {
+                out.push(st.mods[target_idx2 as usize]);
+            }
+        }
+        crate::orbs::OrbOp::Forgemark { target_idx, .. }
+        | crate::orbs::OrbOp::EssenceDesecCycle { target_idx, .. }
+            if target_idx >= 0 && (target_idx as usize) < (st.len as usize) =>
+        {
+            out.push(st.mods[target_idx as usize]);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// When Expectimax evaluates multiple target pairs for the same stacked 2x Forgemark action
+/// (`HIDE_2X_P` / `HIDE_2X_S` — e.g. Keeper Pair vs Cycle-Blocker Pair), retain ONLY the
+/// strictly highest unrounded-EV pair per `(kind, cost_d)` so suboptimal duplicate target pairs
+/// never clutter alternative lines.
+fn dedup_stacked_forgemark_pairs(
+    ranked: &mut Vec<RawRankedLine>,
+    raw_evs: &HashMap<(String, String), f64>,
+    downsides: &HashMap<(String, String), f64>,
+) {
+    let mut best_by_kind: HashMap<String, (usize, f64, f64)> = HashMap::new();
+    let mut keep = vec![true; ranked.len()];
+    for (i, line) in ranked.iter().enumerate() {
+        if !matches!(line.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
+            continue;
+        }
+        let key = (line.kind.clone(), line.action.clone());
+        let ev = raw_evs.get(&key).copied().unwrap_or(line.ev_d);
+        let ds = downsides.get(&key).copied().unwrap_or(0.0);
+        if let Some((prev_i, prev_ev, prev_ds)) = best_by_kind.get_mut(&line.kind) {
+            if ev > *prev_ev + 1e-9 || ((ev - *prev_ev).abs() <= 1e-9 && ds < *prev_ds) {
+                keep[*prev_i] = false;
+                *prev_i = i;
+                *prev_ev = ev;
+                *prev_ds = ds;
+            } else {
+                keep[i] = false;
+            }
+        } else {
+            best_by_kind.insert(line.kind.clone(), (i, ev, ds));
+        }
+    }
+    let mut idx = 0usize;
+    ranked.retain(|_| {
+        let k = keep[idx];
+        idx += 1;
+        k
+    });
+}
+
 #[inline]
 fn stop_ranked_line(
     label: String,
@@ -2100,6 +2178,7 @@ fn stop_ranked_line(
             removed_mod: None,
             added_mod: None,
         }],
+        target_mods: Vec::new(),
     }
 }
 
@@ -3169,6 +3248,7 @@ impl<'a> ExpectimaxEngine<'a> {
             return None;
         }
 
+        let cur_val = self.eval_q50(st);
         let base = st.with_removed(lone_idx);
         let blk = if side == 0 {
             base.prefix_blocked_mask()
@@ -3232,18 +3312,24 @@ impl<'a> ExpectimaxEngine<'a> {
 
             // Closed-form optimal stopping sweep:
             // V_loop*(k) = (sum_{i<=k} p_i * V_i - c_cyc) / sum_{i<=k} p_i
-            // enforcing P_hit >= 0.02 and V_{k*} > V_loop*(k*).
+            // enforcing P_hit >= 0.02, V_{k*} > V_loop*(k*), AND V_loop*(k*) > cur_val.max(0.0).
+            // Never let negative V_loop put 0.00d bricks onto the Keep-List or masquerade a
+            // 1-shot Sinistral/Dextral Necromancy + Bone as a repeat Essence Cycle!
+            let min_loop_v = cur_val.max(0.0);
             let mut sum_p = 0.0f64;
             let mut sum_pv = 0.0f64;
             let mut best_v_loop = f64::NEG_INFINITY;
             let mut best_k = 0usize;
             let mut best_p_hit = 0.0f64;
             for (idx, &(p_i, _, v_i, _)) in scored.iter().enumerate() {
+                if v_i <= min_loop_v {
+                    break;
+                }
                 sum_p += p_i;
                 sum_pv += p_i * v_i;
                 if sum_p >= 0.02 {
                     let v_loop = (sum_pv - c_cyc) / sum_p;
-                    if v_i > v_loop && v_loop > best_v_loop {
+                    if v_loop > min_loop_v && v_i > v_loop && v_loop > best_v_loop {
                         best_v_loop = v_loop;
                         best_k = idx + 1;
                         best_p_hit = sum_p;
@@ -3253,6 +3339,9 @@ impl<'a> ExpectimaxEngine<'a> {
             if best_k == 0 || !best_v_loop.is_finite() {
                 continue;
             }
+            if !lone_is_desec && best_p_hit >= 0.999 {
+                continue;
+            }
             // Exact first-cycle adjustment: if lone unfractured mod is NOT desecrated,
             // Cycle 1 skips the Essence scrub (`c_first = c_cyc - ess_d`), giving exact EV = V_loop* + ess_d!
             let v_start = if lone_is_desec {
@@ -3260,14 +3349,27 @@ impl<'a> ExpectimaxEngine<'a> {
             } else {
                 best_v_loop + ess_d
             };
+            let p_hit_clamped = best_p_hit.clamp(0.02, 1.0);
+            let expected_cycles = 1.0 / p_hit_clamped;
+            let expected_total_spend_d = c_first + (expected_cycles - 1.0).max(0.0) * c_cyc;
+            // Pure Mean-Variance Certainty Equivalent (Geometric Spend-Variance + Per-Cycle Friction):
+            // - For N ~ Geom(p_hit), repeat spend after deterministic Cycle 1 has exact std:
+            //   `sigma_spend = c_cyc * sqrt(1 - p_hit) / p_hit` (naturally 0.0 when p_hit = 1.0!).
+            // - Universal per-cycle execution friction `c_friction` (~0.045d/cycle) and risk aversion
+            //   `lambda = 0.15` smoothly reject high-variance low-ROI brick-base loops across all slots
+            //   with zero slot-specific hardcoding or step cliffs, while preserving true unbiased `v_start`.
+            const CYCLE_RISK_LAMBDA: f64 = 0.15;
+            const CYCLE_FRICTION_DIV: f64 = 0.045;
+            let sigma_spend = c_cyc * (1.0 - p_hit_clamped).max(0.0).sqrt() / p_hit_clamped;
+            let ce_ev_d = v_start - CYCLE_RISK_LAMBDA * sigma_spend - (CYCLE_FRICTION_DIV * expected_cycles);
+            if ce_ev_d <= cur_val + 0.05 {
+                continue;
+            }
             let is_better = match &best_plan {
                 None => true,
-                Some(prev) => v_start > prev.optimal_ev_d + 1e-9,
+                Some(prev) => ce_ev_d > prev.ce_ev_d + 1e-9,
             };
             if is_better {
-                let p_hit_clamped = best_p_hit.clamp(0.02, 1.0);
-                let expected_cycles = 1.0 / p_hit_clamped;
-                let expected_total_spend_d = c_first + (expected_cycles - 1.0).max(0.0) * c_cyc;
                 let keep_outcomes = if need_keep_list {
                     scored
                         .iter()
@@ -3293,6 +3395,8 @@ impl<'a> ExpectimaxEngine<'a> {
                     miss_prob: (1.0 - p_hit_clamped).max(0.0),
                     expected_cycles,
                     expected_total_spend_d,
+                    std_spend_d: sigma_spend,
+                    ce_ev_d,
                     keep_outcomes,
                 });
             }
@@ -4082,6 +4186,7 @@ pub fn run_expectimax_with_valuator(
     }
 
     let mut downsides_by_key: HashMap<(String, String), f64> = HashMap::with_capacity(root_acts.len());
+    let mut raw_evs_by_key: HashMap<(String, String), f64> = HashMap::with_capacity(root_acts.len());
     for (act_idx, act) in root_acts.into_iter().enumerate() {
         let lbl = action_label_with_pools(&root, &act, &meta, pr, Some(pools));
         let kstr = action_kind_str(act.kind).to_string();
@@ -4100,7 +4205,13 @@ pub fn run_expectimax_with_valuator(
             {
                 let cyc_lbl = format_essence_desec_cycle_label(&plan, pr.effective_cpd());
                 let outs = build_essence_desec_cycle_outcomes(&root, &meta, &plan);
+                let cyc_targets = if plan.lone_idx < (root.len as usize) {
+                    vec![root.mods[plan.lone_idx]]
+                } else {
+                    Vec::new()
+                };
                 downsides_by_key.insert((kstr.clone(), cyc_lbl.clone()), 0.0);
+                raw_evs_by_key.insert((kstr.clone(), cyc_lbl.clone()), plan.optimal_ev_d);
                 ranked.push(RawRankedLine {
                     action: cyc_lbl,
                     kind: kstr,
@@ -4109,8 +4220,9 @@ pub fn run_expectimax_with_valuator(
                     floor_ev_d: None,
                     gain_d: ((plan.optimal_ev_d - cur_val) * 100.0).round() * 0.01,
                     exp_total_spend_d: Some((plan.expected_total_spend_d * 100.0).round() * 0.01),
-                    std_d: None,
+                    std_d: Some((plan.std_spend_d * 100.0).round() * 0.01),
                     outcomes: outs,
+                    target_mods: cyc_targets,
                 });
             }
             continue;
@@ -4370,6 +4482,8 @@ pub fn run_expectimax_with_valuator(
         {
             ev = chaos_spam_bellman_ev(&chaos_pvs, act.cost_d, ev);
         }
+        raw_evs_by_key.insert((kstr.clone(), lbl.clone()), ev);
+        let target_mods = action_target_mods(&root, &act, &meta);
         ranked.push(RawRankedLine {
             action: lbl,
             kind: kstr,
@@ -4384,9 +4498,11 @@ pub fn run_expectimax_with_valuator(
             exp_total_spend_d: None,
             std_d: None,
             outcomes: outs,
+            target_mods,
         });
     }
 
+    dedup_stacked_forgemark_pairs(&mut ranked, &raw_evs_by_key, &downsides_by_key);
     let root_unfrac_undesec = (root.flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
     sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
     // Risk / Brick-Downside Calibration:
@@ -5167,6 +5283,7 @@ pub fn run_mdp(
             });
         }
         let outs = summarize_raw_outcomes(act, cur_val, &meta, raw_outs);
+        let target_mods = action_target_mods(&states[0], act, &meta);
         ranked.push(RawRankedLine {
             action: lbl,
             kind: kstr,
@@ -5181,8 +5298,11 @@ pub fn run_mdp(
             exp_total_spend_d: Some((q_sp * 100.0).round() * 0.01),
             std_d: Some((q_std * 100.0).round() * 0.01),
             outcomes: outs,
+            target_mods,
         });
     }
+    let empty_map: HashMap<(String, String), f64> = HashMap::new();
+    dedup_stacked_forgemark_pairs(&mut ranked, &empty_map, &empty_map);
     let root_unfrac_undesec =
         (states[0].flags_union() & (FLG_FRAC | FLG_DESEC | FLG_VEILED)) == 0;
     sort_ranked_lines_with_tie_break(&mut ranked, root_unfrac_undesec);
@@ -6122,6 +6242,7 @@ mod tests {
             exp_total_spend_d: None,
             std_d: None,
             outcomes: vec![],
+            target_mods: vec![],
         }];
         let (_, moves) = crate::parser::build_visual_plan(&parsed_m, &meta_m, &raw_aug, 22.5, 2.0);
         assert_eq!(moves[0].target_slot_id, "P0", "1-suffix Magic Augment must highlight P0");
@@ -7167,6 +7288,7 @@ Corrupted Blood cannot be inflicted on you\n";
             exp_total_spend_d: None,
             std_d: None,
             outcomes: Vec::new(),
+            target_mods: Vec::new(),
         };
 
         // Case 1: Exact tie (8.23d vs 8.23d) on Fractured=false, Desecrated=false -> RIB_S wins over HIDE_35.

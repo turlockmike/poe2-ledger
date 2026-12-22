@@ -813,6 +813,7 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         exp_total_spend_d: None,
         std_d: None,
         outcomes: Vec::new(),
+        target_mods: Vec::new(),
     };
     let (_, planned) = build_visual_plan(&p_2fm, &m_2fm, &[dummy_line], 22.5, 2.0);
     assert_eq!(planned[0].target_slot_id, "P0+P1", "2 stacked Forgemarks must highlight P0+P1");

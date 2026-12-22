@@ -575,12 +575,13 @@ pub fn run_advise(
         load_live_surface(&surf_path)
     };
 
-    let (report, live_comps, surface_used, surface_age_secs, surface_listings): (
+    let (report, live_comps, surface_used, surface_age_secs, surface_listings, active_valuator): (
         SolveReport,
         Vec<SurfaceCompMatch>,
         bool,
         Option<u64>,
         usize,
+        Option<LiveSurfaceValuator>,
     ) = if let Some(surf) = surface_opt {
         let age = now_s.saturating_sub(surf.fetched_at_epoch_s);
         let n_listings = surf.listings.len();
@@ -590,18 +591,18 @@ pub fn run_advise(
             let rep = engine
                 .solve_item_with_valuator(&item_text, args.depth, &valuator)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-            (rep, comps, true, Some(age), n_listings)
+            (rep, comps, true, Some(age), n_listings, Some(valuator))
         } else {
             let rep = engine
                 .solve_item(&item_text, args.depth, false)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-            (rep, Vec::new(), false, None, 0)
+            (rep, Vec::new(), false, None, 0, None)
         }
     } else {
         let rep = engine
             .solve_item(&item_text, args.depth, false)
             .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
-        (rep, Vec::new(), false, None, 0)
+        (rep, Vec::new(), false, None, 0, None)
     };
 
     let cpd = report.chaos_per_div.max(1.0);
@@ -862,7 +863,46 @@ pub fn run_advise(
         let _ = append_history_record(&hist_path, &rec);
     }
 
-    let divine_tip = compute_divine_tip(&parsed, &meta, proj_es);
+    let eval_ceiling_div = |st_hi: &poe2_craft_solver::CraftState,
+                            meta_hi: &poe2_craft_solver::ItemMeta|
+     -> f64 {
+        use poe2_craft_solver::state::LeafValuator as _;
+        let fallback = poe2_craft_solver::state::GbdtValuator(engine.gbdt_bank());
+        if let Some(ref lv) = active_valuator {
+            if lv.eval_state_checked(st_hi, meta_hi).is_some() {
+                poe2_craft_solver::solver::eval_terminal_net_with_valuator(
+                    st_hi,
+                    meta_hi,
+                    lv,
+                    engine.prices(),
+                )
+                .1
+            } else {
+                poe2_craft_solver::solver::eval_terminal_net_with_valuator(
+                    st_hi,
+                    meta_hi,
+                    &fallback,
+                    engine.prices(),
+                )
+                .1
+            }
+        } else {
+            poe2_craft_solver::solver::eval_terminal_net_with_valuator(
+                st_hi,
+                meta_hi,
+                &fallback,
+                engine.prices(),
+            )
+            .1
+        }
+    };
+    let divine_tip = compute_divine_tip_with_ev(
+        &parsed,
+        &meta,
+        proj_es,
+        report.current_value_d,
+        &eval_ceiling_div,
+    );
     let advise = AdviseReport {
         league: league.to_string(),
         item_name: parsed.name,
@@ -1009,11 +1049,11 @@ fn fmt_divine_pct(pct: f64) -> String {
 }
 
 /// Exact uniform Divine Orb ES upside check when `Ctrl+Alt+C` roll ranges are present on unfractured ES prefixes.
-fn compute_divine_es_tip(
+fn compute_divine_es_tip_raw(
     parsed: &ParsedItem,
     meta: &poe2_craft_solver::ItemMeta,
     proj_es: i32,
-) -> Option<String> {
+) -> Option<(String, f64)> {
     if meta.corrupted || is_attack_weapon_slot(meta.slot_id) || meta.base_es <= 0 || proj_es <= 0 {
         return None;
     }
@@ -1127,17 +1167,29 @@ fn compute_divine_es_tip(
     }
     let pct = (hits as f64) * 100.0 / (total_ways as f64);
     let avg_div = (total_ways as f64) / (hits as f64);
-    Some(format!(
-        "Roll {cur_es} ES is below ceiling [{min_es}..{max_es} ES] — {} per Divine Orb to hit >={target} ES (avg {avg_div:.1}d)!",
-        fmt_divine_pct(pct)
+    Some((
+        format!(
+            "Roll {cur_es} ES is below ceiling [{min_es}..{max_es} ES] — {} per Divine Orb to hit >={target} ES (avg {avg_div:.1}d)!",
+            fmt_divine_pct(pct)
+        ),
+        avg_div,
     ))
 }
 
-/// Exact uniform Divine Orb `+Spirit` upside check on Body Armour, Amulet, and Sceptre.
-fn compute_divine_spirit_tip(
+#[cfg(test)]
+fn compute_divine_es_tip(
     parsed: &ParsedItem,
     meta: &poe2_craft_solver::ItemMeta,
+    proj_es: i32,
 ) -> Option<String> {
+    compute_divine_es_tip_raw(parsed, meta, proj_es).map(|(s, _)| s)
+}
+
+/// Exact uniform Divine Orb `+Spirit` upside check on Body Armour, Amulet, and Sceptre.
+fn compute_divine_spirit_tip_raw(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> Option<(String, f64)> {
     if meta.corrupted
         || !matches!(
             meta.slot_id,
@@ -1184,36 +1236,56 @@ fn compute_divine_spirit_tip(
             let avg_div = (span as f64) / (hits as f64);
             if is_flat_spirit {
                 if target == hi {
-                    return Some(format!(
-                        "Spirit roll +{cur} is below max [+{lo}..+{hi}] — {} per Divine Orb to hit +{hi} Spirit (avg {avg_div:.1}d)!",
-                        fmt_divine_pct(pct)
+                    return Some((
+                        format!(
+                            "Spirit roll +{cur} is below max [+{lo}..+{hi}] — {} per Divine Orb to hit +{hi} Spirit (avg {avg_div:.1}d)!",
+                            fmt_divine_pct(pct)
+                        ),
+                        avg_div,
                     ));
                 }
-                return Some(format!(
-                    "Spirit roll +{cur} is below ceiling [+{lo}..+{hi}] — {} per Divine Orb to hit >=+{target} Spirit (avg {avg_div:.1}d)!",
-                    fmt_divine_pct(pct)
+                return Some((
+                    format!(
+                        "Spirit roll +{cur} is below ceiling [+{lo}..+{hi}] — {} per Divine Orb to hit >=+{target} Spirit (avg {avg_div:.1}d)!",
+                        fmt_divine_pct(pct)
+                    ),
+                    avg_div,
                 ));
             }
             if target == hi {
-                return Some(format!(
-                    "Spirit roll {cur}% is below max [{lo}%..{hi}%] — {} per Divine Orb to hit {hi}% Spirit (avg {avg_div:.1}d)!",
-                    fmt_divine_pct(pct)
+                return Some((
+                    format!(
+                        "Spirit roll {cur}% is below max [{lo}%..{hi}%] — {} per Divine Orb to hit {hi}% Spirit (avg {avg_div:.1}d)!",
+                        fmt_divine_pct(pct)
+                    ),
+                    avg_div,
                 ));
             }
-            return Some(format!(
-                "Spirit roll {cur}% is below ceiling [{lo}%..{hi}%] — {} per Divine Orb to hit >={target}% Spirit (avg {avg_div:.1}d)!",
-                fmt_divine_pct(pct)
+            return Some((
+                format!(
+                    "Spirit roll {cur}% is below ceiling [{lo}%..{hi}%] — {} per Divine Orb to hit >={target}% Spirit (avg {avg_div:.1}d)!",
+                    fmt_divine_pct(pct)
+                ),
+                avg_div,
             ));
         }
     }
     None
 }
 
-/// Exact uniform Divine Orb Physical DPS upside check on Attack Weapons (`>= +5%` DPS).
-fn compute_divine_weapon_phys_tip(
+#[cfg(test)]
+fn compute_divine_spirit_tip(
     parsed: &ParsedItem,
     meta: &poe2_craft_solver::ItemMeta,
 ) -> Option<String> {
+    compute_divine_spirit_tip_raw(parsed, meta).map(|(s, _)| s)
+}
+
+/// Exact uniform Divine Orb Physical DPS upside check on Attack Weapons (`>= +5%` DPS).
+fn compute_divine_weapon_phys_tip_raw(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> Option<(String, f64)> {
     if meta.corrupted || !is_attack_weapon_slot(meta.slot_id) {
         return None;
     }
@@ -1366,14 +1438,136 @@ fn compute_divine_weapon_phys_tip(
     }
     let pct = (hits as f64) * 100.0 / (total_ways as f64);
     let avg_div = (total_ways as f64) / (hits as f64);
-    Some(format!(
-        "Phys roll {cur_dps:.0} DPS is below ceiling [{min_dps:.0}..{max_dps:.0} DPS] — {} per Divine Orb to hit >={target_dps:.0} DPS (+5%+, avg {avg_div:.1}d)!",
-        fmt_divine_pct(pct)
+    Some((
+        format!(
+            "Phys roll {cur_dps:.0} DPS is below ceiling [{min_dps:.0}..{max_dps:.0} DPS] — {} per Divine Orb to hit >={target_dps:.0} DPS (+5%+, avg {avg_div:.1}d)!",
+            fmt_divine_pct(pct)
+        ),
+        avg_div,
     ))
+}
+
+#[cfg(test)]
+fn compute_divine_weapon_phys_tip(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> Option<String> {
+    compute_divine_weapon_phys_tip_raw(parsed, meta).map(|(s, _)| s)
+}
+
+/// Replace every `N(lo-hi)` roll expression in `text` with `hi(lo-hi)` to construct a ceiling-rolled
+/// `ParsedItem` state for exact Divine Orb `+EV` gating.
+fn maximize_roll_ranges_in_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let num_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'(' {
+                let paren_start = i + 1;
+                if let Some(rel_end) = text[paren_start..].find(')') {
+                    let inner = &text[paren_start..(paren_start + rel_end)];
+                    let sep = inner
+                        .find('-')
+                        .or_else(|| inner.find('—'))
+                        .or_else(|| inner.find('–'));
+                    if let Some(sp) = sep {
+                        let lo_s = inner[..sp].trim();
+                        let sep_len = inner[sp..].chars().next().map_or(1, char::len_utf8);
+                        let hi_s = inner[(sp + sep_len)..].trim();
+                        if !lo_s.is_empty()
+                            && !hi_s.is_empty()
+                            && lo_s.bytes().all(|b| b.is_ascii_digit())
+                            && hi_s.bytes().all(|b| b.is_ascii_digit())
+                        {
+                            out.push_str(hi_s);
+                            out.push('(');
+                            out.push_str(inner);
+                            out.push(')');
+                            i = paren_start + rel_end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            out.push_str(&text[num_start..i]);
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Build the ceiling-rolled `(CraftState, ItemMeta)` assuming unfractured explicit mods matching
+/// `mod_filter` hit the top of their `Ctrl+Alt+C` roll ranges.
+fn ceiling_state_for_divine(
+    parsed: &ParsedItem,
+    mod_filter: impl Fn(&poe2_craft_solver::parser::ParsedMod) -> bool,
+) -> (poe2_craft_solver::CraftState, poe2_craft_solver::ItemMeta) {
+    let mut p_hi = parsed.clone();
+    for m in &mut p_hi.mods {
+        if !m.fractured && mod_filter(m) {
+            m.text = maximize_roll_ranges_in_text(&m.text);
+        }
+    }
+    state_from_parsed(&p_hi)
+}
+
+/// Exact uniform Divine Orb upside check gated strictly on `+EV` (`ceiling_val_d - current_val_d > avg_div`)
+/// using the active valuator so `0.00d` / low-value items never emit negative-EV `DIVINE:` tips!
+fn compute_divine_tip_with_ev(
+    parsed: &ParsedItem,
+    meta: &poe2_craft_solver::ItemMeta,
+    proj_es: i32,
+    current_val_d: f64,
+    eval_ceiling_div: &dyn Fn(&poe2_craft_solver::CraftState, &poe2_craft_solver::ItemMeta) -> f64,
+) -> Option<String> {
+    if meta.corrupted {
+        return None;
+    }
+    if is_attack_weapon_slot(meta.slot_id) {
+        let (tip, avg_div) = compute_divine_weapon_phys_tip_raw(parsed, meta)?;
+        let (st_hi, meta_hi) = ceiling_state_for_divine(parsed, |m| {
+            m.text.to_ascii_lowercase().contains("physical damage")
+        });
+        let ceil_d = eval_ceiling_div(&st_hi, &meta_hi);
+        return (ceil_d - current_val_d > avg_div).then_some(tip);
+    }
+    let mut tips: Vec<String> = Vec::new();
+    if let Some((es_tip, avg_div)) = compute_divine_es_tip_raw(parsed, meta, proj_es) {
+        let (st_hi, meta_hi) = ceiling_state_for_divine(parsed, |m| {
+            m.side == "prefix" && m.text.to_ascii_lowercase().contains("energy shield")
+        });
+        let ceil_d = eval_ceiling_div(&st_hi, &meta_hi);
+        if ceil_d - current_val_d > avg_div {
+            tips.push(es_tip);
+        }
+    }
+    if let Some((spirit_tip, avg_div)) = compute_divine_spirit_tip_raw(parsed, meta) {
+        let (st_hi, meta_hi) = ceiling_state_for_divine(parsed, |m| {
+            m.text.to_ascii_lowercase().contains("spirit")
+        });
+        let ceil_d = eval_ceiling_div(&st_hi, &meta_hi);
+        if ceil_d - current_val_d > avg_div {
+            tips.push(spirit_tip);
+        }
+    }
+    if tips.is_empty() {
+        None
+    } else {
+        Some(tips.join(" | "))
+    }
 }
 
 /// Exact uniform Divine Orb upside check across ES bases, `+Spirit` (Body/Amulet/Sceptre),
 /// and Attack Weapon Physical DPS roll ranges (`Ctrl+Alt+C`).
+#[cfg(test)]
 fn compute_divine_tip(
     parsed: &ParsedItem,
     meta: &poe2_craft_solver::ItemMeta,
@@ -1961,6 +2155,56 @@ Adds 21(21-29) to 41(41-54) Physical Damage
         non_es_meta.base_es = 0;
         fake_parsed.slot_key = "Ring".into();
         assert!(build_es_hiding_warnings(&fake_parsed, &non_es_meta, 400, None).is_empty());
+    }
+
+    #[test]
+    fn compute_divine_tip_with_ev_suppresses_negative_ev_zero_div_items() {
+        let bricked_focus = "\
+Item Class: Foci
+Rarity: Rare
+Doom Chant
+Sacred Focus
+--------
+Energy Shield: 291 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Cobalt\" (Tier: 3) — Mana }
++109(105-124) to maximum Mana
+{ Fractured Prefix Modifier \"Unassailable\" (Tier: 1) — Defences, Energy Shield }
+98(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pulsing\" (Tier: 3) — Defences, Energy Shield }
++61(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of the Furnace\" (Tier: 3) — Elemental, Fire, Resistance }
++31(31-35)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++42(41-45)% to Cold Resistance
+{ Suffix Modifier \"of Finesse\" (Tier: 1) — Caster, Speed }
+26(25-27)% increased Cast Speed
+--------
+Fractured Item";
+        let pdb = poe2_craft_solver::poe2db::Poe2Db::empty();
+        let parsed = parse_poe2_item(bricked_focus, &pdb).expect("parse Doom Chant");
+        let (root, meta) = state_from_parsed(&parsed);
+        let proj_es = projected_es(&root, &meta, false);
+        assert!(
+            compute_divine_tip(&parsed, &meta, proj_es).is_some(),
+            "Raw roll range check should detect ES roll below ceiling"
+        );
+        // On a 0.00d bricked Focus whose ceiling ES is also 0.00d, +EV gate MUST suppress the DIVINE tip!
+        let zero_eval = |_s: &poe2_craft_solver::CraftState, _m: &poe2_craft_solver::ItemMeta| 0.0;
+        assert!(
+            compute_divine_tip_with_ev(&parsed, &meta, proj_es, 0.0, &zero_eval).is_none(),
+            "DIVINE tip MUST be suppressed when ceiling_val_d - current_val_d <= avg_div"
+        );
+        // When ceiling ES adds +15d upside (> avg_div ~2.6d), +EV gate MUST preserve the DIVINE tip!
+        let jackpot_eval = |_s: &poe2_craft_solver::CraftState, _m: &poe2_craft_solver::ItemMeta| 25.0;
+        assert!(
+            compute_divine_tip_with_ev(&parsed, &meta, proj_es, 10.0, &jackpot_eval).is_some(),
+            "DIVINE tip MUST fire when ceiling_val_d - current_val_d > avg_div"
+        );
     }
 
     #[test]
