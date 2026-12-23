@@ -425,6 +425,7 @@ impl LedgerApp {
 
         let poll_vis = window_visible;
         let poll_shared = Arc::clone(&snap_shared);
+        let mut last_fp = initial_fp.clone();
         let poll_task = cx.spawn(async move |this, cx| {
             loop {
                 let hidden = !poll_vis.load(Ordering::Acquire);
@@ -438,11 +439,16 @@ impl LedgerApp {
                         continue;
                     }
                 }
-                let latest = poll_shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let next_fp = SnapshotFingerprint::from_snap(&latest);
+                let changed = {
+                    let guard = poll_shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let next_fp = SnapshotFingerprint::from_snap(&guard);
+                    if next_fp != last_fp {
+                        last_fp = next_fp.clone();
+                        Some((next_fp, guard.clone()))
+                    } else {
+                        None
+                    }
+                };
                 let keep_going = this.update(cx, |app, cx| {
                     let toast_expired = app
                         .toast
@@ -451,7 +457,9 @@ impl LedgerApp {
                     if toast_expired {
                         app.toast = None;
                     }
-                    if next_fp != app.last_fp {
+                    if let Some((next_fp, latest)) = changed
+                        && next_fp != app.last_fp
+                    {
                         app.last_fp = next_fp;
                         app.apply_snapshot(latest);
                         cx.notify();

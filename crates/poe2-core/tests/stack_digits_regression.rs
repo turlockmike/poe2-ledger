@@ -100,3 +100,124 @@ fn rejects_empty_slots_and_art_slivers_without_phantom_counts() {
     }
     assert_eq!(reader.read_slot(&sliver, Rect::new(0, 0, 70, 70)), None);
 }
+
+fn load_digit_template(ch: char) -> poe2_cv::ImageGray {
+    let path = repo_data_dir()
+        .join("ui")
+        .join("stack-digits")
+        .join(format!("{ch}.png"));
+    poe2_cv::imread_gray(path).expect("load digit template")
+}
+
+fn paint_digit_into(
+    img: &mut ImageBgr,
+    ch: char,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    bgr: [u8; 3],
+) {
+    let tmpl = load_digit_template(ch);
+    let scaled = poe2_cv::resize_gray(&tmpl, w, h, poe2_cv::Interpolation::Area);
+    for y in 0..h {
+        for x in 0..w {
+            if scaled.get(x, y) >= 120 && x0 + x < img.width && y0 + y < img.height {
+                img.set(x0 + x, y0 + y, bgr);
+            }
+        }
+    }
+}
+
+#[test]
+fn splits_touching_multi_digit_components_via_split_wide_glyph() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    // Render touching multi-digit stacks (`10`, `20`, `100`) with a 1px horizontal bridge
+    // between adjacent digits so 8-connectivity merges them into a single wide component that
+    // `split_wide_glyph` must separate cleanly.
+    for (text, expected) in [("10", 10u32), ("20", 20u32), ("100", 100u32)] {
+        let mut cell = ImageBgr::new(92, 92, [14, 14, 20]);
+        let dw = 11usize;
+        let dh = 19usize;
+        let y0 = 7usize;
+        let mut cur_x = 8usize;
+        let mut prev_right: Option<usize> = None;
+        for ch in text.chars() {
+            let w = if ch == '1' { 8 } else { dw };
+            paint_digit_into(&mut cell, ch, cur_x, y0, w, dh, [242, 242, 242]);
+            if let Some(gap_x) = prev_right {
+                // Force a 1px touching pixel bridge in the 1px inter-glyph seam so all digits
+                // merge into a single 8-connected component with a 1px vertical valley.
+                let bridge_y = y0 + dh / 2;
+                cell.set(gap_x, bridge_y, [242, 242, 242]);
+            }
+            prev_right = Some(cur_x + w);
+            cur_x += w + 1;
+        }
+
+        let got = reader.read_slot(&cell, Rect::new(0, 0, 92, 92));
+        assert_eq!(
+            got,
+            Some(expected),
+            "expected touching component '{text}' to decode as Some({expected}), got {got:?}"
+        );
+    }
+}
+
+#[test]
+fn reads_gold_5000_plus_stack_counts() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    // PoE2 renders 5000+ currency stacks in bright stack-gold (R=240, G=195, B=105 -> BGR [105, 195, 240]).
+    let gold_bgr = [105, 195, 240];
+    for (text, expected) in [("5000", 5000u32), ("12500", 12500u32)] {
+        let mut cell = ImageBgr::new(92, 92, [18, 16, 22]);
+        let mut cur_x = 8usize;
+        for ch in text.chars() {
+            let w = if ch == '1' { 8 } else { 11 };
+            paint_digit_into(&mut cell, ch, cur_x, 7, w, 19, gold_bgr);
+            cur_x += w + 2;
+        }
+        let got = reader.read_slot(&cell, Rect::new(0, 0, 92, 92));
+        assert_eq!(
+            got,
+            Some(expected),
+            "expected gold stack count '{text}' to decode as Some({expected}), got {got:?}"
+        );
+    }
+}
+
+#[test]
+fn recovers_from_capline_poisoning_highlight_left_of_digits() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    let mut cell = ImageBgr::new(92, 92, [14, 14, 20]);
+
+    // Paint a bright specular non-digit block to the left of the stack count, shifted downward
+    // so its capline/baseline differs by > max_top_diff from the real digits.
+    // In read_region coordinates (offset by +4, +4): rx = 1..8, ry = 10..28 (y <= max_top 14,
+    // height = 18 >= min_h 13, x <= max_left 26).
+    for y in 14..32 {
+        for x in 5..12 {
+            // Checker/diamond blob that does not match any digit template
+            if (x + y) % 2 == 0 || y == 14 || y == 31 || x == 5 || x == 11 {
+                cell.set(x, y, [245, 245, 245]);
+            }
+        }
+    }
+
+    // Paint real digits "42" cleanly to the right (rx = 14 <= max_left 26, ry = 2).
+    paint_digit_into(&mut cell, '4', 18, 6, 11, 19, [242, 242, 242]);
+    paint_digit_into(&mut cell, '2', 31, 6, 11, 19, [242, 242, 242]);
+
+    let got = reader.read_slot(&cell, Rect::new(0, 0, 92, 92));
+    assert_eq!(
+        got,
+        Some(42),
+        "reader must retry after a capline-poisoning left highlight and decode 42, got {got:?}"
+    );
+}

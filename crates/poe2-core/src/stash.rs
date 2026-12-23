@@ -462,10 +462,10 @@ impl StashTabReader {
             index: usize,
             spec: SlotSpec,
             bounds: PixelBox,
-            inner: Rect,
             present: bool,
             blue: f64,
             bright: u8,
+            crop: Option<ImageBgr>,
         }
 
         let mut raw_slots = Vec::with_capacity(tab.spec.slots.len());
@@ -488,10 +488,10 @@ impl StashTabReader {
                     index,
                     spec: s.clone(),
                     bounds,
-                    inner,
                     present: false,
                     blue: 0.0,
                     bright: 0,
+                    crop: None,
                 });
                 continue;
             }
@@ -508,18 +508,18 @@ impl StashTabReader {
                 index,
                 spec: s.clone(),
                 bounds,
-                inner,
                 present,
                 blue: blue_share,
                 bright,
+                crop: present.then_some(crop),
             });
         }
 
         present_grounds.sort_by(|a, b| a.total_cmp(b));
-        let usual = if present_grounds.is_empty() {
-            0.0
-        } else {
+        let usual = if present_grounds.len() >= 3 {
             present_grounds[present_grounds.len() / 2]
+        } else {
+            0.0
         };
 
         let mut out = Vec::with_capacity(raw_slots.len());
@@ -528,11 +528,12 @@ impl StashTabReader {
             let mut stack_count = None;
 
             if rs.present {
-                let crop = bgr.crop(rs.inner);
-                let lettering = slot_lettering_mask(&crop, 6);
-                if usual > 0.0 {
-                    let strip_val = bottom_strip_value(&crop, &lettering);
-                    let (_, ring_bright) = ring_stats(&crop, Some(&lettering));
+                if usual > 0.0
+                    && let Some(crop) = rs.crop.as_ref()
+                {
+                    let lettering = slot_lettering_mask(crop, 6);
+                    let strip_val = bottom_strip_value(crop, &lettering);
+                    let (_, ring_bright) = ring_stats(crop, Some(&lettering));
                     covered = strip_val < usual
                         || (ring_bright >= 0.0 && ring_bright < usual * RING_COVERED_BELOW);
                 }
@@ -625,11 +626,13 @@ where
 }
 
 fn score_tiles(img_hp: &[f32], tiles: &[Tile], share: f64) -> f64 {
-    if tiles.is_empty() {
+    const MAX_TILES: usize = TILES_ACROSS * TILES_ACROSS;
+    let count = tiles.len().min(MAX_TILES);
+    if count == 0 {
         return 0.0;
     }
-    let mut scores = Vec::with_capacity(tiles.len());
-    for tile in tiles {
+    let mut scores = [0.0f64; MAX_TILES];
+    for (dst, tile) in scores[..count].iter_mut().zip(tiles.iter()) {
         let n = tile.pixels.len() as f32;
         let mut mean = 0.0f32;
         for &idx in &tile.pixels {
@@ -643,17 +646,17 @@ fn score_tiles(img_hp: &[f32], tiles: &[Tile], share: f64) -> f64 {
             dot += v * tv;
             norm2 += v * v;
         }
-        let c = if norm2 > 0.0 {
+        *dst = if norm2 > 0.0 {
             (dot / norm2.sqrt()) as f64
         } else {
             0.0
         };
-        scores.push(c);
     }
-    scores.sort_by(|a, b| a.total_cmp(b));
-    let take = ((scores.len() as f64 * share).ceil() as usize).clamp(1, scores.len());
-    let start = scores.len() - take;
-    scores[start..].iter().sum::<f64>() / take as f64
+    let slice = &mut scores[..count];
+    slice.sort_by(|a, b| a.total_cmp(b));
+    let take = ((count as f64 * share).ceil() as usize).clamp(1, count);
+    let start = count - take;
+    slice[start..].iter().sum::<f64>() / take as f64
 }
 
 fn glow(bgr: &ImageBgr, reg: &Region, dx: i32, dy: i32) -> f64 {
@@ -1200,11 +1203,24 @@ pub fn detect_tier_roman_badge(slot_bgr: &ImageBgr) -> u8 {
         return 1;
     }
 
+    // Measure vertical bar column counts ONLY over the middle vertical band so top/bottom
+    // serifs on PoE2's `II`/`III` Roman numerals never bridge adjacent strokes into one wide bar.
+    let mut band_y0 = rh / 4;
+    let mut band_y1 = (3 * rh) / 4;
+    if band_y1 <= band_y0 + 1 {
+        band_y0 = 1;
+        band_y1 = rh - 1;
+    }
+    let band_h = band_y1.saturating_sub(band_y0);
+    if band_h == 0 {
+        return 1;
+    }
+
     // Crisp low-saturation bright-white lettering pixels in BGR
     let mut col_counts = vec![0usize; rw];
     let mut col_min_y = vec![rh; rw];
     let mut col_max_y = vec![0usize; rw];
-    for ry in 0..rh {
+    for ry in band_y0..band_y1 {
         let y = y0 + ry;
         let row_base = y * w * 3;
         for rx in 0..rw {
@@ -1222,8 +1238,8 @@ pub fn detect_tier_roman_badge(slot_bgr: &ImageBgr) -> u8 {
         }
     }
 
-    let min_col_px = ((rh as f64) * 0.30).ceil() as usize;
-    let min_vspan = ((rh as f64) * 0.45) as usize;
+    let min_col_px = ((band_h as f64) * 0.55).ceil().max(2.0) as usize;
+    let min_vspan = ((band_h as f64) * 0.65).ceil().max(2.0) as usize;
     let max_bar_w = ((rw as f64) * 0.24).ceil().max(5.0) as usize;
 
     let mut bars = 0u8;

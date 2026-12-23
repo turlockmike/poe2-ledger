@@ -10,10 +10,11 @@ use std::path::Path;
 
 const DIGIT_W: usize = 14;
 const DIGIT_H: usize = 22;
+const DIGIT_LEN: usize = DIGIT_W * DIGIT_H;
 
 #[derive(Debug, Clone)]
 pub struct StackDigitReader {
-    templates: Vec<(char, Vec<f32>, f32)>,
+    templates: Vec<(char, [f32; DIGIT_LEN], f32)>,
 }
 
 impl StackDigitReader {
@@ -63,21 +64,43 @@ impl StackDigitReader {
             return None;
         }
 
-        // Segment bright neutral white glyphs (B, G, R > 190 and low saturation)
+        // Pass 1: bright neutral white glyphs (B, G, R > 190 and low saturation).
+        // Keeping the white pass isolated prevents golden item artwork (e.g. Exalted/Divine Orb)
+        // behind white stack counts from fusing into the white digit mask.
         let mut white = ImageGray::new(w, h, 0);
+        let mut any_gold = false;
         for (i, p) in region_bgr.data.chunks_exact(3).enumerate() {
             let (b, g, r) = (p[0], p[1], p[2]);
-            if b > 190 && g > 190 && r > 190 {
-                let spread = b.max(g).max(r) - b.min(g).min(r);
-                if spread <= 35 {
-                    white.data[i] = 255;
-                }
+            if b > 190 && g > 190 && r > 190 && (b.max(g).max(r) - b.min(g).min(r)) <= 35 {
+                white.data[i] = 255;
+            } else if r >= 210 && g >= 180 && b >= 95 && r >= g && g > b && (r - g) <= 55 {
+                any_gold = true;
             }
         }
 
+        if let Some(val) = self.read_mask(&white, scale) {
+            return Some(val);
+        }
+
+        // Pass 2: bright PoE2 stack-gold glyphs (used for 5000+ stacks; require >= 1000 so
+        // stray golden artwork highlights on single-item slots never become phantom 1-3 digit counts).
+        if !any_gold {
+            return None;
+        }
+        let mut gold = ImageGray::new(w, h, 0);
+        for (i, p) in region_bgr.data.chunks_exact(3).enumerate() {
+            let (b, g, r) = (p[0], p[1], p[2]);
+            if r >= 210 && g >= 180 && b >= 95 && r >= g && g > b && (r - g) <= 55 {
+                gold.data[i] = 255;
+            }
+        }
+        self.read_mask(&gold, scale).filter(|&v| v >= 1000)
+    }
+
+    fn read_mask(&self, mask: &ImageGray, scale: f64) -> Option<u32> {
         // Use 8-connectivity: PoE2's UI font digits ('3', '5', '6') rely on 1px diagonal stroke
         // joins that shatter into broken fragments under 4-connectivity.
-        let (_, _, stats) = connected_components_with_stats(&white, Connectivity::Eight);
+        let (_, _, stats) = connected_components_with_stats(mask, Connectivity::Eight);
 
         let min_h = (13.0 * scale).round().max(10.0) as usize;
         let max_h = (34.0 * scale).round().max(16.0) as usize;
@@ -102,19 +125,20 @@ impl StackDigitReader {
         // Keep contiguous left-aligned run of digits; stop at first horizontal gap.
         // Anchor vertical capline/baseline against `run[0]` (the first digit) with tight
         // tolerances so bright specular item art to the right (e.g. Bauble rim or Perfect
-        // Essence starbursts) cannot chain onto the run.
+        // Essence starbursts) cannot chain onto the run. If a bright highlight to the left of
+        // the digits poisons `boxes[start_idx]`'s capline and fails decoding, retry starting
+        // from `start_idx + 1` while `boxes[start_idx].x <= max_left`.
         let max_top_diff = (3.0 * scale).round().max(2.0) as usize;
         let max_bot_diff = (4.0 * scale).round().max(3.0) as usize;
-        let mut run = Vec::new();
-        for b in boxes {
-            if run.is_empty() {
-                if b.x > max_left {
-                    break;
-                }
-                run.push(b);
-            } else {
-                let first = &run[0];
-                let prev = run.last().unwrap();
+
+        for start_idx in 0..boxes.len() {
+            let first = &boxes[start_idx];
+            if first.x > max_left {
+                break;
+            }
+            let mut run = vec![first];
+            for b in &boxes[start_idx + 1..] {
+                let prev = *run.last().unwrap();
                 if b.x <= prev.x + prev.width + max_gap {
                     let same_top = b.y.abs_diff(first.y) <= max_top_diff;
                     let same_bottom =
@@ -126,63 +150,69 @@ impl StackDigitReader {
                     break;
                 }
             }
-        }
 
-        if run.is_empty() || run.len() > 6 {
-            return None;
-        }
-
-        // Split wide touching multi-digit components via vertical-projection valleys
-        let mut glyphs = Vec::with_capacity(run.len());
-        for b in run {
-            let crop = white.crop(b.rect());
-            split_wide_glyph(crop, scale, 0, &mut glyphs);
-        }
-        if glyphs.is_empty() || glyphs.len() > 6 {
-            return None;
-        }
-
-        let mut digits = String::with_capacity(glyphs.len());
-        for crop in glyphs {
-            if crop.is_empty() || crop.height < min_h.saturating_sub(2) {
-                if digits.is_empty() {
-                    return None;
-                }
-                break;
+            if run.is_empty() || run.len() > 6 {
+                continue;
             }
-            let aspect = crop.width as f32 / crop.height.max(1) as f32;
-            let matched = if aspect <= 0.44 {
-                // Narrow glyph: verify against the '1' template on both centered-padded and
-                // stretched 14x22 canvases so bright art slivers never become fake '1's.
-                let padded = pad_narrow_centered(&crop);
-                let stretched = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
-                let s_pad = self.score_specific(&padded, '1').unwrap_or(-1.0);
-                let s_str = self.score_specific(&stretched, '1').unwrap_or(-1.0);
-                let best = s_pad.max(s_str);
-                if best >= 0.55 {
-                    Some(('1', best))
-                } else {
-                    None
-                }
-            } else {
-                let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
-                self.match_digit(&resized, aspect >= 0.48)
-                    .filter(|&(_, s)| s >= 0.45)
-            };
-            match matched {
-                Some((ch, _)) => digits.push(ch),
-                None => {
-                    // If we already read valid leading digits, treat a trailing non-digit
-                    // component as adjacent item artwork (e.g. Bauble rim / Essence crystal)
-                    // instead of discarding the entire stack count.
+
+            // Split wide touching multi-digit components via vertical-projection valleys
+            let mut glyphs = Vec::with_capacity(run.len());
+            for b in run {
+                let crop = mask.crop(b.rect());
+                split_wide_glyph(crop, scale, 0, &mut glyphs);
+            }
+            if glyphs.is_empty() || glyphs.len() > 6 {
+                continue;
+            }
+
+            let mut digits = String::with_capacity(glyphs.len());
+            let mut failed_leading = false;
+            for crop in glyphs {
+                if crop.is_empty() || crop.height < min_h.saturating_sub(2) {
                     if digits.is_empty() {
-                        return None;
+                        failed_leading = true;
                     }
                     break;
                 }
+                let aspect = crop.width as f32 / crop.height.max(1) as f32;
+                let matched = if aspect <= 0.44 {
+                    // Narrow glyph: verify against the '1' template on both centered-padded and
+                    // stretched 14x22 canvases so bright art slivers never become fake '1's.
+                    let padded = pad_narrow_centered(&crop);
+                    let stretched = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
+                    let s_pad = self.score_specific(&padded, '1').unwrap_or(-1.0);
+                    let s_str = self.score_specific(&stretched, '1').unwrap_or(-1.0);
+                    let best = s_pad.max(s_str);
+                    if best >= 0.55 {
+                        Some(('1', best))
+                    } else {
+                        None
+                    }
+                } else {
+                    let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
+                    self.match_digit(&resized, aspect >= 0.48)
+                        .filter(|&(_, s)| s >= 0.45)
+                };
+                match matched {
+                    Some((ch, _)) => digits.push(ch),
+                    None => {
+                        // If we already read valid leading digits, treat a trailing non-digit
+                        // component as adjacent item artwork (e.g. Bauble rim / Essence crystal)
+                        // instead of discarding the entire stack count.
+                        if digits.is_empty() {
+                            failed_leading = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if !failed_leading
+                && let Some(val) = digits.parse::<u32>().ok().filter(|&v| v > 0)
+            {
+                return Some(val);
             }
         }
-        digits.parse::<u32>().ok().filter(|&v| v > 0)
+        None
     }
 
     fn score_specific(&self, glyph: &ImageGray, target: char) -> Option<f32> {
@@ -312,15 +342,16 @@ fn pad_narrow_centered(crop: &ImageGray) -> ImageGray {
     canvas
 }
 
-fn normalize_vec(bytes: &[u8]) -> (Vec<f32>, f32) {
-    let n = bytes.len() as f32;
-    let mean = bytes.iter().map(|&b| b as f32).sum::<f32>() / n.max(1.0);
-    let mut out = Vec::with_capacity(bytes.len());
+fn normalize_vec(bytes: &[u8]) -> ([f32; DIGIT_LEN], f32) {
+    let len = bytes.len().min(DIGIT_LEN);
+    let n = len as f32;
+    let mean = bytes[..len].iter().map(|&b| b as f32).sum::<f32>() / n.max(1.0);
+    let mut out = [0.0f32; DIGIT_LEN];
     let mut sum2 = 0.0f32;
-    for &b in bytes {
+    for (dst, &b) in out.iter_mut().zip(&bytes[..len]) {
         let v = b as f32 - mean;
         sum2 += v * v;
-        out.push(v);
+        *dst = v;
     }
     (out, sum2.sqrt())
 }

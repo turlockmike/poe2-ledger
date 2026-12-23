@@ -346,3 +346,245 @@ fn real_1440p_stash_screenshots_detect_tabs_and_stack_counts() {
         "expected most real stash tabs to match, got {matched_tabs}/13"
     );
 }
+
+#[test]
+fn detect_tier_roman_badge_handles_top_and_bottom_serif_bars() {
+    use poe2_core::stash::detect_tier_roman_badge;
+    use poe2_cv::ImageBgr;
+
+    let make_serifed_slot = |bars: usize| -> ImageBgr {
+        let w = 70usize;
+        let h = 70usize;
+        let mut img = ImageBgr::new(w, h, [16, 14, 20]);
+        let xs: &[usize] = match bars {
+            2 => &[52, 58],
+            3 => &[46, 52, 58],
+            _ => &[],
+        };
+        if let (Some(&first_x), Some(&last_x)) = (xs.first(), xs.last()) {
+            // Full-width top and bottom serif bars spanning across all stems (which previously
+            // bridged adjacent strokes into one wide bar when scanning the entire badge height).
+            for y in [48usize, 49, 61, 62] {
+                for x in first_x.saturating_sub(1)..=(last_x + 2) {
+                    img.set(x, y, [245, 245, 245]);
+                }
+            }
+            for &bx in xs {
+                for y in 48..=62 {
+                    for dx in 0..2 {
+                        img.set(bx + dx, y, [245, 245, 245]);
+                    }
+                }
+            }
+        }
+        img
+    };
+
+    assert_eq!(detect_tier_roman_badge(&make_serifed_slot(0)), 1);
+    assert_eq!(detect_tier_roman_badge(&make_serifed_slot(2)), 2);
+    assert_eq!(detect_tier_roman_badge(&make_serifed_slot(3)), 3);
+}
+
+fn build_synthetic_orbs_frame(ui_dir: &Path) -> poe2_cv::ImageBgr {
+    use poe2_cv::{ImageBgr, imread_gray};
+
+    let tmpl = imread_gray(ui_dir.join("stash-orbs.png")).expect("load stash-orbs.png");
+    let mut frame = ImageBgr::new(2560, 1440, [8, 8, 10]);
+    // templateArea in stash-tabs.json is (40, 240, 820, 750)
+    for y in 0..tmpl.height {
+        for x in 0..tmpl.width {
+            let v = tmpl.get(x, y);
+            frame.set(40 + x, 240 + y, [v, v, v]);
+        }
+    }
+    frame
+}
+
+fn stamp_catalog_item_into_slot(
+    frame: &mut poe2_cv::ImageBgr,
+    catalog: &Catalog,
+    cat_dir: &Path,
+    item_name: &str,
+    center_x: f64,
+    center_y: f64,
+    ground_bgr: [u8; 3],
+) {
+    use poe2_cv::{imread_bgra, resize_bgra_area};
+
+    let item = catalog
+        .items
+        .iter()
+        .find(|i| i.name_en == item_name)
+        .unwrap_or_else(|| panic!("missing catalog item {item_name}"));
+    let (bgra, _) = imread_bgra(cat_dir.join(&item.image)).expect("load item webp");
+    let bx = center_x.round() as usize - 35;
+    let by = center_y.round() as usize - 35;
+    for y in by..(by + 70) {
+        for x in bx..(bx + 70) {
+            frame.set(x, y, ground_bgr);
+        }
+    }
+    let art_sz = 62usize;
+    let resized = resize_bgra_area(&bgra, art_sz, art_sz);
+    let comp = resized.composite_over(ground_bgr);
+    let ox = bx + (70 - art_sz) / 2;
+    let oy = by + (70 - art_sz) / 2;
+    for y in 0..art_sz {
+        for x in 0..art_sz {
+            frame.set(ox + x, oy + y, comp.get(x, y));
+        }
+    }
+}
+
+fn stamp_digits_into_slot(
+    frame: &mut poe2_cv::ImageBgr,
+    ui_dir: &Path,
+    center_x: f64,
+    center_y: f64,
+    text: &str,
+    bgr: [u8; 3],
+) {
+    use poe2_cv::{Interpolation, imread_gray, resize_gray};
+
+    let bx = center_x.round() as usize - 35;
+    let by = center_y.round() as usize - 35;
+    let mut cur_x = bx + 6;
+    let y0 = by + 6;
+    for ch in text.chars() {
+        let tmpl = imread_gray(ui_dir.join("stack-digits").join(format!("{ch}.png")))
+            .expect("load digit template");
+        let w = if ch == '1' { 6 } else { 9 };
+        let h = 15usize;
+        let scaled = resize_gray(&tmpl, w, h, Interpolation::Area);
+        // Paint PoE2's 1px dark outline behind the glyph first so bright item art doesn't fuse
+        for y in 0..h {
+            for x in 0..w {
+                if scaled.get(x, y) >= 120 {
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let px = (cur_x + x) as i32 + dx;
+                            let py = (y0 + y) as i32 + dy;
+                            if px >= 0 && py >= 0 {
+                                frame.set(px as usize, py as usize, [12, 12, 16]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                if scaled.get(x, y) >= 120 {
+                    frame.set(cur_x + x, y0 + y, bgr);
+                }
+            }
+        }
+        cur_x += w + 1;
+    }
+}
+
+#[test]
+fn single_item_tab_is_never_marked_covered_by_self_median() {
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+
+    let mut frame = build_synthetic_orbs_frame(&ui);
+    // Stamp ONLY ONE item (Divine Orb at slot 14: x=534.5, y=329.5) with a dark bottom strip
+    // that would trip `bottom_strip_value < usual` if `usual` were computed from < 3 items.
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Divine Orb", 534.5, 329.5, [75, 18, 18]);
+    let bx = 534 - 35;
+    let by = 330 - 35;
+    for y in (by + 58)..(by + 66) {
+        for x in (bx + 6)..(bx + 64) {
+            frame.set(x, y, [5, 5, 5]);
+        }
+    }
+
+    let win = reader.locate(&frame).expect("locate synthetic Orbs tab");
+    assert_eq!(win.kind, "Orbs");
+    let slots = reader.read(&frame, &win);
+    let present: Vec<_> = slots.iter().filter(|s| s.present).collect();
+    assert_eq!(present.len(), 1, "expected exactly 1 present slot");
+    assert_eq!(present[0].name.as_deref(), Some("Divine Orb"));
+    assert!(
+        !present[0].covered,
+        "a single-item tab must never mark its sole item covered"
+    );
+    assert_eq!(present[0].stack_count, Some(1));
+}
+
+#[test]
+fn hermetic_synthetic_orbs_tab_verifies_locate_read_and_identify_without_env() {
+    use poe2_core::stash::StashIdentifier;
+
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+    let mut id = StashIdentifier::new(&catalog, &cat_dir);
+    let pool: Vec<String> = catalog
+        .items
+        .iter()
+        .filter(|i| i.kind == "currency")
+        .map(|i| i.name_en.clone())
+        .collect();
+
+    let mut frame = build_synthetic_orbs_frame(&ui);
+    let ground = [60, 16, 16];
+
+    // Named slots: Divine Orb (14), Exalted Orb (24), Chaos Orb (29)
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Divine Orb", 534.5, 329.5, ground);
+    stamp_digits_into_slot(&mut frame, &ui, 534.5, 329.5, "42", [240, 240, 240]);
+
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Exalted Orb", 84.5, 509.5, ground);
+    stamp_digits_into_slot(&mut frame, &ui, 84.5, 509.5, "123", [240, 240, 240]);
+
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Chaos Orb", 84.5, 599.5, ground);
+    stamp_digits_into_slot(&mut frame, &ui, 84.5, 599.5, "5000", [105, 195, 240]);
+
+    // Free slot 37 (x=201.5, y=869.5): Bloodvial of Eldra
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Bloodvial of Eldra", 201.5, 869.5, ground);
+
+    // Free slot 38 (x=282.5, y=869.5): Greater Chaos Orb with serifed `II` Roman numeral badge
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Greater Chaos Orb", 282.5, 869.5, ground);
+    let bx38 = 283usize - 35;
+    let by38 = 870usize - 35;
+    for y in [48usize, 49, 61, 62] {
+        for x in 51..=60 {
+            frame.set(bx38 + x, by38 + y, [245, 245, 245]);
+        }
+    }
+    for &stem_x in &[52usize, 58] {
+        for y in 48..=62 {
+            for dx in 0..2 {
+                frame.set(bx38 + stem_x + dx, by38 + y, [245, 245, 245]);
+            }
+        }
+    }
+
+    let win = reader.locate(&frame).expect("locate synthetic Orbs tab");
+    assert_eq!(win.kind, "Orbs");
+    assert!(win.anchor_score >= 0.90, "expected high anchor score, got {}", win.anchor_score);
+
+    let mut slots = reader.read(&frame, &win);
+    let mut found: std::collections::HashMap<usize, (Option<String>, Option<u32>, bool)> =
+        std::collections::HashMap::new();
+    for s in &mut slots {
+        if !s.present {
+            continue;
+        }
+        let verified = id.verify_or_identify(&frame, &win.kind, s, &pool);
+        found.insert(s.index, (verified, s.stack_count, s.covered));
+    }
+
+    assert_eq!(found.len(), 5, "expected 5 present slots, got {found:?}");
+    assert_eq!(found.get(&14), Some(&(Some("Divine Orb".into()), Some(42), false)));
+    assert_eq!(found.get(&24), Some(&(Some("Exalted Orb".into()), Some(123), false)));
+    assert_eq!(found.get(&29), Some(&(Some("Chaos Orb".into()), Some(5000), false)));
+    assert_eq!(found.get(&37), Some(&(Some("Bloodvial of Eldra".into()), Some(1), false)));
+    assert_eq!(found.get(&38), Some(&(Some("Greater Chaos Orb".into()), Some(1), false)));
+}

@@ -19,6 +19,7 @@ use poe2_merchant::{
     craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
     is_corrupted_item_text, normalize_grid_dim, short_tag_for_move,
 };
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,6 +413,91 @@ pub fn evaluate_trade_stash_entries(
     )
 }
 
+fn parse_first_int_fast(line: &str) -> i32 {
+    let mut in_num = false;
+    let mut val: i32 = 0;
+    for b in line.bytes() {
+        if b.is_ascii_digit() {
+            in_num = true;
+            val = val.saturating_mul(10).saturating_add((b - b'0') as i32);
+        } else if in_num {
+            break;
+        }
+    }
+    val
+}
+
+/// Cheaply derive `(slot_key, ilvl)` from PoE2 item header lines without running the full mod
+/// parser (`parse_poe2_item`), avoiding double parsing per item and enabling pre-batch surface
+/// filtering and shared `ModPools` precomputation.
+fn fast_slot_key_and_ilvl(text: &str, fallback_base: &str, fallback_ilvl: u8) -> (String, u8) {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut item_class = "";
+    let mut header_base = "";
+    let mut ilvl = if fallback_ilvl > 0 { fallback_ilvl } else { 82 };
+    let mut armour = 0i32;
+    let mut evasion = 0i32;
+    let mut es = 0i32;
+
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    while let Some(ln) = lines.next() {
+        if let Some(rest) = ln.strip_prefix("Item Class:") {
+            item_class = rest.trim();
+        } else if let Some(rest) = ln.strip_prefix("Rarity:") {
+            let rarity = rest.trim();
+            if let Some(l1) = lines.next()
+                && l1 != "--------"
+            {
+                let is_rare_or_unique = rarity.eq_ignore_ascii_case("rare")
+                    || rarity.eq_ignore_ascii_case("unique");
+                if is_rare_or_unique {
+                    if let Some(l2) = lines.next() {
+                        if l2 != "--------" {
+                            header_base = l2;
+                        } else {
+                            header_base = l1;
+                        }
+                    } else {
+                        header_base = l1;
+                    }
+                } else {
+                    header_base = l1;
+                }
+            }
+        } else if let Some(rest) = ln.strip_prefix("Item Level:") {
+            if let Ok(v) = rest.trim().parse::<u8>() {
+                ilvl = v;
+            }
+            break;
+        } else if ln.starts_with("Energy Shield:") {
+            es = parse_first_int_fast(ln).max(0);
+        } else if ln.starts_with("Evasion Rating:") {
+            evasion = parse_first_int_fast(ln).max(0);
+        } else if ln.starts_with("Armour:") {
+            armour = parse_first_int_fast(ln).max(0);
+        }
+    }
+
+    let raw_base = if !header_base.is_empty() {
+        header_base
+    } else {
+        fallback_base
+    };
+    let stripped = poe2_craft_solver::strip_base_prefixes(raw_base);
+    let canonical_base = if poe2_craft_solver::lookup_base(stripped).is_some() {
+        stripped
+    } else if let Some(c) =
+        poe2_craft_solver::extract_canonical_base_for_class(stripped, item_class)
+    {
+        c
+    } else {
+        stripped
+    };
+    let slot_key =
+        poe2_craft_solver::resolve_slot_key(item_class, canonical_base, armour, evasion, es);
+    (slot_key, ilvl)
+}
+
 /// Evaluate fetched [`TradeStashEntry`] items using preloaded per-slot [`LiveSurfaceValuator`]s
 /// (matching `pcb advise`, Craft Lab, and live `Ctrl+C` HUD valuation parity).
 pub fn evaluate_trade_stash_entries_with_surfaces(
@@ -423,10 +509,17 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
     existing_items: Option<&HashMap<String, CraftStashItem>>,
     surfaces: &HashMap<String, LiveSurfaceValuator>,
 ) -> CraftStashSheet {
+    struct UnsolvedGroup<'a> {
+        text: &'a str,
+        slot_key: String,
+        ilvl: u8,
+        indices: Vec<usize>,
+    }
+
     let cpd = engine.prices().cpd;
     let total_entries = entries.len();
     let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
-    let mut unsolved_groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut unsolved_groups: Vec<UnsolvedGroup<'_>> = Vec::new();
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     let mut reused_count = 0usize;
 
@@ -446,11 +539,18 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
             results[idx] = Some(reused);
             reused_count += 1;
         } else if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
-            unsolved_groups[g_idx].1.push(idx);
+            unsolved_groups[g_idx].indices.push(idx);
         } else {
             let g_idx = unsolved_groups.len();
+            let (slot_key, ilvl) =
+                fast_slot_key_and_ilvl(&entry.item_text, &entry.base_type, entry.ilvl);
             text_to_group.insert(entry.item_text.as_str(), g_idx);
-            unsolved_groups.push((entry.item_text.as_str(), vec![idx]));
+            unsolved_groups.push(UnsolvedGroup {
+                text: entry.item_text.as_str(),
+                slot_key,
+                ilvl,
+                indices: vec![idx],
+            });
         }
     }
 
@@ -473,24 +573,44 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
             );
         }
 
+        // Pre-build a shared read-only `ModPools` map for all unique `(slot_key, ilvl)` pairs
+        // across the batch in parallel BEFORE spawning workers so 8 workers never redundantly
+        // rebuild identical `ModPools` from `poe2db_1_0.json` up to 8x.
+        let unique_pool_keys: Vec<(String, u8)> = {
+            let mut seen: HashSet<(String, u8)> = HashSet::new();
+            for g in &unsolved_groups {
+                if !g.slot_key.is_empty() && !g.slot_key.eq_ignore_ascii_case("Unknown") {
+                    seen.insert((g.slot_key.clone(), g.ilvl));
+                }
+            }
+            seen.into_iter().collect()
+        };
+        let shared_pools: HashMap<(String, u8), (ModPools, usize)> = if unique_pool_keys.is_empty()
+        {
+            HashMap::new()
+        } else {
+            unique_pool_keys
+                .par_iter()
+                .map(|(sk, ilvl)| {
+                    let built = engine.poe2db().build_mod_pools(sk, *ilvl);
+                    ((sk.clone(), *ilvl), built)
+                })
+                .collect()
+        };
+
         // Depth-2 batch triage (Normal items already expand 4-ply through Transmute->Augment->Regal/Essence->Exalt);
         // clicking "Open in Craft Lab" runs full depth-3 + infinite-horizon MDP + 3k risk rollouts.
         let depth = 2u8;
         let include_mdp = false;
 
         let solve_one =
-            |text: &str, local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
-                let surface_val: Option<&dyn LeafValuator> = if surfaces.is_empty() {
-                    None
-                } else {
-                    engine
-                        .parse_item(text)
-                        .ok()
-                        .and_then(|p| surfaces.get(&p.slot_key))
-                        .map(|v| v as &dyn LeafValuator)
-                };
+            |g: &UnsolvedGroup<'_>,
+             local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
+                let surface_val: Option<&dyn LeafValuator> = surfaces
+                    .get(&g.slot_key)
+                    .map(|v| v as &dyn LeafValuator);
                 engine.solve_item_with_pool_cache_and_valuator(
-                    text,
+                    g.text,
                     depth,
                     include_mdp,
                     local_pools,
@@ -499,15 +619,16 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
             };
 
         let solved_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
-            let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
+            let mut local_pools = shared_pools;
             unsolved_groups
                 .iter()
-                .map(|&(text, _)| solve_one(text, &mut local_pools))
+                .map(|g| solve_one(g, &mut local_pools))
                 .collect()
         } else {
             let next_work = AtomicUsize::new(0);
             let completed = AtomicUsize::new(0);
-            let groups_slice: &[(&str, Vec<usize>)] = &unsolved_groups;
+            let groups_slice: &[UnsolvedGroup<'_>] = &unsolved_groups;
+            let shared_pools_ref = &shared_pools;
 
             let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
                 std::thread::scope(|s| {
@@ -517,16 +638,14 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
                             let done_ref = &completed;
                             let solve_ref = &solve_one;
                             s.spawn(move || {
-                                let mut local_pools: HashMap<(String, u8), (ModPools, usize)> =
-                                    HashMap::new();
+                                let mut local_pools = shared_pools_ref.clone();
                                 let mut batch = Vec::new();
                                 loop {
                                     let g_idx = next_ref.fetch_add(1, Ordering::Relaxed);
                                     if g_idx >= groups_slice.len() {
                                         break;
                                     }
-                                    let text = groups_slice[g_idx].0;
-                                    let rep = solve_ref(text, &mut local_pools);
+                                    let rep = solve_ref(&groups_slice[g_idx], &mut local_pools);
                                     batch.push((g_idx, rep));
 
                                     let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
@@ -559,10 +678,10 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
                 .collect()
         };
 
-        for ((_, indices), rep) in unsolved_groups.into_iter().zip(solved_reports) {
+        for (group, rep) in unsolved_groups.into_iter().zip(solved_reports) {
             match rep {
                 Ok(report) => {
-                    for orig_idx in indices {
+                    for orig_idx in group.indices {
                         results[orig_idx] = Some(classify_solved_item_with_prices(
                             &entries[orig_idx],
                             &report,
@@ -571,7 +690,7 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
                     }
                 }
                 Err(err) => {
-                    for orig_idx in indices {
+                    for orig_idx in group.indices {
                         results[orig_idx] = Some(make_skipped_item(&entries[orig_idx], &err));
                     }
                 }
@@ -768,7 +887,13 @@ pub fn run_craft_stash_scan(
     engine.set_prices(solver_prices_from_book(&book));
 
     let league_dir = league_state_dir(&opts.state_dir, &opts.league);
-    let (surfaces, newest_surface_mtime) = load_league_live_surfaces(&league_dir);
+    let batch_slots: HashSet<String> = entries
+        .iter()
+        .map(|e| fast_slot_key_and_ilvl(&e.item_text, &e.base_type, e.ilvl).0)
+        .filter(|sk| !sk.is_empty() && !sk.eq_ignore_ascii_case("Unknown"))
+        .collect();
+    let (surfaces, surface_mtimes) =
+        load_league_live_surfaces_for_slots(&league_dir, Some(&batch_slots));
     if !surfaces.is_empty() {
         eprintln!(
             "[craft-stash] loaded {} live Trade2 slot surfaces for parity valuation",
@@ -779,7 +904,7 @@ pub fn run_craft_stash_scan(
     let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
     let existing_items: Option<HashMap<String, CraftStashItem>> =
         if !opts.from_cache_only && !opts.force_rescan {
-            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref(), newest_surface_mtime)
+            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref(), &surface_mtimes)
         } else {
             None
         };
@@ -806,41 +931,75 @@ pub fn run_craft_stash_scan(
     Ok(sheet)
 }
 
-/// Preload all available `live_surface_<slot>.json` valuators in `league_dir` across every
-/// supported slot (plus `"Ruby Jewel"` and `"Emerald Jewel"`), returning both the slot-keyed
-/// valuator map and the newest file `mtime` across all loaded surfaces.
-pub fn load_league_live_surfaces(
+/// Preload `live_surface_<slot>.json` valuators in `league_dir` in parallel via `rayon`,
+/// restricted to `needed_slots` when provided (or all supported slots when `None`).
+/// Returns both the slot-keyed valuator map and per-slot file `mtime`s for granular invalidation.
+pub fn load_league_live_surfaces_for_slots(
     league_dir: &Path,
-) -> (HashMap<String, LiveSurfaceValuator>, Option<SystemTime>) {
-    let mut surfaces = HashMap::new();
-    let mut newest_mtime: Option<SystemTime> = None;
-    for &slot_key in SUPPORTED_SURFACE_SLOTS
+    needed_slots: Option<&HashSet<String>>,
+) -> (
+    HashMap<String, LiveSurfaceValuator>,
+    HashMap<String, SystemTime>,
+) {
+    let slot_keys: Vec<&str> = SUPPORTED_SURFACE_SLOTS
         .iter()
         .chain(["Ruby Jewel", "Emerald Jewel"].iter())
-    {
-        let path = live_surface_path(league_dir, slot_key);
-        if path.is_file()
-            && let Some(surf) = load_live_surface(&path)
-        {
-            if let Some(mt) = path_mtime(&path) {
-                newest_mtime = Some(newest_mtime.map_or(mt, |prev| prev.max(mt)));
+        .copied()
+        .filter(|&slot_key| needed_slots.is_none_or(|needed| needed.contains(slot_key)))
+        .collect();
+
+    let loaded: Vec<(String, LiveSurfaceValuator, Option<SystemTime>)> = slot_keys
+        .par_iter()
+        .filter_map(|&slot_key| {
+            let path = live_surface_path(league_dir, slot_key);
+            if !path.is_file() {
+                return None;
             }
-            surfaces.insert(slot_key.to_string(), LiveSurfaceValuator::from_surface(surf));
+            let surf = load_live_surface(&path)?;
+            let mt = path_mtime(&path);
+            Some((
+                slot_key.to_string(),
+                LiveSurfaceValuator::from_surface(surf),
+                mt,
+            ))
+        })
+        .collect();
+
+    let mut surfaces = HashMap::with_capacity(loaded.len());
+    let mut mtimes = HashMap::with_capacity(loaded.len());
+    for (slot_key, val, mt) in loaded {
+        if let Some(t) = mt {
+            mtimes.insert(slot_key.clone(), t);
         }
+        surfaces.insert(slot_key, val);
     }
-    (surfaces, newest_mtime)
+    (surfaces, mtimes)
+}
+
+/// Preload all available `live_surface_<slot>.json` valuators in `league_dir` across every
+/// supported slot (plus `"Ruby Jewel"` and `"Emerald Jewel"`), returning both the slot-keyed
+/// valuator map and per-slot file `mtime`s.
+pub fn load_league_live_surfaces(
+    league_dir: &Path,
+) -> (
+    HashMap<String, LiveSurfaceValuator>,
+    HashMap<String, SystemTime>,
+) {
+    load_league_live_surfaces_for_slots(league_dir, None)
 }
 
 fn path_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// Load existing `craft_stash_sheet.json` items for incremental reuse only when neither
-/// `eval_trees_1_0.bin` nor any loaded `live_surface_*.json` is newer than the existing sheet.
+/// Load existing `craft_stash_sheet.json` items for incremental reuse.
+/// Invalidates the entire sheet if `eval_trees_1_0.bin` is newer than `sheet_path`, and performs
+/// per-slot invalidation against `surface_mtimes` so refreshing one slot's `live_surface_<slot>.json`
+/// only invalidates cached items in THAT slot.
 fn load_reusable_existing_items(
     sheet_path: &Path,
     gbdt_path: Option<&Path>,
-    newest_surface_mtime: Option<SystemTime>,
+    surface_mtimes: &HashMap<String, SystemTime>,
 ) -> Option<HashMap<String, CraftStashItem>> {
     let sheet_mtime = path_mtime(sheet_path)?;
     if let Some(gbdt) = gbdt_path
@@ -849,15 +1008,15 @@ fn load_reusable_existing_items(
     {
         return None;
     }
-    if let Some(surf_mtime) = newest_surface_mtime
-        && surf_mtime > sheet_mtime
-    {
-        return None;
-    }
     let sheet = CraftStashSheet::load(sheet_path).ok()?;
     let map: HashMap<String, CraftStashItem> = sheet
         .items
         .into_iter()
+        .filter(|it| {
+            !surface_mtimes
+                .get(&it.slot)
+                .is_some_and(|&surf_mtime| surf_mtime > sheet_mtime)
+        })
         .map(|it| (it.id.clone(), it))
         .collect();
     (!map.is_empty()).then_some(map)
@@ -1676,14 +1835,90 @@ mod tests {
 
         let older_surface_mt = sheet_mt - std::time::Duration::from_secs(60);
         let newer_surface_mt = sheet_mt + std::time::Duration::from_secs(60);
+        let mut mtimes_older = HashMap::new();
+        mtimes_older.insert("Boots (INT)".to_string(), older_surface_mt);
+        let mut mtimes_newer = HashMap::new();
+        mtimes_newer.insert("Boots (INT)".to_string(), newer_surface_mt);
         assert!(
-            load_reusable_existing_items(&sheet_path, None, Some(older_surface_mt)).is_some(),
+            load_reusable_existing_items(&sheet_path, None, &mtimes_older).is_some(),
             "older surface must allow reusing cached sheet items"
         );
         assert!(
-            load_reusable_existing_items(&sheet_path, None, Some(newer_surface_mt)).is_none(),
-            "newer surface MUST invalidate cached craft_stash_sheet.json items"
+            load_reusable_existing_items(&sheet_path, None, &mtimes_newer).is_none(),
+            "newer surface for the only slot in the sheet MUST invalidate its cached items"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_slot_surface_invalidation_only_invalidates_matching_slot_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_per_slot_inv_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut boot_item = classify_solved_item(
+            &sample_entry("boot-1", "Craft1", 0, 0),
+            &make_report(2.0, "STOP", "Sell As-Is", 2.0, 0.0, false),
+        );
+        boot_item.slot = "Boots (INT)".into();
+
+        let mut helmet_rep = make_report(3.0, "STOP", "Sell As-Is", 3.0, 0.0, false);
+        helmet_rep.slot_key = "Helmet (INT)".into();
+        let mut helmet_item =
+            classify_solved_item(&sample_entry("helm-1", "Craft1", 2, 0), &helmet_rep);
+        helmet_item.slot = "Helmet (INT)".into();
+
+        let mut focus_rep = make_report(1.5, "STOP", "Sell As-Is", 1.5, 0.0, false);
+        focus_rep.slot_key = "Focus".into();
+        let mut focus_item =
+            classify_solved_item(&sample_entry("focus-1", "Craft1", 4, 0), &focus_rep);
+        focus_item.slot = "Focus".into();
+
+        let sheet = CraftStashSheet {
+            schema_version: CRAFT_STASH_SCHEMA_VERSION,
+            at_utc: "2026-12-23T00:00:00Z".into(),
+            league: "Conquerors of Wraeclast".into(),
+            account: "TestExile#1234".into(),
+            chaos_per_div: 25.0,
+            grid_rect: None,
+            tabs: HashMap::new(),
+            items: vec![boot_item, helmet_item, focus_item],
+            done_ids: HashSet::new(),
+        };
+
+        let sheet_path = dir.join("craft_stash_sheet.json");
+        sheet.save_atomic(&sheet_path).unwrap();
+        let sheet_mt = path_mtime(&sheet_path).unwrap();
+
+        // Only `Boots (INT)` surface refreshed; `Helmet (INT)` is older, `Focus` has no surface.
+        let mut surface_mtimes = HashMap::new();
+        surface_mtimes.insert(
+            "Boots (INT)".to_string(),
+            sheet_mt + std::time::Duration::from_secs(60),
+        );
+        surface_mtimes.insert(
+            "Helmet (INT)".to_string(),
+            sheet_mt - std::time::Duration::from_secs(60),
+        );
+
+        let reusable = load_reusable_existing_items(&sheet_path, None, &surface_mtimes)
+            .expect("unaffected slots must remain reusable");
+        assert!(
+            !reusable.contains_key("boot-1"),
+            "Boots (INT) item must be invalidated when Boots (INT) surface is newer"
+        );
+        assert!(
+            reusable.contains_key("helm-1"),
+            "Helmet (INT) item must remain cached when only Boots (INT) surface updated"
+        );
+        assert!(
+            reusable.contains_key("focus-1"),
+            "Focus item must remain cached when only Boots (INT) surface updated"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
