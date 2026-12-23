@@ -470,6 +470,12 @@ pub struct RankedMove {
     pub target_mode: String,
     pub next_step_short: String,
     pub outcomes: Vec<ActionOutcome>,
+    /// Top 2–3 dynamically ranked target mod families to pick for `UNVEIL_*` / `UNVEIL_FM`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unveil_picks: Vec<crate::solver::UnveilPickTarget>,
+    /// Concise `<72`-char target pick banner (`"PICK: Flat ES (~31d) > %ES (~22d) · Reroll if miss"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unveil_pick_hint: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -5485,6 +5491,8 @@ pub fn build_visual_plan(
             target_mode: t_mode,
             next_step_short,
             outcomes: enriched_outcomes,
+            unveil_picks: ln.unveil_picks.clone(),
+            unveil_pick_hint: ln.unveil_pick_hint.clone(),
         });
     }
 
@@ -5705,6 +5713,8 @@ Item Level: 80
             std_d: Some(0.2),
             outcomes: Vec::new(),
             target_mods: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         }];
         let (_slots, ranked) = build_visual_plan(&parsed, &meta, &raw_lines, 23.0, 2.0);
         assert_eq!(ranked.len(), 1);

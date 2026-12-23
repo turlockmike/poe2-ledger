@@ -846,6 +846,8 @@ mod tests {
                 target_mode: "vendor".into(),
                 next_step_short: String::new(),
                 outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             }]
         } else {
             vec![
@@ -865,6 +867,8 @@ mod tests {
                     target_mode: "remove".into(),
                     next_step_short: "Unveil".into(),
                     outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
                 },
                 RankedMove {
                     action: "STOP".into(),
@@ -882,6 +886,8 @@ mod tests {
                     target_mode: "none".into(),
                     next_step_short: String::new(),
                     outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
                 },
             ]
         };

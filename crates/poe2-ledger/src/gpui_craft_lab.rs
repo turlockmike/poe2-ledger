@@ -159,6 +159,11 @@ pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
     );
     let mut line3_parts: Vec<String> = Vec::new();
     if let Some(m) = top
+        && let Some(ref pick_hint) = m.unveil_pick_hint
+        && !pick_hint.trim().is_empty()
+    {
+        line3_parts.push(pick_hint.clone());
+    } else if let Some(m) = top
         && !m.target_mod_text.is_empty()
     {
         line3_parts.push(format!("Target: {}", m.target_mod_text));
@@ -1394,6 +1399,32 @@ fn render_hero_pedestal_right(
             }
         }
 
+        if let Some(ref pick_hint) = m.unveil_pick_hint
+            && !pick_hint.trim().is_empty()
+        {
+            title_block = title_block.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(0x0b261c))
+                    .border_1()
+                    .border_color(rgb(0x34d399))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xb8ffd9))
+                            .child(pick_hint.clone()),
+                    ),
+            );
+        }
+
         // Huge Answer Headline
         if is_stop {
             let copy_sell = sell_price_str.clone();
@@ -2537,6 +2568,8 @@ mod tests {
                 target_mode: "add".to_string(),
                 next_step_short: String::new(),
                 outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             }],
             mdp: None,
             listed_ask_div: None,
@@ -2594,6 +2627,8 @@ mod tests {
                     added_mod: None,
                 },
             ],
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         let hms = compute_hit_miss_summary(&risky, 9.0).expect("risky summary");
         assert!(hms.is_high_variance, "28% hit rate must trigger HIGH VARIANCE");

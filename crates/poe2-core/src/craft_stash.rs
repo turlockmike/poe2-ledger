@@ -1307,6 +1307,8 @@ mod tests {
                 target_mode: if vendor { "vendor" } else { "none" }.into(),
                 next_step_short: String::new(),
                 outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             }],
             mdp: None,
             listed_ask_div: None,

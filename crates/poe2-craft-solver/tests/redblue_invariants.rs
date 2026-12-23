@@ -4864,6 +4864,8 @@ Gain 35(28-35) Mana per enemy killed";
             std_d: None,
             outcomes: Vec::new(),
             target_mods: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         },
         RawRankedLine {
             action: "Omen of the Blackblooded + Preserved Jawbone (Kurgal Suffix Desecration)".into(),
@@ -4876,6 +4878,8 @@ Gain 35(28-35) Mana per enemy killed";
             std_d: None,
             outcomes: Vec::new(),
             target_mods: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         },
     ];
     let (_vs, moves) = build_visual_plan(&parsed_hc, &meta_hc, &raw_lords, 22.5, 2.0);
@@ -6257,6 +6261,8 @@ Grenades have 16(15-25)% chance to activate a second time";
                 std_d: None,
                 outcomes: Vec::new(),
                 target_mods: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             },
             RawRankedLine {
                 action: "Sinistral Necromancy + Omen of the Sovereign + Preserved Jawbone (Ulaman Prefix Desecration)".into(),
@@ -6269,6 +6275,8 @@ Grenades have 16(15-25)% chance to activate a second time";
                 std_d: None,
                 outcomes: Vec::new(),
                 target_mods: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             },
             RawRankedLine {
                 action: "Omen of the Liege + Preserved Jawbone (Amanamu Suffix Desecration)".into(),
@@ -6281,6 +6289,8 @@ Grenades have 16(15-25)% chance to activate a second time";
                 std_d: None,
                 outcomes: Vec::new(),
                 target_mods: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             },
         ];
         let (_vs, moves) = build_visual_plan(&parsed_dc, &meta_dc, &raw_lord_3p3s, 28.0, 2.0);

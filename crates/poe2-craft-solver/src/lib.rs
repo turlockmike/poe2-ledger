@@ -46,9 +46,9 @@ pub use solver::{
     CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, DEFAULT_SOLVE_DEPTH,
     EssenceEntry, ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary,
     ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
-    SolverRiskConfig, compute_legal_moves, eval_terminal_net, eval_terminal_net_with_valuator,
-    normalize_price_key, recommended_search_depth, run_expectimax, run_expectimax_with_valuator,
-    run_mdp,
+    SolverRiskConfig, UnveilPickTarget, compute_legal_moves, eval_terminal_net,
+    eval_terminal_net_with_valuator, format_unveil_pick_hint, normalize_price_key,
+    recommended_search_depth, run_expectimax, run_expectimax_with_valuator, run_mdp,
 };
 pub use state::{
     CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FeaturizeMode,

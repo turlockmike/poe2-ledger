@@ -1605,10 +1605,16 @@ pub mod win {
             } else {
                 Vec::new()
             };
-            let omen_bmps: Vec<ID2D1Bitmap1> = omen_names
+            let omen_bmps: Vec<Option<ID2D1Bitmap1>> = omen_names
                 .iter()
-                .filter_map(|n| unsafe { self.resolve_icon_bitmap(n) })
+                .map(|n| unsafe { self.resolve_icon_bitmap(n) })
                 .collect();
+            let omen_badge_txt = format_hud_omen_short_badge(&omen_names);
+            let unveil_pick_banner = ch
+                .unveil_pick_hint
+                .as_deref()
+                .map(sanitize_hud_single_line)
+                .filter(|t| !t.is_empty());
             let curr_bmp = ch
                 .currency_icon_name
                 .as_deref()
@@ -1633,7 +1639,7 @@ pub mod win {
             };
             let long_action = act_txt.chars().count() > 20;
 
-            // Optional concise subline under Action Name (Echo YES/NO, 2x Forgemark target, multi-omen stack, or Normal base cue)
+            // Optional concise subline under Action Name (Echo YES/NO, 2x Forgemark target, or Normal/Magic base cue)
             let (subline_txt, subline_col): (Option<String>, &str) =
                 if let Some(ref echo) = ch.echo_callout
                     && !echo.trim().is_empty()
@@ -1648,12 +1654,6 @@ pub mod win {
                     && !sub.trim().is_empty()
                 {
                     (Some(sub.clone()), "#f0c76e")
-                } else if omen_names.len() >= 2 {
-                    let short_stack: Vec<String> = omen_names
-                        .iter()
-                        .map(|n| n.replace("Omen of the ", "").replace("Omen of ", ""))
-                        .collect();
-                    (Some(short_stack.join(" + ")), "#d9a6ff")
                 } else if is_normal {
                     (Some("NORMAL BASE · TRANSMUTE / ALCH".to_string()), "#8fd0e6")
                 } else if is_magic && !has_mod_map {
@@ -1667,6 +1667,11 @@ pub mod win {
             let card_w = left_w + right_w;
             let hdr_h = 34.0 * s;
             let snipe_h = if snipe_banner.is_some() { 26.0 * s } else { 0.0 };
+            let pick_h = if unveil_pick_banner.is_some() {
+                if has_mod_map { 26.0 * s } else { 36.0 * s }
+            } else {
+                0.0
+            };
             let mod_row_h = 26.0 * s;
             let mod_gap = 4.0 * s;
             let div_h = 18.0 * s;
@@ -1684,7 +1689,15 @@ pub mod win {
                 0.0
             };
 
-            let sock_sz = 64.0 * s;
+            let pedestal_h = compute_hud_pedestal_layout(
+                0.0,
+                left_w,
+                0.0,
+                omen_names.len(),
+                omen_badge_txt.is_some(),
+                s,
+            )
+            .total_height;
             let act_h = if long_action { 30.0 * s } else { 20.0 * s };
             let sub_h = if subline_txt.is_some() { 16.0 * s } else { 0.0 };
             let hero_h = 30.0 * s;
@@ -1698,9 +1711,9 @@ pub mod win {
                 34.0 * s
             };
             let cliff_extra = if has_cliff { 20.0 * s } else { 0.0 };
-            let left_min_h = 10.0 * s
-                + sock_sz
-                + 6.0 * s
+            let left_min_h = 8.0 * s
+                + pedestal_h
+                + 5.0 * s
                 + act_h
                 + sub_h
                 + 3.0 * s
@@ -1711,7 +1724,7 @@ pub mod win {
             let body_h = right_content_h.max(left_min_h);
             let odds_h = if show_odds { 24.0 * s } else { 0.0 };
             let footer_h = if has_footer { 32.0 * s } else { 0.0 };
-            let card_h = hdr_h + snipe_h + body_h + odds_h + footer_h;
+            let card_h = hdr_h + snipe_h + pick_h + body_h + odds_h + footer_h;
 
             // Keep exact existing overlay anchor/position logic
             let local_x = (anchor_x - screen.x) as f32;
@@ -1941,8 +1954,62 @@ pub mod win {
                     );
                 }
 
+                // Promoted Unveil / Reveal Target Pick Banner (`PICK: Flat ES (~31d) > %ES (~22d) · Reroll if miss`)
+                if let Some(ref pick_txt) = unveil_pick_banner {
+                    let pk_top = rect.top + hdr_h + 1.0 * s + snipe_h;
+                    let pk_rect = D2D_RECT_F {
+                        left: rect.left + 4.0 * s,
+                        top: pk_top,
+                        right: rect.right - 4.0 * s,
+                        bottom: pk_top + pick_h - 1.0 * s,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color("#0a291d", 0.98));
+                    self.d2d_ctx.FillRectangle(&pk_rect, &self.dynamic_brush);
+                    // Left gold accent pip + emerald bottom hairline
+                    self.dynamic_brush.SetColor(&parse_hex_color("#f0c76e", 0.96));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: pk_rect.left,
+                            top: pk_rect.top,
+                            right: pk_rect.left + 3.0 * s,
+                            bottom: pk_rect.bottom,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#34d399", 0.92));
+                    self.d2d_ctx.FillRectangle(
+                        &D2D_RECT_F {
+                            left: pk_rect.left,
+                            top: pk_rect.bottom,
+                            right: pk_rect.right,
+                            bottom: pk_rect.bottom + 1.0 * s,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    let pw: Vec<u16> = pick_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#c6ffdf", 1.0));
+                    let pk_fmt = if has_mod_map {
+                        &self.fmt_hud_badge
+                    } else {
+                        &self.fmt_hud_action_sm
+                    };
+                    self.d2d_ctx.DrawText(
+                        &pw,
+                        pk_fmt,
+                        &D2D_RECT_F {
+                            left: pk_rect.left + 8.0 * s,
+                            top: pk_rect.top,
+                            right: pk_rect.right - 8.0 * s,
+                            bottom: pk_rect.bottom,
+                        },
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+                }
+
                 // BODY SPLIT: Left Action Pedestal | Right Visual Mod Target Map
-                let body_top = rect.top + hdr_h + 1.0 * s + snipe_h;
+                let body_top = rect.top + hdr_h + 1.0 * s + snipe_h + pick_h;
                 let body_bot = body_top + body_h;
                 let col_div_x = rect.left + left_w;
 
@@ -1970,16 +2037,16 @@ pub mod win {
                     );
                 }
 
-                // LEFT COLUMN: 64px Hero Socket (real currency WebP + 1 or 2 stacked Omen WebPs!)
-                let icon_sz = 50.0 * s;
-                let sock_x = rect.left + (left_w - sock_sz) * 0.5;
-                let sock_y = body_top + 10.0 * s;
-                let sock_rect = D2D_RECT_F {
-                    left: sock_x,
-                    top: sock_y,
-                    right: sock_x + sock_sz,
-                    bottom: sock_y + sock_sz,
-                };
+                // LEFT COLUMN: Side-by-side Omen + Primary Hero Pedestal (large unmistakable Omen WebPs!)
+                let ped_top = body_top + 8.0 * s;
+                let pedestal = compute_hud_pedestal_layout(
+                    rect.left,
+                    left_w,
+                    ped_top,
+                    omen_names.len(),
+                    omen_badge_txt.is_some(),
+                    s,
+                );
                 let sock_bdr = if is_locked {
                     "#d94b4b"
                 } else if ch.is_stop {
@@ -1987,6 +2054,66 @@ pub mod win {
                 } else {
                     "#c8a156"
                 };
+
+                // Draw enlarged Omen socket(s) with vivid amethyst-gold frame
+                let omen_rad = if pedestal.omen_sockets.len() >= 2 { 6.0 * s } else { 7.0 * s };
+                for (i, &osock) in pedestal.omen_sockets.iter().enumerate() {
+                    let orect = osock.to_d2d();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#1b1026", 0.98));
+                    self.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: orect,
+                            radiusX: omen_rad,
+                            radiusY: omen_rad,
+                        },
+                        &self.dynamic_brush,
+                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color("#d49bff", 0.98));
+                    self.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: orect,
+                            radiusX: omen_rad,
+                            radiusY: omen_rad,
+                        },
+                        &self.dynamic_brush,
+                        1.75 * s,
+                        None,
+                    );
+                    if let Some(Some(bmp)) = omen_bmps.get(i) {
+                        let irect = pedestal.omen_icons[i].to_d2d();
+                        self.d2d_ctx.DrawBitmap(
+                            bmp,
+                            Some(&irect),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            None,
+                            None,
+                        );
+                    }
+                }
+
+                // Draw antique-gold `+` connector(s) between Omen and Primary sockets
+                let plus_w: Vec<u16> = "+".encode_utf16().collect();
+                let plus_fmt = if pedestal.omen_sockets.len() >= 2 {
+                    &self.fmt_hud_badge
+                } else {
+                    &self.fmt_hud_action
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#f0c76e", 0.98));
+                for &pr in &pedestal.plus_rects {
+                    let pr_d2d = pr.to_d2d();
+                    self.d2d_ctx.DrawText(
+                        &plus_w,
+                        plus_fmt,
+                        &pr_d2d,
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+                }
+
+                // Draw primary Currency / Bone / Essence socket
+                let sock_rect = pedestal.primary_socket.to_d2d();
                 self.dynamic_brush.SetColor(&parse_hex_color("#17130f", 0.98));
                 self.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -2008,15 +2135,10 @@ pub mod win {
                     None,
                 );
                 if let Some(ref bmp) = curr_bmp {
-                    let pad = (sock_sz - icon_sz) * 0.5;
+                    let irect = pedestal.primary_icon.to_d2d();
                     self.d2d_ctx.DrawBitmap(
                         bmp,
-                        Some(&D2D_RECT_F {
-                            left: sock_x + pad,
-                            top: sock_y + pad,
-                            right: sock_x + pad + icon_sz,
-                            bottom: sock_y + pad + icon_sz,
-                        }),
+                        Some(&irect),
                         1.0,
                         D2D1_INTERPOLATION_MODE_LINEAR,
                         None,
@@ -2024,106 +2146,40 @@ pub mod win {
                     );
                 }
 
-                // Corner overlapping Omen socket(s) — renders 1 OR 2 stacked Omen WebP badges!
-                if omen_bmps.len() == 1 {
-                    let osz = 32.0 * s;
-                    let oix = 24.0 * s;
-                    let ox = sock_x + sock_sz - osz * 0.58;
-                    let oy = sock_y + sock_sz - osz * 0.58;
-                    let orect = D2D_RECT_F {
-                        left: ox,
-                        top: oy,
-                        right: ox + osz,
-                        bottom: oy + osz,
+                // Crisp Omen short-name badge pill directly below the pedestal (`+ SINISTRAL NECRO`)
+                if let (Some(badge_r), Some(badge_txt)) =
+                    (pedestal.omen_badge_rect, omen_badge_txt.as_deref())
+                {
+                    let br = badge_r.to_d2d();
+                    let brr = D2D1_ROUNDED_RECT {
+                        rect: br,
+                        radiusX: 4.0 * s,
+                        radiusY: 4.0 * s,
                     };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#180f21", 0.98));
-                    self.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: orect,
-                            radiusX: osz * 0.5,
-                            radiusY: osz * 0.5,
+                    self.dynamic_brush.SetColor(&parse_hex_color("#1d122b", 0.98));
+                    self.d2d_ctx.FillRoundedRectangle(&brr, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color("#b478f0", 0.92));
+                    self.d2d_ctx
+                        .DrawRoundedRectangle(&brr, &self.dynamic_brush, 1.1 * s, None);
+                    let bw: Vec<u16> = badge_txt.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color("#ecd1ff", 1.0));
+                    self.d2d_ctx.DrawText(
+                        &bw,
+                        &self.fmt_hud_subline,
+                        &D2D_RECT_F {
+                            left: br.left + 4.0 * s,
+                            top: br.top,
+                            right: br.right - 4.0 * s,
+                            bottom: br.bottom,
                         },
                         &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
                     );
-                    self.dynamic_brush.SetColor(&parse_hex_color("#c48bf2", 0.95));
-                    self.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: orect,
-                            radiusX: osz * 0.5,
-                            radiusY: osz * 0.5,
-                        },
-                        &self.dynamic_brush,
-                        1.4 * s,
-                        None,
-                    );
-                    let opad = (osz - oix) * 0.5;
-                    self.d2d_ctx.DrawBitmap(
-                        &omen_bmps[0],
-                        Some(&D2D_RECT_F {
-                            left: ox + opad,
-                            top: oy + opad,
-                            right: ox + opad + oix,
-                            bottom: oy + opad + oix,
-                        }),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
-                        None,
-                    );
-                } else if omen_bmps.len() >= 2 {
-                    let osz = 28.0 * s;
-                    let oix = 20.0 * s;
-                    let oy = sock_y + sock_sz - osz * 0.62;
-                    let positions = [
-                        sock_x - osz * 0.35,
-                        sock_x + sock_sz - osz * 0.65,
-                    ];
-                    for (bmp, ox) in omen_bmps.iter().take(2).zip(positions) {
-                        let orect = D2D_RECT_F {
-                            left: ox,
-                            top: oy,
-                            right: ox + osz,
-                            bottom: oy + osz,
-                        };
-                        self.dynamic_brush.SetColor(&parse_hex_color("#180f21", 0.98));
-                        self.d2d_ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: orect,
-                                radiusX: osz * 0.5,
-                                radiusY: osz * 0.5,
-                            },
-                            &self.dynamic_brush,
-                        );
-                        self.dynamic_brush.SetColor(&parse_hex_color("#c48bf2", 0.98));
-                        self.d2d_ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: orect,
-                                radiusX: osz * 0.5,
-                                radiusY: osz * 0.5,
-                            },
-                            &self.dynamic_brush,
-                            1.4 * s,
-                            None,
-                        );
-                        let opad = (osz - oix) * 0.5;
-                        self.d2d_ctx.DrawBitmap(
-                            bmp,
-                            Some(&D2D_RECT_F {
-                                left: ox + opad,
-                                top: oy + opad,
-                                right: ox + opad + oix,
-                                bottom: oy + opad + oix,
-                            }),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_LINEAR,
-                            None,
-                            None,
-                        );
-                    }
                 }
 
                 // Action Name (auto-steps down to 12.5px 2-line wrapped font when > 20 chars; strictly clipped)
-                let act_y = sock_y + sock_sz + 6.0 * s;
+                let act_y = ped_top + pedestal.total_height + 5.0 * s;
                 let act_w: Vec<u16> = act_txt.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(
                     if is_locked {
@@ -3414,6 +3470,243 @@ pub mod win {
         }
     }
 
+    /// Pure rectangle geometry shared between Direct2D drawing and unit layout tests.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct HudRect {
+        pub left: f32,
+        pub top: f32,
+        pub right: f32,
+        pub bottom: f32,
+    }
+
+    impl HudRect {
+        #[inline]
+        pub fn width(self) -> f32 {
+            self.right - self.left
+        }
+
+        #[inline]
+        pub fn height(self) -> f32 {
+            self.bottom - self.top
+        }
+
+        #[inline]
+        fn to_d2d(self) -> D2D_RECT_F {
+            D2D_RECT_F {
+                left: self.left,
+                top: self.top,
+                right: self.right,
+                bottom: self.bottom,
+            }
+        }
+    }
+
+    /// Resolved side-by-side Omen + Primary socket pedestal geometry inside the left HUD column.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct HudPedestalLayout {
+        pub omen_sockets: Vec<HudRect>,
+        pub omen_icons: Vec<HudRect>,
+        pub plus_rects: Vec<HudRect>,
+        pub primary_socket: HudRect,
+        pub primary_icon: HudRect,
+        pub omen_badge_rect: Option<HudRect>,
+        pub total_height: f32,
+    }
+
+    /// Format a crisp, unmistakable Omen short-name badge for 1 or 2 omens
+    /// (e.g. `["Omen of Sinistral Necromancy"]` -> `Some("+ SINISTRAL NECRO")`).
+    pub fn format_hud_omen_short_badge(omen_names: &[&str]) -> Option<String> {
+        if omen_names.is_empty() {
+            return None;
+        }
+        let shorten = |raw: &str| -> String {
+            let low = raw.trim().to_ascii_lowercase();
+            match low.as_str() {
+                "omen of sinistral necromancy" => "SINISTRAL NECRO".to_string(),
+                "omen of dextral necromancy" => "DEXTRAL NECRO".to_string(),
+                "omen of sinistral crystallisation" => "SINISTRAL CRYST".to_string(),
+                "omen of dextral crystallisation" => "DEXTRAL CRYST".to_string(),
+                "omen of sinistral exaltation" => "SINISTRAL EXALT".to_string(),
+                "omen of dextral exaltation" => "DEXTRAL EXALT".to_string(),
+                "omen of greater exaltation" => "GREATER EXALT".to_string(),
+                "omen of catalysing exaltation" => "CATALYSING".to_string(),
+                "omen of sinistral erasure" => "SINISTRAL ERASURE".to_string(),
+                "omen of dextral erasure" => "DEXTRAL ERASURE".to_string(),
+                "omen of sinistral annulment" => "SINISTRAL ANNUL".to_string(),
+                "omen of dextral annulment" => "DEXTRAL ANNUL".to_string(),
+                "omen of abyssal echoes" => "ABYSSAL ECHOES".to_string(),
+                "omen of whittling" => "WHITTLING".to_string(),
+                "omen of light" => "OMEN OF LIGHT".to_string(),
+                "omen of the sovereign" => "ULAMAN".to_string(),
+                "omen of the liege" => "AMANAMU".to_string(),
+                "omen of the blackblooded" => "KURGAL".to_string(),
+                _ => raw
+                    .trim()
+                    .replace("Omen of the ", "")
+                    .replace("Omen of ", "")
+                    .to_ascii_uppercase(),
+            }
+        };
+        let parts: Vec<String> = omen_names
+            .iter()
+            .take(2)
+            .map(|n| shorten(n))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.is_empty() {
+            None
+        } else if parts.len() == 1 {
+            Some(format!("+ {}", parts[0]))
+        } else {
+            Some(format!("+ {}", parts.join(" + ")))
+        }
+    }
+
+    /// Compute the left-column hero pedestal geometry for 0, 1, or 2 stacked Omens paired with
+    /// a primary currency/bone/essence icon:
+    /// - `0` Omens: single `64px` socket (`50px` icon) centered.
+    /// - `1` Omen: side-by-side dual pedestal — `54px` Omen socket (`42px` icon, `>= 34px`) + `+`
+    ///   + `60px` primary socket (`48px` icon), plus optional `+ OMEN` pill underneath.
+    /// - `2` Omens: side-by-side triple pedestal — two `46px` Omen sockets (`36px` icons, `>= 30px`)
+    ///   + two `+` connectors + `50px` primary socket (`38px` icon), strictly inside `left_w`.
+    pub fn compute_hud_pedestal_layout(
+        col_left: f32,
+        col_w: f32,
+        top_y: f32,
+        omen_count: usize,
+        has_omen_badge: bool,
+        s: f32,
+    ) -> HudPedestalLayout {
+        let clamped_omens = omen_count.min(2);
+        let mk_icon = |sock: HudRect, isz: f32| -> HudRect {
+            let px = (sock.width() - isz) * 0.5;
+            let py = (sock.height() - isz) * 0.5;
+            HudRect {
+                left: sock.left + px,
+                top: sock.top + py,
+                right: sock.left + px + isz,
+                bottom: sock.top + py + isz,
+            }
+        };
+
+        let mut omen_sockets = Vec::with_capacity(clamped_omens);
+        let mut omen_icons = Vec::with_capacity(clamped_omens);
+        let mut plus_rects = Vec::with_capacity(clamped_omens);
+
+        let (primary_socket, primary_icon, row_h) = match clamped_omens {
+            0 => {
+                let sock_sz = 64.0 * s;
+                let icon_sz = 50.0 * s;
+                let sx = col_left + (col_w - sock_sz) * 0.5;
+                let ps = HudRect {
+                    left: sx,
+                    top: top_y,
+                    right: sx + sock_sz,
+                    bottom: top_y + sock_sz,
+                };
+                (ps, mk_icon(ps, icon_sz), sock_sz)
+            }
+            1 => {
+                let osock_sz = 54.0 * s;
+                let oicon_sz = 42.0 * s;
+                let plus_w = 18.0 * s;
+                let psock_sz = 60.0 * s;
+                let picon_sz = 48.0 * s;
+                let total_w = osock_sz + plus_w + psock_sz;
+                let start_x = col_left + ((col_w - total_w) * 0.5).max(8.0 * s);
+                let oy = top_y + (psock_sz - osock_sz) * 0.5;
+                let os = HudRect {
+                    left: start_x,
+                    top: oy,
+                    right: start_x + osock_sz,
+                    bottom: oy + osock_sz,
+                };
+                omen_sockets.push(os);
+                omen_icons.push(mk_icon(os, oicon_sz));
+
+                let px0 = os.right;
+                plus_rects.push(HudRect {
+                    left: px0,
+                    top: top_y,
+                    right: px0 + plus_w,
+                    bottom: top_y + psock_sz,
+                });
+
+                let ps_x = px0 + plus_w;
+                let ps = HudRect {
+                    left: ps_x,
+                    top: top_y,
+                    right: ps_x + psock_sz,
+                    bottom: top_y + psock_sz,
+                };
+                (ps, mk_icon(ps, picon_sz), psock_sz)
+            }
+            _ => {
+                let osock_sz = 46.0 * s;
+                let oicon_sz = 36.0 * s;
+                let plus_w = 13.0 * s;
+                let psock_sz = 50.0 * s;
+                let picon_sz = 38.0 * s;
+                let total_w = osock_sz * 2.0 + plus_w * 2.0 + psock_sz;
+                let start_x = col_left + ((col_w - total_w) * 0.5).max(8.0 * s);
+                let oy = top_y + (psock_sz - osock_sz) * 0.5;
+
+                let mut x = start_x;
+                for _ in 0..2 {
+                    let os = HudRect {
+                        left: x,
+                        top: oy,
+                        right: x + osock_sz,
+                        bottom: oy + osock_sz,
+                    };
+                    omen_sockets.push(os);
+                    omen_icons.push(mk_icon(os, oicon_sz));
+                    x += osock_sz;
+                    plus_rects.push(HudRect {
+                        left: x,
+                        top: top_y,
+                        right: x + plus_w,
+                        bottom: top_y + psock_sz,
+                    });
+                    x += plus_w;
+                }
+                let ps = HudRect {
+                    left: x,
+                    top: top_y,
+                    right: x + psock_sz,
+                    bottom: top_y + psock_sz,
+                };
+                (ps, mk_icon(ps, picon_sz), psock_sz)
+            }
+        };
+
+        let (omen_badge_rect, total_height) = if clamped_omens > 0 && has_omen_badge {
+            let badge_h = 17.0 * s;
+            let badge_top = top_y + row_h + 4.0 * s;
+            (
+                Some(HudRect {
+                    left: col_left + 10.0 * s,
+                    top: badge_top,
+                    right: col_left + col_w - 10.0 * s,
+                    bottom: badge_top + badge_h,
+                }),
+                row_h + 4.0 * s + badge_h,
+            )
+        } else {
+            (None, row_h)
+        };
+
+        HudPedestalLayout {
+            omen_sockets,
+            omen_icons,
+            plus_rects,
+            primary_socket,
+            primary_icon,
+            omen_badge_rect,
+            total_height,
+        }
+    }
+
     /// Suppress the `HIT / MISS` strip on `Sell As-Is`, locked, or deterministic moves.
     pub fn should_show_hud_hit_miss(ch: &poe2_core::models::HudCraftCard) -> bool {
         if ch.is_stop || ch.lock_reason.is_some() {
@@ -3609,6 +3902,97 @@ pub mod win {
             assert!(tr_short < tr_wide, "wider hero text should shift right edge cleanly");
             assert!(orb_short.unwrap() + 24.0 <= 316.0);
             assert!(orb_wide.unwrap() + 24.0 <= 316.0);
+        }
+
+        #[test]
+        fn hud_pedestal_layout_enlarges_omens_without_overlap_or_clipping() {
+            let rects_overlap = |a: HudRect, b: HudRect| -> bool {
+                a.left < b.right - 1e-3
+                    && a.right > b.left + 1e-3
+                    && a.top < b.bottom - 1e-3
+                    && a.bottom > b.top + 1e-3
+            };
+
+            let col_left = 100.0f32;
+            let left_w = 224.0f32;
+            let top_y = 60.0f32;
+
+            // 1. Single Omen + Primary (e.g. Omen of Sinistral Necromancy + Ancient Rib)
+            for s in [0.75f32, 1.0, 1.5, 2.0] {
+                let lay = compute_hud_pedestal_layout(
+                    col_left,
+                    left_w * s,
+                    top_y,
+                    1,
+                    true,
+                    s,
+                );
+                assert_eq!(lay.omen_sockets.len(), 1);
+                assert_eq!(lay.omen_icons.len(), 1);
+                assert_eq!(lay.plus_rects.len(), 1);
+                assert!(
+                    lay.omen_icons[0].width() >= 34.0 * s - 1e-3,
+                    "single-omen icon must be >= 34px*s (got {})",
+                    lay.omen_icons[0].width()
+                );
+                assert!(
+                    lay.primary_icon.width() >= 44.0 * s - 1e-3,
+                    "primary icon must be >= 44px*s (got {})",
+                    lay.primary_icon.width()
+                );
+                // Strictly inside left pedestal bounds (no overlap with right mod column)
+                assert!(lay.omen_sockets[0].left >= col_left + 8.0 * s - 1e-3);
+                assert!(lay.primary_socket.right <= col_left + left_w * s - 8.0 * s + 1e-3);
+                // Zero overlap between omen socket, '+', and primary socket
+                assert!(!rects_overlap(lay.omen_sockets[0], lay.plus_rects[0]));
+                assert!(!rects_overlap(lay.plus_rects[0], lay.primary_socket));
+                assert!(!rects_overlap(lay.omen_sockets[0], lay.primary_socket));
+                let badge = lay.omen_badge_rect.expect("single-omen badge rect");
+                assert!(badge.top >= lay.primary_socket.bottom + 3.0 * s - 1e-3);
+                assert!(badge.left >= col_left + 8.0 * s - 1e-3);
+                assert!(badge.right <= col_left + left_w * s - 8.0 * s + 1e-3);
+                assert!((badge.bottom - top_y - lay.total_height).abs() < 1e-2);
+            }
+
+            // 2. Two stacked Omens + Primary (e.g. Whittling + Sinistral Erasure + Chaos Orb)
+            let lay2 = compute_hud_pedestal_layout(col_left, left_w, top_y, 2, true, 1.0);
+            assert_eq!(lay2.omen_sockets.len(), 2);
+            assert_eq!(lay2.omen_icons.len(), 2);
+            assert_eq!(lay2.plus_rects.len(), 2);
+            for (i, &ic) in lay2.omen_icons.iter().enumerate() {
+                assert!(
+                    ic.width() >= 30.0 - 1e-3 && ic.height() >= 30.0 - 1e-3,
+                    "stacked omen #{i} icon must be >= 30px at s=1.0 (got {}x{})",
+                    ic.width(),
+                    ic.height()
+                );
+            }
+            assert!(lay2.omen_sockets[0].left >= col_left + 8.0 - 1e-3);
+            assert!(lay2.primary_socket.right <= col_left + left_w - 8.0 + 1e-3);
+            assert!(!rects_overlap(lay2.omen_sockets[0], lay2.omen_sockets[1]));
+            assert!(!rects_overlap(lay2.omen_sockets[0], lay2.plus_rects[0]));
+            assert!(!rects_overlap(lay2.plus_rects[0], lay2.omen_sockets[1]));
+            assert!(!rects_overlap(lay2.omen_sockets[1], lay2.plus_rects[1]));
+            assert!(!rects_overlap(lay2.plus_rects[1], lay2.primary_socket));
+
+            // 3. Omen short-name badge formatting
+            assert_eq!(
+                format_hud_omen_short_badge(&["Omen of Sinistral Necromancy"]).as_deref(),
+                Some("+ SINISTRAL NECRO")
+            );
+            assert_eq!(
+                format_hud_omen_short_badge(&["Omen of Abyssal Echoes"]).as_deref(),
+                Some("+ ABYSSAL ECHOES")
+            );
+            assert_eq!(
+                format_hud_omen_short_badge(&[
+                    "Omen of Whittling",
+                    "Omen of Sinistral Erasure",
+                ])
+                .as_deref(),
+                Some("+ WHITTLING + SINISTRAL ERASURE")
+            );
+            assert_eq!(format_hud_omen_short_badge(&[]), None);
         }
 
         #[test]

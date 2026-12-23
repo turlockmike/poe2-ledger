@@ -141,6 +141,10 @@ pub struct AdviseReport {
     pub list_fast_div: f64,
     pub hit_summary: String,
     pub miss_summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unveil_picks: Vec<poe2_craft_solver::UnveilPickTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unveil_pick_hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub divine_tip: Option<String>,
     #[serde(default)]
@@ -974,6 +978,8 @@ pub fn run_advise(
         list_fast_div: report.current_floor_q30_d,
         hit_summary,
         miss_summary,
+        unveil_picks: top.map(|m| m.unveil_picks.clone()).unwrap_or_default(),
+        unveil_pick_hint: top.and_then(|m| m.unveil_pick_hint.clone()),
         divine_tip,
         branches,
         live_comps,
@@ -1724,6 +1730,9 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             fmt_signed(a.net_d, cpd),
         );
         let _ = writeln!(out, "  Plan: {}", a.plan_steps.join(" -> "));
+        if let Some(ref pick_hint) = a.unveil_pick_hint {
+            let _ = writeln!(out, "  {pick_hint}");
+        }
         if !a.hit_summary.is_empty() {
             let _ = writeln!(out, "  HIT:  {}", a.hit_summary);
         }
@@ -1927,6 +1936,8 @@ mod tests {
             list_fast_div: 9.0,
             hit_summary: String::new(),
             miss_summary: String::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
             divine_tip: None,
             branches: Vec::new(),
             live_comps: Vec::new(),
@@ -1957,6 +1968,8 @@ mod tests {
             target_mode: "random".into(),
             next_step_short: String::new(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         assert_eq!(
             canonical_move_id(&mk("Greater Chaos Orb (i35+, preserves 3-mod count)", "Greater Chaos")),

@@ -1865,6 +1865,14 @@ pub struct ActionOutcome {
     pub added_mod: Option<u64>,
 }
 
+/// One dynamically ranked target mod family to pick on an Unveil or Forgemark/Bloodmark Reveal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UnveilPickTarget {
+    pub label: String,
+    pub ev_d: f64,
+    pub prob: f64,
+}
+
 /// Raw solver-ranked crafting move prior to visual slot annotation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawRankedLine {
@@ -1881,6 +1889,12 @@ pub struct RawRankedLine {
     /// by `ACT_HIDE_2X_P/S`, or the 1 mod targeted by Forgemark/Bloodvial/Upgrade/Cycle).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub target_mods: Vec<u64>,
+    /// Top 2–3 dynamically ranked target mod families for `UNVEIL_*` / `UNVEIL_FM` moves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unveil_picks: Vec<UnveilPickTarget>,
+    /// Concise `<72`-char target pick banner (`"PICK: Flat ES (~31d) > %ES (~22d) · Reroll if miss"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unveil_pick_hint: Option<String>,
 }
 
 /// Depth-N Expectimax solver output.
@@ -2247,8 +2261,207 @@ fn mod_group_name(tok: u64, slot_id: u8) -> Option<&'static str> {
         FAM_FLAT_ELE => Some("Flat Ele"),
         FAM_PCT_AR_ES | FAM_PCT_EV_ES | FAM_PCT_AR_EV | FAM_PCT_AR_EV_ES => Some("Hybrid Def"),
         FAM_ES_RECHARGE => Some("ES Recharge"),
+        FAM_ALL_RES => Some("All Res"),
         _ => None,
     }
+}
+
+/// Crisp family label for Unveil / Forgemark Reveal pick hints (skips dead/placeholder families).
+fn unveil_pick_family_label(tok: u64, slot_id: u8) -> Option<&'static str> {
+    match mod_fam(tok) {
+        FAM_MS => Some("Move Speed"),
+        FAM_FLAT_ES => Some("Flat ES"),
+        FAM_PCT_ES => Some("%ES"),
+        FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA | FAM_HYB_ES_FLAT => Some("Hybrid ES"),
+        FAM_MINION => Some("+Minion"),
+        FAM_ELDRA_S => Some(if slot_id == SLOT_BOOTS { "No Freeze" } else { "Bloodmark" }),
+        FAM_DESEC_CB => Some("T1 Desec"),
+        FAM_DESEC_RES_T1 => Some("Desec Res"),
+        FAM_DESEC_S => Some("Desec Mod"),
+        FAM_ALL_RES => Some("All Res"),
+        FAM_GOOD_RES_T1 | FAM_GOOD_RES => Some("Ele Res"),
+        FAM_GOOD_CHAOS_RES => Some("Chaos Res"),
+        FAM_GOOD_INT => Some("Int"),
+        FAM_FLAT_EV | FAM_PCT_EV => Some("Evasion"),
+        FAM_FLAT_AR | FAM_PCT_AR => Some("Armour"),
+        FAM_GOOD_LIFE => Some("Life"),
+        FAM_GOOD_MANA => Some("Mana"),
+        FAM_GOOD_SPIRIT => Some("Spirit"),
+        FAM_CHARM_SLOTS => Some("+Charm"),
+        FAM_SPELL_LVL => Some("+Spell"),
+        FAM_PROJ_LVL => Some("+Proj"),
+        FAM_MELEE_LVL => Some("+Melee"),
+        FAM_SPELL_DMG => Some("Spell Dmg"),
+        FAM_PHYS_PCT | FAM_FLAT_ATK => Some("Phys Dmg"),
+        FAM_BOW_PROJ_DMG => Some("Proj Dmg"),
+        FAM_ATK_SPEED => Some("Atk Speed"),
+        FAM_CAST_SPEED => Some("Cast Speed"),
+        FAM_CRIT_CHANCE | FAM_CRIT_MULTI => Some("Crit"),
+        FAM_GOOD_RARITY => Some("Rarity"),
+        FAM_FLAT_ELE => Some("Flat Ele"),
+        FAM_PCT_AR_ES | FAM_PCT_EV_ES | FAM_PCT_AR_EV | FAM_PCT_AR_EV_ES => Some("Hybrid Def"),
+        FAM_ES_RECHARGE => Some("ES Recharge"),
+        _ => None,
+    }
+}
+
+fn fmt_unveil_pick_ev(ev_d: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
+    if !ev_d.is_finite() || ev_d <= 0.0 {
+        return "~0c".to_string();
+    }
+    if ev_d >= 0.85 {
+        if ev_d >= 10.0 || (ev_d - ev_d.round()).abs() < 0.05 {
+            format!("~{:.0}d", ev_d)
+        } else {
+            format!("~{:.1}d", ev_d)
+        }
+    } else {
+        format!("~{:.0}c", (ev_d * eff_cpd).round().max(1.0))
+    }
+}
+
+/// Format top 2–3 ranked unveil/reveal target mod families into a concise `< 72`-char hint string
+/// (e.g. `"PICK: Flat ES (~31d) > %ES (~22d) · Reroll if miss"`).
+pub fn format_unveil_pick_hint(
+    picks: &[UnveilPickTarget],
+    is_echo: bool,
+    cpd: f64,
+) -> Option<String> {
+    if picks.is_empty() {
+        return None;
+    }
+    const MAX_CHARS: usize = 71;
+    let tail = if is_echo { " · Reroll if miss" } else { "" };
+
+    for n in (1..=picks.len().min(3)).rev() {
+        let joined = picks[..n]
+            .iter()
+            .map(|p| format!("{} ({})", p.label, fmt_unveil_pick_ev(p.ev_d, cpd)))
+            .collect::<Vec<_>>()
+            .join(" > ");
+        let cand = format!("PICK: {joined}{tail}");
+        if cand.chars().count() <= MAX_CHARS {
+            return Some(cand);
+        }
+    }
+    if picks.len() >= 2 {
+        let compact = format!("PICK: {} > {}{tail}", picks[0].label, picks[1].label);
+        if compact.chars().count() <= MAX_CHARS {
+            return Some(compact);
+        }
+    }
+    let fallback = format!(
+        "PICK: {} ({}){tail}",
+        picks[0].label,
+        fmt_unveil_pick_ev(picks[0].ev_d, cpd)
+    );
+    Some(fallback.chars().take(MAX_CHARS).collect())
+}
+
+/// Dynamically derive top 2–3 ranked target mod families directly from the solver's evaluated
+/// unveil/reveal outcome branches (`ACT_UNVEIL_NO_ECHO`, `ACT_UNVEIL_ECHO`, `ACT_UNVEIL_FM`).
+fn compute_unveil_pick_targets(
+    act_kind: u8,
+    meta: &ItemMeta,
+    raw: &[RawOutcomeEntry],
+    cpd: f64,
+) -> (Vec<UnveilPickTarget>, Option<String>) {
+    if !matches!(
+        act_kind,
+        ACT_UNVEIL_NO_ECHO | ACT_UNVEIL_ECHO | ACT_UNVEIL_FM
+    ) || raw.is_empty()
+    {
+        return (Vec::new(), None);
+    }
+
+    struct FamAgg {
+        label: &'static str,
+        max_ev_d: f64,
+        ev_wsum: f64,
+        prob_sum: f64,
+        max_desir: u32,
+    }
+    impl FamAgg {
+        fn mean_ev(&self) -> f64 {
+            if self.prob_sum > 0.0 {
+                self.ev_wsum / self.prob_sum
+            } else {
+                self.max_ev_d
+            }
+        }
+    }
+
+    let mut fams: Vec<FamAgg> = Vec::with_capacity(12);
+    for r in raw {
+        if !r.ev_from_here_d.is_finite() || r.added.is_empty() {
+            continue;
+        }
+        let mut seen_in_entry: [Option<&'static str>; 6] = [None; 6];
+        let mut seen_n = 0usize;
+        for &tok in &r.added {
+            let Some(lbl) = unveil_pick_family_label(tok, meta.slot_id) else {
+                continue;
+            };
+            let desir = unveil_desirability(tok, meta);
+            let already = seen_in_entry[..seen_n].contains(&Some(lbl));
+            if let Some(agg) = fams.iter_mut().find(|f| f.label == lbl) {
+                if r.ev_from_here_d > agg.max_ev_d {
+                    agg.max_ev_d = r.ev_from_here_d;
+                }
+                if desir > agg.max_desir {
+                    agg.max_desir = desir;
+                }
+                if !already {
+                    agg.ev_wsum += r.prob * r.ev_from_here_d;
+                    agg.prob_sum += r.prob;
+                }
+            } else {
+                fams.push(FamAgg {
+                    label: lbl,
+                    max_ev_d: r.ev_from_here_d,
+                    ev_wsum: r.prob * r.ev_from_here_d,
+                    prob_sum: r.prob,
+                    max_desir: desir,
+                });
+            }
+            if !already && seen_n < seen_in_entry.len() {
+                seen_in_entry[seen_n] = Some(lbl);
+                seen_n += 1;
+            }
+        }
+    }
+
+    if fams.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    fams.sort_by(|a, b| {
+        if (b.max_ev_d - a.max_ev_d).abs() > 0.05 {
+            return b.max_ev_d.total_cmp(&a.max_ev_d);
+        }
+        let ma = a.mean_ev();
+        let mb = b.mean_ev();
+        if (mb - ma).abs() > 0.05 {
+            return mb.total_cmp(&ma);
+        }
+        b.max_desir
+            .cmp(&a.max_desir)
+            .then_with(|| b.prob_sum.total_cmp(&a.prob_sum))
+            .then_with(|| a.label.cmp(b.label))
+    });
+
+    let picks: Vec<UnveilPickTarget> = fams
+        .into_iter()
+        .take(3)
+        .map(|f| UnveilPickTarget {
+            label: f.label.to_string(),
+            ev_d: (f.max_ev_d * 100.0).round() * 0.01,
+            prob: (f.prob_sum.clamp(0.0, 1.0) * 10_000.0).round() * 0.0001,
+        })
+        .collect();
+    let hint = format_unveil_pick_hint(&picks, act_kind == ACT_UNVEIL_ECHO, cpd);
+    (picks, hint)
 }
 
 /// Multiset diff of packed mod tokens between `before` and `after`.
@@ -2506,6 +2719,8 @@ fn stop_ranked_line(
             added_mod: None,
         }],
         target_mods: Vec::new(),
+        unveil_picks: Vec::new(),
+        unveil_pick_hint: None,
     }
 }
 
@@ -5226,6 +5441,8 @@ pub fn run_expectimax_with_valuator(
                     std_d: Some((plan.std_spend_d * 100.0).round() * 0.01),
                     outcomes: outs,
                     target_mods: cyc_targets,
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
                 });
             }
             continue;
@@ -5523,6 +5740,8 @@ pub fn run_expectimax_with_valuator(
             .map(|o| o.prob * (cur_val - o.ev_from_here_d))
             .sum();
         downsides_by_key.insert((kstr.clone(), lbl.clone()), expected_downside_d);
+        let (unveil_picks, unveil_pick_hint) =
+            compute_unveil_pick_targets(act.kind, &meta, &raw_outs, eff_cpd);
         let outs = summarize_raw_outcomes(&act, cur_val, &meta, raw_outs);
         // Generic stationary-renewal Bellman EV for repeatable un-omened Chaos Spam across ALL slots:
         // applies to fractured 1-unfrac-mod bases, 0-strong-unfrac brick bases, OR unfractured/uncrafted
@@ -5556,6 +5775,8 @@ pub fn run_expectimax_with_valuator(
             std_d: None,
             outcomes: outs,
             target_mods,
+            unveil_picks,
+            unveil_pick_hint,
         });
     }
 
@@ -6339,6 +6560,8 @@ pub fn run_mdp(
                 added,
             });
         }
+        let (unveil_picks, unveil_pick_hint) =
+            compute_unveil_pick_targets(act.kind, &meta, &raw_outs, pr.effective_cpd());
         let outs = summarize_raw_outcomes(act, cur_val, &meta, raw_outs);
         let target_mods = action_target_mods(&states[0], act, &meta);
         ranked.push(RawRankedLine {
@@ -6356,6 +6579,8 @@ pub fn run_mdp(
             std_d: Some((q_std * 100.0).round() * 0.01),
             outcomes: outs,
             target_mods,
+            unveil_picks,
+            unveil_pick_hint,
         });
     }
     let empty_map: HashMap<(String, String), f64> = HashMap::new();
@@ -7349,6 +7574,8 @@ mod tests {
             std_d: None,
             outcomes: vec![],
             target_mods: vec![],
+            unveil_picks: vec![],
+            unveil_pick_hint: None,
         }];
         let (_, moves) = crate::parser::build_visual_plan(&parsed_m, &meta_m, &raw_aug, 22.5, 2.0);
         assert_eq!(moves[0].target_slot_id, "P0", "1-suffix Magic Augment must highlight P0");
@@ -8418,6 +8645,8 @@ Corrupted Blood cannot be inflicted on you\n";
             std_d: None,
             outcomes: Vec::new(),
             target_mods: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
 
         // Case 1: Exact tie (8.23d vs 8.23d) on Fractured=false, Desecrated=false -> RIB_S wins over HIDE_35.

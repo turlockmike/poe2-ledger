@@ -817,6 +817,8 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         std_d: None,
         outcomes: Vec::new(),
         target_mods: Vec::new(),
+        unveil_picks: Vec::new(),
+        unveil_pick_hint: None,
     };
     let (_, planned) = build_visual_plan(&p_2fm, &m_2fm, &[dummy_line], 22.5, 2.0);
     assert_eq!(planned[0].target_slot_id, "P0+P1", "2 stacked Forgemarks must highlight P0+P1");
@@ -964,4 +966,221 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
     let frac_lbl = action_label_with_pools(&frac_st, frac_act, &helm_meta, &pr, Some(&helm_pools));
     assert!(frac_lbl.contains("Fracturing Orb"));
     let _: Option<RankedMove> = None;
+}
+
+#[test]
+fn unveil_and_forgemark_reveal_emit_dynamic_pick_hints_on_es_gloves() {
+    let gloves_json = r#"{
+      "_meta": {"version": "unveil-picks-test-1.0"},
+      "Gloves (INT)": {
+        "prefix": [
+          {
+            "family": "BaseLocalDefences",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(50—60) to maximum Energy Shield", "name": "Dazzling"},
+              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(36—44) to maximum Energy Shield", "name": "Pulsing"}
+            ]
+          },
+          {
+            "family": "DefencesPercent",
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "(74—91)% increased Energy Shield", "name": "Dauntless"}
+            ]
+          },
+          {
+            "family": "DefencesPercentAndStunThreshold",
+            "tiers": [
+              {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Energy Shield+(95—136) to Stun Threshold", "name": "Seraphim's"}
+            ]
+          },
+          {
+            "family": "BaseLocalDefencesAndLife",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(20—26) to maximum Energy Shield+(20—29) to maximum Life", "name": "Pixie's"}
+            ]
+          },
+          {
+            "family": "IncreasedLife",
+            "tiers": [
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(60—74) to maximum Life", "name": "Robust"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(60—75) to maximum Mana", "name": "Zaffre"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "ChaosResistance",
+            "tiers": [
+              {"ilvl": 65, "weight": 800, "weight_known": true, "str": "+(22—25)% to Chaos Resistance", "name": "of Bameth"},
+              {"ilvl": 44, "weight": 800, "weight_known": true, "str": "+(14—17)% to Chaos Resistance", "name": "of Exile"}
+            ]
+          },
+          {
+            "family": "FireResistance",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Volcano"},
+              {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "+(24—29)% to Fire Resistance", "name": "of the Furnace"}
+            ]
+          },
+          {
+            "family": "Intelligence",
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(28—33) to Intelligence", "name": "of the Genius"},
+              {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(18—22) to Intelligence", "name": "of the Prodigy"}
+            ]
+          },
+          {
+            "family": "AttackSpeed",
+            "tiers": [
+              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "(14—16)% increased Attack Speed", "name": "of Mastery"}
+            ]
+          },
+          {
+            "family": "EnergyShieldRechargeRate",
+            "tiers": [
+              {"ilvl": 55, "weight": 1000, "weight_known": true, "str": "(25—30)% increased Energy Shield Recharge Rate", "name": "of Restoring"}
+            ]
+          },
+          {
+            "family": "ItemFoundRarityIncrease",
+            "tiers": [
+              {"ilvl": 40, "weight": 800, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"}
+            ]
+          }
+        ],
+        "desecrated": [
+          {"side": "prefix", "ilvl": 65, "weight": 500, "weight_known": false, "str": "+(28—34) to maximum Energy Shield+(35—42) to maximum Mana", "name": "Abyssal"}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(gloves_json).expect("parse synthetic gloves db");
+    let (pools, _) = pdb.build_mod_pools("Gloves (INT)", 82);
+    let pr = SolverPrices::test_fixture();
+
+    // Realistic ES-glove valuator: values projected ES steeply, plus Chaos Res > Ele Res > Atk Speed > Int > Rarity.
+    struct EsGloveValuator;
+    impl LeafValuator for EsGloveValuator {
+        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+            let es = projected_es(st, meta, false) as f64;
+            let mut v = ((es - 180.0).max(0.0) / 10.0).powf(1.35) * 0.75;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if (mod_flags(m) & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                    continue;
+                }
+                let val = mod_val(m) as f64;
+                match mod_fam(m) {
+                    FAM_GOOD_CHAOS_RES => v += 0.36 * val,
+                    FAM_GOOD_RES_T1 | FAM_GOOD_RES => v += 0.16 * val,
+                    FAM_ATK_SPEED => v += 0.30 * val,
+                    FAM_GOOD_INT => v += 0.12 * val,
+                    FAM_ES_RECHARGE => v += 0.10 * val,
+                    FAM_GOOD_RARITY => v += 0.10 * val,
+                    _ => {}
+                }
+            }
+            (v * 0.85, v)
+        }
+        fn label(&self) -> &'static str {
+            "Synthetic ES Glove Surface"
+        }
+    }
+
+    // 1. Veiled-prefix Glyph Hold-like ES glove: T1 Hybrid ES + T2 %ES + Desecrated Prefix + Horror
+    let glyph_hold_txt = concat!(
+        "Item Class: Gloves\nRarity: Rare\nGlyph Hold\nSirenscale Gloves\n--------\n",
+        "Quality: +20%\nEnergy Shield: 205\nSockets: S S\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n41% increased Energy Shield\n+120 to Stun Threshold\n",
+        "{ Prefix Modifier \"Dauntless\" (Tier: 2) }\n86% increased Energy Shield\n",
+        "Desecrated Prefix\n",
+        "{ Crafted Suffix Modifier \"of Horror\" (Tier: 1) }\n60% increased effect of Socketed Items\n",
+    );
+    let parsed_gh = parse_poe2_item(glyph_hold_txt, &pdb).expect("parse Glyph Hold");
+    let (st_gh, meta_gh) = state_from_parsed(&parsed_gh);
+    let exp_gh = run_expectimax_with_valuator(st_gh, meta_gh, &pr, &pools, &EsGloveValuator, 2);
+    let (_, moves_gh) = build_visual_plan(&parsed_gh, &meta_gh, &exp_gh.ranked_lines, pr.cpd, 2.0);
+
+    let mv_echo = moves_gh
+        .iter()
+        .find(|m| m.kind == "UNVEIL_ECHO")
+        .expect("UNVEIL_ECHO present on veiled-prefix ES glove");
+    let mv_no_echo = moves_gh
+        .iter()
+        .find(|m| m.kind == "UNVEIL_NO_ECHO")
+        .expect("UNVEIL_NO_ECHO present on veiled-prefix ES glove");
+
+    let hint_echo = mv_echo
+        .unveil_pick_hint
+        .as_deref()
+        .expect("UNVEIL_ECHO must emit unveil_pick_hint");
+    let hint_no_echo = mv_no_echo
+        .unveil_pick_hint
+        .as_deref()
+        .expect("UNVEIL_NO_ECHO must emit unveil_pick_hint");
+    assert!(
+        hint_echo.chars().count() < 72 && hint_no_echo.chars().count() < 72,
+        "hints must be <72 chars: echo='{hint_echo}', no_echo='{hint_no_echo}'"
+    );
+    assert!(
+        hint_echo.starts_with("PICK: Flat ES") && hint_echo.ends_with(" · Reroll if miss"),
+        "Glyph Hold UNVEIL_ECHO must rank Flat ES #1 with Echo reroll cue, got: {hint_echo}"
+    );
+    assert!(
+        hint_no_echo.starts_with("PICK: Flat ES") && !hint_no_echo.contains("Reroll if miss"),
+        "Glyph Hold UNVEIL_NO_ECHO must rank Flat ES #1 without Echo suffix, got: {hint_no_echo}"
+    );
+    assert_eq!(mv_echo.unveil_picks[0].label, "Flat ES");
+    assert!(mv_echo.unveil_picks.len() >= 2);
+
+    // 2. Pending-Forgemark-suffix ES glove: 326 ES (3P) + T1 ES Recharge + Greater Forgemark + Horror
+    let fm_glove_txt = concat!(
+        "Item Class: Gloves\nRarity: Rare\nEmpyrean Grasp\nSirenscale Gloves\n--------\n",
+        "Quality: +20%\nEnergy Shield: 326\nSockets: S S\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Dazzling\" (Tier: 1) }\n+56 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n96% increased Energy Shield\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n41% increased Energy Shield\n+120 to Stun Threshold\n",
+        "{ Suffix Modifier \"of Restoring\" (Tier: 1) }\n28% increased Energy Shield Recharge Rate\n",
+        "Incurable Hide Forgemarked Suffix\n",
+        "{ Crafted Suffix Modifier \"of Horror\" (Tier: 1) }\n60% increased effect of Socketed Items\n",
+    );
+    let parsed_fm = parse_poe2_item(fm_glove_txt, &pdb).expect("parse pending-Forgemark glove");
+    let (st_fm, meta_fm) = state_from_parsed(&parsed_fm);
+    let exp_fm = run_expectimax_with_valuator(st_fm, meta_fm, &pr, &pools, &EsGloveValuator, 2);
+    let (_, moves_fm) = build_visual_plan(&parsed_fm, &meta_fm, &exp_fm.ranked_lines, pr.cpd, 2.0);
+
+    let mv_fm = moves_fm
+        .iter()
+        .find(|m| m.kind == "UNVEIL_FM")
+        .expect("UNVEIL_FM present on pending-Forgemark-suffix ES glove");
+    let hint_fm = mv_fm
+        .unveil_pick_hint
+        .as_deref()
+        .expect("UNVEIL_FM must emit unveil_pick_hint");
+    assert!(
+        hint_fm.starts_with("PICK:") && hint_fm.chars().count() < 72 && !hint_fm.contains("Reroll if miss"),
+        "Forgemark suffix hint must be concise PICK: without Echo reroll, got: {hint_fm}"
+    );
+    assert!(
+        mv_fm.unveil_picks.len() >= 2,
+        "Forgemark suffix reveal must rank >=2 target suffix families, got: {:?}",
+        mv_fm.unveil_picks
+    );
+    let allowed_suffixes = ["Chaos Res", "Ele Res", "Atk Speed", "Int", "Rarity", "ES Recharge"];
+    for pick in &mv_fm.unveil_picks {
+        assert!(
+            allowed_suffixes.contains(&pick.label.as_str()),
+            "Unexpected suffix pick '{}' in hint '{hint_fm}'",
+            pick.label
+        );
+    }
+    assert_eq!(
+        mv_fm.unveil_picks[0].label, "Chaos Res",
+        "Highest-EV suffix (Chaos Res) must rank #1, got: {hint_fm}"
+    );
 }

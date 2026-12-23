@@ -3824,6 +3824,16 @@ fn build_craft_solver_hud_card_with_meta(
             ("GbdtFallback".to_string(), None, 0, None, None)
         };
 
+    let unveil_picks: Vec<String> = top
+        .map(|m| {
+            m.unveil_picks
+                .iter()
+                .map(|p| format!("{} ({})", p.label, fmt_hud_craft_val(p.ev_d, cpd)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let unveil_pick_hint = top.and_then(|m| m.unveil_pick_hint.clone());
+
     let craft_hud = poe2_core::models::HudCraftCard {
         item_name: item_title.clone(),
         base_type: report.base_type.clone(),
@@ -3875,6 +3885,8 @@ fn build_craft_solver_hud_card_with_meta(
         rarity,
         echo_callout,
         echo_recommended,
+        unveil_picks,
+        unveil_pick_hint,
         listed_ask_div,
         snipe_badge,
         snipe_tier,
@@ -4262,6 +4274,8 @@ mod tests {
                     added_mod: None,
                 },
             ],
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         let m2 = poe2_craft_solver::RankedMove {
             action: "Preserved Rib + Omen of Dextral Necromancy".to_string(),
@@ -4279,6 +4293,8 @@ mod tests {
             target_mode: String::new(),
             next_step_short: String::new(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         let m3 = poe2_craft_solver::RankedMove {
             action: "STOP".to_string(),
@@ -4296,6 +4312,8 @@ mod tests {
             target_mode: String::new(),
             next_step_short: String::new(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         let rep = SolveReport {
             engine: "Live Trade2 Surface".to_string(),
@@ -4452,6 +4470,8 @@ mod tests {
             target_mode: "remove".into(),
             next_step_short: "Reveal".into(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         });
         let ch_fm = build_craft_solver_hud_card(&rep_fm, 22.0, 100, 100)
             .craft_hud
@@ -4491,6 +4511,19 @@ mod tests {
                 target_mode: "unveil".into(),
                 next_step_short: String::new(),
                 outcomes: Vec::new(),
+                unveil_picks: vec![
+                    poe2_craft_solver::UnveilPickTarget {
+                        label: "Chaos Res".into(),
+                        ev_d: 28.0,
+                        prob: 0.35,
+                    },
+                    poe2_craft_solver::UnveilPickTarget {
+                        label: "Ele Res".into(),
+                        ev_d: 24.0,
+                        prob: 0.45,
+                    },
+                ],
+                unveil_pick_hint: Some("PICK: Chaos Res (~28d) > Ele Res (~24d) · Reroll if miss".into()),
             },
             poe2_craft_solver::RankedMove {
                 action: "Unveil (No Echo)".into(),
@@ -4508,6 +4541,8 @@ mod tests {
                 target_mode: "unveil".into(),
                 next_step_short: String::new(),
                 outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
             },
         ];
         let ch_u = build_craft_solver_hud_card(&rep_unveil, 22.0, 100, 100)
@@ -4518,6 +4553,11 @@ mod tests {
             ch_u.echo_callout.as_deref(),
             Some("ECHO BEFORE WELL: YES (+2.40d)")
         );
+        assert_eq!(
+            ch_u.unveil_pick_hint.as_deref(),
+            Some("PICK: Chaos Res (~28d) > Ele Res (~24d) · Reroll if miss")
+        );
+        assert_eq!(ch_u.unveil_picks.len(), 2);
         let s2_row = ch_u.mod_rows.iter().find(|r| r.slot_tag == "S2").unwrap();
         assert!(s2_row.is_target && s2_row.is_unveil && !s2_row.is_fill);
 
@@ -4556,6 +4596,8 @@ mod tests {
             target_mode: "random".into(),
             next_step_short: String::new(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         });
         let ch_rand = build_craft_solver_hud_card(&rep_rand, 22.0, 100, 100)
             .craft_hud
@@ -4589,6 +4631,8 @@ mod tests {
             target_mode: "add".into(),
             next_step_short: String::new(),
             outcomes: Vec::new(),
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         });
         let ch_buy = build_craft_solver_hud_card(&rep_buy, 22.0, 100, 100)
             .craft_hud

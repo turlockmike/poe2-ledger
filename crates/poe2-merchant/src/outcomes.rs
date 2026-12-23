@@ -966,6 +966,8 @@ mod tests {
                     added_mod: None,
                 },
             ],
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
         let summary = summarize_move_outcomes(&mv, 16.0, 22.5, 1);
         assert_eq!(summary.branches.len(), 2);
@@ -1004,6 +1006,8 @@ mod tests {
                 removed_mod: None,
                 added_mod: None,
             }],
+            unveil_picks: Vec::new(),
+            unveil_pick_hint: None,
         };
 
         for slot in [

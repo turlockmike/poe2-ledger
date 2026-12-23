@@ -579,6 +579,14 @@ pub struct HudCraftCard {
     /// `Some(true)` if Omen of Abyssal Echoes is +EV, `Some(false)` if -EV.
     #[serde(default)]
     pub echo_recommended: Option<bool>,
+    /// Top 2–3 dynamically ranked target mod families to pick on Unveil / Reveal Forgemark
+    /// (e.g. `["Flat ES (~31d)", "%ES (~22d)"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unveil_picks: Vec<String>,
+    /// Concise `<72`-char target pick banner for Unveil / Reveal Forgemark
+    /// (e.g. `"PICK: Flat ES (~31d) > %ES (~22d) · Reroll if miss"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unveil_pick_hint: Option<String>,
     /// Hideout merchant buyout ask in Divines parsed from `Note: ~b/o ...` / `Note: ~price ...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_ask_div: Option<f64>,
