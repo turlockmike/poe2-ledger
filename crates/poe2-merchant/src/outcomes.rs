@@ -88,6 +88,23 @@ pub fn summarize_move_outcomes(
     summarize_move_outcomes_for_slot(mv, sell_as_is_d, cpd, sockets, "")
 }
 
+/// True when `slot_key` supports Quality + Rune Sockets (false for Jewellery, Quiver, Jewels, Flasks, Charms).
+fn slot_supports_quality_and_iron_runes(slot_key: &str) -> bool {
+    let low = slot_key.trim().to_ascii_lowercase();
+    if low.contains("flask") || low.contains("charm") {
+        return false;
+    }
+    let sid = poe2_craft_solver::slot_key_to_id(slot_key);
+    !matches!(
+        sid,
+        poe2_craft_solver::state::SLOT_RING
+            | poe2_craft_solver::state::SLOT_AMULET
+            | poe2_craft_solver::state::SLOT_BELT
+            | poe2_craft_solver::state::SLOT_QUIVER
+            | poe2_craft_solver::state::SLOT_JEWEL
+    )
+}
+
 /// Slot-aware variant of [`summarize_move_outcomes`] that labels weapon projections in `DPS`
 /// instead of `ES` (e.g. `(~539 DPS)` on Crossbows / Two-Hand Swords / Bows).
 pub fn summarize_move_outcomes_for_slot(
@@ -214,10 +231,14 @@ pub fn summarize_move_outcomes_for_slot(
         plan_steps.push(mv.next_step_short.clone());
     }
     if plan_steps.len() < 3 {
-        plan_steps.push(format!(
-            "STOP & LIST (Q20 + {}× Greater Iron)",
-            sockets.max(1)
-        ));
+        if slot_supports_quality_and_iron_runes(slot_key) {
+            plan_steps.push(format!(
+                "STOP & LIST (Q20 + {}× Greater Iron)",
+                sockets.max(1)
+            ));
+        } else {
+            plan_steps.push("STOP & LIST".to_string());
+        }
     }
 
     // Single deterministic outcome branch (e.g. Veil placement, Omen of Light, 1-target Essence).
@@ -952,5 +973,69 @@ mod tests {
             "Even when 100% of random branches beat break-even, miss_summary must NEVER say Deterministic, got: {}",
             summary.miss_summary
         );
+    }
+
+    #[test]
+    fn test_jewellery_quiver_jewel_never_recommend_q20_or_greater_iron() {
+        let mv = RankedMove {
+            action: "Greater Exalted Orb".into(),
+            kind: "EXALT_S".into(),
+            short_name: "Greater Exalt".into(),
+            badge: "SUFFIX".into(),
+            cost_d: 0.05,
+            ev_d: 4.5,
+            floor_ev_d: None,
+            gain_d: 0.8,
+            exp_total_spend_d: None,
+            std_d: None,
+            target_slot_id: "OPEN_S".into(),
+            target_mod_text: "Open Suffix".into(),
+            target_mode: "open".into(),
+            next_step_short: String::new(),
+            outcomes: vec![ActionOutcome {
+                prob: 1.0,
+                label: "Rolls Suffix".into(),
+                es_proj: 0,
+                ev_from_here_d: 4.55,
+                next_best: "STOP".into(),
+                next_steps: vec!["Sell As-Is".into()],
+                removed_mod: None,
+                added_mod: None,
+            }],
+        };
+
+        for slot in [
+            "Belt",
+            "Ring",
+            "Amulet",
+            "Quiver",
+            "Sapphire Jewel",
+            "Ruby Jewel",
+            "Emerald Jewel",
+            "Jewel",
+            "Flask",
+            "Charm",
+        ] {
+            let summary = summarize_move_outcomes_for_slot(&mv, 3.7, 22.5, 0, slot);
+            let joined = summary.plan_steps.join(" -> ");
+            assert!(
+                !joined.contains("Greater Iron") && !joined.contains("Q20"),
+                "Slot '{slot}' plan steps MUST NEVER mention Q20 or Greater Iron, got: {joined}"
+            );
+            assert!(
+                summary.plan_steps.iter().any(|s| s == "STOP & LIST"),
+                "Slot '{slot}' should end with plain 'STOP & LIST', got: {:?}",
+                summary.plan_steps
+            );
+        }
+
+        for slot in ["Boots (INT)", "Focus"] {
+            let summary = summarize_move_outcomes_for_slot(&mv, 3.7, 22.5, 2, slot);
+            let joined = summary.plan_steps.join(" -> ");
+            assert!(
+                joined.contains("Q20") && joined.contains("Greater Iron"),
+                "Slot '{slot}' plan steps MUST still include Q20 + Greater Iron, got: {joined}"
+            );
+        }
     }
 }

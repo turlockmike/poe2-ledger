@@ -2358,15 +2358,17 @@ fn compute_ring_suffix_score(
     crit_score: f64,
     minion_score: f64,
 ) -> f64 {
+    let eff_atk_spd = if minion_score >= 30.0 { 0.0 } else { atk_speed };
+    let eff_flat_atk = if minion_score >= 30.0 { 0.0 } else { flat_atk_dmg };
     ele_res
         + 1.85 * chaos_res
         + 0.85 * int_attr
         + 1.85 * rarity
-        + 0.90 * flat_atk_dmg
+        + 0.90 * eff_flat_atk
         + 0.35 * max_life
         + 0.18 * max_mana
         + 2.00 * cast_speed
-        + 1.80 * atk_speed
+        + 1.80 * eff_atk_spd
         + 0.80 * crit_score
         + minion_score
 }
@@ -5676,7 +5678,7 @@ impl LiveSurfaceValuator {
             if let Some(pts) = self.strata.get(&m_key) {
                 let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
                 let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-                if s.proj_es > max_proj + 45.0 || s.eff_res > max_res + 35.0 {
+                if s.proj_es > max_proj + 70.0 || s.eff_res > max_res + 65.0 {
                     return None;
                 }
             }
@@ -11298,6 +11300,196 @@ Fractured Item";
         assert!(
             (16.0..=28.0).contains(&fair_d),
             "108 ES 2S Horror Gleaming Cuffs must NOT be crushed by pure-INT <220 ES clamp (expected ~18-24d, got fast={fast_d:.2}d fair={fair_d:.2}d)"
+        );
+    }
+
+    #[test]
+    fn minion_ring_miracle_gyre_never_prefers_swift_alloy_over_sell_as_is() {
+        let pdb = poe2_craft_solver::Poe2Db::load_from_str(
+            r#"{
+              "Ring": {
+                "prefix": [
+                  {
+                    "family": "IncreasedMana",
+                    "tags": ["mana"],
+                    "tiers": [
+                      {"ilvl": 68, "weight": 1000, "str": "+(125-149) to maximum Mana"}
+                    ]
+                  },
+                  {
+                    "family": "IncreasedLife",
+                    "tags": ["life"],
+                    "tiers": [
+                      {"ilvl": 44, "weight": 1000, "str": "+(40-59) to maximum Life"}
+                    ]
+                  },
+                  {
+                    "family": "AddedColdDamage",
+                    "tags": ["damage", "elemental", "cold", "attack"],
+                    "tiers": [
+                      {"ilvl": 68, "weight": 1000, "str": "Adds (16-20) to (25-31) Cold damage to Attacks"}
+                    ]
+                  }
+                ],
+                "suffix": [
+                  {
+                    "family": "MinionCriticalStrikeChance",
+                    "tags": ["minion", "critical"],
+                    "tiers": [
+                      {"ilvl": 70, "weight": 600, "str": "Minions have (29-36)% increased Critical Hit Chance"}
+                    ]
+                  },
+                  {
+                    "family": "MinionCriticalStrikeMultiplier",
+                    "tags": ["minion", "critical"],
+                    "tiers": [
+                      {"ilvl": 70, "weight": 600, "str": "Minions have (18-22)% increased Critical Damage Bonus"}
+                    ]
+                  },
+                  {
+                    "family": "ColdAndChaosResistance",
+                    "tags": ["elemental", "cold", "chaos", "resistance"],
+                    "tiers": [
+                      {"ilvl": 65, "weight": 500, "str": "+(12-15)% to Cold and Chaos Resistances"}
+                    ]
+                  },
+                  {
+                    "family": "IncreasedAttackSpeed",
+                    "tags": ["attack", "speed"],
+                    "tiers": [
+                      {"ilvl": 60, "weight": 800, "str": "(7-9)% increased Attack Speed"}
+                    ]
+                  }
+                ],
+                "perfect_essence": [
+                  {
+                    "gen": "Suffix",
+                    "ilvl": 65,
+                    "name": "Swift Alloy",
+                    "family": "IncreasedAttackSpeed",
+                    "is_alloy": true,
+                    "tags": ["attack", "speed"],
+                    "str": "(7-9)% increased Attack Speed"
+                  }
+                ]
+              }
+            }"#,
+        )
+        .expect("valid synthetic Ring poe2db");
+
+        let mk_minion_ring = |id: &str, m_crit_c: u32, m_crit_d: u32, res_line: &str, price: f64| {
+            let mut explicit = vec![
+                "+110 to maximum Mana".to_string(),
+                "+50 to maximum Life".to_string(),
+                format!("Minions have {m_crit_c}% increased Critical Hit Chance"),
+            ];
+            if m_crit_d > 0 {
+                explicit.push(format!("Minions have {m_crit_d}% increased Critical Damage Bonus"));
+            }
+            if !res_line.is_empty() {
+                explicit.push(res_line.to_string());
+            }
+            let j = serde_json::json!({
+                "id": id,
+                "item": {
+                    "name": format!("Minion Ring {id}"),
+                    "baseType": "Prismatic Ring",
+                    "ilvl": 79,
+                    "corrupted": false,
+                    "implicitMods": ["+10% to all Elemental Resistances"],
+                    "explicitMods": explicit
+                },
+                "listing": { "indexed": "2026-12-23T00:00:00Z", "price": { "amount": price, "currency": "divine" } }
+            });
+            parse_trade2_surface_entry(&j, 28.0, 250.0, "rg_minion_crit").expect("parse comp")
+        };
+
+        let listings = vec![
+            mk_minion_ring("mc1", 28, 0, "+12% to Cold Resistance", 1.2),
+            mk_minion_ring("mc2", 30, 14, "+15% to Fire Resistance", 2.8),
+            mk_minion_ring("mc3", 32, 18, "+12% to Chaos Resistance", 4.5),
+            mk_minion_ring("mc4", 34, 20, "+14% to Cold and Chaos Resistances", 6.5),
+            mk_minion_ring("mc5", 35, 21, "+15% to Cold and Chaos Resistances", 8.0),
+        ];
+        let valuator = LiveSurfaceValuator::from_listings("Ring", listings);
+
+        // Verify compute_ring_suffix_score does NOT reward player atk_speed or flat_atk_dmg on Minion Rings
+        let s_with_atk = compute_ring_suffix_score(
+            40.0, 13.0, 0.0, 0.0, 25.0, 58.0, 131.0, 0.0, 8.0, 0.0, 130.0,
+        );
+        let s_no_atk = compute_ring_suffix_score(
+            40.0, 13.0, 0.0, 0.0, 0.0, 58.0, 131.0, 0.0, 0.0, 0.0, 130.0,
+        );
+        assert!(
+            (s_with_atk - s_no_atk).abs() < 1e-9,
+            "Minion Ring suffix score must ignore player atk_speed/flat_atk_dmg (with={s_with_atk}, without={s_no_atk})"
+        );
+
+        let miracle_gyre = concat!(
+            "Item Class: Rings\n",
+            "Rarity: Rare\n",
+            "Miracle Gyre\n",
+            "Prismatic Ring\n",
+            "--------\n",
+            "Quality (Minion Modifiers): +20% (augmented)\n",
+            "--------\n",
+            "Item Level: 79\n",
+            "--------\n",
+            "{ Implicit Modifier }\n",
+            "+10(7-10)% to all Elemental Resistances\n",
+            "--------\n",
+            "{ Prefix Modifier \"Mazarine\" (Tier: 3) }\n",
+            "+131(125-149) to maximum Mana\n",
+            "{ Prefix Modifier \"Stalwart\" (Tier: 5) }\n",
+            "+58(40-59) to maximum Life\n",
+            "{ Prefix Modifier \"Polar\" (Tier: 2) }\n",
+            "Adds 16(16-20) to 25(25-31) Cold damage to Attacks\n",
+            "{ Suffix Modifier \"of Puncturing\" (Tier: 1) }\n",
+            "Minions have 34(29-36)% increased Critical Hit Chance\n",
+            "{ Suffix Modifier \"of Destruction\" (Tier: 1) }\n",
+            "Minions have 21(18-22)% increased Critical Damage Bonus\n",
+            "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) }\n",
+            "+13(12-15)% to Cold and Chaos Resistances\n",
+        );
+
+        // Verify Miracle Gyre stays anchored on the Minion Ring surface (not OOD/None)
+        let parsed = poe2_craft_solver::parse_poe2_item(miracle_gyre, &pdb)
+            .expect("parse Miracle Gyre");
+        let (st, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+        let anchored = valuator.eval_state_checked(&st, &meta);
+        assert!(
+            anchored.is_some(),
+            "Double-T1 Minion Crit Ring Miracle Gyre must stay anchored on Minion Ring surface (widened OOD guard)"
+        );
+
+        // Solve Miracle Gyre: Swift Alloy must NEVER beat Sell As-Is!
+        let prices = poe2_craft_solver::SolverPrices::test_fixture()
+            .with_price("Swift Alloy", 1.0);
+        let mut engine = poe2_craft_solver::CraftSolverEngine::from_parts(None, pdb, prices);
+        let report = engine
+            .solve_item_with_valuator(miracle_gyre, 2, &valuator)
+            .expect("solve Miracle Gyre");
+
+        if let Some(swift_mv) = report
+            .ranked_lines
+            .iter()
+            .find(|m| m.action.contains("Swift Alloy") || m.short_name.contains("Swift Alloy"))
+        {
+            assert!(
+                swift_mv.ev_d <= report.current_value_d + 1e-6,
+                "Swift Alloy (ev={:.2}d, gain={:+.2}d) must NEVER beat Sell As-Is ({:.2}d) on Miracle Gyre!",
+                swift_mv.ev_d,
+                swift_mv.gain_d,
+                report.current_value_d
+            );
+        }
+        let top = report.ranked_lines.first().expect("must have #1 move");
+        assert!(
+            !top.action.contains("Swift Alloy") && !top.short_name.contains("Swift Alloy"),
+            "#1 move on Miracle Gyre must NEVER be Swift Alloy, got: {} (ev={:.2}d vs as-is={:.2}d)",
+            top.action,
+            top.ev_d,
+            report.current_value_d
         );
     }
 }

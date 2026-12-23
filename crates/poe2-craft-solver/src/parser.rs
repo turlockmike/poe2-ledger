@@ -2881,10 +2881,12 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         }
     }
 
-    // Fallback for plain Ctrl+C pastes (no `{ Prefix/Suffix Modifier ... }` headers)
-    if !saw_advanced_headers {
+    // Fallback for plain Ctrl+C pastes (no `{ Prefix/Suffix Modifier ... }` headers).
+    // Normal items never have explicit Prefix/Suffix mods, so skip this fallback entirely for them.
+    if !saw_advanced_headers && !it.rarity.eq_ignore_ascii_case("normal") {
         let mut after_ilvl = false;
         let mut past_ilvl_sep = false;
+        let mut in_non_explicit_block = false;
         for &ln in &lines {
             if ln.starts_with("Item Level:") {
                 after_ilvl = true;
@@ -2895,9 +2897,22 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             }
             if ln.starts_with("--------") {
                 past_ilvl_sep = true;
+                in_non_explicit_block = false;
                 continue;
             }
-            if !past_ilvl_sep || ln.is_empty() || ln.starts_with('{') {
+            if ln.starts_with('{') {
+                let low_hdr = ln.to_ascii_lowercase();
+                if low_hdr.contains("implicit modifier")
+                    || low_hdr.contains("enhancement")
+                    || low_hdr.contains("enchant")
+                {
+                    in_non_explicit_block = true;
+                } else if low_hdr.contains("prefix") || low_hdr.contains("suffix") {
+                    in_non_explicit_block = false;
+                }
+                continue;
+            }
+            if !past_ilvl_sep || in_non_explicit_block || ln.is_empty() {
                 continue;
             }
             if is_plain_header_or_meta_line(ln) {
@@ -5621,5 +5636,65 @@ Item Level: 80
         );
         assert_eq!(fam3, "SpellSkills");
         assert_eq!(val3, 5);
+    }
+
+    #[test]
+    fn normal_item_implicit_block_never_parsed_as_explicit_prefix() {
+        let clip = concat!(
+            "Item Class: Two Hand Swords\n",
+            "Rarity: Normal\n",
+            "Greatsword\n",
+            "--------\n",
+            "Physical Damage: 58-107\n",
+            "Critical Hit Chance: 5.00%\n",
+            "Attacks per Second: 1.25\n",
+            "--------\n",
+            "Requires: Level 72, 163 Str\n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "{ Implicit Modifier — Attack }\n",
+            "25% increased Melee Strike Range with this weapon\n",
+        );
+        let parsed = parse_poe2_item(clip, &crate::poe2db::Poe2Db::empty())
+            .expect("parse Normal Greatsword");
+        assert!(
+            parsed.mods.is_empty(),
+            "Normal item implicit must NEVER be parsed as an explicit P/S mod, got: {:?}",
+            parsed.mods
+        );
+        assert_eq!(
+            parsed.implicits.len(),
+            1,
+            "Normal Greatsword must preserve its 1 implicit, got: {:?}",
+            parsed.implicits
+        );
+        assert!(parsed.implicits[0].contains("Melee Strike Range"));
+
+        // Also verify plain-fallback non-explicit block guard on a Rare item with an
+        // `{ Implicit Modifier }` block and plain explicit mod after `--------`.
+        let rare_mixed = concat!(
+            "Item Class: Two Hand Swords\n",
+            "Rarity: Rare\n",
+            "Doom Edge\n",
+            "Greatsword\n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "{ Implicit Modifier — Attack }\n",
+            "25% increased Melee Strike Range with this weapon\n",
+            "--------\n",
+            "+42% to Fire Resistance\n",
+        );
+        let parsed_rare = parse_poe2_item(rare_mixed, &crate::poe2db::Poe2Db::empty())
+            .expect("parse mixed Rare Greatsword");
+        assert_eq!(parsed_rare.implicits.len(), 1);
+        assert_eq!(
+            parsed_rare.mods.len(),
+            1,
+            "Only the post-separator explicit Fire Resistance should be parsed, got: {:?}",
+            parsed_rare.mods
+        );
+        assert!(parsed_rare.mods[0].text.contains("Fire Resistance"));
     }
 }
