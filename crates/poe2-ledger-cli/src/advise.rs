@@ -7,9 +7,9 @@ use crate::craft_solve::{
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Args;
-use poe2_core::market::NinjaClient;
+use poe2_core::market::{NinjaClient, trade2_entry_to_item_text};
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, SLOT_BOOTS, pack_mod};
+use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, FLG_FRAC, SLOT_BOOTS, mod_flags, mod_side, pack_mod};
 use poe2_craft_solver::{
     CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, RankedMove, SolveReport,
     is_attack_weapon_slot, projected_defences, projected_es, state_from_parsed,
@@ -48,8 +48,11 @@ pub struct WarmSurfaceArgs {
 #[derive(Args, Debug, Clone)]
 pub struct AdviseArgs {
     /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
-    #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
+    #[arg(long, conflicts_with_all = ["trade2_json", "stdin", "clipboard"])]
     pub file: Option<PathBuf>,
+    /// Read a GGG Trade2 fetch JSON (`{ "item": ..., "listing": ... }`, `{ "result": [...] }`, or raw `item`) from a file (or `-` for stdin) and convert via the canonical Rust serializer.
+    #[arg(long = "trade2-json", value_name = "FILE", conflicts_with_all = ["file", "stdin", "clipboard"])]
+    pub trade2_json: Option<PathBuf>,
     /// Read raw PoE2 item text from stdin.
     #[arg(long, conflicts_with = "clipboard")]
     pub stdin: bool,
@@ -499,6 +502,23 @@ pub fn run_warm_surface(
     Ok(out)
 }
 
+fn read_trade2_json_item_text(path: &Path) -> Result<String> {
+    let raw = if path == Path::new("-") {
+        use std::io::Read as _;
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .context("Failed to read Trade2 JSON from stdin")?;
+        buf
+    } else {
+        std::fs::read_to_string(path)
+            .with_context(|| format!("Failed to read Trade2 JSON file {}", path.display()))?
+    };
+    let val: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("Failed to parse Trade2 JSON from {}", path.display()))?;
+    trade2_entry_to_item_text(&val)
+}
+
 /// Execute `pcb advise` (`< 150ms` cached with Live Trade2 Slot Surface + Depth-3/4 Expectimax).
 pub fn run_advise(
     args: &AdviseArgs,
@@ -507,16 +527,20 @@ pub fn run_advise(
     data_dir: &Path,
 ) -> Result<String> {
     let t0 = Instant::now();
-    let input = if let Some(ref path) = args.file {
-        ItemInputSource::File(path.clone())
-    } else if args.stdin {
-        ItemInputSource::Stdin
-    } else if args.clipboard {
-        ItemInputSource::Clipboard
+    let item_text = if let Some(ref json_path) = args.trade2_json {
+        read_trade2_json_item_text(json_path)?
     } else {
-        ItemInputSource::Auto
+        let input = if let Some(ref path) = args.file {
+            ItemInputSource::File(path.clone())
+        } else if args.stdin {
+            ItemInputSource::Stdin
+        } else if args.clipboard {
+            ItemInputSource::Clipboard
+        } else {
+            ItemInputSource::Auto
+        };
+        read_item_text(&input)?
     };
-    let item_text = read_item_text(&input)?;
     if let Some(reason) = non_craftable_reason(&item_text) {
         anyhow::bail!("{reason}");
     }
@@ -634,9 +658,18 @@ pub fn run_advise(
     } else {
         None
     };
+    let (_, open_s) = root.open_ps_for(&meta);
+    let unfrac_s = (0..(root.len as usize))
+        .filter(|&i| {
+            let m = root.mods[i];
+            mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0
+        })
+        .count();
+    let can_apply_horror = open_s > 0 || unfrac_s > 0;
     let proj_es_with_horror = if !root.has_horror()
         && !flags.crafted
         && !meta.corrupted
+        && can_apply_horror
         && meta.sockets >= 2
         && matches!(
             meta.slot_id,
@@ -646,7 +679,7 @@ pub fn run_advise(
         let h_tok = pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED);
         let st_h = if root.len >= 6 {
             if let Some(s_idx) = (0..(root.len as usize))
-                .find(|&i| poe2_craft_solver::state::mod_side(root.mods[i]) == 1)
+                .find(|&i| mod_side(root.mods[i]) == 1 && (mod_flags(root.mods[i]) & FLG_FRAC) == 0)
             {
                 root.with_replaced(s_idx, h_tok)
             } else {
@@ -2575,5 +2608,131 @@ Fractured Item";
         let out_fresh = format_advise_terminal(&rep);
         assert!(out_fresh.contains("14m old"), "got:\n{out_fresh}");
         assert!(!out_fresh.contains("[STALE]"), "got:\n{out_fresh}");
+    }
+
+    #[test]
+    fn advise_trade2_json_behemoth_grip_blocks_horror_and_emits_fractured_warning() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pcb-advise-behemoth-grip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let json_path = tmp_dir.join("behemoth_grip.json");
+        let state_dir = tmp_dir.join("state");
+        let data_dir = tmp_dir.join("data");
+        std::fs::create_dir_all(&state_dir).expect("create state dir");
+        std::fs::create_dir_all(&data_dir).expect("create data dir");
+
+        let entry = serde_json::json!({
+            "id": "behemoth-grip-cli-test",
+            "listing": {
+                "price": { "type": "~price", "amount": 4, "currency": "divine" }
+            },
+            "item": {
+                "ilvl": 82,
+                "frameType": 2,
+                "rarity": "Rare",
+                "name": "Behemoth Grip",
+                "typeLine": "Vaal Gloves",
+                "baseType": "Vaal Gloves",
+                "fractured": true,
+                "corrupted": false,
+                "identified": true,
+                "sockets": [{ "group": 0 }, { "group": 1 }],
+                "properties": [
+                    { "name": "Quality", "values": [["+20%", 1]] },
+                    { "name": "Energy Shield", "values": [["245", 1]] }
+                ],
+                "explicitMods": [
+                    {
+                        "description": "+48 to maximum Energy Shield",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "Incandescent", "tier": "P1", "flags": {} }]
+                    },
+                    {
+                        "description": "95% increased Energy Shield",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "Unassailable", "tier": "P1", "flags": {} }]
+                    },
+                    {
+                        "description": "+33% to Cold Resistance",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Walrus", "tier": "S2", "flags": { "fractured": true } }]
+                    },
+                    {
+                        "description": "+34% to Lightning Resistance",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Tempest", "tier": "S2", "flags": { "fractured": true } }]
+                    },
+                    {
+                        "description": "+25 to Intelligence",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Genius", "tier": "S2", "flags": { "fractured": true } }]
+                    }
+                ],
+                "extended": { "category": "armour", "subcategories": ["gloves"] }
+            }
+        });
+        std::fs::write(&json_path, serde_json::to_string_pretty(&entry).unwrap())
+            .expect("write Behemoth Grip JSON");
+
+        let args = AdviseArgs {
+            file: None,
+            trade2_json: Some(json_path.clone()),
+            stdin: false,
+            clipboard: false,
+            league: Some("Conquerors of Wraeclast".into()),
+            depth: 3,
+            warm: false,
+            no_warm: true,
+            no_log: true,
+            json: true,
+        };
+        let out = run_advise(&args, "Conquerors of Wraeclast", &state_dir, &data_dir)
+            .expect("run_advise --trade2-json on Behemoth Grip");
+        let rep: AdviseReport = serde_json::from_str(&out).expect("parse AdviseReport JSON");
+        assert_eq!(rep.item_name, "Behemoth Grip");
+        assert_eq!(rep.base_type, "Vaal Gloves");
+        assert_eq!(rep.slot_key, "Gloves (INT)");
+        assert_eq!(rep.sockets, 2);
+        assert_eq!(rep.prefixes, 2);
+        assert_eq!(rep.suffixes, 3);
+        assert!(rep.flags.fractured);
+        assert!(
+            rep.projected_es_with_horror.is_none(),
+            "3/3 fractured suffixes must NOT project ES with Horror"
+        );
+        assert!(
+            !rep.warnings
+                .iter()
+                .any(|w| w.contains("needs NO Dextral Crystallisation")),
+            "bogus 'needs NO Dextral Crystallisation' warning leaked: {:?}",
+            rep.warnings
+        );
+        assert!(
+            rep.warnings.iter().any(|w| w
+                == "3/3 Suffixes Fractured — Essence of Horror / Suffix Essences are impossible!"),
+            "expected fractured-suffixes warning, got: {:?}",
+            rep.warnings
+        );
+        assert_ne!(
+            rep.verdict_move_id, "essence_horror",
+            "Essence of Horror must NEVER be the verdict on 3/3 fractured suffixes"
+        );
+        assert!(
+            !rep.alternatives
+                .iter()
+                .any(|a| a.move_id == "essence_horror"),
+            "Essence of Horror must NEVER appear in alternatives on 3/3 fractured suffixes: {:?}",
+            rep.alternatives
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

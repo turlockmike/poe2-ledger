@@ -116,6 +116,7 @@ fn ring_base_tier_from_meta(meta: &ItemMeta) -> u8 {
 
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ExtractedStateStats {
+    pub(crate) eff_sockets: u8,
     pub(crate) proj_es: f64,
     pub(crate) ms_tier: u8,
     pub(crate) has_horror: bool,
@@ -2146,8 +2147,10 @@ impl LiveSurfaceValuator {
         let (max_p, max_s) = meta.max_ps();
         let total_cap = max_p.saturating_add(max_s);
         let open_affixes = total_cap.saturating_sub(st.len);
+        let eff_sockets = meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta));
 
         ExtractedStateStats {
+            eff_sockets,
             proj_es,
             ms_tier: bucket_ms(ms),
             has_horror,
@@ -2468,7 +2471,7 @@ impl LiveSurfaceValuator {
         st: &CraftState,
         meta: &ItemMeta,
     ) -> (f64, f64) {
-        let socks = meta.sockets.clamp(1, 2);
+        let socks = s.eff_sockets.clamp(1, 2);
         let is_clean_base = !s.fractured
             && !s.crafted
             && !s.desecrated
@@ -2835,7 +2838,7 @@ impl LiveSurfaceValuator {
         s: ExtractedStateStats,
         meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
-        let socks = meta.sockets.clamp(1, 2);
+        let socks = s.eff_sockets.clamp(1, 2);
         let m = s.melee_skills.min(2);
         let is_clean_2s_base = !s.fractured
             && !s.crafted
@@ -2941,7 +2944,7 @@ impl LiveSurfaceValuator {
         if self.is_str_gloves() {
             return self.eval_str_gloves_state_opt(s, meta);
         }
-        let socks = meta.sockets.clamp(1, 2);
+        let socks = s.eff_sockets.clamp(1, 2);
         let is_clean_2s_base = !s.fractured
             && !s.crafted
             && !s.desecrated
@@ -3095,8 +3098,8 @@ impl LiveSurfaceValuator {
             && !s.desecrated
             && !s.fm_veiled
             && meta.ilvl >= 80
-            && meta.sockets >= 2;
-        let socks = meta.sockets.clamp(1, 2);
+            && s.eff_sockets >= 2;
+        let socks = s.eff_sockets.clamp(1, 2);
         let alt_sk = if socks >= 2 { 1 } else { 2 };
         let m = s.minion_skills.min(2);
         let mk = |sk: u8, min_lvl: u8| StratumKey {
@@ -3290,7 +3293,7 @@ impl LiveSurfaceValuator {
     }
 
     fn eval_body_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
-        let socks = meta.sockets.clamp(2, 3);
+        let socks = s.eff_sockets.clamp(2, 3);
         let b_tier = body_base_tier_from_meta(meta);
         let alt_bt = if b_tier >= 2 { 1 } else { 2 };
         let alt_sk = if socks >= 3 { 2 } else { 3 };
@@ -3299,7 +3302,7 @@ impl LiveSurfaceValuator {
             && !s.desecrated
             && !s.fm_veiled
             && meta.ilvl >= 79
-            && meta.sockets >= 3
+            && s.eff_sockets >= 3
             && meta.actual_quality >= 25
             && b_tier >= 2;
         let mk = |sk: u8, bt: u8, st_tier: u8| StratumKey {
@@ -3834,9 +3837,9 @@ impl LiveSurfaceValuator {
     fn eval_quarterstaff_state_opt(
         &self,
         s: ExtractedStateStats,
-        meta: &ItemMeta,
+        _meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
-        let sk = meta.sockets.clamp(1, 3);
+        let sk = s.eff_sockets.clamp(1, 3);
         let mk = |k: u8| StratumKey {
             sockets: k,
             ..Default::default()
@@ -3853,8 +3856,8 @@ impl LiveSurfaceValuator {
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
     }
 
-    fn eval_bow_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
-        let sk = meta.sockets.clamp(1, 2);
+    fn eval_bow_state_opt(&self, s: ExtractedStateStats, _meta: &ItemMeta) -> Option<(f64, f64)> {
+        let sk = s.eff_sockets.clamp(1, 2);
         let pb = if s.proj_skills >= 4 { 4 } else { 0 };
         let mk = |k: u8, p: u8| StratumKey {
             sockets: k,
@@ -4014,7 +4017,7 @@ impl LiveSurfaceValuator {
         s: ExtractedStateStats,
         meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
-        let socks = meta.sockets.clamp(1, 3);
+        let socks = s.eff_sockets.clamp(1, 3);
         let sock_key = socks.clamp(2, 3);
         let skill_b = bucket_sword_skill(s.melee_skills);
         let mk = |sk: u8, sk_b: u8| StratumKey {
@@ -4083,9 +4086,9 @@ impl LiveSurfaceValuator {
     fn eval_crossbow_state_opt(
         &self,
         s: ExtractedStateStats,
-        meta: &ItemMeta,
+        _meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
-        let socks = meta.sockets.clamp(1, 2);
+        let socks = s.eff_sockets.clamp(1, 2);
         let proj_b = bucket_xbow_proj(s.proj_skills);
         let mk = |sk: u8, pb: u8, gr: bool| StratumKey {
             sockets: sk,
@@ -4187,7 +4190,7 @@ impl LiveSurfaceValuator {
 
         let key = match self.slot_id {
             SLOT_BOOTS => {
-                let socks = meta.sockets.min(2);
+                let socks = s.eff_sockets.min(2);
                 if s.ms_tier == 0 {
                     let mut bases: Vec<&SurfaceListing> = self
                         .surface
@@ -4224,7 +4227,7 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_GLOVES if self.is_str_gloves() => {
-                let socks = meta.sockets.clamp(1, 2);
+                let socks = s.eff_sockets.clamp(1, 2);
                 let m = s.melee_skills.min(2);
                 let mk = |sk: u8, ml: u8, hor: bool| StratumKey {
                     sockets: sk,
@@ -4245,7 +4248,7 @@ impl LiveSurfaceValuator {
                 .unwrap_or_default()
             }
             SLOT_GLOVES => {
-                let socks = meta.sockets.clamp(1, 2);
+                let socks = s.eff_sockets.clamp(1, 2);
                 let direct = StratumKey {
                     sockets: socks,
                     has_horror: s.has_horror,
@@ -4277,7 +4280,7 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_HELMET => {
-                let socks = meta.sockets.clamp(1, 2);
+                let socks = s.eff_sockets.clamp(1, 2);
                 let alt_sk = if socks >= 2 { 1 } else { 2 };
                 let mk = |sk: u8, m: u8| StratumKey {
                     sockets: sk,
@@ -4325,7 +4328,7 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_BODY => {
-                let socks = meta.sockets.clamp(2, 3);
+                let socks = s.eff_sockets.clamp(2, 3);
                 let bt = body_base_tier_from_meta(meta);
                 let alt_bt = if bt >= 2 { 1 } else { 2 };
                 let mk = |sk: u8, b: u8, sp: u8| StratumKey {
@@ -4405,7 +4408,7 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_TWO_HAND_SWORD => {
-                let socks = meta.sockets.clamp(2, 3);
+                let socks = s.eff_sockets.clamp(2, 3);
                 let sb = bucket_sword_skill(s.melee_skills);
                 let mk = |sk: u8, b: u8| StratumKey {
                     sockets: sk,
@@ -4426,7 +4429,7 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_CROSSBOW => {
-                let socks = meta.sockets.clamp(1, 2);
+                let socks = s.eff_sockets.clamp(1, 2);
                 let pb = bucket_xbow_proj(s.proj_skills);
                 let mk = |sk: u8, b: u8, gr: bool| StratumKey {
                     sockets: sk,
@@ -4529,13 +4532,13 @@ impl LiveSurfaceValuator {
                     sockets: sk,
                     ..Default::default()
                 };
-                [mk(meta.sockets.clamp(1, 3)), mk(2), mk(1)]
+                [mk(s.eff_sockets.clamp(1, 3)), mk(2), mk(1)]
                     .into_iter()
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()
             }
             SLOT_BOW => {
-                let sk = meta.sockets.clamp(1, 2);
+                let sk = s.eff_sockets.clamp(1, 2);
                 let pb = if s.proj_skills >= 4 { 4 } else { 0 };
                 let mk = |k: u8, p: u8| StratumKey {
                     sockets: k,
@@ -4718,7 +4721,10 @@ impl LeafValuator for LiveSurfaceValuator {
     }
 
     fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {
-        let socks = meta.sockets.max(meta.actual_sockets);
+        let socks = meta
+            .sockets
+            .max(meta.actual_sockets)
+            .saturating_sub(st.eff_astrids_rune_sockets(meta));
         let q = meta.actual_quality.max(meta.quality);
         let live_floor = match meta.slot_id {
             SLOT_BODY => {

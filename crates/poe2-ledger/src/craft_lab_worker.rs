@@ -373,15 +373,27 @@ fn build_telemetry_from_parsed(
     } else {
         projected_es(&root, &meta, false)
     };
+    let (_, open_s) = root.open_ps_for(&meta);
+    let unfrac_s = (0..(root.len as usize))
+        .filter(|&i| {
+            mod_side(root.mods[i]) == 1
+                && (poe2_craft_solver::state::mod_flags(root.mods[i]) & FLG_FRAC) == 0
+        })
+        .count();
+    let can_apply_horror = open_s > 0 || unfrac_s > 0;
     let proj_es_with_horror = if !has_horror
         && (flg & FLG_CRAFTED) == 0
         && !meta.corrupted
+        && can_apply_horror
         && meta.sockets >= 2
         && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
     {
         let h_tok = pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED);
         let st_h = if root.len >= 6 {
-            if let Some(s_idx) = (0..(root.len as usize)).find(|&i| mod_side(root.mods[i]) == 1) {
+            if let Some(s_idx) = (0..(root.len as usize)).find(|&i| {
+                mod_side(root.mods[i]) == 1
+                    && (poe2_craft_solver::state::mod_flags(root.mods[i]) & FLG_FRAC) == 0
+            }) {
                 root.with_replaced(s_idx, h_tok)
             } else {
                 root.with_replaced(0, h_tok)

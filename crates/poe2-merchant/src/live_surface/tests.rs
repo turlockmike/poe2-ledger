@@ -7313,3 +7313,116 @@ fn mega_audit_bugs_2b_and_3_body_res_clamp_and_str_gloves_no_as_double_count() {
         "D1 Horror-miss brick vs 2.0d med comps must price realistically (1.5..5.5d, NOT 20.7d!), got {brick_fair:.2}d"
     );
 }
+
+#[test]
+fn astrids_creativity_drops_2s_tempest_nails_from_2s_horror_to_1s_stratum() {
+    let mk_glove = |id: &str, socks: u8, has_horror: bool, es: f64, res: f64, price: f64| {
+        SurfaceListing {
+            id: id.into(),
+            name: format!("Glove {id}"),
+            base_type: "Vaal Gloves".into(),
+            ilvl: 82,
+            sockets: socks,
+            has_horror,
+            crafted: has_horror,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res,
+            eff_res_score: res,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.1}d"),
+            key_stats: format!("{socks}S · {es:.0} ES"),
+            source_query: format!("g_{socks}s_h{}", u8::from(has_horror)),
+            ..Default::default()
+        }
+    };
+
+    // Realistic Gloves (INT) surface:
+    // - 2S Horror at 270..340 ES sells for 20..30d
+    // - 1S Horror & 1S No-Horror at 220..300 ES sells for 1.5..2.8d
+    let mut comps = Vec::new();
+    for (i, (es, price)) in [
+        (270.0, 20.0),
+        (290.0, 23.0),
+        (310.0, 26.0),
+        (330.0, 29.0),
+        (345.0, 32.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        comps.push(mk_glove(&format!("s2h_{i}"), 2, true, es, 60.0, price));
+    }
+    for (i, (es, price)) in [
+        (220.0, 1.5),
+        (240.0, 1.8),
+        (260.0, 2.1),
+        (280.0, 2.5),
+        (300.0, 2.8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        comps.push(mk_glove(&format!("s1h_{i}"), 1, true, es, 60.0, price));
+        comps.push(mk_glove(&format!("s1n_{i}"), 1, false, es, 60.0, price * 0.95));
+    }
+
+    let val = LiveSurfaceValuator::from_listings("Gloves (INT)", comps);
+    let meta_2s = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_es: 62,
+        ilvl: 82,
+        sockets: 2,
+        actual_sockets: 2,
+        quality: 20,
+        actual_quality: 20,
+        ..ItemMeta::default()
+    };
+
+    // 2S Tempest Nails after Greater Essence of Enhancement (Crafted) -> Astrid's Creativity -> Horror:
+    // Astrid's consumes 1 socket permanently (2S -> 1S effective Iron Rune socket)!
+    let st_2s_horror = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 78, 48, 0),
+        pack_mod(0, FAM_PCT_ES, 3, 55, 72, FLG_CRAFTED),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 42, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let st_astrid_horror = st_2s_horror.with_astrid_socketed();
+    assert_eq!(st_astrid_horror.eff_astrids_rune_sockets(&meta_2s), 1);
+
+    let stats_2s = LiveSurfaceValuator::extract_state_stats(&st_2s_horror, &meta_2s);
+    let stats_astrid = LiveSurfaceValuator::extract_state_stats(&st_astrid_horror, &meta_2s);
+    assert_eq!(stats_2s.eff_sockets, 2);
+    assert_eq!(
+        stats_astrid.eff_sockets, 1,
+        "Astrid's Creativity on 2S gloves must drop eff_sockets from 2 -> 1"
+    );
+
+    let (_, fair_2s) = val
+        .eval_state_checked(&st_2s_horror, &meta_2s)
+        .expect("true 2S Horror eval");
+    let (_, fair_astrid) = val
+        .eval_state_checked(&st_astrid_horror, &meta_2s)
+        .expect("Astrid 2S->1S Horror eval");
+    assert!(
+        fair_2s >= 18.0,
+        "true 2S Horror gloves should score in 2S Horror stratum (~20-30d), got {fair_2s:.2}d"
+    );
+    assert!(
+        fair_astrid <= 3.5,
+        "Astrid's Creativity -> Horror on 2S Tempest Nails MUST drop into 1S stratum (~2d), NOT 2S Horror (20-30d)! got {fair_astrid:.2}d"
+    );
+
+    let astrid_comps = val.matching_comps(&st_astrid_horror, &meta_2s, 5);
+    assert!(!astrid_comps.is_empty());
+    assert!(
+        astrid_comps.iter().all(|c| c.sockets == 1),
+        "matching_comps after Astrid's Creativity must return 1S comps, got: {:?}",
+        astrid_comps
+            .iter()
+            .map(|c| (c.sockets, c.price_div))
+            .collect::<Vec<_>>()
+    );
+}

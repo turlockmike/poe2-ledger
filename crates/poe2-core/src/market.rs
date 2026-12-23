@@ -2018,29 +2018,52 @@ fn append_explicit_mod_sections(
                 .and_then(|o| o.get("domain"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let is_frac = key == "fracturedMods"
+            let outer_is_frac = key == "fracturedMods"
                 || dom.eq_ignore_ascii_case("fractured")
                 || flags
                     .and_then(|f| f.get("fractured"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-            let is_desec = key == "desecratedMods"
+            let outer_is_desec = key == "desecratedMods"
                 || dom.eq_ignore_ascii_case("desecrated")
                 || flags
                     .and_then(|f| f.get("desecrated"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-            let is_craft = key == "craftedMods"
+            let outer_is_craft = key == "craftedMods"
                 || dom.eq_ignore_ascii_case("crafted")
                 || flags
+                    .and_then(|f| f.get("crafted"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let mods_arr = obj.and_then(|o| o.get("mods")).and_then(|v| v.as_array());
+            let m0 = mods_arr.and_then(|a| a.first()).and_then(|v| v.as_object());
+            let m0_flags = m0.and_then(|o| o.get("flags")).and_then(|v| v.as_object());
+            let m0_dom = m0
+                .and_then(|o| o.get("domain"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let is_frac = outer_is_frac
+                || m0_dom.eq_ignore_ascii_case("fractured")
+                || m0_flags
+                    .and_then(|f| f.get("fractured"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let is_desec = outer_is_desec
+                || m0_dom.eq_ignore_ascii_case("desecrated")
+                || m0_flags
+                    .and_then(|f| f.get("desecrated"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let is_craft = outer_is_craft
+                || m0_dom.eq_ignore_ascii_case("crafted")
+                || m0_flags
                     .and_then(|f| f.get("crafted"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
             if is_frac {
                 has_any_frac = true;
             }
-            let mods_arr = obj.and_then(|o| o.get("mods")).and_then(|v| v.as_array());
-            let m0 = mods_arr.and_then(|a| a.first()).and_then(|v| v.as_object());
             let mod_name = m0
                 .and_then(|o| o.get("name"))
                 .and_then(|v| v.as_str())
@@ -2080,18 +2103,22 @@ fn append_explicit_mod_sections(
                         continue;
                     }
                     let mk_flags = mo.get("flags").and_then(|v| v.as_object());
+                    let mk_dom = mo
+                        .get("domain")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let s_frac = mk_flags
                         .and_then(|f| f.get("fractured"))
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(is_frac);
+                        .unwrap_or(outer_is_frac || mk_dom.eq_ignore_ascii_case("fractured"));
                     let s_desec = mk_flags
                         .and_then(|f| f.get("desecrated"))
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(is_desec);
+                        .unwrap_or(outer_is_desec || mk_dom.eq_ignore_ascii_case("desecrated"));
                     let s_craft = mk_flags
                         .and_then(|f| f.get("crafted"))
                         .and_then(|v| v.as_bool())
-                        .unwrap_or(is_craft);
+                        .unwrap_or(outer_is_craft || mk_dom.eq_ignore_ascii_case("crafted"));
                     if s_frac {
                         has_any_frac = true;
                     }
@@ -2355,6 +2382,90 @@ pub fn format_trade2_item_text(item: &serde_json::Value) -> String {
         .map(|lines| lines.join("\n"))
         .collect::<Vec<_>>()
         .join("\n--------\n")
+}
+
+/// Canonical alias for [`format_trade2_item_text`]: convert a raw GGG Trade2 `item` JSON object
+/// into PoE2 item text compatible with `poe2_craft_solver::parse_poe2_item`.
+pub fn trade2_item_to_text(item: &serde_json::Value) -> String {
+    format_trade2_item_text(item)
+}
+
+/// Convert a GGG Trade2 JSON payload into canonical PoE2 item text.
+///
+/// Accepts:
+/// 1. A single Trade2 `/api/trade2/fetch` entry `{ "item": { ... }, "listing": { ... } }`
+/// 2. A Trade2 `/api/trade2/fetch` response envelope `{ "result": [ { "item": { ... }, ... } ] }`
+/// 3. A raw Trade2 `item` JSON object `{ "baseType": "...", "explicitMods": [...], ... }`
+///
+/// When `listing.price.{amount, currency}` (or `item.note`) is present, appends a canonical
+/// `Note: ~b/o <amount> <currency>` section so the solver preserves the exact listed ask price.
+pub fn trade2_entry_to_item_text(val: &serde_json::Value) -> anyhow::Result<String> {
+    let entry = if val.get("item").and_then(|v| v.as_object()).is_some() {
+        val
+    } else if let Some(first) = val
+        .get("result")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .filter(|e| e.get("item").and_then(|v| v.as_object()).is_some())
+    {
+        first
+    } else {
+        val
+    };
+
+    let (item, listing) = if let Some(it) = entry.get("item").and_then(|v| v.as_object()) {
+        (serde_json::Value::Object(it.clone()), entry.get("listing"))
+    } else if entry.as_object().is_some_and(|o| {
+        o.contains_key("baseType")
+            || o.contains_key("typeLine")
+            || o.contains_key("explicitMods")
+            || o.contains_key("properties")
+            || o.contains_key("ilvl")
+    }) {
+        (entry.clone(), None)
+    } else {
+        anyhow::bail!(
+            "Trade2 JSON must be a fetch entry `{{\"item\": ..., \"listing\": ...}}`, a fetch response `{{\"result\": [...]}}`, or a raw Trade2 `item` object"
+        );
+    };
+
+    let mut text = format_trade2_item_text(&item);
+    if text.trim().is_empty() {
+        anyhow::bail!("Trade2 item JSON produced empty item text");
+    }
+
+    if !text.lines().any(|l| {
+        let lt = l.trim_start();
+        lt.starts_with("Note:") || lt.starts_with("note:")
+    }) {
+        let buyout_note = listing
+            .and_then(|l| l.get("price"))
+            .and_then(|p| {
+                let amt = p.get("amount")?.as_f64()?;
+                let cur = p.get("currency")?.as_str()?.trim();
+                if !amt.is_finite() || amt <= 0.0 || cur.is_empty() {
+                    return None;
+                }
+                if (amt - amt.round()).abs() < 1e-6 {
+                    Some(format!("Note: ~b/o {} {cur}", amt.round() as i64))
+                } else {
+                    Some(format!("Note: ~b/o {amt} {cur}"))
+                }
+            })
+            .or_else(|| {
+                item.get("note")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| s.starts_with('~'))
+                    .map(|s| format!("Note: {s}"))
+            });
+        if let Some(note_line) = buyout_note {
+            text.push_str("\n--------\n");
+            text.push_str(&note_line);
+        }
+    }
+
+    Ok(text)
 }
 
 /// Parse one element of a Trade2 `/api/trade2/fetch` `result` array into a [`TradeStashEntry`].
@@ -3322,5 +3433,130 @@ mod rate_state_tests {
             "hybrid with separate line must remain 2 prefixes:\n{text2}"
         );
         assert_eq!(text2.matches("Djinn's").count(), 1);
+    }
+
+    #[test]
+    fn behemoth_grip_trade2_json_preserves_m0_fractured_flags_and_blocks_horror() {
+        // Real PoE2 1.0 Trade2 `/api/trade2/fetch` shape where `flags.fractured` lives ONLY inside
+        // `mods[0].flags` (outer `flags` is empty and outer `domain` is `"explicit"`).
+        let entry = serde_json::json!({
+            "id": "behemoth-grip-test",
+            "listing": {
+                "price": { "type": "~price", "amount": 4, "currency": "divine" }
+            },
+            "item": {
+                "ilvl": 82,
+                "frameType": 2,
+                "rarity": "Rare",
+                "name": "Behemoth Grip",
+                "typeLine": "Vaal Gloves",
+                "baseType": "Vaal Gloves",
+                "fractured": true,
+                "corrupted": false,
+                "identified": true,
+                "sockets": [{ "group": 0 }, { "group": 1 }],
+                "properties": [
+                    { "name": "Quality", "values": [["+20%", 1]] },
+                    { "name": "Energy Shield", "values": [["245", 1]] }
+                ],
+                "explicitMods": [
+                    {
+                        "description": "+48 to maximum Energy Shield",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "Incandescent", "tier": "P1", "flags": {} }]
+                    },
+                    {
+                        "description": "125% increased Energy Shield",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [
+                            { "name": "Unassailable", "tier": "P1", "flags": {} },
+                            { "name": "Seraphim's", "tier": "P2", "flags": {} }
+                        ]
+                    },
+                    {
+                        "description": "+33% to Cold Resistance",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Walrus", "tier": "S2", "flags": { "fractured": true } }]
+                    },
+                    {
+                        "description": "+34% to Lightning Resistance",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Tempest", "tier": "S2", "flags": { "fractured": true } }]
+                    },
+                    {
+                        "description": "+25 to Intelligence",
+                        "domain": "explicit",
+                        "flags": {},
+                        "mods": [{ "name": "of the Genius", "tier": "S2", "flags": { "fractured": true } }]
+                    }
+                ],
+                "extended": { "category": "armour", "subcategories": ["gloves"] }
+            }
+        });
+
+        let raw_txt = trade2_item_to_text(&entry["item"]);
+        assert_eq!(
+            raw_txt.matches("{ Fractured Suffix Modifier ").count(),
+            3,
+            "all 3 suffixes with mods[0].flags.fractured=true MUST emit Fractured Suffix headers:\n{raw_txt}"
+        );
+        assert!(raw_txt.contains("Fractured Item"), "raw_txt:\n{raw_txt}");
+
+        let entry_txt = trade2_entry_to_item_text(&entry).expect("convert Trade2 entry");
+        assert!(
+            entry_txt.contains("Note: ~b/o 4 divine"),
+            "listing.price must be preserved as buyout Note:\n{entry_txt}"
+        );
+
+        let pdb = poe2_craft_solver::Poe2Db::empty();
+        let parsed = poe2_craft_solver::parse_poe2_item(&entry_txt, &pdb)
+            .expect("parse Behemoth Grip from Trade2 entry");
+        let frac_suffixes = parsed
+            .mods
+            .iter()
+            .filter(|m| m.side == "suffix" && m.fractured)
+            .count();
+        assert_eq!(frac_suffixes, 3, "all 3 suffixes must parse as [F] Fractured");
+        assert_eq!(parsed.note_buyout, Some((4.0, "divine".to_string())));
+
+        let (st, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+        let pr = poe2_craft_solver::SolverPrices::test_fixture()
+            .with_price("Essence of Horror", 6.0)
+            .with_price("Omen of Dextral Crystallisation", 10.0)
+            .with_price("Omen of Sinistral Crystallisation", 6.0);
+        let mut acts = Vec::new();
+        poe2_craft_solver::solver::legal_actions_with_pools(&st, &meta, &pr, None, &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == poe2_craft_solver::solver::ACT_ESSENCE_RARE),
+            "3/3 fractured suffixes MUST block Essence of Horror and all Suffix Essences"
+        );
+
+        // Verify per-mod `mods[0].flags.fractured` does NOT bleed onto an unfractured merged `mods[1]`.
+        let merged = serde_json::json!({
+            "explicitMods": [
+                {
+                    "description": "125% increased Energy Shield",
+                    "domain": "explicit",
+                    "flags": {},
+                    "mods": [
+                        { "name": "Unassailable", "tier": "P1", "flags": { "fractured": true } },
+                        { "name": "Seraphim's", "tier": "P2", "flags": {} }
+                    ]
+                }
+            ]
+        });
+        let merged_txt = trade2_item_to_text(&merged);
+        assert!(
+            merged_txt.contains(r#"{ Fractured Prefix Modifier "Unassailable" (Tier: 1) }"#),
+            "mods[0] must be fractured:\n{merged_txt}"
+        );
+        assert!(
+            merged_txt.contains(r#"{ Prefix Modifier "Seraphim's" (Tier: 2) }"#),
+            "mods[1] with empty flags must NOT inherit mods[0].flags.fractured:\n{merged_txt}"
+        );
     }
 }

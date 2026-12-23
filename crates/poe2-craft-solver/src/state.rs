@@ -2081,6 +2081,7 @@ pub fn crafting_base_floor_d(st: &CraftState, meta: &ItemMeta, live_base_floor: 
         || meta.corrupted
         || meta.fractured_item
         || st.is_unique()
+        || st.eff_astrids_rune_sockets(meta) > 0
         || (st.flags_union() & (FLG_FRAC | FLG_CRAFTED | FLG_FM_VEILED)) != 0
     {
         return 0.0;

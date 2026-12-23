@@ -970,8 +970,9 @@ pub fn apply_orb_op(
             let Some(ess) = caps.essences.get(idx) else {
                 return;
             };
-            // Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier (do NOT stamp FLG_CRAFTED!).
-            let flg = if is_magic_upgrade { 0 } else { FLG_CRAFTED };
+            // Verified live PoE2 1.0: BOTH Greater Essences (Magic -> Rare) and Perfect/Corrupted
+            // Essences (Rare -> Rare) stamp `FLG_CRAFTED`, consuming the 1/1 Crafted modifier cap.
+            let flg = FLG_CRAFTED;
             let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, flg);
             if is_magic_upgrade {
                 out.push((1.0, st.as_rare().with_added(tok)));
@@ -2485,25 +2486,31 @@ fn emit_magic_actions(
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
-    // Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier and NEVER consume the crafted cap.
-    for (idx, ge) in caps.essences.iter().enumerate() {
-        if !ge.is_greater || idx > i8::MAX as usize {
-            continue;
-        }
-        if filter.inner_ply
-            && filter.inner_greater_essence_mask != u128::MAX
-            && (idx >= 128 || (filter.inner_greater_essence_mask & (1u128 << idx)) == 0)
-        {
-            continue;
-        }
-        let Some(ge_c) = rpr.essences.get(idx).copied().flatten() else {
-            continue;
-        };
-        let has_fam = (0..(st.len as usize)).any(|i| {
-            mod_side(st.mods[i]) == ge.side && mod_fams_collide(mod_fam(st.mods[i]), ge.fam)
-        });
-        if !has_fam {
-            out.push(Action { kind: ACT_G_ESSENCE, grade_perfect: false, target_idx: idx as i8, cost_d: ge_c / cpd });
+    // Verified live PoE2 1.0: Greater Essences (Magic -> Rare) stamp `FLG_CRAFTED` and consume the crafted cap.
+    let crafted_cap = st.eff_crafted_mod_cap(meta);
+    let crafted_cnt = (0..(st.len as usize))
+        .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
+        .count() as u8;
+    if crafted_cnt < crafted_cap {
+        for (idx, ge) in caps.essences.iter().enumerate() {
+            if !ge.is_greater || idx > i8::MAX as usize {
+                continue;
+            }
+            if filter.inner_ply
+                && filter.inner_greater_essence_mask != u128::MAX
+                && (idx >= 128 || (filter.inner_greater_essence_mask & (1u128 << idx)) == 0)
+            {
+                continue;
+            }
+            let Some(ge_c) = rpr.essences.get(idx).copied().flatten() else {
+                continue;
+            };
+            let has_fam = (0..(st.len as usize)).any(|i| {
+                mod_side(st.mods[i]) == ge.side && mod_fams_collide(mod_fam(st.mods[i]), ge.fam)
+            });
+            if !has_fam {
+                out.push(Action { kind: ACT_G_ESSENCE, grade_perfect: false, target_idx: idx as i8, cost_d: ge_c / cpd });
+            }
         }
     }
     let (p_cnt, s_cnt) = st.count_ps();

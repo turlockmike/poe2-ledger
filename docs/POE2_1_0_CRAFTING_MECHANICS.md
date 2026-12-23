@@ -16,14 +16,14 @@ Authoritative, solver-verified reference for Path of Exile 2 **1.0 (*Conquerors 
    - Rare Jewels: **`2` Prefixes / `2` Suffixes** (`2P / 2S`).
    - **`Lament Amulet`** (implicit: `-1 Prefix Modifier allowed`): **`2` Prefixes / `3` Suffixes** (`2P / 3S`).
 3. **Crafted Modifier Cap (`1` Native, `2` with `Astrid's Creativity`):**
-   - Perfect/Corrupted Essences and Verisium Alloys add **`{ Crafted }`** modifiers.
+   - **ALL** Essences (`Greater`, `Perfect`, and `Corrupted` Essences) and Verisium Alloys add **`{ Crafted }`** modifiers.
    - Rare items natively allow at most **`1` Crafted modifier**.
-   - Socketing **`Astrid's Creativity`** (a permanent Rune that consumes **`1` Augment Socket**) raises the Crafted modifier cap from **`1` to `2`**, trading `1` Iron Rune / Soul Core socket for a second deterministic Crafted Essence or Alloy modifier.
+   - Socketing **`Astrid's Creativity`** (a permanent Rune that consumes **`1` Augment Socket**) raises the Crafted modifier cap from **`1` to `2`**, trading `1` Iron Rune / Soul Core socket for a second deterministic Crafted Essence or Alloy modifier (which also drops a 2-socket Armour/Weapon down to `1` effective Iron Rune socket for valuation).
 4. **Desecrated Modifier Cap (`1` Per Item):**
    - An item can hold at most **`1` Desecrated modifier** (whether veiled or revealed).
    - You cannot apply another Abyssal Bone until the existing Desecrated modifier is cleared via `Omen of Light + Annul`, a Forgemark/Bloodvial veil-replace (on unfractured items), `Omen of Whittling`, or a Perfect Essence/Alloy overwrite.
 5. **Greater vs. Perfect/Corrupted Essences & Verisium Alloys:**
-   - **Greater Essences (`poe2db` `"essence"`):** **Magic -> Rare ONLY**. They add a **non-crafted** explicit modifier, do **not** consume the 1-Crafted cap, and are **illegal** on Rare items or paired with Crystallisation Omens.
+   - **Greater Essences (`poe2db` `"essence"`):** **Magic -> Rare ONLY**. Verified live in PoE2 1.0: they stamp **`{ Crafted }`** on the added modifier, **consume the 1/1 Crafted cap** (blocking `Essence of Horror` / Perfect Essences unless removed or expanded with `Astrid's Creativity`), and are **illegal** on Rare items or paired with Crystallisation Omens.
    - **Perfect / Corrupted Essences & Verisium Alloys (`poe2db` `"perfect_essence"`):** **Rare -> Rare ONLY**. They remove 1 random unfractured modifier and add their guaranteed `{ Crafted }` modifier.
 6. **NO-Omen Full-Side Rules:**
    - When the **target side is full** (`3/3`, or `2/2` on `Lament Amulet` Prefixes), a same-side Perfect Essence or Alloy **must** remove a modifier from that side to make room — **no `Sinistral`/`Dextral Crystallisation` Omen is needed**.
@@ -107,7 +107,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 3. **Verified Omen Stacking:**
    - **`Omen of Whittling` + `Omen of Sinistral/Dextral Erasure`** stack on the same Chaos Orb: snipes the lowest-`ilvl` modifier strictly on the chosen side while protecting lower-`ilvl` modifiers (such as `ilvl 1` Horror or `ilvl 54` Desecrated Spirit) on the opposite side.
    - **`Omen of Greater Exaltation`** (`2` modifiers from `1` Exalt) stacks with `Sinistral`/`Dextral Exaltation` and `Perfect Exalt`.
-   - **`Omen of Abyssal Echoes`** rerolls all 3 Well of Souls unveil options once (consumed upon reveal).
+   - **`Omen of Abyssal Echoes`** rerolls all 3 Well of Souls unveil options once — **MUST be activated BEFORE opening the Well of Souls**, and is **ALWAYS consumed on reveal** once activated (even if you pick from the first 3 options without clicking reroll).
 4. **`Omen of Homogenising` Removed in PoE2 1.0:**
    - `Omen of Homogenising` is disabled from dropping in PoE2 1.0 trade leagues. Never recommend it (pre-1.0 guides still cite it).
 5. **`Fracturing Orb` Gate (`>= 4` Non-Desecrated Explicit Mods):**

@@ -5577,6 +5577,18 @@ pub fn build_item_warnings_with_val(
             "{crafted_cnt}/{crafted_cap} Crafted/Essence mod cap active — remove an existing Crafted mod before applying another Essence."
         ));
     }
+    let unfrac_p = (0..(root.len as usize))
+        .filter(|&i| {
+            let m = root.mods[i];
+            mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) == 0
+        })
+        .count() as u8;
+    let unfrac_s = (0..(root.len as usize))
+        .filter(|&i| {
+            let m = root.mods[i];
+            mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0
+        })
+        .count() as u8;
     if open_s == 0 && open_p > 0 {
         warnings.push(format!(
             "{max_s}/{max_s} Suffixes full — NO Sinistral Omen needed for Prefix Exalt/Desecrate!"
@@ -5587,13 +5599,23 @@ pub fn build_item_warnings_with_val(
             "{max_p}/{max_p} Prefixes full — NO Dextral Omen needed for Suffix Exalt/Desecrate!"
         ));
     }
-    if open_s == 0
+    if open_s == 0 && unfrac_s == 0 {
+        warnings.push(format!(
+            "{max_s}/{max_s} Suffixes Fractured — Essence of Horror / Suffix Essences are impossible!"
+        ));
+    } else if open_s == 0
+        && unfrac_s > 0
         && !crafted_at_cap
         && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
         && matches!(slot_key, "Boots (INT)" | "Gloves (INT)")
     {
         warnings.push(format!(
             "{max_s}/{max_s} Suffixes full — Essence of Horror needs NO Dextral Crystallisation!"
+        ));
+    }
+    if open_p == 0 && unfrac_p == 0 {
+        warnings.push(format!(
+            "{max_p}/{max_p} Prefixes Fractured — Prefix Essences are impossible!"
         ));
     }
     let is_atk_wep = is_attack_weapon_slot(meta.slot_id);
@@ -5841,5 +5863,126 @@ Item Level: 80
             parsed_rare.mods
         );
         assert!(parsed_rare.mods[0].text.contains("Fire Resistance"));
+    }
+
+    #[test]
+    fn behemoth_grip_3_fractured_suffixes_blocks_horror_and_suppresses_bogus_warning() {
+        let behemoth_grip = concat!(
+            "Item Class: Gloves\n",
+            "Rarity: Rare\n",
+            "Behemoth Grip\n",
+            "Vaal Gloves\n",
+            "--------\n",
+            "Quality: +20% (augmented)\n",
+            "Energy Shield: 245 (augmented)\n",
+            "--------\n",
+            "Sockets: S S\n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "{ Prefix Modifier \"Incandescent\" (Tier: 1) }\n",
+            "+48 to maximum Energy Shield\n",
+            "{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n",
+            "95% increased Energy Shield\n",
+            "{ Fractured Suffix Modifier \"of the Walrus\" (Tier: 2) }\n",
+            "+33% to Cold Resistance\n",
+            "{ Fractured Suffix Modifier \"of the Tempest\" (Tier: 2) }\n",
+            "+34% to Lightning Resistance\n",
+            "{ Fractured Suffix Modifier \"of the Genius\" (Tier: 2) }\n",
+            "+25 to Intelligence\n",
+            "--------\n",
+            "Fractured Item\n",
+        );
+
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let parsed = parse_poe2_item(behemoth_grip, &pdb).expect("parse Behemoth Grip");
+        assert_eq!(parsed.slot_key, "Gloves (INT)");
+        let frac_suffixes = parsed
+            .mods
+            .iter()
+            .filter(|m| m.side == "suffix" && m.fractured)
+            .count();
+        assert_eq!(frac_suffixes, 3, "all 3 suffixes must parse as fractured");
+
+        let (root, meta) = state_from_parsed(&parsed);
+        let prices = SolverPrices::test_fixture()
+            .with_price("Essence of Horror", 6.0)
+            .with_price("Omen of Dextral Crystallisation", 10.0)
+            .with_price("Omen of Sinistral Crystallisation", 6.0);
+        let warnings = build_item_warnings(&parsed.slot_key, &root, &meta, 0, 0, &prices, 0);
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("needs NO Dextral Crystallisation")),
+            "3/3 fractured suffixes MUST NOT emit bogus 'needs NO Dextral Crystallisation' warning, got: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w
+                == "3/3 Suffixes Fractured — Essence of Horror / Suffix Essences are impossible!"),
+            "3/3 fractured suffixes MUST emit explicit fractured-suffix warning, got: {warnings:?}"
+        );
+
+        let mut engine = crate::CraftSolverEngine::from_parts(None, pdb.clone(), prices);
+        let lm = engine
+            .list_legal_moves(behemoth_grip)
+            .expect("list_legal_moves on Behemoth Grip");
+        assert!(
+            !lm.legal_moves
+                .iter()
+                .any(|m| m.name.to_ascii_lowercase().contains("essence of horror")),
+            "Essence of Horror must NOT appear in legal_moves when 3/3 suffixes are fractured: {:?}",
+            lm.legal_moves
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            lm.illegal_reasons
+                .iter()
+                .any(|b| b.category.contains("Essence of Horror")),
+            "legal_moves.illegal_reasons should explain why Suffix Essences / Essence of Horror are blocked: {:?}",
+            lm.illegal_reasons
+        );
+
+        // Symmetric check: 3/3 fractured prefixes emits the prefix fractured warning.
+        let frac_prefixes = concat!(
+            "Item Class: Gloves\n",
+            "Rarity: Rare\n",
+            "Stone Hold\n",
+            "Vaal Gloves\n",
+            "--------\n",
+            "Sockets: S S\n",
+            "--------\n",
+            "Item Level: 82\n",
+            "--------\n",
+            "{ Fractured Prefix Modifier \"Incandescent\" (Tier: 1) }\n",
+            "+48 to maximum Energy Shield\n",
+            "{ Fractured Prefix Modifier \"Unassailable\" (Tier: 1) }\n",
+            "95% increased Energy Shield\n",
+            "{ Fractured Prefix Modifier \"Seraphim's\" (Tier: 1) }\n",
+            "42% increased Energy Shield\n",
+            "+30 to Stun Threshold\n",
+            "{ Suffix Modifier \"of the Walrus\" (Tier: 2) }\n",
+            "+33% to Cold Resistance\n",
+            "--------\n",
+            "Fractured Item\n",
+        );
+        let parsed_p = parse_poe2_item(frac_prefixes, &pdb).expect("parse 3x fractured prefix gloves");
+        let (root_p, meta_p) = state_from_parsed(&parsed_p);
+        let warns_p = build_item_warnings(
+            &parsed_p.slot_key,
+            &root_p,
+            &meta_p,
+            0,
+            0,
+            &SolverPrices::test_fixture(),
+            0,
+        );
+        assert!(
+            warns_p
+                .iter()
+                .any(|w| w == "3/3 Prefixes Fractured — Prefix Essences are impossible!"),
+            "3/3 fractured prefixes must emit explicit fractured-prefix warning, got: {warns_p:?}"
+        );
     }
 }

@@ -6664,17 +6664,45 @@ pub fn compute_legal_moves(
                 ),
             );
         }
+        let unfrac_p = (0..(st.len as usize))
+            .filter(|&i| {
+                let m = st.mods[i];
+                mod_side(m) == 0 && (mod_flags(m) & FLG_FRAC) == 0
+            })
+            .count();
+        let unfrac_s = (0..(st.len as usize))
+            .filter(|&i| {
+                let m = st.mods[i];
+                mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0
+            })
+            .count();
         if p_cnt >= max_p {
             push_reason(
                 "Prefix Exaltation",
                 format!("{p_cnt}/{max_p} Prefixes full — no open Prefix slot"),
             );
+            if unfrac_p == 0 && !crafted_at_cap {
+                push_reason(
+                    "Prefix Essences",
+                    format!(
+                        "{max_p}/{max_p} Prefixes Fractured — zero removable or open prefixes"
+                    ),
+                );
+            }
         }
         if s_cnt >= max_s {
             push_reason(
                 "Suffix Exaltation",
                 format!("{s_cnt}/{max_s} Suffixes full — no open Suffix slot"),
             );
+            if unfrac_s == 0 && !crafted_at_cap {
+                push_reason(
+                    "Suffix Essences / Essence of Horror",
+                    format!(
+                        "{max_s}/{max_s} Suffixes Fractured — zero removable or open suffixes"
+                    ),
+                );
+            }
         }
         if has_desecrated {
             push_reason(
@@ -6883,8 +6911,9 @@ mod tests {
         let mut pbuf2 = Vec::new();
         let mut trans = Vec::new();
 
-        // Magic Ring with 1 prefix -> Opulence legal, does NOT stamp FLG_CRAFTED (Greater Essence is non-crafted!),
-        // val=17, ilvl=40, so Perfect/Corrupted Essences remain legal afterward!
+        // Magic Ring with 1 prefix -> Opulence legal, DOES stamp FLG_CRAFTED (verified live PoE2 1.0:
+        // Greater Essence upgrades Magic -> Rare with a `{ Crafted ... }` modifier, consuming the 1/1 cap!),
+        // val=17, ilvl=40, so Rare Perfect/Corrupted Essences are blocked until the crafted mod is removed!
         let ring_magic = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 60, 80, 0)])
             .with_rarity(RARITY_MAGIC);
         let ring_meta = ItemMeta {
@@ -6906,18 +6935,23 @@ mod tests {
             .map(|i| ns.mods[i])
             .find(|&m| mod_fam(m) == FAM_GOOD_RARITY)
             .expect("Opulence added rarity");
-        assert_eq!(
+        assert_ne!(
             mod_flags(added) & FLG_CRAFTED,
             0,
-            "Greater Essence (Magic->Rare) must NOT stamp FLG_CRAFTED"
+            "Greater Essence (Magic->Rare) MUST stamp FLG_CRAFTED (verified live PoE2 1.0)"
         );
         assert_eq!(mod_val(added), 17);
         assert_eq!(mod_ilvl(added), 40);
-        // Crafted count is 0, so Rare Perfect/Corrupted Essences remain legal afterward!
+        // Crafted count is 1/1, so Rare Perfect/Corrupted Essences are blocked afterward!
         let crafted_cnt = (0..(ns.len as usize))
             .filter(|&i| (mod_flags(ns.mods[i]) & FLG_CRAFTED) != 0)
             .count();
-        assert_eq!(crafted_cnt, 0);
+        assert_eq!(crafted_cnt, 1);
+        legal_actions_with_pools(&ns, &ring_meta, &pr, Some(&ring_pools), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+            "Rare item after Greater Essence has 1/1 Crafted cap -> Perfect/Corrupted Essences must be BLOCKED"
+        );
 
         // Already has Rarity -> Opulence blocked!
         let ring_has_rar = CraftState::from_slice(&[pack_mod(1, FAM_GOOD_RARITY, 2, 40, 17, 0)])

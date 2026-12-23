@@ -1093,20 +1093,31 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     );
     let rare_boots = trans[0].1;
     assert!(rare_boots.is_rare());
-    // PoE2 1.0 verified: Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier!
-    assert_eq!(
+    // PoE2 1.0 verified live: Greater Essences (Magic -> Rare) DO stamp FLG_CRAFTED and consume 1/1 crafted cap!
+    assert_ne!(
         rare_boots.flags_union() & FLG_CRAFTED,
         0,
-        "ACT_G_ESSENCE (Magic -> Rare) must NOT stamp FLG_CRAFTED"
+        "ACT_G_ESSENCE (Magic -> Rare) MUST stamp FLG_CRAFTED (verified live PoE2 1.0)"
     );
     legal_actions_with_pools(&rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "Rare Essences/Horror MUST be blocked after Magic->Rare Greater Essence consumes 1/1 crafted cap!"
+    );
+    // Clean (Regaled) Rare boots allow 1 Rare Essence (Horror), which stamps FLG_CRAFTED and blocks a 2nd!
+    let clean_rare_boots = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 28, 0, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 42, 0),
+    ]);
+    legal_actions_with_pools(&clean_rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
     let horror_act = acts
         .iter()
         .find(|a| a.kind == ACT_ESSENCE_RARE)
         .copied()
-        .expect("Rare Essences/Horror MUST remain legal after Magic->Rare Greater Essence!");
+        .expect("Clean Rare boots must allow Rare Essences/Horror");
     transitions(
-        &rare_boots,
+        &clean_rare_boots,
         &horror_act,
         &boots_meta,
         &boots_pools,
@@ -1126,8 +1137,8 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         "2nd Rare Essence MUST be blocked once FLG_CRAFTED hits 1/1 crafted cap!"
     );
 
-    // Case 2: Bow Magic -> Greater Essence of Haste does NOT set FLG_CRAFTED -> PE_Battle remains legal,
-    // and applying PE_Battle sets FLG_CRAFTED and blocks subsequent Rare Essences!
+    // Case 2: Bow Magic -> Greater Essence of Haste sets FLG_CRAFTED -> blocks subsequent Rare Essences;
+    // clean Rare Bow -> PE_Battle sets FLG_CRAFTED -> blocks 2nd Rare Essence!
     let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
     let bow_meta = ItemMeta {
         slot_id: SLOT_BOW,
@@ -1156,15 +1167,25 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         &mut trans,
     );
     let rare_bow = trans[0].1;
-    assert_eq!(rare_bow.flags_union() & FLG_CRAFTED, 0);
+    assert_ne!(rare_bow.flags_union() & FLG_CRAFTED, 0);
     legal_actions_with_pools(&rare_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "PE_Battle / SovAlloy MUST be blocked after Magic->Rare Greater Essence consumes 1/1 crafted cap!"
+    );
+    let clean_rare_bow = CraftState::from_slice(&[
+        pack_mod(0, FAM_PHYS_PCT, 1, 78, 210, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 42, 0),
+    ]);
+    legal_actions_with_pools(&clean_rare_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
     let bow_ess = acts
         .iter()
         .find(|a| a.kind == ACT_ESSENCE_RARE)
         .copied()
-        .expect("PE_Battle / SovAlloy MUST remain legal after Magic->Rare Greater Essence!");
+        .expect("Clean Rare Bow must allow PE_Battle / SovAlloy");
     transitions(
-        &rare_bow,
+        &clean_rare_bow,
         &bow_ess,
         &bow_meta,
         &bow_pools,
@@ -1180,7 +1201,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         "2nd Rare Essence MUST be blocked once FLG_CRAFTED is set!"
     );
 
-    // Case 3: Wand Magic -> Greater Essence of Alacrity does NOT set FLG_CRAFTED -> PE_Sorcery remains legal!
+    // Case 3: Wand Magic -> Greater Essence of Alacrity sets FLG_CRAFTED -> blocks PE_Sorcery!
     let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
     let wand_meta = ItemMeta {
         slot_id: SLOT_WAND,
@@ -1205,11 +1226,11 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         &mut trans,
     );
     let rare_wand = trans[0].1;
-    assert_eq!(rare_wand.flags_union() & FLG_CRAFTED, 0);
+    assert_ne!(rare_wand.flags_union() & FLG_CRAFTED, 0);
     legal_actions_with_pools(&rare_wand, &wand_meta, &pr, Some(&wand_pools), &mut acts);
     assert!(
-        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
-        "PE_Sorcery MUST remain legal after Magic->Rare Greater Essence!"
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "PE_Sorcery MUST be blocked after Magic->Rare Greater Essence consumes 1/1 crafted cap!"
     );
 }
 
