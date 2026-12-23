@@ -1,11 +1,11 @@
 //! Native GPUI (`gpui 0.2.2`) **Ange** tab for `PoE2 Crafting Bench`.
 //!
 //! Two clean modes:
-//! - **Sales** (default): live completed Ange Merchant sales with local-calendar-date `Today`,
+//! - **Exchange** (default): ad-free live `poe.ninja` currency & crafting exchange (`gpui_market.rs`).
+//! - **Sales**: live completed Ange Merchant sales with local-calendar-date `Today`,
 //!   `Last 24 Hours`, and `Last 100 Sales` KPIs, clickable slot filter chips, instant `/` search,
 //!   expandable mod details (`D`), and optional `Whisper Trades (N)` toggle when `trades.jsonl`
 //!   has entries.
-//! - **Exchange**: ad-free live `poe.ninja` currency & crafting exchange (`gpui_market.rs`).
 
 #![cfg(windows)]
 
@@ -29,8 +29,8 @@ const RED_BRIGHT: u32 = 0xff6b63;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AngeSubTab {
     #[default]
-    Sales,
     Exchange,
+    Sales,
 }
 
 #[derive(Debug, Default)]
@@ -369,16 +369,6 @@ impl LedgerApp {
             .child(
                 poe_seg()
                     .child(
-                        seg_btn("ange-mode-sales", "Sales", sub_tab == AngeSubTab::Sales).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.ange_ui.sub_tab = AngeSubTab::Sales;
-                                this.ange_ui.show_whisper_trades = false;
-                                this.ange_ui.overflow_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
                         seg_btn(
                             "ange-mode-exchange",
                             "Exchange",
@@ -389,6 +379,16 @@ impl LedgerApp {
                             this.ange_ui.overflow_open = false;
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        seg_btn("ange-mode-sales", "Sales", sub_tab == AngeSubTab::Sales).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.ange_ui.sub_tab = AngeSubTab::Sales;
+                                this.ange_ui.show_whisper_trades = false;
+                                this.ange_ui.overflow_open = false;
+                                cx.notify();
+                            }),
+                        ),
                     ),
             )
             .child(right_bar);
@@ -1154,5 +1154,10 @@ mod tests {
         assert!((summary.total_div - 25.0).abs() < 1e-6);
         assert_eq!(summary.by_slot[0].0, "Boots");
         assert!((summary.by_slot[0].2 - 17.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ange_defaults_to_exchange_sub_tab() {
+        assert_eq!(AngeUiState::default().sub_tab, AngeSubTab::Exchange);
     }
 }
