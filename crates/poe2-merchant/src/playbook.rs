@@ -85,6 +85,12 @@ pub enum PlaybookFilter {
     Trap,
     /// All non-TRAP strategies (`Go`, `Watch`, `Other`).
     Actionable,
+    /// Category `high_end` (endgame chase crafts).
+    HighEnd,
+    /// Category `profit` (repeatable liquid profit crafts).
+    Profit,
+    /// Category `rescue` (cheap base/snipe rescue flips).
+    Rescue,
 }
 
 impl PlaybookFilter {
@@ -96,6 +102,7 @@ impl PlaybookFilter {
             Self::Watch => verdict == StrategyVerdict::Watch,
             Self::Trap => verdict == StrategyVerdict::Trap,
             Self::Actionable => verdict != StrategyVerdict::Trap,
+            Self::HighEnd | Self::Profit | Self::Rescue => false,
         }
     }
 }
@@ -211,6 +218,17 @@ impl PlaybookStrategy {
     /// Classified [`StrategyVerdict`] combining `verdict` and `category`.
     pub fn parsed_verdict(&self) -> StrategyVerdict {
         StrategyVerdict::parse(&self.verdict, &self.category)
+    }
+
+    /// Returns `true` if this strategy passes `filter` (supporting both style categories
+    /// `high_end` / `profit` / `rescue` and legacy verdict filters).
+    pub fn matches_filter(&self, filter: PlaybookFilter) -> bool {
+        match filter {
+            PlaybookFilter::HighEnd => self.category.eq_ignore_ascii_case("high_end"),
+            PlaybookFilter::Profit => self.category.eq_ignore_ascii_case("profit"),
+            PlaybookFilter::Rescue => self.category.eq_ignore_ascii_case("rescue"),
+            other => other.matches(self.parsed_verdict()),
+        }
     }
 
     pub fn is_go(&self) -> bool {
@@ -329,7 +347,7 @@ impl CraftPlaybook {
     pub fn filter(&self, filter: PlaybookFilter) -> Vec<&PlaybookStrategy> {
         self.strategies
             .iter()
-            .filter(|s| filter.matches(s.parsed_verdict()))
+            .filter(|s| s.matches_filter(filter))
             .collect()
     }
 
@@ -359,7 +377,7 @@ impl CraftPlaybook {
         let mut list: Vec<&PlaybookStrategy> = self
             .strategies
             .iter()
-            .filter(|s| filter.matches(s.parsed_verdict()))
+            .filter(|s| s.matches_filter(filter))
             .filter(|s| match &needle {
                 Some(q) => s.slot.to_ascii_lowercase().contains(q),
                 None => true,
@@ -535,5 +553,56 @@ impl PlaybookCache {
             .as_ref()
             .map(|p| p.updated_utc.as_str())
             .unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playbook_filter_matches_style_categories_and_legacy_verdicts() {
+        let mk = |id: &str, cat: &str, verdict: &str| PlaybookStrategy {
+            id: id.into(),
+            title: id.into(),
+            category: cat.into(),
+            verdict: verdict.into(),
+            ..PlaybookStrategy::default()
+        };
+        let pb = CraftPlaybook {
+            strategies: vec![
+                mk("s_he", "high_end", "GO"),
+                mk("s_pr", "profit", "GO"),
+                mk("s_re", "rescue", "GO"),
+                mk("s_trap", "trap", "TRAP"),
+            ],
+            ..CraftPlaybook::default()
+        };
+
+        assert_eq!(pb.filter(PlaybookFilter::All).len(), 4);
+        assert_eq!(
+            pb.filter(PlaybookFilter::HighEnd)
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s_he"]
+        );
+        assert_eq!(
+            pb.filter(PlaybookFilter::Profit)
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s_pr"]
+        );
+        assert_eq!(
+            pb.filter(PlaybookFilter::Rescue)
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s_re"]
+        );
+        assert_eq!(pb.filter(PlaybookFilter::Go).len(), 3);
+        assert_eq!(pb.filter(PlaybookFilter::Trap).len(), 1);
+        assert_eq!(pb.filter(PlaybookFilter::Actionable).len(), 3);
     }
 }

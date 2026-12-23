@@ -1434,13 +1434,17 @@ pub fn parse_trade2_surface_entry(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // Keep pure ES items for pure-ES surfaces (skip hybrid AR/ES or EV/ES bases)
-    let is_pure_es_query = source_query.starts_with("s2_")
-        || source_query.starts_with("g1_")
-        || source_query.starts_with("g2_")
-        || source_query.starts_with("h_")
-        || source_query.starts_with("f_")
-        || source_query.starts_with("b_");
+    // Keep pure ES items for pure-ES surfaces (skip hybrid AR/ES or EV/ES bases),
+    // while preserving hybrid Gloves queries (`g1_hyb_*` / `g2_hyb_*`) that require AR+ES or EV+ES.
+    let is_hybrid_gloves_query =
+        source_query.starts_with("g1_hyb_") || source_query.starts_with("g2_hyb_");
+    let is_pure_es_query = !is_hybrid_gloves_query
+        && (source_query.starts_with("s2_")
+            || source_query.starts_with("g1_")
+            || source_query.starts_with("g2_")
+            || source_query.starts_with("h_")
+            || source_query.starts_with("f_")
+            || source_query.starts_with("b_"));
     if is_pure_es_query && (listed_ev > 0.0 || listed_ar > 0.0) {
         return None;
     }
@@ -1763,10 +1767,12 @@ pub fn parse_trade2_surface_entry(
                     pct_max_es += v;
                     continue;
                 }
-                if low.contains("increased energy shield")
+                if (low.contains("increased energy shield")
+                    || (low.contains("increased ") && low.contains("and energy shield")))
                     && !low.contains("recharge")
                     && !low.contains("minion")
                     && !low.contains("maximum")
+                    && !low.contains("from equipped")
                 {
                     inc_es += v.round() as i32;
                     continue;
@@ -11490,6 +11496,72 @@ Fractured Item";
             top.action,
             top.ev_d,
             report.current_value_d
+        );
+    }
+
+    #[test]
+    fn hybrid_gloves_parser_accepts_ar_es_and_ev_es_while_pure_int_still_rejects() {
+        let str_int_glove = serde_json::json!({
+            "id": "hg1",
+            "item": {
+                "name": "Kraken Palm",
+                "baseType": "Gleaming Cuffs",
+                "ilvl": 82,
+                "corrupted": false,
+                "sockets": [{}, {}],
+                "properties": [{ "name": "Quality", "values": [["+20%", 1]] }],
+                "extended": { "ar": 195, "ev": 0, "es": 108 },
+                "explicitMods": [
+                    "82% increased Armour and Energy Shield",
+                    "+14 to maximum Energy Shield",
+                    "+41% to Fire Resistance"
+                ],
+                "craftedMods": ["100% increased effect of Socketed Augmentations"]
+            },
+            "listing": { "indexed": "2026-12-23T00:00:00Z", "price": { "amount": 18.0, "currency": "divine" } }
+        });
+        let dex_int_glove = serde_json::json!({
+            "id": "hg2",
+            "item": {
+                "name": "Wraith Grasp",
+                "baseType": "Sombre Gloves",
+                "ilvl": 81,
+                "corrupted": false,
+                "sockets": [{}],
+                "properties": [{ "name": "Quality", "values": [["+20%", 1]] }],
+                "extended": { "ar": 0, "ev": 180, "es": 92 },
+                "explicitMods": [
+                    "78% increased Evasion and Energy Shield",
+                    "+35% to Cold Resistance"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T00:00:00Z", "price": { "amount": 3.0, "currency": "divine" } }
+        });
+
+        let parsed_str = parse_trade2_surface_entry(&str_int_glove, 28.0, 250.0, "g2_hyb_horror_es70")
+            .expect("g2_hyb_horror_es70 must accept STR/INT hybrid gloves with ar > 0");
+        assert!(parsed_str.has_horror);
+        assert_eq!(parsed_str.sockets, 2);
+        assert!(
+            (105.0..=125.0).contains(&parsed_str.proj_es),
+            "expected ~108-114 proj_es on Gleaming Cuffs with 82% AR/ES + 14 flat ES + 2S Horror, got {}",
+            parsed_str.proj_es
+        );
+
+        let parsed_dex = parse_trade2_surface_entry(&dex_int_glove, 28.0, 250.0, "g1_hyb_nohorror_es80")
+            .expect("g1_hyb_nohorror_es80 must accept DEX/INT hybrid gloves with ev > 0");
+        assert!(
+            (30.0..=45.0).contains(&parsed_dex.proj_es),
+            "expected ~35 proj_es on Sombre Gloves (base 15 ES) with 78% EV/ES + 1S Q20, got {}",
+            parsed_dex.proj_es
+        );
+        assert!(
+            parse_trade2_surface_entry(&str_int_glove, 28.0, 250.0, "g2_horror_es140").is_none(),
+            "Pure-INT g2_horror_es140 must still reject STR/INT hybrid gloves with ar > 0"
+        );
+        assert!(
+            parse_trade2_surface_entry(&dex_int_glove, 28.0, 250.0, "g1_nohorror_es160").is_none(),
+            "Pure-INT g1_nohorror_es160 must still reject DEX/INT hybrid gloves with ev > 0"
         );
     }
 }
