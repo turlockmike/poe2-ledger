@@ -86,7 +86,6 @@ impl StackDigitReader {
         let max_top = (14.0 * scale).round().max(8.0) as usize;
         let max_gap = (7.0 * scale).round().max(4.0) as usize;
         let max_comp_w = (52.0 * scale).round().max(26.0) as usize;
-        let max_v_diff = (5.0 * scale).round().max(4.0) as usize;
 
         let mut boxes: Vec<_> = stats
             .into_iter()
@@ -100,7 +99,12 @@ impl StackDigitReader {
             .collect();
         boxes.sort_by_key(|st| st.x);
 
-        // Keep contiguous left-aligned run of digits; stop at first horizontal gap
+        // Keep contiguous left-aligned run of digits; stop at first horizontal gap.
+        // Anchor vertical capline/baseline against `run[0]` (the first digit) with tight
+        // tolerances so bright specular item art to the right (e.g. Bauble rim or Perfect
+        // Essence starbursts) cannot chain onto the run.
+        let max_top_diff = (3.0 * scale).round().max(2.0) as usize;
+        let max_bot_diff = (4.0 * scale).round().max(3.0) as usize;
         let mut run = Vec::new();
         for b in boxes {
             if run.is_empty() {
@@ -109,13 +113,12 @@ impl StackDigitReader {
                 }
                 run.push(b);
             } else {
+                let first = &run[0];
                 let prev = run.last().unwrap();
                 if b.x <= prev.x + prev.width + max_gap {
-                    // Reject vertical outliers not sharing the same capline + baseline
-                    // (e.g., bright white item-art highlights above/below stack digits).
-                    let same_top = b.y.abs_diff(prev.y) <= max_v_diff;
+                    let same_top = b.y.abs_diff(first.y) <= max_top_diff;
                     let same_bottom =
-                        (b.y + b.height).abs_diff(prev.y + prev.height) <= max_v_diff;
+                        (b.y + b.height).abs_diff(first.y + first.height) <= max_bot_diff;
                     if same_top && same_bottom {
                         run.push(b);
                     }
@@ -142,10 +145,13 @@ impl StackDigitReader {
         let mut digits = String::with_capacity(glyphs.len());
         for crop in glyphs {
             if crop.is_empty() || crop.height < min_h.saturating_sub(2) {
-                return None;
+                if digits.is_empty() {
+                    return None;
+                }
+                break;
             }
             let aspect = crop.width as f32 / crop.height.max(1) as f32;
-            let (ch, score) = if aspect <= 0.44 {
+            let matched = if aspect <= 0.44 {
                 // Narrow glyph: verify against the '1' template on both centered-padded and
                 // stretched 14x22 canvases so bright art slivers never become fake '1's.
                 let padded = pad_narrow_centered(&crop);
@@ -153,18 +159,28 @@ impl StackDigitReader {
                 let s_pad = self.score_specific(&padded, '1').unwrap_or(-1.0);
                 let s_str = self.score_specific(&stretched, '1').unwrap_or(-1.0);
                 let best = s_pad.max(s_str);
-                if best < 0.55 {
-                    return None;
+                if best >= 0.55 {
+                    Some(('1', best))
+                } else {
+                    None
                 }
-                ('1', best)
             } else {
                 let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
-                self.match_digit(&resized, aspect >= 0.48)?
+                self.match_digit(&resized, aspect >= 0.48)
+                    .filter(|&(_, s)| s >= 0.45)
             };
-            if score < 0.45 {
-                return None;
+            match matched {
+                Some((ch, _)) => digits.push(ch),
+                None => {
+                    // If we already read valid leading digits, treat a trailing non-digit
+                    // component as adjacent item artwork (e.g. Bauble rim / Essence crystal)
+                    // instead of discarding the entire stack count.
+                    if digits.is_empty() {
+                        return None;
+                    }
+                    break;
+                }
             }
-            digits.push(ch);
         }
         digits.parse::<u32>().ok().filter(|&v| v > 0)
     }

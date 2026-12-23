@@ -56,10 +56,11 @@ pub(crate) const BLUE: u32 = 0x7ab8e8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveTab {
-    CraftLab,
-    Merchant,
-    Ange,
     Stash,
+    Ange,
+    Sales,
+    Merchant,
+    CraftLab,
     CraftSim,
     Build,
     Theme,
@@ -69,19 +70,21 @@ pub(crate) enum ActiveTab {
 }
 
 impl ActiveTab {
-    pub(crate) const PRIMARY: [Self; 4] = [
-        Self::CraftLab,
-        Self::Merchant,
-        Self::Ange,
+    pub(crate) const PRIMARY: [Self; 5] = [
         Self::Stash,
+        Self::Ange,
+        Self::Sales,
+        Self::Merchant,
+        Self::CraftLab,
     ];
 
     pub(crate) fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
-            "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
-            "merchant" => Some(Self::Merchant),
-            "ange" | "market" => Some(Self::Ange),
             "stash" | "ledger" => Some(Self::Stash),
+            "ange" | "market" | "exchange" => Some(Self::Ange),
+            "sales" | "ange_sales" | "sales_history" => Some(Self::Sales),
+            "merchant" => Some(Self::Merchant),
+            "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
             "sim" | "craftsim" | "craft_sim" => Some(Self::CraftSim),
             "build" => Some(Self::Build),
             "theme" => Some(Self::Theme),
@@ -94,10 +97,11 @@ impl ActiveTab {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::CraftLab => "Craft Lab",
-            Self::Merchant => "Merchant",
-            Self::Ange => "Ange",
             Self::Stash => "Stash",
+            Self::Ange => "Ange",
+            Self::Sales => "Sales",
+            Self::Merchant => "Merchant",
+            Self::CraftLab => "Craft Lab",
             Self::CraftSim => "Craft Sim",
             Self::Build => "Build",
             Self::Theme => "HUD Theme",
@@ -106,9 +110,26 @@ impl ActiveTab {
             Self::Settings => "Settings",
         }
     }
+
+    pub(crate) fn icon_name(self) -> &'static str {
+        match self {
+            Self::Stash => "Divine Orb",
+            Self::Ange => "Chaos Orb",
+            Self::Sales => "Hinekora's Lock",
+            Self::Merchant => "Fracturing Orb",
+            Self::CraftLab => "Essence of Horror",
+            Self::CraftSim => "Omen of Whittling",
+            Self::Build => "Astramentis",
+            Self::Theme => "Gemcutter's Prism",
+            Self::Diag => "Orb of Annulment",
+            Self::Runs => "Waystone (Tier 13)",
+            Self::Settings => "Mirror of Kalandra",
+        }
+    }
 }
 
-/// Build the ordered visible header tabs: always the 4 primary tabs, plus any extra tabs
+/// Build the ordered visible navigation tabs: always the 5 primary tabs
+/// (`Stash`, `Ange`, `Sales`, `Merchant`, `Craft Lab`), plus any extra tabs
 /// configured in `settings.extra_tabs` (deduplicated).
 pub(crate) fn visible_tabs(extra_tabs: &[String]) -> Vec<ActiveTab> {
     let mut out: Vec<ActiveTab> = ActiveTab::PRIMARY.to_vec();
@@ -466,7 +487,7 @@ impl LedgerApp {
             last_fp: initial_fp,
             root_focus,
             root_focus_seeded: false,
-            active_tab: ActiveTab::CraftLab,
+            active_tab: ActiveTab::Stash,
             craft_lab_unread: false,
             settings_popover_open: false,
             last_seen_craft_solved_key: initial_craft_solved_key,
@@ -759,7 +780,33 @@ impl LedgerApp {
         self.icon_raw("Divine Orb", size_px)
     }
 
-    // ------------------------------------------------------------------------- Unified 44px Header & Quick Settings Popover
+    pub(crate) fn chaos_icon(&self, size_px: f32) -> AnyElement {
+        self.icon_raw("Chaos Orb", size_px)
+    }
+
+    pub(crate) fn exalt_icon(&self, size_px: f32) -> AnyElement {
+        self.icon_raw("Exalted Orb", size_px)
+    }
+
+    /// Resolve a currency `.webp` icon (`Divine Orb` / `Chaos Orb` / `Exalted Orb`)
+    /// from a currency name or compact price string (e.g. `"26ex"`, `"3c"`, `"14d"`, `"divine"`).
+    pub(crate) fn currency_icon_for_label(&self, label: &str, size_px: f32) -> Option<AnyElement> {
+        let low = label.trim().to_ascii_lowercase();
+        let orb = if low.contains("divine") || low.ends_with("div") || low.ends_with('d') {
+            Some("Divine Orb")
+        } else if low.contains("exalt") || low.ends_with("ex") {
+            Some("Exalted Orb")
+        } else if low.contains("chaos") || low.ends_with('c') {
+            Some("Chaos Orb")
+        } else if low.contains("mirror") || low.ends_with("mir") {
+            Some("Mirror of Kalandra")
+        } else {
+            None
+        };
+        orb.map(|name| self.icon_raw(name, size_px))
+    }
+
+    // ------------------------------------------------------------------------- Left Side Rail, Slim Top Status Bar & Quick Settings Popover
 
     fn switch_to_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
@@ -818,18 +865,20 @@ impl LedgerApp {
                 }
             }
             ActiveTab::Ange => {
-                if self.ange_ui.sub_tab == crate::gpui_ange::AngeSubTab::Exchange {
+                if self.market_ui.show_all_exchange {
+                    self.spawn_warm_all_exchange(true, cx);
+                    self.show_toast("Refreshing all Exchange categories…", GOLD);
+                } else {
                     let cat = self.market_ui.active_category;
                     self.spawn_market_fetch(cat, true, cx);
                     self.show_toast("Refreshing Exchange prices…", GOLD);
-                } else if self.snap.ange_connected && !self.snap.ange_refreshing {
-                    let _ = self
-                        .cmd_tx
-                        .send(WebCmd::RefreshAngeSales { force: true });
-                    self.show_toast("Refreshing prices & Ange sales…", GOLD);
-                } else {
-                    self.show_toast("Refreshing currency prices…", GOLD);
                 }
+            }
+            ActiveTab::Sales if self.snap.ange_connected && !self.snap.ange_refreshing => {
+                let _ = self
+                    .cmd_tx
+                    .send(WebCmd::RefreshAngeSales { force: true });
+                self.show_toast("Refreshing prices & Ange sales…", GOLD);
             }
             _ => {
                 self.show_toast("Refreshing currency prices…", GOLD);
@@ -865,10 +914,11 @@ impl LedgerApp {
         }
         let key = ks.key.as_str();
         match key {
-            "1" => self.switch_to_tab(ActiveTab::CraftLab, cx),
-            "2" => self.switch_to_tab(ActiveTab::Merchant, cx),
-            "3" => self.switch_to_tab(ActiveTab::Ange, cx),
-            "4" => self.switch_to_tab(ActiveTab::Stash, cx),
+            "1" => self.switch_to_tab(ActiveTab::Stash, cx),
+            "2" => self.switch_to_tab(ActiveTab::Ange, cx),
+            "3" => self.switch_to_tab(ActiveTab::Sales, cx),
+            "4" => self.switch_to_tab(ActiveTab::Merchant, cx),
+            "5" => self.switch_to_tab(ActiveTab::CraftLab, cx),
             "escape" => {
                 if self.settings_popover_open {
                     self.settings_popover_open = false;
@@ -882,7 +932,7 @@ impl LedgerApp {
                 {
                     self.craft_lab_ui.details_expanded = false;
                     cx.notify();
-                } else if self.active_tab == ActiveTab::Ange && !self.ange_ui.search_query.is_empty()
+                } else if self.active_tab == ActiveTab::Sales && !self.ange_ui.search_query.is_empty()
                 {
                     self.ange_ui.search_query.clear();
                     cx.notify();
@@ -902,9 +952,11 @@ impl LedgerApp {
                     cx.notify();
                 }
                 ActiveTab::Ange => {
-                    if self.ange_ui.sub_tab == crate::gpui_ange::AngeSubTab::Exchange {
-                        window.focus(&self.market_search_focus);
-                    } else if self.ange_ui.show_whisper_trades {
+                    window.focus(&self.market_search_focus);
+                    cx.notify();
+                }
+                ActiveTab::Sales => {
+                    if self.ange_ui.show_whisper_trades {
                         window.focus(&self.trades_search_focus);
                     } else {
                         window.focus(&self.ange_search_focus);
@@ -921,7 +973,7 @@ impl LedgerApp {
                     self.craft_lab_ui.details_expanded = !self.craft_lab_ui.details_expanded;
                     cx.notify();
                 }
-                ActiveTab::Ange => {
+                ActiveTab::Sales => {
                     self.ange_ui.expand_all_details = !self.ange_ui.expand_all_details;
                     cx.notify();
                 }
@@ -947,7 +999,27 @@ impl LedgerApp {
         }
     }
 
-    fn render_unified_header(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_hud_indicator(&self) -> Div {
+        if !self.snap.hud_enabled {
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(rgb(DIM))
+        } else if self.snap.poe_attached {
+            glow_dot(GREEN)
+        } else {
+            // Hollow gold ring = ON & waiting for PoE2
+            div()
+                .size(px(8.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .border_2()
+                .border_color(rgb(GOLD))
+        }
+    }
+
+    fn render_side_nav_rail(&mut self, cx: &mut Context<Self>) -> Div {
         // Keep Merchant reprice count badge fresh (mtime-cached, zero idle disk I/O)
         let sd = self.state_dir.clone();
         let lg = self.snap.league.clone();
@@ -962,240 +1034,207 @@ impl LedgerApp {
 
         let poe_live = self.snap.poe_attached;
         let hud_on = self.snap.hud_enabled;
-        let age = fmt_relative_age(self.snap.prices_updated_at);
-        let rate_str = if self.snap.prices_refreshing {
-            "Updating rates…".to_string()
-        } else if self.snap.chaos_per_div > 0.0 && self.snap.ex_per_div > 0.0 {
-            format!(
-                "1d = {:.0}c · {:.0}ex · {age} ↻",
-                self.snap.chaos_per_div, self.snap.ex_per_div
-            )
-        } else if self.snap.ex_per_div > 0.0 {
-            format!("1d = {:.0}ex · {age} ↻", self.snap.ex_per_div)
-        } else {
-            "Rates loading… ↻".to_string()
-        };
-
         let tabs = visible_tabs(&self.snap.settings.extra_tabs);
 
-        let hud_indicator = if !hud_on {
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(rgb(DIM))
-        } else if poe_live {
-            glow_dot(GREEN)
-        } else {
-            // Hollow gold ring = ON & waiting for PoE2
-            div()
-                .size(px(8.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .border_2()
-                .border_color(rgb(GOLD))
-        };
+        let mut nav_col = div().flex().flex_col().gap(px(4.0)).px(px(8.0));
+        for (idx, tab) in tabs.into_iter().enumerate() {
+            let active = self.active_tab == tab;
+            let shortcut_num = if idx < ActiveTab::PRIMARY.len() {
+                Some((idx + 1).to_string())
+            } else {
+                None
+            };
+
+            let mut item = div()
+                .id(("nav-tab", idx))
+                .w_full()
+                .px(px(9.0))
+                .py(px(8.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.switch_to_tab(tab, cx);
+                }));
+
+            item = if active {
+                item.bg(rgb(GOLD_DARK))
+                    .border_color(rgb(GOLD))
+                    .text_color(rgb(GOLD_HI))
+            } else {
+                item.bg(rgba(0x00000000))
+                    .border_color(rgba(0x00000000))
+                    .text_color(rgb(TEXT_SOFT))
+                    .hover(|s| {
+                        s.bg(rgb(0x191510))
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(GOLD_HI))
+                    })
+            };
+
+            let left_part = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(self.icon_raw(tab.icon_name(), 20.0))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .truncate()
+                        .child(tab.label()),
+                );
+
+            let mut right_part = div().flex_shrink_0().flex().items_center().gap(px(5.0));
+
+            if tab == ActiveTab::CraftLab && self.craft_lab_unread {
+                right_part = right_part.child(glow_dot(GOLD_HI));
+            }
+            if tab == ActiveTab::Merchant && pending_reprice > 0 {
+                right_part = right_part.child(
+                    div()
+                        .px(px(5.5))
+                        .py(px(0.5))
+                        .rounded_full()
+                        .bg(rgba(0xff6b632c))
+                        .border_1()
+                        .border_color(rgba(0xff6b6380))
+                        .font_family("Consolas")
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0xff7d75))
+                        .child(pending_reprice.to_string()),
+                );
+            }
+            if tab == ActiveTab::Sales && self.snap.ange_connected {
+                right_part = right_part.child(
+                    div()
+                        .size(px(7.0))
+                        .rounded_full()
+                        .bg(rgb(GREEN)),
+                );
+            }
+            if tab == ActiveTab::Runs && !self.snap.recent_runs.is_empty() {
+                right_part = right_part.child(
+                    div()
+                        .px(px(5.5))
+                        .py(px(0.5))
+                        .rounded_full()
+                        .bg(rgba(0xc8aa6e26))
+                        .font_family("Consolas")
+                        .text_size(px(10.5))
+                        .text_color(rgb(GOLD_HI))
+                        .child(self.snap.recent_runs.len().to_string()),
+                );
+            }
+            if let Some(num) = shortcut_num {
+                right_part = right_part.child(
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(10.5))
+                        .text_color(rgb(if active { GOLD } else { DIM }))
+                        .child(num),
+                );
+            }
+
+            item = item.child(left_part).child(right_part);
+            nav_col = nav_col.child(item);
+        }
 
         div()
-            .w_full()
-            .h(px(44.0))
-            .bg(rgb(TOPBAR_BG))
-            .border_b_1()
+            .w(px(178.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(rgb(0x110e0b), 0.0),
+                linear_color_stop(rgb(0x0b0907), 1.0),
+            ))
+            .border_r_1()
             .border_color(rgb(0x2b2319))
-            .shadow(vec![BoxShadow {
-                color: rgba(0x00000070).into(),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(0.0),
-            }])
+            .flex()
+            .flex_col()
+            .justify_between()
+            // Top Brand + Primary Nav Tabs
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(1400.0))
-                    .h_full()
-                    .mx_auto()
-                    .px(px(20.0))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    // Left + Center-left: Brand + 4 Primary Tabs (+ optional extraTabs)
+                    .flex_col()
+                    .gap(px(10.0))
                     .child(
                         div()
+                            .h(px(38.0))
+                            .px(px(12.0))
+                            .border_b_1()
+                            .border_color(rgb(0x2b2319))
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(px(8.0))
+                            .child(self.div_icon(20.0))
+                            .child(
+                                div()
+                                    .font_family("Georgia")
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(GOLD_HI))
+                                    .truncate()
+                                    .child("Crafting Bench"),
+                            ),
+                    )
+                    .child(nav_col),
+            )
+            // Bottom Pinned HUD Toggle + Settings Trigger
+            .child(
+                div()
+                    .p(px(8.0))
+                    .border_t_1()
+                    .border_color(rgb(0x2b2319))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("hdr-hud-pill")
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.5))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(rgb(if hud_on { 0x161c16 } else { 0x15120f }))
+                            .border_1()
+                            .border_color(rgb(if hud_on && poe_live {
+                                0x2c663a
+                            } else if hud_on {
+                                0x5c4a2e
+                            } else {
+                                BORDER
+                            }))
+                            .hover(|s| s.border_color(rgb(GOLD)))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_hud_enabled(cx);
+                            }))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(7.0))
-                                    .pr(px(12.0))
-                                    .border_r_1()
-                                    .border_color(rgb(BORDER))
-                                    .child(self.div_icon(18.0))
+                                    .child(self.render_hud_indicator())
                                     .child(
                                         div()
-                                            .font_family("Georgia")
-                                            .text_size(px(14.5))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(GOLD_HI))
-                                            .child("Crafting Bench"),
-                                    ),
-                            )
-                            .child(div().flex().items_center().gap(px(4.0)).children(
-                                tabs.into_iter().enumerate().map(|(idx, tab)| {
-                                    let active = self.active_tab == tab;
-                                    let shortcut_num = if idx < 4 {
-                                        Some((idx + 1).to_string())
-                                    } else {
-                                        None
-                                    };
-                                    let mut btn = div()
-                                        .id(("hdr-tab", idx))
-                                        .px(px(11.0))
-                                        .py(px(6.0))
-                                        .rounded(px(5.0))
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.switch_to_tab(tab, cx);
-                                        }));
-
-                                    btn = if active {
-                                        btn.bg(rgb(GOLD_DARK))
-                                            .border_color(rgb(GOLD))
-                                            .text_color(rgb(GOLD_HI))
-                                    } else {
-                                        btn.bg(rgba(0x00000000))
-                                            .border_color(rgba(0x00000000))
-                                            .text_color(rgb(MUTED))
-                                            .hover(|s| {
-                                                s.bg(rgb(0x171410))
-                                                    .text_color(rgb(TEXT))
-                                            })
-                                    };
-
-                                    if let Some(num) = shortcut_num {
-                                        btn = btn.child(
-                                            div()
-                                                .font_family("Consolas")
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(if active { GOLD } else { DIM }))
-                                                .child(num),
-                                        );
-                                    }
-
-                                    btn = btn.child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(if active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::MEDIUM
-                                            })
-                                            .child(tab.label()),
-                                    );
-
-                                    if tab == ActiveTab::CraftLab && self.craft_lab_unread {
-                                        btn = btn.child(glow_dot(GOLD_HI));
-                                    }
-                                    if tab == ActiveTab::Merchant && pending_reprice > 0 {
-                                        btn = btn.child(
-                                            div()
-                                                .px(px(6.0))
-                                                .py(px(0.5))
-                                                .rounded_full()
-                                                .bg(rgba(0xff6b632c))
-                                                .border_1()
-                                                .border_color(rgba(0xff6b6380))
-                                                .font_family("Consolas")
-                                                .text_size(px(11.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(0xff7d75))
-                                                .child(pending_reprice.to_string()),
-                                        );
-                                    }
-                                    if tab == ActiveTab::Ange && self.snap.ange_connected {
-                                        btn = btn.child(
-                                            div()
-                                                .size(px(6.5))
-                                                .rounded_full()
-                                                .bg(rgb(GREEN)),
-                                        );
-                                    }
-                                    if tab == ActiveTab::Runs && !self.snap.recent_runs.is_empty() {
-                                        btn = btn.child(
-                                            div()
-                                                .px(px(5.5))
-                                                .py(px(0.5))
-                                                .rounded_full()
-                                                .bg(rgba(0xc8aa6e26))
-                                                .font_family("Consolas")
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(GOLD_HI))
-                                                .child(self.snap.recent_runs.len().to_string()),
-                                        );
-                                    }
-                                    btn
-                                }),
-                            )),
-                    )
-                    // Right: Rate Chip (clickable refresh) · Smart HUD Toggle · Gear Popover
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("hdr-rate-refresh")
-                                    .px(px(10.0))
-                                    .py(px(4.5))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .bg(rgb(0x16130f))
-                                    .border_1()
-                                    .border_color(rgb(0x2e251a))
-                                    .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-                                    .font_family("Consolas")
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(TEXT_SOFT))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_current_context(cx);
-                                    }))
-                                    .child(rate_str),
-                            )
-                            .child(
-                                div()
-                                    .id("hdr-hud-pill")
-                                    .px(px(10.0))
-                                    .py(px(4.5))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .bg(rgb(if hud_on { 0x161c16 } else { 0x171410 }))
-                                    .border_1()
-                                    .border_color(rgb(if hud_on && poe_live {
-                                        0x2c663a
-                                    } else if hud_on {
-                                        0x5c4a2e
-                                    } else {
-                                        BORDER
-                                    }))
-                                    .hover(|s| s.border_color(rgb(GOLD)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_hud_enabled(cx);
-                                    }))
-                                    .child(hud_indicator)
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(if hud_on { TEXT } else { MUTED }))
                                             .child("HUD"),
@@ -1203,38 +1242,167 @@ impl LedgerApp {
                             )
                             .child(
                                 div()
-                                    .id("hdr-gear-btn")
-                                    .w(px(30.0))
-                                    .h(px(30.0))
-                                    .rounded(px(5.0))
-                                    .cursor_pointer()
-                                    .border_1()
-                                    .bg(rgb(if self.settings_popover_open {
-                                        GOLD_DARK
-                                    } else {
-                                        0x16130f
-                                    }))
-                                    .border_color(rgb(if self.settings_popover_open {
+                                    .font_family("Consolas")
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(if hud_on && poe_live {
+                                        GREEN
+                                    } else if hud_on {
                                         GOLD
                                     } else {
-                                        BORDER
+                                        DIM
                                     }))
-                                    .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(15.0))
-                                    .text_color(rgb(if self.settings_popover_open {
-                                        GOLD_HI
+                                    .child(if !hud_on {
+                                        "OFF"
+                                    } else if poe_live {
+                                        "LIVE"
                                     } else {
-                                        TEXT_SOFT
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings_popover_open = !this.settings_popover_open;
-                                        cx.notify();
-                                    }))
-                                    .child("⚙"),
+                                        "ON"
+                                    }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("hdr-gear-btn")
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(6.5))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .border_1()
+                            .bg(rgb(if self.settings_popover_open {
+                                GOLD_DARK
+                            } else {
+                                0x15120f
+                            }))
+                            .border_color(rgb(if self.settings_popover_open {
+                                GOLD
+                            } else {
+                                BORDER
+                            }))
+                            .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if self.settings_popover_open {
+                                GOLD_HI
+                            } else {
+                                TEXT_SOFT
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_popover_open = !this.settings_popover_open;
+                                cx.notify();
+                            }))
+                            .child(div().text_size(px(14.5)).child("⚙"))
+                            .child("Settings"),
+                    ),
+            )
+    }
+
+    fn render_top_status_bar(&self, cx: &mut Context<Self>) -> Div {
+        let age = fmt_relative_age(self.snap.prices_updated_at);
+
+        let rates_chip: Div = if self.snap.prices_refreshing {
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(AMBER))
+                .child("Updating rates…")
+        } else if self.snap.chaos_per_div > 0.0 && self.snap.ex_per_div > 0.0 {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .font_family("Consolas")
+                .text_size(px(12.0))
+                .text_color(rgb(TEXT_SOFT))
+                .child("1")
+                .child(self.div_icon(15.0))
+                .child(div().text_color(rgb(DIM)).child("="))
+                .child(format!("{:.0}c", self.snap.chaos_per_div))
+                .child(self.chaos_icon(15.0))
+                .child(div().text_color(rgb(DIM)).child("·"))
+                .child(format!("{:.0}ex", self.snap.ex_per_div))
+                .child(self.exalt_icon(15.0))
+                .child(div().text_color(rgb(DIM)).child(format!("· {age}")))
+                .child(div().text_color(rgb(GOLD)).child("↻"))
+        } else if self.snap.ex_per_div > 0.0 {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .font_family("Consolas")
+                .text_size(px(12.0))
+                .text_color(rgb(TEXT_SOFT))
+                .child("1")
+                .child(self.div_icon(15.0))
+                .child(div().text_color(rgb(DIM)).child("="))
+                .child(format!("{:.0}ex", self.snap.ex_per_div))
+                .child(self.exalt_icon(15.0))
+                .child(div().text_color(rgb(DIM)).child(format!("· {age}")))
+                .child(div().text_color(rgb(GOLD)).child("↻"))
+        } else {
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(MUTED))
+                .child("Rates loading… ↻")
+        };
+
+        div()
+            .w_full()
+            .h(px(38.0))
+            .flex_shrink_0()
+            .px(px(18.0))
+            .bg(rgb(TOPBAR_BG))
+            .border_b_1()
+            .border_color(rgb(0x2b2319))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .font_family("Georgia")
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(self.snap.league.clone()),
+                    )
+                    .when_some(self.snap.current_zone.clone(), |d, zone| {
+                        d.child(div().text_size(px(11.5)).text_color(rgb(DIM)).child("·"))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED))
+                                    .child(zone),
+                            )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("hdr-rate-refresh")
+                            .px(px(10.0))
+                            .py(px(3.5))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(rgb(0x16130f))
+                            .border_1()
+                            .border_color(rgb(0x2e251a))
+                            .hover(|s| s.border_color(rgb(GOLD)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_current_context(cx);
+                            }))
+                            .child(rates_chip),
                     ),
             )
     }
@@ -1281,9 +1449,9 @@ impl LedgerApp {
                     div()
                         .id("gear-popover-panel")
                         .absolute()
-                        .top(px(50.0))
-                        .right(px(20.0))
-                        .w(px(310.0))
+                        .bottom(px(16.0))
+                        .left(px(186.0))
+                        .w(px(316.0))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
@@ -1479,7 +1647,7 @@ impl LedgerApp {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(TEXT_SOFT))
-                                        .child("1–4 Tabs · / Search · R Refresh · D Details"),
+                                        .child("1–5 Tabs · / Search · R Refresh · D Details"),
                                 )
                                 .child(
                                     div()
@@ -3404,13 +3572,15 @@ impl Render for LedgerApp {
             window.focus(&self.root_focus);
         }
 
-        let header = self.render_unified_header(cx);
+        let side_rail = self.render_side_nav_rail(cx);
+        let top_status = self.render_top_status_bar(cx);
         let active_body = match self.active_tab {
+            ActiveTab::Stash => self.render_stash_tab(window, cx),
+            ActiveTab::Ange => self.render_ange_tab(window, cx),
+            ActiveTab::Sales => self.render_sales_tab(window, cx),
+            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
-            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
-            ActiveTab::Ange => self.render_ange_tab(window, cx),
-            ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
@@ -3431,28 +3601,37 @@ impl Render for LedgerApp {
             .font_family("Segoe UI")
             .text_color(rgb(TEXT))
             .flex()
-            .flex_col()
+            .flex_row()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_global_key(ev, window, cx);
             }))
-            .child(header)
+            .child(side_rail)
             .child(
                 div()
-                    .id("main-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(top_status)
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(1400.0))
-                            .mx_auto()
-                            .px(px(20.0))
-                            .pt(px(14.0))
-                            .pb(px(44.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.0))
-                            .child(active_body),
+                            .id("main-scroll")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(1480.0))
+                                    .mx_auto()
+                                    .px(px(18.0))
+                                    .pt(px(14.0))
+                                    .pb(px(44.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(14.0))
+                                    .child(active_body),
+                            ),
                     ),
             );
 
@@ -4018,10 +4197,11 @@ mod tests {
 
     #[test]
     fn active_tab_slugs_and_extra_tabs_work() {
-        assert_eq!(ActiveTab::from_slug("craft"), Some(ActiveTab::CraftLab));
-        assert_eq!(ActiveTab::from_slug("merchant"), Some(ActiveTab::Merchant));
-        assert_eq!(ActiveTab::from_slug("ange"), Some(ActiveTab::Ange));
         assert_eq!(ActiveTab::from_slug("stash"), Some(ActiveTab::Stash));
+        assert_eq!(ActiveTab::from_slug("ange"), Some(ActiveTab::Ange));
+        assert_eq!(ActiveTab::from_slug("sales"), Some(ActiveTab::Sales));
+        assert_eq!(ActiveTab::from_slug("merchant"), Some(ActiveTab::Merchant));
+        assert_eq!(ActiveTab::from_slug("craft"), Some(ActiveTab::CraftLab));
         assert_eq!(ActiveTab::from_slug("sim"), Some(ActiveTab::CraftSim));
         assert_eq!(ActiveTab::from_slug("build"), Some(ActiveTab::Build));
         assert_eq!(ActiveTab::from_slug("theme"), Some(ActiveTab::Theme));
@@ -4030,26 +4210,28 @@ mod tests {
         assert_eq!(ActiveTab::from_slug("settings"), Some(ActiveTab::Settings));
         assert_eq!(ActiveTab::from_slug("unknown"), None);
 
-        // Default 4 visible tabs
+        // Default 5 visible primary tabs in Mike's exact left-rail order
         assert_eq!(
             visible_tabs(&[]),
             vec![
-                ActiveTab::CraftLab,
-                ActiveTab::Merchant,
+                ActiveTab::Stash,
                 ActiveTab::Ange,
-                ActiveTab::Stash
+                ActiveTab::Sales,
+                ActiveTab::Merchant,
+                ActiveTab::CraftLab,
             ]
         );
         // extraTabs: ["runs"] appends Map Runs without duplicating primary tabs
-        let with_extra = visible_tabs(&["runs".into(), "craft".into(), "runs".into()]);
+        let with_extra = visible_tabs(&["runs".into(), "craft".into(), "sales".into(), "runs".into()]);
         assert_eq!(
             with_extra,
             vec![
-                ActiveTab::CraftLab,
-                ActiveTab::Merchant,
-                ActiveTab::Ange,
                 ActiveTab::Stash,
-                ActiveTab::Runs
+                ActiveTab::Ange,
+                ActiveTab::Sales,
+                ActiveTab::Merchant,
+                ActiveTab::CraftLab,
+                ActiveTab::Runs,
             ]
         );
     }

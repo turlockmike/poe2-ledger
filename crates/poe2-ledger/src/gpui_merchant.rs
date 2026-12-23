@@ -46,7 +46,32 @@ const RED_BRIGHT: u32 = 0xff6b63;
 const AMBER: u32 = 0xf0b94a;
 const BLUE: u32 = 0x7ab8e8;
 
-const GRID_CANVAS_PX: f32 = 540.0;
+const GRID_CANVAS_PX: f32 = 576.0;
+
+/// Format a crisp, zero-clipping 2-line layout for `1×1` Merchant grid tiles
+/// (`Line 1`: inline arrow + new price, e.g. `▼26ex` / `▲4d` / `1c`;
+/// `Line 2`: optional muted old price, e.g. `3c`, only on active price changes).
+pub(crate) fn format_compact_1x1_tile_lines(
+    item: &RepriceItem,
+    is_done: bool,
+) -> (String, Option<String>) {
+    let act = item.parsed_action();
+    let price = item.display_price(is_done);
+    if is_done {
+        let done_price = if item.is_price_change() && !item.new_price.is_empty() {
+            item.new_price.as_str()
+        } else {
+            price
+        };
+        return (format!("✓{done_price}"), None);
+    }
+    match act {
+        RepriceAction::Cut => (format!("▼{price}"), Some(item.current_price.clone())),
+        RepriceAction::Raise => (format!("▲{price}"), Some(item.current_price.clone())),
+        RepriceAction::Craft => (format!("★{price}"), None),
+        RepriceAction::Hold => (price.to_string(), None),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MerchantSubTab {
@@ -893,8 +918,9 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
         };
 
         let price_str = it.display_price(is_done).to_string();
-        let show_sub = !is_done && act.is_price_change() && tile_h >= 42.0;
-        let show_name = tile_w >= 72.0 && tile_h >= 66.0;
+        let is_one_by_one = it.w <= 1 && it.h <= 1;
+        let show_sub = !is_one_by_one && !is_done && act.is_price_change() && tile_h >= 46.0;
+        let show_name = !is_one_by_one && tile_w >= 72.0 && tile_h >= 66.0;
         let item_id_click = it.id.clone();
 
         let mut tile = div()
@@ -909,14 +935,14 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
             .bg(bg_col)
             .border_1()
             .border_color(if is_sel { rgb(GOLD_HI) } else { bdr_col })
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(if is_one_by_one { 1.5 } else { 4.0 }))
+            .py(px(if is_one_by_one { 1.0 } else { 2.5 }))
             .overflow_hidden()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(1.0))
+            .gap(px(if is_one_by_one { 1.0 } else { 2.0 }))
             .hover(|s| s.border_color(rgb(GOLD_HI)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.merchant_ui.selected_item_id = Some(item_id_click.clone());
@@ -932,97 +958,153 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
             }]);
         }
 
-        if let Some(b) = badge_txt
-            && tile_h >= 34.0
-        {
-            tile = tile.child(
-                div()
-                    .text_size(px(if grid_dim > 12 { 8.5 } else { 9.5 }))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(txt_col))
-                    .child(b),
-            );
-        }
-
-        tile = tile.child(
-            div()
-                .font_family("Consolas")
-                .text_size(px(if grid_dim > 12 {
-                    9.5
-                } else if tile_w < 54.0 {
-                    10.5
-                } else {
-                    12.5
-                }))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(if is_done {
-                    DIM
-                } else if act == RepriceAction::Hold {
-                    TEXT_SOFT
-                } else {
-                    TEXT
-                }))
-                .truncate()
-                .child(price_str),
-        );
-
-        if show_sub {
-            tile = tile.child(
-                div()
-                    .font_family("Consolas")
-                    .text_size(px(9.5))
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(format!("was {}", it.current_price)),
-            );
-        }
-
-        if show_name {
+        if is_one_by_one {
+            // Strict zero-clipping 2-line layout inside 48x48 (1x1) grid cells:
+            // Line 1: inline arrow + new price (e.g. `▼26ex`, `▲4d`, `1c`)
+            // Line 2 (price changes only): muted old price (e.g. `3c`)
+            let (line1, line2) = format_compact_1x1_tile_lines(it, is_done);
+            let l1_color = if is_done {
+                DIM
+            } else if act == RepriceAction::Hold {
+                TEXT_SOFT
+            } else if act.is_price_change() {
+                TEXT
+            } else {
+                txt_col
+            };
             tile = tile.child(
                 div()
                     .w_full()
-                    .text_size(px(9.5))
-                    .text_color(rgb(if is_done { DIM } else { MUTED }))
+                    .flex()
+                    .justify_center()
+                    .overflow_hidden()
+                    .font_family("Consolas")
+                    .text_size(px(if grid_dim > 12 { 8.5 } else { 11.0 }))
+                    .line_height(px(if grid_dim > 12 { 10.0 } else { 13.0 }))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(l1_color))
                     .truncate()
-                    .child(it.name.clone()),
+                    .child(line1),
             );
+            if let Some(old_p) = line2
+                && grid_dim <= 12
+            {
+                tile = tile.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .overflow_hidden()
+                        .font_family("Consolas")
+                        .text_size(px(9.5))
+                        .line_height(px(11.0))
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(old_p),
+                );
+            }
+        } else {
+            if let Some(b) = badge_txt
+                && tile_h >= 34.0
+            {
+                tile = tile.child(
+                    div()
+                        .text_size(px(if grid_dim > 12 { 9.0 } else { 10.0 }))
+                        .line_height(px(if grid_dim > 12 { 10.5 } else { 12.0 }))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(txt_col))
+                        .child(b),
+                );
+            }
+
+            tile = tile.child(
+                div()
+                    .font_family("Consolas")
+                    .text_size(px(if grid_dim > 12 { 10.0 } else { 13.0 }))
+                    .line_height(px(if grid_dim > 12 { 12.0 } else { 15.5 }))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if is_done {
+                        DIM
+                    } else if act == RepriceAction::Hold {
+                        TEXT_SOFT
+                    } else {
+                        TEXT
+                    }))
+                    .truncate()
+                    .child(price_str),
+            );
+
+            if show_sub {
+                tile = tile.child(
+                    div()
+                        .font_family("Consolas")
+                        .text_size(px(10.5))
+                        .line_height(px(13.0))
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(format!("was {}", it.current_price)),
+                );
+            }
+
+            if show_name {
+                tile = tile.child(
+                    div()
+                        .w_full()
+                        .text_size(px(10.5))
+                        .line_height(px(13.0))
+                        .text_color(rgb(if is_done { DIM } else { TEXT_SOFT }))
+                        .truncate()
+                        .child(it.name.clone()),
+                );
+            }
         }
 
         grid_canvas = grid_canvas.child(tile);
     }
 
-    let inspector_card = render_tile_inspector(selected_item.as_ref(), &done_set, can_undo, cx);
+    let inspector_card = render_tile_inspector(app, selected_item.as_ref(), &done_set, can_undo, cx);
     let queue_card = render_tab_queue(&tab_items, selected_id.as_deref(), &done_set, show_hold, cx);
 
-    // 2-Column Hybrid Layout: Left = Tab Pills + 12×12 Grid | Right = Inspector + Action-First Queue
+    // Tab pills across the top, then a strict side-by-side row:
+    // Left = 576px 12x12 Grid | Right = Action Inspector + Pending Queue (never pushed off bottom!)
     div()
         .w_full()
         .flex()
-        .flex_wrap()
-        .items_start()
-        .gap(px(14.0))
+        .flex_col()
+        .gap(px(12.0))
         .child(
             poe_card()
-                .p(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(tab_pills)
-                .child(grid_canvas),
+                .py(px(10.0))
+                .px(px(14.0))
+                .child(tab_pills),
         )
         .child(
             div()
-                .flex_1()
-                .min_w(px(350.0))
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(inspector_card)
-                .child(queue_card),
+                .items_start()
+                .gap(px(16.0))
+                .child(
+                    poe_card()
+                        .p(px(12.0))
+                        .flex_shrink_0()
+                        .child(grid_canvas),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(inspector_card)
+                        .child(queue_card),
+                ),
         )
 }
 
 fn render_tile_inspector(
+    app: &LedgerApp,
     item: Option<&RepriceItem>,
     done_set: &HashSet<String>,
     can_undo: bool,
@@ -1102,7 +1184,7 @@ fn render_tile_inspector(
                         }),
                 ),
         )
-        // Price Banner: `20d → 14d` + slot coordinates
+        // Price Banner: `was 3c -> 26ex` with subtle currency .webp icons + slot coordinates
         .child(
             div()
                 .px(px(12.0))
@@ -1122,25 +1204,45 @@ fn render_tile_inspector(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .font_family("Consolas")
-                                .text_size(px(16.0))
-                                .text_color(rgb(MUTED))
-                                .child(it.current_price.clone()),
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .font_family("Consolas")
+                                        .text_size(px(16.0))
+                                        .text_color(rgb(MUTED))
+                                        .child(it.current_price.clone()),
+                                )
+                                .when_some(
+                                    app.currency_icon_for_label(&it.current_price, 16.0),
+                                    |d, icon| d.child(icon),
+                                ),
                         )
                         .child(div().text_size(px(15.0)).text_color(rgb(GOLD)).child("→"))
                         .child(
                             div()
-                                .font_family("Consolas")
-                                .text_size(px(22.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(act_col))
-                                .child(it.new_price.clone()),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .font_family("Consolas")
+                                        .text_size(px(22.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(act_col))
+                                        .child(it.new_price.clone()),
+                                )
+                                .when_some(
+                                    app.currency_icon_for_label(&it.new_price, 20.0),
+                                    |d, icon| d.child(icon),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .font_family("Consolas")
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .text_color(rgb(MUTED))
                         .child(format!(
                             "Col {} · Row {} · {:.0}h",
@@ -1153,7 +1255,7 @@ fn render_tile_inspector(
         .when(!it.reason.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .text_color(rgb(TEXT_SOFT))
                     .child(it.reason.clone()),
             )
@@ -2006,5 +2108,36 @@ mod tests {
         assert_eq!(ui.ange_snapshot().expect("ange loaded").sales.len(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn compact_1x1_tile_lines_are_two_lines_max_without_was_prefix() {
+        let mut cut = mk_reprice_item("c1", "3c", 1, 0, "CUT", "3c", "26ex");
+        cut.w = 1;
+        cut.h = 1;
+        assert_eq!(
+            format_compact_1x1_tile_lines(&cut, false),
+            ("▼26ex".into(), Some("3c".into()))
+        );
+        assert_eq!(
+            format_compact_1x1_tile_lines(&cut, true),
+            ("✓26ex".into(), None)
+        );
+
+        let mut raise = mk_reprice_item("r1", "3c", 2, 0, "RAISE", "2d", "4d");
+        raise.w = 1;
+        raise.h = 1;
+        assert_eq!(
+            format_compact_1x1_tile_lines(&raise, false),
+            ("▲4d".into(), Some("2d".into()))
+        );
+
+        let mut hold = mk_reprice_item("h1", "3c", 3, 0, "HOLD", "1c", "1c");
+        hold.w = 1;
+        hold.h = 1;
+        assert_eq!(
+            format_compact_1x1_tile_lines(&hold, false),
+            ("1c".into(), None)
+        );
     }
 }

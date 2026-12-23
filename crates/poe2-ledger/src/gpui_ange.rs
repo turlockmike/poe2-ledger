@@ -1,23 +1,23 @@
-//! Native GPUI (`gpui 0.2.2`) **Ange** tab for `PoE2 Crafting Bench`.
+//! Native GPUI (`gpui 0.2.2`) **Sales** & **Ange** tab entrypoints for `PoE2 Crafting Bench`.
 //!
-//! Two clean modes:
-//! - **Exchange** (default): ad-free live `poe.ninja` currency & crafting exchange (`gpui_market.rs`).
-//! - **Sales**: live completed Ange Merchant sales with local-calendar-date `Today`,
-//!   `Last 24 Hours`, and `Last 100 Sales` KPIs, clickable slot filter chips, instant `/` search,
-//!   expandable mod details (`D`), and optional `Whisper Trades (N)` toggle when `trades.jsonl`
-//!   has entries.
+//! - **Ange** (`ActiveTab::Ange`): delegates directly to the ad-free live `poe.ninja`
+//!   currency & crafting exchange browser (`gpui_market.rs`).
+//! - **Sales** (`ActiveTab::Sales`): standalone top-level completed Ange Merchant sales tab
+//!   with local-calendar-date `Today`, `Last 24 Hours`, and `Last 100 Sales` KPIs, real PoE2
+//!   currency icons, clickable slot filter chips, instant `/` search, expandable mod details (`D`),
+//!   and optional `Whisper Trades (N)` toggle when `trades.jsonl` has entries.
 
 #![cfg(windows)]
 
 use crate::gpui_app::{
     AMBER, BLUE, BORDER, BORDER_HI, CARD_2, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, LedgerApp, MUTED,
-    RECESS_BG, RED, TEXT, TEXT_SOFT, poe_btn, poe_card, poe_primary_btn, poe_seg, seg_btn,
+    RECESS_BG, RED, TEXT, TEXT_SOFT, poe_btn, poe_card, poe_primary_btn,
 };
 use crate::web::WebCmd;
 use chrono::{DateTime, Duration as ChronoDuration, Local, TimeZone, Utc};
 use gpui::{
-    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, div,
-    point, prelude::*, px, rgb, rgba,
+    AnyElement, BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, SharedString,
+    Window, div, point, prelude::*, px, rgb, rgba,
 };
 use poe2_merchant::paths::trades_export_csv_path;
 use poe2_merchant::trades::export_trades_csv;
@@ -26,16 +26,8 @@ use std::collections::{HashMap, HashSet};
 
 const RED_BRIGHT: u32 = 0xff6b63;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AngeSubTab {
-    #[default]
-    Exchange,
-    Sales,
-}
-
 #[derive(Debug, Default)]
 pub struct AngeUiState {
-    pub sub_tab: AngeSubTab,
     pub show_whisper_trades: bool,
     pub selected_slot: Option<String>,
     pub search_query: String,
@@ -152,7 +144,13 @@ fn sale_matches_query(sale: &AngeSale, query_low: &str) -> bool {
 }
 
 impl LedgerApp {
+    /// `ActiveTab::Ange` renders the live Market / Currency Exchange browser directly.
     pub(crate) fn render_ange_tab(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        self.render_market_exchange_body(window, cx)
+    }
+
+    /// `ActiveTab::Sales` renders the standalone Ange Sales History tab (plus optional Whisper Trades).
+    pub(crate) fn render_sales_tab(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let state_dir = self.state_dir.clone();
         let league = self.snap.league.clone();
         let ange_seq = self.snap.ange_seq;
@@ -160,199 +158,214 @@ impl LedgerApp {
             .ensure_ange_loaded(&state_dir, &league, ange_seq, false);
         self.ensure_trades_ready();
 
-        let sub_tab = self.ange_ui.sub_tab;
         let trades_count = self.trades_ui.count();
         if trades_count == 0 && self.ange_ui.show_whisper_trades {
             self.ange_ui.show_whisper_trades = false;
         }
-        let show_whispers = sub_tab == AngeSubTab::Sales && self.ange_ui.show_whisper_trades;
+        let show_whispers = self.ange_ui.show_whisper_trades;
         let ange_connected = self.snap.ange_connected;
         let ange_logging_in = self.snap.ange_logging_in;
         let ange_refreshing = self.snap.ange_refreshing;
         let overflow_open = self.ange_ui.overflow_open;
 
-        // Unified 44px mode + action bar
+        // Clean top bar for Sales History
+        let mut left_bar = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(self.icon_raw("Hinekora's Lock", 20.0))
+            .child(
+                div()
+                    .font_family("Georgia")
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(GOLD_HI))
+                    .child("Ange Sales History"),
+            );
+
+        if trades_count > 0 {
+            let active = show_whispers;
+            left_bar = left_bar.child(
+                div()
+                    .id("ange-whisper-toggle")
+                    .px(px(10.0))
+                    .py(px(4.5))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .bg(rgb(if active { GOLD_DARK } else { 0x16130f }))
+                    .border_color(rgb(if active { GOLD } else { BORDER }))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if active { GOLD_HI } else { TEXT_SOFT }))
+                    .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ange_ui.show_whisper_trades = !this.ange_ui.show_whisper_trades;
+                        this.ange_ui.overflow_open = false;
+                        cx.notify();
+                    }))
+                    .child(format!("Whisper Trades ({trades_count})")),
+            );
+        }
+
         let mut right_bar = div().flex().items_center().gap(px(8.0));
 
-        if sub_tab == AngeSubTab::Sales {
-            if trades_count > 0 {
-                let active = show_whispers;
-                right_bar = right_bar.child(
+        if ange_connected {
+            right_bar = right_bar
+                .child(
                     div()
-                        .id("ange-whisper-toggle")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .px(px(10.0))
-                        .py(px(4.5))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .border_1()
-                        .bg(rgb(if active { GOLD_DARK } else { 0x16130f }))
-                        .border_color(rgb(if active { GOLD } else { BORDER }))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if active { GOLD_HI } else { TEXT_SOFT }))
-                        .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ange_ui.show_whisper_trades = !this.ange_ui.show_whisper_trades;
-                            this.ange_ui.overflow_open = false;
-                            cx.notify();
-                        }))
-                        .child(format!("Whisper Trades ({trades_count})")),
-                );
-            }
-
-            if ange_connected {
-                right_bar = right_bar
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .rounded_full()
-                            .bg(rgb(0x122116))
-                            .border_1()
-                            .border_color(rgb(0x285a35))
-                            .child(div().size(px(7.0)).rounded_full().bg(rgb(GREEN)))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_SOFT))
-                                    .child("Connected"),
-                            ),
-                    )
-                    .child(
-                        poe_btn("ange-refresh-btn")
-                            .px(px(10.0))
-                            .py(px(4.5))
-                            .child(if ange_refreshing { "↻ …" } else { "↻" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.snap.ange_refreshing {
-                                    let _ = this
-                                        .cmd_tx
-                                        .send(WebCmd::RefreshAngeSales { force: true });
-                                    this.show_toast("Refreshing Ange sales…", GOLD);
-                                    cx.notify();
-                                }
-                            })),
-                    );
-            } else if ange_logging_in {
-                right_bar = right_bar.child(
-                    div()
-                        .px(px(9.0))
                         .py(px(4.0))
                         .rounded_full()
-                        .bg(rgb(0x241d10))
+                        .bg(rgb(0x122116))
                         .border_1()
-                        .border_color(rgb(0x664e22))
-                        .text_size(px(12.0))
-                        .text_color(rgb(AMBER))
-                        .child("Waiting for sign-in…"),
-                );
-            }
-
-            // Compact `⋯` overflow menu for Whisper log scan & CSV export
-            let all_trades_export = self.trades_ui.trades().to_vec();
-            let mut overflow_wrap = div().relative().child(
-                poe_btn("ange-overflow-btn")
-                    .px(px(9.0))
-                    .py(px(4.5))
-                    .child("⋯")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ange_ui.overflow_open = !this.ange_ui.overflow_open;
-                        cx.notify();
-                    })),
-            );
-            if overflow_open {
-                let scanning = self.snap.trades_scanning;
-                overflow_wrap = overflow_wrap.child(
-                    div()
-                        .id("ange-overflow-menu")
-                        .absolute()
-                        .top(px(34.0))
-                        .right(px(0.0))
-                        .w(px(188.0))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .p(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(rgb(0x16130f))
-                        .border_1()
-                        .border_color(rgb(BORDER_HI))
-                        .shadow(vec![BoxShadow {
-                            color: rgba(0x000000bb).into(),
-                            offset: point(px(0.0), px(8.0)),
-                            blur_radius: px(22.0),
-                            spread_radius: px(0.0),
-                        }])
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
+                        .border_color(rgb(0x285a35))
+                        .child(div().size(px(7.0)).rounded_full().bg(rgb(GREEN)))
                         .child(
                             div()
-                                .id("ange-ov-scan-client")
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .text_size(px(12.5))
-                                .text_color(rgb(TEXT))
-                                .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ange_ui.overflow_open = false;
-                                    if !this.snap.trades_scanning {
-                                        let _ = this.cmd_tx.send(WebCmd::ScanClientLogTrades);
-                                        this.show_toast("Scanning Client.txt for whisper trades…", GOLD);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(if scanning {
-                                    "Scanning Client.txt…"
-                                } else {
-                                    "Scan Client.txt"
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("ange-ov-export-csv")
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .text_size(px(12.5))
-                                .text_color(rgb(TEXT))
-                                .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ange_ui.overflow_open = false;
-                                    let dest = trades_export_csv_path(
-                                        &this.state_dir,
-                                        &this.snap.league,
-                                    );
-                                    match export_trades_csv(&dest, &all_trades_export) {
-                                        Ok(n) => {
-                                            this.show_toast(
-                                                format!("Exported {n} trades to CSV"),
-                                                GREEN,
-                                            );
-                                        }
-                                        Err(e) => {
-                                            this.show_toast(
-                                                format!("CSV export failed: {e}"),
-                                                RED_BRIGHT,
-                                            );
-                                        }
-                                    }
-                                    cx.notify();
-                                }))
-                                .child("Export Trades CSV"),
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(TEXT_SOFT))
+                                .child("Connected"),
                         ),
+                )
+                .child(
+                    poe_btn("ange-refresh-btn")
+                        .px(px(10.0))
+                        .py(px(4.5))
+                        .child(if ange_refreshing {
+                            "↻ Syncing…"
+                        } else {
+                            "↻ Refresh"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.snap.ange_refreshing {
+                                let _ = this
+                                    .cmd_tx
+                                    .send(WebCmd::RefreshAngeSales { force: true });
+                                this.show_toast("Refreshing Ange sales…", GOLD);
+                                cx.notify();
+                            }
+                        })),
                 );
-            }
-            right_bar = right_bar.child(overflow_wrap);
+        } else if ange_logging_in {
+            right_bar = right_bar.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .bg(rgb(0x241d10))
+                    .border_1()
+                    .border_color(rgb(0x664e22))
+                    .text_size(px(12.0))
+                    .text_color(rgb(AMBER))
+                    .child("Waiting for sign-in…"),
+            );
         }
+
+        // Compact `⋯` overflow menu for Whisper log scan & CSV export
+        let all_trades_export = self.trades_ui.trades().to_vec();
+        let mut overflow_wrap = div().relative().child(
+            poe_btn("ange-overflow-btn")
+                .px(px(9.0))
+                .py(px(4.5))
+                .child("⋯")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ange_ui.overflow_open = !this.ange_ui.overflow_open;
+                    cx.notify();
+                })),
+        );
+        if overflow_open {
+            let scanning = self.snap.trades_scanning;
+            overflow_wrap = overflow_wrap.child(
+                div()
+                    .id("ange-overflow-menu")
+                    .absolute()
+                    .top(px(34.0))
+                    .right(px(0.0))
+                    .w(px(192.0))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .p(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(0x16130f))
+                    .border_1()
+                    .border_color(rgb(BORDER_HI))
+                    .shadow(vec![BoxShadow {
+                        color: rgba(0x000000bb).into(),
+                        offset: point(px(0.0), px(8.0)),
+                        blur_radius: px(22.0),
+                        spread_radius: px(0.0),
+                    }])
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("ange-ov-scan-client")
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(rgb(TEXT))
+                            .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ange_ui.overflow_open = false;
+                                if !this.snap.trades_scanning {
+                                    let _ = this.cmd_tx.send(WebCmd::ScanClientLogTrades);
+                                    this.show_toast("Scanning Client.txt for whisper trades…", GOLD);
+                                }
+                                cx.notify();
+                            }))
+                            .child(if scanning {
+                                "Scanning Client.txt…"
+                            } else {
+                                "Scan Client.txt"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("ange-ov-export-csv")
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(12.5))
+                            .text_color(rgb(TEXT))
+                            .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ange_ui.overflow_open = false;
+                                let dest = trades_export_csv_path(
+                                    &this.state_dir,
+                                    &this.snap.league,
+                                );
+                                match export_trades_csv(&dest, &all_trades_export) {
+                                    Ok(n) => {
+                                        this.show_toast(
+                                            format!("Exported {n} trades to CSV"),
+                                            GREEN,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        this.show_toast(
+                                            format!("CSV export failed: {e}"),
+                                            RED_BRIGHT,
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            }))
+                            .child("Export Trades CSV"),
+                    ),
+            );
+        }
+        right_bar = right_bar.child(overflow_wrap);
 
         let top_bar = div()
             .w_full()
@@ -366,36 +379,10 @@ impl LedgerApp {
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .child(
-                poe_seg()
-                    .child(
-                        seg_btn(
-                            "ange-mode-exchange",
-                            "Exchange",
-                            sub_tab == AngeSubTab::Exchange,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ange_ui.sub_tab = AngeSubTab::Exchange;
-                            this.ange_ui.overflow_open = false;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        seg_btn("ange-mode-sales", "Sales", sub_tab == AngeSubTab::Sales).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.ange_ui.sub_tab = AngeSubTab::Sales;
-                                this.ange_ui.show_whisper_trades = false;
-                                this.ange_ui.overflow_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            )
+            .child(left_bar)
             .child(right_bar);
 
-        let body = if sub_tab == AngeSubTab::Exchange {
-            self.render_market_exchange_body(window, cx)
-        } else if show_whispers {
+        let body = if show_whispers {
             self.render_trades_view(window, cx)
         } else {
             self.render_ange_sales_body(window, cx)
@@ -493,7 +480,7 @@ impl LedgerApp {
 
         let summary = summarize_ange_sales_local(&snap.sales);
 
-        // 1. 3 Clean KPI Cards: Today | Last 24 Hours | Last 100 Sales
+        // 1. 3 Clean KPI Cards: Today | Last 24 Hours | Last 100 Sales (with Divine Orb icons)
         let kpi_strip = div()
             .grid()
             .grid_cols(3)
@@ -501,21 +488,21 @@ impl LedgerApp {
             .child(ange_kpi_card(
                 "Today",
                 &fmt_ange_div(summary.today_div),
-                &format!(
-                    "{} sold",
-                    summary.today_count
-                ),
+                self.div_icon(20.0),
+                &format!("{} sold", summary.today_count),
                 GREEN,
             ))
             .child(ange_kpi_card(
                 "Last 24 Hours",
                 &fmt_ange_div(summary.h24_div),
+                self.div_icon(20.0),
                 &format!("{} sold", summary.h24_count),
                 GOLD_HI,
             ))
             .child(ange_kpi_card(
                 "Last 100 Sales",
                 &fmt_ange_div(summary.total_div),
+                self.div_icon(20.0),
                 &format!("{} sold", summary.total_count),
                 GOLD,
             ));
@@ -628,22 +615,22 @@ impl LedgerApp {
         let table_header = div()
             .w_full()
             .px(px(14.0))
-            .py(px(8.0))
+            .py(px(9.0))
             .bg(rgb(RECESS_BG))
             .border_b_1()
             .border_color(rgb(BORDER))
             .flex()
             .items_center()
             .gap(px(12.0))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(MUTED))
-            .child(div().w(px(128.0)).flex_shrink_0().child("Time"))
+            .child(div().w(px(136.0)).flex_shrink_0().child("Time"))
             .child(div().flex_1().min_w_0().child("Item"))
-            .child(div().w(px(110.0)).flex_shrink_0().child("Slot"))
+            .child(div().w(px(116.0)).flex_shrink_0().child("Slot"))
             .child(
                 div()
-                    .w(px(104.0))
+                    .w(px(124.0))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -652,7 +639,7 @@ impl LedgerApp {
             .child(
                 div()
                     .id("ange-toggle-all-details")
-                    .w(px(76.0))
+                    .w(px(80.0))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -680,7 +667,7 @@ impl LedgerApp {
                 div()
                     .py(px(28.0))
                     .px(px(16.0))
-                    .text_size(px(13.0))
+                    .text_size(px(13.5))
                     .text_color(rgb(MUTED))
                     .child("No sales match the current filter."),
             );
@@ -688,7 +675,7 @@ impl LedgerApp {
             for (idx, sale) in filtered_sales.iter().enumerate() {
                 let expanded = self.ange_ui.expand_all_details
                     || self.ange_ui.expanded_sale_ids.contains(&sale.id);
-                rows_col = rows_col.child(render_ange_sale_row(idx, sale, expanded, cx));
+                rows_col = rows_col.child(self.render_ange_sale_row(idx, sale, expanded, cx));
             }
         }
 
@@ -866,18 +853,236 @@ impl LedgerApp {
                 }),
         )
     }
+    fn render_ange_sale_row(
+        &self,
+        idx: usize,
+        sale: &AngeSale,
+        expanded: bool,
+        cx: &mut Context<LedgerApp>,
+    ) -> Div {
+        let time_str = format_ange_sale_time(&sale.time_utc);
+        let title = if !sale.item_name.trim().is_empty() {
+            sale.item_name.clone()
+        } else {
+            sale.base_type.clone()
+        };
+        let sub_base = if !sale.item_name.trim().is_empty()
+            && !sale.base_type.trim().is_empty()
+            && !sale.item_name.eq_ignore_ascii_case(&sale.base_type)
+        {
+            if sale.ilvl > 0 {
+                format!("{} · i{}", sale.base_type, sale.ilvl)
+            } else {
+                sale.base_type.clone()
+            }
+        } else if sale.ilvl > 0 {
+            format!("i{}", sale.ilvl)
+        } else {
+            String::new()
+        };
+
+        let price_col = if sale.price_div >= 5.0 {
+            GOLD_HI
+        } else if sale.price_div >= 1.0 {
+            GREEN
+        } else {
+            TEXT_SOFT
+        };
+        let price_sub = if sale.price_currency.eq_ignore_ascii_case("divine") || sale.price_div <= 0.0
+        {
+            String::new()
+        } else {
+            format!("({:.2}d)", sale.price_div)
+        };
+        let price_icon = self
+            .currency_icon_for_label(&sale.price_currency, 16.0)
+            .or_else(|| self.currency_icon_for_label(&sale.price_label, 16.0));
+
+        let row_bg = if idx.is_multiple_of(2) {
+            0x14110d
+        } else {
+            0x110e0b
+        };
+        let sale_id = sale.id.clone();
+        let has_mods = !sale.mods.is_empty();
+
+        let mut wrapper = div()
+            .w_full()
+            .bg(rgb(row_bg))
+            .border_b_1()
+            .border_color(rgba(0x32291e66))
+            .flex()
+            .flex_col();
+
+        wrapper = wrapper.child(
+            div()
+                .id(("ange-sale-row", idx))
+                .w_full()
+                .px(px(14.0))
+                .py(px(9.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0xc8aa6e0c)))
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.ange_ui.expanded_sale_ids.remove(&sale_id) {
+                        this.ange_ui.expanded_sale_ids.insert(sale_id.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(136.0))
+                        .flex_shrink_0()
+                        .font_family("Consolas")
+                        .text_size(px(12.5))
+                        .text_color(rgb(MUTED))
+                        .truncate()
+                        .child(time_str),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .font_family("Georgia")
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(GOLD_HI))
+                                .truncate()
+                                .child(title),
+                        )
+                        .when(!sub_base.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(MUTED))
+                                    .truncate()
+                                    .child(sub_base),
+                            )
+                        }),
+                )
+                .child(
+                    div().w(px(116.0)).flex_shrink_0().child(
+                        div()
+                            .px(px(8.5))
+                            .py(px(2.5))
+                            .rounded_full()
+                            .bg(rgb(0x131c24))
+                            .border_1()
+                            .border_color(rgb(0x29445c))
+                            .text_size(px(12.0))
+                            .text_color(rgb(BLUE))
+                            .truncate()
+                            .child(SharedString::from(if sale.slot_label.is_empty() {
+                                "Other".to_string()
+                            } else {
+                                sale.slot_label.clone()
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(124.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .font_family("Consolas")
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(price_col))
+                                        .child(sale.price_label.clone()),
+                                )
+                                .when_some(price_icon, |d, icon| d.child(icon)),
+                        )
+                        .when(!price_sub.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(DIM))
+                                    .child(price_sub),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(80.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.0))
+                        .text_color(rgb(if has_mods { MUTED } else { DIM }))
+                        .child(if !has_mods {
+                            "—"
+                        } else if expanded {
+                            "Hide ▾"
+                        } else {
+                            "Mods ▸"
+                        }),
+                ),
+        );
+
+        if expanded && has_mods {
+            wrapper = wrapper.child(
+                div()
+                    .w_full()
+                    .px(px(24.0))
+                    .py(px(8.0))
+                    .bg(rgb(RECESS_BG))
+                    .border_t_1()
+                    .border_color(rgba(0x32291e55))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .children(sale.mods.iter().map(|m| {
+                        div()
+                            .px(px(8.5))
+                            .py(px(3.5))
+                            .rounded(px(4.0))
+                            .bg(rgb(0x16141a))
+                            .border_1()
+                            .border_color(rgb(0x2e2620))
+                            .text_size(px(12.5))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(m.clone())
+                    })),
+            );
+        }
+
+        wrapper
+    }
 }
 
-fn ange_kpi_card(title: &str, headline: &str, sub: &str, accent: u32) -> Div {
+fn ange_kpi_card(
+    title: &str,
+    headline: &str,
+    icon: AnyElement,
+    sub: &str,
+    accent: u32,
+) -> Div {
     poe_card()
         .py(px(13.0))
         .px(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(3.0))
+        .gap(px(4.0))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(MUTED))
                 .child(title.to_string()),
@@ -885,224 +1090,30 @@ fn ange_kpi_card(title: &str, headline: &str, sub: &str, accent: u32) -> Div {
         .child(
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(10.0))
+                .items_center()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .font_family("Georgia")
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(accent))
-                        .child(headline.to_string()),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .font_family("Georgia")
+                                .text_size(px(24.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(accent))
+                                .child(headline.to_string()),
+                        )
+                        .child(icon),
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(rgb(TEXT_SOFT))
                         .child(sub.to_string()),
                 ),
         )
-}
-
-fn render_ange_sale_row(
-    idx: usize,
-    sale: &AngeSale,
-    expanded: bool,
-    cx: &mut Context<LedgerApp>,
-) -> Div {
-    let time_str = format_ange_sale_time(&sale.time_utc);
-    let title = if !sale.item_name.trim().is_empty() {
-        sale.item_name.clone()
-    } else {
-        sale.base_type.clone()
-    };
-    let sub_base = if !sale.item_name.trim().is_empty()
-        && !sale.base_type.trim().is_empty()
-        && !sale.item_name.eq_ignore_ascii_case(&sale.base_type)
-    {
-        if sale.ilvl > 0 {
-            format!("{} · i{}", sale.base_type, sale.ilvl)
-        } else {
-            sale.base_type.clone()
-        }
-    } else if sale.ilvl > 0 {
-        format!("i{}", sale.ilvl)
-    } else {
-        String::new()
-    };
-
-    let price_col = if sale.price_div >= 5.0 {
-        GOLD_HI
-    } else if sale.price_div >= 1.0 {
-        GREEN
-    } else {
-        TEXT_SOFT
-    };
-    let price_sub = if sale.price_currency.eq_ignore_ascii_case("divine") || sale.price_div <= 0.0 {
-        String::new()
-    } else {
-        format!("({:.2}d)", sale.price_div)
-    };
-
-    let row_bg = if idx.is_multiple_of(2) {
-        0x14110d
-    } else {
-        0x110e0b
-    };
-    let sale_id = sale.id.clone();
-    let has_mods = !sale.mods.is_empty();
-
-    let mut wrapper = div()
-        .w_full()
-        .bg(rgb(row_bg))
-        .border_b_1()
-        .border_color(rgba(0x32291e66))
-        .flex()
-        .flex_col();
-
-    wrapper = wrapper.child(
-        div()
-            .id(("ange-sale-row", idx))
-            .w_full()
-            .px(px(14.0))
-            .py(px(9.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(0xc8aa6e0c)))
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.ange_ui.expanded_sale_ids.remove(&sale_id) {
-                    this.ange_ui.expanded_sale_ids.insert(sale_id.clone());
-                }
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .w(px(128.0))
-                    .flex_shrink_0()
-                    .font_family("Consolas")
-                    .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(time_str),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.5))
-                    .child(
-                        div()
-                            .font_family("Georgia")
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(GOLD_HI))
-                            .truncate()
-                            .child(title),
-                    )
-                    .when(!sub_base.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(MUTED))
-                                .truncate()
-                                .child(sub_base),
-                        )
-                    }),
-            )
-            .child(
-                div().w(px(110.0)).flex_shrink_0().child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(2.5))
-                        .rounded_full()
-                        .bg(rgb(0x131c24))
-                        .border_1()
-                        .border_color(rgb(0x29445c))
-                        .text_size(px(11.5))
-                        .text_color(rgb(BLUE))
-                        .truncate()
-                        .child(SharedString::from(if sale.slot_label.is_empty() {
-                            "Other".to_string()
-                        } else {
-                            sale.slot_label.clone()
-                        })),
-                ),
-            )
-            .child(
-                div()
-                    .w(px(104.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .child(
-                        div()
-                            .font_family("Consolas")
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(price_col))
-                            .child(sale.price_label.clone()),
-                    )
-                    .when(!price_sub.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .font_family("Consolas")
-                                .text_size(px(11.0))
-                                .text_color(rgb(DIM))
-                                .child(price_sub),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(76.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(11.5))
-                    .text_color(rgb(if has_mods { MUTED } else { DIM }))
-                    .child(if !has_mods {
-                        "—"
-                    } else if expanded {
-                        "Hide ▾"
-                    } else {
-                        "Mods ▸"
-                    }),
-            ),
-    );
-
-    if expanded && has_mods {
-        wrapper = wrapper.child(
-            div()
-                .w_full()
-                .px(px(24.0))
-                .py(px(8.0))
-                .bg(rgb(RECESS_BG))
-                .border_t_1()
-                .border_color(rgba(0x32291e55))
-                .flex()
-                .flex_wrap()
-                .gap(px(8.0))
-                .children(sale.mods.iter().map(|m| {
-                    div()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .bg(rgb(0x16141a))
-                        .border_1()
-                        .border_color(rgb(0x2e2620))
-                        .text_size(px(12.0))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child(m.clone())
-                })),
-        );
-    }
-
-    wrapper
 }
 
 #[allow(dead_code)]
@@ -1157,7 +1168,10 @@ mod tests {
     }
 
     #[test]
-    fn ange_defaults_to_exchange_sub_tab() {
-        assert_eq!(AngeUiState::default().sub_tab, AngeSubTab::Exchange);
+    fn ange_sales_ui_state_defaults_cleanly() {
+        let state = AngeUiState::default();
+        assert!(!state.show_whisper_trades);
+        assert!(state.selected_slot.is_none());
+        assert!(state.search_query.is_empty());
     }
 }

@@ -738,10 +738,23 @@ impl OverlayEngine {
                     {
                         let count = slot.stack_count.unwrap_or(1);
                         let stack_div = price.divine * count as f64;
-                        let min_div = self.settings.floor_value.max(0.01);
-                        if stack_div + 1e-9 < min_div {
+                        let min_div = self.settings.floor_value.max(0.0);
+                        if stack_div <= 0.0 || (min_div > 0.0 && stack_div + 1e-9 < min_div) {
                             continue;
                         }
+                        let (label_text, show_div_icon) = if stack_div >= 0.01 {
+                            (fmt_compact_num(stack_div), true)
+                        } else {
+                            let stack_chaos = price.chaos * count as f64;
+                            let stack_ex = price.exalted * count as f64;
+                            if stack_chaos >= 0.1 {
+                                (format!("{stack_chaos:.1}c"), false)
+                            } else if stack_ex >= 0.1 {
+                                (format!("{stack_ex:.1}ex"), false)
+                            } else {
+                                ("<.01".to_string(), true)
+                            }
+                        };
                         let unit_hint = if count > 1
                             && price.divine >= self.settings.theme.unit_hint_min_div
                         {
@@ -754,13 +767,13 @@ impl OverlayEngine {
                             tier_idx == 0 && self.settings.theme.effective_tiers().len() > 1;
                         labels.push(HudLabel {
                             bounds: slot.bounds,
-                            text: fmt_compact_num(stack_div),
+                            text: label_text,
                             tier: self.settings.theme.classify(stack_div),
                             mark: None,
                             caption: Some(name.clone()),
                             highlight: false,
                             unit_hint,
-                            show_div_icon: true,
+                            show_div_icon,
                             color: Some(style.color),
                             font_size: Some(style.size),
                             dim: is_dim,

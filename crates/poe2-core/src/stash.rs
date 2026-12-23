@@ -34,6 +34,11 @@ const SLOT_INSET: i32 = 5;
 const RING: usize = 6;
 const MINIMUM_BLUE: f64 = 0.05;
 const MINIMUM_BRIGHT: u8 = 130;
+/// Solid item-ground fallback for dark icons (e.g. Collarbones, Gnawed Rib, Wolf/Stag Idols):
+/// empty stash frames max out at `blue <= 0.30` and `bright <= 68`, whereas occupied dark items
+/// fill >65% of the perimeter ring with blue item ground and reach `bright >= 100`.
+const DARK_ITEM_BLUE: f64 = 0.45;
+const DARK_ITEM_BRIGHT: u8 = 85;
 const BRIGHT_PERCENTILE_SHARE: usize = 20;
 const EVIDENCE_SHARE: f64 = 0.30;
 const LABEL_PARTS: usize = 3;
@@ -494,7 +499,8 @@ impl StashTabReader {
             let crop = bgr.crop(inner);
             let (blue_share, ground_bright) = ring_stats(&crop, None);
             let bright = bright_percentile(&crop);
-            let present = blue_share >= MINIMUM_BLUE && bright >= MINIMUM_BRIGHT;
+            let present = (blue_share >= MINIMUM_BLUE && bright >= MINIMUM_BRIGHT)
+                || (blue_share >= DARK_ITEM_BLUE && bright >= DARK_ITEM_BRIGHT);
             if present && ground_bright > 0.0 {
                 present_grounds.push(ground_bright);
             }
@@ -856,6 +862,13 @@ impl StashIdentifier {
     }
 
     fn ensure_art_batch(&mut self, names: &[String], sizes: &[usize]) {
+        // Evict BEFORE computing `missing` so candidates that were already cached before the
+        // clear are rebuilt rather than silently missing from `art_cache` (which caused free
+        // slot #8+ to score -1.0 for previously seen items like Sanguine Iron!).
+        let needed = names.len().saturating_mul(sizes.len());
+        if self.art_cache.len() + needed > 512 {
+            self.art_cache.clear();
+        }
         let missing: Vec<(String, usize, PathBuf)> = names
             .iter()
             .flat_map(|n| sizes.iter().map(move |&sz| (n, sz)))
@@ -864,9 +877,6 @@ impl StashIdentifier {
             .collect();
         if missing.is_empty() {
             return;
-        }
-        if self.art_cache.len() + missing.len() > 256 {
-            self.art_cache.clear();
         }
         let built: Vec<((String, usize), PreparedArt)> = missing
             .into_par_iter()

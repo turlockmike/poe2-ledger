@@ -26,10 +26,44 @@ use poe2_core::state::{HudTier, PricedItemCount};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-const COL_TAB_W: f32 = 132.0;
-const COL_QTY_W: f32 = 76.0;
-const COL_TOTAL_W: f32 = 138.0;
+const COL_TAB_W: f32 = 152.0;
+const COL_QTY_W: f32 = 80.0;
+const COL_TOTAL_W: f32 = 142.0;
 const COL_MUTE_W: f32 = 38.0;
+
+/// Representative PoE2 `.webp` icon name for every stash tab in the Tab Breakdown sidebar.
+pub(crate) fn stash_tab_icon_name(tab_name: &str) -> &'static str {
+    let low = tab_name.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "orbs" | "currency" => "Divine Orb",
+        "essence" | "essences" => "Essence of Horror",
+        "delirium" => "Concentrated Liquid Isolation",
+        "breach" => "Reaver Catalyst",
+        "ritual" | "omens" => "Omen of Whittling",
+        "abyss" => "Ancient Rib",
+        "expedition" => "Void Flux",
+        "tablets" => "Ancient Crisis Fragment",
+        "socketable runen 2" | "socketable runes 2" => "Astrid's Creativity",
+        "socketable runen" | "socketable runes" => "Greater Iron Rune",
+        "socketable soul cores" => "Soul Core of Tacati",
+        "socketable idole" | "socketable idols" => "Idol of Sirrius",
+        "socketable 5" => "Ulaman's Gaze",
+        _ if low.contains("runen 2") || low.contains("runes 2") => "Astrid's Creativity",
+        _ if low.contains("rune") => "Greater Iron Rune",
+        _ if low.contains("soul") => "Soul Core of Tacati",
+        _ if low.contains("idol") => "Idol of Sirrius",
+        _ if low.contains("essence") => "Essence of Horror",
+        _ if low.contains("delirium") => "Concentrated Liquid Isolation",
+        _ if low.contains("breach") => "Reaver Catalyst",
+        _ if low.contains("ritual") || low.contains("omen") => "Omen of Whittling",
+        _ if low.contains("abyss") => "Ancient Rib",
+        _ if low.contains("expedition") => "Void Flux",
+        _ if low.contains("tablet") || low.contains("fragment") => "Ancient Crisis Fragment",
+        _ if low.contains("forgemark") || low.contains("hide") => "Undying Hide",
+        _ if low.contains("gem") => "Uncut Skill Gem (Level 20)",
+        _ => "Chaos Orb",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StashSortCol {
@@ -166,12 +200,12 @@ impl LedgerApp {
                                     .child(
                                         div()
                                             .font_family("Georgia")
-                                            .text_size(px(23.0))
+                                            .text_size(px(24.0))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(TEXT))
                                             .child(format!("{} div", fmt_div(current_total))),
                                     )
-                                    .child(self.div_icon(20.0)),
+                                    .child(self.div_icon(22.0)),
                             )
                             .when_some(delta_div, |d, dv| {
                                 let (arrow, col) = if dv > 0.005 {
@@ -183,7 +217,7 @@ impl LedgerApp {
                                 };
                                 d.child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(px(13.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(col))
                                         .child(format!(
@@ -256,7 +290,7 @@ impl LedgerApp {
         let all_selected = self.selected_tab_filter.is_none();
 
         let mut list = poe_card()
-            .w(px(220.0))
+            .w(px(242.0))
             .flex_shrink_0()
             .p(px(10.0))
             .flex()
@@ -266,7 +300,7 @@ impl LedgerApp {
                 div()
                     .px(px(8.0))
                     .py(px(4.0))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
                     .child("Tabs"),
@@ -292,18 +326,32 @@ impl LedgerApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if all_selected { GOLD_HI } else { TEXT }))
-                            .child("All Tabs"),
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(self.icon_raw("Mirror of Kalandra", 20.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if all_selected { GOLD_HI } else { TEXT }))
+                                    .child("All Tabs"),
+                            ),
                     )
                     .child(
                         div()
-                            .font_family("Consolas")
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(GOLD_HI))
-                            .child(format!("{}d", fmt_div(grand_total))),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .font_family("Consolas")
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(GOLD_HI))
+                                    .child(format!("{}d", fmt_div(grand_total))),
+                            )
+                            .child(self.div_icon(14.0)),
                     ),
             );
 
@@ -329,7 +377,7 @@ impl LedgerApp {
                     .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(4.5))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_tab_filter =
                             if this.selected_tab_filter.as_deref() == Some(name_click.as_str()) {
@@ -351,17 +399,11 @@ impl LedgerApp {
                                     .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(7.0))
+                                    .child(self.icon_raw(stash_tab_icon_name(tab_name), 20.0))
                                     .child(
                                         div()
-                                            .size(px(7.5))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(rgb(*col)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(13.0))
                                             .font_weight(if is_sel {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -375,11 +417,18 @@ impl LedgerApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .font_family("Consolas")
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if is_sel { GOLD_HI } else { TEXT }))
-                                    .child(format!("{}d", fmt_div(*val))),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.5))
+                                    .child(
+                                        div()
+                                            .font_family("Consolas")
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if is_sel { GOLD_HI } else { TEXT }))
+                                            .child(format!("{}d", fmt_div(*val))),
+                                    )
+                                    .child(self.div_icon(13.5)),
                             ),
                     )
                     .child(
@@ -826,7 +875,7 @@ impl LedgerApp {
             .flex()
             .items_center()
             .gap(px(10.0))
-            // Col 1: Item
+            // Col 1: Item (26x26 crisp PoE2 icon inside 32px frame + 13.5px readable name)
             .child(
                 div()
                     .flex_1()
@@ -834,17 +883,17 @@ impl LedgerApp {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(self.icon_framed(&item.name, 30.0))
+                    .child(self.icon_framed(&item.name, 32.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(TEXT))
                             .truncate()
                             .child(item.name.clone()),
                     ),
             )
-            // Col 2: Tab
+            // Col 2: Tab (with representative 16px PoE2 icon + color indicator dot)
             .child(
                 div()
                     .w(px(COL_TAB_W))
@@ -852,9 +901,10 @@ impl LedgerApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
+                    .child(self.icon_raw(stash_tab_icon_name(tab_kind), 16.0))
                     .child(
                         div()
-                            .size(px(7.5))
+                            .size(px(6.0))
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgb(tab_color)),
@@ -875,11 +925,11 @@ impl LedgerApp {
                     .flex()
                     .justify_end()
                     .font_family("Consolas")
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .text_color(rgb(TEXT_SOFT))
                     .child(fmt_qty(item.count)),
             )
-            // Col 4: Total (with subtle unit price)
+            // Col 4: Total (with Divine Orb icon & readable 12px unit price)
             .child(
                 div()
                     .w(px(COL_TOTAL_W))
@@ -891,23 +941,23 @@ impl LedgerApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(4.5))
                             .child(
                                 div()
                                     .font_family("Consolas")
-                                    .text_size(px(13.0))
+                                    .text_size(px(13.5))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(tier_color))
                                     .child(fmt_div(item.total_div)),
                             )
-                            .child(self.div_icon(14.5)),
+                            .child(self.div_icon(15.0)),
                     )
                     .when(show_unit, |d| {
                         d.child(
                             div()
                                 .font_family("Consolas")
-                                .text_size(px(10.5))
-                                .text_color(rgb(DIM))
+                                .text_size(px(12.0))
+                                .text_color(rgb(MUTED))
                                 .child(format!("{}d ea", fmt_div(item.unit_div))),
                         )
                     }),
@@ -989,4 +1039,26 @@ pub(crate) fn build_spline_points_and_ticks(
         .collect();
     let x_ticks = build_uniform_x_ticks(t0, t1, fmt, 5);
     (pts, x_ticks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stash_tab_icons_map_all_known_poe2_tabs() {
+        assert_eq!(stash_tab_icon_name("Orbs"), "Divine Orb");
+        assert_eq!(stash_tab_icon_name("Essence"), "Essence of Horror");
+        assert_eq!(stash_tab_icon_name("Delirium"), "Concentrated Liquid Isolation");
+        assert_eq!(stash_tab_icon_name("Breach"), "Reaver Catalyst");
+        assert_eq!(stash_tab_icon_name("Ritual"), "Omen of Whittling");
+        assert_eq!(stash_tab_icon_name("Abyss"), "Ancient Rib");
+        assert_eq!(stash_tab_icon_name("Expedition"), "Void Flux");
+        assert_eq!(stash_tab_icon_name("Tablets"), "Ancient Crisis Fragment");
+        assert_eq!(stash_tab_icon_name("Socketable Runen"), "Greater Iron Rune");
+        assert_eq!(stash_tab_icon_name("Socketable Runen 2"), "Astrid's Creativity");
+        assert_eq!(stash_tab_icon_name("Socketable Soul Cores"), "Soul Core of Tacati");
+        assert_eq!(stash_tab_icon_name("Socketable Idole"), "Idol of Sirrius");
+        assert_eq!(stash_tab_icon_name("Socketable 5"), "Ulaman's Gaze");
+    }
 }

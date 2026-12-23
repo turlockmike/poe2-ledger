@@ -2006,7 +2006,7 @@ fn render_recent_strip(
                 .gap(px(7.0))
                 .child(
                     div()
-                        .max_w(px(160.0))
+                        .max_w(px(210.0))
                         .truncate()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)

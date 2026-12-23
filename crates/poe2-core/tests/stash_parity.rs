@@ -104,13 +104,23 @@ fn free_slot_identifier_recognizes_sanguar_forgemarks_and_perfect_runes_amidst_c
         .map(|i| i.name_en.clone())
         .collect();
 
-    for target in [
+    for (slot_idx, target) in [
+        "Bloodvial of Sevira",
+        "Bloodvial of Eldra",
+        "Bloodvial of Komaki",
+        "Vermilion Gold",
+        "Raw Bloodstone",
+        "Scarlet Hide",
         "Sanguar Oil",
         "Sanguar Resin",
         "Sanguar Thread",
+        "Sanguine Iron",
         "Perfect Iron Rune",
         "Undying Hide",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let item = catalog
             .items
             .iter()
@@ -132,7 +142,7 @@ fn free_slot_identifier_recognizes_sanguar_forgemarks_and_perfect_runes_amidst_c
         }
 
         let slot = StashSlot {
-            index: 37,
+            index: 37 + slot_idx,
             name: None,
             bounds: PixelBox::new(10, 10, 70, 70),
             present: true,
@@ -148,8 +158,111 @@ fn free_slot_identifier_recognizes_sanguar_forgemarks_and_perfect_runes_amidst_c
         assert_eq!(
             got.as_deref(),
             Some(target),
-            "expected free-slot StashIdentifier to identify {target}, got {got:?}"
+            "expected free-slot StashIdentifier to identify {target} at slot {}, got {got:?}",
+            37 + slot_idx
         );
+    }
+}
+
+#[test]
+fn verify_captured_diag_stash_scans_when_env_set() {
+    let Ok(dir_env) = std::env::var("POE2_DIAG_SCANS_DIR") else {
+        return;
+    };
+    let dir = Path::new(dir_env.trim());
+    if !dir.is_dir() {
+        return;
+    }
+    let data = repo_data_dir();
+    let reader = StashTabReader::load(data.join("ui")).expect("load reader");
+    let catalog = Catalog::load(data.join("catalog/catalog.json")).expect("load catalog");
+    let mut id = poe2_core::stash::StashIdentifier::new(&catalog, data.join("catalog"));
+    let pool: Vec<String> = catalog
+        .items
+        .iter()
+        .filter(|i| i.kind == "currency")
+        .map(|i| i.name_en.clone())
+        .collect();
+
+    for entry in std::fs::read_dir(dir).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("png") {
+            continue;
+        }
+        let img = imread_bgr(&path).expect("read png");
+        let win = reader.locate(&img).unwrap_or_else(|| panic!("failed to locate {:?}", path));
+        let mut slots = reader.read(&img, &win);
+        let mut unid = 0usize;
+        for s in &mut slots {
+            if !s.present {
+                continue;
+            }
+            if s.name.is_none() || s.alternatives.is_some() {
+                s.name = id.verify_or_identify(&img, &win.kind, s, &pool);
+                if s.name.is_none() {
+                    unid += 1;
+                    // Print top-5 single-item scores for debugging any unidentified free slot
+                    let mut top: Vec<(String, f64)> = [
+                        "Sanguine Iron",
+                        "Sovereign Iron",
+                        "Crimson Iron",
+                        "Sanguar Resin",
+                        "Sanguar Oil",
+                        "Sanguar Thread",
+                        "Raw Bloodstone",
+                        "Incurable Hide",
+                        "Undying Hide",
+                        "Ulaman's Gaze",
+                    ]
+                    .iter()
+                    .map(|&n| (n.to_string(), id.score(&img, s.bounds, n)))
+                    .collect();
+                    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    println!(
+                        "  UNID slot {} in {} (blue={:.3} bright={}): top={:?}",
+                        s.index,
+                        win.kind,
+                        s.blue,
+                        s.bright,
+                        &top[..5]
+                    );
+                }
+            }
+        }
+        let present = slots.iter().filter(|s| s.present).count();
+        println!(
+            "{:26} | present={:2} unid={}",
+            win.kind, present, unid
+        );
+        if win.kind == "Orbs" {
+            let gb = &slots[27];
+            println!("  Orbs Glassblower's Bauble: present={} count={:?}", gb.present, gb.stack_count);
+            let s44 = &slots[44];
+            println!("  Orbs slot[44]: present={} name={:?} count={:?}", s44.present, s44.name, s44.stack_count);
+        }
+        if win.kind == "Expedition" {
+            for (i, s) in slots.iter().enumerate().take(5) {
+                println!("  Expedition top[{}]: present={} name={:?} count={:?}", i, s.present, s.name, s.stack_count);
+            }
+        }
+        if win.kind == "Abyss" {
+            for i in [5, 6, 9] {
+                let s = &slots[i];
+                println!("  Abyss slot[{}]: present={} name={:?} count={:?}", i, s.present, s.name, s.stack_count);
+            }
+        }
+        if win.kind == "Socketable Idole" {
+            for i in [4, 8] {
+                let s = &slots[i];
+                println!("  Idole slot[{}]: present={} name={:?} count={:?}", i, s.present, s.name, s.stack_count);
+            }
+        }
+        if win.kind == "Essence" {
+            for i in [15, 19, 47, 51, 59, 63, 67, 75] {
+                let s = &slots[i];
+                println!("  Essence slot[{}]: {} count={:?}", i, s.name.as_deref().unwrap_or("?"), s.stack_count);
+            }
+        }
     }
 }
 

@@ -9,7 +9,7 @@
 
 use crate::gpui_app::{
     AMBER, BORDER, BORDER_HI, CARD_2, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, LedgerApp, MUTED,
-    RECESS_BG, TEXT, TEXT_SOFT, col_sort_btn, poe_btn, poe_card, poe_seg, seg_btn, status_pill,
+    RECESS_BG, TEXT, TEXT_SOFT, col_sort_btn, poe_btn, poe_card, poe_seg, status_pill,
 };
 use crate::theme_presets::fmt_relative_age;
 use chrono::Local;
@@ -24,6 +24,7 @@ use poe2_core::market_browser::{
     format_volume_compact, load_market_favorites, save_market_favorites,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const RED_BRIGHT: u32 = 0xff5e57;
 const ROW_BG: u32 = 0x13110e;
@@ -39,6 +40,11 @@ const DEFAULT_ROW_LIMIT: usize = 150;
 #[derive(Debug)]
 pub struct MarketUiState {
     pub active_category: MarketCategory,
+    /// When `true`, displays all 15 `EXCHANGE_CATEGORIES` unified in one sorted list.
+    pub show_all_exchange: bool,
+    /// When `true` (default), typing a search query in any Exchange category searches across
+    /// all 15 `EXCHANGE_CATEGORIES` simultaneously.
+    pub search_all_currencies: bool,
     pub unit: MarketPriceUnit,
     pub sort_col: MarketSort,
     pub sort_asc: bool,
@@ -47,16 +53,20 @@ pub struct MarketUiState {
     pub snapshots: HashMap<MarketCategory, MarketCatalogSnapshot>,
     pub favorites: HashSet<String>,
     pub loading_category: Option<MarketCategory>,
+    pub warming_all_exchange: bool,
     pub last_error: Option<String>,
     pub show_all_rows: bool,
-    pub show_more_categories: bool,
+    pub show_uniques_section: bool,
     fetch_gen: u64,
+    warm_gen: u64,
 }
 
 impl Default for MarketUiState {
     fn default() -> Self {
         Self {
             active_category: MarketCategory::Currency,
+            show_all_exchange: false,
+            search_all_currencies: true,
             unit: MarketPriceUnit::All,
             sort_col: MarketSort::Price,
             sort_asc: false,
@@ -65,12 +75,105 @@ impl Default for MarketUiState {
             snapshots: HashMap::new(),
             favorites: HashSet::new(),
             loading_category: None,
+            warming_all_exchange: false,
             last_error: None,
             show_all_rows: false,
-            show_more_categories: false,
+            show_uniques_section: false,
             fetch_gen: 0,
+            warm_gen: 0,
         }
     }
+}
+
+/// Representative PoE2 `.webp` icon name for every Market category in the Ange sidebar.
+pub(crate) fn market_category_icon_name(cat: MarketCategory) -> &'static str {
+    match cat {
+        MarketCategory::Favorites => "Divine Orb",
+        MarketCategory::Currency => "Divine Orb",
+        MarketCategory::Essences => "Essence of Horror",
+        MarketCategory::Delirium => "Concentrated Liquid Isolation",
+        MarketCategory::Breach => "Reaver Catalyst",
+        MarketCategory::Abyss => "Ancient Rib",
+        MarketCategory::Fragments => "Ancient Crisis Fragment",
+        MarketCategory::Forgemarks => "Undying Hide",
+        MarketCategory::Runes => "Perfect Iron Rune",
+        MarketCategory::Ritual => "Omen of Whittling",
+        MarketCategory::SoulCores => "Soul Core of Tacati",
+        MarketCategory::Idols => "Idol of Sirrius",
+        MarketCategory::UncutGems => "Uncut Skill Gem (Level 20)",
+        MarketCategory::Expedition => "Void Flux",
+        MarketCategory::LineageSupportGems => "Dialla's Desire",
+        MarketCategory::Verisium => "Sovereign Alloy",
+        MarketCategory::UniqueArmours => "Temporalis",
+        MarketCategory::UniqueWeapons => "Tangletongue",
+        MarketCategory::UniqueAccessories => "Astramentis",
+        MarketCategory::UniqueJewels => "Against the Darkness",
+        MarketCategory::UniqueFlasks => "Melting Maelstrom",
+        MarketCategory::UniqueCharms => "Rite of Passage",
+        MarketCategory::UniqueTablets => "The Grand Project",
+        MarketCategory::PrecursorTablets => "Irradiated Tablet",
+        MarketCategory::UniqueSanctumRelics => "Zarokh's Reliquary Key: Against the Darkness",
+    }
+}
+
+/// Collect deduplicated rows across all 15 `EXCHANGE_CATEGORIES`.
+pub(crate) fn collect_all_exchange_rows(
+    snapshots: &HashMap<MarketCategory, MarketCatalogSnapshot>,
+) -> Vec<MarketRow> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for &cat in EXCHANGE_CATEGORIES {
+        if let Some(snap) = snapshots.get(&cat) {
+            for row in &snap.rows {
+                if seen.insert(row.favorite_key()) {
+                    out.push(row.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Pure helper selecting and filtering Market rows, supporting:
+/// - `"All Currencies"` unified view (`show_all_exchange == true`)
+/// - Automatic cross-currency search across all 15 `EXCHANGE_CATEGORIES` whenever `search_query`
+///   is non-empty (and `search_all_currencies` is enabled on an Exchange category)
+/// - `Favorites` and individual Exchange/Unique categories.
+///
+/// Returns `(filtered_sorted_rows, total_source_rows, is_multi_category)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_market_rows(
+    snapshots: &HashMap<MarketCategory, MarketCatalogSnapshot>,
+    favorites: &HashSet<String>,
+    active_cat: MarketCategory,
+    show_all_exchange: bool,
+    search_all_currencies: bool,
+    search_query: &str,
+    sort_col: MarketSort,
+    sort_asc: bool,
+) -> (Vec<MarketRow>, usize, bool) {
+    let has_query = !search_query.trim().is_empty();
+    let global_exchange_search = has_query
+        && search_all_currencies
+        && !active_cat.is_unique()
+        && active_cat != MarketCategory::Favorites;
+
+    let (raw_rows, is_multi_category) = if show_all_exchange || global_exchange_search {
+        (collect_all_exchange_rows(snapshots), true)
+    } else if active_cat == MarketCategory::Favorites {
+        (
+            MarketBrowserClient::collect_favorites_rows(snapshots, favorites),
+            true,
+        )
+    } else if let Some(snap) = snapshots.get(&active_cat) {
+        (snap.rows.clone(), false)
+    } else {
+        (Vec::new(), false)
+    };
+
+    let total_rows = raw_rows.len();
+    let filtered = filter_and_sort_rows(&raw_rows, search_query, sort_col, sort_asc);
+    (filtered, total_rows, is_multi_category)
 }
 
 #[inline]
@@ -174,7 +277,8 @@ pub(crate) fn render_market_sparkline(points: Vec<f64>, change_7d_pct: f64) -> A
 
 impl LedgerApp {
     /// Ensure market disk cache & favorites are loaded for the active league and trigger
-    /// a non-blocking background fetch if the active category is uncached or stale.
+    /// a single gentle background warmup for any missing or stale Exchange categories so
+    /// cross-currency search always covers all 15 Exchange categories.
     pub(crate) fn ensure_market_ready(&mut self, cx: &mut Context<Self>) {
         let league = self.snap.league.clone();
         if self.market_ui.loaded_league != league {
@@ -184,19 +288,44 @@ impl LedgerApp {
             self.market_ui.loaded_league = league;
             self.market_ui.last_error = None;
             self.market_ui.loading_category = None;
+            self.market_ui.warming_all_exchange = false;
+            self.market_ui.warm_gen = self.market_ui.warm_gen.wrapping_add(1);
             self.market_ui.show_all_rows = false;
         }
 
+        // Warm any missing or stale categories across all 15 EXCHANGE_CATEGORIES in one gentle task
+        let any_exchange_stale = EXCHANGE_CATEGORIES.iter().any(|cat| {
+            self.market_ui
+                .snapshots
+                .get(cat)
+                .is_none_or(|snap| !MarketBrowserClient::is_fresh(snap))
+        });
+        if any_exchange_stale && !self.market_ui.warming_all_exchange {
+            self.spawn_warm_all_exchange(false, cx);
+        }
+
+        // If a Unique category is selected and missing/stale, fetch it too
         let cat = self.market_ui.active_category;
-        if cat != MarketCategory::Favorites {
-            let needs_fetch = match self.market_ui.snapshots.get(&cat) {
-                Some(snap) => !MarketBrowserClient::is_fresh(snap),
-                None => true,
-            };
+        if !self.market_ui.show_all_exchange && cat.is_unique() {
+            let needs_fetch = self
+                .market_ui
+                .snapshots
+                .get(&cat)
+                .is_none_or(|snap| !MarketBrowserClient::is_fresh(snap));
             if needs_fetch && self.market_ui.loading_category != Some(cat) {
                 self.spawn_market_fetch(cat, false, cx);
             }
         }
+    }
+
+    pub(crate) fn select_all_exchange(&mut self, cx: &mut Context<Self>) {
+        self.market_ui.show_all_exchange = true;
+        self.market_ui.last_error = None;
+        self.market_ui.show_all_rows = false;
+        if !self.market_ui.warming_all_exchange {
+            self.spawn_warm_all_exchange(false, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn select_market_category(
@@ -204,6 +333,7 @@ impl LedgerApp {
         category: MarketCategory,
         cx: &mut Context<Self>,
     ) {
+        self.market_ui.show_all_exchange = false;
         self.market_ui.active_category = category;
         self.market_ui.last_error = None;
         self.market_ui.show_all_rows = false;
@@ -216,15 +346,88 @@ impl LedgerApp {
                     self.market_ui.snapshots.insert(category, snap);
                 }
             }
-            let needs_fetch = match self.market_ui.snapshots.get(&category) {
-                Some(snap) => !MarketBrowserClient::is_fresh(snap),
-                None => true,
-            };
+            let needs_fetch = self
+                .market_ui
+                .snapshots
+                .get(&category)
+                .is_none_or(|snap| !MarketBrowserClient::is_fresh(snap));
             if needs_fetch {
                 self.spawn_market_fetch(category, false, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Gently warm all missing/stale (or all 15 when `force == true`) `EXCHANGE_CATEGORIES`
+    /// in a single non-blocking background task, streaming each snapshot into memory as it lands.
+    pub(crate) fn spawn_warm_all_exchange(&mut self, force: bool, cx: &mut Context<Self>) {
+        let mut cats: Vec<MarketCategory> = EXCHANGE_CATEGORIES
+            .iter()
+            .copied()
+            .filter(|cat| {
+                force
+                    || self
+                        .market_ui
+                        .snapshots
+                        .get(cat)
+                        .is_none_or(|snap| !MarketBrowserClient::is_fresh(snap))
+            })
+            .collect();
+        if cats.is_empty() {
+            return;
+        }
+        // Prioritize the currently active exchange category first so it lands immediately
+        if !self.market_ui.show_all_exchange
+            && let Some(pos) = cats.iter().position(|c| *c == self.market_ui.active_category)
+            && pos > 0
+        {
+            let active = cats.remove(pos);
+            cats.insert(0, active);
+        }
+
+        self.market_ui.warm_gen = self.market_ui.warm_gen.wrapping_add(1);
+        let warm_seq = self.market_ui.warm_gen;
+        self.market_ui.warming_all_exchange = true;
+        if force {
+            self.market_ui.last_error = None;
+        }
+
+        let state_dir = self.state_dir.clone();
+        let league = self.snap.league.clone();
+
+        cx.spawn(async move |this, cx| {
+            let client = Arc::new(MarketBrowserClient::new(&state_dir));
+            for cat in cats {
+                let client_bg = Arc::clone(&client);
+                let league_bg = league.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { client_bg.fetch_category(&league_bg, cat, force) })
+                    .await;
+
+                let keep_going = this.update(cx, |app, cx| {
+                    if app.market_ui.warm_gen != warm_seq {
+                        return false;
+                    }
+                    if let Ok(snap) = res {
+                        app.market_ui.snapshots.insert(cat, snap);
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    return;
+                }
+            }
+
+            let _ = this.update(cx, |app, cx| {
+                if app.market_ui.warm_gen == warm_seq {
+                    app.market_ui.warming_all_exchange = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn spawn_market_fetch(
@@ -377,35 +580,49 @@ impl LedgerApp {
         self.ensure_market_ready(cx);
 
         let active_cat = self.market_ui.active_category;
-        let is_loading = self.market_ui.loading_category == Some(active_cat);
+        let show_all_exchange = self.market_ui.show_all_exchange;
+        let is_warming = self.market_ui.warming_all_exchange;
+        let is_loading = if show_all_exchange {
+            is_warming
+        } else {
+            self.market_ui.loading_category == Some(active_cat)
+                || (active_cat.is_exchange()
+                    && !self.market_ui.snapshots.contains_key(&active_cat)
+                    && is_warming)
+        };
         let fav_count = self.market_ui.favorites.len();
 
-        // Active snapshot metadata & raw rows
-        let (raw_rows, updated_at) = if active_cat == MarketCategory::Favorites {
-            let rows = MarketBrowserClient::collect_favorites_rows(
-                &self.market_ui.snapshots,
-                &self.market_ui.favorites,
-            );
-            let latest = self
-                .market_ui
-                .snapshots
-                .values()
-                .map(|s| s.fetched_at)
-                .max();
-            (rows, latest)
-        } else if let Some(snap) = self.market_ui.snapshots.get(&active_cat) {
-            (snap.rows.clone(), Some(snap.fetched_at))
-        } else {
-            (Vec::new(), None)
-        };
-
-        let total_cat_rows = raw_rows.len();
-        let filtered = filter_and_sort_rows(
-            &raw_rows,
+        let (filtered, total_cat_rows, is_multi_category) = resolve_market_rows(
+            &self.market_ui.snapshots,
+            &self.market_ui.favorites,
+            active_cat,
+            show_all_exchange,
+            self.market_ui.search_all_currencies,
             &self.market_ui.search_query,
             self.market_ui.sort_col,
             self.market_ui.sort_asc,
         );
+
+        let updated_at = if !show_all_exchange && active_cat == MarketCategory::Favorites {
+            self.market_ui
+                .snapshots
+                .values()
+                .map(|s| s.fetched_at)
+                .max()
+        } else if show_all_exchange || is_multi_category {
+            EXCHANGE_CATEGORIES
+                .iter()
+                .filter_map(|c| self.market_ui.snapshots.get(c).map(|s| s.fetched_at))
+                .max()
+        } else {
+            self.market_ui.snapshots.get(&active_cat).map(|s| s.fetched_at)
+        };
+
+        let exchange_loaded_count = EXCHANGE_CATEGORIES
+            .iter()
+            .filter(|c| self.market_ui.snapshots.contains_key(c))
+            .count();
+
         let filtered_len = filtered.len();
         let display_cap = if self.market_ui.show_all_rows {
             filtered_len
@@ -413,31 +630,81 @@ impl LedgerApp {
             filtered_len.min(DEFAULT_ROW_LIMIT)
         };
 
-        // 1. Left Sidebar (7 pinned everyday crafting categories + collapsible More Categories)
-        let sidebar = self.render_market_sidebar(active_cat, fav_count, cx);
+        // 1. Left Category Sidebar with real PoE2 .webp icons (PoE Overlay II style)
+        let sidebar = self.render_market_sidebar(active_cat, show_all_exchange, fav_count, cx);
 
         // 2. Right Main Content Panel
-        let cat_title = if active_cat == MarketCategory::Ritual {
-            "Omens"
+        let has_query = !self.market_ui.search_query.trim().is_empty();
+        let is_global_exchange_search =
+            is_multi_category && has_query && active_cat != MarketCategory::Favorites;
+        let cat_title: &str = if show_all_exchange {
+            "All Currencies"
+        } else if is_global_exchange_search {
+            "All Currencies (Search)"
         } else {
             active_cat.label()
         };
+        let header_icon_name: &str = if show_all_exchange || is_global_exchange_search {
+            "Mirror of Kalandra"
+        } else {
+            market_category_icon_name(active_cat)
+        };
+
         let updated_str = match updated_at {
             Some(dt) => {
                 let local_str = dt.with_timezone(&Local).format("%I:%M %p");
                 let age = fmt_relative_age(Some(dt));
-                format!("Updated {age} ({local_str})")
+                if is_warming {
+                    format!("Syncing {exchange_loaded_count}/15 categories… · {age}")
+                } else {
+                    format!("Updated {age} ({local_str})")
+                }
             }
             None if is_loading => format!("Loading {cat_title}…"),
             None => "Click Refresh to load".to_string(),
         };
 
         let units = [
-            MarketPriceUnit::All,
-            MarketPriceUnit::Divine,
-            MarketPriceUnit::Chaos,
-            MarketPriceUnit::Exalted,
+            (MarketPriceUnit::All, None),
+            (MarketPriceUnit::Divine, Some("Divine Orb")),
+            (MarketPriceUnit::Chaos, Some("Chaos Orb")),
+            (MarketPriceUnit::Exalted, Some("Exalted Orb")),
         ];
+
+        let unit_switcher = poe_seg().children(units.into_iter().enumerate().map(|(i, (u, icon))| {
+            let active = self.market_ui.unit == u;
+            let mut btn = div()
+                .id(("mkt-unit", i))
+                .px(px(9.0))
+                .py(px(4.0))
+                .rounded(px(3.5))
+                .cursor_pointer()
+                .border_1()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.market_ui.unit = u;
+                    cx.notify();
+                }));
+
+            btn = if active {
+                btn.bg(rgb(GOLD_DARK))
+                    .border_color(rgba(0xc8aa6e88))
+                    .text_color(rgb(GOLD_HI))
+            } else {
+                btn.border_color(rgba(0x00000000))
+                    .text_color(rgb(MUTED))
+                    .hover(|s| s.text_color(rgb(TEXT)).bg(rgba(0xffffff08)))
+            };
+
+            if let Some(icon_name) = icon {
+                btn = btn.child(self.icon_raw(icon_name, 16.0));
+            }
+            btn.child(u.label())
+        }));
 
         let header_bar = div()
             .flex()
@@ -448,12 +715,26 @@ impl LedgerApp {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .items_center()
                     .gap(px(10.0))
+                    .child(if !show_all_exchange && active_cat == MarketCategory::Favorites {
+                        div()
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(18.0))
+                            .text_color(rgb(GOLD_HI))
+                            .child("★")
+                            .into_any_element()
+                    } else {
+                        self.icon_raw(header_icon_name, 24.0)
+                    })
                     .child(
                         div()
                             .font_family("Georgia")
-                            .text_size(px(19.0))
+                            .text_size(px(20.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(GOLD_HI))
                             .child(cat_title),
@@ -479,19 +760,17 @@ impl LedgerApp {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
-                    .child(poe_seg().children(units.into_iter().enumerate().map(|(i, u)| {
-                        seg_btn(("mkt-unit", i), u.label(), self.market_ui.unit == u).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.market_ui.unit = u;
-                                cx.notify();
-                            }),
-                        )
-                    })))
+                    .child(unit_switcher)
                     .child(
                         poe_btn("mkt-refresh")
                             .child(if is_loading { "↻ …" } else { "↻ Refresh" })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.market_ui.loading_category.is_none() {
+                                if this.market_ui.show_all_exchange {
+                                    if !this.market_ui.warming_all_exchange {
+                                        this.spawn_warm_all_exchange(true, cx);
+                                        cx.notify();
+                                    }
+                                } else if this.market_ui.loading_category.is_none() {
                                     let cat = this.market_ui.active_category;
                                     this.spawn_market_fetch(cat, true, cx);
                                     cx.notify();
@@ -524,8 +803,12 @@ impl LedgerApp {
                 )
                 .child(poe_btn("mkt-retry").child("Retry").on_click(cx.listener(
                     |this, _, _, cx| {
-                        let cat = this.market_ui.active_category;
-                        this.spawn_market_fetch(cat, true, cx);
+                        if this.market_ui.show_all_exchange {
+                            this.spawn_warm_all_exchange(true, cx);
+                        } else {
+                            let cat = this.market_ui.active_category;
+                            this.spawn_market_fetch(cat, true, cx);
+                        }
                         cx.notify();
                     },
                 )))
@@ -543,7 +826,7 @@ impl LedgerApp {
                 base.to_string()
             }
         };
-        let vol_col_label = if active_cat.is_unique() {
+        let vol_col_label = if !show_all_exchange && active_cat.is_unique() {
             "Listings"
         } else {
             "24h Volume"
@@ -551,7 +834,7 @@ impl LedgerApp {
 
         let table_header = div()
             .px(px(12.0))
-            .py(px(7.0))
+            .py(px(8.0))
             .border_b_1()
             .border_color(rgb(BORDER))
             .flex()
@@ -626,40 +909,40 @@ impl LedgerApp {
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(rgb(MUTED))
                     .child("★"),
             );
 
         // Table Rows
-        let show_category_sub = active_cat == MarketCategory::Favorites;
+        let show_category_pill = is_multi_category || active_cat == MarketCategory::Favorites;
         let body_rows: AnyElement = if filtered.is_empty() {
             let empty_msg = if is_loading {
-                format!("Loading {} from poe.ninja…", active_cat.label())
-            } else if active_cat == MarketCategory::Favorites && fav_count == 0 {
+                format!("Loading {cat_title} from poe.ninja…")
+            } else if !show_all_exchange && active_cat == MarketCategory::Favorites && fav_count == 0
+            {
                 "No bookmarked items yet. Click ☆ on any Exchange or Unique item to pin it to Favorites.".to_string()
-            } else if !self.market_ui.search_query.trim().is_empty() {
+            } else if has_query {
                 format!(
-                    "No items matching \"{}\" in {}.",
+                    "No items matching \"{}\" in {cat_title}.",
                     self.market_ui.search_query.trim(),
-                    active_cat.label()
                 )
             } else {
-                format!("No {} market rows loaded yet. Click Refresh.", active_cat.label())
+                format!("No {cat_title} market rows loaded yet. Click Refresh.")
             };
             div()
                 .py(px(42.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(px(13.5))
                 .text_color(rgb(MUTED))
                 .child(empty_msg)
                 .into_any_element()
         } else {
             let mut list = div().flex().flex_col().gap(px(4.0)).pt(px(4.0));
             for (idx, row) in filtered.iter().take(display_cap).enumerate() {
-                list = list.child(self.render_market_row(idx, row, show_category_sub, cx));
+                list = list.child(self.render_market_row(idx, row, show_category_pill, cx));
             }
             if filtered_len > display_cap {
                 let remaining = filtered_len - display_cap;
@@ -710,33 +993,22 @@ impl LedgerApp {
     fn render_market_sidebar(
         &self,
         active_cat: MarketCategory,
+        show_all_exchange: bool,
         fav_count: usize,
         cx: &mut Context<Self>,
     ) -> Div {
-        const PINNED: &[MarketCategory] = &[
-            MarketCategory::Favorites,
-            MarketCategory::Currency,
-            MarketCategory::Ritual,
-            MarketCategory::Essences,
-            MarketCategory::Abyss,
-            MarketCategory::Runes,
-            MarketCategory::Fragments,
-        ];
-
-        let more_cats: Vec<MarketCategory> = EXCHANGE_CATEGORIES
+        let total_exchange_items: usize = EXCHANGE_CATEGORIES
             .iter()
-            .copied()
-            .chain(UNIQUE_CATEGORIES.iter().copied())
-            .filter(|c| !PINNED.contains(c))
-            .collect();
-        let active_in_more = more_cats.contains(&active_cat);
-        let more_expanded = self.market_ui.show_more_categories || active_in_more;
+            .filter_map(|c| self.market_ui.snapshots.get(c).map(|s| s.rows.len()))
+            .sum();
+        let active_in_uniques = !show_all_exchange && active_cat.is_unique();
+        let uniques_expanded = self.market_ui.show_uniques_section || active_in_uniques;
 
         let cat_row = |id_idx: usize,
                        cat: MarketCategory,
                        badge: Option<String>,
                        cx: &mut Context<Self>| {
-            let is_active = active_cat == cat;
+            let is_active = !show_all_exchange && active_cat == cat;
             let cached_count = if cat == MarketCategory::Favorites {
                 None
             } else {
@@ -747,9 +1019,9 @@ impl LedgerApp {
 
             let mut row = div()
                 .id(("mkt-side", id_idx))
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(4.0))
+                .px(px(9.0))
+                .py(px(6.5))
+                .rounded(px(4.5))
                 .cursor_pointer()
                 .border_1()
                 .flex()
@@ -768,24 +1040,48 @@ impl LedgerApp {
                 row.bg(rgba(0x00000000))
                     .border_color(rgba(0x00000000))
                     .text_color(rgb(TEXT_SOFT))
-                    .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)).text_color(rgb(GOLD_HI)))
+                    .hover(|s| {
+                        s.bg(rgb(CARD_2))
+                            .border_color(rgb(BORDER))
+                            .text_color(rgb(GOLD_HI))
+                    })
             };
 
-            let display_label = match cat {
-                MarketCategory::Favorites => "★ Favorites",
-                MarketCategory::Ritual => "Omens",
-                other => other.label(),
+            let left_icon: AnyElement = if cat == MarketCategory::Favorites {
+                div()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.5))
+                    .text_color(rgb(GOLD_HI))
+                    .child("★")
+                    .into_any_element()
+            } else {
+                self.icon_raw(market_category_icon_name(cat), 20.0)
             };
+
             row.child(
                 div()
-                    .text_size(px(13.0))
-                    .font_weight(if is_active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .truncate()
-                    .child(display_label),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(left_icon)
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(if is_active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .truncate()
+                            .child(cat.label()),
+                    ),
             )
             .when_some(right_badge, |d, b| {
                 d.child(
@@ -798,6 +1094,7 @@ impl LedgerApp {
                         } else {
                             rgba(0xffffff0a)
                         })
+                        .font_family("Consolas")
                         .text_size(px(11.0))
                         .text_color(rgb(if is_loading {
                             GOLD
@@ -811,9 +1108,81 @@ impl LedgerApp {
             })
         };
 
+        // Top "All Currencies" unified row
+        let mut all_curr_row = div()
+            .id("mkt-side-all-exchange")
+            .px(px(9.0))
+            .py(px(7.0))
+            .rounded(px(4.5))
+            .cursor_pointer()
+            .border_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.select_all_exchange(cx);
+            }));
+
+        all_curr_row = if show_all_exchange {
+            all_curr_row
+                .bg(rgb(GOLD_DARK))
+                .border_color(rgb(GOLD))
+                .text_color(rgb(GOLD_HI))
+        } else {
+            all_curr_row
+                .bg(rgba(0x00000000))
+                .border_color(rgba(0x00000000))
+                .text_color(rgb(TEXT_SOFT))
+                .hover(|s| {
+                    s.bg(rgb(CARD_2))
+                        .border_color(rgb(BORDER))
+                        .text_color(rgb(GOLD_HI))
+                })
+        };
+
+        all_curr_row = all_curr_row
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(self.icon_raw("Mirror of Kalandra", 20.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(if show_all_exchange {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .truncate()
+                            .child("All Currencies"),
+                    ),
+            )
+            .when(total_exchange_items > 0, |d| {
+                d.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(if show_all_exchange {
+                            rgba(0xc8aa6e28)
+                        } else {
+                            rgba(0xffffff0a)
+                        })
+                        .font_family("Consolas")
+                        .text_size(px(11.0))
+                        .text_color(rgb(if show_all_exchange { GOLD_HI } else { DIM }))
+                        .child(total_exchange_items.to_string()),
+                )
+            });
+
         let mut rail = div()
             .id("mkt-sidebar-scroll")
-            .w(px(214.0))
+            .w(px(222.0))
             .flex_shrink_0()
             .p(px(10.0))
             .rounded(px(6.0))
@@ -826,27 +1195,39 @@ impl LedgerApp {
             .border_color(rgb(BORDER))
             .flex()
             .flex_col()
-            .gap(px(3.0));
+            .gap(px(2.5))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .pb(px(3.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(DIM))
+                    .child("EXCHANGE"),
+            )
+            .child(all_curr_row)
+            .child(cat_row(
+                0,
+                MarketCategory::Favorites,
+                Some(fav_count.to_string()),
+                cx,
+            ))
+            .child(div().h(px(1.0)).w_full().my(px(4.0)).bg(rgb(BORDER)));
 
-        let mut id_counter = 0usize;
-        for &cat in PINNED {
-            let badge = if cat == MarketCategory::Favorites {
-                Some(fav_count.to_string())
-            } else {
-                None
-            };
-            rail = rail.child(cat_row(id_counter, cat, badge, cx));
+        let mut id_counter = 1usize;
+        for &cat in EXCHANGE_CATEGORIES {
+            rail = rail.child(cat_row(id_counter, cat, None, cx));
             id_counter += 1;
         }
 
         rail = rail.child(div().h(px(1.0)).w_full().my(px(5.0)).bg(rgb(BORDER)));
 
-        let more_count = more_cats.len();
+        let uniques_count = UNIQUE_CATEGORIES.len();
         rail = rail.child(
             div()
-                .id("mkt-more-cats-toggle")
-                .px(px(10.0))
-                .py(px(6.5))
+                .id("mkt-uniques-toggle")
+                .px(px(9.0))
+                .py(px(6.0))
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .text_size(px(12.0))
@@ -854,18 +1235,18 @@ impl LedgerApp {
                 .text_color(rgb(MUTED))
                 .hover(|s| s.text_color(rgb(GOLD_HI)).bg(rgb(CARD_2)))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.market_ui.show_more_categories = !this.market_ui.show_more_categories;
+                    this.market_ui.show_uniques_section = !this.market_ui.show_uniques_section;
                     cx.notify();
                 }))
-                .child(if more_expanded {
-                    format!("More Categories ({more_count}) ▾")
+                .child(if uniques_expanded {
+                    format!("Uniques ({uniques_count}) ▾")
                 } else {
-                    format!("More Categories ({more_count}) ▸")
+                    format!("Uniques ({uniques_count}) ▸")
                 }),
         );
 
-        if more_expanded {
-            for cat in more_cats {
+        if uniques_expanded {
+            for &cat in UNIQUE_CATEGORIES {
                 rail = rail.child(cat_row(id_counter, cat, None, cx));
                 id_counter += 1;
             }
@@ -981,9 +1362,18 @@ impl LedgerApp {
                                     })
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
+                                            .text_size(px(13.0))
                                             .text_color(rgb(DIM))
-                                            .child("Search items..."),
+                                            .child(if self.market_ui.show_all_exchange
+                                                || (self.market_ui.search_all_currencies
+                                                    && !self.market_ui.active_category.is_unique()
+                                                    && self.market_ui.active_category
+                                                        != MarketCategory::Favorites)
+                                            {
+                                                "Search all 15 Exchange categories (e.g. whittling, hide, rune, divine)…"
+                                            } else {
+                                                "Search items…"
+                                            }),
                                     )
                             } else {
                                 div()
@@ -1033,7 +1423,7 @@ impl LedgerApp {
         &self,
         idx: usize,
         row: &MarketRow,
-        show_category_sub: bool,
+        show_category_pill: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let fav_key = row.favorite_key();
@@ -1052,19 +1442,12 @@ impl LedgerApp {
         };
         let chg_str = format!("{:+.1}%", row.change_7d_pct);
 
-        let subtitle: Option<String> = match (&row.base_type, show_category_sub) {
-            (Some(base), true) => Some(format!("{base} · {}", row.category)),
-            (Some(base), false) => Some(format!("{base} · {}", row.category)),
-            (None, true) => Some(row.category.clone()),
-            (None, false) => None,
-        };
-
         let fav_name = row.name.clone();
         let fav_key_click = fav_key.clone();
 
         div()
             .px(px(12.0))
-            .py(px(7.5))
+            .py(px(8.0))
             .rounded(px(5.0))
             .bg(rgb(ROW_BG))
             .border_1()
@@ -1073,41 +1456,64 @@ impl LedgerApp {
             .flex()
             .items_center()
             .gap(px(10.0))
-            // Item column
+            // Item column (28x28 crisp PoE2 icon inside 34px frame + 14px name + optional category pill)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(self.icon_framed(&row.name, 30.0))
+                    .gap(px(11.0))
+                    .child(self.icon_framed(&row.name, 34.0))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .gap(px(1.0))
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .truncate()
-                                    .child(SharedString::from(row.name.clone())),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(TEXT))
+                                            .truncate()
+                                            .child(SharedString::from(row.name.clone())),
+                                    )
+                                    .when(show_category_pill && !row.category.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(6.5))
+                                                .py(px(1.5))
+                                                .rounded(px(3.5))
+                                                .bg(rgb(0x1c1711))
+                                                .border_1()
+                                                .border_color(rgb(0x3a2f20))
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(GOLD))
+                                                .child(SharedString::from(row.category.clone())),
+                                        )
+                                    }),
                             )
-                            .when_some(subtitle, |d, sub| {
+                            .when_some(row.base_type.clone(), |d, base| {
                                 d.child(
                                     div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(DIM))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MUTED))
                                         .truncate()
-                                        .child(SharedString::from(sub)),
+                                        .child(SharedString::from(base)),
                                 )
                             }),
                     ),
             )
-            // Price column
+            // Price column (with 16px Divine/Chaos/Exalted .webp icon)
             .child(
                 div()
                     .w(px(COL_PRICE_W))
@@ -1118,15 +1524,16 @@ impl LedgerApp {
                     .gap(px(5.0))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .font_family("Consolas")
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(price_color))
                             .child(SharedString::from(price_str)),
                     )
-                    .child(self.market_currency_icon(unit_tag, 17.0))
+                    .child(self.market_currency_icon(unit_tag, 16.0))
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(px(11.5))
                             .text_color(rgb(MUTED))
                             .child(match unit_tag {
                                 "div" => "d",
@@ -1142,7 +1549,8 @@ impl LedgerApp {
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .text_size(px(12.5))
+                    .font_family("Consolas")
+                    .text_size(px(13.0))
                     .text_color(rgb(TEXT_SOFT))
                     .child(SharedString::from(vol_str)),
             )
@@ -1161,7 +1569,8 @@ impl LedgerApp {
                             .w(px(64.0))
                             .flex()
                             .justify_end()
-                            .text_size(px(12.0))
+                            .font_family("Consolas")
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(chg_color))
                             .child(SharedString::from(chg_str)),
@@ -1188,7 +1597,7 @@ impl LedgerApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(13.5))
+                            .text_size(px(14.0))
                             .text_color(rgb(if is_fav { GOLD_HI } else { MUTED }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_market_favorite(
@@ -1200,5 +1609,126 @@ impl LedgerApp {
                             .child(if is_fav { "★" } else { "☆" }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn mk_row(id: &str, name: &str, category: &str, price_div: f64) -> MarketRow {
+        MarketRow {
+            id: id.into(),
+            name: name.into(),
+            base_type: None,
+            category: category.into(),
+            price_div,
+            price_chaos: price_div * 25.0,
+            price_ex: price_div * 300.0,
+            volume_24h: 1000.0,
+            sparkline: vec![0.0, 5.0],
+            change_7d_pct: 5.0,
+            listing_count: None,
+            icon_url: None,
+        }
+    }
+
+    fn mk_snap(cat: MarketCategory, rows: Vec<MarketRow>) -> MarketCatalogSnapshot {
+        MarketCatalogSnapshot {
+            league: "Conquerors of Wraeclast".into(),
+            category: cat,
+            fetched_at: Utc::now(),
+            ex_per_div: 300.0,
+            chaos_per_div: 25.0,
+            rows,
+        }
+    }
+
+    #[test]
+    fn cross_currency_search_and_all_exchange_mode_cover_all_categories() {
+        let mut snaps = HashMap::new();
+        snaps.insert(
+            MarketCategory::Currency,
+            mk_snap(
+                MarketCategory::Currency,
+                vec![mk_row("divine", "Divine Orb", "Currency", 1.0)],
+            ),
+        );
+        snaps.insert(
+            MarketCategory::Forgemarks,
+            mk_snap(
+                MarketCategory::Forgemarks,
+                vec![mk_row("undying-hide", "Undying Hide", "Forgemarks", 2.5)],
+            ),
+        );
+        snaps.insert(
+            MarketCategory::Ritual,
+            mk_snap(
+                MarketCategory::Ritual,
+                vec![mk_row("whittling", "Omen of Whittling", "Ritual", 4.0)],
+            ),
+        );
+        let favs = HashSet::new();
+
+        // While viewing Currency with empty search -> only Currency rows
+        let (rows_cur, total_cur, is_multi_cur) = resolve_market_rows(
+            &snaps,
+            &favs,
+            MarketCategory::Currency,
+            false,
+            true,
+            "",
+            MarketSort::Price,
+            false,
+        );
+        assert_eq!(total_cur, 1);
+        assert_eq!(rows_cur.len(), 1);
+        assert!(!is_multi_cur);
+        assert_eq!(rows_cur[0].name, "Divine Orb");
+
+        // Typing "hide" while still on Currency automatically searches ALL 15 Exchange categories!
+        let (rows_search, total_search, is_multi_search) = resolve_market_rows(
+            &snaps,
+            &favs,
+            MarketCategory::Currency,
+            false,
+            true,
+            "hide",
+            MarketSort::Price,
+            false,
+        );
+        assert_eq!(total_search, 3);
+        assert!(is_multi_search);
+        assert_eq!(rows_search.len(), 1);
+        assert_eq!(rows_search[0].name, "Undying Hide");
+        assert_eq!(rows_search[0].category, "Forgemarks");
+
+        // All Currencies mode returns all exchange categories sorted descending by price
+        let (rows_all, total_all, is_multi_all) = resolve_market_rows(
+            &snaps,
+            &favs,
+            MarketCategory::Currency,
+            true,
+            true,
+            "",
+            MarketSort::Price,
+            false,
+        );
+        assert_eq!(total_all, 3);
+        assert!(is_multi_all);
+        assert_eq!(rows_all[0].name, "Omen of Whittling");
+        assert_eq!(rows_all[1].name, "Undying Hide");
+        assert_eq!(rows_all[2].name, "Divine Orb");
+    }
+
+    #[test]
+    fn every_market_category_has_non_empty_icon_name() {
+        for cat in MarketCategory::all_fetchable() {
+            assert!(
+                !market_category_icon_name(cat).is_empty(),
+                "missing icon name for {cat:?}"
+            );
+        }
     }
 }
