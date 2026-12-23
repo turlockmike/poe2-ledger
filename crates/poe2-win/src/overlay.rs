@@ -55,11 +55,11 @@ pub mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTTRANSPARENT,
         HWND_TOPMOST, IsIconic, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
-        SC_MINIMIZE, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-        SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-        TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCHITTEST, WM_SYSCOMMAND,
-        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        SC_MINIMIZE, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+        SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCHITTEST,
+        WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::{Interface, PCWSTR, w};
 
@@ -610,6 +610,7 @@ pub mod win {
                     self.height = target_h;
                 }
                 ensure_not_minimized(self.hwnd);
+                let _ = ShowWindow(self.hwnd, SW_SHOWNA);
                 let _ = SetWindowPos(
                     self.hwnd,
                     Some(HWND_TOPMOST),
@@ -617,9 +618,8 @@ pub mod win {
                     scene.screen.y,
                     target_w as i32,
                     target_h as i32,
-                    SWP_NOACTIVATE,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
-                let _ = ShowWindow(self.hwnd, SW_SHOWNA);
 
                 let s = (scene.scale as f32).clamp(0.25, 4.0);
                 let crop_left = scene.crop_left as f32;
@@ -1442,6 +1442,18 @@ pub mod win {
                 end_res?;
                 self.swap_chain.Present(0, Default::default()).ok()?;
                 self.dcomp.Commit()?;
+                // Re-assert topmost visibility after DComp commit so Windows 11 DWM always
+                // promotes the overlay above foreground DirectX 12 borderless flip planes.
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                pump_messages();
                 Ok(())
             }
         }
