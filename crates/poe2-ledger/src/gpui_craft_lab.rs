@@ -14,10 +14,14 @@
 
 use crate::craft_lab_worker::{CraftHistoryEntry, CraftLabSnapshot};
 use crate::gpui_app::LedgerApp;
+use crate::gpui_primitives::{
+    badge_chip, glow_dot, gold_hairline, poe_btn, poe_primary_btn, section_kicker,
+    shortcut_hint_strip, status_pill,
+};
 use crate::web::WebCmd;
 use gpui::{
-    BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
+    BoxShadow, ClipboardItem, Context, Div, FontWeight, div, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgb, rgba,
 };
 use poe2_craft_solver::{
     CompConfidence, MdpSummary, PriceAttr, RankedMove, SolveReport, VisualModSlot,
@@ -189,8 +193,223 @@ pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
     format!("{line1}\n{line2}\n{}", line3_parts.join(" | "))
 }
 
+/// Structured Step-1 Hit / Miss payoff split for the Craft Lab hero pedestal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HitMissSummary {
+    pub hit_prob: f64,
+    pub hit_ev_d: f64,
+    pub miss_prob: f64,
+    pub miss_ev_d: f64,
+    pub total_ev_d: f64,
+    pub is_high_variance: bool,
+}
+
+/// Derive explicit Step-1 Hit / Miss expected values and high-variance warning flag from a
+/// probabilistic crafting move's outcome branches (`is_high_variance` when `hit_prob < 35%`
+/// or steep downside tail where miss drops below 55% of current item value).
+pub fn compute_hit_miss_summary(mv: &RankedMove, current_value_d: f64) -> Option<HitMissSummary> {
+    if mv.kind.eq_ignore_ascii_case("stop") || mv.action == "STOP" {
+        return None;
+    }
+    let branches = poe2_merchant::build_outcome_branches(mv, current_value_d);
+    if branches.is_empty() {
+        return None;
+    }
+    let hit_prob: f64 = branches
+        .iter()
+        .filter(|b| b.is_hit)
+        .map(|b| b.prob)
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    let miss_prob: f64 = branches
+        .iter()
+        .filter(|b| !b.is_hit)
+        .map(|b| b.prob)
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+
+    if hit_prob > 0.005 && miss_prob > 0.005 {
+        let hit_ev_d = branches
+            .iter()
+            .filter(|b| b.is_hit)
+            .map(|b| b.prob * b.ev_d)
+            .sum::<f64>()
+            / hit_prob;
+        let miss_ev_d = branches
+            .iter()
+            .filter(|b| !b.is_hit)
+            .map(|b| b.prob * b.ev_d)
+            .sum::<f64>()
+            / miss_prob;
+        let steep_downside = miss_prob >= 0.20
+            && current_value_d >= 0.50
+            && miss_ev_d < current_value_d * 0.55;
+        let is_high_variance = hit_prob < 0.35 || steep_downside;
+        return Some(HitMissSummary {
+            hit_prob,
+            hit_ev_d,
+            miss_prob,
+            miss_ev_d,
+            total_ev_d: mv.ev_d,
+            is_high_variance,
+        });
+    }
+
+    // All branches beat as-is: split on move EV so players still see upside vs floor payoff
+    let high_prob: f64 = branches
+        .iter()
+        .filter(|b| b.ev_d >= mv.ev_d - 0.05)
+        .map(|b| b.prob)
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    let low_prob: f64 = branches
+        .iter()
+        .filter(|b| b.ev_d < mv.ev_d - 0.05)
+        .map(|b| b.prob)
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    if high_prob > 0.005 && low_prob > 0.005 {
+        let hit_ev_d = branches
+            .iter()
+            .filter(|b| b.ev_d >= mv.ev_d - 0.05)
+            .map(|b| b.prob * b.ev_d)
+            .sum::<f64>()
+            / high_prob;
+        let miss_ev_d = branches
+            .iter()
+            .filter(|b| b.ev_d < mv.ev_d - 0.05)
+            .map(|b| b.prob * b.ev_d)
+            .sum::<f64>()
+            / low_prob;
+        return Some(HitMissSummary {
+            hit_prob: high_prob,
+            hit_ev_d,
+            miss_prob: low_prob,
+            miss_ev_d,
+            total_ev_d: mv.ev_d,
+            is_high_variance: high_prob < 0.35,
+        });
+    }
+    None
+}
+
+/// Format a compact relative duration string from seconds (`<1m`, `4m`, `2h`, `1d`).
+pub fn fmt_surface_age_short(age_secs: u64) -> String {
+    if age_secs < 60 {
+        "<1m".to_string()
+    } else if age_secs < 3600 {
+        format!("{}m", age_secs / 60)
+    } else if age_secs < 86_400 {
+        format!("{}h", age_secs / 3600)
+    } else {
+        format!("{}d", age_secs / 86_400)
+    }
+}
+
+/// Visual status descriptor for the active slot's Live Trade2 Surface in the Craft Lab header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceBadgeInfo {
+    pub label: String,
+    pub dot_color: u32,
+    pub fg: u32,
+    pub bg: u32,
+    pub border: u32,
+    pub needs_update: bool,
+}
+
+/// Format the Craft Lab header live surface freshness & completeness status badge
+/// (e.g. `Ring · Live 4m (12/12)` in emerald, `Focus · Partial 7/8` in amber,
+/// `Gloves (STR) · GBDT Offline` in muted gold/coral).
+pub fn format_gpui_surface_status(craft_snap: &CraftLabSnapshot) -> SurfaceBadgeInfo {
+    let slot = craft_snap
+        .report
+        .as_ref()
+        .map(|r| r.slot_key.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Item");
+    let is_live = craft_snap.valuation_source == "LiveSurface" || craft_snap.surface_used;
+    if is_live {
+        let q_frac = if craft_snap.surface_total_queries > 0 {
+            Some((
+                craft_snap.surface_populated_queries,
+                craft_snap.surface_total_queries,
+            ))
+        } else {
+            None
+        };
+        let is_stale = craft_snap
+            .surface_age_secs
+            .is_some_and(|a| a > poe2_merchant::live_surface::LIVE_SURFACE_STALE_WARN_SECS);
+        let age_txt = craft_snap
+            .surface_age_secs
+            .map(fmt_surface_age_short)
+            .unwrap_or_else(|| "live".to_string());
+
+        if is_stale {
+            let frac = q_frac
+                .map(|(p, t)| format!(" ({p}/{t})"))
+                .unwrap_or_default();
+            return SurfaceBadgeInfo {
+                label: format!("{slot} · Stale {age_txt}{frac}"),
+                dot_color: AMBER,
+                fg: AMBER,
+                bg: 0x241b0c,
+                border: 0x664e22,
+                needs_update: true,
+            };
+        }
+
+        if let Some((pop, tot)) = q_frac
+            && !craft_snap.surface_complete
+            && pop < tot
+        {
+            return SurfaceBadgeInfo {
+                label: format!("{slot} · Partial {pop}/{tot} · {age_txt}"),
+                dot_color: AMBER,
+                fg: AMBER,
+                bg: 0x241b0c,
+                border: 0x664e22,
+                needs_update: true,
+            };
+        }
+
+        if craft_snap.live_comps_count == 0 {
+            return SurfaceBadgeInfo {
+                label: format!("{slot} · Est. Only ({age_txt})"),
+                dot_color: AMBER,
+                fg: AMBER,
+                bg: 0x241b0c,
+                border: 0x664e22,
+                needs_update: true,
+            };
+        }
+
+        let frac = q_frac
+            .map(|(p, t)| format!(" ({p}/{t})"))
+            .unwrap_or_else(|| format!(" ({} comps)", craft_snap.live_comps_count));
+        return SurfaceBadgeInfo {
+            label: format!("{slot} · Live {age_txt}{frac}"),
+            dot_color: GREEN,
+            fg: GREEN,
+            bg: 0x0d2219,
+            border: 0x1f5940,
+            needs_update: false,
+        };
+    }
+
+    SurfaceBadgeInfo {
+        label: format!("{slot} · GBDT Offline"),
+        dot_color: 0xe68a5c,
+        fg: AMBER,
+        bg: 0x231811,
+        border: 0x69422a,
+        needs_update: true,
+    }
+}
+
 /// Format the plain-English market comps badge (never uses `"LIVE 5c"` which reads as 5 chaos).
 /// Returns `(label, dot_color, fg, bg, border, needs_update)`.
+#[allow(dead_code)]
 pub fn format_gpui_market_badge(
     craft_snap: &CraftLabSnapshot,
 ) -> (String, u32, u32, u32, u32, bool) {
@@ -314,8 +533,12 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
 
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(12.0));
 
-    // 1. Slim 3-Control Top Bar
-    root = root.child(render_top_bar(craft_snap, cx));
+    // 1. Slim Top Bar with Paste Item + Live Surface Freshness Badge + Interactive [Warm <Slot>] + [Check Trade2]
+    root = root.child(render_top_bar(
+        craft_snap,
+        app.snap.surface_warming_slot.as_deref(),
+        cx,
+    ));
 
     // Error banner
     if let Some(ref err) = craft_snap.last_error {
@@ -482,38 +705,57 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         ));
     }
 
+    // 4. Sleek Discoverable Shortcut Strip
+    root = root.child(shortcut_hint_strip(&[
+        ("Ctrl+V", "Paste & Solve"),
+        ("[ / ]", "Moves"),
+        ("C", "Copy Price"),
+        ("W", "Warm Slot"),
+        ("T", "Trade2 Comps"),
+        ("D", "Details"),
+    ]));
+
     root
 }
 
-/// Slim top bar with ONLY 3 controls: `[Paste Item]` · plain-English comps badge · `[Check Trade2]`.
-fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) -> Div {
-    let (mkt_lbl, mkt_dot, mkt_fg, mkt_bg, mkt_bdr, needs_update) =
-        format_gpui_market_badge(craft_snap);
+/// Slim top bar: `[Paste Item]` · Live Surface Freshness Badge · `[Warm <Slot>]` · `[Check Trade2]`.
+fn render_top_bar(
+    craft_snap: &CraftLabSnapshot,
+    warming_slot: Option<&str>,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
+    let surf_info = format_gpui_surface_status(craft_snap);
     let slot_for_warm = craft_snap
         .report
         .as_ref()
         .map(|r| r.slot_key.clone())
         .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk));
+    let is_warming = warming_slot.is_some();
 
+    let badge_slot = slot_for_warm.clone();
     let badge_el = div()
         .id("cl-comps-badge")
         .px(px(11.0))
         .py(px(5.0))
         .rounded_full()
-        .bg(rgb(mkt_bg))
+        .bg(rgb(surf_info.bg))
         .border_1()
-        .border_color(rgb(mkt_bdr))
+        .border_color(rgb(surf_info.border))
         .cursor_pointer()
         .hover(|s| s.border_color(rgb(GOLD)))
         .flex()
         .items_center()
         .gap(px(7.0))
         .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(ref sk) = slot_for_warm {
-                let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
-                    slot_key: sk.clone(),
-                });
-                this.show_toast(format!("Updating {sk} listings in background…"), CYAN);
+            if let Some(ref sk) = badge_slot {
+                if this.snap.surface_warming_slot.is_none() {
+                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
+                        slot_key: sk.clone(),
+                    });
+                    this.show_toast(format!("Warming {sk} surface in background…"), CYAN);
+                } else {
+                    this.show_toast("Surface warm already in progress…", AMBER);
+                }
             } else {
                 this.craft_lab_ui.details_expanded = true;
                 let _ = this
@@ -523,17 +765,17 @@ fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) ->
             }
             cx.notify();
         }))
-        .child(glow_dot(mkt_dot))
+        .child(glow_dot(surf_info.dot_color))
         .child(
             div()
-                .text_size(px(12.5))
-                .font_weight(if needs_update {
+                .text_size(px(12.0))
+                .font_weight(if surf_info.needs_update {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
                 })
-                .text_color(rgb(mkt_fg))
-                .child(mkt_lbl),
+                .text_color(rgb(surf_info.fg))
+                .child(surf_info.label),
         );
 
     let has_report = craft_snap.report.is_some();
@@ -541,7 +783,7 @@ fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) ->
         .report
         .as_ref()
         .is_some_and(|r| r.comp_confidence == CompConfidence::Low)
-        || needs_update;
+        || surf_info.needs_update;
 
     div()
         .w_full()
@@ -564,13 +806,14 @@ fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) ->
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .min_w_0()
                 .child(
                     poe_primary_btn(
                         "cl-solve-cb",
                         if craft_snap.solving {
                             "Solving…"
                         } else {
-                            "Paste Item"
+                            "Paste Item (Ctrl+V)"
                         },
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -582,6 +825,43 @@ fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) ->
                 .when(has_report, |d| d.child(badge_el)),
         )
         .when(has_report, |d| {
+            let mut rhs = div().flex_shrink_0().flex().items_center().gap(px(8.0));
+            if let Some(sk) = slot_for_warm {
+                let warm_label = if is_warming {
+                    "Warming…".to_string()
+                } else {
+                    format!("Warm {sk}")
+                };
+                let sk_click = sk.clone();
+                let mut warm_btn = poe_btn("cl-warm-slot")
+                    .px(px(10.0))
+                    .py(px(4.5))
+                    .child(warm_label);
+                if is_warming {
+                    warm_btn = warm_btn
+                        .opacity(0.65)
+                        .border_color(rgb(AMBER))
+                        .text_color(rgb(AMBER));
+                } else {
+                    warm_btn = warm_btn
+                        .when(surf_info.needs_update, |b| {
+                            b.border_color(rgb(CYAN)).text_color(rgb(CYAN))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.snap.surface_warming_slot.is_none() {
+                                let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
+                                    slot_key: sk_click.clone(),
+                                });
+                                this.show_toast(
+                                    format!("Warming {sk_click} surface in background…"),
+                                    CYAN,
+                                );
+                                cx.notify();
+                            }
+                        }));
+                }
+                rhs = rhs.child(warm_btn);
+            }
             let mut btn = poe_btn("cl-live-comps")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.craft_lab_ui.details_expanded = true;
@@ -599,7 +879,7 @@ fn render_top_bar(craft_snap: &CraftLabSnapshot, cx: &mut Context<LedgerApp>) ->
             if is_low && !craft_snap.live_comps_loading {
                 btn = btn.border_color(rgb(AMBER)).text_color(rgb(AMBER));
             }
-            d.child(btn)
+            d.child(rhs.child(btn))
         })
 }
 
@@ -1243,24 +1523,108 @@ fn render_hero_pedestal_right(
                         ),
                 );
 
-            // Plain-English hit odds
-            let branches = poe2_merchant::build_outcome_branches(m, report.current_value_d);
-            if !branches.is_empty() {
-                let hit_prob: f64 = branches.iter().filter(|b| b.is_hit).map(|b| b.prob).sum();
-                let odds_text = format_plain_hit_odds(hit_prob);
-                title_block = title_block.child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if hit_prob >= 0.70 {
-                            GREEN
-                        } else if hit_prob >= 0.40 {
-                            GOLD_HI
-                        } else {
-                            AMBER
-                        }))
-                        .child(odds_text),
-                );
+            // Step-1 Hit / Miss Payoff Split + Total EV + crisp HIGH VARIANCE badge
+            if let Some(hms) = compute_hit_miss_summary(m, report.current_value_d) {
+                let hit_pct = (hms.hit_prob * 100.0).round().clamp(1.0, 99.0) as i32;
+                let miss_pct = (100 - hit_pct).max(1);
+                let hit_val = fmt_craft_value(hms.hit_ev_d, cpd);
+                let miss_val = fmt_craft_value(hms.miss_ev_d, cpd);
+                let tot_ev = fmt_craft_value(hms.total_ev_d, cpd);
+                let odds_text = format_plain_hit_odds(hms.hit_prob);
+
+                let mut odds_hdr = div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if hms.is_high_variance {
+                                AMBER
+                            } else if hms.hit_prob >= 0.70 {
+                                GREEN
+                            } else {
+                                GOLD_HI
+                            }))
+                            .child(odds_text),
+                    );
+                if hms.is_high_variance {
+                    odds_hdr = odds_hdr.child(badge_chip(
+                        "HIGH VARIANCE",
+                        0xffb86b,
+                        0x331b0e,
+                        0xe67e3e,
+                    ));
+                }
+
+                let split_box = div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(rgb(if hms.is_high_variance {
+                        0x19120c
+                    } else {
+                        RECESS_BG
+                    }))
+                    .border_1()
+                    .border_color(rgb(if hms.is_high_variance {
+                        0x7a4b22
+                    } else {
+                        0x30261a
+                    }))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.0))
+                    .font_family("Consolas")
+                    .text_size(px(11.5))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if hms.is_high_variance { AMBER } else { GREEN }))
+                            .child(format!("Hit {hit_pct}% → {hit_val}")),
+                    )
+                    .child(div().text_color(rgb(DIM)).child("|"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xff9e75))
+                            .child(format!("Miss {miss_pct}% → {miss_val}")),
+                    )
+                    .child(div().text_color(rgb(DIM)).child("|"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(format!("EV {tot_ev}")),
+                    );
+
+                title_block = title_block.child(odds_hdr).child(split_box);
+            } else {
+                let branches = poe2_merchant::build_outcome_branches(m, report.current_value_d);
+                if !branches.is_empty() {
+                    let hit_prob: f64 = branches.iter().filter(|b| b.is_hit).map(|b| b.prob).sum();
+                    let odds_text = format_plain_hit_odds(hit_prob);
+                    title_block = title_block.child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if hit_prob >= 0.70 {
+                                GREEN
+                            } else if hit_prob >= 0.40 {
+                                GOLD_HI
+                            } else {
+                                AMBER
+                            }))
+                            .child(odds_text),
+                    );
+                }
             }
         }
 
@@ -2053,20 +2417,7 @@ fn render_recent_strip(
         .child(chips)
 }
 
-// ----------------------------------------------------------------------------- UI Primitives
-
-fn gold_hairline() -> Div {
-    div().w_full().h(px(1.0)).bg(rgba(0xc8aa6e55))
-}
-
-fn section_kicker(text: &str) -> Div {
-    div()
-        .font_family("Consolas")
-        .text_size(px(11.0))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(GOLD))
-        .child(text.to_string())
-}
+// ----------------------------------------------------------------------------- Local Primitives
 
 fn meta_tag(text: &str, col: u32) -> Div {
     div()
@@ -2081,108 +2432,6 @@ fn meta_tag(text: &str, col: u32) -> Div {
         .text_size(px(11.5))
         .text_color(rgb(col))
         .child(text.to_string())
-}
-
-fn badge_chip(text: &str, fg: u32, bg: u32, bdr: u32) -> Div {
-    div()
-        .px(px(6.5))
-        .py(px(2.0))
-        .rounded(px(3.5))
-        .bg(rgb(bg))
-        .border_1()
-        .border_color(rgb(bdr))
-        .font_family("Consolas")
-        .text_size(px(10.5))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(fg))
-        .child(text.to_string())
-}
-
-fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(11.0))
-        .py(px(5.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x211c16), 0.0),
-            linear_color_stop(rgb(0x171410), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-}
-
-fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(13.0))
-        .py(px(5.5))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x3b2f1c), 0.0),
-            linear_color_stop(rgb(0x261e12), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(GOLD))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(GOLD_HI))
-        .hover(|s| {
-            s.bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x4b3b23), 0.0),
-                linear_color_stop(rgb(0x312617), 1.0),
-            ))
-        })
-        .child(SharedString::from(label.to_string()))
-}
-
-fn glow_dot(color: u32) -> Div {
-    div()
-        .size(px(7.5))
-        .rounded_full()
-        .flex_shrink_0()
-        .bg(rgb(color))
-        .shadow(vec![BoxShadow {
-            color: rgba((color << 8) | 0x99).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(7.0),
-            spread_radius: px(0.0),
-        }])
-}
-
-fn status_pill(
-    text: &str,
-    dot_color: Option<u32>,
-    fg: u32,
-    bg_hex: u32,
-    border_hex: u32,
-) -> Div {
-    div()
-        .px(px(9.0))
-        .py(px(3.0))
-        .rounded_full()
-        .bg(rgb(bg_hex))
-        .border_1()
-        .border_color(rgb(border_hex))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .when_some(dot_color, |d, dc| d.child(glow_dot(dc)))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(rgb(fg))
-                .child(text.to_string()),
-        )
 }
 
 #[cfg(test)]
@@ -2304,5 +2553,114 @@ mod tests {
         assert!(lines[1].contains("Net +10.45d"));
         assert!(lines[1].contains("Sell 32d"));
         assert!(lines[2].contains("400+ cliff"));
+    }
+
+    #[test]
+    fn hit_miss_summary_flags_high_variance_below_35_pct_and_surface_badge_formats() {
+        let risky = RankedMove {
+            action: "Chaos Orb".into(),
+            short_name: "Chaos Prefix".into(),
+            kind: "CHAOS_P".into(),
+            badge: "EV+".into(),
+            ev_d: 11.4,
+            floor_ev_d: None,
+            cost_d: 0.2,
+            gain_d: 2.4,
+            exp_total_spend_d: None,
+            std_d: None,
+            target_slot_id: "P3".into(),
+            target_mod_text: String::new(),
+            target_mode: "reroll".into(),
+            next_step_short: String::new(),
+            outcomes: vec![
+                poe2_craft_solver::ActionOutcome {
+                    label: "T1 ES".into(),
+                    prob: 0.28,
+                    ev_from_here_d: 30.0,
+                    next_best: "STOP".into(),
+                    next_steps: vec![],
+                    es_proj: 450,
+                    removed_mod: None,
+                    added_mod: None,
+                },
+                poe2_craft_solver::ActionOutcome {
+                    label: "Miss".into(),
+                    prob: 0.72,
+                    ev_from_here_d: 4.2,
+                    next_best: "STOP".into(),
+                    next_steps: vec![],
+                    es_proj: 310,
+                    removed_mod: None,
+                    added_mod: None,
+                },
+            ],
+        };
+        let hms = compute_hit_miss_summary(&risky, 9.0).expect("risky summary");
+        assert!(hms.is_high_variance, "28% hit rate must trigger HIGH VARIANCE");
+        assert!((hms.hit_ev_d - 30.0).abs() < 0.01);
+        assert!((hms.miss_ev_d - 4.2).abs() < 0.01);
+
+        let mut snap = CraftLabSnapshot {
+            report: Some(SolveReport {
+                engine: String::new(),
+                item: String::new(),
+                item_name: String::new(),
+                base_type: String::new(),
+                item_class: String::new(),
+                rarity: "Rare".into(),
+                slot_key: "Ring".into(),
+                slot_id: 0,
+                ilvl: 82,
+                quality: 0,
+                sockets: 0,
+                corrupted: false,
+                lock_reason: None,
+                slots: String::new(),
+                visual_slots: Default::default(),
+                chaos_per_div: 22.0,
+                vendor_for_gold: false,
+                projected_es_greater: 0,
+                projected_es_perfect: 0,
+                total_dps: 0.0,
+                phys_dps: 0.0,
+                ele_dps: 0.0,
+                current_value_d: 2.0,
+                current_floor_q30_d: 1.5,
+                current_median_q50_d: 2.0,
+                comp_confidence: CompConfidence::High,
+                local_k_comps: 10,
+                knn_median_div: None,
+                unk_poe2db_weights: 0,
+                depth: 3,
+                states_evaluated: 10,
+                elapsed_ms: 1.0,
+                warnings: vec![],
+                eval_attribution: vec![],
+                ranked_lines: vec![],
+                mdp: None,
+                listed_ask_div: None,
+                listed_ask_label: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(format_gpui_surface_status(&snap).label, "Ring · GBDT Offline");
+
+        snap.surface_used = true;
+        snap.valuation_source = "LiveSurface".into();
+        snap.surface_age_secs = Some(240);
+        snap.live_comps_count = 8;
+        snap.surface_total_queries = 12;
+        snap.surface_populated_queries = 12;
+        snap.surface_complete = true;
+        let ok = format_gpui_surface_status(&snap);
+        assert_eq!(ok.label, "Ring · Live 4m (12/12)");
+        assert!(!ok.needs_update);
+
+        snap.surface_populated_queries = 7;
+        snap.surface_total_queries = 8;
+        snap.surface_complete = false;
+        let partial = format_gpui_surface_status(&snap);
+        assert_eq!(partial.label, "Ring · Partial 7/8 · 4m");
+        assert!(partial.needs_update);
     }
 }

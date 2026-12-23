@@ -34,6 +34,10 @@ mod gpui_market;
 #[cfg(windows)]
 mod gpui_merchant;
 #[cfg(windows)]
+mod gpui_playbook;
+#[cfg(windows)]
+mod gpui_primitives;
+#[cfg(windows)]
 mod gpui_sim;
 #[cfg(windows)]
 mod gpui_trades;
@@ -1117,6 +1121,9 @@ fn run_hud_worker(
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
                     {
+                        if let Ok(mut s) = web_snap.lock() {
+                            s.surface_warming_slot = Some(slot_key.clone());
+                        }
                         let flag_bg = Arc::clone(&surface_warm_in_flight);
                         let snap_bg = Arc::clone(&web_snap);
                         let craft_tx_bg = craft_req_tx.clone();
@@ -1135,9 +1142,21 @@ fn run_hud_worker(
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-warm-surface".into())
                             .spawn(move || {
-                                let _guard = AtomicFlagGuard {
+                                struct WarmSlotGuard {
+                                    flag: Arc<AtomicBool>,
+                                    snap: Arc<Mutex<CompanionSnapshot>>,
+                                }
+                                impl Drop for WarmSlotGuard {
+                                    fn drop(&mut self) {
+                                        if let Ok(mut s) = self.snap.lock() {
+                                            s.surface_warming_slot = None;
+                                        }
+                                        self.flag.store(false, Ordering::Release);
+                                    }
+                                }
+                                let _guard = WarmSlotGuard {
                                     flag: flag_bg,
-                                    value_on_drop: false,
+                                    snap: Arc::clone(&snap_bg),
                                 };
                                 let league_dir = league_state_dir(&state_dir_bg, &league_bg);
                                 match poe2_merchant::live_surface::warm_slot_surface(
@@ -1192,6 +1211,9 @@ fn run_hud_worker(
                             });
                         if let Err(e) = spawn_res {
                             tracing::warn!(error = %e, "failed to spawn surface warm thread");
+                            if let Ok(mut s) = web_snap.lock() {
+                                s.surface_warming_slot = None;
+                            }
                             surface_warm_in_flight.store(false, Ordering::Release);
                         }
                     }

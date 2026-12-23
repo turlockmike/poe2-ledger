@@ -8,10 +8,14 @@
 #![cfg(windows)]
 
 use crate::gpui_app::{ActiveTab, LedgerApp};
+use crate::gpui_primitives::{
+    BORDER, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, MUTED, RECESS_BG, TEXT, TEXT_SOFT, card_heading,
+    poe_btn, poe_card, poe_primary_btn, shortcut_hint_strip,
+};
 use crate::web::WebCmd;
 use gpui::{
-    BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
+    BoxShadow, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, MouseButton, Window, div,
+    point, prelude::*, px, rgb, rgba,
 };
 use poe2_core::craft_stash::{format_compact_signed, format_compact_val};
 use poe2_merchant::{
@@ -21,23 +25,80 @@ use poe2_merchant::{
 use std::collections::HashSet;
 use std::path::Path;
 
-const CARD_TOP: u32 = 0x151310;
-const CARD_BOT: u32 = 0x110f0c;
-const RECESS_BG: u32 = 0x0d0b09;
-const BORDER: u32 = 0x32291e;
-const GOLD: u32 = 0xc8aa6e;
-const GOLD_HI: u32 = 0xf0d79e;
-const GOLD_DARK: u32 = 0x2b2318;
-const TEXT: u32 = 0xece6da;
-const TEXT_SOFT: u32 = 0xcfc6b6;
-const MUTED: u32 = 0x93897a;
-const DIM: u32 = 0x6c6356;
-const GREEN: u32 = 0x4df273;
 const RED_BRIGHT: u32 = 0xff5e57;
 const AMBER: u32 = 0xf0c850;
 const BLUE: u32 = 0x66b8ff;
 
-const GRID_CANVAS_PX: f32 = 540.0;
+const GRID_CANVAS_PX: f32 = 576.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CraftStashSort {
+    #[default]
+    NetGain,
+    AsIs,
+    Cost,
+    Slot,
+    Grid,
+}
+
+impl CraftStashSort {
+    pub const ALL: [Self; 5] = [
+        Self::NetGain,
+        Self::AsIs,
+        Self::Cost,
+        Self::Slot,
+        Self::Grid,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NetGain => "Net Gain",
+            Self::AsIs => "As-Is",
+            Self::Cost => "Cost",
+            Self::Slot => "Slot",
+            Self::Grid => "Grid",
+        }
+    }
+}
+
+pub fn craft_stash_matches_search(item: &CraftStashItem, query_low: &str) -> bool {
+    if query_low.is_empty() {
+        return true;
+    }
+    item.name.to_ascii_lowercase().contains(query_low)
+        || item.base.to_ascii_lowercase().contains(query_low)
+        || item.slot.to_ascii_lowercase().contains(query_low)
+        || item.best_move.to_ascii_lowercase().contains(query_low)
+        || item.short_tag.to_ascii_lowercase().contains(query_low)
+}
+
+pub fn sort_craft_stash_items(
+    list: &mut [&CraftStashItem],
+    sort_mode: CraftStashSort,
+    done_set: &HashSet<String>,
+) {
+    list.sort_by(|a, b| {
+        done_set
+            .contains(&a.id)
+            .cmp(&done_set.contains(&b.id))
+            .then_with(|| match sort_mode {
+                CraftStashSort::NetGain => b.net_gain_d.total_cmp(&a.net_gain_d),
+                CraftStashSort::AsIs => b.as_is_d.total_cmp(&a.as_is_d),
+                CraftStashSort::Cost => a.step_cost_d.total_cmp(&b.step_cost_d),
+                CraftStashSort::Slot => a
+                    .slot
+                    .cmp(&b.slot)
+                    .then_with(|| b.net_gain_d.total_cmp(&a.net_gain_d)),
+                CraftStashSort::Grid => a
+                    .tab
+                    .cmp(&b.tab)
+                    .then_with(|| a.y.cmp(&b.y))
+                    .then_with(|| a.x.cmp(&b.x)),
+            })
+            .then_with(|| a.y.cmp(&b.y))
+            .then_with(|| a.x.cmp(&b.x))
+    });
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MinCraftCutoff {
@@ -200,6 +261,8 @@ pub struct CraftStashUiState {
     pub selected_item_id: Option<String>,
     pub sweep_filter: CraftStashSweepFilter,
     pub min_craft_cutoff: MinCraftCutoff,
+    pub search_query: String,
+    pub sort_mode: CraftStashSort,
     synced_cutoff_once: bool,
     last_seen_scan_seq: u64,
     cache: CraftStashCache,
@@ -279,7 +342,11 @@ impl CraftStashUiState {
     }
 }
 
-pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
+pub(crate) fn render_craft_stash_view(
+    app: &mut LedgerApp,
+    window: &Window,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
     let state_dir = app.state_dir.clone();
     let league = app.snap.league.clone();
     let scan_seq = app.snap.craft_stash_seq;
@@ -309,6 +376,14 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     let grid_dim = sheet.grid_dim_for_tab(&active_tab);
     let sweep_filter = app.merchant_ui.craft_stash.sweep_filter;
     let min_cutoff = app.merchant_ui.craft_stash.min_craft_cutoff;
+    let sort_mode = app.merchant_ui.craft_stash.sort_mode;
+    let query_low = app
+        .merchant_ui
+        .craft_stash
+        .search_query
+        .trim()
+        .to_ascii_lowercase();
+    let has_search = !query_low.is_empty();
 
     let tab_items: Vec<&CraftStashItem> = sheet.items_for_tab(&active_tab);
 
@@ -602,7 +677,9 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         let is_done = done_set.contains(&it.id);
         let is_sel = selected_id == Some(it.id.as_str());
         let matches_sweep = effective_matches_filter(sweep_filter, it, min_cutoff);
-        let dimmed = sweep_filter.is_filtered() && (!matches_sweep || is_done);
+        let matches_search = craft_stash_matches_search(it, &query_low);
+        let dimmed = (sweep_filter.is_filtered() && (!matches_sweep || is_done))
+            || (has_search && !matches_search);
         let eff_verdict = effective_verdict(it, min_cutoff);
 
         let (tile_x, tile_y, tile_w, tile_h) =
@@ -656,7 +733,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             }
         };
 
-        let show_sub = sub_lbl.is_some() && tile_h >= 34.0;
+        let show_sub = sub_lbl.is_some() && tile_h >= 30.0;
         let show_name = tile_w >= 72.0 && tile_h >= 66.0;
         let item_id_click = it.id.clone();
 
@@ -672,8 +749,8 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             .bg(bg_col)
             .border_1()
             .border_color(if is_sel { rgb(GOLD_HI) } else { bdr_col })
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(if grid_dim > 12 { 1.5 } else { 3.0 }))
+            .py(px(if grid_dim > 12 { 1.0 } else { 2.0 }))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -696,16 +773,25 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             }]);
         }
 
+        // Readable quad-grid micro labels (9.5px-10px) with strict clipping protection
+        let primary_px = if grid_dim > 12 {
+            9.5
+        } else if tile_w < 54.0 {
+            10.0
+        } else {
+            11.5
+        };
+        let sub_px = if grid_dim > 12 { 9.5 } else { 10.0 };
+
         tile = tile.child(
             div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .overflow_hidden()
                 .font_family("Consolas")
-                .text_size(px(if grid_dim > 12 {
-                    8.5
-                } else if tile_w < 54.0 {
-                    9.5
-                } else {
-                    11.5
-                }))
+                .text_size(px(primary_px))
+                .line_height(px(primary_px + 1.5))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(accent_col))
                 .truncate()
@@ -715,8 +801,13 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         if show_sub && let Some(sub) = sub_lbl {
             tile = tile.child(
                 div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .overflow_hidden()
                     .font_family("Consolas")
-                    .text_size(px(if grid_dim > 12 { 8.0 } else { 10.0 }))
+                    .text_size(px(sub_px))
+                    .line_height(px(sub_px + 1.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
                     .truncate()
@@ -728,7 +819,8 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             tile = tile.child(
                 div()
                     .w_full()
-                    .text_size(px(9.0))
+                    .text_size(px(9.5))
+                    .line_height(px(11.0))
                     .text_color(rgb(if is_done { DIM } else { MUTED }))
                     .truncate()
                     .child(it.display_label()),
@@ -738,6 +830,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         grid_canvas = grid_canvas.child(tile);
     }
 
+    let search_box = render_craft_stash_search_box(app, window, cx);
     let inspector_card =
         render_craft_stash_inspector(selected_item, done_set, min_cutoff, cpd, cx);
     let queue_card = render_sweep_queue(
@@ -746,6 +839,8 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         done_set,
         sweep_filter,
         min_cutoff,
+        sort_mode,
+        &query_low,
         cpd,
         cx,
     );
@@ -753,39 +848,212 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     div()
         .w_full()
         .flex()
-        .flex_wrap()
-        .items_start()
-        .gap(px(14.0))
-        .child(
-            poe_card()
-                .p(px(14.0))
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .child(tab_pills)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(verdict_row)
-                        .child(mark_junk_btn),
-                )
-                .when_some(craft_sub_row, |d, sub| d.child(sub))
-                .child(grid_canvas),
-        )
+        .flex_col()
+        .gap(px(12.0))
         .child(
             div()
-                .flex_1()
-                .min_w(px(350.0))
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(inspector_card)
-                .child(queue_card),
+                .flex_wrap()
+                .items_start()
+                .gap(px(14.0))
+                .child(
+                    poe_card()
+                        .p(px(14.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(tab_pills)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(verdict_row)
+                                .child(mark_junk_btn),
+                        )
+                        .when_some(craft_sub_row, |d, sub| d.child(sub))
+                        .child(search_box)
+                        .child(grid_canvas),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(350.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(inspector_card)
+                        .child(queue_card),
+                ),
         )
+        .child(shortcut_hint_strip(&[
+            ("/", "Search"),
+            ("C", "Copy Price"),
+            ("T", "Trade2"),
+            ("R", "Rescan"),
+            ("Esc", "Clear Search"),
+        ]))
+}
+
+fn render_craft_stash_search_box(
+    app: &LedgerApp,
+    window: &Window,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
+    let focused = app.craft_stash_search_focus.is_focused(window);
+    let has_query = !app.merchant_ui.craft_stash.search_query.is_empty();
+
+    div().w_full().child(
+        div()
+            .id("cs-search-box")
+            .track_focus(&app.craft_stash_search_focus)
+            .w_full()
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(5.0))
+            .bg(rgb(RECESS_BG))
+            .border_1()
+            .border_color(rgb(if focused { GOLD } else { BORDER }))
+            .cursor_text()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.craft_stash_search_focus);
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.modifiers.control && ks.key.eq_ignore_ascii_case("a") {
+                    this.merchant_ui.craft_stash.search_query.clear();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if ks.modifiers.control && ks.key.eq_ignore_ascii_case("v") {
+                    if let Some(txt) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                        this.merchant_ui
+                            .craft_stash
+                            .search_query
+                            .push_str(txt.trim());
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                match ks.key.as_str() {
+                    "backspace" => {
+                        if ks.modifiers.control {
+                            this.merchant_ui.craft_stash.search_query.clear();
+                        } else {
+                            this.merchant_ui.craft_stash.search_query.pop();
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        if !this.merchant_ui.craft_stash.search_query.is_empty() {
+                            this.merchant_ui.craft_stash.search_query.clear();
+                        } else {
+                            window.focus(&this.root_focus);
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "space" if !ks.modifiers.control && !ks.modifiers.alt => {
+                        this.merchant_ui.craft_stash.search_query.push(' ');
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    _ if !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform =>
+                    {
+                        if let Some(ch) = ks.key_char.as_deref()
+                            && !ch.chars().any(char::is_control)
+                        {
+                            this.merchant_ui.craft_stash.search_query.push_str(ch);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().text_size(px(12.0)).text_color(rgb(MUTED)).child("/"))
+                    .child(if !has_query {
+                        div()
+                            .flex()
+                            .items_center()
+                            .when(focused, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(1.5))
+                                        .h(px(13.0))
+                                        .mr(px(2.0))
+                                        .bg(rgb(GOLD_HI)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(DIM))
+                                    .child("Filter by item, base, slot, or top move…"),
+                            )
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT))
+                                    .truncate()
+                                    .child(app.merchant_ui.craft_stash.search_query.clone()),
+                            )
+                            .when(focused, |d| {
+                                d.child(
+                                    div()
+                                        .w(px(1.5))
+                                        .h(px(13.0))
+                                        .ml(px(1.5))
+                                        .bg(rgb(GOLD_HI)),
+                                )
+                            })
+                    }),
+            )
+            .when(has_query, |d| {
+                d.child(
+                    div()
+                        .id("cs-search-clear")
+                        .px(px(5.0))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED))
+                        .hover(|s| s.text_color(rgb(GOLD_HI)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.merchant_ui.craft_stash.search_query.clear();
+                            cx.notify();
+                        }))
+                        .child("×"),
+                )
+            }),
+    )
 }
 
 fn render_craft_stash_empty(cx: &mut Context<LedgerApp>) -> Div {
@@ -1098,28 +1366,27 @@ fn render_craft_stash_inspector(
     card
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_sweep_queue(
     tab_items: &[&CraftStashItem],
     selected_id: Option<&str>,
     done_set: &HashSet<String>,
     filter: CraftStashSweepFilter,
     cutoff: MinCraftCutoff,
+    sort_mode: CraftStashSort,
+    query_low: &str,
     cpd: f64,
     cx: &mut Context<LedgerApp>,
 ) -> Div {
     let mut list: Vec<&CraftStashItem> = tab_items
         .iter()
         .copied()
-        .filter(|it| effective_matches_filter(filter, it, cutoff))
+        .filter(|it| {
+            effective_matches_filter(filter, it, cutoff)
+                && craft_stash_matches_search(it, query_low)
+        })
         .collect();
-    list.sort_by(|a, b| {
-        done_set
-            .contains(&a.id)
-            .cmp(&done_set.contains(&b.id))
-            .then_with(|| b.net_gain_d.total_cmp(&a.net_gain_d))
-            .then_with(|| a.y.cmp(&b.y))
-            .then_with(|| a.x.cmp(&b.x))
-    });
+    sort_craft_stash_items(&mut list, sort_mode, done_set);
 
     let remaining = list.iter().filter(|it| !done_set.contains(&it.id)).count();
 
@@ -1231,6 +1498,35 @@ fn render_sweep_queue(
         }
     }
 
+    let mut sort_pills = div().flex().flex_wrap().items_center().gap(px(4.0));
+    for (si, opt) in CraftStashSort::ALL.iter().copied().enumerate() {
+        let active = sort_mode == opt;
+        sort_pills = sort_pills.child(
+            div()
+                .id(("cs-sort-pill", si))
+                .px(px(7.5))
+                .py(px(2.5))
+                .rounded(px(3.5))
+                .cursor_pointer()
+                .border_1()
+                .bg(rgb(if active { GOLD_DARK } else { RECESS_BG }))
+                .border_color(rgb(if active { GOLD } else { BORDER }))
+                .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { GOLD_HI } else { MUTED }))
+                .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(TEXT)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.merchant_ui.craft_stash.sort_mode = opt;
+                    cx.notify();
+                }))
+                .child(opt.label()),
+        );
+    }
+
     poe_card()
         .p(px(14.0))
         .flex()
@@ -1239,9 +1535,24 @@ fn render_sweep_queue(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .child(card_heading(&format!("{remaining} items to handle"))),
+                .gap(px(8.0))
+                .child(card_heading(&format!("{remaining} items to handle")))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(DIM))
+                                .child("Sort:"),
+                        )
+                        .child(sort_pills),
+                ),
         )
         .child(rows)
 }
@@ -1265,81 +1576,6 @@ fn metric_cell(label: &str, value: &str, val_col: u32) -> Div {
                 .text_color(rgb(val_col))
                 .child(value.to_string()),
         )
-}
-
-fn poe_card() -> Div {
-    div()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(CARD_TOP), 0.0),
-            linear_color_stop(rgb(CARD_BOT), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(6.0))
-        .p(px(16.0))
-        .shadow(vec![BoxShadow {
-            color: rgba(0x00000052).into(),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(20.0),
-            spread_radius: px(0.0),
-        }])
-}
-
-fn card_heading(title: &str) -> Div {
-    div()
-        .font_family("Georgia")
-        .text_size(px(15.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .child(title.to_string())
-}
-
-fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(11.0))
-        .py(px(5.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x211c16), 0.0),
-            linear_color_stop(rgb(0x171410), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-}
-
-fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(5.5))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x3b2f1c), 0.0),
-            linear_color_stop(rgb(0x261e12), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(GOLD))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(GOLD_HI))
-        .hover(|s| {
-            s.bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x4b3b23), 0.0),
-                linear_color_stop(rgb(0x312617), 1.0),
-            ))
-        })
-        .child(SharedString::from(label.to_string()))
 }
 
 #[cfg(test)]
@@ -1388,5 +1624,39 @@ mod tests {
         assert_eq!(effective_verdict(&low, MinCraftCutoff::HalfDiv), CraftVerdict::Junk);
         let high = mk_item("b", CraftVerdict::Craft, 0.2, 1.5);
         assert_eq!(effective_verdict(&high, MinCraftCutoff::HalfDiv), CraftVerdict::Craft);
+    }
+
+    #[test]
+    fn craft_stash_search_and_sort_modes_work() {
+        let mut a = mk_item("a", CraftVerdict::Craft, 1.0, 4.0);
+        a.slot = "Ring".into();
+        a.step_cost_d = 0.5;
+        a.best_move = "Preserved Rib".into();
+        a.x = 5;
+        a.y = 2;
+
+        let mut b = mk_item("b", CraftVerdict::Sell, 8.0, 8.0);
+        b.slot = "Amulet".into();
+        b.step_cost_d = 0.01;
+        b.best_move = "Sell As-Is".into();
+        b.x = 1;
+        b.y = 0;
+
+        assert!(craft_stash_matches_search(&a, "preserved"));
+        assert!(craft_stash_matches_search(&a, "ring"));
+        assert!(!craft_stash_matches_search(&a, "amulet"));
+
+        let done = HashSet::new();
+        let mut list = vec![&a, &b];
+        sort_craft_stash_items(&mut list, CraftStashSort::AsIs, &done);
+        assert_eq!(list[0].id, "b");
+        sort_craft_stash_items(&mut list, CraftStashSort::NetGain, &done);
+        assert_eq!(list[0].id, "a");
+        sort_craft_stash_items(&mut list, CraftStashSort::Cost, &done);
+        assert_eq!(list[0].id, "b");
+        sort_craft_stash_items(&mut list, CraftStashSort::Slot, &done);
+        assert_eq!(list[0].id, "b");
+        sort_craft_stash_items(&mut list, CraftStashSort::Grid, &done);
+        assert_eq!(list[0].id, "b");
     }
 }

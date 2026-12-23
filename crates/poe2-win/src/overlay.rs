@@ -2174,7 +2174,7 @@ pub mod win {
                     );
                 }
 
-                // Giant Hero Value (+15.7d [Divine Orb] or 28d [Divine Orb])
+                // Giant Hero Value (+15.7d [Divine Orb] or 28d [Divine Orb]) — cleanly centered
                 let hero_y = act_y + act_h + sub_h + 3.0 * s;
                 let hero_col = if is_locked {
                     "#f2d596"
@@ -2196,7 +2196,13 @@ pub mod win {
                     chaos_bmp.as_ref()
                 };
                 let horb_sz = 24.0 * s;
-                let mid_x = rect.left + left_w * 0.5 + 14.0 * s;
+                let (hero_text_right, orb_left_opt) = compute_centered_hero_x(
+                    rect.left,
+                    left_w,
+                    hero_val.chars().count(),
+                    hero_orb.is_some(),
+                    s,
+                );
                 let hv_w: Vec<u16> = hero_val.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(hero_col, 1.0));
                 self.d2d_ctx.DrawText(
@@ -2205,21 +2211,21 @@ pub mod win {
                     &D2D_RECT_F {
                         left: rect.left + 8.0 * s,
                         top: hero_y,
-                        right: mid_x,
+                        right: hero_text_right,
                         bottom: hero_y + hero_h,
                     },
                     &self.dynamic_brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     Default::default(),
                 );
-                if let Some(orb) = hero_orb {
+                if let (Some(orb), Some(ox)) = (hero_orb, orb_left_opt) {
                     let oy = hero_y + (hero_h - horb_sz) * 0.5;
                     self.d2d_ctx.DrawBitmap(
                         orb,
                         Some(&D2D_RECT_F {
-                            left: mid_x + 5.0 * s,
+                            left: ox,
                             top: oy,
-                            right: mid_x + 5.0 * s + horb_sz,
+                            right: ox + horb_sz,
                             bottom: oy + horb_sz,
                         }),
                         1.0,
@@ -2493,8 +2499,9 @@ pub mod win {
                             );
                         }
 
-                        // Clean mod text without redundant TARGET: / FILL: / UNVEIL: prefixes
-                        let mw: Vec<u16> = row.text.encode_utf16().collect();
+                        // Clean single-line mod text without redundant prefixes or embedded newlines
+                        let clean_mod = sanitize_hud_single_line(&row.text);
+                        let mw: Vec<u16> = clean_mod.encode_utf16().collect();
                         brush.SetColor(&parse_hex_color(txt_col, 0.98));
                         ctx.DrawText(
                             &mw,
@@ -2581,13 +2588,17 @@ pub mod win {
                     }
                 }
 
-                // HIT / MISS ODDS SUB-BAND (probabilistic gamble moves only; suppressed on deterministic / Sell As-Is)
+                // HIT / MISS ODDS SUB-BAND (probabilistic moves; amber HIGH VAR tint when hit < 35%)
                 let odds_top = body_bot;
                 if show_odds
                     && let Some(ref odds) = ch.hit_miss_line
+                    && let Some(parts) = parse_hud_hit_miss_parts(odds)
                 {
                     let odds_bot = odds_top + odds_h;
-                    self.dynamic_brush.SetColor(&parse_hex_color("#10131a", 0.98));
+                    let high_var = parts.is_high_variance();
+                    let band_bg = if high_var { "#1a140d" } else { "#10131a" };
+                    let band_rule = if high_var { "#8a6824" } else { "#3d3324" };
+                    self.dynamic_brush.SetColor(&parse_hex_color(band_bg, 0.98));
                     self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
                             left: rect.left + 4.0 * s,
@@ -2597,7 +2608,7 @@ pub mod win {
                         },
                         &self.dynamic_brush,
                     );
-                    self.dynamic_brush.SetColor(&parse_hex_color("#3d3324", 0.88));
+                    self.dynamic_brush.SetColor(&parse_hex_color(band_rule, 0.90));
                     self.d2d_ctx.FillRectangle(
                         &D2D_RECT_F {
                             left: rect.left + 4.0 * s,
@@ -2608,17 +2619,50 @@ pub mod win {
                         &self.dynamic_brush,
                     );
 
-                    if let Some((left_part, right_part)) = odds.split_once("·") {
-                        let mid = rect.left + card_w * 0.5;
-                        let lw: Vec<u16> = left_part.trim().encode_utf16().collect();
-                        self.dynamic_brush.SetColor(&parse_hex_color("#5ce8ab", 1.0));
+                    // Optional compact amber `HIGH VAR` pill on the left edge when hit < 35%
+                    let mut left_edge = rect.left + 10.0 * s;
+                    if high_var {
+                        let hv_w_px = 68.0 * s;
+                        let hv_r = D2D_RECT_F {
+                            left: left_edge,
+                            top: odds_top + 3.5 * s,
+                            right: left_edge + hv_w_px,
+                            bottom: odds_bot - 3.5 * s,
+                        };
+                        let hv_rr = D2D1_ROUNDED_RECT {
+                            rect: hv_r,
+                            radiusX: 3.5 * s,
+                            radiusY: 3.5 * s,
+                        };
+                        self.dynamic_brush.SetColor(&parse_hex_color("#33220d", 0.98));
+                        self.d2d_ctx.FillRoundedRectangle(&hv_rr, &self.dynamic_brush);
+                        self.dynamic_brush.SetColor(&parse_hex_color("#f0b94a", 0.92));
+                        self.d2d_ctx
+                            .DrawRoundedRectangle(&hv_rr, &self.dynamic_brush, 1.0 * s, None);
+                        let hvw: Vec<u16> = "HIGH VAR".encode_utf16().collect();
+                        self.d2d_ctx.DrawText(
+                            &hvw,
+                            &self.fmt_hud_subline,
+                            &hv_r,
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                        left_edge += hv_w_px + 6.0 * s;
+                    }
+
+                    let hit_col = if high_var { "#f0b94a" } else { "#5ce8ab" };
+                    if let Some(ref right_part) = parts.right {
+                        let avail_mid = left_edge + (rect.right - 10.0 * s - left_edge) * 0.5;
+                        let lw: Vec<u16> = parts.left.encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color(hit_col, 1.0));
                         self.d2d_ctx.DrawText(
                             &lw,
                             &self.fmt_card_meta,
                             &D2D_RECT_F {
-                                left: rect.left + 10.0 * s,
+                                left: left_edge,
                                 top: odds_top + 1.0 * s,
-                                right: mid - 12.0 * s,
+                                right: avail_mid - 10.0 * s,
                                 bottom: odds_bot,
                             },
                             &self.dynamic_brush,
@@ -2632,9 +2676,9 @@ pub mod win {
                             &sep_w,
                             &self.fmt_hud_badge,
                             &D2D_RECT_F {
-                                left: mid - 10.0 * s,
+                                left: avail_mid - 9.0 * s,
                                 top: odds_top + 1.0 * s,
-                                right: mid + 10.0 * s,
+                                right: avail_mid + 9.0 * s,
                                 bottom: odds_bot,
                             },
                             &self.dynamic_brush,
@@ -2642,13 +2686,30 @@ pub mod win {
                             Default::default(),
                         );
 
-                        let rw: Vec<u16> = right_part.trim().encode_utf16().collect();
+                        let rw: Vec<u16> = right_part.encode_utf16().collect();
                         self.dynamic_brush.SetColor(&parse_hex_color("#ffae6b", 1.0));
                         self.d2d_ctx.DrawText(
                             &rw,
                             &self.fmt_card_note,
                             &D2D_RECT_F {
-                                left: mid + 12.0 * s,
+                                left: avail_mid + 10.0 * s,
+                                top: odds_top + 1.0 * s,
+                                right: rect.right - 10.0 * s,
+                                bottom: odds_bot,
+                            },
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                    } else {
+                        // Resilient single-line fallback when delimiter is absent
+                        let lw: Vec<u16> = parts.left.encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color(hit_col, 1.0));
+                        self.d2d_ctx.DrawText(
+                            &lw,
+                            &self.fmt_hud_subline,
+                            &D2D_RECT_F {
+                                left: left_edge,
                                 top: odds_top + 1.0 * s,
                                 right: rect.right - 10.0 * s,
                                 bottom: odds_bot,
@@ -3250,6 +3311,107 @@ pub mod win {
         Some(format!("Fast {fast_str}"))
     }
 
+    /// Parsed HIT/MISS odds sub-band with resilient delimiter parsing & `< 35%` high-variance check.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HudHitMissParts {
+        pub left: String,
+        pub right: Option<String>,
+        pub hit_pct: Option<u8>,
+    }
+
+    impl HudHitMissParts {
+        pub fn is_high_variance(&self) -> bool {
+            self.hit_pct.is_some_and(|p| p < 35)
+        }
+    }
+
+    /// Collapse embedded newlines/control whitespace in single-line HUD mod labels so odd
+    /// clipboard strings never misalign or clip mid-line in Direct2D.
+    pub fn sanitize_hud_single_line(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut prev_space = false;
+        for ch in raw.chars() {
+            if ch == '\r' || ch == '\n' || ch == '\t' {
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else if !ch.is_control() {
+                prev_space = ch == ' ';
+                out.push(ch);
+            }
+        }
+        out.trim().to_string()
+    }
+
+    /// Parse a `hit_miss_line` cleanly regardless of whether it uses `·`, `|`, or no delimiter,
+    /// extracting the leading hit percentage (`0..=100`) for `< 35%` amber high-variance tinting.
+    pub fn parse_hud_hit_miss_parts(raw: &str) -> Option<HudHitMissParts> {
+        let cleaned = sanitize_hud_single_line(raw);
+        if cleaned.is_empty() {
+            return None;
+        }
+        let (left_raw, right_opt) = if let Some((l, r)) = cleaned.split_once('·') {
+            (l.trim(), Some(r.trim()))
+        } else if let Some((l, r)) = cleaned.split_once('|') {
+            (l.trim(), Some(r.trim()))
+        } else {
+            (cleaned.as_str(), None)
+        };
+        if left_raw.is_empty() {
+            return None;
+        }
+        let hit_pct = left_raw
+            .split('%')
+            .next()
+            .and_then(|prefix| {
+                let digits: String = prefix
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                if digits.is_empty() {
+                    None
+                } else {
+                    digits.parse::<u8>().ok().map(|v| v.min(100))
+                }
+            });
+        Some(HudHitMissParts {
+            left: left_raw.to_string(),
+            right: right_opt.filter(|r| !r.is_empty()).map(str::to_string),
+            hit_pct,
+        })
+    }
+
+    /// Compute a visually centered `(text_right_x, orb_left_x)` pair for the hero value + currency
+    /// icon inside the left action pedestal, clamping cleanly for both short (`5d`) and wide
+    /// (`+124.5d`) values.
+    pub fn compute_centered_hero_x(
+        col_left: f32,
+        col_w: f32,
+        text_chars: usize,
+        has_orb: bool,
+        s: f32,
+    ) -> (f32, Option<f32>) {
+        let horb_sz = 24.0 * s;
+        let orb_gap = 5.0 * s;
+        let est_text_w = ((text_chars.clamp(1, 10) as f32) * 12.2 * s).min(col_w - 46.0 * s);
+        if has_orb {
+            let group_w = est_text_w + orb_gap + horb_sz;
+            let group_left = col_left + ((col_w - group_w) * 0.5).max(8.0 * s);
+            let max_text_right = col_left + col_w - 8.0 * s - horb_sz - orb_gap;
+            let text_right = (group_left + est_text_w).clamp(col_left + 44.0 * s, max_text_right);
+            (text_right, Some(text_right + orb_gap))
+        } else {
+            let text_right = (col_left + (col_w + est_text_w) * 0.5)
+                .clamp(col_left + 44.0 * s, col_left + col_w - 8.0 * s);
+            (text_right, None)
+        }
+    }
+
     /// Suppress the `HIT / MISS` strip on `Sell As-Is`, locked, or deterministic moves.
     pub fn should_show_hud_hit_miss(ch: &poe2_core::models::HudCraftCard) -> bool {
         if ch.is_stop || ch.lock_reason.is_some() {
@@ -3259,7 +3421,7 @@ pub mod win {
             return false;
         };
         let t = raw.trim();
-        if t.is_empty() || !t.contains('·') {
+        if t.is_empty() || (!t.contains('·') && !t.contains('|')) {
             return false;
         }
         if t.starts_with("100%") || t.contains("0% MISS") || t.contains("0% FLOOR") {
@@ -3404,6 +3566,36 @@ pub mod win {
             // Never repeats list_price when fast floor equals list_price
             card.live_comps_min_d = Some(28.0);
             assert_eq!(format_hud_fast_sale_caption(&card), None);
+        }
+
+        #[test]
+        fn hud_hit_miss_parser_handles_delimiters_high_variance_and_hero_centering() {
+            let p_hi = parse_hud_hit_miss_parts("24% HIT -> 18d · 76% MISS -> 2.1d")
+                .expect("high variance parse");
+            assert_eq!(p_hi.hit_pct, Some(24));
+            assert!(p_hi.is_high_variance(), "< 35% must flag high variance amber");
+            assert_eq!(p_hi.left, "24% HIT -> 18d");
+            assert_eq!(p_hi.right.as_deref(), Some("76% MISS -> 2.1d"));
+
+            let p_safe = parse_hud_hit_miss_parts("67% HIT -> 14.7d | 33% MISS -> 4.2d")
+                .expect("pipe delimiter parse");
+            assert_eq!(p_safe.hit_pct, Some(67));
+            assert!(!p_safe.is_high_variance());
+            assert_eq!(p_safe.right.as_deref(), Some("33% MISS -> 4.2d"));
+
+            let p_single = parse_hud_hit_miss_parts("Hit 18%\nlong shot")
+                .expect("single-line resilient fallback");
+            assert_eq!(p_single.hit_pct, Some(18));
+            assert!(p_single.is_high_variance());
+            assert!(p_single.right.is_none());
+            assert!(!p_single.left.contains('\n'));
+
+            // Short and wide hero values both stay strictly inside [col_left + 8, col_left + col_w - 8]
+            let (tr_short, orb_short) = compute_centered_hero_x(100.0, 224.0, 2, true, 1.0);
+            let (tr_wide, orb_wide) = compute_centered_hero_x(100.0, 224.0, 7, true, 1.0);
+            assert!(tr_short < tr_wide, "wider hero text should shift right edge cleanly");
+            assert!(orb_short.unwrap() + 24.0 <= 316.0);
+            assert!(orb_wide.unwrap() + 24.0 <= 316.0);
         }
 
         #[test]

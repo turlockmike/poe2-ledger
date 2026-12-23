@@ -118,6 +118,12 @@ pub struct CraftLabSnapshot {
     #[serde(default)]
     pub surface_listings: usize,
     #[serde(default)]
+    pub surface_total_queries: usize,
+    #[serde(default)]
+    pub surface_populated_queries: usize,
+    #[serde(default)]
+    pub surface_complete: bool,
+    #[serde(default)]
     pub live_comps_count: usize,
     #[serde(default)]
     pub live_comps_min_d: Option<f64>,
@@ -291,6 +297,9 @@ pub struct HistoryTelemetry {
     pub surface_used: bool,
     pub surface_age_secs: Option<u64>,
     pub surface_listings: usize,
+    pub surface_total_queries: usize,
+    pub surface_populated_queries: usize,
+    pub surface_complete: bool,
     pub observed_es: Option<f64>,
     pub projected_es: Option<f64>,
     pub projected_es_with_horror: Option<f64>,
@@ -403,6 +412,7 @@ fn build_telemetry_from_parsed(
         live_comps_median_div: median_comp_div(live_comps),
         live_comps_min_div,
         live_comps_max_div,
+        ..Default::default()
     }
 }
 
@@ -817,6 +827,20 @@ fn run_craft_lab_worker(
                         let surf_meta = valuator.surface();
                         let age_s = now_s.saturating_sub(surf_meta.fetched_at_epoch_s);
                         let n_listings = surf_meta.listings.len();
+                        let active_tags =
+                            poe2_merchant::live_surface::active_spec_tags(&surf_meta.slot_key)
+                                .unwrap_or_default();
+                        let total_q = active_tags.len();
+                        let pop_q = active_tags
+                            .iter()
+                            .filter(|tag| {
+                                surf_meta
+                                    .queries
+                                    .iter()
+                                    .any(|q| q.tag == **tag && q.fetched_count > 0)
+                            })
+                            .count();
+                        let is_complete = surf_meta.is_complete();
                         if valuator.covers_item(&meta) {
                             let comps = valuator.matching_comps(&root, &meta, 5);
                             telem = build_telemetry_from_parsed(
@@ -826,9 +850,15 @@ fn run_craft_lab_worker(
                                 n_listings,
                                 &comps,
                             );
+                            telem.surface_total_queries = total_q;
+                            telem.surface_populated_queries = pop_q;
+                            telem.surface_complete = is_complete;
                             engine.solve_item_with_valuator(trimmed, clamped_depth, valuator)
                         } else {
                             telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
+                            telem.surface_total_queries = total_q;
+                            telem.surface_populated_queries = pop_q;
+                            telem.surface_complete = is_complete;
                             engine.solve_item(trimmed, clamped_depth, include_mdp)
                         }
                     } else {
@@ -863,6 +893,9 @@ fn run_craft_lab_worker(
                         snap.surface_used = telem.surface_used;
                         snap.surface_age_secs = telem.surface_age_secs;
                         snap.surface_listings = telem.surface_listings;
+                        snap.surface_total_queries = telem.surface_total_queries;
+                        snap.surface_populated_queries = telem.surface_populated_queries;
+                        snap.surface_complete = telem.surface_complete;
                         snap.live_comps_count = telem.live_comps_count;
                         snap.live_comps_min_d = telem.live_comps_min_div;
                         snap.live_comps_max_d = telem.live_comps_max_div;

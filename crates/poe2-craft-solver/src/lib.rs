@@ -791,12 +791,27 @@ impl CraftSolverEngine {
             .as_ref()
             .map(|b| b.local_comp_density(meta.slot_id as usize, x))
             .unwrap_or_default();
+        let live_k_comps = custom_valuator.and_then(|v| v.local_comp_count(&root, &meta));
+        let eff_local_k = live_k_comps
+            .map(|lk| lk.max(comp_density.local_k_comps))
+            .unwrap_or(comp_density.local_k_comps);
+        let eff_confidence = if let Some(lk) = live_k_comps {
+            if lk >= 5 {
+                CompConfidence::High
+            } else if lk >= 2 {
+                CompConfidence::Medium
+            } else {
+                comp_density.confidence
+            }
+        } else {
+            comp_density.confidence
+        };
         let suppress_vendor_ood = should_suppress_vendor_for_ood(
             &parsed,
             &root,
             &meta,
             exp.current_value_d,
-            comp_density.local_k_comps,
+            eff_local_k,
         );
 
         let eff_cpd = self.prices.cpd.max(1.0);
@@ -962,8 +977,8 @@ impl CraftSolverEngine {
             current_value_d: exp.current_value_d,
             current_floor_q30_d: exp.current_floor_q30_d,
             current_median_q50_d: exp.current_median_q50_d,
-            comp_confidence: comp_density.confidence,
-            local_k_comps: comp_density.local_k_comps,
+            comp_confidence: eff_confidence,
+            local_k_comps: eff_local_k,
             knn_median_div: comp_density.knn_median_div,
             unk_poe2db_weights: unk_weights,
             depth: eff_depth,

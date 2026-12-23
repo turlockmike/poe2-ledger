@@ -13,38 +13,24 @@
 
 use crate::gpui_app::LedgerApp;
 use crate::gpui_craft_stash::MinCraftCutoff;
+use crate::gpui_primitives::{
+    AMBER, BORDER, BORDER_HI, CARD_2, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, MUTED, RECESS_BG,
+    RED_BRIGHT, TEXT, TEXT_SOFT, card_heading, poe_btn, poe_card, poe_primary_btn, poe_seg,
+    seg_btn, shortcut_hint_strip, status_pill,
+};
 use crate::theme_presets::fmt_relative_age;
 use crate::web::WebCmd;
 use chrono::{DateTime, Utc};
 use gpui::{
-    BoxShadow, ClipboardItem, Context, Div, ElementId, FontWeight, SharedString, Stateful, div,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba,
+    BoxShadow, ClipboardItem, Context, Div, FontWeight, Window, div, point, prelude::*, px, rgb,
+    rgba,
 };
 use poe2_merchant::{
     AngeSalesCache, AngeSalesSnapshot, MerchantCache, PlaybookFilter, PlaybookStrategy,
-    RepriceAction, RepriceItem, RepriceSheet, StrategyVerdict, coord_compact, tile_rect_in_canvas,
+    RepriceAction, RepriceItem, RepriceSheet, coord_compact, tile_rect_in_canvas,
 };
 use std::collections::HashSet;
 use std::path::Path;
-
-// PoE2 Dark-Gold Palette
-const CARD_TOP: u32 = 0x151310;
-const CARD_BOT: u32 = 0x110f0c;
-const CARD_2: u32 = 0x1b1713;
-const RECESS_BG: u32 = 0x0d0b09;
-const BORDER: u32 = 0x32291e;
-const BORDER_HI: u32 = 0x665236;
-const GOLD: u32 = 0xc8aa6e;
-const GOLD_HI: u32 = 0xf0d79e;
-const GOLD_DARK: u32 = 0x2b2318;
-const TEXT: u32 = 0xece6da;
-const TEXT_SOFT: u32 = 0xcfc6b6;
-const MUTED: u32 = 0x93897a;
-const DIM: u32 = 0x6c6356;
-const GREEN: u32 = 0x4df273;
-const RED_BRIGHT: u32 = 0xff6b63;
-const AMBER: u32 = 0xf0b94a;
-const BLUE: u32 = 0x7ab8e8;
 
 const GRID_CANVAS_PX: f32 = 576.0;
 
@@ -387,9 +373,133 @@ impl LedgerApp {
         self.show_toast("Undid last reprice", AMBER);
         cx.notify();
     }
+
+    /// Copy the currently selected Merchant item's recommended list price (bound to `C`).
+    pub(crate) fn merchant_copy_selected_price(&mut self, cx: &mut Context<Self>) {
+        match self.merchant_ui.sub_tab {
+            MerchantSubTab::RepriceMap => {
+                let Some(sheet_arc) = self.merchant_ui.sheet_arc() else {
+                    return;
+                };
+                let tabs = ordered_reprice_tabs_pending_first(&sheet_arc);
+                let Some(active_tab) = self
+                    .merchant_ui
+                    .selected_tab
+                    .as_ref()
+                    .filter(|t| tabs.iter().any(|x| x == *t))
+                    .cloned()
+                    .or_else(|| tabs.first().cloned())
+                else {
+                    return;
+                };
+                let Some(item) = sheet_arc.select_default_item(
+                    &active_tab,
+                    self.merchant_ui.selected_item_id.as_deref(),
+                ) else {
+                    return;
+                };
+                let price = if item.new_price.is_empty() {
+                    item.current_price.clone()
+                } else {
+                    item.new_price.clone()
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(price.clone()));
+                self.show_toast(format!("Copied \"{price}\" to clipboard"), GREEN);
+                cx.notify();
+            }
+            MerchantSubTab::CraftStash => {
+                let Some(sheet_arc) = self.merchant_ui.craft_stash.sheet_arc() else {
+                    return;
+                };
+                let tabs = sheet_arc.ordered_tabs();
+                let Some(active_tab) = self
+                    .merchant_ui
+                    .craft_stash
+                    .selected_tab
+                    .as_ref()
+                    .filter(|t| tabs.iter().any(|x| x == *t))
+                    .cloned()
+                    .or_else(|| tabs.first().cloned())
+                else {
+                    return;
+                };
+                let Some(item) = sheet_arc.select_default_item(
+                    &active_tab,
+                    self.merchant_ui.craft_stash.selected_item_id.as_deref(),
+                ) else {
+                    return;
+                };
+                let cpd = sheet_arc.effective_cpd();
+                let price = poe2_merchant::format_listable_price(item.as_is_d, cpd);
+                cx.write_to_clipboard(ClipboardItem::new_string(price.clone()));
+                self.show_toast(format!("Copied \"{price}\" to clipboard"), GREEN);
+                cx.notify();
+            }
+            MerchantSubTab::CraftPlaybook => {}
+        }
+    }
+
+    /// Open Trade2 comps URL for the current Merchant context (bound to `T`).
+    pub(crate) fn merchant_open_trade_comps(&mut self, cx: &mut Context<Self>) {
+        match self.merchant_ui.sub_tab {
+            MerchantSubTab::CraftPlaybook => {
+                let filter = self.merchant_ui.playbook_filter;
+                let expanded = self.merchant_ui.expanded_strategy_id.as_deref();
+                let url = self
+                    .merchant_ui
+                    .strategies()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.matches_filter(filter))
+                    .find(|(idx, s)| expanded.is_some_and(|e| s.effective_id(*idx) == e))
+                    .or_else(|| {
+                        self.merchant_ui
+                            .strategies()
+                            .iter()
+                            .enumerate()
+                            .find(|(_, s)| s.matches_filter(filter))
+                    })
+                    .and_then(|(_, s)| {
+                        let exit = s.exit_url.trim();
+                        let buy = s.buy_url.trim();
+                        if !exit.is_empty() {
+                            Some(exit.to_string())
+                        } else if !buy.is_empty() {
+                            Some(buy.to_string())
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(u) = url {
+                    let _ = crate::build_worker::open_url_in_browser(&u);
+                    self.show_toast("Opened Trade2 comps in browser", GREEN);
+                    cx.notify();
+                } else {
+                    self.show_toast("No Trade2 link on selected strategy", MUTED);
+                    cx.notify();
+                }
+            }
+            MerchantSubTab::RepriceMap | MerchantSubTab::CraftStash => {
+                let league = if self.snap.league.trim().is_empty() {
+                    "Standard"
+                } else {
+                    self.snap.league.trim()
+                };
+                let enc = league.replace(' ', "%20");
+                let url = format!("https://www.pathofexile.com/trade2/search/poe2/{enc}");
+                let _ = crate::build_worker::open_url_in_browser(&url);
+                self.show_toast("Opened PoE2 Trade2 in browser", GOLD);
+                cx.notify();
+            }
+        }
+    }
 }
 
-pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
+pub(crate) fn render_merchant_tab(
+    app: &mut LedgerApp,
+    window: &Window,
+    cx: &mut Context<LedgerApp>,
+) -> Div {
     let state_dir = app.state_dir.clone();
     let league = app.snap.league.clone();
     let scan_seq = app.snap.craft_stash_seq;
@@ -649,6 +759,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
                 .when(status_is_err, |d| {
                     d.child(status_pill(
                         active_status.as_deref().unwrap_or("Sync error"),
+                        None,
                         RED_BRIGHT,
                         0x261414,
                         0x6e2a28,
@@ -692,8 +803,10 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
 
     let body = match sub_tab {
         MerchantSubTab::RepriceMap => render_reprice_view(app, cx),
-        MerchantSubTab::CraftStash => crate::gpui_craft_stash::render_craft_stash_view(app, cx),
-        MerchantSubTab::CraftPlaybook => render_playbook_view(app, cx),
+        MerchantSubTab::CraftStash => {
+            crate::gpui_craft_stash::render_craft_stash_view(app, window, cx)
+        }
+        MerchantSubTab::CraftPlaybook => crate::gpui_playbook::render_playbook_view(app, cx),
     };
 
     div()
@@ -1099,6 +1212,14 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
                         .child(queue_card),
                 ),
         )
+        .child(shortcut_hint_strip(&[
+            ("Enter", "Copy & Next"),
+            ("S", "Skip"),
+            ("U", "Undo"),
+            ("C", "Copy Price"),
+            ("T", "Trade2"),
+            ("R", "Sync"),
+        ]))
 }
 
 fn render_tile_inspector(
@@ -1284,7 +1405,7 @@ fn render_tile_inspector(
                 )
                 .child(
                     poe_btn("merch-skip-item")
-                        .child("Skip")
+                        .child("Skip (S)")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.merchant_skip_current(cx);
                         })),
@@ -1497,619 +1618,6 @@ fn render_tab_queue(
     }
 
     card
-}
-
-fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
-    let strategies: Vec<PlaybookStrategy> = app.merchant_ui.strategies().to_vec();
-    if strategies.is_empty() {
-        return poe_card().py(px(34.0)).px(px(28.0)).child(
-            div()
-                .text_size(px(13.0))
-                .text_color(rgb(MUTED))
-                .child("No craft playbook loaded."),
-        );
-    }
-
-    let filter = app.merchant_ui.playbook_filter;
-    let expanded_id = app.merchant_ui.expanded_strategy_id.clone();
-
-    let total_cnt = strategies.len();
-    let go_cnt = strategies.iter().filter(|s| s.is_go()).count();
-    let trap_cnt = strategies.iter().filter(|s| s.is_trap()).count();
-    let he_cnt = strategies
-        .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("high_end"))
-        .count();
-    let pr_cnt = strategies
-        .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("profit"))
-        .count();
-    let re_cnt = strategies
-        .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("rescue"))
-        .count();
-    let has_style_cats = he_cnt > 0 || pr_cnt > 0 || re_cnt > 0;
-
-    let filtered: Vec<&PlaybookStrategy> = strategies
-        .iter()
-        .filter(|s| s.matches_filter(filter))
-        .collect();
-
-    let seg_buttons = if has_style_cats {
-        poe_seg()
-            .child(
-                seg_btn(
-                    "pb-f-all",
-                    &format!("All ({total_cnt})"),
-                    filter == PlaybookFilter::All,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::All;
-                    cx.notify();
-                })),
-            )
-            .child(
-                seg_btn(
-                    "pb-f-highend",
-                    &format!("1. High-End ({he_cnt})"),
-                    filter == PlaybookFilter::HighEnd,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::HighEnd;
-                    cx.notify();
-                })),
-            )
-            .child(
-                seg_btn(
-                    "pb-f-profit",
-                    &format!("2. Profit ({pr_cnt})"),
-                    filter == PlaybookFilter::Profit,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::Profit;
-                    cx.notify();
-                })),
-            )
-            .child(
-                seg_btn(
-                    "pb-f-rescue",
-                    &format!("3. Rescue ({re_cnt})"),
-                    filter == PlaybookFilter::Rescue,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::Rescue;
-                    cx.notify();
-                })),
-            )
-    } else {
-        poe_seg()
-            .child(
-                seg_btn(
-                    "pb-f-all",
-                    &format!("All ({total_cnt})"),
-                    filter == PlaybookFilter::All,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::All;
-                    cx.notify();
-                })),
-            )
-            .child(
-                seg_btn(
-                    "pb-f-go",
-                    &format!("GO ({go_cnt})"),
-                    filter == PlaybookFilter::Go,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::Go;
-                    cx.notify();
-                })),
-            )
-            .child(
-                seg_btn(
-                    "pb-f-trap",
-                    &format!("TRAP ({trap_cnt})"),
-                    filter == PlaybookFilter::Trap,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::Trap;
-                    cx.notify();
-                })),
-            )
-    };
-
-    let filter_bar = div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(seg_buttons);
-
-    let mut cards = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
-    for (idx, strat) in filtered.iter().enumerate() {
-        let key_id = strat.effective_id(idx);
-        let is_expanded = expanded_id.as_deref() == Some(key_id.as_str());
-        let verdict = strat.parsed_verdict();
-        let verdict_up = strat.verdict.trim().to_ascii_uppercase();
-        let (badge_lbl, v_col, v_bdr) = if strat.category.eq_ignore_ascii_case("high_end") {
-            ("HIGH-END".to_string(), 0xf0b94a, 0x6b5220)
-        } else if strat.category.eq_ignore_ascii_case("profit") {
-            ("PROFIT".to_string(), 0x4df273, 0x2c663a)
-        } else if strat.category.eq_ignore_ascii_case("rescue") {
-            ("RESCUE".to_string(), 0x7ab8e8, 0x2a4e6e)
-        } else {
-            let (col, bdr) = match verdict {
-                StrategyVerdict::Go => (GREEN, 0x2c663a),
-                StrategyVerdict::Trap => (RED_BRIGHT, 0x6e2a28),
-                StrategyVerdict::Watch | StrategyVerdict::Other => (AMBER, 0x5c4620),
-            };
-            let lbl = if verdict_up.is_empty() {
-                "NOTE".to_string()
-            } else {
-                verdict_up.clone()
-            };
-            (lbl, col, bdr)
-        };
-        let ev_str = strat
-            .ev_div
-            .map(|ev| format!("{ev:+.2}d EV"))
-            .unwrap_or_else(|| "—".to_string());
-        let ev_col = match strat.ev_div {
-            Some(ev) if ev > 0.0 => GREEN,
-            Some(ev) if ev < 0.0 => RED_BRIGHT,
-            _ => MUTED,
-        };
-        let toggle_key = key_id.clone();
-
-        let mut card = div()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(CARD_TOP), 0.0),
-                linear_color_stop(rgb(CARD_BOT), 1.0),
-            ))
-            .border_1()
-            .border_color(rgb(if is_expanded { GOLD } else { v_bdr }))
-            .rounded(px(6.0))
-            .flex()
-            .flex_col();
-
-        card = card.child(
-            div()
-                .id(("pb-card-hdr", idx))
-                .w_full()
-                .min_w_0()
-                .px(px(14.0))
-                .pt(px(12.0))
-                .pb(px(10.0))
-                .cursor_pointer()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .hover(|s| s.bg(rgba(0xffffff05)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.merchant_ui.expanded_strategy_id.as_deref() == Some(toggle_key.as_str())
-                    {
-                        this.merchant_ui.expanded_strategy_id = None;
-                    } else {
-                        this.merchant_ui.expanded_strategy_id = Some(toggle_key.clone());
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px(px(7.5))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(rgba((v_col << 8) | 0x26))
-                                        .border_1()
-                                        .border_color(rgb(v_col))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(v_col))
-                                        .child(badge_lbl),
-                                )
-                                .when(!strat.slot.is_empty(), |d| {
-                                    d.child(status_pill(&strat.slot, GOLD_HI, 0x201a11, 0x5c4a2e))
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family("Georgia")
-                                        .text_size(px(14.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT))
-                                        .truncate()
-                                        .child(strat.title.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(app.icon_raw("Divine Orb", 17.0))
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
-                                        .text_size(px(14.5))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(ev_col))
-                                        .child(ev_str),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(MUTED))
-                                        .child(if is_expanded { "▴" } else { "▾" }),
-                                ),
-                        ),
-                ),
-        );
-
-        let buy_url = strat.buy_url.trim().to_string();
-        let exit_url = strat.exit_url.trim().to_string();
-        let has_metrics = !strat.roi_pct.is_empty()
-            || !strat.cost_per_attempt.is_empty()
-            || !strat.bankroll_rec.is_empty();
-        let has_links = !buy_url.is_empty() || !exit_url.is_empty();
-        if has_metrics || has_links {
-            let mut metric_row = div()
-                .w_full()
-                .min_w_0()
-                .px(px(14.0))
-                .py(px(8.0))
-                .border_t_1()
-                .border_color(rgba(0x32291e99))
-                .bg(rgba(0x0d0b09aa))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0));
-
-            let metrics_left = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.0))
-                .text_size(px(12.0))
-                .when(!strat.roi_pct.is_empty(), |d| {
-                    d.child(kv_inline("ROI:", &strat.roi_pct, ev_col))
-                })
-                .when(!strat.cost_per_attempt.is_empty(), |d| {
-                    d.child(kv_inline("Cost:", &strat.cost_per_attempt, TEXT_SOFT))
-                })
-                .when(!strat.bankroll_rec.is_empty(), |d| {
-                    d.child(kv_inline("Bankroll:", &strat.bankroll_rec, GOLD))
-                });
-            metric_row = metric_row.child(metrics_left);
-
-            if has_links {
-                let mut links_right = div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0));
-                if !buy_url.is_empty() {
-                    let url = buy_url.clone();
-                    links_right = links_right.child(
-                        trade_link_btn(("pb-buy-url", idx), "Buy Base ↗", GOLD_HI, 0x261e12, GOLD)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = crate::build_worker::open_url_in_browser(&url);
-                                this.show_toast("Opened Buy Base Trade2 search", GOLD);
-                                cx.notify();
-                            })),
-                    );
-                }
-                if !exit_url.is_empty() {
-                    let url = exit_url.clone();
-                    links_right = links_right.child(
-                        trade_link_btn(
-                            ("pb-exit-url", idx),
-                            "Exit Comps ↗",
-                            GREEN,
-                            0x132417,
-                            0x2c663a,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = crate::build_worker::open_url_in_browser(&url);
-                            this.show_toast("Opened Exit Comps Trade2 search", GREEN);
-                            cx.notify();
-                        })),
-                    );
-                }
-                metric_row = metric_row.child(links_right);
-            }
-            card = card.child(metric_row);
-        }
-
-        if is_expanded {
-            let mut details = div()
-                .w_full()
-                .min_w_0()
-                .px(px(14.0))
-                .py(px(12.0))
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(RECESS_BG))
-                .flex()
-                .flex_col()
-                .gap(px(8.0));
-            if !strat.odds_label.is_empty() {
-                details = details.child(
-                    kv_inline("Odds:", &strat.odds_label, BLUE)
-                        .w_full()
-                        .min_w_0(),
-                );
-            }
-            if !strat.decision_tree.is_empty() {
-                for step in &strat.decision_tree {
-                    let text = if starts_with_numbered_prefix(step) {
-                        step.clone()
-                    } else {
-                        format!("• {step}")
-                    };
-                    details = details.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .pl(px(8.0))
-                            .text_size(px(12.0))
-                            .text_color(rgb(TEXT))
-                            .child(text),
-                    );
-                }
-            }
-            if !strat.pitfalls.is_empty() {
-                details = details.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(4.0))
-                        .bg(rgba(0xf0b94a16))
-                        .border_1()
-                        .border_color(rgba(0xf0b94a50))
-                        .text_size(px(12.0))
-                        .text_color(rgb(AMBER))
-                        .child(format!("Pitfalls: {}", strat.pitfalls)),
-                );
-            }
-            card = card.child(details);
-        }
-
-        cards = cards.child(card);
-    }
-
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(poe_card().w_full().min_w_0().py(px(10.0)).px(px(14.0)).child(filter_bar))
-        .child(cards)
-}
-
-// ----------------------------------------------------------------------------- Local UI Helpers
-
-fn starts_with_numbered_prefix(s: &str) -> bool {
-    let t = s.trim_start();
-    let mut chars = t.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_digit() {
-        return false;
-    }
-    for c in chars {
-        if c == '.' {
-            return true;
-        }
-        if !c.is_ascii_digit() {
-            return false;
-        }
-    }
-    false
-}
-
-fn kv_inline(label: &str, value: &str, value_col: u32) -> Div {
-    div()
-        .min_w_0()
-        .max_w_full()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .gap(px(5.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(MUTED))
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .max_w_full()
-                .text_size(px(12.0))
-                .text_color(rgb(value_col))
-                .child(value.to_string()),
-        )
-}
-
-fn poe_card() -> Div {
-    div()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(CARD_TOP), 0.0),
-            linear_color_stop(rgb(CARD_BOT), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(6.0))
-        .p(px(16.0))
-        .shadow(vec![BoxShadow {
-            color: rgba(0x00000052).into(),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(20.0),
-            spread_radius: px(0.0),
-        }])
-}
-
-fn card_heading(title: &str) -> Div {
-    div()
-        .font_family("Georgia")
-        .text_size(px(15.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .child(title.to_string())
-}
-
-fn poe_seg() -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .p(px(2.0))
-        .bg(rgb(RECESS_BG))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(4.0))
-}
-
-fn seg_btn(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
-    let base = div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .border_1()
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(SharedString::from(label.to_string()));
-    if active {
-        base.bg(rgb(GOLD_DARK))
-            .border_color(rgba(0xc8aa6e73))
-            .text_color(rgb(GOLD_HI))
-    } else {
-        base.border_color(rgba(0x00000000))
-            .text_color(rgb(MUTED))
-            .hover(|s| s.text_color(rgb(TEXT)).bg(rgba(0xffffff08)))
-    }
-}
-
-fn poe_btn(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(11.0))
-        .py(px(5.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x211c16), 0.0),
-            linear_color_stop(rgb(0x171410), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT))
-        .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
-}
-
-fn poe_primary_btn(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(5.5))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(rgb(0x3b2f1c), 0.0),
-            linear_color_stop(rgb(0x261e12), 1.0),
-        ))
-        .border_1()
-        .border_color(rgb(GOLD))
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(GOLD_HI))
-        .hover(|s| {
-            s.bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x4b3b23), 0.0),
-                linear_color_stop(rgb(0x312617), 1.0),
-            ))
-        })
-        .child(SharedString::from(label.to_string()))
-}
-
-fn trade_link_btn(
-    id: impl Into<ElementId>,
-    label: &str,
-    fg: u32,
-    bg_hex: u32,
-    border_hex: u32,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .bg(rgb(bg_hex))
-        .border_1()
-        .border_color(rgb(border_hex))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(fg))
-        .hover(move |s| s.border_color(rgb(GOLD_HI)).text_color(rgb(GOLD_HI)))
-        .child(SharedString::from(label.to_string()))
-}
-
-fn status_pill(text: &str, fg: u32, bg_hex: u32, border_hex: u32) -> Div {
-    div()
-        .px(px(9.0))
-        .py(px(3.0))
-        .rounded_full()
-        .bg(rgb(bg_hex))
-        .border_1()
-        .border_color(rgb(border_hex))
-        .text_size(px(11.5))
-        .text_color(rgb(fg))
-        .child(text.to_string())
 }
 
 #[cfg(test)]

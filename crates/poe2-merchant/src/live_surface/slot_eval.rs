@@ -2959,12 +2959,20 @@ impl LiveSurfaceValuator {
                 return None;
             }
             if caster_comps >= 3 {
-                // Evaluate directly with Cast Speed + Spell Crit affinity so dead-suffix 1c Foci
-                // in the same stratum cannot pull a T1 Cast Speed + T1 Spell Crit Focus down!
+                // Evaluate strictly against caster comps (`cast_speed` / `spell_crit_*`) so
+                // dead-suffix 1c `f_es400_noskill` Foci in the same `(0,0)` stratum cannot
+                // dilute a T1 Cast Speed + T1 Spell Crit Focus or fill the 64-slot buffer!
                 let mut weighted = [(0.0f64, 0.0f64); 64];
                 let mut wn = 0usize;
                 for p in pts {
                     let l = &self.surface.listings[p.listing_idx];
+                    let is_caster_listing = l.cast_speed >= 12.0
+                        || l.spell_crit_chance >= 35.0
+                        || l.spell_crit_damage >= 18.0
+                        || l.crit_score >= 40.0;
+                    if !is_caster_listing {
+                        continue;
+                    }
                     let d_es = (p.proj_es - s.proj_es) / 34.0;
                     let d_res = (p.eff_res - s.eff_res) / 22.0;
                     let d_cast = (l.cast_speed - s.cast_speed) / 8.0;
@@ -4290,14 +4298,47 @@ impl LiveSurfaceValuator {
             _ => (25.0, 45.0, 0.35),
         };
 
+        let is_caster_focus_q = self.slot_id == SLOT_FOCUS
+            && s.minion_skills == 0
+            && (s.cast_speed >= 12.0
+                || s.spell_crit_chance >= 35.0
+                || s.spell_crit_damage >= 18.0
+                || s.crit_score >= 40.0);
+        let filter_caster_focus = is_caster_focus_q
+            && pts
+                .iter()
+                .filter(|p| {
+                    let l = &self.surface.listings[p.listing_idx];
+                    l.cast_speed >= 12.0
+                        || l.spell_crit_chance >= 35.0
+                        || l.spell_crit_damage >= 18.0
+                        || l.crit_score >= 40.0
+                })
+                .count()
+                >= 2;
+
         let mut scored: Vec<(f64, &SurfaceListing)> = pts
             .iter()
-            .map(|p| {
+            .filter_map(|p| {
                 let l = &self.surface.listings[p.listing_idx];
+                if filter_caster_focus
+                    && !(l.cast_speed >= 12.0
+                        || l.spell_crit_chance >= 35.0
+                        || l.spell_crit_damage >= 18.0
+                        || l.crit_score >= 40.0)
+                {
+                    return None;
+                }
                 let d_es = (p.proj_es - s.proj_es) / es_bw;
                 let d_res = (p.eff_res - s.eff_res) / res_bw;
                 let mut dist = d_es * d_es + res_w * d_res * d_res;
-                if self.slot_id == SLOT_BELT {
+                if is_caster_focus_q {
+                    let d_cast = (l.cast_speed - s.cast_speed) / 8.0;
+                    let l_crit = l.spell_crit_chance.max(l.crit_score);
+                    let s_crit = s.spell_crit_chance.max(s.crit_score);
+                    let d_crit = (l_crit - s_crit) / 28.0;
+                    dist += 0.95 * d_cast * d_cast + 0.75 * d_crit * d_crit;
+                } else if self.slot_id == SLOT_BELT {
                     let d_ch = (l.chaos_res - s.chaos_res) / 7.5;
                     dist += 1.2 * d_ch * d_ch;
                 } else if self.slot_id == SLOT_RING {
@@ -4306,7 +4347,7 @@ impl LiveSurfaceValuator {
                     let d_flat_es = (l.flat_es - s.flat_es) / 28.0;
                     dist += 0.7 * (d_ch * d_ch + d_life * d_life + d_flat_es * d_flat_es);
                 }
-                (dist, l)
+                Some((dist, l))
             })
             .collect();
         scored.sort_by(|a, b| {
@@ -4357,6 +4398,15 @@ impl LeafValuator for LiveSurfaceValuator {
 
     fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
         self.eval_state_checked(st, meta).unwrap_or((0.0, 0.0))
+    }
+
+    fn local_comp_count(&self, st: &CraftState, meta: &ItemMeta) -> Option<u32> {
+        if meta.slot_id != self.slot_id {
+            return None;
+        }
+        self.eval_state_checked(st, meta)?;
+        let n = self.matching_comps(st, meta, 20).len() as u32;
+        (n > 0).then_some(n)
     }
 
     fn base_floor_d(&self, st: &CraftState, meta: &ItemMeta) -> f64 {

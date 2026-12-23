@@ -232,6 +232,7 @@ struct SnapshotFingerprint {
     oauth_busy: bool,
     oauth_chars_len: usize,
     craft_lab_seq: u64,
+    surface_warming_slot: Option<String>,
     hud_pob2_upgrade_enabled: bool,
     craft_stash_scanning: bool,
     craft_stash_status: Option<String>,
@@ -288,6 +289,7 @@ impl SnapshotFingerprint {
             oauth_busy: s.oauth_busy,
             oauth_chars_len: s.oauth_characters.len(),
             craft_lab_seq: s.craft_lab.as_ref().map(|c| c.seq).unwrap_or(0),
+            surface_warming_slot: s.surface_warming_slot.clone(),
             hud_pob2_upgrade_enabled: s.hud_pob2_upgrade_enabled,
             craft_stash_scanning: s.craft_stash_scanning,
             craft_stash_status: s.craft_stash_status.clone(),
@@ -328,6 +330,7 @@ pub struct LedgerApp {
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
+    pub(crate) craft_stash_search_focus: FocusHandle,
     pub(crate) ange_ui: crate::gpui_ange::AngeUiState,
     pub(crate) ange_search_focus: FocusHandle,
     pub(crate) market_ui: crate::gpui_market::MarketUiState,
@@ -405,6 +408,7 @@ impl LedgerApp {
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let root_focus = cx.focus_handle();
         let search_focus = cx.focus_handle();
+        let craft_stash_search_focus = cx.focus_handle();
         let ange_search_focus = cx.focus_handle();
         let market_search_focus = cx.focus_handle();
         let trades_search_focus = cx.focus_handle();
@@ -502,6 +506,7 @@ impl LedgerApp {
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
+            craft_stash_search_focus,
             ange_ui: crate::gpui_ange::AngeUiState::default(),
             ange_search_focus,
             market_ui: crate::gpui_market::MarketUiState::default(),
@@ -897,6 +902,7 @@ impl LedgerApp {
 
     fn any_text_input_focused(&self, window: &Window) -> bool {
         self.search_focus.is_focused(window)
+            || self.craft_stash_search_focus.is_focused(window)
             || self.ange_search_focus.is_focused(window)
             || self.market_search_focus.is_focused(window)
             || self.trades_search_focus.is_focused(window)
@@ -917,6 +923,18 @@ impl LedgerApp {
             return;
         }
         let ks = &ev.keystroke;
+        // Ctrl+V on Craft Lab: paste clipboard & immediately solve!
+        if ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+            && ks.key.eq_ignore_ascii_case("v")
+            && self.active_tab == ActiveTab::CraftLab
+        {
+            let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
+            self.show_toast("Reading clipboard & solving…", GOLD);
+            cx.notify();
+            return;
+        }
         if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
             return;
         }
@@ -939,6 +957,12 @@ impl LedgerApp {
                     && self.craft_lab_ui.details_expanded
                 {
                     self.craft_lab_ui.details_expanded = false;
+                    cx.notify();
+                } else if self.active_tab == ActiveTab::Merchant
+                    && self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::CraftStash
+                    && !self.merchant_ui.craft_stash.search_query.is_empty()
+                {
+                    self.merchant_ui.craft_stash.search_query.clear();
                     cx.notify();
                 } else if self.active_tab == ActiveTab::Sales && !self.ange_ui.search_query.is_empty()
                 {
@@ -971,8 +995,114 @@ impl LedgerApp {
                     }
                     cx.notify();
                 }
+                ActiveTab::Merchant
+                    if self.merchant_ui.sub_tab
+                        == crate::gpui_merchant::MerchantSubTab::CraftStash =>
+                {
+                    window.focus(&self.craft_stash_search_focus);
+                    cx.notify();
+                }
                 _ => {}
             },
+            "[" | "]" if self.active_tab == ActiveTab::CraftLab => {
+                if let Some(ref cl) = self.snap.craft_lab
+                    && let Some(ref rep) = cl.report
+                    && rep.ranked_lines.len() > 1
+                {
+                    let n = rep.ranked_lines.len().min(3);
+                    if key == "]" {
+                        self.craft_lab_ui.selected_move_idx =
+                            (self.craft_lab_ui.selected_move_idx + 1) % n;
+                    } else {
+                        self.craft_lab_ui.selected_move_idx =
+                            (self.craft_lab_ui.selected_move_idx + n - 1) % n;
+                    }
+                    cx.notify();
+                }
+            }
+            "c" | "C" => match self.active_tab {
+                ActiveTab::CraftLab => {
+                    if let Some(ref cl) = self.snap.craft_lab
+                        && let Some(ref rep) = cl.report
+                    {
+                        let cpd = if cl.chaos_per_div > 0.0 {
+                            cl.chaos_per_div
+                        } else if self.snap.chaos_per_div > 0.0 {
+                            self.snap.chaos_per_div
+                        } else {
+                            22.5
+                        };
+                        let price =
+                            poe2_merchant::format_listable_price(rep.current_value_d, cpd);
+                        cx.write_to_clipboard(ClipboardItem::new_string(price.clone()));
+                        self.show_toast(format!("Copied \"{price}\" to clipboard"), GREEN);
+                        cx.notify();
+                    }
+                }
+                ActiveTab::Merchant => {
+                    self.merchant_copy_selected_price(cx);
+                }
+                _ => {}
+            },
+            "w" | "W" if self.active_tab == ActiveTab::CraftLab => {
+                if self.snap.surface_warming_slot.is_some() {
+                    self.show_toast("Surface warm already in progress…", AMBER);
+                    cx.notify();
+                } else if let Some(slot_key) = self
+                    .snap
+                    .craft_lab
+                    .as_ref()
+                    .and_then(|c| c.report.as_ref())
+                    .map(|r| r.slot_key.clone())
+                    .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk))
+                {
+                    let _ = self.cmd_tx.send(WebCmd::WarmCraftSurface {
+                        slot_key: slot_key.clone(),
+                    });
+                    self.show_toast(format!("Warming {slot_key} surface in background…"), GOLD);
+                    cx.notify();
+                }
+            }
+            "t" | "T" => match self.active_tab {
+                ActiveTab::CraftLab => {
+                    if let Some(url) = self
+                        .snap
+                        .craft_lab
+                        .as_ref()
+                        .and_then(|c| c.live_comps.as_ref())
+                        .map(|lc| lc.trade_url.trim().to_string())
+                        .filter(|u| !u.is_empty())
+                    {
+                        let _ = crate::build_worker::open_url_in_browser(&url);
+                        self.show_toast("Opened Trade2 comps in browser", GOLD);
+                        cx.notify();
+                    } else if self
+                        .snap
+                        .craft_lab
+                        .as_ref()
+                        .is_some_and(|c| c.report.is_some())
+                    {
+                        self.craft_lab_ui.details_expanded = true;
+                        let _ = self
+                            .cmd_tx
+                            .send(WebCmd::FetchCraftLiveComps { no_cache: false });
+                        self.show_toast("Checking Trade2 listings…", GOLD);
+                        cx.notify();
+                    }
+                }
+                ActiveTab::Merchant => {
+                    self.merchant_open_trade_comps(cx);
+                }
+                _ => {}
+            },
+            "s" | "S"
+                if self.active_tab == ActiveTab::Merchant
+                    && self.merchant_ui.sub_tab
+                        == crate::gpui_merchant::MerchantSubTab::RepriceMap =>
+            {
+                self.merchant_skip_current(cx);
+                self.show_toast("Skipped to next stale item", MUTED);
+            }
             "r" | "R" => {
                 self.refresh_current_context(cx);
             }
@@ -1655,13 +1785,19 @@ impl LedgerApp {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(TEXT_SOFT))
-                                        .child("1–5 Tabs · / Search · R Refresh · D Details"),
+                                        .child("1–5 Tabs · / Search · Ctrl+V Solve · [ ] Moves"),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgb(TEXT_SOFT))
-                                        .child("Enter Copy & Next · U Undo · G Settings · Esc Close"),
+                                        .child("Enter Copy & Next · S Skip · U Undo · C Copy Price"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(TEXT_SOFT))
+                                        .child("W Warm Slot · T Trade2 · D Details · R Refresh · G Settings"),
                                 ),
                         )
                         .child(
@@ -3586,7 +3722,7 @@ impl Render for LedgerApp {
             ActiveTab::Stash => self.render_stash_tab(window, cx),
             ActiveTab::Ange => self.render_ange_tab(window, cx),
             ActiveTab::Sales => self.render_sales_tab(window, cx),
-            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, cx),
+            ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, window, cx),
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),

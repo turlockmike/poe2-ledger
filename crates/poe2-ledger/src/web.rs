@@ -166,6 +166,7 @@ pub struct CompanionSnapshot {
     pub oauth_characters: Vec<GggCharacterEntry>,
     pub oauth_busy: bool,
     pub craft_lab: Option<crate::craft_lab_worker::CraftLabSnapshot>,
+    pub surface_warming_slot: Option<String>,
     pub craft_stash_scanning: bool,
     pub craft_stash_status: Option<String>,
     pub craft_stash_seq: u64,

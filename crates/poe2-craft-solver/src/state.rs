@@ -592,7 +592,8 @@ pub const fn is_chase_family(fam: u8) -> bool {
 /// "keep" crafting mod on mana-relevant slots (`Ring`, `Amulet`, `Focus`, `Helmet`, `Wand`, `Staff`, `Sceptre`).
 #[inline]
 pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
-    if mod_fam(m) == FAM_GOOD_MANA {
+    let f = mod_fam(m);
+    if f == FAM_GOOD_MANA {
         let mana_slot = matches!(
             slot_id,
             SLOT_RING
@@ -605,6 +606,15 @@ pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
         );
         let mt = mod_tier(m);
         return mana_slot && mt > 0 && mt <= 3;
+    }
+    if f == FAM_SPELL_DMG
+        && matches!(
+            slot_id,
+            SLOT_FOCUS | SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE
+        )
+    {
+        let mt = mod_tier(m);
+        return mt > 0 && mt <= 4;
     }
     mod_is_good(m)
 }
@@ -678,6 +688,14 @@ pub trait LeafValuator: Sync {
     #[inline]
     fn eval_state_checked(&self, st: &CraftState, meta: &ItemMeta) -> Option<(f64, f64)> {
         Some(self.eval_state(st, meta))
+    }
+
+    /// Optional live comparable count covering `(st, meta)` when this valuator uses direct
+    /// market listings (e.g. `LiveSurfaceValuator`), so OOD checks & report confidence reflect
+    /// live comps rather than GBDT-only neighborhood density.
+    #[inline]
+    fn local_comp_count(&self, _st: &CraftState, _meta: &ItemMeta) -> Option<u32> {
+        None
     }
 
     /// Floor value (in Divines, net of finishing costs) for uncorrupted, unfractured Normal or

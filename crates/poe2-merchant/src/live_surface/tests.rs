@@ -5763,13 +5763,70 @@ fn wave_b2_focus_cast_speed_spell_crit_coverage_never_prices_1c() {
         c.price_div = 6.5 + (i as f64) * 1.0;
         mixed.push(c);
     }
-    let val_warm = LiveSurfaceValuator::from_listings("Focus", mixed);
+    let val_warm = LiveSurfaceValuator::from_listings("Focus", mixed.clone());
     let (_, fair) = val_warm
         .eval_state_checked(&st_12_focus, &meta)
         .expect("12_focus prices cleanly when Cast+Crit comps are populated");
     assert!(
         fair >= 5.0,
         "12_focus with Cast+Crit comps must price realistically (~6-9d), got {fair:.2}d"
+    );
+
+    // 4. Full CraftSolverEngine solve on `12_focus` (Woe Chant: 455 proj ES + T1 Cast Speed +
+    // T1 Spell Crit) MUST NOT emit `"Unmodeled T1/T2 mods"` when backed by Cast+Crit comps,
+    // MUST report live `local_k_comps > 0`, and MUST match Cast+Crit comps (not 1c dead Foci)!
+    let woe_chant_txt = "\
+Item Class: Foci
+Rarity: Rare
+Woe Chant
+Tasalian Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 355 (augmented)
+--------
+Requires: Level 75, 145 Int
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Defences }
++86(81-90) to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Defences }
+96(92-100)% increased Energy Shield
+{ Suffix Modifier \"of Prestidigitation\" (Tier: 1) — Caster, Speed }
+26(25-27)% increased Cast Speed
+{ Suffix Modifier \"of Ruin\" (Tier: 1) — Caster, Critical }
+57(54-59)% increased Critical Hit Chance for Spells
+{ Suffix Modifier \"of the Hearth\" (Tier: 5) }
+19(18-22)% increased Mana Regeneration Rate";
+    let mut engine = poe2_craft_solver::CraftSolverEngine::load_optional(None, None);
+    let rep = engine
+        .solve_item_with_valuator(woe_chant_txt, 2, &val_warm)
+        .expect("solve Woe Chant with warm Focus surface");
+    assert!(
+        !rep.warnings.iter().any(|w| w.contains("Unmodeled T1/T2")),
+        "Focus with modeled Cast Speed + Spell Crit + live comps must NOT emit Unmodeled T1/T2 warning, got: {:?}",
+        rep.warnings
+    );
+    assert!(
+        rep.local_k_comps >= 3,
+        "LiveSurfaceValuator must supply local_k_comps >= 3, got {}",
+        rep.local_k_comps
+    );
+    assert!(
+        rep.current_value_d >= 5.0,
+        "Woe Chant with Cast+Crit comps must price realistically (~6-9d), got {:.2}d",
+        rep.current_value_d
+    );
+    let parsed_wc = engine.parse_item(woe_chant_txt).expect("parse Woe Chant");
+    let (wc_root, wc_meta) = poe2_craft_solver::state_from_parsed(&parsed_wc);
+    let matched = val_warm.matching_comps(&wc_root, &wc_meta, 4);
+    assert!(
+        !matched.is_empty() && matched.iter().all(|c| c.price_div >= 5.0),
+        "matching_comps for caster Focus must surface Cast+Crit comps, got: {:?}",
+        matched
+            .iter()
+            .map(|c| (&c.id, c.price_div))
+            .collect::<Vec<_>>()
     );
 }
 
