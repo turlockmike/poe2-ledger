@@ -1348,6 +1348,7 @@ mod tests {
                 assert_eq!(args.limit, 25);
                 assert!(args.league.is_none());
                 assert!(!args.json);
+                assert!(!args.no_auto_login);
             }
             other => panic!("unexpected command: {other:?}"),
         }

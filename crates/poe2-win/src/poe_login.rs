@@ -24,6 +24,9 @@ pub const POE_LOGIN_URL: &str = "https://www.pathofexile.com/trade2/history";
 /// Default maximum time to wait for the user to complete sign-in (5 minutes).
 pub const DEFAULT_LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Fast timeout used when automatically refreshing an already-signed-in isolated `login_profile`.
+pub const AUTO_REFRESH_LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
+
 const POLL_INTERVAL: Duration = Duration::from_millis(600);
 const SAME_SID_RECHECK_INTERVAL: Duration = Duration::from_secs(4);
 const LOOPBACK_IO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -44,6 +47,17 @@ pub fn isolated_login_profile_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("poe2-ledger")
         .join("login_profile")
+}
+
+/// Returns `true` when `profile_dir` already contains a Chromium `Default` profile
+/// (indicating the user has signed in at least once via the isolated sign-in flow).
+pub fn has_saved_login_profile_in(profile_dir: &std::path::Path) -> bool {
+    profile_dir.join("Default").is_dir()
+}
+
+/// Returns `true` when the isolated PoE `login_profile` directory already exists on disk.
+pub fn has_saved_login_profile() -> bool {
+    has_saved_login_profile_in(&isolated_login_profile_dir())
 }
 
 /// Locate an installed Chromium-based browser (`msedge.exe` preferred, `chrome.exe` fallback).
@@ -133,6 +147,30 @@ pub fn run_poe_login_with_timeout<F>(timeout: Duration, verify_sid: F) -> Result
 where
     F: Fn(&str) -> bool,
 {
+    run_poe_login_inner(timeout, verify_sid, true)
+}
+
+/// Automatically refresh `POESESSID` from an existing isolated `login_profile` without
+/// opening a blank profile for first-time users. Persists the verified cookie into Windows
+/// Credential Manager and closes the isolated browser cleanly.
+pub fn try_auto_refresh_poe_session<F>(timeout: Duration, verify_sid: F) -> Result<String>
+where
+    F: Fn(&str) -> bool,
+{
+    if !has_saved_login_profile() {
+        bail!("No saved isolated PoE login profile found");
+    }
+    run_poe_login_inner(timeout, verify_sid, false)
+}
+
+fn run_poe_login_inner<F>(
+    timeout: Duration,
+    verify_sid: F,
+    allow_fresh_fallback: bool,
+) -> Result<String>
+where
+    F: Fn(&str) -> bool,
+{
     let browser = find_chromium_browser().ok_or_else(|| {
         anyhow!("Could not find Microsoft Edge (msedge.exe) or Google Chrome (chrome.exe)")
     })?;
@@ -200,7 +238,7 @@ where
                         bail!("Sign-in window closed");
                     }
                     if !saw_cdp_ready && started.elapsed() >= Duration::from_secs(12) {
-                        if !retried_fresh_profile {
+                        if allow_fresh_fallback && !retried_fresh_profile {
                             // Edge handed off to a stale background process on `login_profile` that
                             // lacks our debugging port — fall back cleanly to a fresh session dir.
                             retried_fresh_profile = true;
@@ -212,7 +250,7 @@ where
                             std::thread::sleep(POLL_INTERVAL);
                             continue;
                         }
-                        if lost_at.elapsed() >= Duration::from_secs(12) {
+                        if !allow_fresh_fallback || lost_at.elapsed() >= Duration::from_secs(12) {
                             bail!("Sign-in window closed");
                         }
                     }
@@ -819,5 +857,20 @@ mod tests {
 
         let cdp_empty = r#"{"id": 1, "result": {"cookies": []}}"#;
         assert_eq!(extract_poesessid_from_cdp_response(cdp_empty), None);
+    }
+
+    #[test]
+    fn saved_login_profile_detection_checks_default_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-login-profile-detect-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!has_saved_login_profile_in(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!has_saved_login_profile_in(&dir));
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        assert!(has_saved_login_profile_in(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -726,6 +726,8 @@ fn run_hud_worker(
     let merchant_refresh_in_flight = Arc::new(AtomicBool::new(false));
     let ange_login_in_flight = Arc::new(AtomicBool::new(false));
     let ange_refresh_in_flight = Arc::new(AtomicBool::new(false));
+    let ange_manually_signed_out = Arc::new(AtomicBool::new(false));
+    let ange_last_auto_refresh: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let trades_scan_in_flight = Arc::new(AtomicBool::new(false));
     let surface_warm_in_flight = Arc::new(AtomicBool::new(false));
     let settings_path = state_dir.join("settings.json");
@@ -734,7 +736,17 @@ fn run_hud_worker(
                               ex_per_div: f64,
                               chaos_per_div: f64,
                               force: bool| {
-        let Some(sid) = poe2_win::credential::read_poe_session() else {
+        let initial_sid = poe2_win::credential::read_poe_session();
+        let manual_out = ange_manually_signed_out.load(Ordering::Acquire);
+        let has_saved_profile = !manual_out && poe2_win::poe_login::has_saved_login_profile();
+        let can_auto_refresh_now = has_saved_profile
+            && (force
+                || ange_last_auto_refresh
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(600)));
+
+        if initial_sid.is_none() && !can_auto_refresh_now {
             if let Ok(mut snap) = web_snap.lock() {
                 snap.ange_connected = false;
                 snap.ange_refreshing = false;
@@ -742,7 +754,7 @@ fn run_hud_worker(
                 snap.ange_seq = snap.ange_seq.wrapping_add(1);
             }
             return;
-        };
+        }
         if ange_refresh_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -750,14 +762,17 @@ fn run_hud_worker(
             return;
         }
         if let Ok(mut snap) = web_snap.lock() {
-            snap.ange_connected = true;
+            snap.ange_connected = initial_sid.is_some();
             snap.ange_refreshing = true;
-            if force {
+            if initial_sid.is_none() {
+                snap.ange_status = Some("Auto-refreshing PoE session...".into());
+            } else if force {
                 snap.ange_status = Some("Refreshing Ange sales...".into());
             }
         }
         let flag_bg = Arc::clone(&ange_refresh_in_flight);
         let snap_bg = Arc::clone(&web_snap);
+        let last_auto_bg = Arc::clone(&ange_last_auto_refresh);
         let cache_path = poe2_merchant::ange_sales_path_under(&state_dir, &target_league);
         let spawn_res = std::thread::Builder::new()
             .name("poe2-ange-sales".into())
@@ -766,7 +781,42 @@ fn run_hud_worker(
                     flag: flag_bg,
                     value_on_drop: false,
                 };
-                let res = poe2_merchant::fetch_ange_sales_with_options(
+                let try_profile_refresh = |lg: &str| -> Result<String, anyhow::Error> {
+                    if let Ok(mut ts) = last_auto_bg.lock() {
+                        *ts = Some(Instant::now());
+                    }
+                    let verify_lg = lg.to_string();
+                    poe2_win::poe_login::try_auto_refresh_poe_session(
+                        poe2_win::poe_login::AUTO_REFRESH_LOGIN_TIMEOUT,
+                        move |s| poe2_merchant::verify_ange_session(&verify_lg, s),
+                    )
+                };
+
+                let sid_opt = match initial_sid {
+                    Some(s) => Some(s),
+                    None => match try_profile_refresh(&target_league) {
+                        Ok(new_sid) => {
+                            tracing::info!("Auto-refreshed PoE session from saved login_profile");
+                            Some(new_sid)
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %format!("{e:#}"), "Auto-refresh PoE session failed");
+                            None
+                        }
+                    },
+                };
+
+                let Some(sid) = sid_opt else {
+                    if let Ok(mut snap) = snap_bg.lock() {
+                        snap.ange_connected = false;
+                        snap.ange_refreshing = false;
+                        snap.ange_status = Some("Not signed in — click Sign in to PoE".into());
+                        snap.ange_seq = snap.ange_seq.wrapping_add(1);
+                    }
+                    return;
+                };
+
+                let mut res = poe2_merchant::fetch_ange_sales_with_options(
                     &target_league,
                     &sid,
                     ex_per_div,
@@ -774,6 +824,21 @@ fn run_hud_worker(
                     &cache_path,
                     force,
                 );
+                if matches!(res, Err(poe2_merchant::AngeError::AuthExpired(_)))
+                    && can_auto_refresh_now
+                    && let Ok(new_sid) = try_profile_refresh(&target_league)
+                {
+                    tracing::info!("Auto-recovered expired PoE session from saved login_profile");
+                    res = poe2_merchant::fetch_ange_sales_with_options(
+                        &target_league,
+                        &new_sid,
+                        ex_per_div,
+                        chaos_per_div,
+                        &cache_path,
+                        force,
+                    );
+                }
+
                 if let Ok(mut snap) = snap_bg.lock() {
                     snap.ange_refreshing = false;
                     snap.ange_seq = snap.ange_seq.wrapping_add(1);
@@ -815,9 +880,11 @@ fn run_hud_worker(
         }
     };
 
-    // Automatic startup Ange sales sync when a session is already stored in Windows Credential
-    // Manager (respects the 5-minute disk cache TTL so startup stays instant and zero-lag).
-    if poe2_win::credential::read_poe_session().is_some() {
+    // Automatic startup Ange sales sync when a session is stored in Windows Credential Manager
+    // OR an isolated saved `login_profile` exists (respects the 5-minute disk cache TTL).
+    if poe2_win::credential::read_poe_session().is_some()
+        || poe2_win::poe_login::has_saved_login_profile()
+    {
         spawn_ange_refresh(
             league.clone(),
             engine.price_book.ex_per_div,
@@ -1392,6 +1459,7 @@ fn run_hud_worker(
                     }
                 }
                 WebCmd::AngeLogin => {
+                    ange_manually_signed_out.store(false, Ordering::Release);
                     if ange_login_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -1485,6 +1553,7 @@ fn run_hud_worker(
                     }
                 }
                 WebCmd::AngeLogout => {
+                    ange_manually_signed_out.store(true, Ordering::Release);
                     if let Err(e) = poe2_win::credential::clear_poe_session() {
                         tracing::warn!(error = %e, "failed to clear Windows Credential entry");
                     }
@@ -2750,7 +2819,10 @@ fn run_hud_worker(
             && !ange_refresh_in_flight.load(Ordering::Acquire)
         {
             last_ange_refresh = Instant::now();
-            if poe2_win::credential::read_poe_session().is_some() {
+            if poe2_win::credential::read_poe_session().is_some()
+                || (!ange_manually_signed_out.load(Ordering::Acquire)
+                    && poe2_win::poe_login::has_saved_login_profile())
+            {
                 spawn_ange_refresh(
                     league.clone(),
                     engine.price_book.ex_per_div,

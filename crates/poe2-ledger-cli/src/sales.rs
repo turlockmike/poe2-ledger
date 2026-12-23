@@ -11,11 +11,15 @@ use chrono::{DateTime, Local, Utc};
 use clap::Args;
 use poe2_core::market::NinjaClient;
 use poe2_merchant::{
-    AngeSale, AngeSalesSnapshot, AngeSalesSummary, ange_sales_path, fetch_ange_sales_with_options,
-    league_dir_under, load_ange_sales_cache, resolve_league_dir, verify_ange_session,
+    AngeError, AngeSale, AngeSalesSnapshot, AngeSalesSummary, ange_sales_path,
+    fetch_ange_sales_with_options, league_dir_under, load_ange_sales_cache, resolve_league_dir,
+    verify_ange_session,
 };
 use poe2_win::credential::{normalize_poe_session, read_poe_session};
-use poe2_win::poe_login::run_poe_login;
+use poe2_win::poe_login::{
+    AUTO_REFRESH_LOGIN_TIMEOUT, has_saved_login_profile, run_poe_login,
+    try_auto_refresh_poe_session,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -34,6 +38,9 @@ pub struct SalesArgs {
     /// Emit structured JSON to stdout for scripts and AI agents.
     #[arg(long)]
     pub json: bool,
+    /// Disable automatic session refresh from the saved isolated `login_profile` when missing or expired.
+    #[arg(long)]
+    pub no_auto_login: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -57,14 +64,57 @@ pub struct SalesCliReport {
     pub sales: Vec<AngeSale>,
 }
 
-fn resolve_poe_session_from_env_or_cred() -> Option<String> {
+/// Returns `(session_token, from_env)` where `from_env` is `true` when explicitly supplied via `POE_SID`.
+fn resolve_poe_session_from_env_or_cred() -> Option<(String, bool)> {
     if let Ok(raw) = std::env::var("POE_SID") {
         let norm = normalize_poe_session(&raw);
         if !norm.is_empty() {
-            return Some(norm);
+            return Some((norm, true));
         }
     }
-    read_poe_session()
+    read_poe_session().map(|sid| (sid, false))
+}
+
+fn fetch_sales_with_auto_refresh<FResolve, FFetch, FRefresh, FCache>(
+    refresh: bool,
+    allow_auto_login: bool,
+    resolve_session: FResolve,
+    mut fetch_sales: FFetch,
+    mut auto_refresh: FRefresh,
+    load_cached: FCache,
+) -> Result<AngeSalesSnapshot>
+where
+    FResolve: FnOnce() -> Option<(String, bool)>,
+    FFetch: FnMut(&str) -> std::result::Result<AngeSalesSnapshot, AngeError>,
+    FRefresh: FnMut() -> Result<String>,
+    FCache: FnOnce() -> Option<AngeSalesSnapshot>,
+{
+    if let Some((sid, from_env)) = resolve_session() {
+        match fetch_sales(&sid) {
+            Ok(snap) => return Ok(snap),
+            Err(AngeError::AuthExpired(code)) if !from_env && allow_auto_login => {
+                if let Ok(new_sid) = auto_refresh() {
+                    return fetch_sales(&new_sid).map_err(|e| anyhow::anyhow!("{e}"));
+                }
+                bail!(
+                    "PoE session expired (HTTP {code}) and automatic session refresh failed. Run `pcb login` to re-authenticate."
+                );
+            }
+            Err(e) => return Err(anyhow::anyhow!("{e}")),
+        }
+    }
+
+    if !refresh
+        && let Some(cached) = load_cached()
+    {
+        return Ok(cached);
+    }
+
+    if allow_auto_login && let Ok(new_sid) = auto_refresh() {
+        return fetch_sales(&new_sid).map_err(|e| anyhow::anyhow!("{e}"));
+    }
+
+    bail!("No PoE session found in POE_SID or Windows Credential Manager. Run `pcb login` first.")
 }
 
 pub fn run_login(args: &LoginArgs, league: &str) -> Result<String> {
@@ -111,18 +161,21 @@ pub fn run_sales(
         100.0
     };
 
-    let snapshot: AngeSalesSnapshot = if let Some(sid) = resolve_poe_session_from_env_or_cred() {
-        fetch_ange_sales_with_options(league, &sid, epd, cpd, &cache_path, args.refresh)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-    } else if !args.refresh
-        && let Some(cached) = load_ange_sales_cache(&cache_path)
-    {
-        cached
-    } else {
-        bail!(
-            "No PoE session found in POE_SID or Windows Credential Manager. Run `pcb login` first."
-        );
-    };
+    let allow_auto_login = !args.no_auto_login && has_saved_login_profile();
+    let verify_lg = league.to_string();
+    let snapshot: AngeSalesSnapshot = fetch_sales_with_auto_refresh(
+        args.refresh,
+        allow_auto_login,
+        resolve_poe_session_from_env_or_cred,
+        |sid| fetch_ange_sales_with_options(league, sid, epd, cpd, &cache_path, args.refresh),
+        || {
+            let lg = verify_lg.clone();
+            try_auto_refresh_poe_session(AUTO_REFRESH_LOGIN_TIMEOUT, move |sid| {
+                verify_ange_session(&lg, sid)
+            })
+        },
+        || load_ange_sales_cache(&cache_path),
+    )?;
 
     let summary = snapshot.summarize(Utc::now());
     let limited_sales: Vec<AngeSale> = if args.limit == 0 {
@@ -301,5 +354,76 @@ mod tests {
         assert!(txt.contains("50c"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sales_auto_refresh_recovers_missing_and_expired_sessions() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 23, 19, 0, 0).unwrap();
+        let make_snap = |league: &str| {
+            parse_ange_history_json(&serde_json::json!({ "result": [] }), league, 300.0, 25.0, now)
+        };
+
+        // 1. Missing session + --refresh + auto-login enabled -> auto-refreshes seamlessly.
+        let mut refresh_calls = 0usize;
+        let snap = fetch_sales_with_auto_refresh(
+            true,
+            true,
+            || None,
+            |sid| {
+                assert_eq!(sid, "fresh_sid");
+                Ok(make_snap("Test League"))
+            },
+            || {
+                refresh_calls += 1;
+                Ok("fresh_sid".to_string())
+            },
+            || None,
+        )
+        .expect("missing session should auto-refresh from saved login_profile");
+        assert_eq!(refresh_calls, 1);
+        assert_eq!(snap.league, "Test League");
+
+        // 2. Expired session (HTTP 401) -> auto-refreshes once and retries fetch.
+        let mut expired_refreshes = 0usize;
+        let mut fetched_sids: Vec<String> = Vec::new();
+        let snap2 = fetch_sales_with_auto_refresh(
+            true,
+            true,
+            || Some(("stale_sid".to_string(), false)),
+            |sid| {
+                fetched_sids.push(sid.to_string());
+                if sid == "stale_sid" {
+                    Err(AngeError::AuthExpired(401))
+                } else {
+                    Ok(make_snap("Test League"))
+                }
+            },
+            || {
+                expired_refreshes += 1;
+                Ok("refreshed_sid".to_string())
+            },
+            || None,
+        )
+        .expect("expired session should auto-refresh and retry");
+        assert_eq!(expired_refreshes, 1);
+        assert_eq!(fetched_sids, vec!["stale_sid", "refreshed_sid"]);
+        assert_eq!(snap2.league, "Test League");
+
+        // 3. Explicit --no-auto-login -> does NOT launch browser and returns clear error.
+        let mut blocked_calls = 0usize;
+        let err = fetch_sales_with_auto_refresh(
+            true,
+            false,
+            || None,
+            |_| unreachable!(),
+            || {
+                blocked_calls += 1;
+                Ok("unused".to_string())
+            },
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(blocked_calls, 0);
+        assert!(err.to_string().contains("pcb login"));
     }
 }
