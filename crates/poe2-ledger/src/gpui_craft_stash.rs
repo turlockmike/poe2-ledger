@@ -1133,6 +1133,9 @@ fn extract_mod_preview(item_text: &str) -> Vec<String> {
         for raw in sec.lines() {
             let ln = raw.trim();
             if ln.is_empty()
+                || ln.starts_with('{')
+                || ln.starts_with("Note:")
+                || ln.to_ascii_lowercase().contains("merged modifier")
                 || ln.starts_with("Item Level:")
                 || ln.starts_with("Quality:")
                 || ln.starts_with("Sockets:")
@@ -1753,6 +1756,32 @@ mod tests {
         assert_eq!(
             craft_stash_tile_labels(&sell_long, CraftVerdict::Sell, true, 24, 30.0),
             ("✓".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn extract_mod_preview_filters_raw_headers_notes_and_merged_placeholders() {
+        let txt = "Item Class: Body Armours\nRarity: Rare\nTest Robe\nVile Robe\n\
+--------\n\
+Energy Shield: 950\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n\
++94 to maximum Energy Shield\n\
+{ Prefix Modifier \"Seraphim's\" (Tier: 2) }\n\
+(merged modifier — value included above)\n\
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n\
++44% to Fire Resistance\n\
+--------\n\
+Note: ~b/o 999 wisdom\n";
+        let mods = extract_mod_preview(txt);
+        assert_eq!(
+            mods,
+            vec![
+                "+94 to maximum Energy Shield".to_string(),
+                "+44% to Fire Resistance".to_string(),
+            ]
         );
     }
 }

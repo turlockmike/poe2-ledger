@@ -5136,6 +5136,7 @@ fn wave_b2_rate_limit_lockfile_min_pace_and_65s_max_wait() {
         &Trade2RateLimitState {
             next_allowed_epoch_ms: now_ms + 45_000,
             retry_after_epoch_ms: 0,
+            recent_fetch_epochs_ms: Vec::new(),
         },
     );
     let interactive_err = wait_for_rate_limit(&rl_path, 1000)
@@ -5147,6 +5148,7 @@ fn wave_b2_rate_limit_lockfile_min_pace_and_65s_max_wait() {
         &Trade2RateLimitState {
             next_allowed_epoch_ms: now_ms + 75_000,
             retry_after_epoch_ms: 0,
+            recent_fetch_epochs_ms: Vec::new(),
         },
     );
     let warm_err = wait_for_rate_limit_with_max(&rl_path, 1000, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS)
@@ -6524,4 +6526,273 @@ fn wave_d_storm_loop_dual_t1_minion_crit_rarity_ring_differentiation() {
         fair_mixed >= 35.0,
         "Storm Loop against 42..52d dual-T1 comps must price >= 35d (not dragged down by 5c T3 rings!), got {fair_mixed:.2}d"
     );
+}
+
+#[test]
+fn wave_g2_breach_ring_q60_amulet_catalyst_str_gloves_and_fetch_budget() {
+    use crate::live_comps::{Trade2RateLimitState, load_trade2_rate_limit, save_trade2_rate_limit};
+    use crate::live_surface::rate_limit::{
+        UNAUTH_FETCH_MAX_PER_WINDOW, UNAUTH_FETCH_SOFT_PACE_MS, UNAUTH_FETCH_SOFT_THRESHOLD,
+        wait_for_fetch_rate_limit_with_max,
+    };
+    use crate::live_surface::types::now_epoch_millis;
+    use poe2_craft_solver::state::{
+        FAM_ATK_SPEED, FAM_CRAFTED_CHASE, FAM_DEAD_P, FAM_FLAT_ATK, FAM_GOOD_CHAOS_RES,
+        FAM_GOOD_INT, FAM_GOOD_LIFE, FAM_GOOD_RES_T1, FAM_HORROR, FAM_MELEE_LVL, SLOT_AMULET,
+        SLOT_GLOVES,
+    };
+
+    // 1. Fix 3a: parse.rs decouples `has_max_quality_20` from native Breach Ring
+    let native_breach_json = serde_json::json!({
+        "id": "br_native",
+        "listing": { "price": { "amount": 2.0, "currency": "divine" } },
+        "item": {
+            "baseType": "Breach Ring",
+            "ilvl": 82,
+            "implicitMods": ["Maximum Quality is 40%"],
+            "explicitMods": ["+90 to maximum Life", "+40% to Fire Resistance"]
+        }
+    });
+    let sl_native = parse_trade2_surface_entry(&native_breach_json, 25.0, 250.0, "rg_breach_res")
+        .expect("parse native Breach Ring");
+    assert!(
+        !sl_native.has_max_quality_20,
+        "Native Breach Ring without Essence of the Breach must have has_max_quality_20 == false"
+    );
+
+    let crafted_breach_json = serde_json::json!({
+        "id": "br_q60",
+        "listing": { "price": { "amount": 15.0, "currency": "divine" } },
+        "item": {
+            "baseType": "Breach Ring",
+            "ilvl": 82,
+            "implicitMods": ["Maximum Quality is 40%"],
+            "craftedMods": ["+20% to Maximum Quality"],
+            "explicitMods": ["+90 to maximum Life", "+40% to Fire Resistance"]
+        }
+    });
+    let sl_q60 = parse_trade2_surface_entry(&crafted_breach_json, 25.0, 250.0, "rg_breach_q60")
+        .expect("parse Q60 Breach Ring");
+    assert!(
+        sl_q60.has_max_quality_20,
+        "Breach Ring with crafted +20% to Maximum Quality must set has_max_quality_20 == true"
+    );
+
+    // 2. Fix 3b + 8a: `rg_breach_q60`, `gstr_melee2_horror_2s`, and `gstr_melee2_2s` (horror=false) <= 4 filters
+    let count_filters = |spec: &crate::live_surface::queries::SurfaceQuerySpec| -> usize {
+        spec.body["query"]["stats"]
+            .as_array()
+            .map(|groups| {
+                groups
+                    .iter()
+                    .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                    .sum()
+            })
+            .unwrap_or(0)
+    };
+    let q60_spec = ring_query_specs()
+        .into_iter()
+        .find(|s| s.tag == "rg_breach_q60")
+        .expect("ring_query_specs must include rg_breach_q60");
+    assert!(count_filters(&q60_spec) <= 4);
+
+    let gstr_specs = gloves_str_query_specs();
+    let gstr_mh = gstr_specs
+        .iter()
+        .find(|s| s.tag == "gstr_melee2_horror_2s")
+        .expect("gloves_str_query_specs must include gstr_melee2_horror_2s");
+    assert!(count_filters(gstr_mh) <= 4);
+    let gstr_m2 = gstr_specs
+        .iter()
+        .find(|s| s.tag == "gstr_melee2_2s")
+        .expect("gloves_str_query_specs must include gstr_melee2_2s");
+    assert!(count_filters(gstr_m2) <= 4);
+    assert!(
+        gstr_m2.body.to_string().contains("\"type\":\"not\""),
+        "gstr_melee2_2s must exclude Horror"
+    );
+
+    // 3. Fix 3c + Fix 11: Q60 Breach Ring OOD guard + full Catalyst stat scaling on Ring & Amulet
+    let st_breach_base = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 100, 0),
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 40, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 42, 0),
+        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 23, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 72, 10, 0),
+    ]);
+    let dead_idx = (0..(st_breach_base.len as usize))
+        .find(|&i| poe2_craft_solver::state::mod_fam(st_breach_base.mods[i]) == FAM_DEAD_P)
+        .expect("dead prefix index");
+    let st_breach_q60 = st_breach_base.with_replaced(
+        dead_idx,
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED),
+    );
+    let meta_breach = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        is_breach_ring: true,
+        actual_quality: 40,
+        quality: 40,
+        ..ItemMeta::default()
+    };
+    let s_base = LiveSurfaceValuator::extract_state_stats(&st_breach_base, &meta_breach);
+    let s_q60 = LiveSurfaceValuator::extract_state_stats(&st_breach_q60, &meta_breach);
+    assert_eq!(s_base.eff_quality, 40);
+    assert_eq!(s_q60.eff_quality, 60);
+    assert!(s_q60.max_life > s_base.max_life * 1.12);
+    assert!(s_q60.chaos_res > s_base.chaos_res * 1.12);
+    assert!(s_q60.eff_res > s_base.eff_res * 1.10);
+
+    // Native-only Breach Ring comps (zero Q50+/Breach-crafted comps) -> MUST OOD fallback (None) for Q60
+    let native_only_comps: Vec<SurfaceListing> = (0..6)
+        .map(|i| SurfaceListing {
+            id: format!("br_n_{i}"),
+            base_type: "Breach Ring".into(),
+            ilvl: 82,
+            quality: 40,
+            has_max_quality_20: false,
+            max_life: 90.0,
+            ele_res: 80.0,
+            proj_es: 60.0,
+            eff_res_score: 120.0,
+            price_div: 2.0 + (i as f64) * 0.2,
+            source_query: "rg_breach_res".into(),
+            ..Default::default()
+        })
+        .collect();
+    let val_native = LiveSurfaceValuator::from_listings("Ring", native_only_comps);
+    assert!(
+        val_native
+            .eval_state_checked(&st_breach_q60, &meta_breach)
+            .is_none(),
+        "60%-cap Breach Ring MUST return None when surface has < 3 Q50+/Breach-crafted comps"
+    );
+
+    // Fix 11: Amulet with Essence of the Breach scales Catalyst stats 20% -> 40%
+    let st_am_base = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 100, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 70, 30, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 40, 0),
+    ]);
+    let st_am_q40 = st_am_base.with_added(pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED));
+    let meta_am = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        actual_quality: 20,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let sa_base = LiveSurfaceValuator::extract_state_stats(&st_am_base, &meta_am);
+    let sa_q40 = LiveSurfaceValuator::extract_state_stats(&st_am_q40, &meta_am);
+    assert_eq!(sa_base.eff_quality, 20);
+    assert_eq!(sa_q40.eff_quality, 40);
+    assert!(sa_q40.max_life > sa_base.max_life * 1.14);
+    assert!(sa_q40.ele_res > sa_base.ele_res * 1.14);
+
+    // 4. Fix 8b: Gloves (STR) low-AR Horror falls through cleanly when direct stratum returns None
+    let mut gstr_comps = Vec::new();
+    for i in 0..4 {
+        // High-AR direct stratum (2S +2 Melee + Horror, AR 600..690)
+        gstr_comps.push(SurfaceListing {
+            id: format!("gmh_{i}"),
+            base_type: "Titan Mitts".into(),
+            ilvl: 82,
+            sockets: 2,
+            melee_skills: 2,
+            has_horror: true,
+            proj_es: 600.0 + (i as f64) * 30.0,
+            eff_res_score: 80.0,
+            price_div: 25.0 + (i as f64) * 2.0,
+            source_query: "gstr_melee2_horror_2s".into(),
+            ..Default::default()
+        });
+        // Broader 2S Horror stratum covering AR 260..420
+        gstr_comps.push(SurfaceListing {
+            id: format!("gh_{i}"),
+            base_type: "Titan Mitts".into(),
+            ilvl: 82,
+            sockets: 2,
+            melee_skills: 0,
+            has_horror: true,
+            proj_es: 260.0 + (i as f64) * 45.0,
+            eff_res_score: 70.0,
+            price_div: 6.0 + (i as f64),
+            source_query: "gstr_horror_2s".into(),
+            ..Default::default()
+        });
+    }
+    let val_gstr = LiveSurfaceValuator::from_listings("Gloves (STR)", gstr_comps);
+    let st_low_ar_gstr = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 90, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let meta_gstr = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        ilvl: 82,
+        sockets: 2,
+        base_ar: 240,
+        ..ItemMeta::default()
+    };
+    let gstr_est = val_gstr.eval_state_checked(&st_low_ar_gstr, &meta_gstr);
+    assert!(
+        gstr_est.is_some_and(|(_, fair)| fair >= 5.0),
+        "Low-AR Gloves (STR) with +2 Melee + Horror must fall through cleanly instead of returning None, got {gstr_est:?}"
+    );
+
+    // 5. Fix 7: Rolling 300s unauth fetch budget prunes old entries, soft-spaces >= 12, and caps at 18
+    let tmp = std::env::temp_dir().join(format!(
+        "poe2_fetch_budget_test_{}_{}.json",
+        std::process::id(),
+        now_epoch_millis()
+    ));
+    let now_ms = now_epoch_millis();
+    // Seed 2 expired timestamps (> 300s old) + 12 recent timestamps
+    let mut seed = vec![now_ms.saturating_sub(400_000), now_ms.saturating_sub(350_000)];
+    for i in 0..UNAUTH_FETCH_SOFT_THRESHOLD {
+        seed.push(now_ms.saturating_sub(250_000 - (i as u64) * 10_000));
+    }
+    save_trade2_rate_limit(
+        &tmp,
+        &Trade2RateLimitState {
+            next_allowed_epoch_ms: 0,
+            retry_after_epoch_ms: 0,
+            recent_fetch_epochs_ms: seed,
+        },
+    );
+    let waited = wait_for_fetch_rate_limit_with_max(&tmp, 100, 5_000)
+        .expect("12 recent fetches with oldest > 12s ago should succeed immediately");
+    assert_eq!(waited, 0);
+    let after = load_trade2_rate_limit(&tmp);
+    assert_eq!(
+        after.recent_fetch_epochs_ms.len(),
+        UNAUTH_FETCH_SOFT_THRESHOLD + 1,
+        "expired >300s entries must be pruned and new fetch recorded"
+    );
+    assert!(
+        after.next_allowed_epoch_ms >= now_ms + UNAUTH_FETCH_SOFT_PACE_MS - 100,
+        "above soft threshold (>=12), next_allowed_epoch_ms must gently space by >= 12s"
+    );
+
+    // Now fill to hard cap (18 recent fetches within last 60s) -> must reject when max_wait < remaining
+    let full_seed: Vec<u64> = (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+        .map(|i| now_ms.saturating_sub(60_000 - (i as u64) * 2_000))
+        .collect();
+    save_trade2_rate_limit(
+        &tmp,
+        &Trade2RateLimitState {
+            next_allowed_epoch_ms: 0,
+            retry_after_epoch_ms: 0,
+            recent_fetch_epochs_ms: full_seed,
+        },
+    );
+    let err = wait_for_fetch_rate_limit_with_max(&tmp, 100, 5_000)
+        .expect_err("18 fetches within 60s must reject when max_wait=5s");
+    assert!(
+        err.to_string().contains("rolling 300s unauth fetch budget full"),
+        "unexpected err: {err}"
+    );
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(tmp.with_extension("lock"));
 }

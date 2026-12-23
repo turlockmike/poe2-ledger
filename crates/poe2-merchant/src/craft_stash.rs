@@ -96,14 +96,23 @@ fn extract_leading_u32(s: &str) -> Option<u32> {
 }
 
 fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
+    if trimmed.to_ascii_lowercase().contains("(merged modifier") {
+        return false;
+    }
+
     let mut item_class_low = String::new();
     let mut quality: u32 = 0;
     let mut saw_mod_headers = false;
-    let mut prefix_headers: usize = 0;
+    let mut prefix_blocks: Vec<String> = Vec::new();
+    let mut in_implicit = false;
+    let mut cur_is_prefix = false;
     let mut past_ilvl = false;
 
     for raw in trimmed.lines() {
         let ln = raw.trim();
+        if ln == "Sanctified" || ln == "Corrupted" {
+            return false;
+        }
         if let Some(rest) = ln.strip_prefix("Item Class:") {
             item_class_low = rest.trim().to_ascii_lowercase();
             continue;
@@ -118,18 +127,42 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
             past_ilvl = true;
             continue;
         }
+        if !past_ilvl {
+            continue;
+        }
+        if ln.starts_with("--------") {
+            in_implicit = false;
+            cur_is_prefix = false;
+            continue;
+        }
         if ln.starts_with('{') {
             let low = ln.to_ascii_lowercase();
-            if low.contains("prefix modifier") {
+            in_implicit = low.contains("implicit modifier") || low.contains("enchant");
+            if !in_implicit && low.contains("prefix modifier") {
                 saw_mod_headers = true;
-                prefix_headers += 1;
-            } else if low.contains("suffix modifier") {
+                cur_is_prefix = true;
+                prefix_blocks.push(String::new());
+            } else if !in_implicit && low.contains("suffix modifier") {
                 saw_mod_headers = true;
+                cur_is_prefix = false;
+            } else {
+                cur_is_prefix = false;
             }
             continue;
         }
+        if cur_is_prefix
+            && !in_implicit
+            && let Some(cur) = prefix_blocks.last_mut()
+        {
+            let low = ln.to_ascii_lowercase();
+            if !low.contains("(rune)") && !low.contains("(implicit)") && !low.contains("(enchant)") {
+                cur.push_str(&low);
+                cur.push('\n');
+            }
+        }
     }
 
+    let prefix_headers = prefix_blocks.len();
     if !saw_mod_headers || !past_ilvl || prefix_headers >= 3 {
         return false;
     }
@@ -171,53 +204,51 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
         None
     };
 
-    // Second pass: inspect explicit prefix lines against single-mod T1 caps.
-    let mut in_implicit = false;
-    let mut cur_is_prefix = false;
-    past_ilvl = false;
-    for raw in trimmed.lines() {
-        let ln = raw.trim();
-        if ln.starts_with("Item Level:") {
-            past_ilvl = true;
-            continue;
-        }
-        if !past_ilvl {
-            continue;
-        }
-        if ln.starts_with("--------") {
-            in_implicit = false;
-            cur_is_prefix = false;
-            continue;
-        }
-        if ln.starts_with('{') {
-            let low = ln.to_ascii_lowercase();
-            in_implicit = low.contains("implicit modifier") || low.contains("enchant");
-            cur_is_prefix = !in_implicit && low.contains("prefix modifier");
-            continue;
-        }
-        if in_implicit || !cur_is_prefix {
-            continue;
-        }
-        let low = ln.to_ascii_lowercase();
-        if low.contains("(rune)") || low.contains("(implicit)") || low.contains("(enchant)") {
-            continue;
-        }
-        if let Some(cap) = es_pct_cap
-            && low.contains("% increased energy shield")
-            && !low.contains("recharge")
-            && let Some(val) = extract_leading_u32(ln)
-            && val > cap
-        {
-            return true;
-        }
-        if let Some(cap) = mana_cap
-            && low.contains("to maximum mana")
-            && !low.contains("regen")
-            && !low.contains("leech")
-            && let Some(val) = extract_leading_u32(ln)
-            && val > cap
-        {
-            return true;
+    let es_capable_headers = prefix_blocks
+        .iter()
+        .filter(|b| {
+            b.contains("% increased energy shield")
+                || b.contains("stun threshold")
+                || b.contains("maximum life")
+                || b.contains("maximum mana")
+        })
+        .count();
+    let mana_capable_headers = prefix_blocks
+        .iter()
+        .filter(|b| {
+            b.contains("to maximum mana")
+                || b.contains("spell damage")
+                || b.contains("increased rarity")
+                || b.lines().any(|ln| {
+                    (ln.contains("% increased energy shield")
+                        || ln.contains("% increased armour")
+                        || ln.contains("% increased evasion"))
+                        && extract_leading_u32(ln).is_some_and(|v| v <= 55)
+                })
+        })
+        .count();
+
+    for block in &prefix_blocks {
+        for ln in block.lines() {
+            if let Some(cap) = es_pct_cap
+                && ln.contains("% increased energy shield")
+                && !ln.contains("recharge")
+                && let Some(val) = extract_leading_u32(ln)
+                && val > cap
+                && (prefix_headers < 2 || es_capable_headers < 2)
+            {
+                return true;
+            }
+            if let Some(cap) = mana_cap
+                && ln.contains("to maximum mana")
+                && !ln.contains("regen")
+                && !ln.contains("leech")
+                && let Some(val) = extract_leading_u32(ln)
+                && val > cap
+                && (prefix_headers < 2 || mana_capable_headers < 2)
+            {
+                return true;
+            }
         }
     }
     false
@@ -1400,6 +1431,34 @@ Item Level: 82\n\
         assert!(
             !is_corrupted_item_text(clean_focus),
             "Valid 2P Focus within T1 single-mod caps must NOT be evicted"
+        );
+
+        // Fix 5 regressions: Sanctified, Corrupted, already-annotated `(merged modifier`, and
+        // legitimate 2-prefix hybrid merges must NEVER trigger infinite re-fetch loops.
+        let sanctified_helm = format!("{stale_helm}--------\nSanctified\n");
+        assert!(
+            !is_corrupted_item_text(&sanctified_helm),
+            "Sanctified item exceeding un-sanctified T1 cap must NOT be evicted"
+        );
+        let corrupted_helm = format!("{stale_helm}--------\nCorrupted\n");
+        assert!(
+            !is_corrupted_item_text(&corrupted_helm),
+            "Corrupted item exceeding normal T1 cap must NOT be evicted"
+        );
+        let legit_2p_merged_es = "Item Class: Body Armours\n\
+Rarity: Rare\n\
+Legit Hybrid\n\
+Vile Robe\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n\
+128% increased Energy Shield\n\
+{ Prefix Modifier \"Seraphim's\" (Tier: 2) }\n\
++110 to Stun Threshold\n";
+        assert!(
+            !is_corrupted_item_text(legit_2p_merged_es),
+            "Legitimate 2P Body Armour (%ES + Hybrid %ES/Stun) must NOT be flagged corrupted"
         );
     }
 }

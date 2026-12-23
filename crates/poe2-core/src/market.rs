@@ -622,13 +622,28 @@ impl RateBucket {
             {
                 if penalty > 0 {
                     self.block_until(now + Duration::from_secs(penalty + 2));
-                } else if let Some(&(safe_max, _)) = rules.get(idx)
-                    && cur >= safe_max
-                {
-                    // Another client on this IP (or our own burst) reached the safe ceiling
-                    // for this window — honor the full window (up to 300s + 1s buffer)
-                    // instead of clamping GGG's 300s rule down to 65s and tripping a 600s 429 penalty.
-                    self.block_until(now + Duration::from_secs(secs.clamp(1, 300) + 1));
+                } else if let Some(&(safe_max, _)) = rules.get(idx) {
+                    let max_hits = safe_max.saturating_add(1);
+                    if cur >= safe_max {
+                        // Another client on this IP (or our own burst) reached the safe ceiling
+                        // for this window — honor the full window (up to 300s + 1s buffer)
+                        // instead of clamping GGG's 300s rule down to 65s and tripping a 600s 429 penalty.
+                        self.block_until(now + Duration::from_secs(secs.clamp(1, 300) + 1));
+                    } else if cur.saturating_mul(2) >= max_hits {
+                        // Reserve 50% headroom across short and long (60s/300s) sliding windows
+                        // matching `live_surface/rate_limit.rs` so multi-query buyout sweeps never
+                        // burst into GGG's 600s search IP penalty.
+                        let window_ms = secs.clamp(1, 300).saturating_mul(1000);
+                        let remaining = max_hits.saturating_sub(cur).max(1) as u64;
+                        let spread_ms = window_ms / remaining;
+                        let avg_slot_ms = window_ms / (max_hits.max(1) as u64);
+                        let pace_ms = if cur.saturating_mul(10) >= max_hits.saturating_mul(8) {
+                            spread_ms.max(avg_slot_ms).min(window_ms)
+                        } else {
+                            avg_slot_ms.saturating_mul(2).max(3_000).min(window_ms)
+                        };
+                        self.block_until(now + Duration::from_millis(pace_ms));
+                    }
                 }
             }
         }
@@ -1462,7 +1477,9 @@ impl TradeClient {
         body: &serde_json::Value,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
-        const MIN_SEARCH_PACE: Duration = Duration::from_millis(1500);
+        // Calm multi-query buyout & merchant search sweeps (>= 3.2s spacing) so 200+ item
+        // Wisdom-tab refreshes glide safely below GGG's 600s search IP penalty.
+        const MIN_SEARCH_PACE: Duration = Duration::from_millis(3_200);
         for attempt in 0..2 {
             let wait = {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3213,6 +3230,16 @@ mod rate_state_tests {
             b2.wait_needed() >= Duration::from_secs(295),
             "expected account 300s window to block >= 295s, got {:?}",
             b2.wait_needed()
+        );
+
+        // Fix 15: 50% headroom smoothing threshold triggers proactive pacing BEFORE hitting safe_max
+        let mut b3 = RateBucket::default();
+        b3.update_from_header("5:10:60,15:60:120,30:300:600");
+        b3.update_from_state_header("1:10:0,8:60:0,15:300:0");
+        assert!(
+            b3.wait_needed() >= Duration::from_secs(3),
+            "50% headroom on 60s/300s rules must apply smooth pacing >= 3s, got {:?}",
+            b3.wait_needed()
         );
     }
 

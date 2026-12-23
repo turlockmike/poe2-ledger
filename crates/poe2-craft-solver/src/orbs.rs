@@ -1084,7 +1084,7 @@ pub fn apply_orb_op(
             };
             let v1 = pack_mod(mod_side(m1), vfam, 0, 65, 0, FLG_FM_VEILED);
             let v2 = pack_mod(mod_side(m2), vfam, 0, 65, 0, FLG_FM_VEILED);
-            let mut st_veiled = CraftState::empty();
+            let mut st_veiled = st.empty_preserving_meta();
             for i in 0..(st.len as usize) {
                 if i == i1 {
                     st_veiled = st_veiled.with_added(v1);
@@ -1254,7 +1254,7 @@ fn apply_alchemy(
     pbuf: &mut Vec<(f64, u64)>,
     out: &mut Vec<(f64, CraftState)>,
 ) {
-    let mut rare = CraftState::empty().as_rare();
+    let mut rare = st.empty_preserving_meta().as_rare();
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
         if (mod_flags(m) & FLG_FRAC) != 0 {
@@ -1337,7 +1337,7 @@ fn apply_forgemark_reveal(
 ) {
     let mut fm_mods = [0u64; 6];
     let mut fm_cnt = 0usize;
-    let mut base = CraftState::empty();
+    let mut base = st.empty_preserving_meta();
     for i in 0..(st.len as usize) {
         let m = st.mods[i];
         if (mod_flags(m) & FLG_FM_VEILED) != 0 {

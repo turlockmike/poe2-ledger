@@ -27,6 +27,20 @@ pub const WARM_SEARCH_MIN_PACE_MS: u64 = 5_000;
 /// multi-slot warming stays safely below GGG's `50/300s` & unauth edge fetch burst limits (~24/90s).
 pub const WARM_FETCH_MIN_PACE_MS: u64 = 3_600;
 
+/// Rolling 5-minute window (300s) used to track unauthenticated Trade2 `/fetch` budget across
+/// processes (`trade2_rate_limit.json::recent_fetch_epochs_ms`).
+pub const UNAUTH_FETCH_WINDOW_MS: u64 = 300_000;
+
+/// Hard rolling cap (`<= 18` `/fetch` GETs per `300s`) preventing multi-slot warming from
+/// tripping Cloudflare's unadvertised ~20-fetch/5-min unauthenticated edge 429.
+pub const UNAUTH_FETCH_MAX_PER_WINDOW: usize = 18;
+
+/// Soft rolling threshold above which `/fetch` GETs gently space out before reaching the cap.
+pub const UNAUTH_FETCH_SOFT_THRESHOLD: usize = 12;
+
+/// Gentle spacing (12s) applied to `/fetch` GETs once `recent_fetch_epochs_ms.len() >= 12`.
+pub const UNAUTH_FETCH_SOFT_PACE_MS: u64 = 12_000;
+
 /// Age threshold after which an orphaned `trade2_rate_limit.lock` is forcibly recovered.
 pub const RATE_LIMIT_LOCK_STALE_SECS: u64 = 15;
 
@@ -265,6 +279,89 @@ pub fn wait_for_rate_limit_with_max(
 pub fn wait_for_rate_limit(rl_path: &Path, min_pace_ms: u64) -> Result<()> {
     let _ = wait_for_rate_limit_with_max(rl_path, min_pace_ms, INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS)?;
     Ok(())
+}
+
+/// Atomically enforce BOTH `wait_for_rate_limit_with_max` AND the rolling 300s unauthenticated
+/// `/fetch` budget (`<= 18` fetches per `300s`, gentle 12s spacing above `12`, waiting cleanly up
+/// to `max_wait_ms` when full) under `Trade2RateLimitLock`.
+pub fn wait_for_fetch_rate_limit_with_max(
+    rl_path: &Path,
+    min_pace_ms: u64,
+    max_wait_ms: u64,
+) -> Result<u64> {
+    let wait_ms = {
+        let _lock = Trade2RateLimitLock::acquire(rl_path);
+        let mut rl = load_trade2_rate_limit(rl_path);
+        let now_ms = now_epoch_millis();
+
+        // Prune expired timestamps older than 300s (and guard against future clock skew > 300s).
+        rl.recent_fetch_epochs_ms.retain(|&ts| {
+            now_ms.saturating_sub(ts) < UNAUTH_FETCH_WINDOW_MS
+                && ts <= now_ms.saturating_add(UNAUTH_FETCH_WINDOW_MS)
+        });
+        rl.recent_fetch_epochs_ms.sort_unstable();
+
+        if rl.retry_after_epoch_ms > now_ms {
+            let rem_ms = rl.retry_after_epoch_ms - now_ms;
+            if rem_ms > max_wait_ms {
+                bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
+            }
+        }
+
+        let base_target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
+        let budget_target_ms = if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_MAX_PER_WINDOW {
+            let expire_idx = rl.recent_fetch_epochs_ms.len() - UNAUTH_FETCH_MAX_PER_WINDOW;
+            rl.recent_fetch_epochs_ms[expire_idx]
+                .saturating_add(UNAUTH_FETCH_WINDOW_MS)
+                .saturating_add(250)
+        } else if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_SOFT_THRESHOLD {
+            rl.recent_fetch_epochs_ms
+                .last()
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(UNAUTH_FETCH_SOFT_PACE_MS)
+        } else {
+            0
+        };
+
+        let target_ms = base_target_ms.max(budget_target_ms);
+        let wait_ms = target_ms.saturating_sub(now_ms);
+        if wait_ms > max_wait_ms {
+            if budget_target_ms > base_target_ms {
+                bail!(
+                    "Trade2 rolling 300s unauth fetch budget full ({}s remaining)",
+                    wait_ms.div_ceil(1000)
+                );
+            }
+            if rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms {
+                bail!("HTTP 429 cooldown ({}s remaining)", wait_ms.div_ceil(1000));
+            }
+            bail!(
+                "Trade2 rate-limit window cooldown ({}s remaining)",
+                wait_ms.div_ceil(1000)
+            );
+        }
+
+        let ready_at_ms = now_ms.saturating_add(wait_ms);
+        rl.recent_fetch_epochs_ms.push(ready_at_ms);
+        let eff_pace = if rl.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
+            min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
+        } else {
+            min_pace_ms
+        };
+        if eff_pace > 0 {
+            rl.next_allowed_epoch_ms = rl
+                .next_allowed_epoch_ms
+                .max(ready_at_ms.saturating_add(eff_pace));
+        }
+        save_trade2_rate_limit(rl_path, &rl);
+        wait_ms
+    };
+
+    if wait_ms > 0 {
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+    Ok(wait_ms)
 }
 
 /// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` after receiving

@@ -453,7 +453,12 @@ pub(crate) fn gloves_str_query_specs() -> Vec<SurfaceQuerySpec> {
     vec![
         g().sockets(2, None)
             .group(melee2())
+            .horror(Some(false))
             .build("gstr_melee2_2s", 30),
+        g().sockets(2, None)
+            .group(melee2())
+            .horror(Some(true))
+            .build("gstr_melee2_horror_2s", 30),
         g().group(melee2())
             .stat_range(STAT_ATK_SPEED_EXP, Some(8), None)
             .build("gstr_melee2_as", 25),
@@ -918,6 +923,9 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().base_type("Breach Ring")
             .stat_range(STAT_ELE_RES, Some(80), None)
             .build("rg_breach_res", 25),
+        rg().base_type("Breach Ring")
+            .stat_range(STAT_MAX_QUALITY_CRAFT, Some(20), None)
+            .build("rg_breach_q60", 25),
         rg().base_type("Breach Ring")
             .min_ilvl(82)
             .unfractured()

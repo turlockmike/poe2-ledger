@@ -871,6 +871,17 @@ impl CraftState {
     }
 
     #[inline]
+    pub const fn empty_preserving_meta(&self) -> Self {
+        Self {
+            mods: [0; 6],
+            len: 0,
+            is_magic: self.is_magic,
+            rarity: self.rarity,
+            astrid_socketed: self.astrid_socketed,
+        }
+    }
+
+    #[inline]
     pub const fn with_astrid_socketed(mut self) -> Self {
         self.astrid_socketed = true;
         self
@@ -986,10 +997,7 @@ impl CraftState {
 
     #[inline]
     pub fn with_removed(&self, idx: usize) -> Self {
-        let mut ns = Self::empty();
-        ns.is_magic = self.is_magic;
-        ns.rarity = self.rarity;
-        ns.astrid_socketed = self.astrid_socketed;
+        let mut ns = self.empty_preserving_meta();
         let n = self.len as usize;
         let mut w = 0;
         let mut i = 0;
@@ -1625,7 +1633,8 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             let per_rune = iron_rune_pct_per_socket(meta.corrupted, false, perfect_runes);
             let project_iron_runes = !meta.corrupted
                 && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
-            let eff_iron_sockets = (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
+            let eff_iron_sockets =
+                (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
             let rune_phys_inc = if project_iron_runes {
                 if st.astrid_socketed {
                     eff_iron_sockets * per_rune
@@ -1633,7 +1642,7 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                     (eff_iron_sockets * per_rune).max(meta.weapon_rune_phys_inc)
                 }
             } else if st.astrid_socketed && !meta.corrupted {
-                meta.weapon_rune_phys_inc - per_rune
+                (meta.weapon_rune_phys_inc - per_rune).max(0)
             } else {
                 meta.weapon_rune_phys_inc
             };
@@ -1930,7 +1939,8 @@ pub fn build_feature_vec_into(
             out[27] = 1.0;
         }
         // Pure Minion Crit Ring (has active Minion Crit mod and 0 player flat attack damage):
-        // zero player Attack Speed (`out[8]`) so player Attack Speed / Swift Alloy doesn't spoof DPS value.
+        // zero player Attack Speed (`v > 4`) so Swift Alloy / player AS doesn't spoof DPS value,
+        // while preserving newly rolled Minion Attack & Cast Speed (`v <= 4`, stored at 0.2x).
         if out[8] > 0.0 && out[20] <= 0.0 {
             let has_minion_crit = (0..n).any(|i| {
                 let m = st.mods[i];
@@ -1947,7 +1957,33 @@ pub fn build_feature_vec_into(
                 })
             });
             if has_minion_crit {
-                out[8] = 0.0;
+                let mut minion_as = 0.0;
+                for i in 0..n {
+                    let m = st.mods[i];
+                    if mod_fam(m) == FAM_ATK_SPEED {
+                        let v = mod_val(m) as f64;
+                        if v > 0.0 && v <= 4.0 {
+                            minion_as += v;
+                        }
+                    }
+                }
+                out[8] = minion_as;
+            }
+        }
+        // Breach Ring boosted from 40% -> 60% maximum quality via `Essence of the Breach`
+        // (`FAM_CRAFTED_CHASE`): apply the true `1.60 / 1.40` (+14.3%) Catalyst quality uplift
+        // to Catalyst-eligible Ring features so GBDT properly values the 60% quality cap!
+        if meta.is_breach_ring
+            && !meta.corrupted
+            && st.has_crafted_chase()
+            && meta.actual_quality < 60
+        {
+            let root_q = meta.actual_quality.max(40) as f64;
+            let q_ratio = (1.60 / (1.0 + root_q * 0.01)).clamp(1.0, 1.40);
+            for idx in [0usize, 3, 4, 7, 8, 9, 10, 11, 14, 18, 19, 20, 22, 23] {
+                if idx < target_len && out[idx] > 0.0 {
+                    out[idx] *= q_ratio;
+                }
             }
         }
     }

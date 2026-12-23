@@ -3238,19 +3238,20 @@ fn fmt_hud_compact_odds_val(val_d: f64, cpd: f64) -> String {
     }
 }
 
-/// Build a compact HIT / MISS odds line (e.g. `"52% HIT -> 50d · 48% MISS -> 16d"`) from
-/// `poe2_merchant::build_outcome_branches` for probabilistic crafting moves (`!is_stop`).
-fn build_hit_miss_line(
+/// Build a compact HIT / MISS odds line (e.g. `"52% HIT -> 50d · 48% MISS -> 16d"`) and exact
+/// GPUI-parity `is_high_variance` flag (`hit_prob < 35%` or steep downside tail where miss drops
+/// below 55% of current item value with `miss_prob >= 20%`) from `build_outcome_branches`.
+fn build_hit_miss_line_and_variance(
     mv: &poe2_craft_solver::RankedMove,
     current_value_d: f64,
     cpd: f64,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     if mv.kind.eq_ignore_ascii_case("stop") || mv.action == "STOP" {
-        return None;
+        return (None, false);
     }
     let branches = poe2_merchant::build_outcome_branches(mv, current_value_d);
     if branches.len() < 2 {
-        return None;
+        return (None, false);
     }
     let hit_prob: f64 = branches.iter().filter(|b| b.is_hit).map(|b| b.prob).sum();
     let miss_prob: f64 = branches.iter().filter(|b| !b.is_hit).map(|b| b.prob).sum();
@@ -3269,11 +3270,18 @@ fn build_hit_miss_line(
             / miss_prob;
         let hit_pct = (hit_prob * 100.0).round().clamp(1.0, 99.0) as i32;
         let miss_pct = 100 - hit_pct;
-        return Some(format!(
-            "{hit_pct}% HIT -> {} · {miss_pct}% MISS -> {}",
-            fmt_hud_compact_odds_val(hit_ev, cpd),
-            fmt_hud_compact_odds_val(miss_ev, cpd)
-        ));
+        let steep_downside = miss_prob >= 0.20
+            && current_value_d >= 0.50
+            && miss_ev < current_value_d * 0.55;
+        let is_high_variance = hit_prob < 0.35 || steep_downside;
+        return (
+            Some(format!(
+                "{hit_pct}% HIT -> {} · {miss_pct}% MISS -> {}",
+                fmt_hud_compact_odds_val(hit_ev, cpd),
+                fmt_hud_compact_odds_val(miss_ev, cpd)
+            )),
+            is_high_variance,
+        );
     }
     // All branches beat as-is: split on move EV to still surface upside vs floor odds
     let high_prob: f64 = branches
@@ -3301,13 +3309,16 @@ fn build_hit_miss_line(
             / low_prob;
         let hi_pct = (high_prob * 100.0).round().clamp(1.0, 99.0) as i32;
         let lo_pct = 100 - hi_pct;
-        return Some(format!(
-            "{hi_pct}% HIT -> {} · {lo_pct}% FLOOR -> {}",
-            fmt_hud_compact_odds_val(high_ev, cpd),
-            fmt_hud_compact_odds_val(low_ev, cpd)
-        ));
+        return (
+            Some(format!(
+                "{hi_pct}% HIT -> {} · {lo_pct}% FLOOR -> {}",
+                fmt_hud_compact_odds_val(high_ev, cpd),
+                fmt_hud_compact_odds_val(low_ev, cpd)
+            )),
+            high_prob < 0.35,
+        );
     }
-    None
+    (None, false)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3610,10 +3621,11 @@ fn build_craft_solver_hud_card_with_meta(
             (None, None, None)
         };
 
-    let hit_miss_line = if !is_stop {
-        top.and_then(|m| build_hit_miss_line(m, report.current_value_d, cpd))
+    let (hit_miss_line, is_high_variance) = if !is_stop {
+        top.map(|m| build_hit_miss_line_and_variance(m, report.current_value_d, cpd))
+            .unwrap_or((None, false))
     } else {
-        None
+        (None, false)
     };
     let cliff_tip = if report.current_value_d >= 3.0 || ev_d >= 5.0 {
         poe2_core::models::detect_es_cliff_tip(
@@ -3779,6 +3791,7 @@ fn build_craft_solver_hud_card_with_meta(
         mod_rows,
         warning_short,
         hit_miss_line,
+        is_high_variance,
         cliff_tip,
         is_jackpot,
         valuation_source,

@@ -542,6 +542,10 @@ pub struct HudCraftCard {
     /// Compact HIT/MISS odds strip for probabilistic moves (e.g. `"52% HIT -> 50d · 48% MISS -> 16d"`).
     #[serde(default)]
     pub hit_miss_line: Option<String>,
+    /// High-variance flag matching GPUI (`hit_prob < 35%` or steep downside tail where miss drops
+    /// below 55% of current item value with `miss_prob >= 20%`).
+    #[serde(default)]
+    pub is_high_variance: bool,
     /// Optional Trade2 ES cliff callout (e.g. `"Q22% -> 403 ES (400+ cliff!)"`).
     #[serde(default)]
     pub cliff_tip: Option<String>,

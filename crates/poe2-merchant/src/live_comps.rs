@@ -187,6 +187,9 @@ pub struct Trade2RateLimitState {
     pub next_allowed_epoch_ms: u64,
     #[serde(default)]
     pub retry_after_epoch_ms: u64,
+    /// Rolling epoch-ms timestamps of recent unauthenticated Trade2 `/fetch` GETs (pruned to 300s).
+    #[serde(default)]
+    pub recent_fetch_epochs_ms: Vec<u64>,
 }
 
 fn default_schema_version() -> u32 {
@@ -1517,8 +1520,12 @@ pub fn fetch_live_comps(
     let now_utc = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
     if !ids.is_empty() && !search_id.is_empty() {
-        // Gentle pause between search and fetch to stay comfortably inside GGG IP buckets
-        std::thread::sleep(Duration::from_millis(350));
+        // Record / pace against rolling 300s unauth /fetch budget before calling Trade2 /fetch
+        let _ = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_max(
+            &rl_path,
+            350,
+            5_000,
+        );
         let fetch_url = format!(
             "https://www.pathofexile.com/api/trade2/fetch/{}?query={search_id}&realm=poe2",
             ids.join(",")
@@ -2024,6 +2031,7 @@ mod tests {
             &Trade2RateLimitState {
                 next_allowed_epoch_ms: future_ms,
                 retry_after_epoch_ms: future_ms,
+                recent_fetch_epochs_ms: Vec::new(),
             },
         );
         let fallback = check_cross_process_rate_limit(&rl_path, &cache_path, "0123456789abcdef")

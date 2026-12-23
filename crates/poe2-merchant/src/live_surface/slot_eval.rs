@@ -1639,7 +1639,7 @@ impl LiveSurfaceValuator {
         let mut has_life_as_es = false;
         let mut has_eldra_cull = false;
         let mut has_sevira = false;
-        let mut has_max_quality_20 = meta.is_breach_ring;
+        let mut has_max_quality_20 = false;
         let mut rithva_reseff = 0.0f64;
         let is_weapon_surface = matches!(
             meta.slot_id,
@@ -1783,7 +1783,7 @@ impl LiveSurfaceValuator {
                     bow_proj_dmg += v;
                 }
                 FAM_CRAFTED_CHASE => {
-                    if meta.slot_id == SLOT_RING && mod_val(m) >= 15 {
+                    if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET) && mod_val(m) >= 15 {
                         // `Essence of the Breach` (`+20% to Maximum Quality`)
                         has_max_quality_20 = true;
                     } else if meta.slot_id == SLOT_BELT {
@@ -1843,17 +1843,19 @@ impl LiveSurfaceValuator {
             }
         }
 
-        // Effective quality for Ring (`Essence of the Breach` adds +20% max quality -> Q40% on
-        // standard rings and Q60% on Breach Rings). Scale incremental Catalyst benefit cleanly when
-        // a rollout adds `Essence of the Breach` onto a Q20 root item!
-        let eff_quality = if meta.slot_id == SLOT_RING {
+        // Effective quality for Ring & Amulet (`Essence of the Breach` adds +20% max quality ->
+        // Q40% on standard Rings/Amulets and Q60% on Breach Rings). Scale incremental Catalyst
+        // benefit cleanly across ALL Catalyst-eligible stats!
+        let eff_quality = if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET) {
             if meta.corrupted {
                 meta.actual_quality
             } else {
-                let base_cap = if meta.is_breach_ring { 40u8 } else { 20u8 };
-                let with_breach_ess = if has_max_quality_20
-                    && (!meta.is_breach_ring || st.has_crafted_chase())
-                {
+                let base_cap = if meta.slot_id == SLOT_RING && meta.is_breach_ring {
+                    40u8
+                } else {
+                    20u8
+                };
+                let with_breach_ess = if has_max_quality_20 {
                     base_cap.saturating_add(20)
                 } else {
                     base_cap
@@ -1863,18 +1865,28 @@ impl LiveSurfaceValuator {
         } else {
             meta.actual_quality.max(meta.quality)
         };
-        if meta.slot_id == SLOT_RING && !meta.corrupted && eff_quality > meta.actual_quality.max(20)
+        if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
+            && !meta.corrupted
+            && eff_quality > meta.actual_quality.max(20)
         {
             let root_q_mult = 1.0 + (meta.actual_quality.max(20) as f64) * 0.01;
             let eff_q_mult = 1.0 + (eff_quality as f64) * 0.01;
             let ratio = (eff_q_mult / root_q_mult).clamp(1.0, 1.40);
-            if minion_score > 0.0 {
-                minion_score *= ratio;
-            } else {
-                ele_res *= ratio;
-                max_life *= ratio;
-                flat_es *= ratio;
-            }
+            ele_res *= ratio;
+            max_life *= ratio;
+            flat_es *= ratio;
+            pct_max_es *= ratio;
+            minion_score *= ratio;
+            minion_crit_chance *= ratio;
+            minion_crit_damage *= ratio;
+            minion_dmg *= ratio;
+            flat_atk_dmg *= ratio;
+            chaos_res *= ratio;
+            int_attr *= ratio;
+            max_mana *= ratio;
+            atk_speed *= ratio;
+            cast_speed *= ratio;
+            crit_score *= ratio;
         }
 
         let flask_score = if meta.slot_id == SLOT_BELT {
@@ -2626,11 +2638,16 @@ impl LiveSurfaceValuator {
         };
 
         let direct = mk(socks, m, s.has_horror);
-        let pair = if let Some(pts) = self.strata.get(&direct).filter(|v| v.len() >= 3) {
+        let direct_pair = if let Some(pts) = self.strata.get(&direct).filter(|v| v.len() >= 3) {
             if is_upper_ood(pts, s.proj_es, s.eff_res, 140.0, 55.0) {
                 return None;
             }
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+        } else {
+            None
+        };
+        let pair = if direct_pair.is_some() {
+            direct_pair
         } else if s.has_horror {
             // Check 2S Horror w/o melee split, or 2S +2 Melee w/o Horror using empirical ratio
             let alt_hor = mk(socks, 0, true);
@@ -3228,12 +3245,18 @@ impl LiveSurfaceValuator {
 
         for p in pts {
             let l = &self.surface.listings[p.listing_idx];
-            let l_q = if l.quality > 0 {
-                l.quality as f64
-            } else if l.has_max_quality_20 {
+            let is_breach_listing = l.base_type.to_ascii_lowercase().contains("breach ring");
+            let cap_q = if is_breach_listing && l.has_max_quality_20 {
+                60.0
+            } else if is_breach_listing || l.has_max_quality_20 {
                 40.0
             } else {
                 20.0
+            };
+            let l_q = if l.corrupted {
+                if l.quality > 0 { l.quality as f64 } else { 20.0 }
+            } else {
+                (l.quality as f64).max(cap_q)
             };
             let d_proj = (p.proj_es - s.proj_es) / 36.0;
             let d_res = (p.eff_res - s.eff_res) / 42.0;
@@ -3321,22 +3344,45 @@ impl LiveSurfaceValuator {
         };
 
         // High-Quality / `Essence of the Breach` Q40-Q60% Rings:
-        // Only evaluate on surface when >= 3 Q35+ / Breach-Quality comps exist in matching strata;
-        // otherwise return `None` so HybridValuator delegates cleanly to Ring GBDT!
-        let needs_q40 = meta.actual_quality >= 35 || s.eff_quality >= 35 || s.has_max_quality_20;
-        if needs_q40 {
-            let q40_comps = self
+        // - 60%-cap Breach Rings (`eff_quality >= 50` or `is_breach_ring && has_max_quality_20`):
+        //   require >= 3 Q50+ or Breach+Essence-of-the-Breach comps (else clean OOD fallback!).
+        // - 40%-cap Rings (`eff_quality >= 35`): require >= 3 Q35+ / Breach-Quality comps.
+        let needs_q60 = meta.actual_quality >= 50
+            || s.eff_quality >= 50
+            || (meta.is_breach_ring && s.has_max_quality_20);
+        if needs_q60 {
+            let q60_comps = self
                 .surface
                 .listings
                 .iter()
                 .filter(|l| {
+                    let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
                     !l.corrupted
-                        && (l.quality >= 35 || l.has_max_quality_20)
+                        && (l.quality >= 50 || (is_breach_l && l.has_max_quality_20))
                         && (is_minion == 0 || l.has_minion_ring_mod())
                 })
                 .count();
-            if q40_comps < 3 {
+            if q60_comps < 3 {
                 return None;
+            }
+        } else {
+            let needs_q40 =
+                meta.actual_quality >= 35 || s.eff_quality >= 35 || s.has_max_quality_20;
+            if needs_q40 {
+                let q40_comps = self
+                    .surface
+                    .listings
+                    .iter()
+                    .filter(|l| {
+                        let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                        !l.corrupted
+                            && (l.quality >= 35 || l.has_max_quality_20 || is_breach_l)
+                            && (is_minion == 0 || l.has_minion_ring_mod())
+                    })
+                    .count();
+                if q40_comps < 3 {
+                    return None;
+                }
             }
         }
 

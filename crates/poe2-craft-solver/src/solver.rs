@@ -3276,10 +3276,8 @@ pub fn abstract_state(st: &CraftState) -> CraftState {
         }
     }
     let collapse = !has_whittle_target;
-    let mut ns = CraftState::empty();
+    let mut ns = st.empty_preserving_meta();
     ns.len = st.len;
-    ns.rarity = st.rarity;
-    ns.is_magic = st.is_magic;
     for i in 0..n {
         ns.mods[i] = abstract_mod(st.mods[i], collapse);
     }
@@ -3433,7 +3431,7 @@ pub fn eval_terminal_net_with_valuator(
     pr: &SolverPrices,
 ) -> (f64, f64) {
     let (q30, q50) = valuator.eval_state(st, meta);
-    let fin = compute_finishing_cost(meta, pr).total_div;
+    let fin = compute_finishing_cost_for_state(st, meta, pr).total_div;
     let floor = effective_base_floor_d(st, meta, valuator, pr);
     let net_q30 = (q30 - fin).max(floor * 0.85).max(0.0);
     let net_q50 = (q50 - fin).max(floor).max(0.0);
@@ -3492,6 +3490,11 @@ pub(crate) fn eval_feature_hash_and_vec(
         let mut eldra_val: u64 = 0;
         let mut crafted_chase: u64 = 0;
         let mut root_min_mask: u64 = 0;
+        let mut flat_es_sig: u64 = 0;
+        let mut pct_es_sig: u64 = 0;
+        let mut ring_as_min_sig: u64 = 0;
+        let mut ring_as_ply_sig: u64 = 0;
+        let has_horror_bit: u64 = u64::from(st.has_horror());
         let st_len = (st.len as usize).min(st.mods.len());
         for i in 0..st_len {
             let m = st.mods[i];
@@ -3500,6 +3503,20 @@ pub(crate) fn eval_feature_hash_and_vec(
                 FAM_ELDRA_S => eldra_val = eldra_val.wrapping_add((mod_val(m) as u64).wrapping_add(1)),
                 FAM_CRAFTED_CHASE => {
                     crafted_chase = crafted_chase.wrapping_add((mod_val(m) as u64).wrapping_add(1))
+                }
+                FAM_FLAT_ES if meta.base_es == 0 => {
+                    flat_es_sig = flat_es_sig.wrapping_add(mod_val(m) as u64);
+                }
+                FAM_PCT_ES if meta.base_es == 0 => {
+                    pct_es_sig = pct_es_sig.wrapping_add(mod_val(m) as u64);
+                }
+                FAM_ATK_SPEED if meta.slot_id == SLOT_RING => {
+                    let mv = mod_val(m) as u64;
+                    if mv <= 4 {
+                        ring_as_min_sig = ring_as_min_sig.wrapping_add(mv.wrapping_add(1));
+                    } else {
+                        ring_as_ply_sig = ring_as_ply_sig.wrapping_add(mv);
+                    }
                 }
                 _ => {}
             }
@@ -3527,10 +3544,25 @@ pub(crate) fn eval_feature_hash_and_vec(
             h2 = (h2.rotate_left(19) ^ extra_sig.wrapping_mul(0x94d049bb133111eb))
                 .wrapping_mul(0x9e3779b97f4a7c15);
         }
+        let extra_sig2 = (has_horror_bit)
+            | ((flat_es_sig & 0xFFFF) << 1)
+            | ((pct_es_sig & 0xFFFF) << 17)
+            | ((ring_as_min_sig & 0xFFFF) << 33)
+            | ((ring_as_ply_sig & 0x7FFF) << 49);
+        if extra_sig2 != 0 {
+            h1 = (h1.rotate_left(7) ^ extra_sig2.wrapping_mul(0x94d049bb133111eb))
+                .wrapping_mul(0x517cc1b727220a95);
+            h2 = (h2.rotate_left(23) ^ extra_sig2.wrapping_mul(0xbf58476d1ce4e5b9))
+                .wrapping_mul(0x9e3779b97f4a7c15);
+        }
     }
     let eff_len = len.max(N_BASE_FEATURES);
     for (i, &val) in x.iter().enumerate().take(eff_len) {
-        let bits = (val as i64) as u64;
+        let bits = if val.is_finite() {
+            (val * 100.0).round() as i64 as u64
+        } else {
+            0
+        };
         if bits != 0 {
             let mut z = bits
                 .wrapping_add(((i as u64).wrapping_add(1)).wrapping_mul(0x9e3779b97f4a7c15));
@@ -9561,9 +9593,18 @@ Adds 44(34-51) to 75(58-86) Physical Damage\n\
         assert_eq!(ns.eff_crafted_mod_cap(&meta), 2);
         assert_eq!(ns.eff_astrids_rune_sockets(&meta), 1);
 
-        // Iron Rune DPS penalty must be priced into projected_defences!
-        let (dps_before, _, _) = projected_defences(&st, &meta, false);
-        let (dps_after, _, _) = projected_defences(&ns, &meta, false);
+        // Unsocketed Q20 sword (`weapon_rune_phys_inc == 0`) must clamp at 0% (never -18% phys!)
+        let (dps_unsock_before, _, _) = projected_defences(&st, &meta, false);
+        let (dps_unsock_after, _, _) = projected_defences(&ns, &meta, false);
+        assert_eq!(
+            dps_unsock_after, dps_unsock_before,
+            "Unsocketed Q20 sword must clamp rune phys inc at 0 (never -18%)"
+        );
+        // Socketed 2x Iron Rune sword (`weapon_rune_phys_inc == 36`) prices in the 1-socket penalty (36% -> 18%)!
+        let mut meta_iron = meta;
+        meta_iron.weapon_rune_phys_inc = 36;
+        let (dps_before, _, _) = projected_defences(&st, &meta_iron, false);
+        let (dps_after, _, _) = projected_defences(&ns, &meta_iron, false);
         assert!(
             dps_after < dps_before,
             "Socketing Astrid's must price in the 1-socket Iron Rune DPS penalty ({dps_after} < {dps_before})"
@@ -9720,5 +9761,92 @@ Minions have 35% increased Critical Hit Chance\n\
         let (st_mr, meta_mr) = crate::parser::state_from_parsed(&p_mr);
         let fv_mr = build_feature_vec(&st_mr, &meta_mr);
         assert_eq!(fv_mr[8], 0.0, "Pure Minion Crit Ring without player flat dmg must zero out[8] (FAM_ATK_SPEED)");
+    }
+
+    #[test]
+    fn wave_g2_fix2_eval_feature_hash_avoids_all_three_silent_collisions() {
+        let mut x1 = [0.0f64; MAX_SLOT_FEATURES];
+        let mut x2 = [0.0f64; MAX_SLOT_FEATURES];
+
+        // 1. 1-socket Armour with `FAM_HORROR` vs non-Horror crafted mod (both have out[25] == 0.0)
+        let meta_1s = ItemMeta {
+            slot_id: SLOT_BOOTS,
+            ilvl: 82,
+            sockets: 1,
+            base_es: 68,
+            ..ItemMeta::default()
+        };
+        let st_hor = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        ]);
+        let st_nohor = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_DEAD_S, 1, 1, 0, FLG_CRAFTED),
+        ]);
+        let (h_hor, _) = eval_feature_hash_and_vec(&st_hor, &meta_1s, true, &mut x1);
+        let (h_nohor, _) = eval_feature_hash_and_vec(&st_nohor, &meta_1s, true, &mut x2);
+        assert_ne!(
+            h_hor, h_nohor,
+            "1-socket Horror vs non-Horror crafted state must NEVER collide in eval_cache"
+        );
+
+        // 2. Jewellery (`base_es == 0`): +40 Flat ES vs +40% Max ES (both have out[0] == 40.0)
+        let meta_am = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            base_es: 0,
+            ..ItemMeta::default()
+        };
+        let st_flat = CraftState::from_slice(&[pack_mod(0, FAM_FLAT_ES, 1, 70, 40, 0)]);
+        let st_pct = CraftState::from_slice(&[pack_mod(0, FAM_PCT_ES, 1, 70, 40, 0)]);
+        let (h_flat, _) = eval_feature_hash_and_vec(&st_flat, &meta_am, true, &mut x1);
+        let (h_pct, _) = eval_feature_hash_and_vec(&st_pct, &meta_am, true, &mut x2);
+        assert_ne!(
+            h_flat, h_pct,
+            "Jewellery Flat ES vs %ES with equal out[0] must NEVER collide in eval_cache"
+        );
+
+        // 3. Ring: player FAM_ATK_SPEED (zeroed on Minion Crit Ring) vs no AS must NOT collide
+        let root_crit = pack_mod(1, FAM_CRIT_CHANCE, 1, 76, 8, 0);
+        let mut meta_ring = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        meta_ring.root_mod_minion_scores[0] = (root_crit, 80.0);
+        let st_ply_as = CraftState::from_slice(&[
+            root_crit,
+            pack_mod(1, FAM_ATK_SPEED, 1, 72, 10, 0),
+        ]);
+        let st_dead = CraftState::from_slice(&[
+            root_crit,
+            pack_mod(1, FAM_DEAD_S, 1, 72, 0, 0),
+        ]);
+        let (h_pas, _) = eval_feature_hash_and_vec(&st_ply_as, &meta_ring, true, &mut x1);
+        let (h_dead, _) = eval_feature_hash_and_vec(&st_dead, &meta_ring, true, &mut x2);
+        assert_ne!(
+            h_pas, h_dead,
+            "Ring player FAM_ATK_SPEED vs dead suffix must NEVER collide in eval_cache"
+        );
+
+        // 4. Fractional feature quantization (`(val * 100.0).round() as i64`) distinguishes decimals
+        let mut meta_br = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 82,
+            is_breach_ring: true,
+            actual_quality: 40,
+            quality: 40,
+            ..ItemMeta::default()
+        };
+        meta_br.extra_bonus[3] = 0.25;
+        let st_min = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 70, 1, 0)]);
+        let (h_dec1, _) = eval_feature_hash_and_vec(&st_min, &meta_br, false, &mut x1);
+        meta_br.extra_bonus[3] = 0.75;
+        let (h_dec2, _) = eval_feature_hash_and_vec(&st_min, &meta_br, false, &mut x2);
+        assert_ne!(
+            h_dec1, h_dec2,
+            "1.25 vs 1.75 feature values must NOT collide under (val * 100.0).round() quantization"
+        );
     }
 }

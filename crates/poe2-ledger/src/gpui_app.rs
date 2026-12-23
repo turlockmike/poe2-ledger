@@ -939,6 +939,29 @@ impl LedgerApp {
             return;
         }
         let key = ks.key.as_str();
+        // When any popover or overflow menu is open, block background tab/action shortcuts
+        // and only permit `escape` (dismiss) or `g` (toggle settings popover).
+        if self.settings_popover_open
+            || self.merchant_ui.overflow_open
+            || self.ange_ui.overflow_open
+        {
+            match key {
+                "escape" => {
+                    self.settings_popover_open = false;
+                    self.merchant_ui.overflow_open = false;
+                    self.ange_ui.overflow_open = false;
+                    cx.notify();
+                }
+                "g" | "G" => {
+                    self.merchant_ui.overflow_open = false;
+                    self.ange_ui.overflow_open = false;
+                    self.settings_popover_open = !self.settings_popover_open;
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         match key {
             "1" => self.switch_to_tab(ActiveTab::Stash, cx),
             "2" => self.switch_to_tab(ActiveTab::Ange, cx),

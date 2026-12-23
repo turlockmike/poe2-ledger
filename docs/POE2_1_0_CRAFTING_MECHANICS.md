@@ -68,6 +68,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
    - Forgemarks (`Hide`, `Gold`, `Iron`, `Sanguar` upgrades) and Bloodvials (`Eldra`, `Rithva`, `Sevira`, `Komaki`, `Raw Bloodstone`) let you **choose** the exact non-fractured, revealed modifier to veil (**0% risk** to kept modifiers).
    - You may **stack multiple Forgemarks** (plus up to **`1` Bloodmark**) onto distinct modifiers of the same unfractured item **before** clicking Reveal.
    - Each item gets **exactly `1` Reveal**, which unveils and locks **all** pending Forgemark and Bloodmark veils as **`Fractured`** simultaneously. Once revealed, the item is `Fractured` and no further Forgemarks or Bloodvials can be applied.
+   - **Solver Simplification (`Sanguar` Upgrading Forgemarks):** In `poe2-craft-solver`, `Sanguar` Upgrading Forgemarks (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`) are modeled as an atomic **1-step upgrade-and-reveal** action (upgrading the chosen `ilvl <= 35` modifier `+1` tier and immediately fracturing it). In-game, a `Sanguar` veil can also be stacked alongside another Forgemark or Bloodvial before clicking Reveal once; keep this intentional 1-step solver simplification in mind when evaluating multi-veil Sanguar lines.
 2. **Unrevealed Veil Fragility (Never Essence/Chaos Before Reveal):**
    - Unrevealed Forgemark/Bloodmark veils are **NOT fractured yet** until you click Reveal.
    - Applying an Orb of Annulment, Chaos Orb, or Perfect Essence/Alloy while holding an unrevealed veil **can overwrite and destroy the paid veil**.

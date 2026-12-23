@@ -1086,7 +1086,12 @@ fn select_outcome_comp_candidates(
         let mut candidates: Vec<(&str, f64, String)> = legal_report
             .legal_moves
             .iter()
-            .filter(|m| m.kind == "ESSENCE_RARE")
+            .filter(|m| {
+                matches!(
+                    m.kind.as_str(),
+                    "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S"
+                )
+            })
             .filter_map(|m| {
                 let added_mod = extract_essence_added_mod(&m.outcome_summary)?;
                 if is_low_impact_or_mismatched_essence(&added_mod, &m.omen, is_atk_wep) {
@@ -1687,9 +1692,15 @@ fn move_action_family(kind: &str) -> &'static str {
         "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1" | "HIDE_S_35" | "HIDE_S_50"
         | "HIDE_2X_P" | "HIDE_2X_S" | "ELDRA" | "UPGRADE_FM" | "UNVEIL_FM" => "FORGEMARK",
         "FRACTURE" => "FRACTURE",
-        "ESSENCE_RARE" | "G_ESSENCE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
-            "ESSENCE"
-        }
+        "ESSENCE_RARE"
+        | "ESSENCE_RARE_CROSS_P"
+        | "ESSENCE_RARE_CROSS_S"
+        | "G_ESSENCE"
+        | "HORROR"
+        | "PE_BATTLE"
+        | "PE_SORCERY"
+        | "SOV_ALLOY" => "ESSENCE",
+        "SOCKET_ASTRID" => "SOCKET",
         "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => "UPGRADE",
         _ => "OTHER",
     }
@@ -1766,15 +1777,22 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
         pick_first(&|m| move_action_family(&m.kind) == "FLUX");
     }
     pick_first(&|m| m.kind == "LORD_DESEC");
-    for fam in ["DESEC", "ANNUL", "EXALT", "FORGEMARK", "FRACTURE", "ESSENCE", "UPGRADE"] {
+    for fam in [
+        "DESEC", "ANNUL", "EXALT", "FORGEMARK", "FRACTURE", "ESSENCE", "SOCKET", "UPGRADE",
+    ] {
         pick_first(&|m| move_action_family(&m.kind) == fam);
     }
 
-    // Pass 2a: fill non-Essence moves first (and at most 3 total ESSENCE_RARE moves) so high-leverage
+    // Pass 2a: fill non-Essence moves first (and at most 3 total ESSENCE_RARE* moves) so high-leverage
     // non-Essence moves (Annul, Erasure, Forgemark, Desecrate) aren't crowded out by 4+ Essences.
     let mut essence_picked = picked_idx
         .iter()
-        .filter(|&&i| filtered[i].kind == "ESSENCE_RARE")
+        .filter(|&&i| {
+            matches!(
+                filtered[i].kind.as_str(),
+                "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S"
+            )
+        })
         .count();
     for (idx, mv) in filtered.iter().enumerate() {
         if picked_idx.len() >= MAX_PROMPT_LEGAL_MOVES {
@@ -1783,7 +1801,10 @@ fn select_prompt_legal_moves(moves: &[BriefLegalMove]) -> (Vec<&BriefLegalMove>,
         if picked_flags[idx] {
             continue;
         }
-        if mv.kind == "ESSENCE_RARE" {
+        if matches!(
+            mv.kind.as_str(),
+            "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S"
+        ) {
             if essence_picked >= 3 {
                 continue;
             }
@@ -2873,6 +2894,59 @@ Item Level: 81
         assert!(
             !prompt.contains("STATS: ES "),
             "Attack weapon brief must NEVER show bogus ES on STATS line:\n{prompt}"
+        );
+    }
+
+    #[test]
+    fn wave_g2_brief_wires_cross_side_essences_and_astrid_socket() {
+        assert_eq!(move_action_family("ESSENCE_RARE"), "ESSENCE");
+        assert_eq!(move_action_family("ESSENCE_RARE_CROSS_P"), "ESSENCE");
+        assert_eq!(move_action_family("ESSENCE_RARE_CROSS_S"), "ESSENCE");
+        assert_eq!(move_action_family("SOCKET_ASTRID"), "SOCKET");
+
+        let mk_mv = |kind: &str, name: &str, cost: f64| BriefLegalMove {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            omen: "NONE".to_string(),
+            step_cost_d: cost,
+            step_cost_c: cost * 25.0,
+            outcome_summary: "Adds mod".to_string(),
+        };
+        let mut moves = vec![
+            mk_mv("STOP", "STOP & SELL AS-IS", 0.0),
+            mk_mv("SOCKET_ASTRID", "Socket Astrid's Creativity", 0.35),
+        ];
+        for i in 0..8 {
+            moves.push(mk_mv(
+                if i % 2 == 0 {
+                    "ESSENCE_RARE_CROSS_P"
+                } else {
+                    "ESSENCE_RARE_CROSS_S"
+                },
+                &format!("Cross Essence #{i}"),
+                0.05 + (i as f64) * 0.01,
+            ));
+        }
+        for i in 0..10 {
+            moves.push(mk_mv("EXALT_P", &format!("Exalt #{i}"), 0.2 + (i as f64) * 0.05));
+        }
+        let (picked, _) = select_prompt_legal_moves(&moves);
+        assert!(
+            picked.iter().any(|m| m.kind == "SOCKET_ASTRID"),
+            "SOCKET_ASTRID must be guaranteed a prompt slot"
+        );
+        let cross_ess_cnt = picked
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m.kind.as_str(),
+                    "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S"
+                )
+            })
+            .count();
+        assert!(
+            cross_ess_cnt <= 3,
+            "Cross-side rare essences must respect the 3-essence cap in Pass 2a, got {cross_ess_cnt}"
         );
     }
 }

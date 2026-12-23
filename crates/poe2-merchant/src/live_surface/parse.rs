@@ -283,7 +283,7 @@ pub fn parse_trade2_surface_entry(
     let mut has_life_as_es = false;
     let mut has_eldra_cull = false;
     let mut has_sevira = false;
-    let mut has_max_quality_20 = bt_low.contains("breach ring");
+    let mut has_max_quality_20 = false;
     let mut rithva_reseff = 0.0f64;
     let mut has_grenade = is_crossbow
         && (source_query.contains("desec") || source_query.contains("grenade"));
@@ -352,7 +352,7 @@ pub fn parse_trade2_surface_entry(
                     }
                     continue;
                 }
-                if low.contains("to maximum quality") || low.contains("maximum quality is 40%") {
+                if low.contains("to maximum quality") {
                     has_max_quality_20 = true;
                     continue;
                 }
@@ -706,7 +706,7 @@ pub fn parse_trade2_surface_entry(
                     continue;
                 }
                 let v = extract_midpoint_int(&low) as f64;
-                if low.contains("maximum quality") {
+                if low.contains("to maximum quality") {
                     has_max_quality_20 = true;
                 } else if low.contains("charm slot") {
                     charm_slots = charm_slots.max((v.round() as u8).min(6));

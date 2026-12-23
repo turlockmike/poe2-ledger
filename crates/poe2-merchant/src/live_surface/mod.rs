@@ -26,8 +26,10 @@ pub use queries::{
 };
 pub use rate_limit::{
     INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_LOCK_STALE_SECS, Trade2RateLimitLock,
-    WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
-    parse_rate_limit_header_pairs, rate_limit_lock_path, record_pace, wait_for_rate_limit,
+    UNAUTH_FETCH_MAX_PER_WINDOW, UNAUTH_FETCH_SOFT_PACE_MS, UNAUTH_FETCH_SOFT_THRESHOLD,
+    UNAUTH_FETCH_WINDOW_MS, WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS,
+    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, parse_rate_limit_header_pairs, rate_limit_lock_path,
+    record_pace, wait_for_fetch_rate_limit_with_max, wait_for_rate_limit,
     wait_for_rate_limit_with_max,
 };
 pub use slot_eval::LiveSurfaceValuator;
@@ -599,7 +601,7 @@ pub fn warm_slot_surface(
         let mut query_interrupted = false;
         if !search_id.is_empty() && !ids.is_empty() {
             for chunk in ids.chunks(10) {
-                if wait_for_rate_limit_with_max(
+                if wait_for_fetch_rate_limit_with_max(
                     &rl_path,
                     WARM_FETCH_MIN_PACE_MS,
                     WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,

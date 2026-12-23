@@ -2595,7 +2595,7 @@ pub mod win {
                     && let Some(parts) = parse_hud_hit_miss_parts(odds)
                 {
                     let odds_bot = odds_top + odds_h;
-                    let high_var = parts.is_high_variance();
+                    let high_var = ch.is_high_variance || parts.is_high_variance();
                     let band_bg = if high_var { "#1a140d" } else { "#10131a" };
                     let band_rule = if high_var { "#8a6824" } else { "#3d3324" };
                     self.dynamic_brush.SetColor(&parse_hex_color(band_bg, 0.98));
@@ -3361,24 +3361,26 @@ pub mod win {
         if left_raw.is_empty() {
             return None;
         }
-        let hit_pct = left_raw
-            .split('%')
-            .next()
-            .and_then(|prefix| {
-                let digits: String = prefix
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                if digits.is_empty() {
-                    None
-                } else {
-                    digits.parse::<u8>().ok().map(|v| v.min(100))
-                }
-            });
+        let hit_pct = left_raw.split('%').next().and_then(|prefix| {
+            let num_str: String = prefix
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let trimmed = num_str.trim_matches('.');
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round().clamp(0.0, 100.0) as u8)
+            }
+        });
         Some(HudHitMissParts {
             left: left_raw.to_string(),
             right: right_opt.filter(|r| !r.is_empty()).map(str::to_string),
@@ -3582,6 +3584,17 @@ pub mod win {
             assert_eq!(p_safe.hit_pct, Some(67));
             assert!(!p_safe.is_high_variance());
             assert_eq!(p_safe.right.as_deref(), Some("33% MISS -> 4.2d"));
+
+            // Fix 10: decimal percentage ("67.8% HIT") must parse as 68%, NEVER 8%
+            let p_dec = parse_hud_hit_miss_parts("67.8% HIT -> 14.7d · 32.2% MISS -> 4.2d")
+                .expect("decimal percentage parse");
+            assert_eq!(p_dec.hit_pct, Some(68));
+            assert!(!p_dec.is_high_variance());
+
+            let p_dec_low = parse_hud_hit_miss_parts("24.4% HIT -> 18d · 75.6% MISS -> 2.1d")
+                .expect("low decimal percentage parse");
+            assert_eq!(p_dec_low.hit_pct, Some(24));
+            assert!(p_dec_low.is_high_variance());
 
             let p_single = parse_hud_hit_miss_parts("Hit 18%\nlong shot")
                 .expect("single-line resilient fallback");
