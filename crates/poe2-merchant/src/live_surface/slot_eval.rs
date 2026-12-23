@@ -2398,17 +2398,23 @@ impl LiveSurfaceValuator {
             (d, (eff_slope * d).exp().clamp(0.55, 1.85))
         };
 
-        let res_mult = if matches!(
+        let res_mult = if self.slot_id == SLOT_BODY {
+            let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.006)).min(0.0065);
+            let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
+            (r_slope * res_delta).exp().clamp(0.65, 1.38)
+        } else if self.is_str_gloves() {
+            let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0055)).min(0.0055);
+            let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
+            (r_slope * res_delta).exp().clamp(0.70, 1.25)
+        } else if matches!(
             self.slot_id,
             SLOT_FOCUS
-                | SLOT_BODY
                 | SLOT_HELMET
                 | SLOT_AMULET
                 | SLOT_TWO_HAND_SWORD
                 | SLOT_CROSSBOW
                 | SLOT_SCEPTRE
-        ) || self.is_str_gloves()
-        {
+        ) {
             let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
             let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
             (r_slope * res_delta).exp().clamp(0.45, 2.20)
@@ -2794,17 +2800,18 @@ impl LiveSurfaceValuator {
         } else {
             slope
         };
-        let ar_mult = (eff_slope * d_ar).exp().clamp(0.55, 1.85);
+        let ar_mult = (eff_slope.min(0.0030) * d_ar).exp().clamp(0.80, 1.15);
 
-        let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
-        let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
-        let res_mult = (r_slope * res_delta).exp().clamp(0.45, 2.20);
+        let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0045)).min(0.0045);
+        let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
+        let res_mult = (r_slope * res_delta).exp().clamp(0.75, 1.18);
 
         // Explicit monotonic Attack Speed premium on STR Gloves so keeping T1 AS (15%) alongside
-        // +2 Melee + Horror strictly beats losing AS even when the cheapest comps lack AS.
-        let as_slope = if key.melee_skills >= 2 { 0.015 } else { 0.008 };
+        // +2 Melee + Horror strictly beats losing AS even when the cheapest comps lack AS,
+        // without double-counting AS inside `eff_res` or stacking 5.9x extrapolation.
+        let as_slope = if key.melee_skills >= 2 { 0.014 } else { 0.006 };
         let as_delta = (atk_speed - mean_as).clamp(-16.0, 20.0);
-        let as_mult = (as_slope * as_delta).exp().clamp(0.75, 1.45);
+        let as_mult = (as_slope * as_delta).exp().clamp(0.80, 1.25);
 
         let low_ar_mult = if proj_ar < min_es_anchor && min_es_anchor > 1.0 {
             let pow_decay = (proj_ar / min_es_anchor).clamp(0.20, 1.0).powf(2.0);

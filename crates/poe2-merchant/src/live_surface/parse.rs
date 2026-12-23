@@ -1246,6 +1246,10 @@ pub(crate) fn compute_gloves_suffix_score(
         + 0.35 * flat_atk_dmg
 }
 
+/// Suffix/secondary quality score for `Gloves (STR)`.
+/// Note: `atk_speed` is intentionally excluded here because `eval_in_str_gloves_stratum`
+/// already models Attack Speed on its own dedicated kernel dimension (`d_as` + `as_mult`);
+/// adding `atk_speed` into `eff_res` as well double-counted it and inflated extrapolation.
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn compute_str_gloves_suffix_score(
@@ -1254,7 +1258,7 @@ pub(crate) fn compute_str_gloves_suffix_score(
     chaos_res: f64,
     int_attr: f64,
     rarity: f64,
-    atk_speed: f64,
+    _atk_speed: f64,
     crit_score: f64,
     flat_atk_dmg: f64,
     has_eldra_cull: bool,
@@ -1264,7 +1268,6 @@ pub(crate) fn compute_str_gloves_suffix_score(
         + 1.75 * chaos_res
         + 0.75 * int_attr
         + 1.2 * rarity
-        + 3.0 * atk_speed
         + 0.75 * crit_score
         + 0.65 * flat_atk_dmg
         + if has_eldra_cull { 38.0 } else { 0.0 }

@@ -4979,13 +4979,43 @@ pub fn build_visual_plan(
                         }
                     }
                 }
+                let removed_pos = out.removed_mod.and_then(|rem| {
+                    tok_texts.iter().position(|(t, _, _)| *t == rem).or_else(|| {
+                        let (s, f, v, flg) =
+                            (mod_side(rem), mod_fam(rem), mod_val(rem), mod_flags(rem));
+                        tok_texts.iter().position(|(t, _, _)| {
+                            mod_side(*t) == s
+                                && mod_fam(*t) == f
+                                && mod_flags(*t) == flg
+                                && mod_val(*t) == v
+                        })
+                    })
+                });
+                let rem_is_dead_reroll = out
+                    .removed_mod
+                    .is_some_and(|rem| matches!(mod_fam(rem), FAM_DEAD_P | FAM_DEAD_S))
+                    && out
+                        .added_mod
+                        .is_none_or(|add| matches!(mod_fam(add), FAM_DEAD_P | FAM_DEAD_S));
                 for step in &mut out.next_steps {
                     if let (Some(open), Some(close)) = (step.rfind(" ("), step.rfind(')'))
                         && close > open + 2
                     {
                         let inner = &step[(open + 2)..close];
-                        if let Some((_, real_txt, _)) =
-                            tok_texts.iter().find(|(_, _, desc)| desc == inner)
+                        let is_generic_dead_label = matches!(
+                            inner,
+                            "Low-tier Suffix"
+                                | "Low-tier Prefix"
+                                | "Off-stat Suffix"
+                                | "Off-stat Prefix"
+                        );
+                        if is_generic_dead_label && rem_is_dead_reroll {
+                            continue;
+                        }
+                        if let Some((_, (_, real_txt, _))) = tok_texts
+                            .iter()
+                            .enumerate()
+                            .find(|(idx, (_, _, desc))| Some(*idx) != removed_pos && desc == inner)
                         {
                             *step = format!("{} ({real_txt})", &step[..open]);
                         }

@@ -2542,10 +2542,13 @@ fn summarize_raw_outcomes(
     }
 
     // Large stochastic pool (Exalts, Chaos, Whittling, Erasure, Augment, Regal, Unveil):
-    // partition ALL transitions by `(is_hit_vs_baseline, primary_next_step)` so 100% of
-    // probability mass and exact weighted EV are preserved in 2–5 crisp buckets!
+    // partition ALL transitions by `(is_hit_vs_baseline, is_dead_add, primary_next_step)` so 100% of
+    // probability mass and exact weighted EV are preserved in 2–5 crisp buckets, and junk/dead
+    // rerolls NEVER merge into a good-mod `"hit"` bucket (e.g. `"Ele Res / Int"`).
     struct Bucket {
         is_hit: bool,
+        is_dead: bool,
+        dead_side: Option<u8>,
         primary_next: String,
         prob: f64,
         ev_wsum: f64,
@@ -2587,9 +2590,17 @@ fn summarize_raw_outcomes(
         let has_dead_add = !r.added.is_empty()
             && r.added
                 .iter()
-                .all(|&m| mod_group_name(m, meta.slot_id).is_none());
-        let is_hit = if split_by_tier {
-            !has_dead_add && r.ev_from_here_d >= mean_ev - 0.05
+                .all(|&m| mod_group_name(m, meta.slot_id).is_none() || !meta.is_good_mod(m));
+        let added_side = if !r.added.is_empty() {
+            let s0 = mod_side(r.added[0]);
+            r.added.iter().all(|&m| mod_side(m) == s0).then_some(s0)
+        } else {
+            None
+        };
+        let is_hit = if has_dead_add {
+            false
+        } else if split_by_tier {
+            r.ev_from_here_d >= mean_ev - 0.05
         } else {
             r.ev_from_here_d >= cur_val - 0.05
         };
@@ -2609,10 +2620,14 @@ fn summarize_raw_outcomes(
         };
         let b_idx = buckets
             .iter()
-            .position(|b| b.is_hit == is_hit && b.primary_next == primary_next)
+            .position(|b| {
+                b.is_hit == is_hit && b.is_dead == has_dead_add && b.primary_next == primary_next
+            })
             .unwrap_or_else(|| {
                 buckets.push(Bucket {
                     is_hit,
+                    is_dead: has_dead_add,
+                    dead_side: if has_dead_add { added_side } else { None },
                     primary_next: primary_next.clone(),
                     prob: 0.0,
                     ev_wsum: 0.0,
@@ -2635,14 +2650,20 @@ fn summarize_raw_outcomes(
         b.ev_wsum += r.prob * r.ev_from_here_d;
         b.es_wsum += r.prob * (r.es_proj as f64);
         b.member_count += 1;
-        if b.member_count == 1 {
+        if b.is_dead && b.dead_side != added_side {
+            b.dead_side = None;
+        }
+        if b.member_count == 1 && !b.is_dead {
             b.single_label = Some(describe_single_transition(act, &r.removed, &r.added, meta));
         } else {
             b.single_label = None;
-            b.single_added = None;
-            if !b.same_removed || r.removed.len() != 1 || b.single_removed != Some(r.removed[0]) {
-                b.same_removed = false;
-                b.single_removed = None;
+            if b.member_count > 1 {
+                b.single_added = None;
+                if !b.same_removed || r.removed.len() != 1 || b.single_removed != Some(r.removed[0])
+                {
+                    b.same_removed = false;
+                    b.single_removed = None;
+                }
             }
         }
         if r.prob > b.best_next_prob {
@@ -2671,6 +2692,10 @@ fn summarize_raw_outcomes(
             last.ev_wsum += tail.ev_wsum;
             last.es_wsum += tail.es_wsum;
             last.member_count += tail.member_count;
+            last.is_dead = last.is_dead && tail.is_dead;
+            if last.dead_side != tail.dead_side {
+                last.dead_side = None;
+            }
             last.single_label = None;
             last.single_added = None;
             if !last.same_removed || !tail.same_removed || last.single_removed != tail.single_removed
@@ -2702,6 +2727,20 @@ fn summarize_raw_outcomes(
             let ev_avg = b.ev_wsum / b.prob;
             let es_avg = (b.es_wsum / b.prob).round() as i32;
             let label = b.single_label.unwrap_or_else(|| {
+                let rem_prefix = b.same_removed.then_some(b.single_removed).flatten().map(
+                    |tok| format!("Rerolls {} -> ", describe_mod_token(tok, meta.slot_id)),
+                );
+                if b.is_dead {
+                    let junk_noun = match b.dead_side {
+                        Some(0) => "Miss / Junk Prefix",
+                        Some(1) => "Miss / Junk Suffix",
+                        _ => "Miss / Junk",
+                    };
+                    return match rem_prefix {
+                        Some(rp) => format!("{rp}{junk_noun}"),
+                        None => junk_noun.to_string(),
+                    };
+                }
                 b.fam_weights.sort_by(|x, y| y.1.total_cmp(&x.1));
                 let top_fams: Vec<&str> = b
                     .fam_weights
@@ -2710,9 +2749,6 @@ fn summarize_raw_outcomes(
                     .take(3)
                     .map(|(nm, _)| *nm)
                     .collect();
-                let rem_prefix = b.same_removed.then_some(b.single_removed).flatten().map(
-                    |tok| format!("Rerolls {} -> ", describe_mod_token(tok, meta.slot_id)),
-                );
                 match (rem_prefix, b.is_hit, top_fams.is_empty()) {
                     (Some(rp), false, true) => format!("{rp}low-tier brick"),
                     (Some(rp), true, true) => format!("{rp}off-stat roll"),
@@ -3312,10 +3348,10 @@ fn mdp_legal_actions(
     let (open_p, open_s) = st.open_ps_for(meta);
     if !is_root {
         if open_p >= 2 {
-            out.retain(|a| a.kind != ACT_EXALT_P);
+            out.retain(|a| a.kind != ACT_EXALT_P || (!a.grade_perfect && st.len <= 3));
         }
         if open_s >= 2 {
-            out.retain(|a| a.kind != ACT_EXALT_S);
+            out.retain(|a| a.kind != ACT_EXALT_S || (!a.grade_perfect && st.len <= 3));
         }
         // Keep MDP state graph compact: prune symmetric ele-to-ele Fluxes, extra Chaos grades, and low-tier duplicate bones in inner nodes
         let has_reg_chaos = out

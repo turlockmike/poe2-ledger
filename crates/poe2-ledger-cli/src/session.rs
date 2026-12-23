@@ -99,6 +99,7 @@ fn short_surface_label(slot_key: &str) -> &'static str {
     match slot_key {
         "Boots (INT)" => "Boots",
         "Gloves (INT)" => "Gloves",
+        "Gloves (STR)" => "Gloves-STR",
         "Gloves (STR/INT)" => "Gloves-SI",
         "Gloves (DEX/INT)" => "Gloves-DI",
         "Helmet (INT)" => "Helmet",
@@ -653,8 +654,18 @@ mod tests {
         assert!(txt.contains("Boots 15m/3"));
         assert!(txt.contains("Crossbow 390m/2 [STALE]"));
         assert!(txt.contains("2H-Sword -- [STALE]"));
+        assert!(txt.contains("Gloves-STR -- [STALE]"));
+        assert!(!txt.contains("Slot "));
         assert!(txt.contains("Surfaces (1/5):"));
         assert!(txt.contains("Surfaces (5/5):"));
+        for &slot in SUPPORTED_SURFACE_SLOTS {
+            assert_ne!(
+                short_surface_label(slot),
+                "Slot",
+                "short_surface_label missing explicit mapping for '{slot}'"
+            );
+        }
+        assert_eq!(short_surface_label("Gloves (STR)"), "Gloves-STR");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

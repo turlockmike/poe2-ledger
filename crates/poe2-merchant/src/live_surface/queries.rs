@@ -464,7 +464,9 @@ pub(crate) fn gloves_str_query_specs() -> Vec<SurfaceQuerySpec> {
             .group(melee2())
             .horror(Some(true))
             .build("gstr_melee2_horror_2s", 30),
-        g().group(melee2())
+        g().sockets(2, None)
+            .min_ilvl(75)
+            .group(melee2())
             .stat_range(STAT_ATK_SPEED_EXP, Some(8), None)
             .build("gstr_melee2_as", 25),
         g().min_ar(250)

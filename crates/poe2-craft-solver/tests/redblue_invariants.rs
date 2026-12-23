@@ -7636,3 +7636,281 @@ Fractured Item";
         "Already-finished T1 96% ES P3 must NOT emit a pointless ESSENCE_DESEC_CYCLE_P!"
     );
 }
+
+/// INVARIANT #30 (Mega-Investment Audit Bugs #1 & #2a):
+/// 1. When 2 dead suffixes already exist alongside a rolled good suffix (+38% Ele Res),
+///    `ACT_HIDE_2X_S` MUST target ONLY the 2 dead suffixes (NEVER veiling +38% Ele Res),
+///    and on open-S3 `Vile Robe`, `Greater Exalt` branches hitting Ele Res MUST strictly beat
+///    dead-suffix branches without collapsing all branches to identical EV.
+/// 2. On `Whittling + Dextral Erasure` sniping a dead suffix (`58% reduced Duration of Bleeding on You`),
+///    junk/dead rerolls MUST stay in a distinct `"Miss / Junk Suffix"` bucket (never lumped into
+///    `"Ele Res / Int"`), and `next_steps` MUST NEVER recycle the removed mod's text for newly rolled
+///    `FAM_DEAD_S` mods.
+#[test]
+fn inv_30_hide_2x_dead_target_monotonicity_and_whittle_junk_bucket_labels() {
+    use poe2_craft_solver::solver::{
+        ACT_HIDE_2X_S, DEFAULT_SOLVE_DEPTH, SolverPrices, legal_actions_with_pools,
+    };
+    use poe2_craft_solver::state::{
+        CraftState, FAM_DEAD_S, FAM_DESEC_S, FAM_ES_RECHARGE, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT,
+        FAM_GOOD_RES, FAM_GOOD_RES_T1, FLG_DESEC, ItemMeta, LeafValuator, mod_fam, mod_flags,
+        mod_side, mod_val,
+    };
+
+    struct BodyResValuator;
+    impl LeafValuator for BodyResValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let mut score = 0.0f64;
+            for i in 0..(st.len as usize) {
+                let m = st.mods[i];
+                if mod_side(m) != 1 {
+                    continue;
+                }
+                let f = mod_fam(m);
+                let v = mod_val(m) as f64;
+                if (mod_flags(m) & FLG_DESEC) != 0 && f == FAM_DESEC_S {
+                    score += 51.0;
+                } else if matches!(f, FAM_GOOD_RES_T1 | FAM_GOOD_RES) {
+                    score += v.max(30.0);
+                } else if f == FAM_GOOD_CHAOS_RES {
+                    score += 2.0 * v.max(18.0);
+                } else if f == FAM_GOOD_INT {
+                    score += 1.05 * v.max(25.0);
+                } else if f == FAM_ES_RECHARGE {
+                    score += 1.35 * v.max(18.0);
+                }
+            }
+            let v = 20.0 + score * 0.22;
+            (v * 0.9, v)
+        }
+        fn label(&self) -> &'static str {
+            "BodyResValuator"
+        }
+    }
+
+    let synth_json = r#"{
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family": "Spirit", "tiers": [{"ilvl": 50, "weight": 500, "weight_known": true, "str": "+(47—50) to Spirit"}, {"ilvl": 76, "weight": 500, "weight_known": true, "str": "+(57—61) to Spirit"}]},
+          {"family": "DefencesPercent", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(80—91)% increased Energy Shield"}, {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(101—110)% increased Energy Shield"}]},
+          {"family": "BaseLocalDefences", "tiers": [{"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(61—73) to maximum Energy Shield"}, {"ilvl": 79, "weight": 1000, "weight_known": true, "str": "+(91—96) to maximum Energy Shield"}]}
+        ],
+        "suffix": [
+          {"family": "AttributeRequirements", "tiers": [
+            {"ilvl": 74, "weight": 2000, "weight_known": true, "str": "35% reduced Attribute Requirements"}
+          ]},
+          {"family": "LifeRegeneration", "tiers": [
+            {"ilvl": 52, "weight": 5000, "weight_known": true, "str": "(18.1—23) Life Regeneration per second"}
+          ]},
+          {"family": "ReducedAilmentDuration", "tiers": [
+            {"ilvl": 76, "weight": 5000, "weight_known": true, "str": "(56—60)% reduced Duration of Bleeding on You"}
+          ]},
+          {"family": "FireResistance", "tiers": [
+            {"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(26—30)% to Fire Resistance"},
+            {"ilvl": 55, "weight": 2500, "weight_known": true, "str": "+(31—35)% to Fire Resistance"},
+            {"ilvl": 60, "weight": 3000, "weight_known": true, "str": "+(36—40)% to Fire Resistance"},
+            {"ilvl": 82, "weight": 3000, "weight_known": true, "str": "+(41—45)% to Fire Resistance"}
+          ]},
+          {"family": "ColdResistance", "tiers": [
+            {"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(26—30)% to Cold Resistance"},
+            {"ilvl": 55, "weight": 2500, "weight_known": true, "str": "+(31—35)% to Cold Resistance"},
+            {"ilvl": 60, "weight": 3000, "weight_known": true, "str": "+(36—40)% to Cold Resistance"},
+            {"ilvl": 82, "weight": 3000, "weight_known": true, "str": "+(41—45)% to Cold Resistance"}
+          ]},
+          {"family": "LightningResistance", "tiers": [
+            {"ilvl": 44, "weight": 2000, "weight_known": true, "str": "+(26—30)% to Lightning Resistance"},
+            {"ilvl": 55, "weight": 2500, "weight_known": true, "str": "+(31—35)% to Lightning Resistance"},
+            {"ilvl": 60, "weight": 3000, "weight_known": true, "str": "+(36—40)% to Lightning Resistance"},
+            {"ilvl": 82, "weight": 3000, "weight_known": true, "str": "+(41—45)% to Lightning Resistance"}
+          ]},
+          {"family": "Intelligence", "tiers": [
+            {"ilvl": 44, "weight": 1800, "weight_known": true, "str": "+(21—24) to Intelligence"},
+            {"ilvl": 60, "weight": 2500, "weight_known": true, "str": "+(27—30) to Intelligence"}
+          ]},
+          {"family": "EnergyShieldRegeneration", "tiers": [
+            {"ilvl": 55, "weight": 2000, "weight_known": true, "str": "(20—23)% increased Energy Shield Recharge Rate"}
+          ]},
+          {"family": "ChaosResistance", "tiers": [
+            {"ilvl": 44, "weight": 700, "weight_known": true, "str": "+(12—15)% to Chaos Resistance"},
+            {"ilvl": 68, "weight": 800, "weight_known": true, "str": "+(24—27)% to Chaos Resistance"}
+          ]}
+        ],
+        "desecrated_suffix": [
+          {"family": "DualFireChaosResistance", "ilvl": 65, "weight": 1200, "str": "+(13—17)% to Fire and Chaos Resistances"},
+          {"family": "ReducedAilmentDuration", "ilvl": 65, "weight": 4000, "str": "(56—60)% reduced Duration of Bleeding on You"}
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 65, "name": "Cyclonic Alloy", "family": "PresenceRadius", "str": "20% increased Presence Area of Effect"}
+        ]
+      }
+    }"#;
+    let synth_db = Poe2Db::load_from_str(synth_json).expect("parse inv_30 synth db");
+    let pr = SolverPrices::test_fixture();
+
+    // Part 1: C1 + +38% Fire Res (2 dead suffixes + 1 good suffix) -> ACT_HIDE_2X_S must ONLY target the 2 dead suffixes!
+    const C1_PLUS_RES: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Shroud
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 549 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Queen's\" (Tier: 1) }
++60(57-61) to Spirit
+{ Prefix Modifier \"Indomitable\" (Tier: 3) — Energy Shield }
+89(80-91)% increased Energy Shield
+{ Prefix Modifier \"Dazzling\" (Tier: 4) — Energy Shield }
++71(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Recuperation\" (Tier: 4) — Life }
+20.5(18.1-23) Life Regeneration per second
+{ Suffix Modifier \"of the Furnace\" (Tier: 2) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance";
+
+    let parsed_c1_res = parse_poe2_item(C1_PLUS_RES, &synth_db).expect("parse C1+Res");
+    let (st_c1_res, meta_c1_res) = state_from_parsed(&parsed_c1_res);
+    let (pools_80, _) = synth_db.build_mod_pools("Body Armour (INT)", 80);
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st_c1_res, &meta_c1_res, &pr, Some(&pools_80), &mut acts);
+    let hide2x_g: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_S && !a.grade_perfect)
+        .collect();
+    assert_eq!(
+        hide2x_g.len(),
+        1,
+        "2 dead + 1 good suffix must emit exactly 1 Greater HIDE_2X_S pair targeting the 2 dead mods"
+    );
+    let i1 = ((hide2x_g[0].target_idx >> 3) & 7) as usize;
+    let i2 = (hide2x_g[0].target_idx & 7) as usize;
+    assert_eq!(mod_fam(st_c1_res.mods[i1]), FAM_DEAD_S, "1st target must be dead suffix");
+    assert_eq!(mod_fam(st_c1_res.mods[i2]), FAM_DEAD_S, "2nd target must be dead suffix");
+
+    // Part 2: Open-S3 C1 under Greater Exalt -> good Ele Res branch strictly beats Miss / Junk Suffix branch!
+    const C1_OPEN_S3: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Shroud
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 549 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Queen's\" (Tier: 1) }
++60(57-61) to Spirit
+{ Prefix Modifier \"Indomitable\" (Tier: 3) — Energy Shield }
+89(80-91)% increased Energy Shield
+{ Prefix Modifier \"Dazzling\" (Tier: 4) — Energy Shield }
++71(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Recuperation\" (Tier: 4) — Life }
+20.5(18.1-23) Life Regeneration per second";
+
+    let mut eng = CraftSolverEngine::from_parts(None, synth_db, pr);
+    let rep_c1 = eng
+        .solve_item_with_valuator(C1_OPEN_S3, DEFAULT_SOLVE_DEPTH, &BodyResValuator)
+        .expect("solve C1 open S3");
+    let exalt_line = rep_c1
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "EXALT_S" && !m.action.contains("Perfect"))
+        .expect("Greater Exalt S3 ranked on C1");
+    let good_ev = exalt_line
+        .outcomes
+        .iter()
+        .filter(|o| o.label.contains("Ele Res") || o.label.contains("Int"))
+        .map(|o| o.ev_from_here_d)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let junk_ev = exalt_line
+        .outcomes
+        .iter()
+        .find(|o| o.label.contains("Miss / Junk Suffix"))
+        .map(|o| o.ev_from_here_d)
+        .expect("Greater Exalt must separate Miss / Junk Suffix bucket");
+    assert!(
+        good_ev > junk_ev + 0.01,
+        "Greater Exalt Ele Res/Int branch ({good_ev:.2}d) must strictly beat Miss / Junk Suffix ({junk_ev:.2}d) without collapsing!"
+    );
+    for o in &exalt_line.outcomes {
+        for step in &o.next_steps {
+            assert!(
+                !step.contains("2x Incurable Hide (+") && !step.contains("Ele Res + Low-tier"),
+                "2x Incurable Hide must NEVER veil a newly rolled good suffix: got '{step}'"
+            );
+        }
+    }
+
+    // Part 3: C3 Whittling + Dextral Erasure -> distinct Miss / Junk Suffix bucket & zero removed-mod label recycling!
+    const C3_WHITTLE: &str = "\
+Item Class: Body Armours
+Rarity: Rare
+Dire Wrap
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 750 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) — Energy Shield }
++95(91-96) to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+108(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Countess'\" (Tier: 4) }
++50(47-50) to Spirit
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++43(41-45)% to Fire Resistance
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++42(41-45)% to Cold Resistance
+{ Suffix Modifier \"of Staunching\" (Tier: 1) — Ailment }
+58(56-60)% reduced Duration of Bleeding on You";
+
+    let rep_c3 = eng
+        .solve_item_with_valuator(C3_WHITTLE, DEFAULT_SOLVE_DEPTH, &BodyResValuator)
+        .expect("solve C3");
+    let wh_line = rep_c3
+        .ranked_lines
+        .iter()
+        .find(|m| m.kind == "WHITTLE_ERASURE_S")
+        .expect("WHITTLE_ERASURE_S ranked on C3");
+    let junk_bucket = wh_line
+        .outcomes
+        .iter()
+        .find(|o| o.label.contains("Miss / Junk Suffix"))
+        .expect("Whittling + Dextral Erasure must emit distinct Miss / Junk Suffix bucket");
+    assert!(
+        junk_bucket.prob >= 0.25,
+        "Miss / Junk Suffix bucket must carry the dead-suffix probability mass, got p={:.3}",
+        junk_bucket.prob
+    );
+    for o in &wh_line.outcomes {
+        if o.label.contains("Ele Res") {
+            assert!(
+                o.prob < 0.75,
+                "Ele Res bucket must NOT swallow dead-suffix rerolls into p={:.3}",
+                o.prob
+            );
+        }
+        for step in &o.next_steps {
+            assert!(
+                !step.contains("58% reduced Duration of Bleeding on You"),
+                "next_steps MUST NEVER recycle removed dead mod text for newly rolled FAM_DEAD_S: got '{step}'"
+            );
+        }
+    }
+}

@@ -2899,11 +2899,22 @@ fn emit_forgemarks(
             }
             continue;
         }
+        let is_pure_dead = mfam == FAM_DEAD_P || mfam == FAM_DEAD_S;
+        let strip_frac = !(FLG_FRAC as u64);
+        let is_root_dead = is_pure_dead
+            && meta
+                .root_mod_fam_hashes
+                .iter()
+                .any(|&(rt, _)| rt != 0 && (rt & strip_frac) == (m & strip_frac));
         let cand = (
             0u8,
             mod_dead_priority(m, meta.slot_id) as i16,
-            mod_val(m),
-            -(mod_tier(m) as i16),
+            if is_pure_dead {
+                u16::from(!is_root_dead)
+            } else {
+                mod_val(m)
+            },
+            if is_pure_dead { 0i16 } else { -(mod_tier(m) as i16) },
             i as i8,
         );
         if side_cands_len[s] < 6 {
@@ -2964,10 +2975,22 @@ fn emit_forgemarks(
             out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
         }
         let allow_2x = !filter.inner_ply || filter.allow_inner_hide_2x_side == Some(s as u8);
+        let dead_only_cnt = side_cands[s][..side_cands_len[s]]
+            .iter()
+            .filter(|c| c.0 == 0)
+            .count();
         let mut pairs: [(i8, i8); 3] = [(-1, -1); 3];
         let mut pair_cnt = 0usize;
         if allow_2x {
-            if cycle_setup_ok && max_side >= 3 {
+            if !has_any_fm_veil && dead_only_cnt >= 2 {
+                // When 2+ genuinely dead mods (`!is_good_mod`) already exist on this side,
+                // ALWAYS target the 2 worst dead mods — NEVER veil a good mod (e.g. +38% Ele Res
+                // or +29 Int) while leaving a dead mod behind, and keep dead-vs-good Exalt
+                // branches strictly monotonic!
+                let (a, b) = (side_cands[s][0].4, side_cands[s][1].4);
+                pairs[0] = (a.min(b), a.max(b));
+                pair_cnt = 1;
+            } else if cycle_setup_ok && max_side >= 3 {
                 let m0 = non_chase_all[s][0].4;
                 let m1 = non_chase_all[s][1].4;
                 let m2 = non_chase_all[s][2].4;

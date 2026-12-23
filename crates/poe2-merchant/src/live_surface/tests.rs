@@ -7117,3 +7117,199 @@ fn wave_h_str_gloves_attack_speed_differentiation() {
         "Keeping T1 15% Attack Speed ({v_with_as:.2}d) must strictly beat losing AS ({v_no_as:.2}d) on Gloves (STR)"
     );
 }
+
+#[test]
+fn mega_audit_bugs_2b_and_3_body_res_clamp_and_str_gloves_no_as_double_count() {
+    use poe2_craft_solver::state::{FAM_DEAD_S, FAM_HYB_ES_FLAT};
+    // 1. Bug #2b: Body Armour (INT) 1080 ES 3S with triple T1 Res (ResScore 139) vs 55..68d comps (med 58d)
+    //    MUST NOT extrapolate to 2.5x comps (~144d); stays realistic (~70..90d).
+    let mut body_comps = Vec::new();
+    for (i, (es, res_sc, price)) in [
+        (1055.0, 67.0, 55.0),
+        (1062.0, 69.0, 55.0),
+        (1078.0, 70.0, 58.0),
+        (1086.0, 72.0, 65.0),
+        (1098.0, 74.0, 68.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        body_comps.push(SurfaceListing {
+            id: format!("b1080_{i}"),
+            name: format!("Vile Comp {i}"),
+            base_type: "Vile Robe".into(),
+            ilvl: 82,
+            sockets: 3,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res_sc,
+            eff_res_score: res_sc,
+            price_div: price,
+            source_query: "b3_es1050".into(),
+            ..Default::default()
+        });
+    }
+    let body_val = LiveSurfaceValuator::from_listings("Body Armour (INT)", body_comps);
+    let body_meta = ItemMeta {
+        slot_id: SLOT_BODY,
+        base_es: 171,
+        ilvl: 82,
+        sockets: 3,
+        actual_sockets: 3,
+        quality: 25,
+        actual_quality: 25,
+        ..ItemMeta::default()
+    };
+    let c4_state = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 79, 93, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 104, 0),
+        pack_mod(0, FAM_HYB_ES_FLAT, 1, 78, 39, 0),
+        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 78, 26, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 77, 44, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 77, 43, 0),
+    ]);
+    let (_, c4_fair) = body_val
+        .eval_state_checked(&c4_state, &body_meta)
+        .expect("C4 1080 ES 3S Vile Robe must stay on live surface");
+    assert!(
+        (65.0..=92.0).contains(&c4_fair),
+        "C4 1080 ES 3S Vile Robe vs 55-68d comps must price realistically (65..92d), got {c4_fair:.2}d"
+    );
+
+    // 2. Bug #3a: `gstr_melee2_as` query MUST require sockets>=2, ilvl>=75, and <=4 stat filters
+    let gstr_specs = gloves_str_query_specs();
+    let gstr_as = gstr_specs
+        .iter()
+        .find(|s| s.tag == "gstr_melee2_as")
+        .expect("gstr_melee2_as spec");
+    assert!(
+        gstr_as.body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"]
+            .as_u64()
+            .is_some_and(|v| v >= 2),
+        "gstr_melee2_as must require sockets >= 2"
+    );
+    assert!(
+        gstr_as.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"]
+            .as_u64()
+            .is_some_and(|v| v >= 75),
+        "gstr_melee2_as must require ilvl >= 75"
+    );
+    let gstr_as_stat_cnt: usize = gstr_as.body["query"]["stats"]
+        .as_array()
+        .map(|gs| gs.iter().map(|g| g["filters"].as_array().map_or(0, |f| f.len())).sum())
+        .unwrap_or(0);
+    assert!(
+        gstr_as_stat_cnt <= 4,
+        "gstr_melee2_as must stay <= 4 unauth stat filters, got {gstr_as_stat_cnt}"
+    );
+
+    // 3. Bug #3b: `compute_str_gloves_suffix_score` must NOT double-count `atk_speed`,
+    //    and D1 Horror-miss brick (2S no-Melee + Horror vs 2.0d med comps) + D1 As-Is (vs 8-10d comps)
+    //    must both price realistically without 10x / 3x extrapolation!
+    let sc0 = compute_str_gloves_suffix_score(152.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false);
+    let sc15 = compute_str_gloves_suffix_score(152.0, 0.0, 0.0, 0.0, 0.0, 15.0, 0.0, 0.0, false);
+    assert!(
+        (sc0 - sc15).abs() < 1e-9,
+        "Gloves (STR) eff_res must NOT include atk_speed (already modeled by as_mult): sc0={sc0}, sc15={sc15}"
+    );
+
+    let mut gstr_comps = Vec::new();
+    for (i, (ar, res_sc, price)) in [
+        (401.0, 6.0, 8.0),
+        (449.0, 44.0, 10.0),
+        (490.0, 15.0, 8.0),
+        (491.0, 40.0, 8.0),
+        (527.0, 13.0, 10.0),
+        (740.0, 35.0, 12.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        gstr_comps.push(SurfaceListing {
+            id: format!("m2_{i}"),
+            name: format!("Melee Mitts {i}"),
+            base_type: "Vaal Mitts".into(),
+            ilvl: 82,
+            sockets: 2,
+            melee_skills: 2,
+            has_horror: false,
+            proj_es: ar,
+            listed_es: ar,
+            listed_ar: ar,
+            eff_res_score: res_sc,
+            price_div: price,
+            source_query: "gstr_melee2_2s".into(),
+            ..Default::default()
+        });
+    }
+    for (i, (ar, res_sc, price)) in [
+        (515.0, 36.0, 1.0),
+        (522.0, 20.0, 1.5),
+        (563.0, 0.0, 2.0),
+        (622.0, 88.0, 2.5),
+        (683.0, 23.0, 4.0),
+        (760.0, 30.0, 3.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        gstr_comps.push(SurfaceListing {
+            id: format!("m0h_{i}"),
+            name: format!("Horror Brick {i}"),
+            base_type: "Vaal Mitts".into(),
+            ilvl: 82,
+            sockets: 2,
+            melee_skills: 0,
+            has_horror: true,
+            crafted: true,
+            proj_es: ar,
+            listed_es: ar,
+            listed_ar: ar,
+            eff_res_score: res_sc,
+            price_div: price,
+            source_query: "gstr_horror_2s".into(),
+            ..Default::default()
+        });
+    }
+    let gstr_val = LiveSurfaceValuator::from_listings("Gloves (STR)", gstr_comps);
+    let d1_meta = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 179,
+        base_es: 0,
+        base_ev: 0,
+        ilvl: 80,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let d1_as_is = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 180, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 96, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 152, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 15, 0),
+        pack_mod(1, FAM_DEAD_S, 2, 60, 8, 0),
+    ]);
+    let d1_brick = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 180, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 96, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 152, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 15, 0),
+        pack_mod(1, FAM_DEAD_S, 2, 60, 8, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, as_is_fair) = gstr_val
+        .eval_state_checked(&d1_as_is, &d1_meta)
+        .expect("D1 As-Is on live surface");
+    let (_, brick_fair) = gstr_val
+        .eval_state_checked(&d1_brick, &d1_meta)
+        .expect("D1 Horror-miss brick on live surface");
+    assert!(
+        (10.0..=17.5).contains(&as_is_fair),
+        "D1 As-Is vs 8-10d comps must price realistically (10..17.5d), got {as_is_fair:.2}d"
+    );
+    assert!(
+        (1.5..=5.5).contains(&brick_fair),
+        "D1 Horror-miss brick vs 2.0d med comps must price realistically (1.5..5.5d, NOT 20.7d!), got {brick_fair:.2}d"
+    );
+}
