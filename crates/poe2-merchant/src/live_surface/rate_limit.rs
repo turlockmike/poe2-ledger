@@ -19,6 +19,14 @@ pub const INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS: u64 = 30_000;
 /// window never aborts a slot warm mid-flight at 2/7 tags.
 pub const WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS: u64 = 65_000;
 
+/// Minimum spacing (5.0s) between Trade2 `/search` POSTs during surface warming so unauth IP
+/// buckets stay calm alongside browser traffic.
+pub const WARM_SEARCH_MIN_PACE_MS: u64 = 5_000;
+
+/// Minimum spacing (3.6s) between Trade2 `/fetch` GETs during surface warming so back-to-back
+/// multi-slot warming stays safely below GGG's `50/300s` & unauth edge fetch burst limits (~24/90s).
+pub const WARM_FETCH_MIN_PACE_MS: u64 = 3_600;
+
 /// Age threshold after which an orphaned `trade2_rate_limit.lock` is forcibly recovered.
 pub const RATE_LIMIT_LOCK_STALE_SECS: u64 = 15;
 
@@ -116,7 +124,7 @@ impl Drop for Trade2RateLimitLock {
 
 /// Pure GGG multi-window rate-limit parser honoring ALL rules in `x-rate-limit-rules` (`ip`,
 /// `account`, etc.) and ALL `(used, max_hits, window_s)` tuples WITHOUT any artificial 12s cap.
-/// Reserves 40% headroom (`used >= max_hits * 0.6`) to prevent 60s/300s sliding-window 429 bans.
+/// Reserves 50% headroom (`used >= max_hits * 0.5`) to prevent 60s/300s sliding-window 429 bans.
 pub fn parse_rate_limit_header_pairs<'a>(
     rules_hdr: Option<&str>,
     retry_after_hdr: Option<&str>,
@@ -163,8 +171,8 @@ pub fn parse_rate_limit_header_pairs<'a>(
                 if used + 1 >= max_hits {
                     // Full window cooldown — NO 12s cap!
                     pace_ms = pace_ms.max(window_s.saturating_mul(1000));
-                } else if used.saturating_mul(10) >= max_hits.saturating_mul(6) {
-                    // Reserve 40% headroom across short (5-15s) and long (60s/300s) sliding windows.
+                } else if used.saturating_mul(2) >= max_hits {
+                    // Reserve 50% headroom across short (4-15s) and long (60s/300s) sliding windows.
                     let remaining = max_hits.saturating_sub(used).max(1);
                     let spread_ms = window_s.saturating_mul(1000) / remaining;
                     let avg_slot_ms = window_s.saturating_mul(1000) / max_hits;

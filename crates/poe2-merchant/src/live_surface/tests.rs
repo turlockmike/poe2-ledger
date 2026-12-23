@@ -6173,3 +6173,56 @@ fn wave_b2_sceptre_plus0_minion_ood_cap_body_eldra_sanity_and_upper_ood_guards()
         "4-mod God-tier Sapphire Jewel above top comp cluster must return None (upper OOD guard)"
     );
 }
+
+#[test]
+fn wave_c_warm_fetch_pacing_50pct_headroom_and_interrupted_meta_guard() {
+    // 1. Warm pacing constants stay safely above unauth Cloudflare/GGG fetch burst thresholds.
+    const {
+        assert!(WARM_SEARCH_MIN_PACE_MS >= 5_000);
+        assert!(WARM_FETCH_MIN_PACE_MS >= 3_600);
+    }
+
+    // 2. 50% headroom pacing engages at 25/50 on GGG's 50:300:300 fetch window (>= 12s/fetch).
+    let mut hdrs: HashMap<&str, &str> = HashMap::new();
+    hdrs.insert("x-rate-limit-ip", "12:4:10,16:12:300,50:300:300,1000:21600:1800");
+    hdrs.insert("x-rate-limit-ip-state", "1:4:0,2:12:0,25:300:0,120:21600:0");
+    let (_, pace_50pct) =
+        parse_rate_limit_header_pairs(Some("ip"), None, |k| hdrs.get(k).copied());
+    assert!(
+        pace_50pct >= 12_000,
+        "25/50 (50%) on 50:300:300 fetch bucket must pace >= 12s, got {pace_50pct}ms"
+    );
+
+    // 3. Interrupted re-warm with 0 fetched listings must preserve prior populated query metadata.
+    let prev = LiveSlotSurface {
+        schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Belt".into(),
+        slot_id: SLOT_BELT,
+        fetched_at_utc: "2026-12-23T10:00:00Z".into(),
+        fetched_at_epoch_s: 1_700_000_000,
+        chaos_per_div: 26.0,
+        ex_per_div: 300.0,
+        queries: vec![SurfaceQueryMeta {
+            tag: "bl_sevira_ring".into(),
+            total_matches: 100,
+            fetched_count: 20,
+            search_id: "old_id".into(),
+            fetched_at_epoch_s: 1_700_000_000,
+        }],
+        listings: vec![SurfaceListing {
+            id: "old_belt_1".into(),
+            source_query: "bl_sevira_ring".into(),
+            price_div: 2.0,
+            ..Default::default()
+        }],
+        clean_base_floor_by_base: HashMap::new(),
+        complete: false,
+        missing_tags_count: 0,
+    };
+    let completed = HashSet::new();
+    let (merged_l, merged_q) = merge_surface_with_previous(&[], &[], Some(&prev), &completed);
+    assert_eq!(merged_l.len(), 1);
+    assert_eq!(merged_q.len(), 1);
+    assert_eq!(merged_q[0].fetched_count, 20);
+}

@@ -26,8 +26,9 @@ pub use queries::{
 };
 pub use rate_limit::{
     INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_LOCK_STALE_SECS, Trade2RateLimitLock,
-    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, parse_rate_limit_header_pairs, rate_limit_lock_path,
-    record_pace, wait_for_rate_limit, wait_for_rate_limit_with_max,
+    WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+    parse_rate_limit_header_pairs, rate_limit_lock_path, record_pace, wait_for_rate_limit,
+    wait_for_rate_limit_with_max,
 };
 pub use slot_eval::LiveSurfaceValuator;
 pub use types::{
@@ -489,9 +490,11 @@ pub fn warm_slot_surface(
         if skip_tags.contains(spec.tag) {
             continue;
         }
-        if let Err(e) =
-            wait_for_rate_limit_with_max(&rl_path, 4500, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS)
-        {
+        if let Err(e) = wait_for_rate_limit_with_max(
+            &rl_path,
+            WARM_SEARCH_MIN_PACE_MS,
+            WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+        ) {
             if !listings.is_empty() || prev_surface.is_some() {
                 break;
             }
@@ -545,7 +548,7 @@ pub fn warm_slot_surface(
                 hit_rate_limit = true;
                 break;
             }
-            record_pace(&rl_path, pace_ms.max(4500), None);
+            record_pace(&rl_path, pace_ms.max(WARM_SEARCH_MIN_PACE_MS), None);
             search_resp = Some(resp);
             break;
         }
@@ -596,8 +599,12 @@ pub fn warm_slot_surface(
         let mut query_interrupted = false;
         if !search_id.is_empty() && !ids.is_empty() {
             for chunk in ids.chunks(10) {
-                if wait_for_rate_limit_with_max(&rl_path, 2200, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS)
-                    .is_err()
+                if wait_for_rate_limit_with_max(
+                    &rl_path,
+                    WARM_FETCH_MIN_PACE_MS,
+                    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+                )
+                .is_err()
                 {
                     hit_rate_limit = true;
                     query_interrupted = true;
@@ -645,7 +652,7 @@ pub fn warm_slot_surface(
                         query_interrupted = true;
                         break;
                     }
-                    record_pace(&rl_path, pace_ms.max(2200), None);
+                    record_pace(&rl_path, pace_ms.max(WARM_FETCH_MIN_PACE_MS), None);
                     fetch_resp = Some(resp);
                     break;
                 }
@@ -690,13 +697,20 @@ pub fn warm_slot_surface(
             completed_tags.insert(spec.tag.to_string());
         }
         let q_now = now_epoch_secs();
-        queries_meta.push(SurfaceQueryMeta {
-            tag: spec.tag.to_string(),
-            total_matches,
-            fetched_count: fetched_here,
-            search_id,
-            fetched_at_epoch_s: q_now,
+        let prev_had_populated_meta = prev_surface.as_ref().is_some_and(|p| {
+            p.queries
+                .iter()
+                .any(|q| q.tag == spec.tag && q.fetched_count > 0)
         });
+        if !(query_interrupted && fetched_here == 0 && prev_had_populated_meta) {
+            queries_meta.push(SurfaceQueryMeta {
+                tag: spec.tag.to_string(),
+                total_matches,
+                fetched_count: fetched_here,
+                search_id,
+                fetched_at_epoch_s: q_now,
+            });
+        }
 
         // Partial-save merged with un-fetched/skipped strata from `prev_surface` and pruned of
         // obsolete tags so a mid-warm 429 or crash NEVER destroys previously cached strata!
