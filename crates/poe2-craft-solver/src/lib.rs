@@ -778,16 +778,18 @@ impl CraftSolverEngine {
         } else {
             None
         };
-        let x = build_feature_vec(&root, &meta);
+        let mut x_buf = [0.0f64; gbdt::MAX_SLOT_FEATURES];
+        let x_len = build_feature_vec_into(&root, &meta, FeaturizeMode::Projected, &mut x_buf);
+        let x = &x_buf[..x_len];
         let eval_attribution = self
             .bank
             .as_ref()
-            .map(|b| b.explain_one(meta.slot_id as usize, &x, 6))
+            .map(|b| b.explain_one(meta.slot_id as usize, x, 6))
             .unwrap_or_default();
         let comp_density = self
             .bank
             .as_ref()
-            .map(|b| b.local_comp_density(meta.slot_id as usize, &x))
+            .map(|b| b.local_comp_density(meta.slot_id as usize, x))
             .unwrap_or_default();
         let suppress_vendor_ood = should_suppress_vendor_for_ood(
             &parsed,

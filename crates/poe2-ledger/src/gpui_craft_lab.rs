@@ -293,11 +293,14 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     app.merchant_ui
         .ensure_loaded(&state_dir, &league, merch_seq, false);
 
-    let craft_snap = app.snap.craft_lab.clone().unwrap_or_default();
-    if craft_snap.seq != app.craft_lab_ui.last_seen_seq {
-        app.craft_lab_ui.last_seen_seq = craft_snap.seq;
+    let craft_seq = app.snap.craft_lab.as_ref().map_or(0, |s| s.seq);
+    if craft_seq != app.craft_lab_ui.last_seen_seq {
+        app.craft_lab_ui.last_seen_seq = craft_seq;
         app.craft_lab_ui.selected_move_idx = 0;
     }
+
+    let default_craft_snap = crate::craft_lab_worker::CraftLabSnapshot::default();
+    let craft_snap = app.snap.craft_lab.as_ref().unwrap_or(&default_craft_snap);
 
     let cpd = if craft_snap.chaos_per_div > 0.0 {
         craft_snap.chaos_per_div
@@ -312,7 +315,7 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(12.0));
 
     // 1. Slim 3-Control Top Bar
-    root = root.child(render_top_bar(&craft_snap, cx));
+    root = root.child(render_top_bar(craft_snap, cx));
 
     // Error banner
     if let Some(ref err) = craft_snap.last_error {
@@ -458,14 +461,14 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                             .flex_col()
                             .gap(px(12.0))
                             .when(has_live_comps, |inner| {
-                                inner.child(render_live_comps_strip(app, &craft_snap, cpd, cx))
+                                inner.child(render_live_comps_strip(app, craft_snap, cpd, cx))
                             })
                             .child(render_details_analytics(app, report, selected_move, cpd)),
                     )
                 }),
         );
     } else {
-        root = root.child(render_empty_state(app, &craft_snap, cx));
+        root = root.child(render_empty_state(app, craft_snap, cx));
     }
 
     // 3. Compact Horizontal Recent Strip (last 5 + [All (N) ▾])

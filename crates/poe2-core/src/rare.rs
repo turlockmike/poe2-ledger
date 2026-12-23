@@ -67,8 +67,12 @@ fn clean_alt_roll_ranges(line: &str) -> String {
                     chars.next();
                 }
                 let mut d1 = 0usize;
-                while chars.peek().is_some_and(|&(_, c)| c.is_ascii_digit() || c == '.') {
-                    if chars.next().unwrap().1.is_ascii_digit() {
+                while let Some(&(_, c)) = chars.peek() {
+                    if !(c.is_ascii_digit() || c == '.') {
+                        break;
+                    }
+                    chars.next();
+                    if c.is_ascii_digit() {
                         d1 += 1;
                     }
                 }
@@ -79,8 +83,12 @@ fn clean_alt_roll_ranges(line: &str) -> String {
                     chars.next();
                 }
                 let mut d2 = 0usize;
-                while chars.peek().is_some_and(|&(_, c)| c.is_ascii_digit() || c == '.') {
-                    if chars.next().unwrap().1.is_ascii_digit() {
+                while let Some(&(_, c)) = chars.peek() {
+                    if !(c.is_ascii_digit() || c == '.') {
+                        break;
+                    }
+                    chars.next();
+                    if c.is_ascii_digit() {
                         d2 += 1;
                     }
                 }

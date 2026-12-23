@@ -2767,12 +2767,17 @@ pub fn legal_actions_with_pools(
 fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
-    pr: &SolverPrices,
+    chaos_c: f64,
+    cpd: f64,
     pools: &ModPools,
     valuator: &dyn LeafValuator,
     finishing_cost_div: f64,
     mut state_eval_cache: Option<&mut FastMap<CraftState, f64>>,
     mut eval_cache: Option<&mut FastMap<(u64, u64), f64>>,
+    feat_buf: &mut [f64; MAX_SLOT_FEATURES],
+    pbuf: &mut Vec<(f64, u64)>,
+    pbuf2: &mut Vec<(f64, u64)>,
+    trans: &mut Vec<(f64, CraftState)>,
     is_root: bool,
     prune_essences: bool,
     acts: &mut Vec<Action>,
@@ -2809,13 +2814,12 @@ fn prune_dynamic_actions_with_valuator(
             return v;
         }
         let q50 = if let Some(cache) = eval_cache.as_deref_mut() {
-            let mut x = [0.0f64; MAX_SLOT_FEATURES];
-            let (fh, len) = eval_feature_hash_and_vec(s, meta, include_flags, &mut x);
+            let (fh, len) = eval_feature_hash_and_vec(s, meta, include_flags, feat_buf);
             if let Some(&v) = cache.get(fh, fh.0) {
                 v
             } else {
-                let raw_q50 = valuator.eval_q50_with_features(s, meta, &x, len);
-                let floor = effective_base_floor_d(s, meta, valuator, pr);
+                let raw_q50 = valuator.eval_q50_with_features(s, meta, feat_buf, len);
+                let floor = effective_base_floor_d_fast(s, meta, valuator, chaos_c, cpd);
                 let net_q50 =
                     ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01;
                 cache.insert(fh, fh.0, net_q50, |k| k.0);
@@ -2823,7 +2827,7 @@ fn prune_dynamic_actions_with_valuator(
             }
         } else {
             let (_, raw_q50) = valuator.eval_state(s, meta);
-            let floor = effective_base_floor_d(s, meta, valuator, pr);
+            let floor = effective_base_floor_d_fast(s, meta, valuator, chaos_c, cpd);
             ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01
         };
         if let Some(scache) = state_eval_cache.as_deref_mut() {
@@ -2902,9 +2906,6 @@ fn prune_dynamic_actions_with_valuator(
 
     let mut ess_scored: Vec<(usize, f64)> = Vec::new();
     if ess_cnt > ess_limit {
-        let mut pbuf = Vec::with_capacity(28);
-        let mut pbuf2 = Vec::with_capacity(28);
-        let mut trans = Vec::with_capacity(16);
         for (i, a) in acts.iter().enumerate() {
             if matches!(
                 a.kind,
@@ -2913,12 +2914,12 @@ fn prune_dynamic_actions_with_valuator(
                     | ACT_ESSENCE_RARE_CROSS_S
                     | ACT_G_ESSENCE
             ) {
-                transitions(st, a, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
+                transitions(st, a, meta, pools, pbuf, pbuf2, trans);
                 let score = if trans.is_empty() {
                     f64::NEG_INFINITY
                 } else {
                     let mut ev = -a.cost_d;
-                    for &(p, ns) in &trans {
+                    for &(p, ns) in trans.iter() {
                         ev += p * eval_cached(&ns);
                     }
                     ev - base_q50
@@ -2928,14 +2929,24 @@ fn prune_dynamic_actions_with_valuator(
         }
     }
 
-    let mut keep = vec![true; acts.len()];
+    let mut keep_stack = [true; 128];
+    let mut keep_heap: Vec<bool> = if acts.len() > 128 {
+        vec![true; acts.len()]
+    } else {
+        Vec::new()
+    };
+    let keep: &mut [bool] = if acts.len() > 128 {
+        &mut keep_heap[..]
+    } else {
+        &mut keep_stack[..acts.len()]
+    };
     for (scored, limit) in [
         (&mut ess_scored, ess_limit),
         (&mut cat_p_scored, cat_limit),
         (&mut cat_s_scored, cat_limit),
     ] {
         if scored.len() > limit {
-            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             for &(idx, _) in scored.iter().skip(limit) {
                 let is_horror_anchor = matches!(
                     acts[idx].kind,
@@ -2973,8 +2984,29 @@ fn prune_dynamic_actions_by_gbdt(
 ) {
     let v = GbdtValuator(bank);
     let fin = compute_finishing_cost(meta, pr).total_div;
+    let chaos_c = pr.price_chaos("Chaos Orb").unwrap_or(1.0);
+    let cpd = pr.effective_cpd();
+    let mut feat_buf = [0.0f64; MAX_SLOT_FEATURES];
+    let mut pbuf = Vec::with_capacity(28);
+    let mut pbuf2 = Vec::with_capacity(28);
+    let mut trans = Vec::with_capacity(16);
     prune_dynamic_actions_with_valuator(
-        st, meta, pr, pools, &v, fin, None, None, is_root, true, acts,
+        st,
+        meta,
+        chaos_c,
+        cpd,
+        pools,
+        &v,
+        fin,
+        None,
+        None,
+        &mut feat_buf,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+        is_root,
+        true,
+        acts,
     );
 }
 
@@ -3083,6 +3115,11 @@ fn state_chase_priority(st: &CraftState) -> u8 {
 ///   dropped tail mass proportionally across the kept non-chase states (falling back to standard
 ///   renormalization only when all kept states are chase) so total probability sums to `1.0`.
 #[inline]
+fn canonical_state_key(st: &CraftState) -> (u8, u8, bool, [u64; 6]) {
+    (st.len, st.rarity, st.astrid_socketed, st.mods)
+}
+
+#[inline]
 pub(crate) fn prune_states_top_k(states: &mut Vec<(f64, CraftState)>, max_k: usize) {
     if states.len() <= max_k {
         return;
@@ -3092,52 +3129,68 @@ pub(crate) fn prune_states_top_k(states: &mut Vec<(f64, CraftState)>, max_k: usi
         return;
     }
 
-    let mut chase: Vec<(u8, f64, CraftState)> = Vec::new();
-    let mut regular: Vec<(f64, CraftState)> = Vec::new();
-    for &(p, st) in states.iter() {
-        let prio = state_chase_priority(&st);
-        if prio > 0 {
-            chase.push((prio, p, st));
-        } else {
-            regular.push((p, st));
+    // In-place partition: chase states (`prio > 0`) in `[0..n_chase]`, regular in `[n_chase..]`.
+    let mut n_chase = 0usize;
+    for i in 0..states.len() {
+        if state_chase_priority(&states[i].1) > 0 {
+            states.swap(n_chase, i);
+            n_chase += 1;
         }
     }
+    let n_reg = states.len() - n_chase;
 
-    chase.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal))
-    });
-    regular.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
-
-    let mut keep_chase = chase.len().min(max_k / 2);
-    let keep_regular = regular.len().min(max_k.saturating_sub(keep_chase));
+    let mut keep_chase = n_chase.min(max_k / 2);
+    let keep_regular = n_reg.min(max_k.saturating_sub(keep_chase));
     if keep_chase + keep_regular < max_k {
-        keep_chase = chase.len().min(max_k.saturating_sub(keep_regular));
+        keep_chase = n_chase.min(max_k.saturating_sub(keep_regular));
     }
 
-    let kept_chase_sum: f64 = chase.iter().take(keep_chase).map(|&(_, p, _)| p).sum();
-    let kept_reg_sum: f64 = regular.iter().take(keep_regular).map(|&(p, _)| p).sum();
+    if n_chase > keep_chase && keep_chase > 0 {
+        let chase_slice = &mut states[..n_chase];
+        chase_slice.select_nth_unstable_by(keep_chase - 1, |a, b| {
+            state_chase_priority(&b.1)
+                .cmp(&state_chase_priority(&a.1))
+                .then_with(|| b.0.total_cmp(&a.0))
+                .then_with(|| canonical_state_key(&a.1).cmp(&canonical_state_key(&b.1)))
+        });
+    }
+    if n_reg > keep_regular && keep_regular > 0 {
+        let reg_slice = &mut states[n_chase..];
+        reg_slice.select_nth_unstable_by(keep_regular - 1, |a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| canonical_state_key(&a.1).cmp(&canonical_state_key(&b.1)))
+        });
+    }
 
-    states.clear();
+    let kept_chase_sum: f64 = states[..keep_chase].iter().map(|&(p, _)| p).sum();
+    let kept_reg_sum: f64 = states[n_chase..n_chase + keep_regular]
+        .iter()
+        .map(|&(p, _)| p)
+        .sum();
+
+    // Compact kept regular elements right after `keep_chase` in-place (zero allocation!).
+    if keep_regular > 0 && n_chase != keep_chase {
+        states.copy_within(n_chase..n_chase + keep_regular, keep_chase);
+    }
+    let total_kept = keep_chase + keep_regular;
+    states.truncate(total_kept);
+
     if keep_regular > 0 && kept_reg_sum > 0.0 && kept_chase_sum < 1.0 {
         let reg_scale = (1.0 - kept_chase_sum) / kept_reg_sum;
-        for &(_, p, st) in chase.iter().take(keep_chase) {
-            states.push((p, st));
-        }
-        for &(p, st) in regular.iter().take(keep_regular) {
-            states.push((p * reg_scale, st));
+        for entry in &mut states[keep_chase..total_kept] {
+            entry.0 *= reg_scale;
         }
     } else {
         let tot = kept_chase_sum + kept_reg_sum;
         let inv = if tot > 0.0 { 1.0 / tot } else { 1.0 };
-        for &(_, p, st) in chase.iter().take(keep_chase) {
-            states.push((p * inv, st));
-        }
-        for &(p, st) in regular.iter().take(keep_regular) {
-            states.push((p * inv, st));
+        for entry in &mut states[..total_kept] {
+            entry.0 *= inv;
         }
     }
-    states.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
+    states.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| canonical_state_key(&a.1).cmp(&canonical_state_key(&b.1)))
+    });
 }
 
 pub fn transitions(
@@ -3342,11 +3395,12 @@ fn mdp_transitions(
 /// scrubbed back to a clean undesecrated base via `Chaos Orb` (`1/N` per click -> `N * chaos_c`),
 /// so its floor is `(clean_base_floor - expected_scrub_cost).max(0.0)`.
 #[inline]
-pub(crate) fn effective_base_floor_d(
+pub(crate) fn effective_base_floor_d_fast(
     st: &CraftState,
     meta: &ItemMeta,
     valuator: &dyn LeafValuator,
-    pr: &SolverPrices,
+    chaos_c: f64,
+    cpd: f64,
 ) -> f64 {
     let mut floor = valuator.base_floor_d(st, meta);
     if floor > 0.0 && (st.flags_union() & (FLG_DESEC | FLG_VEILED)) != 0 {
@@ -3354,11 +3408,21 @@ pub(crate) fn effective_base_floor_d(
             .filter(|&i| (mod_flags(st.mods[i]) & FLG_FRAC) == 0)
             .count()
             .max(1);
-        let chaos_c = pr.price_chaos("Chaos Orb").unwrap_or(1.0);
-        let scrub_d = ((unfrac_cnt as f64) * chaos_c) / pr.effective_cpd();
+        let scrub_d = ((unfrac_cnt as f64) * chaos_c) / cpd;
         floor = (floor - scrub_d).max(0.0);
     }
     floor
+}
+
+#[inline]
+pub(crate) fn effective_base_floor_d(
+    st: &CraftState,
+    meta: &ItemMeta,
+    valuator: &dyn LeafValuator,
+    pr: &SolverPrices,
+) -> f64 {
+    let chaos_c = pr.price_chaos("Chaos Orb").unwrap_or(1.0);
+    effective_base_floor_d_fast(st, meta, valuator, chaos_c, pr.effective_cpd())
 }
 
 #[inline]
@@ -3411,17 +3475,59 @@ pub(crate) fn eval_feature_hash_and_vec(
         ((raw_flg & (FLG_FRAC | FLG_CRAFTED | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) as u64)
             | ((st.rarity as u64) << 8)
             | (if st.is_magic() { 1u64 << 12 } else { 0 })
-            | (if (raw_flg & (FLG_DESEC | FLG_VEILED)) != 0 {
-                (st.len as u64) << 13
-            } else {
-                0
-            })
+            | ((st.len as u64) << 13)
             | (if st.astrid_socketed { 1u64 << 18 } else { 0 })
     } else {
         0u64
     };
     let mut h1: u64 = 0x243f6a8885a308d3u64 ^ flg.wrapping_mul(0x517cc1b727220a95);
     let mut h2: u64 = 0x13198a2e03707344u64 ^ flg.wrapping_mul(0x94d049bb133111eb);
+    // When `include_flags` is true (e.g. LiveSurfaceValuator / SurfaceWithGbdtFallback), mix
+    // LiveSurface-sensitive mod families that are NOT uniquely represented in GBDT's 28 base
+    // features (`FAM_ES_RECHARGE`, `FAM_ELDRA_S` val=1 vs 2, `FAM_CRAFTED_CHASE`, and root
+    // minion-scored tokens) so e.g. `24% ES Recharge (FLG_FRAC)` NEVER collides in `eval_cache`
+    // with `FAM_ELDRA_DECOMP (FLG_FRAC)`!
+    if include_flags {
+        let mut es_rech: u64 = 0;
+        let mut eldra_val: u64 = 0;
+        let mut crafted_chase: u64 = 0;
+        let mut root_min_mask: u64 = 0;
+        let st_len = (st.len as usize).min(st.mods.len());
+        for i in 0..st_len {
+            let m = st.mods[i];
+            match mod_fam(m) {
+                FAM_ES_RECHARGE => es_rech = es_rech.wrapping_add(mod_val(m) as u64),
+                FAM_ELDRA_S => eldra_val = eldra_val.wrapping_add((mod_val(m) as u64).wrapping_add(1)),
+                FAM_CRAFTED_CHASE => {
+                    crafted_chase = crafted_chase.wrapping_add((mod_val(m) as u64).wrapping_add(1))
+                }
+                _ => {}
+            }
+        }
+        for (ri, &(rtok, rscore)) in meta.root_mod_minion_scores.iter().enumerate() {
+            if rscore <= 0.0 || rtok == 0 {
+                continue;
+            }
+            let r_side = mod_side(rtok);
+            let r_fam = mod_fam(rtok);
+            let r_val = mod_val(rtok);
+            if st.mods[..st_len].iter().any(|&m| {
+                m == rtok || (mod_side(m) == r_side && mod_fam(m) == r_fam && mod_val(m) == r_val)
+            }) {
+                root_min_mask |= 1u64 << (ri & 63);
+            }
+        }
+        let extra_sig = es_rech
+            | (eldra_val << 16)
+            | (crafted_chase << 32)
+            | (root_min_mask << 48);
+        if extra_sig != 0 {
+            h1 = (h1.rotate_left(13) ^ extra_sig.wrapping_mul(0xbf58476d1ce4e5b9))
+                .wrapping_mul(0x517cc1b727220a95);
+            h2 = (h2.rotate_left(19) ^ extra_sig.wrapping_mul(0x94d049bb133111eb))
+                .wrapping_mul(0x9e3779b97f4a7c15);
+        }
+    }
     let eff_len = len.max(N_BASE_FEATURES);
     for (i, &val) in x.iter().enumerate().take(eff_len) {
         let bits = (val as i64) as u64;
@@ -3466,10 +3572,14 @@ type UnveilCache = HashMap<UnveilCacheKey, Vec<(f64, u64)>>;
 struct ExpectimaxEngine<'a> {
     meta: ItemMeta,
     pr: &'a SolverPrices,
+    rpr: crate::orbs::ResolvedPrices,
+    caps: std::borrow::Cow<'a, SlotCapabilities>,
     pools: &'a ModPools,
     valuator: &'a dyn LeafValuator,
     risk: SolverRiskConfig,
     finishing_cost_div: f64,
+    finishing_cost_astrid_div: f64,
+    chaos_c_floor: f64,
     /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
     /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
     root_is_normal: bool,
@@ -3489,6 +3599,12 @@ struct ExpectimaxEngine<'a> {
     scratch_acts: Vec<Vec<Action>>,
     scratch_pbuf: Vec<Vec<(f64, u64)>>,
     scratch_trans: Vec<Vec<(f64, CraftState)>>,
+    /// Reusable leaf feature buffer (avoids 2KB stack zero-init per `eval_q50` call).
+    scratch_feat: [f64; MAX_SLOT_FEATURES],
+    /// Reusable scratch buffers for `eval_essence_desec_cycle` (zero per-call heap allocations).
+    scratch_unveil_buf: Vec<(f64, u64)>,
+    scratch_cycle_scored: Vec<(f64, u64, f64, CraftState)>,
+    scratch_tok_val_cache: Vec<(u64, f64)>,
 }
 
 impl<'a> ExpectimaxEngine<'a> {
@@ -3498,16 +3614,27 @@ impl<'a> ExpectimaxEngine<'a> {
         if let Some(&v) = self.state_eval_cache.get(*st, sh) {
             return v;
         }
-        let mut x = [0.0f64; MAX_SLOT_FEATURES];
-        let (fh, len) =
-            eval_feature_hash_and_vec(st, &self.meta, self.valuator.uses_flags_in_eval(), &mut x);
+        let (fh, len) = eval_feature_hash_and_vec(
+            st,
+            &self.meta,
+            self.valuator.uses_flags_in_eval(),
+            &mut self.scratch_feat,
+        );
         let p50 = if let Some(&v) = self.eval_cache.get(fh, fh.0) {
             v
         } else {
-            let raw_q50 = self.valuator.eval_q50_with_features(st, &self.meta, &x, len);
-            let floor = effective_base_floor_d(st, &self.meta, self.valuator, self.pr);
+            let raw_q50 = self
+                .valuator
+                .eval_q50_with_features(st, &self.meta, &self.scratch_feat, len);
+            let floor = effective_base_floor_d_fast(
+                st,
+                &self.meta,
+                self.valuator,
+                self.chaos_c_floor,
+                self.rpr.cpd,
+            );
             let eff_fin = if st.astrid_socketed {
-                compute_finishing_cost_for_state(st, &self.meta, self.pr).total_div
+                self.finishing_cost_astrid_div
             } else {
                 self.finishing_cost_div
             };
@@ -3568,17 +3695,21 @@ impl<'a> ExpectimaxEngine<'a> {
         key
     }
 
-    /// Cached valuator-backed Well of Souls unveil outcomes for `(base, side, echo, min_ilvl, lord_idx)`.
-    fn unveil_outcomes_cached(
+    /// Copy cached valuator-backed Well of Souls unveil outcomes into `out` (zero per-call `Vec` allocation).
+    fn unveil_outcomes_into(
         &mut self,
         base: &CraftState,
         side: u8,
         echo: bool,
         min_ilvl: u8,
         lord_idx: Option<usize>,
-    ) -> Vec<(f64, u64)> {
+        out: &mut Vec<(f64, u64)>,
+    ) {
         let key = self.ensure_unveil_cached(base, side, echo, min_ilvl, lord_idx);
-        self.unveil_cache[&key].clone()
+        out.clear();
+        if let Some(src) = self.unveil_cache.get(&key) {
+            out.extend_from_slice(src);
+        }
     }
 
     /// Cached transitions for `ACT_UNVEIL_NO_ECHO` / `ACT_UNVEIL_ECHO` using exact valuator-backed
@@ -3636,65 +3767,74 @@ impl<'a> ExpectimaxEngine<'a> {
     ) -> Option<EssenceDesecCyclePlan> {
         let (lone_idx, lone_is_desec) =
             crate::orbs::find_essence_desec_cycle_target(st, &self.meta, side)?;
-        let caps = resolve_caps(&self.meta, Some(self.pools));
-        let has_pool = !caps.from_poe2db
+        let has_pool = !self.caps.from_poe2db
             || if side == 0 {
-                caps.has_desecrated_p || !self.pools.p0.is_empty()
+                self.caps.has_desecrated_p || !self.pools.p0.is_empty()
             } else {
-                caps.has_desecrated_s || !self.pools.s0.is_empty()
+                self.caps.has_desecrated_s || !self.pools.s0.is_empty()
             };
         if !has_pool {
             return None;
         }
-        let (ess_entry, ess_c) = crate::orbs::cheapest_cycle_essence(
-            st,
-            &self.meta,
-            side,
-            lone_idx,
-            lone_is_desec,
-            &caps,
-            self.pr,
-        )?;
-        let ess_name = ess_entry.name.clone();
-        let necro_nm = if side == 0 {
-            "Omen of Sinistral Necromancy"
-        } else {
-            "Omen of Dextral Necromancy"
+        let (ess_idx, ess_c) = {
+            let (ess_entry, ess_c) = crate::orbs::cheapest_cycle_essence_resolved(
+                st,
+                &self.meta,
+                side,
+                lone_idx,
+                lone_is_desec,
+                &self.caps,
+                &self.rpr,
+            )?;
+            let idx = self.caps.cycle_essences[side as usize]
+                .iter()
+                .position(|e| std::ptr::eq(e, ess_entry))
+                .unwrap_or(0);
+            (idx, ess_c)
         };
-        let necro_c = self.pr.price_chaos(necro_nm)?;
-        let cpd = self.pr.effective_cpd();
+        let necro_c = if side == 0 {
+            self.rpr.sin_necro?
+        } else {
+            self.rpr.dex_necro?
+        };
+        let cpd = self.rpr.cpd;
         let ess_d = ess_c / cpd;
         let (pres_nm, anc_nm, _) = crate::orbs::slot_bone_names(self.meta.slot_id);
         let cat = slot_category(self.meta.slot_id);
 
-        // Enumerate candidate `(bone_name, bone_c, min_ilvl, lord_idx, lord_c)` configurations.
-        let mut variants: Vec<(&'static str, f64, u8, Option<usize>, f64)> = Vec::with_capacity(5);
+        // Stack-allocated candidate `(bone_name, bone_c, min_ilvl, lord_idx, lord_c)` array (max 5).
+        let mut variants: [(&'static str, f64, u8, Option<usize>, f64); 6] =
+            [("", 0.0, 0, None, 0.0); 6];
+        let mut n_variants = 0usize;
         if !pres_nm.is_empty()
-            && let Some(bc) = self.pr.price_chaos(pres_nm)
+            && let Some(bc) = self.rpr.bone_pres
         {
-            variants.push((pres_nm, bc, 0u8, None, 0.0));
+            variants[n_variants] = (pres_nm, bc, 0u8, None, 0.0);
+            n_variants += 1;
             if matches!(cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY) {
-                for (li, &(lord_omen, _)) in crate::orbs::ABYSSAL_LORD_OMENS.iter().enumerate() {
+                for (li, &lord_opt) in self.rpr.lord_omens.iter().enumerate() {
                     let has_lord_pool = if side == 0 {
                         !self.pools.desec_p_lords[li].is_empty()
                     } else {
                         !self.pools.desec_s_lords[li].is_empty()
                     };
                     if has_lord_pool
-                        && let Some(lc) = self.pr.price_chaos(lord_omen)
+                        && let Some(lc) = lord_opt
                     {
-                        variants.push((pres_nm, bc, 0u8, Some(li), lc));
+                        variants[n_variants] = (pres_nm, bc, 0u8, Some(li), lc);
+                        n_variants += 1;
                     }
                 }
             }
         }
         if self.meta.ilvl >= 40
             && !anc_nm.is_empty()
-            && let Some(ac) = self.pr.price_chaos(anc_nm)
+            && let Some(ac) = self.rpr.bone_anc
         {
-            variants.push((anc_nm, ac, 40u8, None, 0.0));
+            variants[n_variants] = (anc_nm, ac, 40u8, None, 0.0);
+            n_variants += 1;
         }
-        if variants.is_empty() {
+        if n_variants == 0 {
             return None;
         }
 
@@ -3702,7 +3842,7 @@ impl<'a> ExpectimaxEngine<'a> {
         let opp_side = 1u8 - side;
         let base = st.with_removed(lone_idx);
         let has_opp_finisher = !self.meta.corrupted
-            && !caps.essences.is_empty()
+            && !self.caps.essences.is_empty()
             && (0..(base.len as usize))
                 .filter(|&i| (mod_flags(base.mods[i]) & FLG_CRAFTED) != 0)
                 .count()
@@ -3710,33 +3850,31 @@ impl<'a> ExpectimaxEngine<'a> {
             && (0..(base.len as usize)).any(|i| {
                 mod_side(base.mods[i]) == opp_side && (mod_flags(base.mods[i]) & FLG_FRAC) == 0
             })
-            && caps.essences.iter().any(|ess| {
+            && self.caps.essences.iter().enumerate().any(|(ei, ess)| {
                 ess.is_perfect
                     && ess.side == opp_side
                     && (ess.fam == FAM_HORROR || is_chase_family(ess.fam))
-                    && self.pr.price_chaos(&ess.name).is_some()
+                    && self.rpr.essences.get(ei).copied().flatten().is_some()
                     && !(0..(base.len as usize)).any(|i| {
                         mod_side(base.mods[i]) == opp_side
                             && mod_fams_collide(mod_fam(base.mods[i]), ess.fam)
                     })
             });
         let base_stop_val = if has_opp_finisher {
-            self.eval_post_cycle_finisher(st, opp_side, &caps)
+            self.eval_post_cycle_finisher(st, opp_side)
         } else {
             cur_val
         };
 
         let mut best_plan: Option<EssenceDesecCyclePlan> = None;
-        let mut scored: Vec<(f64, u64, f64, CraftState)> = Vec::with_capacity(28);
-        let mut tok_val_cache: Vec<(u64, f64)> = if has_opp_finisher {
-            Vec::with_capacity(28)
-        } else {
-            Vec::new()
-        };
+        let mut unveil_buf = std::mem::take(&mut self.scratch_unveil_buf);
+        let mut scored = std::mem::take(&mut self.scratch_cycle_scored);
+        let mut tok_val_cache = std::mem::take(&mut self.scratch_tok_val_cache);
+        tok_val_cache.clear();
 
-        for (bone_name, bone_c, min_ilvl, lord_idx, lord_c) in variants {
-            let outcomes_raw = self.unveil_outcomes_cached(&base, side, false, min_ilvl, lord_idx);
-            if outcomes_raw.is_empty() {
+        for &(bone_name, bone_c, min_ilvl, lord_idx, lord_c) in &variants[..n_variants] {
+            self.unveil_outcomes_into(&base, side, false, min_ilvl, lord_idx, &mut unveil_buf);
+            if unveil_buf.is_empty() {
                 continue;
             }
 
@@ -3751,7 +3889,7 @@ impl<'a> ExpectimaxEngine<'a> {
             };
 
             scored.clear();
-            for &(p_i, tok_i) in &outcomes_raw {
+            for &(p_i, tok_i) in &unveil_buf {
                 if p_i <= 1e-12 {
                     continue;
                 }
@@ -3760,7 +3898,7 @@ impl<'a> ExpectimaxEngine<'a> {
                     if let Some(&(_, cached_v)) = tok_val_cache.iter().find(|&&(k, _)| k == tok_i) {
                         cached_v
                     } else {
-                        let v = self.eval_post_cycle_finisher(&ns_i, opp_side, &caps);
+                        let v = self.eval_post_cycle_finisher(&ns_i, opp_side);
                         tok_val_cache.push((tok_i, v));
                         v
                     }
@@ -3772,18 +3910,8 @@ impl<'a> ExpectimaxEngine<'a> {
             if scored.is_empty() {
                 continue;
             }
-            scored.sort_by(|a, b| {
-                b.2.partial_cmp(&a.2)
-                    .unwrap_or(Ordering::Equal)
-                    .then_with(|| a.1.cmp(&b.1))
-            });
+            scored.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
 
-            // Closed-form optimal stopping sweep:
-            // V_loop*(k) = (sum_{i<=k} p_i * V_i - c_cyc) / sum_{i<=k} p_i
-            // enforcing P_hit >= 0.02, V_{k*} > V_loop*(k*), AND V_loop*(k*) > base_stop_val.max(0.0).
-            // Comparing against `base_stop_val` (current item + optimal 1-step opposite-side anchor
-            // finisher, e.g. Essence of Horror) prevents cycling away an already-finished side while
-            // valuing unfinished Prefix/Suffix loops with their guaranteed post-cycle finisher!
             let min_loop_v = base_stop_val.max(cur_val).max(0.0);
             let mut sum_p = 0.0f64;
             let mut sum_pv = 0.0f64;
@@ -3811,8 +3939,6 @@ impl<'a> ExpectimaxEngine<'a> {
             if !lone_is_desec && best_p_hit >= 0.999 {
                 continue;
             }
-            // Exact first-cycle adjustment: if lone unfractured mod is NOT desecrated,
-            // Cycle 1 skips the Essence scrub (`c_first = c_cyc - ess_d`), giving exact EV = V_loop* + ess_d!
             let v_start = if lone_is_desec {
                 best_v_loop
             } else {
@@ -3821,10 +3947,6 @@ impl<'a> ExpectimaxEngine<'a> {
             let p_hit_clamped = best_p_hit.clamp(0.02, 1.0);
             let expected_cycles = 1.0 / p_hit_clamped;
             let expected_total_spend_d = c_first + (expected_cycles - 1.0).max(0.0) * c_cyc;
-            // Pure Mean-Variance Certainty Equivalent (Geometric Spend-Variance + Per-Cycle Friction)
-            // driven by unified `SolverRiskConfig` scaled by `cpd` (zero hardcoded Divine constants):
-            // - For N ~ Geom(p_hit), repeat spend after deterministic Cycle 1 has exact std:
-            //   `sigma_spend = c_cyc * sqrt(1 - p_hit) / p_hit` (naturally 0.0 when p_hit = 1.0!).
             let click_friction_d = self.risk.click_friction_div(cpd);
             let min_gain_d = self.risk.min_actionable_gain_div(cpd);
             let sigma_spend = c_cyc * (1.0 - p_hit_clamped).max(0.0).sqrt() / p_hit_clamped;
@@ -3853,7 +3975,7 @@ impl<'a> ExpectimaxEngine<'a> {
                 best_plan = Some(EssenceDesecCyclePlan {
                     side,
                     lone_idx,
-                    essence_name: ess_name.clone(),
+                    essence_name: self.caps.cycle_essences[side as usize][ess_idx].name.clone(),
                     bone_name,
                     lord_idx,
                     first_step_needs_essence: lone_is_desec,
@@ -3870,6 +3992,9 @@ impl<'a> ExpectimaxEngine<'a> {
                 });
             }
         }
+        self.scratch_unveil_buf = unveil_buf;
+        self.scratch_cycle_scored = scored;
+        self.scratch_tok_val_cache = tok_val_cache;
         best_plan
     }
 
@@ -3877,14 +4002,9 @@ impl<'a> ExpectimaxEngine<'a> {
     /// Perfect/Corrupted Essence or Alloy finisher (e.g. `Essence of Horror` after finishing a
     /// 2-fractured Prefix Essence-Desecration Cycle on 2S Gloves/Boots, or `Perfect Essence of Battle`
     /// / `Sovereign Alloy` on Weapons, or `Perfect Essence of Sorcery` on Wands/Staves).
-    fn eval_post_cycle_finisher(
-        &mut self,
-        st: &CraftState,
-        opp_side: u8,
-        caps: &SlotCapabilities,
-    ) -> f64 {
+    fn eval_post_cycle_finisher(&mut self, st: &CraftState, opp_side: u8) -> f64 {
         let mut best = self.eval_q50(st);
-        if caps.essences.is_empty() || self.meta.corrupted {
+        if self.caps.essences.is_empty() || self.meta.corrupted {
             return best;
         }
         let crafted_cap = st.eff_crafted_mod_cap(&self.meta);
@@ -3908,14 +4028,13 @@ impl<'a> ExpectimaxEngine<'a> {
         if opp_unfrac_cnt == 0 {
             return best;
         }
-        let cpd = self.pr.effective_cpd();
+        let cpd = self.rpr.cpd;
         let omen_c_opt = if open_opp > 0 {
-            let omen_nm = if opp_side == 0 {
-                "Omen of Sinistral Crystallisation"
+            if opp_side == 0 {
+                self.rpr.sin_cryst
             } else {
-                "Omen of Dextral Crystallisation"
-            };
-            self.pr.price_chaos(omen_nm)
+                self.rpr.dex_cryst
+            }
         } else {
             Some(0.0)
         };
@@ -3923,23 +4042,28 @@ impl<'a> ExpectimaxEngine<'a> {
             return best;
         };
         let inv_n = 1.0 / (opp_unfrac_cnt as f64);
-        for ess in &caps.essences {
-            if !ess.is_perfect
-                || ess.side != opp_side
-                || !(ess.fam == FAM_HORROR || is_chase_family(ess.fam))
+        let n_ess = self.caps.essences.len();
+        for ei in 0..n_ess {
+            let (side, fam, tier, ilvl, val, is_perfect) = {
+                let ess = &self.caps.essences[ei];
+                (ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, ess.is_perfect)
+            };
+            if !is_perfect
+                || side != opp_side
+                || !(fam == FAM_HORROR || is_chase_family(fam))
             {
                 continue;
             }
+            let Some(ess_c) = self.rpr.essences.get(ei).copied().flatten() else {
+                continue;
+            };
             let already_has = (0..(st.len as usize)).any(|i| {
-                mod_side(st.mods[i]) == opp_side && mod_fams_collide(mod_fam(st.mods[i]), ess.fam)
+                mod_side(st.mods[i]) == opp_side && mod_fams_collide(mod_fam(st.mods[i]), fam)
             });
             if already_has {
                 continue;
             }
-            let Some(ess_c) = self.pr.price_chaos(&ess.name) else {
-                continue;
-            };
-            let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, FLG_CRAFTED);
+            let tok = pack_mod(side, fam, tier, ilvl, val, FLG_CRAFTED);
             let mut ev = -((ess_c + omen_c) / cpd);
             for &idx in &opp_unfrac[..opp_unfrac_cnt] {
                 let ns = st.with_replaced(idx, tok);
@@ -4081,157 +4205,45 @@ impl<'a> ExpectimaxEngine<'a> {
         };
         let mut best_a = stop_act;
 
-        let mut acts = self.scratch_acts.pop().unwrap_or_else(|| Vec::with_capacity(28));
-        acts.clear();
-        legal_actions_with_pools(&st, &self.meta, self.pr, Some(self.pools), &mut acts);
+        let mut acts = self.scratch_acts.pop().unwrap_or_else(|| Vec::with_capacity(20));
+        let filter = crate::orbs::ActionEmitFilter::inner(
+            d,
+            cur_eval,
+            self.allow_inner_hide_2x_side,
+            self.inner_rare_essence_mask,
+            self.inner_greater_essence_mask,
+        );
+        crate::orbs::generate_legal_actions_resolved(
+            &st,
+            &self.meta,
+            &self.rpr,
+            Some(self.pools),
+            &self.caps,
+            filter,
+            &mut acts,
+        );
+        let mut pbuf = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+        let mut pbuf2 = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
+        let mut trans = self.scratch_trans.pop().unwrap_or_else(|| Vec::with_capacity(64));
 
-        // Fix FLG_FM_VEILED horizon mirage: while holding an unrevealed paid Forgemark/Bloodmark veil
-        // inside Expectimax rollouts, do NOT explore dominated random-removal Essence/Chaos/Annul/
-        // Desecration moves (which risk destroying the paid veil and create a +1 free reveal ply!).
-        // Allow ONLY `RevealForgemarks` (`ACT_UNVEIL_FM`) and non-destructive Forgemark/Bloodvial stacking.
-        if (flg_cur & FLG_FM_VEILED) != 0 {
-            acts.retain(|a| {
-                matches!(
-                    a.kind,
-                    ACT_STOP
-                        | ACT_UNVEIL_FM
-                        | ACT_HIDE_1
-                        | ACT_HIDE_35
-                        | ACT_HIDE_50
-                        | ACT_HIDE_S_1
-                        | ACT_HIDE_S_35
-                        | ACT_HIDE_S_50
-                        | ACT_ELDRA
-                        | ACT_UPGRADE_FM
-                )
-            });
-        }
-
-        let (op, os) = st.open_ps_for(&self.meta);
-        if op >= 2 {
-            acts.retain(|a| a.kind != ACT_EXALT_P);
-        }
-        if os >= 2 {
-            acts.retain(|a| a.kind != ACT_EXALT_S);
-        }
-        // Keep deep branching fast across ALL inner plies (`d >= 1`): prune symmetric ele-to-ele Fluxes,
-        // extra Chaos grades, Abyssal Lord Omens, and expensive secondary gambles (all of which still
-        // compete freely at ROOT!) while preserving EVERY core multi-step continuation line
-        // (Horror/Essences, stacked Hides, Eldra, Preserved & Ancient Ribs, Unveil, Exalt, Annul, Void Flux).
-        let has_rib_p = acts.iter().any(|a| a.kind == ACT_RIB_P);
-        let has_rib_s = acts.iter().any(|a| a.kind == ACT_RIB_S);
-        let has_reg_chaos = acts
-            .iter()
-            .any(|a| a.kind == ACT_CHAOS_1C && a.target_idx <= 0);
-        let has_greater_exalt = acts.iter().any(|a| {
-            !a.grade_perfect
-                && matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2)
-        });
-        acts.retain(|a| {
-            if matches!(
-                a.kind,
-                ACT_BLAZING_FLUX
-                    | ACT_CHILLING_FLUX
-                    | ACT_CRACKLING_FLUX
-                    | ACT_ALCHEMY
-                    | ACT_LORD_DESEC
-                    | ACT_CATALYSE_P
-                    | ACT_CATALYSE_S
-                    | ACT_WHITTLE_G
-                    | ACT_WHITTLE_P
-                    | ACT_ERASURE_P
-                    | ACT_ERASURE_S
-                    | ACT_WHITTLE_ERASURE_P
-                    | ACT_WHITTLE_ERASURE_S
-                    | ACT_FRACTURE
-                    | ACT_HIDE_50
-                    | ACT_HIDE_S_50
-                    | ACT_ANNUL_P
-                    | ACT_ANNUL_S
-                    | ACT_OMEN_LIGHT
-            ) {
-                return false;
-            }
-            if matches!(a.kind, ACT_HIDE_2X_P | ACT_HIDE_2X_S) {
-                let side = u8::from(a.kind == ACT_HIDE_2X_S);
-                if self.allow_inner_hide_2x_side != Some(side) {
-                    return false;
-                }
-            }
-            if has_rib_p && a.kind == ACT_GNAWED_RIB_P {
-                return false;
-            }
-            if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
-                return false;
-            }
-            if matches!(
-                a.kind,
-                ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S
-            ) && self.inner_rare_essence_mask != u128::MAX
-            {
-                let idx = a.target_idx.max(0) as u32;
-                if idx >= 128 || (self.inner_rare_essence_mask & (1u128 << idx)) == 0 {
-                    return false;
-                }
-            }
-            if a.kind == ACT_G_ESSENCE && self.inner_greater_essence_mask != u128::MAX {
-                let idx = a.target_idx.max(0) as u32;
-                if idx >= 128 || (self.inner_greater_essence_mask & (1u128 << idx)) == 0 {
-                    return false;
-                }
-            }
-            // Skip expensive Ancient Bones at inner nodes when Preserved Bone is already available
-            // and the Ancient Bone alone costs more than 25% of current state value (still competes freely at ROOT,
-            // and on Horror items with an open Prefix where Ancient Rib has 1 deterministic veil!).
-            if has_rib_p
-                && a.kind == ACT_ANCIENT_RIB_P
-                && !(st.has_horror() && op >= 1)
-                && a.cost_d > (cur_eval * 0.25).max(1.2)
-            {
-                return false;
-            }
-            if has_rib_s && a.kind == ACT_ANCIENT_RIB_S && a.cost_d > (cur_eval * 0.25).max(1.2) {
-                return false;
-            }
-            // Skip expensive Perfect Exalts at inner nodes on low-value states when Greater Exalt is
-            // available (still competes freely at ROOT and on high-value >=5d inner states!).
-            if has_greater_exalt
-                && a.grade_perfect
-                && matches!(a.kind, ACT_EXALT_P | ACT_EXALT_S | ACT_EXALT_P2 | ACT_EXALT_S2)
-                && a.cost_d > (cur_eval * 0.25).max(1.2)
-            {
-                return false;
-            }
-            // Greater / Perfect Chaos compete cleanly at root without tripling inner-node branching!
-            if has_reg_chaos && a.kind == ACT_CHAOS_1C && a.target_idx > 0 {
-                return false;
-            }
-            if st.len >= 3 && a.kind == ACT_CHAOS_1C {
-                return false;
-            }
-            // At Depth-4 inner top ply (`d >= 3`), also skip plain Annul & Void Flux so Horror -> Ancient Rib / Hide / Eldra stays fast
-            if d >= 3 && matches!(a.kind, ACT_ANNUL | ACT_VOID_FLUX) {
-                return false;
-            }
-            true
-        });
         prune_dynamic_actions_with_valuator(
             &st,
             &self.meta,
-            self.pr,
+            self.chaos_c_floor,
+            self.rpr.cpd,
             self.pools,
             self.valuator,
             self.finishing_cost_div,
             Some(&mut self.state_eval_cache),
             Some(&mut self.eval_cache),
+            &mut self.scratch_feat,
+            &mut pbuf,
+            &mut pbuf2,
+            &mut trans,
             false,
             d >= 2,
             &mut acts,
         );
-
-        let mut pbuf = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
-        let mut pbuf2 = self.scratch_pbuf.pop().unwrap_or_else(|| Vec::with_capacity(28));
-        let mut trans = self.scratch_trans.pop().unwrap_or_else(|| Vec::with_capacity(64));
 
         for &act in &acts {
             if act.kind == ACT_STOP {
@@ -4561,6 +4573,9 @@ pub fn run_expectimax_with_valuator(
     let min_gain_d = risk.min_actionable_gain_div(eff_cpd);
     let click_friction_d = risk.click_friction_div(eff_cpd);
     let finishing_cost_div = compute_finishing_cost(&meta, pr).total_div;
+    let mut astrid_probe = root;
+    astrid_probe.astrid_socketed = true;
+    let finishing_cost_astrid_div = compute_finishing_cost_for_state(&astrid_probe, &meta, pr).total_div;
     let (root_p_cnt_init, root_s_cnt_init) = root.count_ps();
     let (root_max_p_init, root_max_s_init) = meta.max_ps();
     let root_caps_init = resolve_caps(&meta, Some(pools));
@@ -4586,13 +4601,19 @@ pub fn run_expectimax_with_valuator(
     } else {
         None
     };
+    let rpr = crate::orbs::ResolvedPrices::resolve(&meta, pr, &root_caps_init);
+    let chaos_c_floor = rpr.chaos.unwrap_or(1.0);
     let mut eng = ExpectimaxEngine {
         meta,
         pr,
+        rpr,
+        caps: root_caps_init,
         pools,
         valuator,
         risk,
         finishing_cost_div,
+        finishing_cost_astrid_div,
+        chaos_c_floor,
         root_is_normal: root.is_normal(),
         allow_inner_hide_2x_side,
         inner_rare_essence_mask: u128::MAX,
@@ -4611,13 +4632,25 @@ pub fn run_expectimax_with_valuator(
         scratch_acts: Vec::with_capacity(6),
         scratch_pbuf: Vec::with_capacity(12),
         scratch_trans: Vec::with_capacity(6),
+        scratch_feat: [0.0f64; MAX_SLOT_FEATURES],
+        scratch_unveil_buf: Vec::with_capacity(28),
+        scratch_cycle_scored: Vec::with_capacity(28),
+        scratch_tok_val_cache: Vec::with_capacity(28),
     };
 
     let (cur_q30, cur_q50) = eval_terminal_net_with_valuator(&root, &meta, valuator, pr);
     let cur_val = cur_q50;
 
     let mut root_acts = Vec::with_capacity(28);
-    legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
+    crate::orbs::generate_legal_actions_resolved(
+        &root,
+        &meta,
+        &eng.rpr,
+        Some(pools),
+        &eng.caps,
+        crate::orbs::ActionEmitFilter::root(),
+        &mut root_acts,
+    );
     let root_rare_ess_before = root_acts
         .iter()
         .filter(|a| {
@@ -4631,15 +4664,23 @@ pub fn run_expectimax_with_valuator(
         .iter()
         .filter(|a| a.kind == ACT_G_ESSENCE)
         .count();
+    let mut root_pbuf = Vec::with_capacity(28);
+    let mut root_pbuf2 = Vec::with_capacity(28);
+    let mut root_trans = Vec::with_capacity(16);
     prune_dynamic_actions_with_valuator(
         &root,
         &meta,
-        pr,
+        eng.chaos_c_floor,
+        eng.rpr.cpd,
         pools,
         valuator,
         finishing_cost_div,
         Some(&mut eng.state_eval_cache),
         Some(&mut eng.eval_cache),
+        &mut eng.scratch_feat,
+        &mut root_pbuf,
+        &mut root_pbuf2,
+        &mut root_trans,
         true,
         true,
         &mut root_acts,

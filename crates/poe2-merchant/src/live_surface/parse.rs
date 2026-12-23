@@ -270,6 +270,9 @@ pub fn parse_trade2_surface_entry(
     let mut max_mana = 0.0f64;
     let mut charm_slots = 0u8;
     let mut minion_score = 0.0f64;
+    let mut minion_crit_chance = 0.0f64;
+    let mut minion_crit_damage = 0.0f64;
+    let mut minion_dmg = 0.0f64;
     let mut has_melee_splash = false;
     let mut flask_score = 0.0f64;
     let mut ms = 0u8;
@@ -508,6 +511,20 @@ pub fn parse_trade2_surface_entry(
                         minion_score += ms_val;
                         if low.contains("melee splash") {
                             has_melee_splash = true;
+                        }
+                        if low.contains("minions have")
+                            && (low.contains("critical hit chance")
+                                || low.contains("critical strike chance"))
+                        {
+                            minion_crit_chance += v;
+                        } else if low.contains("minions have")
+                            && low.contains("critical damage bonus")
+                        {
+                            minion_crit_damage += v;
+                        } else if (low.contains("minions deal") && low.contains("increased damage"))
+                            || low.contains("increased minion damage")
+                        {
+                            minion_dmg += v;
                         }
                     }
                     if is_belt {
@@ -1110,6 +1127,9 @@ pub fn parse_trade2_surface_entry(
         quality_is_minion,
         rithva_reseff,
         minion_score,
+        minion_crit_chance,
+        minion_crit_damage,
+        minion_dmg,
         max_life,
         flat_es: flat_es as f64,
         charm_slots,

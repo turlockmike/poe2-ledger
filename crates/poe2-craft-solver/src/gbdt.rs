@@ -1,6 +1,5 @@
 //! Flat L2-cache-resident Monotonic Quantile HistGBDT evaluator (`POE2TR04`: 20 slots x dynamic features + k-NN local comp density index).
 
-use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 
@@ -971,19 +970,20 @@ impl GbdtBank {
         let Some(entry) = self.slots.get(slot_id).and_then(|s| s.as_ref()) else {
             return Vec::new();
         };
-        let Some((_, full_v)) = self.predict(slot_id, x) else {
+        let n_len = x.len().min(entry.n_features).min(MAX_SLOT_FEATURES);
+        let mut x_mod = [0.0f64; MAX_SLOT_FEATURES];
+        x_mod[..n_len].copy_from_slice(&x[..n_len]);
+        let Some((_, full_v)) = self.predict_256(slot_id, &x_mod) else {
             return Vec::new();
         };
-        let n_len = x.len().min(entry.n_features);
-        let mut x_mod = x.to_vec();
         let mut out: Vec<(usize, PriceAttr)> = Vec::new();
         for fi in 0..n_len {
-            let val = x[fi];
+            let val = x_mod[fi];
             if val <= 0.0 {
                 continue;
             }
             x_mod[fi] = 0.0;
-            if let Some((_, mod_v)) = self.predict(slot_id, &x_mod) {
+            if let Some((_, mod_v)) = self.predict_256(slot_id, &x_mod) {
                 let delta = ((full_v - mod_v) * 100.0).round() * 0.01;
                 if delta.abs() >= 0.05 {
                     let fname = entry
@@ -1006,8 +1006,7 @@ impl GbdtBank {
         }
         out.sort_by(|a, b| {
             b.1.delta_d
-                .partial_cmp(&a.1.delta_d)
-                .unwrap_or(Ordering::Equal)
+                .total_cmp(&a.1.delta_d)
                 .then_with(|| a.0.cmp(&b.0))
         });
         out.into_iter().take(top_k).map(|(_, attr)| attr).collect()

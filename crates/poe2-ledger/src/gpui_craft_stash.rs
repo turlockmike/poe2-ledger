@@ -170,12 +170,13 @@ pub fn effective_tab_pending_counts(
 }
 
 pub fn effective_undone_junk_ids(
-    items: &[CraftStashItem],
+    items: &[&CraftStashItem],
     done_set: &HashSet<String>,
     cutoff: MinCraftCutoff,
 ) -> Vec<String> {
     items
         .iter()
+        .copied()
         .filter(|it| !done_set.contains(&it.id) && effective_verdict(it, cutoff) == CraftVerdict::Junk)
         .map(|it| it.id.clone())
         .collect()
@@ -265,6 +266,10 @@ impl CraftStashUiState {
         self.cache.sheet()
     }
 
+    pub fn sheet_arc(&self) -> Option<std::sync::Arc<CraftStashSheet>> {
+        self.cache.sheet_arc()
+    }
+
     pub fn toggle_done_local(&mut self, id: &str) -> bool {
         self.cache.toggle_done_local(id)
     }
@@ -282,7 +287,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
         .craft_stash
         .ensure_loaded(&state_dir, &league, scan_seq, false);
 
-    let Some(sheet) = app.merchant_ui.craft_stash.sheet().cloned() else {
+    let Some(sheet) = app.merchant_ui.craft_stash.sheet_arc() else {
         return render_craft_stash_empty(cx);
     };
     let tabs = sheet.ordered_tabs();
@@ -300,24 +305,18 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     };
 
     let cpd = sheet.effective_cpd();
-    let done_set: HashSet<String> = sheet.done_ids.clone();
+    let done_set: &HashSet<String> = &sheet.done_ids;
     let grid_dim = sheet.grid_dim_for_tab(&active_tab);
     let sweep_filter = app.merchant_ui.craft_stash.sweep_filter;
     let min_cutoff = app.merchant_ui.craft_stash.min_craft_cutoff;
 
-    let tab_items: Vec<CraftStashItem> = sheet
-        .items_for_tab(&active_tab)
-        .into_iter()
-        .cloned()
-        .collect();
+    let tab_items: Vec<&CraftStashItem> = sheet.items_for_tab(&active_tab);
 
-    let selected_item = sheet
-        .select_default_item(
-            &active_tab,
-            app.merchant_ui.craft_stash.selected_item_id.as_deref(),
-        )
-        .cloned();
-    let selected_id = selected_item.as_ref().map(|it| it.id.clone());
+    let selected_item: Option<&CraftStashItem> = sheet.select_default_item(
+        &active_tab,
+        app.merchant_ui.craft_stash.selected_item_id.as_deref(),
+    );
+    let selected_id: Option<&str> = selected_item.map(|it| it.id.as_str());
 
     // Tab pills directly above the 12×12 grid
     let mut tab_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
@@ -375,7 +374,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
             .filter(|it| !done_set.contains(&it.id) && effective_matches_filter(f, it, min_cutoff))
             .count()
     };
-    let undone_junk_ids = effective_undone_junk_ids(&tab_items, &done_set, min_cutoff);
+    let undone_junk_ids = effective_undone_junk_ids(&tab_items, done_set, min_cutoff);
     let undone_junk_cnt = undone_junk_ids.len();
 
     let primary_chips: &[(CraftStashSweepFilter, &str, &str, u32, bool)] = &[
@@ -601,7 +600,7 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
 
     for (idx, it) in tab_items.iter().enumerate() {
         let is_done = done_set.contains(&it.id);
-        let is_sel = selected_id.as_deref() == Some(it.id.as_str());
+        let is_sel = selected_id == Some(it.id.as_str());
         let matches_sweep = effective_matches_filter(sweep_filter, it, min_cutoff);
         let dimmed = sweep_filter.is_filtered() && (!matches_sweep || is_done);
         let eff_verdict = effective_verdict(it, min_cutoff);
@@ -740,11 +739,11 @@ pub(crate) fn render_craft_stash_view(app: &mut LedgerApp, cx: &mut Context<Ledg
     }
 
     let inspector_card =
-        render_craft_stash_inspector(selected_item.as_ref(), &done_set, min_cutoff, cpd, cx);
+        render_craft_stash_inspector(selected_item, done_set, min_cutoff, cpd, cx);
     let queue_card = render_sweep_queue(
         &tab_items,
-        selected_id.as_deref(),
-        &done_set,
+        selected_id,
+        done_set,
         sweep_filter,
         min_cutoff,
         cpd,
@@ -1100,7 +1099,7 @@ fn render_craft_stash_inspector(
 }
 
 fn render_sweep_queue(
-    tab_items: &[CraftStashItem],
+    tab_items: &[&CraftStashItem],
     selected_id: Option<&str>,
     done_set: &HashSet<String>,
     filter: CraftStashSweepFilter,
@@ -1110,6 +1109,7 @@ fn render_sweep_queue(
 ) -> Div {
     let mut list: Vec<&CraftStashItem> = tab_items
         .iter()
+        .copied()
         .filter(|it| effective_matches_filter(filter, it, cutoff))
         .collect();
     list.sort_by(|a, b| {

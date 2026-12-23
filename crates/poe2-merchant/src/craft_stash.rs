@@ -1079,7 +1079,7 @@ pub struct CraftStashCache {
     raw_sheet: Option<CraftStashSheet>,
     done_cache_key: Option<(PathBuf, Option<SystemTime>)>,
     done_state: DoneState,
-    merged_sheet: Option<CraftStashSheet>,
+    merged_sheet: Option<std::sync::Arc<CraftStashSheet>>,
 }
 
 impl Default for CraftStashCache {
@@ -1184,7 +1184,7 @@ impl CraftStashCache {
     fn rebuild_merged_sheet(&mut self) {
         self.merged_sheet = self.raw_sheet.clone().map(|mut sheet| {
             sheet.merge_done_state(&self.done_state);
-            sheet
+            std::sync::Arc::new(sheet)
         });
     }
 
@@ -1200,7 +1200,11 @@ impl CraftStashCache {
     }
 
     pub fn sheet(&self) -> Option<&CraftStashSheet> {
-        self.merged_sheet.as_ref()
+        self.merged_sheet.as_deref()
+    }
+
+    pub fn sheet_arc(&self) -> Option<std::sync::Arc<CraftStashSheet>> {
+        self.merged_sheet.clone()
     }
 
     pub fn done_state(&self) -> &DoneState {
@@ -1210,7 +1214,7 @@ impl CraftStashCache {
     /// Optimistically toggle `id` in memory for 0ms UI responsiveness.
     pub fn toggle_done_local(&mut self, id: &str) -> bool {
         if let Some(ref mut sheet) = self.merged_sheet {
-            let added = sheet.toggle_done_local(id);
+            let added = std::sync::Arc::make_mut(sheet).toggle_done_local(id);
             if added {
                 self.done_state.insert(id.to_string());
             } else {
@@ -1231,7 +1235,7 @@ impl CraftStashCache {
             }
         }
         if let Some(ref mut sheet) = self.merged_sheet {
-            sheet.mark_batch_done_local(ids);
+            std::sync::Arc::make_mut(sheet).mark_batch_done_local(ids);
         }
         added
     }

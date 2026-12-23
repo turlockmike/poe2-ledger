@@ -5404,12 +5404,12 @@ pub fn build_visual_plan(
             _ => {}
         }
 
-        let next_step_short = if k != "STOP" && !ln.outcomes.is_empty() {
-            let top_o = ln
+        let next_step_short = if k != "STOP"
+            && let Some(top_o) = ln
                 .outcomes
                 .iter()
-                .max_by(|a, b| a.prob.partial_cmp(&b.prob).unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap();
+                .max_by(|a, b| a.prob.total_cmp(&b.prob))
+        {
             let nxt_raw = top_o.next_best.as_str();
             let nxt_low = nxt_raw.to_ascii_lowercase();
             if nxt_low.contains("incurable") {

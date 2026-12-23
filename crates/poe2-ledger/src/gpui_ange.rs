@@ -21,7 +21,7 @@ use gpui::{
 };
 use poe2_merchant::paths::trades_export_csv_path;
 use poe2_merchant::trades::export_trades_csv;
-use poe2_merchant::{AngeSale, AngeSalesSnapshot, AngeSalesSummary};
+use poe2_merchant::{AngeSale, AngeSalesSummary};
 use std::collections::{HashMap, HashSet};
 
 const RED_BRIGHT: u32 = 0xff6b63;
@@ -401,9 +401,7 @@ impl LedgerApp {
         let ange_connected = self.snap.ange_connected;
         let ange_logging_in = self.snap.ange_logging_in;
         let ange_refreshing = self.snap.ange_refreshing;
-        let snapshot: Option<AngeSalesSnapshot> = self.merchant_ui.ange_snapshot().cloned();
-
-        let Some(snap) = snapshot else {
+        let Some(snap) = self.merchant_ui.ange_snapshot() else {
             return poe_card()
                 .py(px(40.0))
                 .px(px(28.0))

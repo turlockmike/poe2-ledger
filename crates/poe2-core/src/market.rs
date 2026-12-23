@@ -509,7 +509,7 @@ impl NinjaClient {
 
         // Enforce 1s spacing between live poe.ninja requests
         {
-            let mut guard = self.last_req.lock().unwrap();
+            let mut guard = self.last_req.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(prev) = *guard {
                 let elapsed = prev.elapsed();
                 if elapsed < Self::SPACING {
@@ -845,7 +845,7 @@ impl TradeClient {
         let cache_key = format!("{league}\n{canonical}");
 
         {
-            let st = self.state.lock().unwrap();
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(until) = st.circuit_until
                 && until > Instant::now()
             {
@@ -861,7 +861,12 @@ impl TradeClient {
         self.ensure_static_currencies();
 
         // Wait on search rate bucket
-        let wait = self.state.lock().unwrap().search_limit.wait_needed();
+        let wait = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .search_limit
+            .wait_needed();
         if wait > Self::MAX_WAIT {
             anyhow::bail!("trade rate limit wait {:?} exceeds max", wait);
         }
@@ -874,7 +879,11 @@ impl TradeClient {
             Self::BASE,
             url_encode(league)
         );
-        self.state.lock().unwrap().search_limit.record_hit();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .search_limit
+            .record_hit();
         let mut sresp = match self
             .agent
             .post(&search_url)
@@ -888,7 +897,7 @@ impl TradeClient {
             }
         };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hdr) = sresp
                 .headers()
                 .get("x-rate-limit-ip")
@@ -912,7 +921,7 @@ impl TradeClient {
             .unwrap_or(60);
             self.state
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .search_limit
                 .block_for(Duration::from_secs(retry_s));
             anyhow::bail!("trade search rate limited (429), retry after {retry_s}s");
@@ -941,7 +950,12 @@ impl TradeClient {
         }
 
         // Wait on fetch rate bucket
-        let fwait = self.state.lock().unwrap().fetch_limit.wait_needed();
+        let fwait = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fetch_limit
+            .wait_needed();
         if fwait > Self::MAX_WAIT {
             anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", fwait);
         }
@@ -954,7 +968,11 @@ impl TradeClient {
             Self::BASE,
             ids.join(",")
         );
-        self.state.lock().unwrap().fetch_limit.record_hit();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fetch_limit
+            .record_hit();
         let mut fresp = match self
             .agent
             .get(&fetch_url)
@@ -968,7 +986,7 @@ impl TradeClient {
             }
         };
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hdr) = fresp
                 .headers()
                 .get("x-rate-limit-ip")
@@ -992,7 +1010,7 @@ impl TradeClient {
             .unwrap_or(60);
             self.state
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .fetch_limit
                 .block_for(Duration::from_secs(retry_s));
             anyhow::bail!("trade fetch rate limited (429), retry after {retry_s}s");
@@ -1002,7 +1020,12 @@ impl TradeClient {
             anyhow::bail!("trade fetch HTTP {f_status}");
         }
         let fjson: serde_json::Value = fresp.body_mut().read_json()?;
-        let static_map = self.state.lock().unwrap().static_currencies.clone();
+        let static_map = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .static_currencies
+            .clone();
 
         let mut prices = Vec::new();
         if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
@@ -1046,7 +1069,7 @@ impl TradeClient {
             total_listings: total,
             sampled_prices: prices,
         };
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.failures = 0;
         st.circuit_until = None;
         if !st.static_currencies.is_empty() {
@@ -1442,7 +1465,7 @@ impl TradeClient {
         const MIN_SEARCH_PACE: Duration = Duration::from_millis(1500);
         for attempt in 0..2 {
             let wait = {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let pace_wait = st
                     .last_search_hit
                     .map(|prev| MIN_SEARCH_PACE.saturating_sub(prev.elapsed()))
@@ -1456,7 +1479,7 @@ impl TradeClient {
                 std::thread::sleep(wait);
             }
             {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.search_limit.record_hit();
                 st.last_search_hit = Some(Instant::now());
             }
@@ -1466,7 +1489,7 @@ impl TradeClient {
                 .header("Accept", "application/json")
                 .send_json(body)?;
             {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.search_limit, &resp);
                 st.last_search_hit = Some(Instant::now());
             }
@@ -1477,7 +1500,11 @@ impl TradeClient {
                 )
                 .unwrap_or(10);
                 let dur = Duration::from_secs(retry_s);
-                self.state.lock().unwrap().search_limit.block_for(dur);
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .search_limit
+                    .block_for(dur);
                 if attempt == 0 && dur <= max_wait {
                     std::thread::sleep(dur + Duration::from_millis(250));
                     continue;
@@ -1498,21 +1525,30 @@ impl TradeClient {
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
         for attempt in 0..2 {
-            let wait = self.state.lock().unwrap().fetch_limit.wait_needed();
+            let wait = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fetch_limit
+                .wait_needed();
             if wait > max_wait {
                 anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", wait);
             }
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }
-            self.state.lock().unwrap().fetch_limit.record_hit();
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fetch_limit
+                .record_hit();
             let mut resp = self
                 .agent
                 .get(url)
                 .header("Accept", "application/json")
                 .call()?;
             {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.fetch_limit, &resp);
             }
             let status = resp.status().as_u16();
@@ -1522,7 +1558,11 @@ impl TradeClient {
                 )
                 .unwrap_or(10);
                 let dur = Duration::from_secs(retry_s);
-                self.state.lock().unwrap().fetch_limit.block_for(dur);
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .fetch_limit
+                    .block_for(dur);
                 if attempt == 0 && dur <= max_wait {
                     std::thread::sleep(dur + Duration::from_millis(250));
                     continue;
@@ -1538,7 +1578,13 @@ impl TradeClient {
     }
 
     fn ensure_static_currencies(&self) {
-        if !self.state.lock().unwrap().static_currencies.is_empty() {
+        if !self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .static_currencies
+            .is_empty()
+        {
             return;
         }
         let url = format!("{}/api/trade2/data/static", Self::BASE);
@@ -1560,12 +1606,15 @@ impl TradeClient {
                     }
                 }
             }
-            self.state.lock().unwrap().static_currencies = map;
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .static_currencies = map;
         }
     }
 
     fn trip_failure(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.failures = st.failures.saturating_add(1);
         let backoff = (60u64 << (st.failures - 1).min(4)).min(600);
         st.circuit_until = Some(Instant::now() + Duration::from_secs(backoff));
@@ -1619,7 +1668,10 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> anyhow::Result<()> {
         }
     }
     let _ = std::fs::remove_file(&tmp);
-    Err(last_err.unwrap().into())
+    match last_err {
+        Some(e) => Err(e.into()),
+        None => anyhow::bail!("atomic rename failed for {}", path.display()),
+    }
 }
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {

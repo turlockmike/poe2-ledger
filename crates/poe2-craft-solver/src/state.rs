@@ -2327,7 +2327,8 @@ fn adjust_gbdt_prediction(
     ((f30 * 100.0).round() * 0.01, (f50 * 100.0).round() * 0.01)
 }
 
-/// Pure-data GBDT evaluator: returns exact `GbdtBank::predict` rounded to 0.01d.
+/// Pure-data GBDT evaluator: returns exact `GbdtBank::predict_256` rounded to 0.01d using
+/// stack-allocated `[f64; MAX_SLOT_FEATURES]` (zero heap allocations).
 #[inline]
 pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (f64, f64) {
     if st.is_chaos_cont() {
@@ -2342,7 +2343,7 @@ pub fn eval_gbdt(st: &CraftState, meta: &ItemMeta, bank: Option<&GbdtBank>) -> (
         .min(MAX_SLOT_FEATURES);
     let mut buf = [0.0f64; MAX_SLOT_FEATURES];
     build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut buf[..n_feat]);
-    match b.predict(meta.slot_id as usize, &buf[..n_feat]) {
+    match b.predict_256(meta.slot_id as usize, &buf) {
         Some((q30, q50)) => adjust_gbdt_prediction(st, meta, &buf[..n_feat], q30, q50),
         None => (0.0, 0.0),
     }

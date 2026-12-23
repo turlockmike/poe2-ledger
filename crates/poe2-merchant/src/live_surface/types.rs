@@ -112,6 +112,15 @@ pub struct SurfaceListing {
     /// Unscaled Minion modifier score (Minion Crit Chance/Dmg, Minion Damage, Minion Res/Life/AoE, Splash).
     #[serde(default)]
     pub minion_score: f64,
+    /// Parsed `Minions have X% increased Critical Hit Chance` (Ring/Belt/Amulet Minion differentiation).
+    #[serde(default)]
+    pub minion_crit_chance: f64,
+    /// Parsed `Minions have X% increased Critical Damage Bonus` (Ring/Belt/Amulet Minion differentiation).
+    #[serde(default)]
+    pub minion_crit_damage: f64,
+    /// Parsed `Minions deal X% increased Damage` / `X% increased Minion Damage`.
+    #[serde(default)]
+    pub minion_dmg: f64,
     /// Parsed flat Maximum Life (explicit + implicit) for Rings, Belts, and STR Gloves.
     #[serde(default)]
     pub max_life: f64,
@@ -153,6 +162,39 @@ impl SurfaceListing {
     #[inline]
     pub fn effective_minion_score(&self) -> f64 {
         self.minion_score.max(self.more_spell_dmg)
+    }
+
+    /// Effective `Minions have X% increased Critical Hit Chance`, falling back to `key_stats` on legacy caches.
+    #[inline]
+    pub fn effective_minion_crit_chance(&self) -> f64 {
+        if self.minion_crit_chance > 0.0 {
+            return self.minion_crit_chance;
+        }
+        extract_key_stats_minion_num(&self.key_stats, "minions have ", "critical hit")
+            .or_else(|| {
+                extract_key_stats_minion_num(&self.key_stats, "minions have ", "critical strike")
+            })
+            .unwrap_or(0.0)
+    }
+
+    /// Effective `Minions have X% increased Critical Damage Bonus`, falling back to `key_stats` on legacy caches.
+    #[inline]
+    pub fn effective_minion_crit_damage(&self) -> f64 {
+        if self.minion_crit_damage > 0.0 {
+            return self.minion_crit_damage;
+        }
+        extract_key_stats_minion_num(&self.key_stats, "minions have ", "critical damage")
+            .unwrap_or(0.0)
+    }
+
+    /// Effective `Minions deal X% increased Damage`, falling back to `key_stats` on legacy caches.
+    #[inline]
+    pub fn effective_minion_dmg(&self) -> f64 {
+        if self.minion_dmg > 0.0 {
+            return self.minion_dmg;
+        }
+        extract_key_stats_minion_num(&self.key_stats, "minions deal ", "increased damage")
+            .unwrap_or(0.0)
     }
 
     /// True if this Crossbow listing carries a high-impact Grenade modifier
@@ -447,4 +489,41 @@ pub(crate) fn format_price_label(amount: f64, currency: &str) -> String {
     } else {
         format!("{amount:.1}{short_cur}")
     }
+}
+
+/// Extract the leading number inside a `key_stats` segment matching both `prefix` and `suffix`
+/// (case-insensitive ASCII scan, zero regex overhead) for legacy cached surfaces that predate
+/// explicit `minion_crit_chance` / `minion_crit_damage` / `minion_dmg` JSON fields.
+pub(crate) fn extract_key_stats_minion_num(
+    key_stats: &str,
+    prefix: &str,
+    suffix: &str,
+) -> Option<f64> {
+    if key_stats.is_empty() {
+        return None;
+    }
+    let low = key_stats.to_ascii_lowercase();
+    for seg in low.split('·') {
+        let s = seg.trim();
+        if let Some(pos) = s.find(prefix) {
+            let after = &s[pos + prefix.len()..];
+            if after.contains(suffix) {
+                let bytes = after.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() && !bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    i += 1;
+                }
+                if i > start
+                    && let Ok(v) = after[start..i].parse::<f64>()
+                {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
 }

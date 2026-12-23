@@ -37,6 +37,25 @@ const COL_HIST_W: f32 = 186.0;
 const COL_FAV_W: f32 = 44.0;
 const DEFAULT_ROW_LIMIT: usize = 150;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MarketRowsCacheKey {
+    market_revision: u64,
+    active_category: MarketCategory,
+    show_all_exchange: bool,
+    search_all_currencies: bool,
+    search_query: String,
+    sort_col: MarketSort,
+    sort_asc: bool,
+}
+
+#[derive(Debug)]
+struct CachedMarketRows {
+    key: MarketRowsCacheKey,
+    rows: Arc<Vec<MarketRow>>,
+    total_rows: usize,
+    is_multi_category: bool,
+}
+
 #[derive(Debug)]
 pub struct MarketUiState {
     pub active_category: MarketCategory,
@@ -52,6 +71,9 @@ pub struct MarketUiState {
     pub loaded_league: String,
     pub snapshots: HashMap<MarketCategory, MarketCatalogSnapshot>,
     pub favorites: HashSet<String>,
+    /// Monotonic revision bumped whenever `snapshots` or `favorites` changes; invalidates `cached_rows`.
+    pub market_revision: u64,
+    cached_rows: Option<CachedMarketRows>,
     pub loading_category: Option<MarketCategory>,
     pub warming_all_exchange: bool,
     pub last_error: Option<String>,
@@ -74,6 +96,8 @@ impl Default for MarketUiState {
             loaded_league: String::new(),
             snapshots: HashMap::new(),
             favorites: HashSet::new(),
+            market_revision: 0,
+            cached_rows: None,
             loading_category: None,
             warming_all_exchange: false,
             last_error: None,
@@ -82,6 +106,57 @@ impl Default for MarketUiState {
             fetch_gen: 0,
             warm_gen: 0,
         }
+    }
+}
+
+impl MarketUiState {
+    #[inline]
+    pub(crate) fn bump_revision(&mut self) {
+        self.market_revision = self.market_revision.wrapping_add(1);
+        self.cached_rows = None;
+    }
+
+    /// Return cached filtered & sorted `MarketRow`s keyed by `(market_revision, category,
+    /// show_all_exchange, search_all_currencies, search_query, sort_col, sort_asc)` so idle GPUI
+    /// paints share an `Arc<Vec<MarketRow>>` with zero re-filtering, re-cloning, or re-sorting.
+    pub(crate) fn resolved_rows_cached(&mut self) -> (Arc<Vec<MarketRow>>, usize, bool) {
+        if let Some(ref c) = self.cached_rows
+            && c.key.market_revision == self.market_revision
+            && c.key.active_category == self.active_category
+            && c.key.show_all_exchange == self.show_all_exchange
+            && c.key.search_all_currencies == self.search_all_currencies
+            && c.key.sort_col == self.sort_col
+            && c.key.sort_asc == self.sort_asc
+            && c.key.search_query == self.search_query
+        {
+            return (Arc::clone(&c.rows), c.total_rows, c.is_multi_category);
+        }
+        let (rows, total_rows, is_multi_category) = resolve_market_rows(
+            &self.snapshots,
+            &self.favorites,
+            self.active_category,
+            self.show_all_exchange,
+            self.search_all_currencies,
+            &self.search_query,
+            self.sort_col,
+            self.sort_asc,
+        );
+        let rows_arc = Arc::new(rows);
+        self.cached_rows = Some(CachedMarketRows {
+            key: MarketRowsCacheKey {
+                market_revision: self.market_revision,
+                active_category: self.active_category,
+                show_all_exchange: self.show_all_exchange,
+                search_all_currencies: self.search_all_currencies,
+                search_query: self.search_query.clone(),
+                sort_col: self.sort_col,
+                sort_asc: self.sort_asc,
+            },
+            rows: Arc::clone(&rows_arc),
+            total_rows,
+            is_multi_category,
+        });
+        (rows_arc, total_rows, is_multi_category)
     }
 }
 
@@ -251,7 +326,9 @@ pub(crate) fn render_market_sparkline(points: Vec<f64>, change_7d_pct: f64) -> A
                 area.line_to(point(px(x), px(y)));
                 stroke.line_to(point(px(x), px(y)));
             }
-            area.line_to(point(px(coords.last().unwrap().0), px(bottom)));
+            if let Some(&(last_x, _)) = coords.last() {
+                area.line_to(point(px(last_x), px(bottom)));
+            }
             area.close();
 
             if let Ok(area_path) = area.build() {
@@ -286,6 +363,7 @@ impl LedgerApp {
             self.market_ui.snapshots = client.load_all_cached_categories(&league);
             self.market_ui.favorites = load_market_favorites(&self.state_dir, &league);
             self.market_ui.loaded_league = league;
+            self.market_ui.bump_revision();
             self.market_ui.last_error = None;
             self.market_ui.loading_category = None;
             self.market_ui.warming_all_exchange = false;
@@ -344,6 +422,7 @@ impl LedgerApp {
                 let client = MarketBrowserClient::new(&self.state_dir);
                 if let Some(snap) = client.load_cached_category(&self.snap.league, category) {
                     self.market_ui.snapshots.insert(category, snap);
+                    self.market_ui.bump_revision();
                 }
             }
             let needs_fetch = self
@@ -411,6 +490,7 @@ impl LedgerApp {
                     }
                     if let Ok(snap) = res {
                         app.market_ui.snapshots.insert(cat, snap);
+                        app.market_ui.bump_revision();
                         cx.notify();
                     }
                     true
@@ -467,6 +547,7 @@ impl LedgerApp {
                 match result {
                     Ok(snap) => {
                         app.market_ui.snapshots.insert(category, snap);
+                        app.market_ui.bump_revision();
                         app.market_ui.last_error = None;
                     }
                     Err(err) => {
@@ -524,8 +605,11 @@ impl LedgerApp {
                 if app.market_ui.fetch_gen == fetch_seq {
                     app.market_ui.loading_category = None;
                 }
-                for (cat, snap) in fetched {
-                    app.market_ui.snapshots.insert(cat, snap);
+                if !fetched.is_empty() {
+                    for (cat, snap) in fetched {
+                        app.market_ui.snapshots.insert(cat, snap);
+                    }
+                    app.market_ui.bump_revision();
                 }
                 cx.notify();
             });
@@ -541,6 +625,7 @@ impl LedgerApp {
             self.market_ui.favorites.insert(fav_key);
             true
         };
+        self.market_ui.bump_revision();
         if let Err(err) =
             save_market_favorites(&self.state_dir, &self.snap.league, &self.market_ui.favorites)
         {
@@ -592,16 +677,7 @@ impl LedgerApp {
         };
         let fav_count = self.market_ui.favorites.len();
 
-        let (filtered, total_cat_rows, is_multi_category) = resolve_market_rows(
-            &self.market_ui.snapshots,
-            &self.market_ui.favorites,
-            active_cat,
-            show_all_exchange,
-            self.market_ui.search_all_currencies,
-            &self.market_ui.search_query,
-            self.market_ui.sort_col,
-            self.market_ui.sort_asc,
-        );
+        let (filtered, total_cat_rows, is_multi_category) = self.market_ui.resolved_rows_cached();
 
         let updated_at = if !show_all_exchange && active_cat == MarketCategory::Favorites {
             self.market_ui
@@ -1730,5 +1806,45 @@ mod tests {
                 "missing icon name for {cat:?}"
             );
         }
+    }
+
+    #[test]
+    fn market_ui_state_caches_filtered_rows_and_invalidates_on_key_or_revision_change() {
+        let mut ui = MarketUiState::default();
+        ui.snapshots.insert(
+            MarketCategory::Currency,
+            mk_snap(
+                MarketCategory::Currency,
+                vec![
+                    mk_row("divine", "Divine Orb", "Currency", 1.0),
+                    mk_row("chaos", "Chaos Orb", "Currency", 0.04),
+                ],
+            ),
+        );
+        ui.bump_revision();
+
+        let (r1, tot1, _) = ui.resolved_rows_cached();
+        let (r2, tot2, _) = ui.resolved_rows_cached();
+        assert_eq!(tot1, 2);
+        assert_eq!(tot2, 2);
+        assert!(
+            Arc::ptr_eq(&r1, &r2),
+            "unchanged render key must reuse the exact Arc<Vec<MarketRow>> without re-sorting"
+        );
+
+        ui.search_query = "chaos".into();
+        let (r3, _, _) = ui.resolved_rows_cached();
+        assert!(!Arc::ptr_eq(&r1, &r3));
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].name, "Chaos Orb");
+
+        ui.search_query.clear();
+        ui.sort_asc = true;
+        let (r4, _, _) = ui.resolved_rows_cached();
+        assert_eq!(r4[0].name, "Chaos Orb");
+
+        ui.bump_revision();
+        let (r5, _, _) = ui.resolved_rows_cached();
+        assert!(!Arc::ptr_eq(&r4, &r5));
     }
 }

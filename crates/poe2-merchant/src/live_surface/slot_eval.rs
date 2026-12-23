@@ -136,6 +136,9 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) spell_crit_damage: f64,
     pub(crate) crit_score: f64,
     pub(crate) minion_score: f64,
+    pub(crate) minion_crit_chance: f64,
+    pub(crate) minion_crit_damage: f64,
+    pub(crate) minion_dmg: f64,
     pub(crate) has_melee_splash: bool,
     pub(crate) has_max_quality_20: bool,
     pub(crate) eff_quality: u8,
@@ -510,8 +513,21 @@ impl LiveSurfaceValuator {
     }
 
     /// Build a fast valuator from a warmed [`LiveSlotSurface`].
-    pub fn from_surface(surface: LiveSlotSurface) -> Self {
+    pub fn from_surface(mut surface: LiveSlotSurface) -> Self {
         let slot_id = surface.slot_id;
+        if slot_id == SLOT_RING {
+            for l in &mut surface.listings {
+                if l.minion_crit_chance <= 0.0 {
+                    l.minion_crit_chance = l.effective_minion_crit_chance();
+                }
+                if l.minion_crit_damage <= 0.0 {
+                    l.minion_crit_damage = l.effective_minion_crit_damage();
+                }
+                if l.minion_dmg <= 0.0 {
+                    l.minion_dmg = l.effective_minion_dmg();
+                }
+            }
+        }
         let is_hyb_gloves = is_hybrid_gloves_slot(slot_id, &surface.slot_key);
         let is_str_gloves = is_str_gloves_slot(slot_id, &surface.slot_key);
 
@@ -1635,6 +1651,9 @@ impl LiveSurfaceValuator {
         // so dynamically rolled Ring Minion mods during Expectimax rollouts are added cleanly
         // without double-counting!).
         let mut minion_score = 0.0f64;
+        let mut minion_crit_chance = 0.0f64;
+        let mut minion_crit_damage = 0.0f64;
+        let mut minion_dmg = 0.0f64;
         let mut has_melee_splash = false;
         let mut root_minion_matched = [false; 8];
         let st_len = (st.len as usize).min(st.mods.len());
@@ -1709,9 +1728,13 @@ impl LiveSurfaceValuator {
                 FAM_ES_RECHARGE => es_recharge += v,
                 FAM_CRIT_CHANCE => {
                     if meta.slot_id == SLOT_RING {
-                        if !is_root_minion && v > 0.0 {
-                            // Newly rolled Minion Crit Chance on Ring (stored at 0.2x in CraftState)
-                            minion_score += (v / 0.2) * 2.2;
+                        if v > 0.0 {
+                            // Minion Crit Chance on Ring is stored at 0.2x in CraftState
+                            let real_cc = v / 0.2;
+                            minion_crit_chance += real_cc;
+                            if !is_root_minion {
+                                minion_score += real_cc * 2.2;
+                            }
                         }
                     } else {
                         if meta.slot_id == SLOT_FOCUS {
@@ -1722,9 +1745,13 @@ impl LiveSurfaceValuator {
                 }
                 FAM_CRIT_MULTI => {
                     if meta.slot_id == SLOT_RING {
-                        if !is_root_minion && v > 0.0 {
-                            // Newly rolled Minion Crit Damage Bonus on Ring (stored at 0.2x in CraftState)
-                            minion_score += (v / 0.2) * 2.8;
+                        if v > 0.0 {
+                            // Minion Crit Damage Bonus on Ring is stored at 0.2x in CraftState
+                            let real_cd = v / 0.2;
+                            minion_crit_damage += real_cd;
+                            if !is_root_minion {
+                                minion_score += real_cd * 2.8;
+                            }
                         }
                     } else {
                         if meta.slot_id == SLOT_FOCUS {
@@ -1744,8 +1771,12 @@ impl LiveSurfaceValuator {
                     bow_proj_dmg += v;
                     // On Ring, Amanamu / Omen of the Liege `Minions deal (15-25)% increased Damage
                     // if you've Hit Recently` is stored in `FAM_BOW_PROJ_DMG` at `0.35x`.
-                    if meta.slot_id == SLOT_RING && !is_root_minion && v > 0.0 {
-                        minion_score += (v / 0.35) * 1.5;
+                    if meta.slot_id == SLOT_RING && v > 0.0 {
+                        let real_mdmg = v / 0.35;
+                        minion_dmg += real_mdmg;
+                        if !is_root_minion {
+                            minion_score += real_mdmg * 1.5;
+                        }
                     }
                 }
                 FAM_PHYS_PCT if matches!(meta.slot_id, SLOT_QUIVER | SLOT_JEWEL) => {
@@ -2082,6 +2113,9 @@ impl LiveSurfaceValuator {
             spell_crit_damage,
             crit_score,
             minion_score,
+            minion_crit_chance,
+            minion_crit_damage,
+            minion_dmg,
             has_melee_splash,
             has_max_quality_20,
             eff_quality,
@@ -3205,6 +3239,21 @@ impl LiveSurfaceValuator {
             } else {
                 0.0
             };
+            let d_mcc = if target_is_minion && s.minion_crit_chance > 0.0 {
+                (l.minion_crit_chance - s.minion_crit_chance) / 10.0
+            } else {
+                0.0
+            };
+            let d_mcd = if target_is_minion && s.minion_crit_damage > 0.0 {
+                (l.minion_crit_damage - s.minion_crit_damage) / 7.0
+            } else {
+                0.0
+            };
+            let d_mdmg = if target_is_minion && s.minion_dmg > 0.0 {
+                (l.minion_dmg - s.minion_dmg) / 12.0
+            } else {
+                0.0
+            };
             let d_rithva = (l.rithva_reseff - s.rithva_reseff) / 4.0;
             let d_qual = if target_q >= 35.0 || l_q >= 35.0 {
                 (l_q - target_q) / 14.0
@@ -3219,6 +3268,9 @@ impl LiveSurfaceValuator {
                 + 0.55 * d_ele * d_ele
                 + 0.85 * d_rar * d_rar
                 + 1.15 * d_min * d_min
+                + 1.25 * d_mcc * d_mcc
+                + 1.25 * d_mcd * d_mcd
+                + 0.85 * d_mdmg * d_mdmg
                 + 1.25 * d_rithva * d_rithva
                 + 0.90 * d_qual * d_qual;
             let w = (-0.5 * dist2).exp().max(1e-5) * p.age_weight;
@@ -3298,6 +3350,49 @@ impl LiveSurfaceValuator {
                 let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
                 if s.proj_es > max_proj + 70.0 || s.eff_res > max_res + 65.0 {
                     return None;
+                }
+                // Dual-T1 Minion Crit (`>= 35%` Crit Chance AND `>= 24%` Crit Damage Bonus)
+                // or Dual Minion Crit + Rarity/Minion Dmg rings (e.g. `Storm Loop`) MUST NOT
+                // collapse onto 1-mod / T3-crit `5c` rings when the surface lacks >= 3 matching
+                // dual-T1 crit comps — trigger clean OOD fallback to Ring GBDT!
+                let has_dual_t1_crit =
+                    s.minion_crit_chance >= 35.0 && s.minion_crit_damage >= 24.0;
+                let has_dual_crit_chase = s.minion_crit_chance >= 30.0
+                    && s.minion_crit_damage >= 20.0
+                    && (s.rarity >= 14.0 || s.minion_dmg >= 14.0);
+                if has_dual_t1_crit {
+                    let dual_t1_comps = pts
+                        .iter()
+                        .filter(|p| {
+                            let l = &self.surface.listings[p.listing_idx];
+                            let dual = l.minion_crit_chance >= 34.0
+                                && l.minion_crit_damage >= 23.0;
+                            if !dual {
+                                return false;
+                            }
+                            if s.rarity >= 14.0 && s.minion_dmg >= 12.0 {
+                                l.rarity >= 12.0 || l.minion_dmg >= 12.0
+                            } else {
+                                true
+                            }
+                        })
+                        .count();
+                    if dual_t1_comps < 3 {
+                        return None;
+                    }
+                } else if has_dual_crit_chase {
+                    let dual_chase_comps = pts
+                        .iter()
+                        .filter(|p| {
+                            let l = &self.surface.listings[p.listing_idx];
+                            l.minion_crit_chance >= 28.0
+                                && l.minion_crit_damage >= 18.0
+                                && (l.rarity >= 12.0 || l.minion_dmg >= 12.0)
+                        })
+                        .count();
+                    if dual_chase_comps < 3 {
+                        return None;
+                    }
                 }
             }
             return self.eval_ring_stratum(m_key, s);

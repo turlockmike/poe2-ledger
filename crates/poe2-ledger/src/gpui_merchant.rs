@@ -146,6 +146,10 @@ impl MerchantUiState {
         self.cache.sheet()
     }
 
+    pub fn sheet_arc(&self) -> Option<std::sync::Arc<RepriceSheet>> {
+        self.cache.sheet_arc()
+    }
+
     pub fn strategies(&self) -> &[PlaybookStrategy] {
         self.cache.strategies()
     }
@@ -299,10 +303,10 @@ fn fmt_utc_age(ts_utc: &str) -> Option<String> {
 impl LedgerApp {
     /// Execute `[Copy <price> & Next]` (also bound to `Enter` in Merchant Reprice).
     pub(crate) fn merchant_copy_and_next(&mut self, cx: &mut Context<Self>) {
-        let Some(sheet_clone) = self.merchant_ui.sheet().cloned() else {
+        let Some(sheet_arc) = self.merchant_ui.sheet_arc() else {
             return;
         };
-        let tabs = ordered_reprice_tabs_pending_first(&sheet_clone);
+        let tabs = ordered_reprice_tabs_pending_first(&sheet_arc);
         if tabs.is_empty() {
             return;
         }
@@ -310,9 +314,8 @@ impl LedgerApp {
             Some(t) if tabs.iter().any(|x| x == t) => t.clone(),
             _ => tabs[0].clone(),
         };
-        let Some(item) = sheet_clone
+        let Some(item) = sheet_arc
             .select_default_item(&active_tab, self.merchant_ui.selected_item_id.as_deref())
-            .cloned()
         else {
             return;
         };
@@ -703,7 +706,7 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
 }
 
 fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
-    let Some(sheet) = app.merchant_ui.sheet().cloned() else {
+    let Some(sheet) = app.merchant_ui.sheet_arc() else {
         return poe_card()
             .py(px(42.0))
             .px(px(28.0))
@@ -782,16 +785,11 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
 
     let done_set: HashSet<String> = sheet.done_ids.iter().cloned().collect();
     let grid_dim = sheet.grid_dim_for_tab(&active_tab);
-    let tab_items: Vec<RepriceItem> = sheet
-        .items_for_tab(&active_tab)
-        .into_iter()
-        .cloned()
-        .collect();
+    let tab_items: Vec<&RepriceItem> = sheet.items_for_tab(&active_tab);
 
-    let selected_item = sheet
-        .select_default_item(&active_tab, app.merchant_ui.selected_item_id.as_deref())
-        .cloned();
-    let selected_id = selected_item.as_ref().map(|it| it.id.clone());
+    let selected_item: Option<&RepriceItem> =
+        sheet.select_default_item(&active_tab, app.merchant_ui.selected_item_id.as_deref());
+    let selected_id: Option<&str> = selected_item.map(|it| it.id.as_str());
     let can_undo = !app.merchant_ui.undo_stack.is_empty();
     let show_hold = app.merchant_ui.show_hold_items;
 
@@ -901,7 +899,7 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
     for (idx, it) in tab_items.iter().enumerate() {
         let act = it.parsed_action();
         let is_done = done_set.contains(&it.id);
-        let is_sel = selected_id.as_deref() == Some(it.id.as_str());
+        let is_sel = selected_id == Some(it.id.as_str());
 
         let (tile_x, tile_y, tile_w, tile_h) =
             tile_rect_in_canvas(it, GRID_CANVAS_PX, grid_dim, 1.5, 16.0);
@@ -1062,8 +1060,8 @@ fn render_reprice_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div 
         grid_canvas = grid_canvas.child(tile);
     }
 
-    let inspector_card = render_tile_inspector(app, selected_item.as_ref(), &done_set, can_undo, cx);
-    let queue_card = render_tab_queue(&tab_items, selected_id.as_deref(), &done_set, show_hold, cx);
+    let inspector_card = render_tile_inspector(app, selected_item, &done_set, can_undo, cx);
+    let queue_card = render_tab_queue(&tab_items, selected_id, &done_set, show_hold, cx);
 
     // Tab pills across the top, then a strict side-by-side row:
     // Left = 576px 12x12 Grid | Right = Action Inspector + Pending Queue (never pushed off bottom!)
@@ -1295,7 +1293,7 @@ fn render_tile_inspector(
 }
 
 fn render_tab_queue(
-    tab_items: &[RepriceItem],
+    tab_items: &[&RepriceItem],
     selected_id: Option<&str>,
     done_set: &HashSet<String>,
     show_hold: bool,
@@ -1303,6 +1301,7 @@ fn render_tab_queue(
 ) -> Div {
     let mut actionable: Vec<&RepriceItem> = tab_items
         .iter()
+        .copied()
         .filter(|it| it.is_price_change())
         .collect();
     actionable.sort_by(|a, b| {
@@ -1315,6 +1314,7 @@ fn render_tab_queue(
 
     let hold_items: Vec<&RepriceItem> = tab_items
         .iter()
+        .copied()
         .filter(|it| !it.is_price_change())
         .collect();
 

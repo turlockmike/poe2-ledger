@@ -1163,8 +1163,9 @@ impl OverlayEngine {
         }
 
         // 4. Session profit HUD summary line
-        if self.settings.auto_map_runs && !self.run_tracker.session_runs.is_empty() {
-            let last = self.run_tracker.session_runs.last().unwrap();
+        if self.settings.auto_map_runs
+            && let Some(last) = self.run_tracker.session_runs.last()
+        {
             summary_lines.push(format!(
                 "Last: {} {:+.2} div | Session: {:.2} div/hr ({} maps)",
                 last.area,

@@ -939,9 +939,12 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(20), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(15), None)
             .build("rg_minion_crit", 25),
-        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(20), None)
-            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(15), None)
-            .stat_range(STAT_RARITY_EXP, Some(12), None)
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(37), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(26), None)
+            .build("rg_minion_t1_crit", 25),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(30), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(20), None)
+            .stat_range(STAT_RARITY_EXP, Some(14), None)
             .build("rg_minion_crit_rarity", 25),
         rg().min_quality(40)
             .group(minion_breach_any())

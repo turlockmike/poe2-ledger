@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -898,7 +899,7 @@ pub struct MerchantCache {
     raw_sheet: Option<RepriceSheet>,
     done_cache_key: Option<(PathBuf, Option<SystemTime>)>,
     done_state: DoneState,
-    merged_sheet: Option<RepriceSheet>,
+    merged_sheet: Option<std::sync::Arc<RepriceSheet>>,
     playbook_cache: PlaybookCache,
 }
 
@@ -1008,7 +1009,7 @@ impl MerchantCache {
     fn rebuild_merged_sheet(&mut self) {
         self.merged_sheet = self.raw_sheet.clone().map(|mut sheet| {
             sheet.merge_done_state(&self.done_state);
-            sheet
+            std::sync::Arc::new(sheet)
         });
     }
 
@@ -1022,12 +1023,17 @@ impl MerchantCache {
 
     /// Cached reprice sheet with sidecar `reprice_done.json` IDs merged in.
     pub fn sheet(&self) -> Option<&RepriceSheet> {
-        self.merged_sheet.as_ref()
+        self.merged_sheet.as_deref()
     }
 
-    /// Mutable access to the cached merged reprice sheet.
+    /// Zero-clone `Arc` handle to the cached merged reprice sheet for GPUI render frames.
+    pub fn sheet_arc(&self) -> Option<std::sync::Arc<RepriceSheet>> {
+        self.merged_sheet.clone()
+    }
+
+    /// Mutable access to the cached merged reprice sheet (copy-on-write via `Arc::make_mut`).
     pub fn sheet_mut(&mut self) -> Option<&mut RepriceSheet> {
-        self.merged_sheet.as_mut()
+        self.merged_sheet.as_mut().map(std::sync::Arc::make_mut)
     }
 
     /// Cached sidecar [`DoneState`].
@@ -1085,7 +1091,7 @@ impl MerchantCache {
     /// Returns `true` if `id` is now marked done, `false` if undone.
     pub fn toggle_done_local(&mut self, id: &str) -> bool {
         if let Some(ref mut sheet) = self.merged_sheet {
-            let added = sheet.toggle_done_local(id);
+            let added = Arc::make_mut(sheet).toggle_done_local(id);
             if added {
                 self.done_state.insert(id.to_string());
             } else {

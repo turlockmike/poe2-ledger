@@ -334,7 +334,9 @@ pub fn render_spline_area_chart_with_height(
                 area.cubic_bezier_to(to, ca, cb);
                 stroke.cubic_bezier_to(to, ca, cb);
             }
-            area.line_to(point(px(coords.last().unwrap().0), px(bottom)));
+            if let Some(&(last_x, _)) = coords.last() {
+                area.line_to(point(px(last_x), px(bottom)));
+            }
             area.close();
 
             // Paint vertical gold gradient fill under spline

@@ -6226,3 +6226,245 @@ fn wave_c_warm_fetch_pacing_50pct_headroom_and_interrupted_meta_guard() {
     assert_eq!(merged_q.len(), 1);
     assert_eq!(merged_q[0].fetched_count, 20);
 }
+
+#[test]
+fn wave_d_body_int_eldra_no_es_recharge_eval_cache_spike() {
+    use poe2_craft_solver::solver::{ACT_ELDRA, ACT_UNVEIL_FM, Action, run_expectimax_with_valuator, transitions};
+    use poe2_craft_solver::state::FAM_DEAD_S;
+
+    let poe2db_json = r#"{
+        "Body Armour (INT)": {
+            "prefix": [
+                {"family": "BaseLocalDefences", "tags": ["defences"], "tiers": [
+                    {"ilvl": 79, "weight": 200, "str": "+(91-96) to maximum Energy Shield"}
+                ]},
+                {"family": "DefencesPercent", "tags": ["defences"], "tiers": [
+                    {"ilvl": 75, "weight": 200, "str": "(101-110)% increased Energy Shield"}
+                ]}
+            ],
+            "suffix": [
+                {"family": "FireResistance", "tags": ["resistance"], "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(41-45)% to Fire Resistance"}
+                ]},
+                {"family": "ColdResistance", "tags": ["resistance"], "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(41-45)% to Cold Resistance"}
+                ]},
+                {"family": "LightningResistance", "tags": ["resistance"], "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(41-45)% to Lightning Resistance"}
+                ]},
+                {"family": "ChaosResistance", "tags": ["resistance"], "tiers": [
+                    {"ilvl": 81, "weight": 500, "str": "+(24-27)% to Chaos Resistance"}
+                ]},
+                {"family": "EnergyShieldRechargeRate", "tags": ["defences"], "tiers": [
+                    {"ilvl": 75, "weight": 1000, "str": "(20-26)% increased Energy Shield Recharge Rate"}
+                ]},
+                {"family": "PoisonDuration", "tags": ["ailment"], "tiers": [
+                    {"ilvl": 76, "weight": 3000, "str": "(45-50)% reduced Poison Duration on you"}
+                ]}
+            ],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "", "tags": ["conquerors_ezomyte_mod"], "str": "Grants Skill: Withering Presence"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "", "tags": ["conquerors_ezomyte_mod"], "str": "Grants Skill: Heart of Ice"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "CorruptedBlood", "tags": ["conquerors_ezomyte_mod"], "str": "Corrupted Blood cannot be inflicted on you"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "", "tags": ["conquerors_ezomyte_mod"], "str": "(15-20)% of Elemental Damage taken Recouped as Life"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "MaximumEnergyShieldAsPercentageOfLife", "tags": ["conquerors_ezomyte_mod"], "str": "Gain (5-10)% of maximum Life as Extra maximum Energy Shield"}
+            ]
+        }
+    }"#;
+    let poe2db = poe2_craft_solver::Poe2Db::load_from_str(poe2db_json).expect("load body db");
+
+    // Populate 3S Vile Robe +50 Spirit surface stratum spanning eff_res 60..120 (80d..160d).
+    let mut listings = Vec::new();
+    for (i, &(es, res, price)) in [
+        (865.0, 62.0, 78.0),
+        (870.0, 72.0, 82.0),
+        (874.0, 79.0, 84.0),
+        (872.0, 87.0, 88.0),
+        (878.0, 92.0, 94.0),
+        (870.0, 98.0, 108.0),
+        (868.0, 106.0, 118.0),
+        (872.0, 112.0, 126.0),
+        (876.0, 118.0, 134.0),
+        (880.0, 124.0, 145.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        listings.push(SurfaceListing {
+            id: format!("vb_{i}"),
+            base_type: "Vile Robe".into(),
+            ilvl: 82,
+            sockets: 3,
+            quality: 26,
+            spirit: 51.0,
+            proj_es: es,
+            listed_es: es,
+            ele_res: res,
+            eff_res_score: res,
+            price_div: price,
+            source_query: "b_spirit45_es860".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Body Armour (INT)", listings);
+
+    // 09_vile_robe_whittle_dextral_stack: 3S Q26% Vile Robe, T1 Flat ES + T1 %ES + Desec T2 Spirit | T1 Fire + T1 Cold + dead Poison Dur
+    let meta = ItemMeta {
+        slot_id: SLOT_BODY,
+        base_es: 221,
+        ilvl: 82,
+        sockets: 3,
+        actual_sockets: 3,
+        quality: 26,
+        actual_quality: 26,
+        ..ItemMeta::default()
+    };
+    let root = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 79, 94, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 106, 0),
+        pack_mod(0, FAM_GOOD_SPIRIT, 2, 46, 51, FLG_DESEC),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 43, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 44, 0),
+        pack_mod(1, FAM_DEAD_S, 2, 76, 0, 0),
+    ]);
+    let (pools, _) = poe2db.build_mod_pools("Body Armour (INT)", 82);
+    let pr = poe2_craft_solver::SolverPrices::test_fixture();
+
+    // Direct 1-step exact average of Bloodvial of Eldra reveal outcomes (60% DECOMP, 20% Life-as-ES, 20% CB)
+    let eldra_act = Action {
+        kind: ACT_ELDRA,
+        grade_perfect: false,
+        target_idx: 5,
+        cost_d: 0.25,
+    };
+    let mut p1 = Vec::new();
+    let mut p2 = Vec::new();
+    let mut t1 = Vec::new();
+    transitions(&root, &eldra_act, &meta, &pools, &mut p1, &mut p2, &mut t1);
+    let mut t2 = Vec::new();
+    transitions(
+        &t1[0].1,
+        &Action {
+            kind: ACT_UNVEIL_FM,
+            grade_perfect: false,
+            target_idx: -1,
+            cost_d: 0.0,
+        },
+        &meta,
+        &pools,
+        &mut p1,
+        &mut p2,
+        &mut t2,
+    );
+    let exact_unveil_avg: f64 = t2
+        .iter()
+        .map(|&(p, s)| p * val.eval_state_checked(&s, &meta).expect("body surface").1)
+        .sum();
+
+    // Expectimax depth=1 MUST match exact_unveil_avg (within finishing cost & rounding) — NEVER jump +25d from ES Recharge eval_cache collision!
+    let rep_d1 = run_expectimax_with_valuator(root, meta, &pr, &pools, &val, 1);
+    let eldra_line = rep_d1
+        .ranked_lines
+        .iter()
+        .find(|l| l.kind == "ELDRA")
+        .expect("ELDRA ranked line");
+    let gross_eldra_d1 = eldra_line.ev_d + eldra_line.cost_d;
+    assert!(
+        (gross_eldra_d1 - exact_unveil_avg).abs() < 1.5,
+        "Body Eldra depth-1 gross EV ({gross_eldra_d1:.2}d) must match exact 5-outcome unveil average ({exact_unveil_avg:.2}d) without ES Recharge eval_cache collision!"
+    );
+}
+
+#[test]
+fn wave_d_storm_loop_dual_t1_minion_crit_rarity_ring_differentiation() {
+    use poe2_craft_solver::state::{FAM_DEAD_P, FAM_DEAD_S};
+    // 1. ring_query_specs must include high-tier dual-T1 minion crit query and stay <= 4 stat filters
+    let specs = ring_query_specs();
+    let t1_spec = specs
+        .iter()
+        .find(|s| s.tag == "rg_minion_t1_crit")
+        .expect("ring_query_specs must include rg_minion_t1_crit");
+    let stat_count: usize = t1_spec.body["query"]["stats"]
+        .as_array()
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                .sum()
+        })
+        .unwrap_or(0);
+    assert!(
+        stat_count <= 4,
+        "rg_minion_t1_crit must stay <= 4 unauth stat filters, got {stat_count}"
+    );
+
+    // 2. Construct Storm Loop (Emerald Ring, i80):
+    //    T1 Minion Crit Chance 44% (stored 0.2x = 9), T1 Minion Crit Dmg 30% (stored 0.2x = 6),
+    //    T1 Rarity 17%, Desec Amanamu Minion Dmg 16% (stored 0.35x = 6)
+    let st_storm_loop = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_RARITY, 1, 47, 17, 0),
+        pack_mod(0, FAM_BOW_PROJ_DMG, 1, 65, 6, FLG_DESEC),
+        pack_mod(0, FAM_DEAD_P, 1, 70, 0, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 76, 9, 0),
+        pack_mod(1, FAM_CRIT_MULTI, 1, 78, 6, 0),
+        pack_mod(1, FAM_DEAD_S, 1, 72, 0, 0),
+    ]);
+    let meta_storm = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 80,
+        ..ItemMeta::default()
+    };
+
+    // 3. Surface with ONLY T3/low-tier 1c..10c minion rings (zero dual-T1 crit comps) -> MUST return None (OOD -> Ring GBDT), NEVER 5c!
+    let low_tier_listings: Vec<SurfaceListing> = (0..6)
+        .map(|i| SurfaceListing {
+            id: format!("low_m_{i}"),
+            base_type: "Sapphire Ring".into(),
+            ilvl: 78,
+            minion_score: 145.0 + (i as f64) * 8.0,
+            rarity: 14.0,
+            proj_es: 155.0 + (i as f64) * 6.0,
+            eff_res_score: 185.0 + (i as f64) * 6.0,
+            price_div: 0.12 + (i as f64) * 0.03,
+            source_query: "rg_minion_crit_rarity".into(),
+            key_stats: "i78 · Minions have 27% increased Critical Hit Chance · Minions have 20% increased Critical Damage Bonus · 14% increased Rarity".into(),
+            ..Default::default()
+        })
+        .collect();
+    let val_low_only = LiveSurfaceValuator::from_listings("Ring", low_tier_listings.clone());
+    assert!(
+        val_low_only
+            .eval_state_checked(&st_storm_loop, &meta_storm)
+            .is_none(),
+        "Storm Loop (dual-T1 Minion Crit + Rarity + Minion Dmg) MUST return None when Ring surface has < 3 dual-T1 crit comps (never collapse to 5c!)"
+    );
+
+    // 4. Surface WITH dual-T1 Minion Crit + Rarity comps at 42..55d alongside the 5c T3 rings -> MUST price in the 40d+ tier!
+    let mut mixed_listings = low_tier_listings;
+    for (i, price) in [42.0, 45.0, 48.0, 52.0].iter().enumerate() {
+        mixed_listings.push(SurfaceListing {
+            id: format!("t1_m_{i}"),
+            base_type: "Emerald Ring".into(),
+            ilvl: 80,
+            minion_score: 205.0,
+            minion_crit_chance: 42.0 + (i as f64),
+            minion_crit_damage: 28.0 + (i as f64) * 0.5,
+            minion_dmg: 18.0,
+            rarity: 17.0,
+            proj_es: 210.0,
+            eff_res_score: 230.0,
+            price_div: *price,
+            source_query: "rg_minion_t1_crit".into(),
+            key_stats: "i80 · Minions have 43% increased Critical Hit Chance · Minions have 29% increased Critical Damage Bonus · Minions deal 18% increased Damage".into(),
+            ..Default::default()
+        });
+    }
+    let val_mixed = LiveSurfaceValuator::from_listings("Ring", mixed_listings);
+    let (_, fair_mixed) = val_mixed
+        .eval_state_checked(&st_storm_loop, &meta_storm)
+        .expect("Storm Loop should evaluate on populated dual-T1 Ring surface");
+    assert!(
+        fair_mixed >= 35.0,
+        "Storm Loop against 42..52d dual-T1 comps must price >= 35d (not dragged down by 5c T3 rings!), got {fair_mixed:.2}d"
+    );
+}

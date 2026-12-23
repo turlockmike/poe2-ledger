@@ -87,28 +87,26 @@ impl LedgerApp {
             self.snap.state.stash.iter().collect();
         tabs_sorted.sort_by(|a, b| b.1.total_div.total_cmp(&a.1.total_div));
 
-        let mut tab_colors: HashMap<String, u32> = HashMap::new();
-        let mut tab_totals: Vec<(String, f64, u32)> = Vec::new();
-        let mut all_rows: Vec<(String, PricedItemCount)> = Vec::new();
+        let mut tab_colors: HashMap<&str, u32> = HashMap::new();
+        let mut tab_totals: Vec<(&str, f64, u32)> = Vec::new();
+        let mut all_rows: Vec<(&str, &PricedItemCount)> = Vec::new();
         let mut grand_unmuted_div = 0.0f64;
 
         let mut color_idx = 0usize;
         for (kind, tab_state) in &tabs_sorted {
+            let kind_str = kind.as_str();
             let mut t_unmuted = 0.0f64;
             for item in &tab_state.items {
-                if !self
-                    .muted_items
-                    .contains(&((*kind).clone(), item.name.clone()))
-                {
+                if !self.is_stash_item_muted(kind_str, &item.name) {
                     t_unmuted += item.total_div;
                 }
-                all_rows.push(((*kind).clone(), item.clone()));
+                all_rows.push((kind_str, item));
             }
             grand_unmuted_div += t_unmuted;
             let col = DONUT_PALETTE[color_idx % DONUT_PALETTE.len()];
-            tab_colors.insert((*kind).clone(), col);
+            tab_colors.insert(kind_str, col);
             if t_unmuted > 1e-6 || !tab_state.items.is_empty() {
-                tab_totals.push(((*kind).clone(), t_unmuted, col));
+                tab_totals.push((kind_str, t_unmuted, col));
                 color_idx += 1;
             }
         }
@@ -159,10 +157,9 @@ impl LedgerApp {
             .collect();
 
         let (spline_pts, x_ticks) = build_spline_points_and_ticks(&raw_pts, self.chart_range);
-        let delta_div = if raw_pts.len() >= 2 {
-            Some(raw_pts.last().unwrap().1 - raw_pts.first().unwrap().1)
-        } else {
-            None
+        let delta_div = match (raw_pts.first(), raw_pts.last()) {
+            (Some(first), Some(last)) if raw_pts.len() >= 2 => Some(last.1 - first.1),
+            _ => None,
         };
 
         let ranges = [
@@ -281,9 +278,15 @@ impl LedgerApp {
             })
     }
 
+    #[inline]
+    fn is_stash_item_muted(&self, tab: &str, name: &str) -> bool {
+        !self.muted_items.is_empty()
+            && self.muted_items.iter().any(|(t, n)| t == tab && n == name)
+    }
+
     fn render_tab_breakdown_list(
         &self,
-        tab_totals: &[(String, f64, u32)],
+        tab_totals: &[(&str, f64, u32)],
         grand_total: f64,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -355,14 +358,14 @@ impl LedgerApp {
                     ),
             );
 
-        for (i, (tab_name, val, col)) in tab_totals.iter().enumerate() {
-            let is_sel = self.selected_tab_filter.as_deref() == Some(tab_name.as_str());
+        for (i, &(tab_name, val, col)) in tab_totals.iter().enumerate() {
+            let is_sel = self.selected_tab_filter.as_deref() == Some(tab_name);
             let pct = if grand_total > 1e-6 {
-                (*val / grand_total).clamp(0.0, 1.0) as f32
+                (val / grand_total).clamp(0.0, 1.0) as f32
             } else {
                 0.0
             };
-            let name_click = tab_name.clone();
+            let name_click = tab_name.to_string();
 
             list = list.child(
                 div()
@@ -411,7 +414,7 @@ impl LedgerApp {
                                             })
                                             .text_color(rgb(if is_sel { GOLD_HI } else { TEXT_SOFT }))
                                             .truncate()
-                                            .child(tab_name.clone()),
+                                            .child(tab_name.to_string()),
                                     ),
                             )
                             .child(
@@ -426,7 +429,7 @@ impl LedgerApp {
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(if is_sel { GOLD_HI } else { TEXT }))
-                                            .child(format!("{}d", fmt_div(*val))),
+                                            .child(format!("{}d", fmt_div(val))),
                                     )
                                     .child(self.div_icon(13.5)),
                             ),
@@ -443,7 +446,7 @@ impl LedgerApp {
                                     .h_full()
                                     .w(relative(pct))
                                     .rounded_full()
-                                    .bg(rgb(*col)),
+                                    .bg(rgb(col)),
                             ),
                     ),
             );
@@ -465,23 +468,23 @@ impl LedgerApp {
 
     fn render_stash_contents(
         &self,
-        all_rows: Vec<(String, PricedItemCount)>,
-        tab_colors: &HashMap<String, u32>,
+        all_rows: Vec<(&str, &PricedItemCount)>,
+        tab_colors: &HashMap<&str, u32>,
         tiers: &[HudTier],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let hide_muted = self.snap.settings.hide_muted_stash;
         let query_low = self.search_query.trim().to_ascii_lowercase();
-        let mut filtered: Vec<(String, PricedItemCount)> = all_rows
+        let mut filtered: Vec<(&str, &PricedItemCount)> = all_rows
             .into_iter()
-            .filter(|(tab, item)| {
-                let is_muted = self.muted_items.contains(&(tab.clone(), item.name.clone()));
+            .filter(|&(tab, item)| {
+                let is_muted = self.is_stash_item_muted(tab, &item.name);
                 if is_muted && hide_muted {
                     return false;
                 }
                 if let Some(ref wanted_tab) = self.selected_tab_filter
-                    && tab != wanted_tab
+                    && tab != wanted_tab.as_str()
                 {
                     return false;
                 }
@@ -502,7 +505,7 @@ impl LedgerApp {
                 StashSortCol::Name => a.1.name.cmp(&b.1.name),
                 StashSortCol::Stash => a
                     .0
-                    .cmp(&b.0)
+                    .cmp(b.0)
                     .then_with(|| a.1.total_div.total_cmp(&b.1.total_div)),
             };
             if self.sort_asc { ord } else { ord.reverse() }
@@ -790,7 +793,7 @@ impl LedgerApp {
                 .flex()
                 .flex_col()
                 .children(filtered.iter().take(limit).enumerate().map(
-                    |(i, (tab_kind, item))| {
+                    |(i, &(tab_kind, item))| {
                         let tab_col = tab_colors.get(tab_kind).copied().unwrap_or(GOLD);
                         self.render_ledger_row(i, tab_kind, tab_col, item, tiers, cx)
                     },
@@ -1010,8 +1013,11 @@ pub(crate) fn build_spline_points_and_ticks(
         out
     };
 
-    let t0 = sampled.first().unwrap().0.timestamp_millis();
-    let t1 = sampled.last().unwrap().0.timestamp_millis();
+    let (Some(first_pt), Some(last_pt)) = (sampled.first(), sampled.last()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let t0 = first_pt.0.timestamp_millis();
+    let t1 = last_pt.0.timestamp_millis();
     let span = (t1 - t0).max(1) as f64;
     let fmt = match range {
         ChartRange::Day => "%H:%M",
