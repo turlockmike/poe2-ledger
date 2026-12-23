@@ -685,6 +685,7 @@ pub(crate) fn render_craft_stash_view(
         let (tile_x, tile_y, tile_w, tile_h) =
             it.tile_rect_in_canvas(GRID_CANVAS_PX, grid_dim, 1.5, 16.0);
 
+        let is_quad_1x1 = grid_dim > 12 && it.w <= 1 && it.h <= 1;
         let (bg_col, bdr_col, accent_col, primary_lbl, sub_lbl) = if is_done {
             (
                 rgba(0x1f2b1f77),
@@ -699,7 +700,11 @@ pub(crate) fn render_craft_stash_view(
                     rgba(0xe848483c),
                     rgb(RED_BRIGHT),
                     RED_BRIGHT,
-                    "JUNK".to_string(),
+                    if is_quad_1x1 {
+                        "×".to_string()
+                    } else {
+                        "JUNK".to_string()
+                    },
                     None,
                 ),
                 CraftVerdict::Craft => {
@@ -710,7 +715,9 @@ pub(crate) fn render_craft_stash_view(
                     } else {
                         rgba(0xf0c8502e)
                     };
-                    let tag = if it.short_tag.is_empty() {
+                    let tag = if is_quad_1x1 {
+                        if hi { "★".to_string() } else { "+".to_string() }
+                    } else if it.short_tag.is_empty() {
                         "CRAFT".to_string()
                     } else {
                         it.short_tag.clone()
@@ -720,7 +727,11 @@ pub(crate) fn render_craft_stash_view(
                         rgb(col),
                         col,
                         tag,
-                        Some(format_compact_signed(it.net_gain_d, cpd)),
+                        if is_quad_1x1 {
+                            None
+                        } else {
+                            Some(format_compact_signed(it.net_gain_d, cpd))
+                        },
                     )
                 }
                 CraftVerdict::Sell => (
@@ -728,7 +739,11 @@ pub(crate) fn render_craft_stash_view(
                     rgb(BLUE),
                     BLUE,
                     poe2_merchant::format_listable_price(it.as_is_d, cpd),
-                    Some("SELL".to_string()),
+                    if is_quad_1x1 {
+                        None
+                    } else {
+                        Some("SELL".to_string())
+                    },
                 ),
             }
         };
@@ -1252,6 +1267,9 @@ fn render_craft_stash_inspector(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .px(px(12.0))
                 .py(px(8.0))
                 .rounded(px(4.0))
@@ -1263,6 +1281,8 @@ fn render_craft_stash_inspector(
                 .gap(px(2.0))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
@@ -1271,6 +1291,8 @@ fn render_craft_stash_inspector(
                 .when(!it.summary_line.is_empty(), |d| {
                     d.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_size(px(12.0))
                             .text_color(rgb(MUTED))
                             .child(it.summary_line.clone()),

@@ -297,12 +297,10 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .gap(px(10.0));
 
             let metrics_left = div()
-                .flex_1()
-                .min_w_0()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(12.0))
+                .gap(px(14.0))
                 .text_size(px(12.0))
                 .when(!strat.roi_pct.is_empty(), |d| {
                     d.child(kv_inline("ROI:", &strat.roi_pct, ev_col))
@@ -369,9 +367,12 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .gap(px(8.0));
             if !strat.odds_label.is_empty() {
                 details = details.child(
-                    kv_inline("Odds:", &strat.odds_label, BLUE)
+                    div()
                         .w_full()
-                        .min_w_0(),
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .text_color(rgb(BLUE))
+                        .child(format!("Odds: {}", strat.odds_label)),
                 );
             }
             if !strat.decision_tree.is_empty() {
@@ -482,15 +483,14 @@ pub(crate) fn starts_with_numbered_prefix(s: &str) -> bool {
 
 fn kv_inline(label: &str, value: &str, value_col: u32) -> Div {
     div()
-        .min_w_0()
-        .max_w_full()
+        .flex_shrink_0()
         .flex()
-        .flex_wrap()
         .items_baseline()
         .gap(px(5.0))
         .child(
             div()
                 .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(MUTED))
@@ -498,8 +498,8 @@ fn kv_inline(label: &str, value: &str, value_col: u32) -> Div {
         )
         .child(
             div()
-                .min_w_0()
-                .max_w_full()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .text_size(px(12.0))
                 .text_color(rgb(value_col))
                 .child(value.to_string()),
