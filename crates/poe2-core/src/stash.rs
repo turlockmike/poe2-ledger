@@ -129,6 +129,8 @@ pub struct StashSlot {
     pub bounds: PixelBox,
     pub present: bool,
     pub blue: f64,
+    #[serde(default)]
+    pub bright: u8,
     pub free: bool,
     pub named_by: Option<String>,
     pub alternatives: Option<Vec<String>>,
@@ -458,6 +460,7 @@ impl StashTabReader {
             inner: Rect,
             present: bool,
             blue: f64,
+            bright: u8,
         }
 
         let mut raw_slots = Vec::with_capacity(tab.spec.slots.len());
@@ -483,6 +486,7 @@ impl StashTabReader {
                     inner,
                     present: false,
                     blue: 0.0,
+                    bright: 0,
                 });
                 continue;
             }
@@ -501,6 +505,7 @@ impl StashTabReader {
                 inner,
                 present,
                 blue: blue_share,
+                bright,
             });
         }
 
@@ -542,6 +547,7 @@ impl StashTabReader {
                 bounds: rs.bounds,
                 present: rs.present,
                 blue: rs.blue,
+                bright: rs.bright,
                 free: rs.spec.free,
                 named_by: None,
                 alternatives: rs.spec.alternatives,
@@ -1019,7 +1025,10 @@ impl StashIdentifier {
                 None
             }
         } else {
-            // Free/unnamed slot: parallel lightweight 12×12 thumbnail preselect top 12, then parallel full score
+            // Free/unnamed slot: parallel lightweight 12×12 thumbnail preselect top 24 DISTINCT
+            // icon images (deduplicating tiered/multi-level currencies that share artwork so
+            // clusters like 8x Thaumaturgic Flux or 14x Perfect Runes never crowd out the true
+            // icon before full-resolution template matching).
             self.ensure_thumbs(candidates);
             let slot_crop = frame_bgr.crop(slot.bounds.to_rect());
             if slot_crop.is_empty() {
@@ -1039,10 +1048,24 @@ impl StashIdentifier {
                 })
                 .collect();
             pre.sort_by(|a, b| b.1.total_cmp(&a.1));
-            pre.truncate(12);
+
+            let mut distinct_top: Vec<(String, f32)> = Vec::with_capacity(24);
+            let mut seen_paths: std::collections::HashSet<&Path> =
+                std::collections::HashSet::with_capacity(24);
+            for (name, dot) in pre {
+                if let Some(p) = self.image_paths.get(&name)
+                    && !seen_paths.insert(p.as_path())
+                {
+                    continue;
+                }
+                distinct_top.push((name, dot));
+                if distinct_top.len() >= 24 {
+                    break;
+                }
+            }
 
             // Fast reject non-currency equipment/junk items with very weak thumbnail correlation
-            if pre.first().is_none_or(|(_, dot)| *dot < 0.30) {
+            if distinct_top.first().is_none_or(|(_, dot)| *dot < 0.30) {
                 None
             } else {
                 let min_dim = slot.bounds.width.min(slot.bounds.height) as f64;
@@ -1050,7 +1073,7 @@ impl StashIdentifier {
                     .iter()
                     .map(|f| (min_dim * f).round().max(8.0) as usize)
                     .collect();
-                let top_names: Vec<String> = pre.into_iter().map(|(n, _)| n).collect();
+                let top_names: Vec<String> = distinct_top.into_iter().map(|(n, _)| n).collect();
                 self.ensure_art_batch(&top_names, &sizes);
 
                 let lettering = slot_lettering_mask(&slot_crop, 6);

@@ -52,6 +52,11 @@ fn poe2_1_0_catalog_and_stash_layout_parity() {
         "Auric Gold",
         "Crimson Iron",
         "Bloodvial of Sevira",
+        "Sanguar Oil",
+        "Sanguar Resin",
+        "Sanguar Thread",
+        "Silas' Hunger",
+        "Pale Sovereign's Demand",
         "Rune of Liberation",
         "Ancient Rune of Blades",
         "Ancient Rune of Extraction",
@@ -77,6 +82,75 @@ fn poe2_1_0_catalog_and_stash_layout_parity() {
     assert!(!raw.contains("\"Rune of Acrobatics\""));
     assert!(raw.contains("\"Ancient Rune of Blades\""));
     assert!(raw.contains("\"Soul Core of Vizoma\""));
+}
+
+#[test]
+fn free_slot_identifier_recognizes_sanguar_forgemarks_and_perfect_runes_amidst_crowded_pool() {
+    use poe2_core::models::PixelBox;
+    use poe2_core::stash::{StashIdentifier, StashSlot};
+    use poe2_cv::{ImageBgr, imread_bgra, resize_bgra_area};
+
+    let data = repo_data_dir();
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog.json");
+    let mut id = StashIdentifier::new(&catalog, &cat_dir);
+
+    // Full currency pool (~640+ items, including all 14 Perfect Runes, 14 Greater Runes,
+    // all Forgemarks, and multi-level Thaumaturgic Flux sharing artwork).
+    let pool: Vec<String> = catalog
+        .items
+        .iter()
+        .filter(|i| i.kind == "currency")
+        .map(|i| i.name_en.clone())
+        .collect();
+
+    for target in [
+        "Sanguar Oil",
+        "Sanguar Resin",
+        "Sanguar Thread",
+        "Perfect Iron Rune",
+        "Undying Hide",
+    ] {
+        let item = catalog
+            .items
+            .iter()
+            .find(|i| i.name_en == target)
+            .unwrap_or_else(|| panic!("missing catalog item {target}"));
+        let (bgra, _) = imread_bgra(cat_dir.join(&item.image)).expect("load item webp");
+        let art_sz = 62usize;
+        let resized = resize_bgra_area(&bgra, art_sz, art_sz);
+        let comp = resized.composite_over([55, 14, 14]);
+
+        // Place onto a synthetic 70x70 Orbs free slot background ([55,14,14] blue ground).
+        let mut frame = ImageBgr::new(90, 90, [55, 14, 14]);
+        let ox = 10 + (70 - art_sz) / 2;
+        let oy = 10 + (70 - art_sz) / 2;
+        for y in 0..art_sz {
+            for x in 0..art_sz {
+                frame.set(ox + x, oy + y, comp.get(x, y));
+            }
+        }
+
+        let slot = StashSlot {
+            index: 37,
+            name: None,
+            bounds: PixelBox::new(10, 10, 70, 70),
+            present: true,
+            blue: 0.5,
+            bright: 200,
+            free: true,
+            named_by: None,
+            alternatives: None,
+            covered: false,
+            stack_count: Some(1),
+        };
+        let got = id.verify_or_identify(&frame, "Orbs", &slot, &pool);
+        assert_eq!(
+            got.as_deref(),
+            Some(target),
+            "expected free-slot StashIdentifier to identify {target}, got {got:?}"
+        );
+    }
 }
 
 #[test]

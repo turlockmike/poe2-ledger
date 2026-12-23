@@ -289,6 +289,7 @@ impl InventoryPanel {
                     bounds,
                     present: true,
                     blue: ground_hits as f64 / total as f64,
+                    bright: 255,
                     free: true,
                     named_by: None,
                     alternatives: None,

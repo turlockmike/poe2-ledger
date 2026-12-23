@@ -80,6 +80,7 @@ pub struct OverlayEngine {
     pub state: PlayerState,
     pub run_tracker: MapRunTracker,
     pub last_scene: Option<HudScene>,
+    pub last_manual_stash_diag: Option<StashScanDiag>,
     last_stash_sig: Option<u64>,
     last_stash_cache: Option<CachedStashRender>,
     last_clean_stash: Option<(String, Vec<HudLabel>)>,
@@ -113,6 +114,35 @@ pub struct TooltipDiag {
     pub kind: String,
     pub bounds: PixelBox,
     pub ocr_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StashSlotDiag {
+    pub index: usize,
+    pub bounds: PixelBox,
+    pub free: bool,
+    pub present: bool,
+    pub blue: f64,
+    pub bright: u8,
+    pub covered: bool,
+    pub name: Option<String>,
+    pub stack_count: Option<u32>,
+    pub unit_div: Option<f64>,
+    pub total_div: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StashScanDiag {
+    pub scanned_at: String,
+    pub kind: String,
+    pub mode: UiMode,
+    pub anchor_score: f64,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub present_slots: usize,
+    pub identified_slots: usize,
+    pub unidentified_present_slots: usize,
+    pub slots: Vec<StashSlotDiag>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,6 +313,7 @@ impl OverlayEngine {
             state,
             run_tracker,
             last_scene: None,
+            last_manual_stash_diag: None,
             last_stash_sig: None,
             last_stash_cache: None,
             last_clean_stash: None,
@@ -528,6 +559,7 @@ impl OverlayEngine {
         screen_box: PixelBox,
         ocr: &dyn OcrProvider,
     ) -> FrameOutcome {
+        self.last_manual_stash_diag = None;
         self.process_frame_internal(raw_frame, screen_box, ocr, false, true)
     }
 
@@ -579,7 +611,8 @@ impl OverlayEngine {
                     && s.crop_left == view.crop_left
                     && s.theme == self.settings.theme
             });
-            let can_reuse_stash = self.last_stash_sig == Some(stash_sig)
+            let can_reuse_stash = !manual_scan
+                && self.last_stash_sig == Some(stash_sig)
                 && match &self.last_stash_cache {
                     None => true,
                     Some(c) => {
@@ -830,6 +863,50 @@ impl OverlayEngine {
                     // Dock cleanly in the unused stash top-right header (including folder offset_y!)
                     summary_anchor =
                         Some(PixelBox::new(562 + win.offset_x, 63 + win.offset_y, 286, 26));
+                }
+                if manual_scan {
+                    let diag_slots: Vec<StashSlotDiag> = slots
+                        .iter()
+                        .map(|s| {
+                            let unit_div = s
+                                .name
+                                .as_deref()
+                                .and_then(|n| self.price_book.find(n))
+                                .map(|p| p.divine);
+                            let total_div = unit_div
+                                .map(|u| u * s.stack_count.unwrap_or(1) as f64);
+                            StashSlotDiag {
+                                index: s.index,
+                                bounds: s.bounds,
+                                free: s.free,
+                                present: s.present,
+                                blue: s.blue,
+                                bright: s.bright,
+                                covered: s.covered,
+                                name: s.name.clone(),
+                                stack_count: s.stack_count,
+                                unit_div,
+                                total_div,
+                            }
+                        })
+                        .collect();
+                    let present_slots = diag_slots.iter().filter(|s| s.present).count();
+                    let identified_slots = diag_slots
+                        .iter()
+                        .filter(|s| s.present && s.name.is_some())
+                        .count();
+                    self.last_manual_stash_diag = Some(StashScanDiag {
+                        scanned_at: chrono::Utc::now().to_rfc3339(),
+                        kind: win.kind.clone(),
+                        mode: win.mode,
+                        anchor_score: win.anchor_score,
+                        offset_x: win.offset_x,
+                        offset_y: win.offset_y,
+                        present_slots,
+                        identified_slots,
+                        unidentified_present_slots: present_slots.saturating_sub(identified_slots),
+                        slots: diag_slots,
+                    });
                 }
                 self.last_stash_cache = Some(CachedStashRender {
                     window: win,

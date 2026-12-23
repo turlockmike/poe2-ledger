@@ -2890,7 +2890,42 @@ fn run_hud_worker(
                         }
                     }
                     if !unveil_drawn && trigger_scan {
-                    match engine.process_manual_scan(frame, win.client_box, &ocr) {
+                    let scan_outcome = engine.process_manual_scan(frame, win.client_box, &ocr);
+                    // Persist rolling per-tab PNG + per-slot JSON under diag/stash_scans/ on a
+                    // background thread (zero HUD latency, overwrites per tab -> max 13 files)
+                    // so missed slots or new league layouts can always be audited from exact pixels.
+                    if let Some(diag) = engine.last_manual_stash_diag.clone() {
+                        let scan_dir = state_dir.join("diag").join("stash_scans");
+                        let slug: String = diag
+                            .kind
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() {
+                                    c.to_ascii_lowercase()
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        let frame_clone = frame.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("poe2-stash-diag-save".into())
+                            .spawn(move || {
+                                if std::fs::create_dir_all(&scan_dir).is_ok() {
+                                    let _ = poe2_cv::imwrite_bgr_png(
+                                        scan_dir.join(format!("{slug}.png")),
+                                        &frame_clone,
+                                    );
+                                    if let Ok(js) = serde_json::to_string_pretty(&diag) {
+                                        let _ = std::fs::write(
+                                            scan_dir.join(format!("{slug}.json")),
+                                            js,
+                                        );
+                                    }
+                                }
+                            });
+                    }
+                    match scan_outcome {
                     FrameOutcome::Draw(scene) => {
                         if hud.is_none() {
                             let ready_to_create = hud_retry_after
