@@ -2240,11 +2240,11 @@ fn inv_09_solver_prices_from_lookup_updates_and_counts() {
 }
 
 // ============================================================================
-// INVARIANT 10: Real Clipboard Replay (Mike's Tricky Items)
+// INVARIANT 10: Real Clipboard Replay (Tricky PoE2 1.0 Items)
 // ============================================================================
 
 #[test]
-fn inv_10_real_clipboard_replay_mikes_tricky_items() {
+fn inv_10_real_clipboard_replay_tricky_items() {
     let white_skycrown = concat!(
         "Item Class: Helmets\n",
         "Rarity: Normal\n",
@@ -4048,7 +4048,7 @@ fn inv_16_currency_ilvl_caps_damnation_slicer_and_zero_cost_guard() {
         ACT_HIDE_S_1, ACT_HIDE_S_50,
     };
 
-    // 1. Exact live regression: Mike's i82 Two-Hand Sword (`Damnation Slicer`, Ornate Longsword)
+    // 1. Exact live regression: i82 Two-Hand Sword (`Damnation Slicer`, Ornate Longsword)
     //    MUST NEVER recommend `Crimson Iron` (max_ilvl 64), `Sanguar Resin` (max_ilvl 35),
     //    or `Gnawed Jawbone` (max_ilvl 64), and NO paid move may EVER report `cost_d <= 0.0`.
     let damnation_slicer = concat!(

@@ -4354,7 +4354,7 @@ mod tests {
         assert_eq!(ActiveTab::from_slug("settings"), Some(ActiveTab::Settings));
         assert_eq!(ActiveTab::from_slug("unknown"), None);
 
-        // Default 5 visible primary tabs in Mike's exact left-rail order
+        // Default 5 visible primary tabs in canonical left-rail order
         assert_eq!(
             visible_tabs(&[]),
             vec![

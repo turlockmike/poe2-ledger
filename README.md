@@ -59,15 +59,18 @@ poe2-ledger-cli state
 poe2-ledger-cli runs
 ```
 
-## Workspace Architecture
+## Workspace Architecture (8 Crates)
 
 | Crate | Role |
 |---|---|
 | `poe2-cv` | Pure-Rust 2D image ops, connected components, and `rustfft` 2D normalized cross-correlation |
-| `poe2-core` | Stash/panel vision, stack-digit OCR, tooltip occluder detection, pricing, state & map-run ledger |
-| `poe2-win` | Win32/WinRT integration: DirectComposition/Direct2D HUD, `CreateDIBSection` capture, WinRT OCR, hotkeys |
-| `poe2-ledger` | Standalone desktop app (GPUI Companion UI, System Tray, loopback HTTP API, HUD worker) |
-| `poe2-ledger-cli` | Offline analysis, HUD simulation, and ledger inspection CLI |
+| `poe2-core` | Stash/panel vision, stack-digit OCR, tooltip occluder detection, pricing, repricing, craft-stash auditing, and state/map-run ledger |
+| `poe2-win` | Win32/WinRT integration: DirectComposition/Direct2D HUD, `CreateDIBSection` capture, WinRT OCR, hotkeys, Windows Credential Manager, and isolated PoE sign-in |
+| `poe2-craft-sim` | Headless PoE2 1.0 crafting probability & simulation math (single-step odds/CI, `ilvl` sweetspots, absorbing Markov chains, Monte Carlo funnels) |
+| `poe2-craft-solver` | Headless PoE2 1.0 crafting solver: item parser, feature extractor, monotonic Histogram GBDT (`POE2TR02`) trainer/inference, Expectimax, and MDP policy iteration |
+| `poe2-merchant` | `#![forbid(unsafe_code)]` filesystem data models, atomic sidecars, Ange sales/history, and the 7-submodule `live_surface/` Live Trade2 Slot Surface engine across 19 slots |
+| `poe2-ledger` | Standalone desktop app (`poe2-crafting-bench.exe`): native GPUI Companion UI (`gpui_playbook.rs`, `gpui_primitives.rs`, Craft Lab, Craft Stash, Merchant), System Tray, loopback HTTP API, HUD worker |
+| `poe2-ledger-cli` | Scriptable CLI (`pcb.exe`) for offline crafting advice, legal-move inspection, live surface warming, stash/HUD simulation, and ledger inspection |
 
 ## Build, Test & Package (Windows x64)
 
@@ -99,7 +102,7 @@ Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SH
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the offline simulator workflow, regression-testing guidelines, and core engineering invariants.
+See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RUST_ARCHITECTURE.md](docs/RUST_ARCHITECTURE.md), and [docs/POE2_1_0_CRAFTING_MECHANICS.md](docs/POE2_1_0_CRAFTING_MECHANICS.md) for architecture, PoE2 1.0 crafting rules, offline simulator workflow, and core engineering invariants.
 
 ## License
 

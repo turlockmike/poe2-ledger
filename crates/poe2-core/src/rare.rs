@@ -541,7 +541,7 @@ pub struct CraftPriceMatch {
     pub features: ItemFeatures,
 }
 
-/// Compact exported live listing from `poe2-market-db/price_model.py export-comps`.
+/// Compact exported live Trade2 comp listing loaded from a local `market_comps.json`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MarketCompListing {
     pub slot: String,
@@ -1020,7 +1020,7 @@ fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &Mar
     match slot {
         "helmet" => {
             add(f.minion_lvl, c.minion_lvl, 1.0, 5.0);
-            // Parity with price_model.py: scraped helmet comps in market_comps.json may have es_q20 == 0
+            // Scraped helmet comps in market_comps.json may have es_q20 == 0; skip ES distance when missing
             if !(f.es_q20 > 0 && c.es_q20 == 0) {
                 add(f.es_q20, c.es_q20, 80.0, 2.5);
             }

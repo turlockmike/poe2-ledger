@@ -243,6 +243,64 @@ pub fn effective_undone_junk_ids(
         .collect()
 }
 
+/// Compact tile primary & optional secondary labels sized for the tile's grid footprint.
+///
+/// On `24×24` quad tabs (`grid_dim > 12`), any `w <= 1` column (`24px` wide, including `1×1`,
+/// `1×2`, `1×3`, and `1×4` tiles) cannot fit 4-character words like `JUNK` or `EXALT` without
+/// horizontal clipping, so we emit crisp 1–2 character glyphs (`×`, `★`/`+`, `$` or a <=2-char
+/// compact price like `2d`).
+pub fn craft_stash_tile_labels(
+    item: &CraftStashItem,
+    eff_verdict: CraftVerdict,
+    is_done: bool,
+    grid_dim: u32,
+    cpd: f64,
+) -> (String, Option<String>) {
+    if is_done {
+        return ("✓".to_string(), None);
+    }
+    let is_quad_narrow = grid_dim > 12 && item.w <= 1;
+    match eff_verdict {
+        CraftVerdict::Junk => (
+            if is_quad_narrow {
+                "×".to_string()
+            } else {
+                "JUNK".to_string()
+            },
+            None,
+        ),
+        CraftVerdict::Craft => {
+            let hi = item.net_gain_d >= 1.0;
+            let tag = if is_quad_narrow {
+                if hi { "★".to_string() } else { "+".to_string() }
+            } else if item.short_tag.is_empty() {
+                "CRAFT".to_string()
+            } else {
+                item.short_tag.clone()
+            };
+            let sub = if is_quad_narrow {
+                None
+            } else {
+                Some(format_compact_signed(item.net_gain_d, cpd))
+            };
+            (tag, sub)
+        }
+        CraftVerdict::Sell => {
+            let price = poe2_merchant::format_listable_price(item.as_is_d, cpd);
+            if is_quad_narrow {
+                let compact = if price.len() <= 2 {
+                    price
+                } else {
+                    "$".to_string()
+                };
+                (compact, None)
+            } else {
+                (price, Some("SELL".to_string()))
+            }
+        }
+    }
+}
+
 fn is_craft_filter_group(f: CraftStashSweepFilter) -> bool {
     matches!(
         f,
@@ -685,28 +743,13 @@ pub(crate) fn render_craft_stash_view(
         let (tile_x, tile_y, tile_w, tile_h) =
             it.tile_rect_in_canvas(GRID_CANVAS_PX, grid_dim, 1.5, 16.0);
 
-        let is_quad_1x1 = grid_dim > 12 && it.w <= 1 && it.h <= 1;
-        let (bg_col, bdr_col, accent_col, primary_lbl, sub_lbl) = if is_done {
-            (
-                rgba(0x1f2b1f77),
-                rgb(0x38573b),
-                DIM,
-                "✓".to_string(),
-                None,
-            )
+        let (primary_lbl, sub_lbl) =
+            craft_stash_tile_labels(it, eff_verdict, is_done, grid_dim, cpd);
+        let (bg_col, bdr_col, accent_col) = if is_done {
+            (rgba(0x1f2b1f77), rgb(0x38573b), DIM)
         } else {
             match eff_verdict {
-                CraftVerdict::Junk => (
-                    rgba(0xe848483c),
-                    rgb(RED_BRIGHT),
-                    RED_BRIGHT,
-                    if is_quad_1x1 {
-                        "×".to_string()
-                    } else {
-                        "JUNK".to_string()
-                    },
-                    None,
-                ),
+                CraftVerdict::Junk => (rgba(0xe848483c), rgb(RED_BRIGHT), RED_BRIGHT),
                 CraftVerdict::Craft => {
                     let hi = it.net_gain_d >= 1.0;
                     let col = if hi { GREEN } else { AMBER };
@@ -715,36 +758,9 @@ pub(crate) fn render_craft_stash_view(
                     } else {
                         rgba(0xf0c8502e)
                     };
-                    let tag = if is_quad_1x1 {
-                        if hi { "★".to_string() } else { "+".to_string() }
-                    } else if it.short_tag.is_empty() {
-                        "CRAFT".to_string()
-                    } else {
-                        it.short_tag.clone()
-                    };
-                    (
-                        bg,
-                        rgb(col),
-                        col,
-                        tag,
-                        if is_quad_1x1 {
-                            None
-                        } else {
-                            Some(format_compact_signed(it.net_gain_d, cpd))
-                        },
-                    )
+                    (bg, rgb(col), col)
                 }
-                CraftVerdict::Sell => (
-                    rgba(0x66b8ff28),
-                    rgb(BLUE),
-                    BLUE,
-                    poe2_merchant::format_listable_price(it.as_is_d, cpd),
-                    if is_quad_1x1 {
-                        None
-                    } else {
-                        Some("SELL".to_string())
-                    },
-                ),
+                CraftVerdict::Sell => (rgba(0x66b8ff28), rgb(BLUE), BLUE),
             }
         };
 
@@ -1182,6 +1198,8 @@ fn render_craft_stash_inspector(
     let mods = extract_mod_preview(&it.item_text);
 
     let mut card = poe_card()
+        .w_full()
+        .min_w_0()
         .p(px(16.0))
         .flex()
         .flex_col()
@@ -1283,6 +1301,7 @@ fn render_craft_stash_inspector(
                     div()
                         .w_full()
                         .min_w_0()
+                        .whitespace_normal()
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
@@ -1293,6 +1312,7 @@ fn render_craft_stash_inspector(
                         div()
                             .w_full()
                             .min_w_0()
+                            .whitespace_normal()
                             .text_size(px(12.0))
                             .text_color(rgb(MUTED))
                             .child(it.summary_line.clone()),
@@ -1680,5 +1700,59 @@ mod tests {
         assert_eq!(list[0].id, "b");
         sort_craft_stash_items(&mut list, CraftStashSort::Grid, &done);
         assert_eq!(list[0].id, "b");
+    }
+
+    #[test]
+    fn quad_grid_narrow_w1_tiles_use_compact_non_clipping_glyphs() {
+        let mut junk_tall = mk_item("j1", CraftVerdict::Junk, 0.05, 0.05);
+        junk_tall.w = 1;
+        junk_tall.h = 3;
+        assert_eq!(
+            craft_stash_tile_labels(&junk_tall, CraftVerdict::Junk, false, 24, 30.0),
+            ("×".to_string(), None)
+        );
+        assert_eq!(
+            craft_stash_tile_labels(&junk_tall, CraftVerdict::Junk, false, 12, 30.0),
+            ("JUNK".to_string(), None)
+        );
+
+        let mut craft_tall = mk_item("c1", CraftVerdict::Craft, 0.5, 1.0);
+        craft_tall.w = 1;
+        craft_tall.h = 2;
+        assert_eq!(
+            craft_stash_tile_labels(&craft_tall, CraftVerdict::Craft, false, 24, 30.0),
+            ("+".to_string(), None)
+        );
+        craft_tall.net_gain_d = 2.5;
+        assert_eq!(
+            craft_stash_tile_labels(&craft_tall, CraftVerdict::Craft, false, 24, 30.0),
+            ("★".to_string(), None)
+        );
+        // 2-wide quad tile has 48px width and keeps full tag + net gain
+        craft_tall.w = 2;
+        let (lbl2, sub2) =
+            craft_stash_tile_labels(&craft_tall, CraftVerdict::Craft, false, 24, 30.0);
+        assert_eq!(lbl2, "EXALT");
+        assert!(sub2.is_some());
+
+        // Narrow SELL tile keeps 2-char price (e.g. "2d") and falls back to "$" for wider strings
+        let mut sell_short = mk_item("s1", CraftVerdict::Sell, 2.0, 2.0);
+        sell_short.w = 1;
+        sell_short.h = 3;
+        assert_eq!(
+            craft_stash_tile_labels(&sell_short, CraftVerdict::Sell, false, 24, 30.0),
+            ("2d".to_string(), None)
+        );
+        let mut sell_long = mk_item("s2", CraftVerdict::Sell, 1.5, 1.5);
+        sell_long.w = 1;
+        sell_long.h = 3;
+        assert_eq!(
+            craft_stash_tile_labels(&sell_long, CraftVerdict::Sell, false, 24, 30.0),
+            ("$".to_string(), None)
+        );
+        assert_eq!(
+            craft_stash_tile_labels(&sell_long, CraftVerdict::Sell, true, 24, 30.0),
+            ("✓".to_string(), None)
+        );
     }
 }

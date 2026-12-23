@@ -2721,19 +2721,15 @@ mod tests {
             "unknown Essence family must return 0.0, NEVER silently price as Greater Essence of Haste!"
         );
 
-        // 5. All-54-slot property test when real poe2db_1_0.json is present via env or sibling repo
+        // 5. All-54-slot property test when real poe2db_1_0.json is present via POE2DB_PATH or local data/
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let poe2db_path = std::env::var("POE2DB_PATH")
             .ok()
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| {
-                [
-                    manifest_dir.join("../../data/poe2db_1_0.json"),
-                    manifest_dir.join("../../../poe2-market-db/poe2db_1_0.json"),
-                ]
-                .into_iter()
-                .find(|p| p.is_file())
+                let p = manifest_dir.join("../../data/poe2db_1_0.json");
+                p.is_file().then_some(p)
             });
         if let Some(path) = poe2db_path {
             let live_db = Poe2Db::load_from_file(&path).expect("load real poe2db_1_0.json");

@@ -9,3 +9,5 @@ release/
 __pycache__/
 target/
 dist/
+data/eval_trees_1_0.bin
+data/market_comps.json
