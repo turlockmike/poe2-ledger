@@ -6108,11 +6108,11 @@ fn wave_b2_sceptre_plus0_minion_ood_cap_body_eldra_sanity_and_upper_ood_guards()
             .map(|i| SurfaceListing {
                 id: format!("q{i}"),
                 base_type: "Primed Quiver".into(),
-                proj_skills: 2,
+                proj_skills: 1,
                 proj_es: 60.0 + (i as f64) * 5.0,
                 eff_res_score: 50.0 + (i as f64) * 5.0,
                 price_div: 1.5,
-                source_query: "qv_proj2".into(),
+                source_query: "qv_proj1".into(),
                 ..Default::default()
             })
             .collect(),
@@ -6120,9 +6120,9 @@ fn wave_b2_sceptre_plus0_minion_ood_cap_body_eldra_sanity_and_upper_ood_guards()
     let st_qv_god = CraftState::from_slice(&[
         pack_mod(0, FAM_BOW_PROJ_DMG, 1, 80, 50, 0),
         pack_mod(0, FAM_GOOD_LIFE, 1, 80, 110, 0),
-        pack_mod(1, FAM_PROJ_LVL, 1, 80, 2, 0),
-        pack_mod(1, FAM_ATK_SPEED, 1, 80, 18, 0),
-        pack_mod(1, FAM_CRIT_CHANCE, 1, 80, 45, 0),
+        pack_mod(1, FAM_PROJ_LVL, 1, 5, 1, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 80, 16, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 80, 38, 0),
     ]);
     assert!(
         val_qv
@@ -6795,4 +6795,294 @@ fn wave_g2_breach_ring_q60_amulet_catalyst_str_gloves_and_fetch_budget() {
     );
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(tmp.with_extension("lock"));
+}
+
+#[test]
+fn wave_h_quiver_1_0_queries_ulaman_parsing_and_no_1c_collapse() {
+    // 1. Authentic PoE2 1.0 Quiver query specs: NO +2 Proj queries, all <= 4 unauth filters
+    let qspecs = quiver_query_specs();
+    let tags: Vec<&str> = qspecs.iter().map(|s| s.tag).collect();
+    assert!(!tags.contains(&"qv_proj2"), "PoE2 1.0 Quivers cap at +1 Proj (no qv_proj2)");
+    assert!(!tags.contains(&"qv_proj2_life"), "PoE2 1.0 Quivers cap at +1 Proj (no qv_proj2_life)");
+    for want in ["qv_ulaman_bow", "qv_proj_spd_crit", "qv_high_dps", "qv_proj1", "qv_i82_base"] {
+        assert!(tags.contains(&want), "quiver_query_specs missing {want}");
+    }
+    for spec in &qspecs {
+        let n_filters: usize = spec.body["query"]["stats"]
+            .as_array()
+            .map(|groups| {
+                groups
+                    .iter()
+                    .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                    .sum()
+            })
+            .unwrap_or(0);
+        assert!(
+            n_filters <= 4,
+            "Quiver spec {} exceeds 4 unauth stat filters ({})",
+            spec.tag,
+            n_filters
+        );
+    }
+
+    // 2. Trade2 Quiver parsing extracts proj_speed, bow_dmg, crit_multi, flat_atk_dmg, and Ulaman coupling
+    let base_qv_json = serde_json::json!({
+        "id": "qv_no_ulaman",
+        "item": {
+            "name": "Gale Feather",
+            "baseType": "Visceral Quiver",
+            "ilvl": 82,
+            "corrupted": false,
+            "implicitMods": ["28% increased Critical Hit Chance for Attacks"],
+            "explicitMods": [
+                "Adds 16 to 28 Physical Damage to Attacks",
+                "Adds 2 to 55 Lightning damage to Attacks",
+                "41% increased Projectile Speed",
+                "15% increased Attack Speed",
+                "38% increased Critical Damage Bonus for Attack Damage"
+            ]
+        },
+        "listing": { "indexed": "2026-12-23T06:00:00Z", "price": { "amount": 8.0, "currency": "divine" } }
+    });
+    let ulaman_qv_json = serde_json::json!({
+        "id": "qv_with_ulaman",
+        "item": {
+            "name": "Gale Feather Ulaman",
+            "baseType": "Visceral Quiver",
+            "ilvl": 82,
+            "corrupted": false,
+            "implicitMods": ["28% increased Critical Hit Chance for Attacks"],
+            "explicitMods": [
+                "Adds 16 to 28 Physical Damage to Attacks",
+                "Adds 2 to 55 Lightning damage to Attacks",
+                "41% increased Projectile Speed",
+                "15% increased Attack Speed",
+                "38% increased Critical Damage Bonus for Attack Damage"
+            ],
+            "desecratedMods": [
+                "Increases and Reductions to Projectile Speed also apply to Damage with Bows"
+            ]
+        },
+        "listing": { "indexed": "2026-12-23T06:00:00Z", "price": { "amount": 18.0, "currency": "divine" } }
+    });
+    let sl_base = parse_trade2_surface_entry(&base_qv_json, 25.0, 250.0, "qv_proj_spd_crit")
+        .expect("parse base Deadeye Quiver");
+    let sl_ulaman = parse_trade2_surface_entry(&ulaman_qv_json, 25.0, 250.0, "qv_ulaman_bow")
+        .expect("parse Ulaman Deadeye Quiver");
+    assert_eq!(sl_base.proj_speed, 41.0);
+    assert_eq!(sl_base.atk_speed, 15.0);
+    assert_eq!(sl_base.crit_multi, 38.0);
+    assert!(!sl_base.has_ulaman_proj_to_bow);
+    assert!(sl_ulaman.has_ulaman_proj_to_bow);
+    assert!(
+        sl_ulaman.proj_es > sl_base.proj_es + 45.0,
+        "Ulaman coupling must add proj_speed into effective bow dmg: base={}, ulaman={}",
+        sl_base.proj_es,
+        sl_ulaman.proj_es
+    );
+
+    // 3. `08_quiver_deadeye_ulaman_100pct` MUST NEVER collapse to 1ex/1c against low-tier Quiver comps!
+    let junk_listings: Vec<SurfaceListing> = (0..8)
+        .map(|i| {
+            let entry = serde_json::json!({
+                "id": format!("junk_{i}"),
+                "item": {
+                    "name": format!("Junk Quiver {i}"),
+                    "baseType": "Visceral Quiver",
+                    "ilvl": 82,
+                    "corrupted": false,
+                    "explicitMods": [
+                        "14% increased Attack Speed",
+                        "24% increased Critical Hit Chance for Attacks",
+                        "+20 to Dexterity"
+                    ]
+                },
+                "listing": { "indexed": "2026-12-23T06:00:00Z", "price": { "amount": 1.0, "currency": "exalted" } }
+            });
+            parse_trade2_surface_entry(&entry, 25.0, 250.0, "qv_i82_base").expect("junk quiver")
+        })
+        .collect();
+    let val_junk_only = LiveSurfaceValuator::from_listings("Quiver", junk_listings.clone());
+
+    let item_08_text = "\
+Item Class: Quivers
+Rarity: Rare
+Gale Feather
+Visceral Quiver
+--------
+Requires: Level 65
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Critical }
+28(20-30)% increased Critical Hit Chance for Attacks (implicit)
+--------
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Damage, Physical, Attack }
+Adds 16(12-19) to 28(22-32) Physical Damage to Attacks
+{ Prefix Modifier \"Discharging\" (Tier: 1) — Damage, Elemental, Lightning, Attack }
+Adds 2(1-3) to 55(48-59) Lightning damage to Attacks
+{ Suffix Modifier \"of the Wind\" (Tier: 1) — Speed }
+41(38-42)% increased Projectile Speed
+{ Suffix Modifier \"of Renown\" (Tier: 1) — Attack, Speed }
+15(14-16)% increased Attack Speed
+{ Suffix Modifier \"of Destruction\" (Tier: 1) — Damage, Attack, Critical }
+38(35-39)% increased Critical Damage Bonus for Attack Damage";
+
+    let quiver_poe2db_json = r#"{
+        "Quiver": {
+            "prefix": [
+                {"family": "PhysicalDamage", "tags": ["damage", "physical", "attack"], "tiers": [{"ilvl": 75, "weight": 400, "str": "Adds (12-19) to (22-32) Physical Damage to Attacks", "name": "Flaring"}]},
+                {"family": "LightningDamage", "tags": ["damage", "elemental", "lightning", "attack"], "tiers": [{"ilvl": 65, "weight": 300, "str": "Adds (1-3) to (48-59) Lightning damage to Attacks", "name": "Discharging"}]},
+                {"family": "DamageWithWeaponTypeSkill", "tags": ["damage"], "tiers": [{"ilvl": 81, "weight": 500, "str": "(41-45)% increased Damage with Bow Skills", "name": "Fletcher's"}]}
+            ],
+            "suffix": [
+                {"family": "ProjectileSpeed", "tags": ["speed"], "tiers": [{"ilvl": 82, "weight": 500, "str": "(38-42)% increased Projectile Speed", "name": "of the Wind"}]},
+                {"family": "IncreasedAttackSpeed", "tags": ["attack", "speed"], "tiers": [{"ilvl": 60, "weight": 500, "str": "(14-16)% increased Attack Speed", "name": "of Renown"}]},
+                {"family": "CriticalStrikeMultiplier", "tags": ["damage", "attack", "critical"], "tiers": [{"ilvl": 74, "weight": 125, "str": "(35-39)% increased Critical Damage Bonus for Attack Damage", "name": "of Destruction"}]}
+            ],
+            "desecrated_prefix": [
+                {"ilvl": 65, "weight": 1, "lord": "Ulaman's", "tags": ["unveiled_mod", "ulaman_mod"], "str": "Increases and Reductions to Projectile Speed also apply to Damage with Bows", "family": "ProjectileDamage"},
+                {"ilvl": 65, "weight": 1, "lord": "Amanamu's", "tags": ["unveiled_mod", "amanamu_mod"], "str": "Projectiles deal (20-30)% increased Damage with Hits against Enemies within 2m", "family": "ProjectileDamage"},
+                {"ilvl": 65, "weight": 1, "lord": "Kurgal's", "tags": ["unveiled_mod", "kurgal_mod"], "str": "Projectiles deal (20-30)% increased Damage with Hits against Enemies further than 6m", "family": "ProjectileDamage"}
+            ],
+            "desecrated_suffix": []
+        }
+    }"#;
+    let poe2db = poe2_craft_solver::poe2db::Poe2Db::load_from_str(quiver_poe2db_json)
+        .expect("load inline Quiver poe2db");
+    let prices = poe2_craft_solver::solver::SolverPrices::empty(25.0, 250.0)
+        .with_price("Preserved Jawbone", 0.3)
+        .with_price("Omen of the Sovereign", 0.4)
+        .with_price("Omen of the Liege", 0.4)
+        .with_price("Omen of the Blackblooded", 1.5)
+        .with_price("Greater Exalted Orb", 0.6);
+    let mut engine = poe2_craft_solver::CraftSolverEngine::from_parts(None, poe2db, prices);
+    let parsed_08 = engine.parse_item(item_08_text).expect("parse #08 Quiver");
+    let (st_08, meta_08) = poe2_craft_solver::parser::state_from_parsed(&parsed_08);
+    assert!(
+        val_junk_only.eval_state_checked(&st_08, &meta_08).is_none(),
+        "5xT1 Deadeye Quiver MUST return None (clean OOD fallback) against 1ex junk Quivers — never 1c!"
+    );
+
+    // 4. With real endgame high-DPS + Ulaman Quiver comps alongside 1ex junk comps, #08 prices
+    // in multi-divine range and ranks `Omen of the Sovereign` (Ulaman) #1!
+    let mut mixed_comps = junk_listings;
+    for i in 0..5 {
+        let mut c = sl_base.clone();
+        c.id = format!("hi_base_{i}");
+        c.proj_es = sl_base.proj_es - 15.0 + (i as f64) * 8.0;
+        c.eff_res_score = sl_base.eff_res_score - 10.0 + (i as f64) * 6.0;
+        c.price_div = 6.0 + (i as f64) * 1.2;
+        mixed_comps.push(c);
+    }
+    for i in 0..5 {
+        let mut c = sl_ulaman.clone();
+        c.id = format!("hi_ulaman_{i}");
+        c.proj_es = sl_ulaman.proj_es - 15.0 + (i as f64) * 8.0;
+        c.eff_res_score = sl_ulaman.eff_res_score - 10.0 + (i as f64) * 6.0;
+        c.price_div = 16.0 + (i as f64) * 2.5;
+        mixed_comps.push(c);
+    }
+    let val_endgame = LiveSurfaceValuator::from_listings("Quiver", mixed_comps);
+    let st_08_ulaman = st_08.with_added(pack_mod(0, FAM_DESEC_CB, 1, 65, 1, FLG_DESEC));
+    let (_, v_before_ulaman) = val_endgame
+        .eval_state_checked(&st_08, &meta_08)
+        .expect("#08 Quiver should evaluate against endgame high-DPS comps");
+    let (_, v_after_ulaman) = val_endgame
+        .eval_state_checked(&st_08_ulaman, &meta_08)
+        .expect("#08 Quiver + Ulaman should evaluate against Ulaman comps");
+    assert!(
+        v_before_ulaman >= 5.0 && v_after_ulaman > v_before_ulaman + 5.0,
+        "Ulaman must cleanly lift #08 Quiver (before={v_before_ulaman:.2}d, after={v_after_ulaman:.2}d)"
+    );
+
+    let report = engine
+        .solve_item_with_valuator(item_08_text, 3, &val_endgame)
+        .expect("solve #08 Quiver");
+    assert!(
+        report.current_value_d >= 5.0,
+        "#08 Quiver must never collapse to 1c, got {:.2}d",
+        report.current_value_d
+    );
+    let top_move = report
+        .ranked_lines
+        .first()
+        .expect("ranked moves non-empty");
+    assert!(
+        top_move.action.contains("Omen of the Sovereign"),
+        "Expected Omen of the Sovereign (Ulaman) #1 on #08 Quiver, got #1: {} (EV {:.2}d, Cost {:.2}d)",
+        top_move.action,
+        top_move.ev_d,
+        top_move.cost_d
+    );
+}
+
+#[test]
+fn wave_h_str_gloves_attack_speed_differentiation() {
+    // Mirror the live `gstr_melee2_horror_2s` surface where cheapest comps have `atk_speed == 0`
+    // and AR spans 350..941: keeping T1 15% Attack Speed alongside +2 Melee + Horror MUST be
+    // strictly valued higher than removing T1 Attack Speed!
+    let mut comps = Vec::new();
+    for i in 0..8 {
+        let ar = 480.0 + (i as f64) * 65.0;
+        let life = if i % 2 == 0 { 140.0 } else { 40.0 };
+        let res = compute_str_gloves_suffix_score(life, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false);
+        comps.push(SurfaceListing {
+            id: format!("m2h_{i}"),
+            name: format!("Horror Mitts {i}"),
+            base_type: "Vaal Mitts".into(),
+            ilvl: 81,
+            sockets: 2,
+            has_horror: true,
+            crafted: true,
+            melee_skills: 2,
+            max_life: life,
+            atk_speed: 0.0,
+            proj_es: ar,
+            listed_es: ar,
+            listed_ar: ar,
+            eff_res_score: res,
+            price_div: 30.0 + (i as f64) * 4.0,
+            source_query: "gstr_melee2_horror_2s".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Gloves (STR)", comps);
+
+    // `10_gloves_str_melee2_horror_2s` (Vaal Mitts base_ar=179, T1 +180 AR, T1 96% AR, T1 +152 Life)
+    let meta_str = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 179,
+        base_es: 0,
+        base_ev: 0,
+        ilvl: 78,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_with_as = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 180, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 96, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 152, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 15, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let st_no_as = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 180, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 96, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 152, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, v_with_as) = val
+        .eval_state_checked(&st_with_as, &meta_str)
+        .expect("2S +2 Melee + Horror + T1 AS STR Gloves must stay on live surface");
+    let (_, v_no_as) = val
+        .eval_state_checked(&st_no_as, &meta_str)
+        .expect("2S +2 Melee + Horror + 0 AS STR Gloves must stay on live surface");
+    assert!(
+        v_with_as > v_no_as + 5.0,
+        "Keeping T1 15% Attack Speed ({v_with_as:.2}d) must strictly beat losing AS ({v_no_as:.2}d) on Gloves (STR)"
+    );
 }

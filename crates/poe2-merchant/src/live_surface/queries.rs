@@ -48,6 +48,11 @@ pub(crate) const STAT_ATTACK_LVL_EXP: &str = "explicit.stat_3035140377";
 pub(crate) const STAT_ATTACK_LVL_CRAFT: &str = "crafted.stat_3035140377";
 pub(crate) const STAT_PROJ_LVL_EXP: &str = "explicit.stat_1202301673";
 pub(crate) const STAT_PROJ_LVL_FRAC: &str = "fractured.stat_1202301673";
+pub(crate) const STAT_PROJ_SPEED_EXP: &str = "explicit.stat_3759663284";
+pub(crate) const STAT_BOW_SKILL_DMG_EXP: &str = "explicit.stat_1241625305";
+pub(crate) const STAT_ULAMAN_PROJ_BOW_DES: &str = "desecrated.stat_414821772";
+pub(crate) const STAT_ULAMAN_PROJ_BOW_EXP: &str = "explicit.stat_414821772";
+pub(crate) const STAT_ATK_CRIT_DMG_EXP: &str = "explicit.stat_3714003708";
 pub(crate) const STAT_GRENADE_DOUBLE_DES: &str = "desecrated.stat_538981065";
 pub(crate) const STAT_GRENADE_CD_DES: &str = "desecrated.stat_2250681686";
 pub(crate) const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
@@ -1118,21 +1123,28 @@ pub(crate) fn bow_query_specs() -> Vec<SurfaceQuerySpec> {
 }
 
 pub(crate) fn quiver_query_specs() -> Vec<SurfaceQuerySpec> {
+    // PoE2 1.0 Quivers cap at +1 Projectile Skills (no +2 tier exists in 1.0);
+    // endgame Deadeye Quivers scale via Ulaman (`Projectile Speed also applies to Damage with Bows`),
+    // Projectile Speed + Attack Crit Multi, Bow Skill Damage + Attack Speed, +1 Proj, and i82 bases.
     let qv = || SurfaceQueryBuilder::new("armour.quiver");
-    let proj2 = || {
+    let ulaman_bow = || {
         serde_json::json!({
             "type": "count", "value": { "min": 1 },
             "filters": [
-                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 2 } },
-                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 2 } }
+                { "id": STAT_ULAMAN_PROJ_BOW_DES },
+                { "id": STAT_ULAMAN_PROJ_BOW_EXP }
             ]
         })
     };
     vec![
-        qv().group(proj2()).build("qv_proj2", 25),
-        qv().group(proj2())
-            .stat_range(STAT_LIFE, Some(70), None)
-            .build("qv_proj2_life", 25),
+        qv().group(ulaman_bow()).build("qv_ulaman_bow", 25),
+        qv().stat_range(STAT_PROJ_SPEED_EXP, Some(30), None)
+            .stat_range(STAT_ATK_CRIT_DMG_EXP, Some(25), None)
+            .build("qv_proj_spd_crit", 25),
+        qv().stat_range(STAT_BOW_SKILL_DMG_EXP, Some(35), None)
+            .stat_range(STAT_ATK_SPEED_EXP, Some(11), None)
+            .stat_range(STAT_ATK_CRIT_DMG_EXP, Some(25), None)
+            .build("qv_high_dps", 25),
         qv().stat_range(STAT_PROJ_LVL_EXP, Some(1), Some(1))
             .build("qv_proj1", 20),
         qv().min_ilvl(82).unfractured().build("qv_i82_base", 20),

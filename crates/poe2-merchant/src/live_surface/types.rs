@@ -145,6 +145,19 @@ pub struct SurfaceListing {
     /// Parsed Critical Spell Damage Bonus (distinct from Spell Critical Hit Chance on Focus).
     #[serde(default)]
     pub spell_crit_damage: f64,
+    /// Parsed `#% increased Projectile Speed` (Quivers).
+    #[serde(default)]
+    pub proj_speed: f64,
+    /// Parsed `#% increased Damage with Bow Skills` / `Damage with Bows` (Quivers).
+    #[serde(default)]
+    pub bow_dmg: f64,
+    /// Parsed `#% increased Critical Damage Bonus` for Attacks (Quivers).
+    #[serde(default)]
+    pub crit_multi: f64,
+    /// True when a Quiver carries Ulaman's Desecrated Prefix
+    /// (`Increases and Reductions to Projectile Speed also apply to Damage with Bows`).
+    #[serde(default)]
+    pub has_ulaman_proj_to_bow: bool,
     /// Total explicit + crafted + desecrated + fractured affix count when known (`0` = unknown).
     #[serde(default)]
     pub affix_count: u8,
@@ -266,6 +279,18 @@ impl SurfaceListing {
             || low.contains("bonuses gained from right equipped ring")
             || low.contains("mage's legacy")
             || low.contains("purity of ")
+    }
+
+    /// True if this Quiver listing carries Ulaman's Desecrated Prefix
+    /// (`Increases and Reductions to Projectile Speed also apply to Damage with Bows`).
+    #[inline]
+    pub fn has_ulaman_quiver_mod(&self) -> bool {
+        self.has_ulaman_proj_to_bow
+            || self.source_query == "qv_ulaman_bow"
+            || self
+                .key_stats
+                .to_ascii_lowercase()
+                .contains("projectile speed also apply to damage with bows")
     }
 }
 

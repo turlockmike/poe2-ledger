@@ -299,10 +299,14 @@ pub fn parse_trade2_surface_entry(
     let mut atk_speed = 0.0f64;
     let mut es_recharge = 0.0f64;
     let mut crit_score = 0.0f64;
+    let mut crit_multi = 0.0f64;
     let mut spell_crit_chance = 0.0f64;
     let mut spell_crit_damage = 0.0f64;
     let mut more_spell_dmg = 0.0f64;
     let mut flat_atk_dmg = 0.0f64;
+    let mut proj_speed = 0.0f64;
+    let mut bow_dmg = 0.0f64;
+    let mut has_ulaman_proj_to_bow = is_quiver && source_query == "qv_ulaman_bow";
     let mut spirit = 0.0f64;
     let mut affix_count = 0u8;
 
@@ -551,12 +555,21 @@ pub fn parse_trade2_surface_entry(
                     more_spell_dmg += v * 0.7;
                     continue;
                 }
-                if is_quiver
-                    && (low.contains("increased damage with bow")
-                        || low.contains("increased projectile speed"))
-                {
-                    flat_atk_dmg += v;
-                    continue;
+                if is_quiver {
+                    if low.contains("projectile speed also apply to damage with bows") {
+                        has_ulaman_proj_to_bow = true;
+                        continue;
+                    }
+                    if low.contains("increased projectile speed")
+                        || low.contains("increased arrow speed")
+                    {
+                        proj_speed += v;
+                        continue;
+                    }
+                    if low.contains("increased damage with bow") {
+                        bow_dmg += v;
+                        continue;
+                    }
                 }
                 if (is_2h_sword || is_crossbow || is_bow || is_quarterstaff)
                     && low.contains("gain ")
@@ -638,10 +651,15 @@ pub fn parse_trade2_surface_entry(
                         crit_score += v;
                         continue;
                     }
+                    if low.contains("critical damage bonus")
+                        || low.contains("critical strike multiplier")
+                    {
+                        crit_multi += v;
+                        crit_score += v;
+                        continue;
+                    }
                     if low.contains("critical hit chance")
                         || low.contains("critical strike chance")
-                        || low.contains("critical damage bonus")
-                        || low.contains("critical strike multiplier")
                     {
                         crit_score += v;
                         continue;
@@ -749,6 +767,25 @@ pub fn parse_trade2_surface_entry(
                     int_attr += v;
                 } else if low.contains("increased rarity of items found") {
                     rarity += v;
+                } else if is_quiver
+                    && (low.contains("increased projectile speed")
+                        || low.contains("increased arrow speed"))
+                {
+                    proj_speed += v;
+                } else if is_quiver && low.contains("increased attack speed") {
+                    atk_speed += v;
+                } else if is_quiver && low.contains("increased damage with bow") {
+                    bow_dmg += v;
+                } else if is_quiver
+                    && low.contains("adds ")
+                    && low.contains("damage to attacks")
+                {
+                    flat_atk_dmg += v;
+                } else if low.contains("critical damage bonus")
+                    || low.contains("critical strike multiplier")
+                {
+                    crit_multi += v;
+                    crit_score += v;
                 } else if low.contains("critical hit chance") {
                     crit_score += v;
                 }
@@ -908,7 +945,17 @@ pub fn parse_trade2_surface_entry(
         let primary = more_spell_dmg + cast_speed * 2.0 + crit_score * 0.6;
         (listed_es.round(), primary.round())
     } else if is_quiver {
-        let primary = flat_atk_dmg + max_life * 0.5 + atk_speed * 3.0 + crit_score * 0.8;
+        let (primary, _) = compute_quiver_scores(
+            flat_atk_dmg,
+            bow_dmg,
+            proj_speed,
+            has_ulaman_proj_to_bow,
+            atk_speed,
+            crit_multi,
+            crit_score,
+            max_life,
+            int_attr,
+        );
         (listed_es.round(), primary.round())
     } else if is_jewel {
         let primary = pct_max_es * 3.0
@@ -1014,7 +1061,18 @@ pub fn parse_trade2_surface_entry(
     } else if is_wand {
         cast_speed * 2.2 + crit_score * 0.8 + more_spell_dmg * 0.7 + int_attr * 0.7
     } else if is_quiver {
-        atk_speed * 2.5 + crit_score * 1.0 + flat_atk_dmg * 0.8 + max_life * 0.4 + int_attr * 0.5
+        compute_quiver_scores(
+            flat_atk_dmg,
+            bow_dmg,
+            proj_speed,
+            has_ulaman_proj_to_bow,
+            atk_speed,
+            crit_multi,
+            crit_score,
+            max_life,
+            int_attr,
+        )
+        .1
     } else if is_jewel {
         pct_max_es * 2.0 + more_spell_dmg + cast_speed * 4.0 + atk_speed * 4.0 + crit_score * 1.5
     } else if is_focus {
@@ -1138,6 +1196,10 @@ pub fn parse_trade2_surface_entry(
         has_eldra_cull,
         spell_crit_chance,
         spell_crit_damage,
+        proj_speed,
+        bow_dmg,
+        crit_multi,
+        has_ulaman_proj_to_bow,
         affix_count,
     })
 }
@@ -1407,4 +1469,41 @@ pub(crate) fn compute_crossbow_suffix_score(
         + 0.40 * int_attr
         + 1.00 * grenade_score
         + 1.20 * extra_dmg
+}
+
+/// Shared primary/secondary DPS score for Quivers used identically in `parse.rs` and `slot_eval.rs`.
+///
+/// Couples `proj_speed` into `effective_bow_dmg` whenever Ulaman's Desecrated Prefix
+/// (`Increases and Reductions to Projectile Speed also apply to Damage with Bows`) is active.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_quiver_scores(
+    flat_atk_dmg: f64,
+    bow_dmg: f64,
+    proj_speed: f64,
+    has_ulaman_proj_to_bow: bool,
+    atk_speed: f64,
+    crit_multi: f64,
+    crit_score: f64,
+    max_life: f64,
+    int_attr: f64,
+) -> (f64, f64) {
+    let eff_bow_dmg = bow_dmg + if has_ulaman_proj_to_bow { proj_speed } else { 0.0 };
+    let crit_chance_only = (crit_score - crit_multi).max(0.0);
+    let primary = flat_atk_dmg * 1.40
+        + eff_bow_dmg * 1.25
+        + proj_speed * 0.90
+        + atk_speed * 3.50
+        + crit_multi * 1.40
+        + crit_chance_only * 0.70
+        + max_life * 0.35;
+    let secondary = atk_speed * 2.80
+        + crit_multi * 1.40
+        + crit_chance_only * 0.70
+        + proj_speed * 0.90
+        + eff_bow_dmg * 0.85
+        + flat_atk_dmg * 0.80
+        + max_life * 0.35
+        + int_attr * 0.40;
+    (primary, secondary)
 }

@@ -8,8 +8,9 @@ use crate::live_surface::compute_clean_base_floors_by_base;
 use crate::live_surface::parse::{
     compute_amulet_suffix_score, compute_belt_suffix_score, compute_body_suffix_score_with_eldra,
     compute_boots_suffix_score, compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
-    compute_gloves_suffix_score, compute_helmet_suffix_score, compute_ring_suffix_score,
-    compute_str_gloves_suffix_score, compute_two_hand_sword_suffix_score,
+    compute_gloves_suffix_score, compute_helmet_suffix_score, compute_quiver_scores,
+    compute_ring_suffix_score, compute_str_gloves_suffix_score,
+    compute_two_hand_sword_suffix_score,
 };
 use crate::live_surface::types::{
     LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SLOT_TWO_HAND_SWORD, StratumSummary,
@@ -132,9 +133,14 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) flat_es: f64,
     pub(crate) charm_slots: u8,
     pub(crate) cast_speed: f64,
+    pub(crate) atk_speed: f64,
     pub(crate) spell_crit_chance: f64,
     pub(crate) spell_crit_damage: f64,
     pub(crate) crit_score: f64,
+    pub(crate) crit_multi: f64,
+    pub(crate) proj_speed: f64,
+    pub(crate) bow_dmg: f64,
+    pub(crate) has_ulaman_proj_to_bow: bool,
     pub(crate) minion_score: f64,
     pub(crate) minion_crit_chance: f64,
     pub(crate) minion_crit_damage: f64,
@@ -949,7 +955,8 @@ impl LiveSurfaceValuator {
                         base_prices.push((l.price_div, age_w));
                     }
                     let key = StratumKey {
-                        proj_skills: l.proj_skills.min(2),
+                        proj_skills: l.proj_skills.min(1),
+                        has_grenade: l.has_ulaman_quiver_mod(),
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
@@ -1574,8 +1581,10 @@ impl LiveSurfaceValuator {
                     4.. => format!("{}S · +4+ Proj Bow", k.sockets.max(1)),
                     _ => format!("{}S · Pure DPS Bow", k.sockets.max(1)),
                 },
-                SLOT_QUIVER => match k.proj_skills {
-                    p if p > 0 => format!("+{p} Proj Quiver"),
+                SLOT_QUIVER => match (k.has_grenade, k.proj_skills) {
+                    (true, p) if p > 0 => format!("Ulaman +{p} Proj Quiver"),
+                    (true, _) => "Ulaman Quiver".into(),
+                    (false, p) if p > 0 => format!("+{p} Proj Quiver"),
                     _ => "0 Proj Quiver".into(),
                 },
                 SLOT_JEWEL => match k.base_tier {
@@ -1626,9 +1635,11 @@ impl LiveSurfaceValuator {
         let mut spell_crit_chance = 0.0f64;
         let mut spell_crit_damage = 0.0f64;
         let mut crit_score = 0.0f64;
+        let mut crit_multi = 0.0f64;
         let mut more_spell_dmg = 0.0f64;
         let mut flat_atk_dmg = 0.0f64;
         let mut bow_proj_dmg = 0.0f64;
+        let mut proj_speed = 0.0f64;
         let mut weapon_extra_dmg = 0.0f64;
         let mut spirit = 0.0f64;
         let mut max_life = 0.0f64;
@@ -1691,7 +1702,13 @@ impl LiveSurfaceValuator {
             let v = mod_val(m) as f64;
             let is_root_minion = i < root_minion_matched.len() && root_minion_matched[i];
             match f {
-                FAM_MS => ms = ms.max(mod_val(m).min(60) as u8),
+                FAM_MS => {
+                    if meta.slot_id == SLOT_QUIVER {
+                        proj_speed += v;
+                    } else {
+                        ms = ms.max(mod_val(m).min(60) as u8);
+                    }
+                }
                 FAM_MINION => {
                     minion_skills = minion_skills.max((mod_val(m).min(5) as u8).max(1));
                     if meta.slot_id == SLOT_RING && !is_root_minion {
@@ -1757,6 +1774,7 @@ impl LiveSurfaceValuator {
                         if meta.slot_id == SLOT_FOCUS {
                             spell_crit_damage += v;
                         }
+                        crit_multi += v;
                         crit_score += v;
                     }
                 }
@@ -1909,8 +1927,17 @@ impl LiveSurfaceValuator {
             rarity += meta.extra_bonus[12].max(0.0);
             cast_speed += meta.extra_bonus[7].max(0.0);
             crit_score += meta.extra_bonus[22].max(0.0) + meta.extra_bonus[23].max(0.0);
+            crit_multi += meta.extra_bonus[23].max(0.0);
             pct_max_es += meta.extra_bonus[0].max(0.0);
+            if meta.slot_id == SLOT_QUIVER {
+                proj_speed += meta.extra_bonus[6].max(0.0);
+                atk_speed += meta.extra_bonus[8].max(0.0);
+                flat_atk_dmg += meta.extra_bonus[20].max(0.0);
+                bow_proj_dmg += meta.extra_bonus[21].max(0.0);
+            }
         }
+        let has_ulaman_proj_to_bow =
+            meta.slot_id == SLOT_QUIVER && (has_cb || meta.extra_bonus[27] > 0.0);
 
         let proj_es = match meta.slot_id {
             SLOT_AMULET => spirit,
@@ -1945,7 +1972,18 @@ impl LiveSurfaceValuator {
             SLOT_BELT => max_life + flat_es * 1.4 + charm_slots * 40.0 + minion_score * 0.9,
             SLOT_WAND => more_spell_dmg + cast_speed * 2.0 + crit_score * 0.6,
             SLOT_QUIVER => {
-                flat_atk_dmg + bow_proj_dmg + max_life * 0.5 + atk_speed * 3.0 + crit_score * 0.8
+                compute_quiver_scores(
+                    flat_atk_dmg,
+                    bow_proj_dmg,
+                    proj_speed,
+                    has_ulaman_proj_to_bow,
+                    atk_speed,
+                    crit_multi,
+                    crit_score,
+                    max_life,
+                    int_attr,
+                )
+                .0
             }
             SLOT_JEWEL => {
                 pct_max_es * 3.0
@@ -2074,12 +2112,18 @@ impl LiveSurfaceValuator {
                 cast_speed * 2.2 + crit_score * 0.8 + more_spell_dmg * 0.7 + int_attr * 0.7
             }
             SLOT_QUIVER => {
-                atk_speed * 2.5
-                    + crit_score * 1.0
-                    + flat_atk_dmg * 0.8
-                    + bow_proj_dmg * 0.8
-                    + max_life * 0.4
-                    + int_attr * 0.5
+                compute_quiver_scores(
+                    flat_atk_dmg,
+                    bow_proj_dmg,
+                    proj_speed,
+                    has_ulaman_proj_to_bow,
+                    atk_speed,
+                    crit_multi,
+                    crit_score,
+                    max_life,
+                    int_attr,
+                )
+                .1
             }
             SLOT_JEWEL => {
                 pct_max_es * 2.0
@@ -2121,9 +2165,14 @@ impl LiveSurfaceValuator {
             flat_es,
             charm_slots: (charm_slots.round() as u8).min(6),
             cast_speed,
+            atk_speed,
             spell_crit_chance,
             spell_crit_damage,
             crit_score,
+            crit_multi,
+            proj_speed,
+            bow_dmg: bow_proj_dmg,
+            has_ulaman_proj_to_bow,
             minion_score,
             minion_crit_chance,
             minion_crit_damage,
@@ -2617,6 +2666,163 @@ impl LiveSurfaceValuator {
         (round_surface_div(q_fast), round_surface_div(q_fair))
     }
 
+    /// STR Gloves local kernel evaluation including `atk_speed` alongside projected Armour and
+    /// suffix score so keeping T1 Attack Speed (`15%`) alongside `+2 Melee` + `Horror` is
+    /// strictly valued above losing Attack Speed.
+    fn eval_in_str_gloves_stratum(
+        &self,
+        key: StratumKey,
+        proj_ar: f64,
+        eff_res: f64,
+        atk_speed: f64,
+    ) -> Option<(f64, f64)> {
+        let pts = self.strata.get(&key)?;
+        if pts.is_empty() {
+            return None;
+        }
+        let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&150.0);
+        if min_es_anchor > 100.0 && proj_ar < min_es_anchor * 0.72 {
+            return None;
+        }
+        let query_ar = proj_ar.max(min_es_anchor);
+        let pos = pts.partition_point(|p| p.proj_es < query_ar);
+        let half_band = (query_ar * 0.18).max(65.0);
+        let wide_band = (query_ar * 0.35).max(130.0);
+
+        let mut lo = pos;
+        while lo > 0 && query_ar - pts[lo - 1].proj_es <= half_band {
+            lo -= 1;
+        }
+        let mut hi = pos;
+        while hi < pts.len() && pts[hi].proj_es - query_ar <= half_band {
+            hi += 1;
+        }
+        if hi - lo < 4 {
+            while lo > 0 && query_ar - pts[lo - 1].proj_es <= wide_band {
+                lo -= 1;
+            }
+            while hi < pts.len() && pts[hi].proj_es - query_ar <= wide_band {
+                hi += 1;
+            }
+        }
+        if hi - lo < 4 {
+            lo = pos.saturating_sub(4);
+            hi = (lo + 8).min(pts.len());
+            if hi - lo < 8 {
+                lo = hi.saturating_sub(8);
+            }
+        }
+
+        let (win_lo, win_hi) = if hi - lo > 64 {
+            let rel_pos = pos.clamp(lo, hi);
+            let mut w_lo = rel_pos.saturating_sub(32).max(lo);
+            let w_hi = (w_lo + 64).min(hi);
+            if w_hi - w_lo < 64 {
+                w_lo = w_hi.saturating_sub(64).max(lo);
+            }
+            (w_lo, w_hi)
+        } else {
+            (lo, hi)
+        };
+        let slice = &pts[win_lo..win_hi];
+        let slice_min_ar = slice.first().map(|p| p.proj_es).unwrap_or(query_ar);
+        let slice_max_ar = slice.last().map(|p| p.proj_es).unwrap_or(query_ar);
+
+        let mut weighted = [(0.0f64, 0.0f64); 64];
+        let mut pts_ar = [0.0f64; 64];
+        let mut pts_res = [0.0f64; 64];
+        let mut pts_as = [0.0f64; 64];
+        let mut wn = 0usize;
+        let mut max_w = 0.0f64;
+        for p in slice.iter().take(64) {
+            let l_as = self.surface.listings[p.listing_idx].atk_speed;
+            let d_ar = (p.proj_es - query_ar) / 65.0;
+            let d_res = (p.eff_res - eff_res) / 34.0;
+            let d_as = (l_as - atk_speed) / 6.0;
+            let kernel_w = (-0.5 * (d_ar * d_ar + 1.05 * d_res * d_res + 0.90 * d_as * d_as))
+                .exp()
+                .max(1e-4);
+            let w = kernel_w * p.age_weight;
+            weighted[wn] = (p.price_div, w);
+            pts_ar[wn] = p.proj_es;
+            pts_res[wn] = p.eff_res;
+            pts_as[wn] = l_as;
+            if w > max_w {
+                max_w = w;
+            }
+            wn += 1;
+        }
+
+        let w_floor = max_w * 0.05;
+        let mut sum_w = 0.0f64;
+        let mut mean_ar = 0.0f64;
+        let mut mean_res = 0.0f64;
+        let mut mean_as = 0.0f64;
+        let mut active = [(0.0f64, 0.0f64); 64];
+        let mut an = 0usize;
+        for i in 0..wn {
+            let w = weighted[i].1;
+            if w >= w_floor {
+                sum_w += w;
+                mean_ar += w * pts_ar[i];
+                mean_res += w * pts_res[i];
+                mean_as += w * pts_as[i];
+                if an < active.len() {
+                    active[an] = weighted[i];
+                    an += 1;
+                }
+            }
+        }
+        if sum_w > 0.0 {
+            mean_ar /= sum_w;
+            mean_res /= sum_w;
+            mean_as /= sum_w;
+        }
+
+        let fair_q = slot_fair_quantile(self.slot_id);
+        let (mut q_fast, mut q_fair) = if an >= 2 {
+            robust_weighted_quantiles_cfg(&active[..an], false, fair_q)
+        } else {
+            robust_weighted_quantiles_cfg(&weighted[..wn], true, fair_q)
+        };
+
+        let slope = *self.stratum_es_slope.get(&key).unwrap_or(&0.006);
+        let d_ar = (query_ar - mean_ar).clamp(-80.0, 90.0);
+        let inside_slice = query_ar >= slice_min_ar && query_ar <= slice_max_ar;
+        let eff_slope = if inside_slice && d_ar < 0.0 {
+            slope * 0.35
+        } else {
+            slope
+        };
+        let ar_mult = (eff_slope * d_ar).exp().clamp(0.55, 1.85);
+
+        let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
+        let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
+        let res_mult = (r_slope * res_delta).exp().clamp(0.45, 2.20);
+
+        // Explicit monotonic Attack Speed premium on STR Gloves so keeping T1 AS (15%) alongside
+        // +2 Melee + Horror strictly beats losing AS even when the cheapest comps lack AS.
+        let as_slope = if key.melee_skills >= 2 { 0.015 } else { 0.008 };
+        let as_delta = (atk_speed - mean_as).clamp(-16.0, 20.0);
+        let as_mult = (as_slope * as_delta).exp().clamp(0.75, 1.45);
+
+        let low_ar_mult = if proj_ar < min_es_anchor && min_es_anchor > 1.0 {
+            let pow_decay = (proj_ar / min_es_anchor).clamp(0.20, 1.0).powf(2.0);
+            let slope_decay = (slope.max(0.006) * (proj_ar - min_es_anchor))
+                .exp()
+                .clamp(0.15, 1.0);
+            pow_decay.min(slope_decay)
+        } else {
+            1.0
+        };
+
+        let mult = ar_mult * res_mult * as_mult * low_ar_mult;
+        q_fast *= mult;
+        q_fair *= mult;
+
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
+    }
+
     fn eval_str_gloves_state_opt(
         &self,
         s: ExtractedStateStats,
@@ -2639,10 +2845,10 @@ impl LiveSurfaceValuator {
 
         let direct = mk(socks, m, s.has_horror);
         let direct_pair = if let Some(pts) = self.strata.get(&direct).filter(|v| v.len() >= 3) {
-            if is_upper_ood(pts, s.proj_es, s.eff_res, 140.0, 55.0) {
+            if is_upper_ood(pts, s.proj_es, s.eff_res, 350.0, 90.0) {
                 return None;
             }
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+            self.eval_in_str_gloves_stratum(direct, s.proj_es, s.eff_res, s.atk_speed)
         } else {
             None
         };
@@ -2653,24 +2859,26 @@ impl LiveSurfaceValuator {
             let alt_hor = mk(socks, 0, true);
             let alt_m = mk(socks, m, false);
             if let Some(pts) = self.strata.get(&alt_hor).filter(|v| v.len() >= 3) {
-                let mut base = self.eval_in_stratum(alt_hor, s.proj_es, s.eff_res)?;
+                let mut base =
+                    self.eval_in_str_gloves_stratum(alt_hor, s.proj_es, s.eff_res, s.atk_speed)?;
                 if m >= 2
                     && let Some(r) = self.empirical_stratum_ratio(mk(socks, 2, false), mk(socks, 0, false))
                 {
                     base.0 *= r;
                     base.1 *= r;
                 } else if m >= 2
-                    && let Some(m2_val) = self.eval_in_stratum(alt_m, s.proj_es, s.eff_res)
+                    && let Some(m2_val) =
+                        self.eval_in_str_gloves_stratum(alt_m, s.proj_es, s.eff_res, s.atk_speed)
                 {
                     base.0 = base.0.max(m2_val.0);
                     base.1 = base.1.max(m2_val.1);
                 }
-                if is_upper_ood(pts, s.proj_es, s.eff_res, 140.0, 55.0) {
+                if is_upper_ood(pts, s.proj_es, s.eff_res, 350.0, 90.0) {
                     return None;
                 }
                 Some(base)
             } else if let Some(r) = self.empirical_stratum_ratio(direct, alt_m) {
-                self.eval_in_stratum(alt_m, s.proj_es, s.eff_res)
+                self.eval_in_str_gloves_stratum(alt_m, s.proj_es, s.eff_res, s.atk_speed)
                     .map(|(f, v)| (f * r, v * r))
             } else {
                 None
@@ -2682,10 +2890,10 @@ impl LiveSurfaceValuator {
                 .empirical_stratum_ratio(direct, alt)
                 .or_else(|| self.empirical_stratum_ratio(mk(socks, 0, false), mk(alt_sk, 0, false)))
             {
-                self.eval_in_stratum(alt, s.proj_es, s.eff_res)
+                self.eval_in_str_gloves_stratum(alt, s.proj_es, s.eff_res, s.atk_speed)
                     .map(|(f, v)| (f * r, v * r))
             } else if m == 0 && self.strata.get(&mk(1, 0, false)).is_some_and(|v| v.len() >= 3) {
-                self.eval_in_stratum(mk(1, 0, false), s.proj_es, s.eff_res)
+                self.eval_in_str_gloves_stratum(mk(1, 0, false), s.proj_es, s.eff_res, s.atk_speed)
             } else {
                 None
             }
@@ -2702,7 +2910,12 @@ impl LiveSurfaceValuator {
 
         // Monotonicity floor: +2 Melee never drops below +0 Melee at same sockets & AR/suffixes.
         if m >= 2
-            && let Some((f0, m0)) = self.eval_in_stratum(mk(socks, 0, s.has_horror), s.proj_es, s.eff_res)
+            && let Some((f0, m0)) = self.eval_in_str_gloves_stratum(
+                mk(socks, 0, s.has_horror),
+                s.proj_es,
+                s.eff_res,
+                s.atk_speed,
+            )
             && q_fair < m0
         {
             q_fair = m0;
@@ -3654,18 +3867,38 @@ impl LiveSurfaceValuator {
     }
 
     fn eval_quiver_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
-        let p = s.proj_skills.min(2);
-        let mk = |pr: u8| StratumKey {
+        let p = s.proj_skills.min(1);
+        let mk = |pr: u8, ulaman: bool| StratumKey {
             proj_skills: pr,
+            has_grenade: ulaman,
             ..Default::default()
         };
-        let target_k = [mk(p), mk(0)]
-            .into_iter()
-            .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
-        if let Some(pts) = self.strata.get(&target_k)
-            && is_upper_ood(pts, s.proj_es, s.eff_res, 45.0, 40.0)
-        {
+        let target_k = if s.has_ulaman_proj_to_bow {
+            // Ulaman (`Projectile Speed also applies to Damage with Bows`) MUST match Ulaman
+            // comps; never collapse onto non-Ulaman junk Quivers!
+            [mk(p, true), mk(0, true)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
+        } else {
+            [mk(p, false), mk(0, false)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
+        };
+        let pts = self.strata.get(&target_k)?;
+        if is_upper_ood(pts, s.proj_es, s.eff_res, 35.0, 35.0) {
             return None;
+        }
+        // High-DPS endgame Deadeye Quiver guard: require >= 3 comparable high-DPS listings so a
+        // 5xT1 Quiver (e.g. T1 Phys + T1 Light + T1 Proj Speed + T1 AS + T1 Crit Multi) NEVER
+        // collapses onto 1ex junk Quivers — cleanly delegating to Quiver GBDT instead.
+        if s.proj_es >= 165.0 {
+            let local_hi = pts
+                .iter()
+                .filter(|pt| pt.proj_es >= s.proj_es - 55.0 && pt.eff_res >= s.eff_res - 50.0)
+                .count();
+            if local_hi < 3 {
+                return None;
+            }
         }
         self.eval_in_stratum(target_k, s.proj_es, s.eff_res)
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
@@ -4308,14 +4541,27 @@ impl LiveSurfaceValuator {
                     .unwrap_or_default()
             }
             SLOT_QUIVER => {
-                let mk = |p: u8| StratumKey {
-                    proj_skills: p,
+                let p = s.proj_skills.min(1);
+                let ul = s.has_ulaman_proj_to_bow;
+                let mk = |pr: u8, u: bool| StratumKey {
+                    proj_skills: pr,
+                    has_grenade: u,
                     ..Default::default()
                 };
-                [mk(s.proj_skills.min(2)), mk(2), mk(1), mk(0)]
-                    .into_iter()
-                    .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
-                    .unwrap_or_default()
+                if ul {
+                    match [mk(p, true), mk(0, true)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                    {
+                        Some(k) => k,
+                        None => return Vec::new(),
+                    }
+                } else {
+                    [mk(p, false), mk(1, false), mk(0, false)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                        .unwrap_or_default()
+                }
             }
             SLOT_JEWEL => {
                 let bt = jewel_base_tier_from_meta(meta);
@@ -4392,6 +4638,15 @@ impl LiveSurfaceValuator {
                     let d_life = (l.max_life - s.max_life) / 45.0;
                     let d_flat_es = (l.flat_es - s.flat_es) / 28.0;
                     dist += 0.7 * (d_ch * d_ch + d_life * d_life + d_flat_es * d_flat_es);
+                } else if self.is_str_gloves() {
+                    let d_as = (l.atk_speed - s.atk_speed) / 6.0;
+                    dist += 0.90 * d_as * d_as;
+                } else if self.slot_id == SLOT_QUIVER {
+                    let d_ps = (l.proj_speed - s.proj_speed) / 15.0;
+                    let d_as = (l.atk_speed - s.atk_speed) / 5.0;
+                    let d_cm = (l.crit_multi - s.crit_multi) / 12.0;
+                    let d_bw = (l.bow_dmg - s.bow_dmg) / 18.0;
+                    dist += 0.75 * (d_ps * d_ps + d_as * d_as + d_cm * d_cm + d_bw * d_bw);
                 }
                 Some((dist, l))
             })
