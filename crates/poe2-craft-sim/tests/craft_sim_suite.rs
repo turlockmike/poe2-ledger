@@ -851,25 +851,63 @@ fn test_wave2a_odds_aliases_pricing_bloodvial_and_desecrate_pools() {
         1e-9,
     );
 
-    // 5. Bloodvial slot legality (Focus rejected) & Belt Sevira legal at ilvl 65 (blocked at 64)
+    // 5. Bloodvial slot legality (PoE2 1.0.1: Focus/Shield/Buckler unlocked for Eldra, NOT Sevira;
+    //    Quiver/Sceptre still rejected; Belt Sevira legal at ilvl 65, blocked at 64)
     let mut req_focus_bv = OddsRequest::exalt(
         "Focus",
         82,
         AffixSide::Suffix,
-        vec!["IllegalBM".to_string()],
+        vec!["FocusEldraBM".to_string()],
     );
     req_focus_bv.mechanic = CraftMechanic::Bloodvial {
-        total_candidates: 1,
+        total_candidates: 4,
         matching_candidates: 1,
         min_item_ilvl: 65,
         sevira: false,
     };
     assert!(
-        poe2_craft_sim::odds::validate_odds_request(&db, &req_focus_bv).is_err(),
-        "Focus MUST be rejected by validate_odds_request for Bloodvials"
+        poe2_craft_sim::odds::validate_odds_request(&db, &req_focus_bv).is_ok(),
+        "PoE2 1.0.1 unlocked Bloodvial of Eldra on Focus"
     );
     let rep_focus_bv = compute_odds_with_prices(&db, &req_focus_bv, &prices);
-    approx_eq(rep_focus_bv.hit_prob, 0.0, 1e-12);
+    approx_eq(rep_focus_bv.hit_prob, 0.25, 1e-12);
+    approx_eq(
+        rep_focus_bv.attempt_cost_div,
+        prices.price_div("Bloodvial of Eldra").unwrap(),
+        1e-9,
+    );
+
+    let mut req_focus_sevira = req_focus_bv.clone();
+    req_focus_sevira.mechanic = CraftMechanic::Bloodvial {
+        total_candidates: 4,
+        matching_candidates: 1,
+        min_item_ilvl: 65,
+        sevira: true,
+    };
+    assert!(
+        poe2_craft_sim::odds::validate_odds_request(&db, &req_focus_sevira).is_err(),
+        "Bloodvial of Sevira MUST still be rejected on Focus"
+    );
+
+    let mut req_quiver_bv = OddsRequest::exalt(
+        "Quiver",
+        82,
+        AffixSide::Suffix,
+        vec!["IllegalBM".to_string()],
+    );
+    req_quiver_bv.mechanic = CraftMechanic::Bloodvial {
+        total_candidates: 1,
+        matching_candidates: 1,
+        min_item_ilvl: 65,
+        sevira: false,
+    };
+    let db_quiver = Poe2Db::load_from_str(r#"{"Quiver": {"prefix": [], "suffix": [], "bloodmark": []}}"#).unwrap();
+    assert!(
+        poe2_craft_sim::odds::validate_odds_request(&db_quiver, &req_quiver_bv).is_err(),
+        "Quiver MUST be rejected by validate_odds_request for Bloodvials"
+    );
+    let rep_quiver_bv = compute_odds_with_prices(&db_quiver, &req_quiver_bv, &prices);
+    approx_eq(rep_quiver_bv.hit_prob, 0.0, 1e-12);
 
     let mut req_belt_bv65 = OddsRequest::exalt(
         "Belt",

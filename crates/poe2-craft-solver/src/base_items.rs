@@ -345,6 +345,9 @@ pub fn item_class_for_meta(meta: &crate::state::ItemMeta) -> Option<&'static str
         if low == "dagger" {
             return Some("Daggers");
         }
+        if low == "trap" || low == "traps" {
+            return Some("Traps");
+        }
     }
     match meta.slot_id {
         SLOT_BODY => Some("Body Armours"),
@@ -608,5 +611,31 @@ mod tests {
             db.extract_canonical_base("Blazing Custom Bow of Mastery"),
             Some("Custom Bow")
         );
+    }
+
+    #[test]
+    fn poe2_1_0_1_enriched_amulets_and_runeforged_exquisite_vest() {
+        let crimson = lookup_base("Enriched Crimson Amulet")
+            .expect("Enriched Crimson Amulet must exist in base_items_1_0.json");
+        assert_eq!(crimson.item_class, "Amulets");
+        assert_eq!(
+            extract_canonical_base("Exceptional Enriched Crimson Amulet"),
+            Some("Enriched Crimson Amulet")
+        );
+
+        let bloodstone = lookup_base("Enriched Bloodstone Amulet")
+            .expect("Enriched Bloodstone Amulet must exist in base_items_1_0.json");
+        assert_eq!(bloodstone.item_class, "Amulets");
+        assert_eq!(
+            extract_canonical_base("Superior Enriched Bloodstone Amulet"),
+            Some("Enriched Bloodstone Amulet")
+        );
+
+        // PoE2 1.0.1: Runeforged Exquisite Vest grants 340 Evasion (was 187) and 0 ES (fixed ES bug).
+        let vest = lookup_base("Runeforged Exquisite Vest")
+            .expect("Runeforged Exquisite Vest must exist in base_items_1_0.json");
+        assert_eq!(vest.item_class, "Body Armours");
+        assert_eq!(vest.ev, 340.0);
+        assert_eq!(vest.es, 0.0);
     }
 }

@@ -392,7 +392,7 @@ impl SlotCapabilities {
         let is_claw = slot_key == Some("Claw");
         let is_axe_or_flail = matches!(
             slot_key,
-            Some("One-Hand Axe" | "Two-Hand Axe" | "Flail")
+            Some("One-Hand Axe" | "Two-Hand Axe" | "Flail" | "Trap")
         );
         let is_2h_martial = matches!(
             slot_key,
@@ -560,14 +560,14 @@ impl SlotCapabilities {
                     (4.0 / 8.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
                 ],
             )
-        } else if matches!(
-            slot_id,
-            SLOT_SCEPTRE | SLOT_FOCUS | SLOT_SHIELD | SLOT_QUIVER | SLOT_JEWEL
-        ) || is_claw
+        } else if matches!(slot_id, SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL)
+            || is_claw
             || is_axe_or_flail
         {
             (0, 0, Vec::new())
-        } else if matches!(slot_id, SLOT_HELMET | SLOT_GLOVES) {
+        } else if matches!(slot_id, SLOT_HELMET | SLOT_GLOVES | SLOT_FOCUS | SLOT_SHIELD) {
+            // PoE2 1.0.1 unlocked Bloodvial of Eldra on Focus, Shield, and Buckler (ilvl >= 65).
+            // Conservative FAM_ELDRA_DECOMP fallback avoids phantom EV spikes until synced poe2db tables load.
             (
                 3,
                 65,
@@ -6981,10 +6981,30 @@ pub fn compute_legal_moves(
                 );
             }
             if pools.caps.bloodmark_count == 0 {
-                push_reason(
-                    "Bloodvials",
-                    format!("No Bloodmark pool exists for slot {}", parsed.slot_key),
-                );
+                if matches!(meta.slot_id, SLOT_FOCUS | SLOT_SHIELD) {
+                    if meta.ilvl < 65 {
+                        push_reason(
+                            "Bloodvials",
+                            format!(
+                                "Item Level {} < required Bloodmark min ilvl 65",
+                                meta.ilvl
+                            ),
+                        );
+                    } else {
+                        push_reason(
+                            "Bloodvials",
+                            format!(
+                                "Bloodvial of Eldra is legal on {} (PoE2 1.0.1, ilvl >= 65), but the loaded poe2db_1_0.json has no synced Bloodmark mod pool for this slot yet — re-sync poe2db to evaluate EV",
+                                parsed.slot_key
+                            ),
+                        );
+                    }
+                } else {
+                    push_reason(
+                        "Bloodvials",
+                        format!("No Bloodmark pool exists for slot {}", parsed.slot_key),
+                    );
+                }
             } else if meta.ilvl < pools.caps.bloodmark_min_ilvl {
                 push_reason(
                     "Bloodvials",
@@ -8905,14 +8925,33 @@ Corrupted Blood cannot be inflicted on you\n";
             );
         }
 
-        // 2. Bloodvial slot accuracy: Eldra Armour-only (NOT Focus/Shield/Belt); Komaki NOT Quiver/Sceptre;
-        //    Amulet supports BOTH Rithva (target_idx >= 0, !grade_perfect) AND Sevira (grade_perfect = true).
-        for &no_bm_slot in &[SLOT_FOCUS, SLOT_SHIELD, SLOT_QUIVER, SLOT_SCEPTRE, SLOT_JEWEL] {
+        // 2. Bloodvial slot accuracy (PoE2 1.0.1):
+        //    Eldra = Armour + Focus/Shield/Buckler (ilvl >= 65, NOT Belt/Ring/Amulet/Weapon/Quiver);
+        //    Komaki NOT Quiver/Sceptre; Amulet supports BOTH Rithva (!grade_perfect) AND Sevira (grade_perfect = true).
+        for &no_bm_slot in &[SLOT_QUIVER, SLOT_SCEPTRE, SLOT_JEWEL] {
             let meta = ItemMeta { slot_id: no_bm_slot, ilvl: 82, ..boots_i82_meta() };
             legal_actions(&base_rare, &meta, &pr, &mut acts);
             assert!(
                 !acts.iter().any(|a| a.kind == ACT_ELDRA),
                 "Bloodvials must be blocked on slot_id={no_bm_slot}"
+            );
+        }
+        for &offhand_eldra_slot in &[SLOT_FOCUS, SLOT_SHIELD] {
+            let meta64 = ItemMeta { slot_id: offhand_eldra_slot, ilvl: 64, ..boots_i82_meta() };
+            legal_actions(&base_rare, &meta64, &pr, &mut acts);
+            assert!(
+                !acts.iter().any(|a| a.kind == ACT_ELDRA),
+                "Bloodvial of Eldra must be blocked at ilvl 64 on slot_id={offhand_eldra_slot}"
+            );
+            let meta65 = ItemMeta { slot_id: offhand_eldra_slot, ilvl: 65, ..boots_i82_meta() };
+            legal_actions(&base_rare, &meta65, &pr, &mut acts);
+            assert!(
+                acts.iter().any(|a| a.kind == ACT_ELDRA && !a.grade_perfect),
+                "PoE2 1.0.1 unlocked Bloodvial of Eldra at ilvl 65+ on slot_id={offhand_eldra_slot}"
+            );
+            assert!(
+                !acts.iter().any(|a| a.kind == ACT_ELDRA && a.grade_perfect),
+                "Bloodvial of Sevira must NOT be offered on Focus/Shield slot_id={offhand_eldra_slot}"
             );
         }
         let amu_meta = ItemMeta { slot_id: SLOT_AMULET, ilvl: 82, ..boots_i82_meta() };

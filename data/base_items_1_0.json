@@ -1,9 +1,9 @@
 {
   "_meta": {
     "game": "Path of Exile 2",
-    "patch": "1.0",
-    "source": "PoE2 1.0 canonical equipable base item stats (Q0)",
-    "count": 1809
+    "patch": "1.0.1",
+    "source": "PoE2 1.0.1 canonical equipable base item stats (Q0)",
+    "count": 1811
   },
   "items": {
     "Aberrant Sledge":{"item_class":"Two Hand Maces","phys_min":68,"phys_max":141,"aps":1.2,"crit":5.0},
@@ -314,6 +314,8 @@
     "Engraved Helm":{"item_class":"Helmets","ev":122,"ar":136},
     "Engraved Knife":{"item_class":"Daggers","phys_min":8,"phys_max":33,"aps":1.6,"crit":15.0},
     "Enlightened Robe":{"item_class":"Body Armours","es":138},
+    "Enriched Bloodstone Amulet":{"item_class":"Amulets"},
+    "Enriched Crimson Amulet":{"item_class":"Amulets"},
     "Esoteric Crossbow":{"item_class":"Crossbows","phys_min":29,"phys_max":87,"aps":1.45,"crit":5.0},
     "Evangelist Garb":{"item_class":"Body Armours","es":63,"ev":197},
     "Execratus Hammer":{"item_class":"One Hand Maces","phys_min":41,"phys_max":62,"aps":1.45,"crit":5.0},
@@ -900,7 +902,7 @@
     "Runeforged Engraved Focus":{"item_class":"Foci","es":22},
     "Runeforged Enlightened Robe":{"item_class":"Body Armours","es":62},
     "Runeforged Explorer Armour":{"item_class":"Body Armours","ev":132,"ar":149},
-    "Runeforged Exquisite Vest":{"item_class":"Body Armours","es":58,"ev":187},
+    "Runeforged Exquisite Vest":{"item_class":"Body Armours","ev":340},
     "Runeforged Face Mask":{"item_class":"Helmets","es":16,"ev":32},
     "Runeforged Faithful Leggings":{"item_class":"Boots","es":35,"ar":126},
     "Runeforged Falconer's Jacket":{"item_class":"Body Armours","es":57,"ev":186},

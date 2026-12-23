@@ -192,7 +192,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "Bow" => "bow",
         "Crossbow" => "crossbow",
         "One-Hand Sword" | "Two-Hand Sword" | "One-Hand Axe" | "Two-Hand Axe" | "Dagger"
-        | "Claw" => "sword",
+        | "Claw" | "Trap" | "Traps" => "sword",
         "Spear" => "spear",
         "Quarterstaff" | "Talisman" => "quarterstaff",
         "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
@@ -239,6 +239,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 || low.contains("axe")
                 || low.contains("dagger")
                 || low.contains("claw")
+                || low.contains("trap")
             {
                 "sword"
             } else if low.contains("jewel") {
@@ -358,6 +359,7 @@ pub const CANONICAL_SLOT_KEYS: &[&str] = &[
     "Talisman",
     "Targe",
     "Tower Shield",
+    "Trap",
     "Two-Hand Axe",
     "Two-Hand Mace",
     "Two-Hand Sword",

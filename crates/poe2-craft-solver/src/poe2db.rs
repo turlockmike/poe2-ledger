@@ -1605,16 +1605,15 @@ impl Poe2Db {
             *dst = list;
         }
 
-        // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0 slot pools:
-        //    Eldra = Helmet/Body/Gloves/Boots ONLY; Komaki = Weapons excl. Sceptre/Quiver/Axe/Claw/Flail;
+        // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0.1 slot pools:
+        //    Eldra = Armour (Helmet/Body/Gloves/Boots) + Focus / Shield (Tower/Crest/Targe) / Buckler;
+        //    Komaki = Weapons excl. Sceptre/Quiver/Axe/Claw/Flail/Trap;
         //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
-        let bloodmark_allowed = !matches!(
-            slot_id,
-            SLOT_FOCUS | SLOT_SHIELD | SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL
-        ) && !matches!(
-            slot_key,
-            "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail"
-        );
+        let bloodmark_allowed = !matches!(slot_id, SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL)
+            && !matches!(
+                slot_key,
+                "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap"
+            );
         if bloodmark_allowed && !slot.bloodmark.is_empty() {
             let build_bm_outcomes = |entries: &[&BloodmarkMod], min_floor: u8| -> (u8, u8, Vec<(f64, u64)>) {
                 if entries.is_empty() {
@@ -2407,5 +2406,62 @@ mod wave4a_poe2db_tests {
         assert!((p_decomp - 0.50).abs() < 1e-6, "2/4 Body Grants Skill must demote to DECOMP, got {p_decomp}");
         assert!((p_cb - 0.25).abs() < 1e-6, "1/4 Corrupted Blood must be FAM_DESEC_CB, got {p_cb}");
         assert!((p_life_es - 0.25).abs() < 1e-6, "1/4 Life as Extra ES must be FAM_ELDRA_S, got {p_life_es}");
+    }
+
+    #[test]
+    fn poe2_1_0_1_eldra_bloodmark_unlocked_on_focus_shield_and_buckler() {
+        let json = r#"{
+            "Focus": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "FocusBM1", "str": "+(20—25)% to Chaos Resistance"},
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "FocusBM2", "str": "10% increased Light Radius"}
+                ]
+            },
+            "Tower Shield": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "ShieldBM1", "str": "Corrupted Blood cannot be inflicted on you"}
+                ]
+            },
+            "Crest Shield": {
+                "bloodmark": []
+            },
+            "Buckler": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "BucklerBM1", "str": "+(36—40)% to Fire Resistance"}
+                ]
+            },
+            "Sceptre": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "ShouldBeIgnored", "str": "10% increased Light Radius"}
+                ]
+            },
+            "Quiver": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "ShouldBeIgnored", "str": "10% increased Light Radius"}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load 1.0.1 offhand bloodmark fixture");
+
+        let focus_caps = db.build_slot_capabilities("Focus");
+        assert_eq!(focus_caps.bloodmark_count, 2);
+        assert_eq!(focus_caps.bloodmark_min_ilvl, 65);
+        assert_eq!(focus_caps.bloodmark_outcomes.len(), 2);
+
+        let shield_caps = db.build_slot_capabilities("Tower Shield");
+        assert_eq!(shield_caps.bloodmark_count, 1);
+        assert_eq!(mod_fam(shield_caps.bloodmark_outcomes[0].1), FAM_DESEC_CB);
+
+        let buckler_caps = db.build_slot_capabilities("Buckler");
+        assert_eq!(buckler_caps.bloodmark_count, 1);
+
+        // Pre-sync empty bloodmark table stays safely at count=0 without fabricating EV
+        let crest_caps = db.build_slot_capabilities("Crest Shield");
+        assert_eq!(crest_caps.bloodmark_count, 0);
+        assert!(crest_caps.bloodmark_outcomes.is_empty());
+
+        // Sceptre & Quiver remain blocked from Bloodvials
+        assert_eq!(db.build_slot_capabilities("Sceptre").bloodmark_count, 0);
+        assert_eq!(db.build_slot_capabilities("Quiver").bloodmark_count, 0);
     }
 }

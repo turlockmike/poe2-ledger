@@ -1542,6 +1542,8 @@ pub mod win {
                 "Bloodvial of Rithva",
                 "Bloodvial of Sevira",
                 "Bloodvial of Komaki",
+                "Essence of the Sanguar",
+                "Bloodbound Essence",
             ];
             for &name in COMMON_ICONS {
                 let _ = unsafe { self.resolve_icon_bitmap(name) };

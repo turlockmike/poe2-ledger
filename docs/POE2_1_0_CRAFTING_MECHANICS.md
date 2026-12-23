@@ -83,7 +83,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 
 | Bloodvial | Eligible Slots | Ineligible Traps | Notable Chase Outcomes |
 |---|---|---|---|
-| **`Bloodvial of Eldra`** | **Armour ONLY** (`Helmet`, `Body Armour`, `Gloves`, `Boots`) | **NOT** Belt, Focus, or Shield | Boots: `Cannot be Frozen`; Gloves: `Critical Strikes have Culling Strike`; Body: `Corrupted Blood` immunity, `% max Life as Extra ES`. |
+| **`Bloodvial of Eldra`** | **Armour + Offhands** (`Helmet`, `Body Armour`, `Gloves`, `Boots`, **`Focus`, `Shield`, `Buckler`** — offhands added in `1.0.1`) | **NOT** Belt, Ring, Amulet, Weapon, or Quiver | Boots: `Cannot be Frozen`; Gloves: `Critical Strikes have Culling Strike`; Body: `Corrupted Blood` immunity, `% max Life as Extra ES`; Focus/Shield/Buckler: `1.0.1` Eldra pool. |
 | **`Bloodvial of Rithva`** | **`Rings` & `Amulets`** (`conquerors_maraketh_mod`) | Not Belts or Armour | Ring: `(5–10)% increased Reservation Efficiency of Skills`. |
 | **`Bloodvial of Sevira`** | **`Belts` & `Amulets`** (`conquerors_vampire_mod`; drop level 75, mod `ilvl 65`) | Not Rings or Armour | Belt: `+1 Charm Slot`, `Purity`, `(15–20)% increased bonuses gained from left/right Equipped Ring`, `Legacy of Mage's Legacy`. |
 | **`Bloodvial of Komaki`** | **Weapons ONLY** | **0 mods** on `Sceptre`, `Quiver`, `Axe`, `Claw`, `Flail` | 2H Sword / Melee: `Strikes deal Splash Damage`, `Sand Disks are Vampiric`. |
@@ -96,7 +96,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 ## 4. Omens, Abyssal Lords, Fracturing, Void Flux & Finishers
 
 1. **Abyssal Lord Omens — Strictly Weapons, Quivers & Jewellery ONLY:**
-   - **`Omen of the Sovereign` (Ulaman)**, **`Omen of the Liege` (Amanamu)**, and **`Omen of the Blackblooded` (Kurgal)** apply **strictly to Weapons, Quivers, and Jewellery**. They are **never legal** on Armour, Focus, or Shield.
+   - **`Omen of the Sovereign` (Ulaman)**, **`Omen of the Liege` (Amanamu)**, and **`Omen of the Blackblooded` (Kurgal)** apply **strictly to Weapons (including Swords, Traps, and Daggers — fixed in `1.0.1`), Quivers, and Jewellery**. They are **never legal** on Armour, Focus, Shield, or Buckler.
    - Bone matching: **Armour / Focus** -> `Rib`; **Belts / Jewellery** -> `Collarbone`; **Weapons / Quivers** -> `Jawbone`; **Jewels** -> `Preserved Cranium`.
    - High-impact 1.0 deterministic/narrow snipes:
      - `Quiver Prefix + Omen of the Sovereign (Ulaman)` = **`100%` (`1/1`)** `Projectile Speed also applies to Damage with Bows`.
@@ -139,6 +139,43 @@ Before recommending any PoE2 1.0 craft, recipe, or crafting step — or shipping
    - (a) `Omen of Whittling` if the bad Desecrated mod has strictly the lowest `ilvl`,
    - (b) Forgemark / Bloodvial veil-reset if the item is unfractured, and
    - (c) Double-Fracture Essence-Desecrate Cycle if `max_side - 1` mods are fractured on that side.
-8. **PoE2 1.0 Legality Trap Check:** Reject `Omen of Homogenising`, `Recombinator`, `Greater Essence` on Rares, Abyssal Lord Omens on Armour/Focus/Shield, Bloodvials on ineligible slots (`Eldra` != Belt/Focus/Shield, `Komaki` != Sceptre/Quiver), and `Fracturing Orb` with `< 4` non-desecrated explicit mods.
+8. **PoE2 1.0.1 Legality Trap Check:** Reject `Omen of Homogenising`, `Recombinator`, `Greater Essence` on Rares, Abyssal Lord Omens on Armour/Focus/Shield/Buckler, Bloodvials on ineligible slots (`Eldra` != Belt/Jewellery/Weapon/Quiver — `Focus`/`Shield`/`Buckler` unlocked in `1.0.1`; `Komaki` != Sceptre/Quiver/Axe/Claw/Flail), and `Fracturing Orb` with `< 4` non-desecrated explicit mods.
 9. **Empirical Solver Cross-Check (`pcb.exe advise` & `legal-moves`):** Run offline `pcb.exe advise --no-warm --no-log` and inspect `#1` plus `#2–#4` alternatives and `warnings`; flag any `Unmodeled T1/T2` or stale live surface before trusting raw EV.
 10. **Finish & Net-Cost Audit:** Account for `Q20`, `Masterwork Rune` arbitrage, `Astrid's Creativity` socket tradeoff, `Void Flux` (Ele -> Chaos Res), and Divine Orb roll EV before quoting final net profit.
+
+---
+
+## 6. PoE2 `1.0.1` Patch Updates (2026-12-23)
+
+Verified changes from the official Path of Exile 2 **`1.0.1`** patch notes affecting crafting, bases, and vision templates:
+
+1. **Forgemarks, Bloodvials & Abyssal Lord Omens:**
+   - **`Bloodvial of Eldra` Unlocked on `Shield`, `Focus`, and `Buckler`:** `Tower Shield`, `Crest Shield`, `Targe`, `Focus`, and `Buckler` (`ilvl >= 65`, Suffix only, `Fractured: No`) are now eligible for `Bloodvial of Eldra`. Still blocked on `Belt`, `Ring`, `Amulet`, `Weapon`, and `Quiver`. Re-sync `poe2db_1_0.json` once `1.0.1` data deploys to populate exact offhand Eldra modifier tables (when `bloodmark` is empty on a pre-sync JSON, the solver safely suppresses EV simulation rather than fabricating outcomes).
+   - **`Bloodvial of Komaki` Sceptre Reforging Fix:** Fixed a bug where Sceptres bearing `"Bloodmarked by Komaki"` could not be Reforged at the Reforging Bench.
+   - **Abyssal Lord Omens (`Omen of the Blackblooded`, `Omen of the Sovereign`, `Omen of the Liege`) on Swords, Traps & Daggers:** Fixed a bug preventing these three Omens from working on **Swords**, **Traps**, and **Daggers**. They remain strictly **Weapons, Quivers & Jewellery ONLY** (never legal on Armour, Focus, Shield, or Buckler).
+   - **Runeforging Skill-Granting Mod Fix:** Fixed a bug where Runeforging an item with a skill-granting modifier removed that skill.
+2. **New `1.0.1` Crafting Currencies, Bases & Core Mod Pool Changes:**
+   - **New Sanguar-Exclusive Essences:** `Essence of the Sanguar` and `Bloodbound Essence` (priced under `poe.ninja` `Essences`).
+   - **New Socketable:** `Bat Idol` (Hunting Grounds reward, priced under `poe.ninja` `Idols`).
+   - **New Amulet Bases:** `Enriched Crimson Amulet` and `Enriched Bloodstone Amulet`.
+   - **`Runeforged Exquisite Vest` Fix:** Now grants **`340` Evasion** (up from `187`) and **`0` Energy Shield** (fixed bug where `Exquisite Vest` gained Energy Shield when Runeforging).
+   - **Sceptre Core Pool:** Enabled two `Puppet Master` modifiers in the core Sceptre modifier pool.
+3. **Jewellery `1.0.1` Modifier Range Buffs & Weight Shifts** *(existing items update via Divine Orb; re-sync `poe2db_1_0.json` once `1.0.1` deploys)*:
+   - **Ring `% increased Fire / Cold / Lightning / Chaos Damage`:**
+     - `T4` (`Searing` / `Bitter` / `Charged` / `Impure`): **`12–14%`** *(was `8–12%`)*
+     - `T3` (`Sizzling` / `Biting` / `Hissing` / `Tainted`): **`15–18%`** *(was `13–17%`)*
+     - `T2` (`Blistering` / `Alpine` / `Bolting` / `Clouded`): **`19–23%`** *(was `18–22%`)*
+     - `T1` (`Cauterising` / `Snowy` / `Coursing` / `Darkened`): **`24–28%`** *(was `23–28%`)*
+     - Roll weight increased by roughly **`+50%`**.
+   - **Amulet `% increased Spell Damage`:**
+     - `Apprentice's`: **`14–18%`** *(was `9–14%`)*
+     - `Adept's`: **`19–23%`** *(was `15–20%`)*
+     - `Scholar's`: **`24–28%`** *(was `21–26%`)*
+     - `Professor's`: **`29–34%`** *(was `27–32%`)*
+     - `Occultist's`: **`35–41%`** *(was `33–38%`)*
+     - `Incanter's`: **`42–48%`** *(was `39–45%`)*
+   - **Ring & Amulet Weight Shifts:** `Cast Speed` appears **`+25%`** more often; `Life Regeneration` appears **`-20%`** less often.
+4. **Atlas `Armaments of Evil` Multichoice Node (`1.0.1`):**
+   - Multichoice node letting Tier 5 Rares dropped by Abyssal Monsters roll your choice of: `1` Desecrated Modifier, `10%` chance of `2` Desecrated Modifiers, or **normal maximum sockets** (`1S` Gloves/Boots/Helmets, `2S` Body Armour — **NOT** Exceptional `+1` socket `2S`/`3S` bases). This socket choice functions as an opt-out for players who want **non-Desecrated** Tier 5 Abyssal rares rather than a source of Exceptional `2S`/`3S` bases.
+5. **Currency Stash Tab Art Updated (`1.0.1` — Vision Template Verification Note):**
+   - Patch `1.0.1` updated the in-game **Currency Stash Tab art**. Once `1.0.1` deploys live, re-verify `poe2-cv` stash tab detection and slot templates (`data/ui/stash-currency*.png` and `data/ui/stash-tabs.json`) against a fresh `1.0.1` 1440p Currency Stash Tab screenshot via `pcb.exe scan-stash` before relying on automated Currency Tab reads.

@@ -79,6 +79,9 @@ fn alias_canonical(norm_key: &str) -> Option<&'static str> {
         "crimson leather" => Some("Sanguar Thread"),
         "crimson copper" => Some("Sanguar Resin"),
         "crimson silver" => Some("Sanguar Oil"),
+        "essence of the sanguar" | "sanguar essence" => Some("Essence of the Sanguar"),
+        "bloodbound essence" => Some("Bloodbound Essence"),
+        "bat idol" => Some("Bat Idol"),
         "blazing flux" => Some("Blazing Flux"),
         "chilling flux" => Some("Chilling Flux"),
         "crackling flux" => Some("Crackling Flux"),
@@ -362,6 +365,10 @@ pub fn resolve_move_icon_stack(
     } else if let Some(ess_idx) = low.find("essence of ") {
         let tail = &combined[ess_idx..];
         Some(extract_item_phrase(tail))
+    } else if low.contains("bloodbound essence") {
+        Some("Bloodbound Essence".to_string())
+    } else if low.contains("bat idol") {
+        Some("Bat Idol".to_string())
     } else if low.contains("runebinder's alloy") {
         Some("The Runebinder's Alloy".to_string())
     } else if low.contains("runefather's alloy") {
@@ -771,5 +778,26 @@ mod tests {
         );
         assert_eq!(o_al, vec!["Omen of Dextral Necromancy"]);
         assert_eq!(c_al.as_deref(), Some("Prismatic Alloy"));
+
+        // PoE2 1.0.1 currencies: Essence of the Sanguar, Bloodbound Essence, Bat Idol
+        let (o_sg, c_sg) = resolve_move_icon_stack(
+            "Omen of Dextral Crystallisation + Essence of the Sanguar",
+            "Essence of the Sanguar",
+            "ESSENCE_RARE",
+        );
+        assert_eq!(o_sg, vec!["Omen of Dextral Crystallisation"]);
+        assert_eq!(c_sg.as_deref(), Some("Essence of the Sanguar"));
+
+        let (o_bb, c_bb) = resolve_move_icon_stack(
+            "Omen of Sinistral Crystallisation + Bloodbound Essence",
+            "Bloodbound Essence",
+            "ESSENCE_RARE",
+        );
+        assert_eq!(o_bb, vec!["Omen of Sinistral Crystallisation"]);
+        assert_eq!(c_bb.as_deref(), Some("Bloodbound Essence"));
+
+        let (o_bi, c_bi) = resolve_move_icon_stack("Socket Bat Idol", "Bat Idol", "SOCKET");
+        assert!(o_bi.is_empty());
+        assert_eq!(c_bi.as_deref(), Some("Bat Idol"));
     }
 }

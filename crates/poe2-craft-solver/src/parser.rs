@@ -78,6 +78,7 @@ fn slot_map_default(item_class: &str) -> String {
         "Daggers" => "Dagger",
         "Claws" => "Claw",
         "Flails" => "Flail",
+        "Traps" => "Trap",
         "Talismans" => "Talisman",
         "Jewels" => "Sapphire Jewel",
         other => other,

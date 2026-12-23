@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use poe2_craft_solver::poe2db::{Poe2Db, PooledTier};
 use poe2_craft_solver::solver::SolverPrices;
 use poe2_craft_solver::state::{
-    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_BELT, SLOT_JEWEL, slot_category, slot_key_to_id,
-    slot_max_ps,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_BELT, SLOT_FOCUS, SLOT_JEWEL, SLOT_SHIELD,
+    slot_category, slot_key_to_id, slot_max_ps,
 };
 use serde::{Deserialize, Serialize};
 
@@ -794,25 +794,25 @@ pub fn validate_max_tier(max_tier: Option<u8>) -> Result<(), String> {
     Ok(())
 }
 
-/// True iff a PoE2 1.0 Bloodvial is legal on `slot_key`, derived directly from
-/// `db.slot_db(slot_key).bloodmark` (and `conquerors_vampire_mod` tag when `sevira == true`)
-/// with zero hardcoded slot exclusion lists.
+/// True iff a PoE2 1.0.1 Bloodvial is legal on `slot_key`, derived from
+/// `db.slot_db(slot_key).bloodmark` (and `conquerors_vampire_mod` tag when `sevira == true`),
+/// plus PoE2 1.0.1's `Bloodvial of Eldra` unlock on `Focus`, `Shield` (`Tower Shield` /
+/// `Crest Shield` / `Targe`), and `Buckler` even before `poe2db_1_0.json` is re-synced.
 pub fn bloodvial_slot_legal(db: &Poe2Db, slot_key: &str, sevira: bool) -> bool {
     let Some(slot_db) = db.slot_db(slot_key) else {
         return true;
     };
-    if slot_db.bloodmark.is_empty() {
-        return false;
-    }
     if sevira {
-        slot_db.bloodmark.iter().any(|bm| {
+        return slot_db.bloodmark.iter().any(|bm| {
             bm.tags
                 .iter()
                 .any(|t| t.eq_ignore_ascii_case("conquerors_vampire_mod"))
-        })
-    } else {
-        true
+        });
     }
+    if !slot_db.bloodmark.is_empty() {
+        return true;
+    }
+    matches!(slot_key_to_id(slot_key), SLOT_FOCUS | SLOT_SHIELD)
 }
 
 /// Validate an [`OddsRequest`] against `db` (plus optional extra loaded slot keys),
@@ -2656,12 +2656,13 @@ mod tests {
             "missing Ancient Rib price must return 0.0 (never fake 4x Preserved Rib!)"
         );
 
-        // 3. Bloodvial slot legality derives strictly from db.slot_db(slot).bloodmark + conquerors_vampire_mod
+        // 3. Bloodvial slot legality derives from db.slot_db(slot).bloodmark + conquerors_vampire_mod,
+        //    plus PoE2 1.0.1's Bloodvial of Eldra unlock on Focus/Shield/Buckler (sevira still blocked!).
         assert!(bloodvial_slot_legal(&db, "Boots (INT)", false));
         assert!(!bloodvial_slot_legal(&db, "Boots (INT)", true));
         assert!(bloodvial_slot_legal(&db, "Belt", false));
         assert!(bloodvial_slot_legal(&db, "Belt", true));
-        assert!(!bloodvial_slot_legal(&db, "Focus", false));
+        assert!(bloodvial_slot_legal(&db, "Focus", false));
         assert!(!bloodvial_slot_legal(&db, "Focus", true));
 
         // 4. Dynamic Essence resolution from poe2db slot tables (NO hardcoded Greater Essence of Haste fallback!)
@@ -2737,8 +2738,9 @@ mod tests {
             assert_eq!(slots.len(), 54, "expected all 54 PoE2 1.0 slots");
             for slot in &slots {
                 let sdb = live_db.slot_db(slot).expect("slot present");
-                // Property A: bloodvial_slot_legal agrees 100% with poe2db bloodmark + vampire tag
-                let expected_any = !sdb.bloodmark.is_empty();
+                // Property A: bloodvial_slot_legal agrees with poe2db bloodmark + 1.0.1 Eldra Focus/Shield/Buckler unlock
+                let expected_any = !sdb.bloodmark.is_empty()
+                    || matches!(slot_key_to_id(slot), SLOT_FOCUS | SLOT_SHIELD);
                 let expected_sevira = sdb.bloodmark.iter().any(|bm| {
                     bm.tags
                         .iter()
@@ -2747,7 +2749,7 @@ mod tests {
                 assert_eq!(
                     bloodvial_slot_legal(&live_db, slot, false),
                     expected_any,
-                    "bloodvial_slot_legal({slot}, false) must match poe2db bloodmark table"
+                    "bloodvial_slot_legal({slot}, false) must match poe2db bloodmark table + 1.0.1 Eldra unlock"
                 );
                 assert_eq!(
                     bloodvial_slot_legal(&live_db, slot, true),

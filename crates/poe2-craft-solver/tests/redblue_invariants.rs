@@ -13,8 +13,9 @@ use poe2_craft_solver::solver::{
     ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C,
     ACT_CHAOS_LOOP, ACT_ELDRA, ACT_ESSENCE_DESEC_CYCLE_P, ACT_ESSENCE_DESEC_CYCLE_S,
     ACT_ESSENCE_RARE, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE,
-    ACT_G_ESSENCE, ACT_HIDE_2X_P, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_OMEN_LIGHT,
-    ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UPGRADE_FM, action_label,
+    ACT_G_ESSENCE, ACT_HIDE_2X_P, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_35, ACT_LORD_DESEC,
+    ACT_OMEN_LIGHT, ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_FM,
+    ACT_UPGRADE_FM, action_label,
     action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
 };
 use poe2_craft_solver::state::*;
@@ -1565,7 +1566,8 @@ fn inv_05b_bloodvial_ilvl_and_slot_gates() {
         "Bloodvial of Sevira MUST be legal at ilvl 70"
     );
 
-    // Bloodvials ILLEGAL on Sceptre / Focus / Shield / Quiver even at ilvl 82!
+    // Bloodvials remain ILLEGAL on Sceptre / Quiver even at ilvl 82;
+    // Focus & Tower Shield have empty bloodmark: [] in the pre-sync fixture so ACT_ELDRA is safely suppressed (no phantom EV).
     for (sk, sid) in [
         ("Sceptre", SLOT_SCEPTRE),
         ("Focus", SLOT_FOCUS),
@@ -1581,7 +1583,7 @@ fn inv_05b_bloodvial_ilvl_and_slot_gates() {
         legal_actions_with_pools(&rare_with_dead_s, &meta, &pr, Some(&pools), &mut acts);
         assert!(
             !acts.iter().any(|a| a.kind == ACT_ELDRA),
-            "Bloodvials MUST be illegal on {sk} even at ilvl 82"
+            "Bloodvials MUST NOT emit when {sk} has no synced/legal bloodmark pool"
         );
     }
 }
@@ -7943,5 +7945,201 @@ Item Level: 82
                 "next_steps MUST NEVER recycle removed dead mod text for newly rolled FAM_DEAD_S: got '{step}'"
             );
         }
+    }
+}
+
+#[test]
+fn poe2_1_0_1_patch_rules_regression() {
+    let pr = SolverPrices::test_fixture();
+    let mut acts = Vec::new();
+    let rare_with_dead_s = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 50, 80, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 20, 0, 0),
+    ]);
+
+    // 1. Bloodvial of Eldra unlocked on Focus, Tower Shield, Crest Shield, Targe, and Buckler (ilvl >= 65)
+    let json_1_0_1 = r#"{
+        "Focus": {
+            "prefix": [{"family": "DefencesPercent", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}]}],
+            "suffix": [{"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "FocusEldra1", "str": "Corrupted Blood cannot be inflicted on you"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "FocusEldra2", "str": "10% increased Light Radius"}
+            ]
+        },
+        "Tower Shield": {
+            "prefix": [{"family": "FlatAR", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+120 to Armour", "name": "Carapaced"}]}],
+            "suffix": [{"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "ShieldEldra1", "str": "Corrupted Blood cannot be inflicted on you"}
+            ]
+        },
+        "Crest Shield": {
+            "prefix": [{"family": "FlatAR", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+120 to Armour", "name": "Carapaced"}]}],
+            "suffix": [{"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}],
+            "bloodmark": []
+        },
+        "Buckler": {
+            "prefix": [{"family": "FlatEV", "tiers": [{"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+120 to Evasion Rating", "name": "Fleet"}]}],
+            "suffix": [{"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "4 Life Regeneration per second", "name": "of the Newt"}]}],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": false, "family": "BucklerEldra1", "str": "+(36—40)% to Fire Resistance"}
+            ]
+        }
+    }"#;
+    let db_1_0_1 = Poe2Db::load_from_str(json_1_0_1).expect("load 1.0.1 fixture");
+
+    for (sk, sid) in [
+        ("Focus", SLOT_FOCUS),
+        ("Tower Shield", SLOT_SHIELD),
+        ("Buckler", SLOT_SHIELD),
+    ] {
+        let (pools64, _) = db_1_0_1.build_mod_pools(sk, 64);
+        let meta64 = ItemMeta {
+            slot_id: sid,
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ilvl: 64,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&rare_with_dead_s, &meta64, &pr, Some(&pools64), &mut acts);
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "Bloodvial of Eldra must stay blocked at ilvl 64 on {sk}"
+        );
+
+        let (pools82, _) = db_1_0_1.build_mod_pools(sk, 82);
+        let meta82 = ItemMeta {
+            slot_id: sid,
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions_with_pools(&rare_with_dead_s, &meta82, &pr, Some(&pools82), &mut acts);
+        let eldra = acts
+            .iter()
+            .find(|a| a.kind == ACT_ELDRA)
+            .unwrap_or_else(|| panic!("Bloodvial of Eldra MUST be legal at ilvl 82 on {sk}"));
+        let lbl = action_label_with_pools(&rare_with_dead_s, eldra, &meta82, &pr, Some(&pools82));
+        assert!(
+            lbl.contains("Bloodvial of Eldra"),
+            "Expected Bloodvial of Eldra label on {sk}, got: {lbl}"
+        );
+        // Abyssal Lord Omens must STILL be strictly blocked on Focus/Shield/Buckler!
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_LORD_DESEC),
+            "Abyssal Lord Omens MUST stay blocked on {sk}"
+        );
+    }
+
+    // Pre-sync empty bloodmark table on Crest Shield safely suppresses ACT_ELDRA and explains 1.0.1 sync
+    let crest_txt = concat!(
+        "Item Class: Shields\n",
+        "Rarity: Rare\n",
+        "Aegis Bastion\n",
+        "Empyreal Crest Shield\n",
+        "--------\n",
+        "Armour: 120\n",
+        "Energy Shield: 45\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+80 to maximum Life\n",
+        "4 Life Regeneration per second\n",
+    );
+    let crest_parsed = parse_poe2_item(crest_txt, &db_1_0_1).expect("parse crest shield");
+    let (crest_pools, _) = db_1_0_1.build_mod_pools("Crest Shield", 82);
+    let (crest_st, crest_meta) = state_from_parsed(&crest_parsed);
+    let crest_rep =
+        compute_legal_moves(&crest_parsed, &crest_st, &crest_meta, &pr, &crest_pools, None);
+    let crest_bv_reason = crest_rep
+        .illegal_reasons
+        .iter()
+        .find(|r| r.category == "Bloodvials")
+        .expect("Crest Shield without synced bloodmark pool reports Bloodvials note");
+    assert!(
+        crest_bv_reason.reason.contains("Bloodvial of Eldra")
+            && crest_bv_reason.reason.contains("1.0.1"),
+        "Unexpected pre-sync Crest Shield reason: {}",
+        crest_bv_reason.reason
+    );
+
+    // 2. Abyssal Lord Omens (Blackblooded/Sovereign/Liege) legal on Swords, Daggers, AND Traps!
+    let trap_txt = concat!(
+        "Item Class: Traps\n",
+        "Rarity: Rare\n",
+        "Viper Snare\n",
+        "Arsonist's Trap\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+80 to maximum Life\n",
+        "4 Life Regeneration per second\n",
+    );
+    let trap_parsed = parse_poe2_item(trap_txt, &Poe2Db::empty()).expect("parse Trap");
+    assert_eq!(trap_parsed.slot_key, "Trap");
+    let (trap_st, trap_meta) = state_from_parsed(&trap_parsed);
+    assert_eq!(slot_category(trap_meta.slot_id), CAT_WEAPON);
+    for (sk, sid) in [
+        ("One-Hand Sword", SLOT_SWORD),
+        ("Two-Hand Sword", SLOT_SWORD),
+        ("Dagger", SLOT_SWORD),
+        ("Trap", trap_meta.slot_id),
+    ] {
+        let meta = ItemMeta {
+            slot_id: sid,
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        legal_actions(&rare_with_dead_s, &meta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_LORD_DESEC && a.target_idx == 0),
+            "Omen of the Sovereign must be legal on {sk}"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_LORD_DESEC && a.target_idx == 1),
+            "Omen of the Liege must be legal on {sk}"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_LORD_DESEC && a.target_idx == 2),
+            "Omen of the Blackblooded must be legal on {sk}"
+        );
+    }
+    let _ = trap_st;
+
+    // 3. Sceptre with "Bloodmarked by Komaki" parses as FLG_FM_VEILED & permits Reforging Reveal
+    let komaki_sceptre = concat!(
+        "Item Class: Sceptres\n",
+        "Rarity: Rare\n",
+        "Blight Baton\n",
+        "Rattling Sceptre\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+3 to Level of all Minion Skills\n",
+        "Bloodmarked by Komaki\n",
+    );
+    let sc_parsed = parse_poe2_item(komaki_sceptre, &Poe2Db::empty()).expect("parse Komaki sceptre");
+    let (sc_st, sc_meta) = state_from_parsed(&sc_parsed);
+    assert!(
+        (0..(sc_st.len as usize)).any(|i| (mod_flags(sc_st.mods[i]) & FLG_FM_VEILED) != 0),
+        "Sceptre with Bloodmarked by Komaki must parse as FLG_FM_VEILED"
+    );
+    legal_actions(&sc_st, &sc_meta, &pr, &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_UNVEIL_FM),
+        "Sceptre with Bloodmarked by Komaki must allow Reveal Forgemark (1.0.1 Reforging fix)"
+    );
+
+    // 4. New 1.0.1 Amulets parse cleanly as Amulet
+    for amu_base in ["Enriched Crimson Amulet", "Enriched Bloodstone Amulet"] {
+        let txt = format!(
+            "Item Class: Amulets\nRarity: Rare\nTest Pendant\n{amu_base}\n--------\nItem Level: 82\n--------\n+80 to maximum Life\n45% increased Spell Damage\n"
+        );
+        let parsed = parse_poe2_item(&txt, &Poe2Db::empty()).expect("parse 1.0.1 amulet");
+        assert_eq!(parsed.slot_key, "Amulet");
+        assert_eq!(parsed.base_type, amu_base);
+        let (_, meta) = state_from_parsed(&parsed);
+        assert_eq!(meta.slot_id, SLOT_AMULET);
     }
 }

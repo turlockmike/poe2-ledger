@@ -31,8 +31,8 @@ use crate::state::{
     FAM_DESEC_VEIL_P, FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
     FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL,
     FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
-    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING,
-    SLOT_SCEPTRE, SLOT_SHIELD, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
+    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_RING,
+    SLOT_SCEPTRE, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
     mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod,
     slot_category,
 };
@@ -500,7 +500,7 @@ pub(crate) fn slot_forgemark_names_for_meta(
     let (fm35, fm50, mut bv, bone) = slot_forgemark_names(meta.slot_id);
     if matches!(
         meta.canonical_slot_key(),
-        Some("One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail")
+        Some("One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap")
     ) {
         bv = "";
     }
@@ -517,9 +517,6 @@ pub(crate) fn slot_forgemark_names(
             "Bloodvial of Sevira",
             "Preserved Collarbone",
         );
-    }
-    if matches!(slot_id, SLOT_FOCUS | SLOT_SHIELD) {
-        return ("Incurable Hide", "Undying Hide", "", "Preserved Rib");
     }
     if slot_id == SLOT_SCEPTRE {
         return ("Sanguine Iron", "Sovereign Iron", "", "Preserved Jawbone");
