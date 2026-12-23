@@ -268,10 +268,15 @@ impl LedgerApp {
                 let scanning = self.snap.trades_scanning;
                 overflow_wrap = overflow_wrap.child(
                     div()
+                        .id("ange-overflow-menu")
                         .absolute()
                         .top(px(34.0))
                         .right(px(0.0))
                         .w(px(188.0))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .p(px(6.0))
                         .rounded(px(6.0))
                         .bg(rgb(0x16130f))

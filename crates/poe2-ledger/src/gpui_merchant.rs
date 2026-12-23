@@ -474,10 +474,15 @@ pub(crate) fn render_merchant_tab(app: &mut LedgerApp, cx: &mut Context<LedgerAp
     );
     if overflow_open {
         let mut menu = div()
+            .id("merchant-overflow-menu")
             .absolute()
             .top(px(34.0))
             .right(px(0.0))
             .w(px(236.0))
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .p(px(8.0))
             .rounded(px(6.0))
             .bg(rgb(0x16130f))

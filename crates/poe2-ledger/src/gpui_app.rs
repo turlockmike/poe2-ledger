@@ -1268,6 +1268,7 @@ impl LedgerApp {
                         .id("gear-popover-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -1283,6 +1284,10 @@ impl LedgerApp {
                         .top(px(50.0))
                         .right(px(20.0))
                         .w(px(310.0))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .p(px(14.0))
                         .rounded(px(7.0))
                         .bg(rgb(0x151310))
@@ -1448,6 +1453,7 @@ impl LedgerApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if !this.snap.ange_logging_in {
                                                 let _ = this.cmd_tx.send(WebCmd::AngeLogin);
+                                                this.settings_popover_open = false;
                                                 this.show_toast("Opening PoE sign-in…", GOLD);
                                                 cx.notify();
                                             }
