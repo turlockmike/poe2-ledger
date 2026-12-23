@@ -589,7 +589,7 @@ impl RateBucket {
         }
     }
 
-    pub fn update_from_header(&mut self, header: &str) {
+    fn parse_rules(header: &str) -> Vec<(usize, Duration)> {
         let mut parsed = Vec::new();
         for part in header.split(',') {
             let cols: Vec<&str> = part.trim().split(':').collect();
@@ -599,14 +599,17 @@ impl RateBucket {
                 parsed.push((max.saturating_sub(1).max(1), Duration::from_secs(secs)));
             }
         }
+        parsed
+    }
+
+    pub fn update_from_header(&mut self, header: &str) {
+        let parsed = Self::parse_rules(header);
         if !parsed.is_empty() {
             self.rules = parsed;
         }
     }
 
-    /// Incorporate GGG's `x-rate-limit-ip-state` (`cur:secs:penalty,...`) header so shared IP
-    /// usage (browser / Studio) paces cleanly before hitting 429.
-    pub fn update_from_state_header(&mut self, state_header: &str) {
+    fn apply_state_header_with_rules(&mut self, state_header: &str, rules: &[(usize, Duration)]) {
         let now = Instant::now();
         for (idx, part) in state_header.split(',').enumerate() {
             let cols: Vec<&str> = part.trim().split(':').collect();
@@ -619,15 +622,46 @@ impl RateBucket {
             {
                 if penalty > 0 {
                     self.block_until(now + Duration::from_secs(penalty + 2));
-                } else if let Some(&(safe_max, _)) = self.rules.get(idx)
+                } else if let Some(&(safe_max, _)) = rules.get(idx)
                     && cur >= safe_max
                 {
                     // Another client on this IP (or our own burst) reached the safe ceiling
-                    // for this window — honor the full window (capped at 65s + 1s buffer)
-                    // instead of clamping a 60s rule down to 5s and tripping a 600s 429 penalty.
-                    self.block_until(now + Duration::from_secs(secs.clamp(1, 65) + 1));
+                    // for this window — honor the full window (up to 300s + 1s buffer)
+                    // instead of clamping GGG's 300s rule down to 65s and tripping a 600s 429 penalty.
+                    self.block_until(now + Duration::from_secs(secs.clamp(1, 300) + 1));
                 }
             }
+        }
+    }
+
+    /// Incorporate GGG's `x-rate-limit-ip-state` (`cur:secs:penalty,...`) header so shared IP
+    /// usage (browser / Studio) paces cleanly before hitting 429.
+    pub fn update_from_state_header(&mut self, state_header: &str) {
+        let rules = self.rules.clone();
+        self.apply_state_header_with_rules(state_header, &rules);
+    }
+
+    /// Apply a `(rules_header, state_header)` pair (e.g. `x-rate-limit-account` +
+    /// `x-rate-limit-account-state`) without clobbering primary IP rules unless
+    /// `replace_rules` is true.
+    pub fn update_from_named_headers(
+        &mut self,
+        rules_header: Option<&str>,
+        state_header: Option<&str>,
+        replace_rules: bool,
+    ) {
+        let parsed = rules_header.map(Self::parse_rules).filter(|r| !r.is_empty());
+        if replace_rules
+            && let Some(ref r) = parsed
+        {
+            self.rules = r.clone();
+        }
+        if let Some(shdr) = state_header {
+            let rules_owned = match parsed {
+                Some(r) => r,
+                None => self.rules.clone(),
+            };
+            self.apply_state_header_with_rules(shdr, &rules_owned);
         }
     }
 
@@ -751,10 +785,35 @@ pub struct TradeClient {
 struct TradeState {
     search_limit: RateBucket,
     fetch_limit: RateBucket,
+    last_search_hit: Option<Instant>,
     failures: u32,
     circuit_until: Option<Instant>,
     static_currencies: HashMap<String, String>,
     cache: HashMap<String, (Instant, TradeQuote)>,
+}
+
+fn update_bucket_from_headers<T>(bucket: &mut RateBucket, resp: &ureq::http::Response<T>) {
+    let ip_hdr = resp
+        .headers()
+        .get("x-rate-limit-ip")
+        .and_then(|v| v.to_str().ok());
+    let ip_state = resp
+        .headers()
+        .get("x-rate-limit-ip-state")
+        .and_then(|v| v.to_str().ok());
+    bucket.update_from_named_headers(ip_hdr, ip_state, true);
+
+    let acct_hdr = resp
+        .headers()
+        .get("x-rate-limit-account")
+        .and_then(|v| v.to_str().ok());
+    let acct_state = resp
+        .headers()
+        .get("x-rate-limit-account-state")
+        .and_then(|v| v.to_str().ok());
+    if acct_hdr.is_some() || acct_state.is_some() {
+        bucket.update_from_named_headers(acct_hdr, acct_state, ip_hdr.is_none());
+    }
 }
 
 impl TradeClient {
@@ -1014,11 +1073,13 @@ impl TradeClient {
 
     /// Cache-aware Trade2 public buyout stash fetcher with automatic 100+ item pagination.
     ///
-    /// Queries `/api/trade2/search/poe2/{league}` for each exact buyout price. When Trade2 reports
-    /// `total > result.len()` (its 100-ID per-search cap), automatically fans out across rarity
-    /// buckets (`normal`, `magic`, `rare`, `unique`) and, if any rarity bucket still exceeds 100
-    /// items, recursively splits by `ilvl` (`1..=100` at midpoint) until every listing ID is
-    /// collected. Reuses any listing ID already present in `cache` to skip `/api/trade2/fetch`.
+    /// Groups contiguous buyout prices into inclusive `(lo, hi)` ranges (e.g. `[997, 998, 999]` ->
+    /// `1` range search `min: 997, max: 999`) to minimize `POST /api/trade2/search` hits. When
+    /// Trade2 reports `total > result.len()` (its 100-ID per-search cap), splits any multi-price
+    /// range down to individual prices and, if an individual price still exceeds 100 items, fans
+    /// out across rarity buckets (`normal`, `magic`, `rare`, `unique`) and recursively splits by
+    /// `ilvl` (`1..=100` at midpoint) until every listing ID is collected. Reuses any listing ID
+    /// already present in `cache` to skip `/api/trade2/fetch`.
     pub fn fetch_account_buyout_stash_cached(
         &self,
         league: &str,
@@ -1027,8 +1088,6 @@ impl TradeClient {
         prices: &[u32],
         cache: &mut HashMap<String, TradeStashEntry>,
     ) -> anyhow::Result<Vec<TradeStashEntry>> {
-        const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
-
         let acct = account.trim();
         if acct.is_empty() {
             anyhow::bail!("Trade2 buyout stash scan requires a non-empty account name");
@@ -1050,54 +1109,103 @@ impl TradeClient {
         let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut out: Vec<TradeStashEntry> = Vec::new();
 
-        for &price in prices {
-            let mut price_seen: std::collections::HashSet<String> =
+        for (lo, hi) in group_contiguous_prices(prices) {
+            let mut range_seen: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
-            let unfiltered = build_buyout_search_query(acct, curr, price, None, None);
+            let range_query = build_buyout_range_search_query(acct, curr, lo, hi, None, None);
             let (total, returned_len) = self.fetch_buyout_query_batch(
                 &search_url,
-                &unfiltered,
+                &range_query,
                 &mut seen_ids,
-                &mut price_seen,
+                &mut range_seen,
                 cache,
                 &mut out,
             )?;
 
             if total > returned_len {
-                for rarity in RARITIES {
-                    if total < 10_000 && price_seen.len() >= total {
-                        break;
-                    }
-                    let rarity_query =
-                        build_buyout_search_query(acct, curr, price, Some(rarity), None);
-                    let (r_total, r_ret) = self.fetch_buyout_query_batch(
-                        &search_url,
-                        &rarity_query,
-                        &mut seen_ids,
-                        &mut price_seen,
-                        cache,
-                        &mut out,
-                    )?;
-                    if r_total > r_ret {
-                        self.fetch_buyout_ilvl_split(
+                if lo < hi {
+                    for price in lo..=hi {
+                        let mut price_seen: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        let single_query =
+                            build_buyout_search_query(acct, curr, price, None, None);
+                        let (p_total, p_ret) = self.fetch_buyout_query_batch(
                             &search_url,
-                            acct,
-                            curr,
-                            price,
-                            rarity,
-                            1,
-                            100,
+                            &single_query,
                             &mut seen_ids,
                             &mut price_seen,
                             cache,
                             &mut out,
                         )?;
+                        if p_total > p_ret {
+                            self.fetch_buyout_rarity_split(
+                                &search_url,
+                                acct,
+                                curr,
+                                price,
+                                p_total,
+                                &mut seen_ids,
+                                &mut price_seen,
+                                cache,
+                                &mut out,
+                            )?;
+                        }
                     }
+                } else {
+                    self.fetch_buyout_rarity_split(
+                        &search_url,
+                        acct,
+                        curr,
+                        lo,
+                        total,
+                        &mut seen_ids,
+                        &mut range_seen,
+                        cache,
+                        &mut out,
+                    )?;
                 }
             }
         }
 
         Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_buyout_rarity_split(
+        &self,
+        search_url: &str,
+        account: &str,
+        currency: &str,
+        price: u32,
+        total: usize,
+        seen_ids: &mut std::collections::HashSet<String>,
+        price_seen: &mut std::collections::HashSet<String>,
+        cache: &mut HashMap<String, TradeStashEntry>,
+        out: &mut Vec<TradeStashEntry>,
+    ) -> anyhow::Result<()> {
+        const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
+        for rarity in RARITIES {
+            if total < 10_000 && price_seen.len() >= total {
+                break;
+            }
+            let rarity_query =
+                build_buyout_search_query(account, currency, price, Some(rarity), None);
+            let (r_total, r_ret) = self.fetch_buyout_query_batch(
+                search_url,
+                &rarity_query,
+                seen_ids,
+                price_seen,
+                cache,
+                out,
+            )?;
+            if r_total > r_ret {
+                self.fetch_buyout_ilvl_split(
+                    search_url, account, currency, price, rarity, 1, 100, seen_ids, price_seen,
+                    cache, out,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1331,15 +1439,27 @@ impl TradeClient {
         body: &serde_json::Value,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
+        const MIN_SEARCH_PACE: Duration = Duration::from_millis(1500);
         for attempt in 0..2 {
-            let wait = self.state.lock().unwrap().search_limit.wait_needed();
+            let wait = {
+                let mut st = self.state.lock().unwrap();
+                let pace_wait = st
+                    .last_search_hit
+                    .map(|prev| MIN_SEARCH_PACE.saturating_sub(prev.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                st.search_limit.wait_needed().max(pace_wait)
+            };
             if wait > max_wait {
                 anyhow::bail!("trade search rate limit wait {:?} exceeds max", wait);
             }
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }
-            self.state.lock().unwrap().search_limit.record_hit();
+            {
+                let mut st = self.state.lock().unwrap();
+                st.search_limit.record_hit();
+                st.last_search_hit = Some(Instant::now());
+            }
             let mut resp = self
                 .agent
                 .post(url)
@@ -1347,20 +1467,8 @@ impl TradeClient {
                 .send_json(body)?;
             {
                 let mut st = self.state.lock().unwrap();
-                if let Some(hdr) = resp
-                    .headers()
-                    .get("x-rate-limit-ip")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    st.search_limit.update_from_header(hdr);
-                }
-                if let Some(shdr) = resp
-                    .headers()
-                    .get("x-rate-limit-ip-state")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    st.search_limit.update_from_state_header(shdr);
-                }
+                update_bucket_from_headers(&mut st.search_limit, &resp);
+                st.last_search_hit = Some(Instant::now());
             }
             let status = resp.status().as_u16();
             if status == 429 {
@@ -1405,20 +1513,7 @@ impl TradeClient {
                 .call()?;
             {
                 let mut st = self.state.lock().unwrap();
-                if let Some(hdr) = resp
-                    .headers()
-                    .get("x-rate-limit-ip")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    st.fetch_limit.update_from_header(hdr);
-                }
-                if let Some(shdr) = resp
-                    .headers()
-                    .get("x-rate-limit-ip-state")
-                    .and_then(|v| v.to_str().ok())
-                {
-                    st.fetch_limit.update_from_state_header(shdr);
-                }
+                update_bucket_from_headers(&mut st.fetch_limit, &resp);
             }
             let status = resp.status().as_u16();
             if status == 429 {
@@ -2207,13 +2302,35 @@ pub fn parse_trade2_stash_entry(entry: &serde_json::Value) -> Option<TradeStashE
     })
 }
 
-/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's exact-buyout
-/// stash listings (e.g. Wisdom-priced Craft Stash tabs), optionally filtered by rarity
-/// (`normal`/`magic`/`rare`/`unique`) and inclusive `ilvl` range (`(min, max)`).
-pub fn build_buyout_search_query(
+/// Sort, deduplicate, and merge consecutive buyout prices into inclusive `(lo, hi)` ranges
+/// (e.g. `[999, 997, 998]` -> `[(997, 999)]`, `[1, 3, 4, 5, 10]` -> `[(1, 1), (3, 5), (10, 10)]`).
+pub fn group_contiguous_prices(prices: &[u32]) -> Vec<(u32, u32)> {
+    let mut sorted: Vec<u32> = prices.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for p in sorted {
+        if let Some((_, hi)) = ranges.last_mut()
+            && *hi < u32::MAX
+            && p == *hi + 1
+        {
+            *hi = p;
+        } else {
+            ranges.push((p, p));
+        }
+    }
+    ranges
+}
+
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
+/// stash listings across an inclusive price range `[min_price, max_price]` (e.g. Wisdom-priced
+/// Craft Stash tabs `997..=999`), optionally filtered by rarity (`normal`/`magic`/`rare`/`unique`)
+/// and inclusive `ilvl` range (`(min, max)`).
+pub fn build_buyout_range_search_query(
     account: &str,
     currency: &str,
-    price: u32,
+    min_price: u32,
+    max_price: u32,
     rarity_opt: Option<&str>,
     ilvl_range: Option<(u8, u8)>,
 ) -> serde_json::Value {
@@ -2225,8 +2342,8 @@ pub fn build_buyout_search_query(
                 "account": { "input": account.trim() },
                 "price": {
                     "option": currency.trim(),
-                    "min": price,
-                    "max": price
+                    "min": min_price,
+                    "max": max_price
                 }
             }
         }),
@@ -2261,6 +2378,19 @@ pub fn build_buyout_search_query(
         },
         "sort": { "price": "asc" }
     })
+}
+
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's exact-buyout
+/// stash listings (e.g. Wisdom-priced Craft Stash tabs), optionally filtered by rarity
+/// (`normal`/`magic`/`rare`/`unique`) and inclusive `ilvl` range (`(min, max)`).
+pub fn build_buyout_search_query(
+    account: &str,
+    currency: &str,
+    price: u32,
+    rarity_opt: Option<&str>,
+    ilvl_range: Option<(u8, u8)>,
+) -> serde_json::Value {
+    build_buyout_range_search_query(account, currency, price, price, rarity_opt, ilvl_range)
 }
 
 /// Split an inclusive `[lo, hi]` item-level range at midpoint into two disjoint sub-ranges
@@ -2898,5 +3028,73 @@ mod rate_state_tests {
         assert_eq!(split_ilvl_range(80, 81), Some(((80, 80), (81, 81))));
         assert_eq!(split_ilvl_range(82, 82), None);
         assert_eq!(split_ilvl_range(90, 80), None);
+    }
+
+    #[test]
+    fn group_contiguous_prices_sorts_dedups_and_merges_consecutive_runs() {
+        assert_eq!(group_contiguous_prices(&[]), Vec::<(u32, u32)>::new());
+        assert_eq!(group_contiguous_prices(&[999, 997, 998]), vec![(997, 999)]);
+        assert_eq!(
+            group_contiguous_prices(&[999, 997, 998, 998, 997]),
+            vec![(997, 999)]
+        );
+        assert_eq!(
+            group_contiguous_prices(&[10, 4, 1, 5, 3, 4]),
+            vec![(1, 1), (3, 5), (10, 10)]
+        );
+        assert_eq!(group_contiguous_prices(&[42]), vec![(42, 42)]);
+    }
+
+    #[test]
+    fn buyout_range_search_query_sets_min_and_max_price() {
+        let q = build_buyout_range_search_query("TestExile#1234", "wisdom", 997, 999, None, None);
+        assert_eq!(q["query"]["status"]["option"], "any");
+        assert_eq!(
+            q["query"]["filters"]["trade_filters"]["filters"]["account"]["input"],
+            "TestExile#1234"
+        );
+        assert_eq!(
+            q["query"]["filters"]["trade_filters"]["filters"]["price"]["option"],
+            "wisdom"
+        );
+        assert_eq!(
+            q["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+            997
+        );
+        assert_eq!(
+            q["query"]["filters"]["trade_filters"]["filters"]["price"]["max"],
+            999
+        );
+    }
+
+    #[test]
+    fn rate_bucket_preserves_300s_window_and_honors_account_headers() {
+        // GGG's 300s search rule reaching safe_max (14/15) must wait ~300s, NOT clamp to 65s
+        let mut b = RateBucket::default();
+        b.update_from_header("5:10:60,15:60:120,30:300:600");
+        b.update_from_state_header("1:10:0,2:60:0,29:300:0");
+        assert!(
+            b.wait_needed() >= Duration::from_secs(295),
+            "expected >= 295s wait for 300s window, got {:?}",
+            b.wait_needed()
+        );
+
+        // Account rate-limit headers must also trigger blocking without clobbering IP rules
+        let mut b2 = RateBucket::default();
+        b2.update_from_named_headers(
+            Some("5:10:60,15:60:120"),
+            Some("1:10:0,2:60:0"),
+            true,
+        );
+        b2.update_from_named_headers(
+            Some("10:60:120,20:300:600"),
+            Some("1:60:0,19:300:0"),
+            false,
+        );
+        assert!(
+            b2.wait_needed() >= Duration::from_secs(295),
+            "expected account 300s window to block >= 295s, got {:?}",
+            b2.wait_needed()
+        );
     }
 }

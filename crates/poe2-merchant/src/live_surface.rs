@@ -56,10 +56,12 @@ const SURFACE_USER_AGENT: &str = "poe2-crafting-bench/2.0 (live-surface)";
 /// Canonical slot ID alias for `Two-Hand Sword` Live Trade2 Surfaces (`SLOT_SWORD`).
 pub const SLOT_TWO_HAND_SWORD: u8 = SLOT_SWORD;
 
-/// All 16 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
+/// All 18 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
 pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
     "Boots (INT)",
     "Gloves (INT)",
+    "Gloves (STR/INT)",
+    "Gloves (DEX/INT)",
     "Helmet (INT)",
     "Focus",
     "Body Armour (INT)",
@@ -122,6 +124,8 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
     match slot_key.trim().to_ascii_lowercase().as_str() {
         "boots (int)" | "boots_int" => Some(("Boots (INT)", SLOT_BOOTS)),
         "gloves (int)" | "gloves_int" => Some(("Gloves (INT)", SLOT_GLOVES)),
+        "gloves (str/int)" | "gloves_str_int" => Some(("Gloves (STR/INT)", SLOT_GLOVES)),
+        "gloves (dex/int)" | "gloves_dex_int" => Some(("Gloves (DEX/INT)", SLOT_GLOVES)),
         "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
         "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
         "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
@@ -145,9 +149,14 @@ fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> 
     }
 }
 
-/// True if `slot_key` has a configured Live Trade2 Slot Surface profile (16 slots + Ruby/Emerald Jewels).
+/// True if `slot_key` has a configured Live Trade2 Slot Surface profile (18 slots + Ruby/Emerald Jewels).
 pub fn is_live_surface_supported(slot_key: &str) -> bool {
     resolve_supported_surface_slot(slot_key).is_some()
+}
+
+#[inline]
+fn is_hybrid_gloves_slot(slot_id: u8, slot_key: &str) -> bool {
+    slot_id == SLOT_GLOVES && !slot_key.eq_ignore_ascii_case("Gloves (INT)")
 }
 
 /// One parsed Trade2 listing normalized onto the `Q20 + sockets × Greater Iron` ES scale.
@@ -418,7 +427,10 @@ struct SurfaceQueryBuilder {
     category: &'static str,
     rarity_opt: &'static str,
     base_type: Option<&'static str>,
-    pure_int: bool,
+    min_ar: Option<u64>,
+    min_ev: Option<u64>,
+    max_ar_zero: bool,
+    max_ev_zero: bool,
     min_es: Option<u64>,
     min_dps: Option<u64>,
     min_pdps: Option<u64>,
@@ -438,7 +450,10 @@ impl SurfaceQueryBuilder {
             category,
             rarity_opt: "nonunique",
             base_type: None,
-            pure_int: false,
+            min_ar: None,
+            min_ev: None,
+            max_ar_zero: false,
+            max_ev_zero: false,
             min_es: None,
             min_dps: None,
             min_pdps: None,
@@ -455,7 +470,9 @@ impl SurfaceQueryBuilder {
 
     fn rarity(mut self, r: &'static str) -> Self { self.rarity_opt = r; self }
     fn base_type(mut self, bt: &'static str) -> Self { self.base_type = Some(bt); self }
-    fn pure_int(mut self) -> Self { self.pure_int = true; self }
+    fn pure_int(mut self) -> Self { self.max_ar_zero = true; self.max_ev_zero = true; self }
+    fn hybrid_str_int(mut self) -> Self { self.min_ar = Some(1); self.max_ev_zero = true; self }
+    fn hybrid_dex_int(mut self) -> Self { self.min_ev = Some(1); self.max_ar_zero = true; self }
     fn min_es(mut self, v: u64) -> Self { if v > 0 { self.min_es = Some(v); } self }
     fn min_dps(mut self, v: u64) -> Self { if v > 0 { self.min_dps = Some(v); } self }
     fn min_pdps(mut self, v: u64) -> Self { if v > 0 { self.min_pdps = Some(v); } self }
@@ -488,8 +505,14 @@ impl SurfaceQueryBuilder {
 
     fn build(self, tag: &'static str, max_fetch: usize) -> SurfaceQuerySpec {
         let mut equip_f = serde_json::Map::new();
-        if self.pure_int {
+        if let Some(ar) = self.min_ar {
+            equip_f.insert("ar".into(), serde_json::json!({ "min": ar }));
+        } else if self.max_ar_zero {
             equip_f.insert("ar".into(), serde_json::json!({ "max": 0 }));
+        }
+        if let Some(ev) = self.min_ev {
+            equip_f.insert("ev".into(), serde_json::json!({ "min": ev }));
+        } else if self.max_ev_zero {
             equip_f.insert("ev".into(), serde_json::json!({ "max": 0 }));
         }
         if let Some(es) = self.min_es {
@@ -591,6 +614,24 @@ fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
         g().sockets(1, Some(1)).min_es(160).horror(Some(false)).build("g1_nohorror_es160", 20),
         g().sockets(1, Some(1)).min_es(220).horror(Some(false)).build("g1_nohorror_es220", 25),
         g().sockets(2, None).min_es(40).min_ilvl(80).unfractured().build("g2_i80_base_floor", 20),
+    ]
+}
+
+fn gloves_hybrid_query_specs(kind: &str) -> Vec<SurfaceQuerySpec> {
+    let g = || {
+        let b = SurfaceQueryBuilder::new("armour.gloves");
+        if kind.eq_ignore_ascii_case("dex_int") {
+            b.hybrid_dex_int()
+        } else {
+            b.hybrid_str_int()
+        }
+    };
+    vec![
+        g().sockets(2, None).min_es(70).horror(Some(true)).build("g2_hyb_horror_es70", 30),
+        g().sockets(2, None).min_es(115).horror(Some(true)).build("g2_hyb_horror_es115", 30),
+        g().sockets(2, None).min_es(80).horror(Some(false)).build("g2_hyb_nohorror_es80", 20),
+        g().sockets(1, Some(1)).min_es(80).horror(Some(false)).build("g1_hyb_nohorror_es80", 20),
+        g().sockets(2, None).min_es(25).min_ilvl(80).unfractured().build("g2_hyb_i80_base_floor", 20),
     ]
 }
 
@@ -2554,7 +2595,12 @@ pub fn merge_surface_with_previous(
 }
 
 /// Compute per-base clean crafting floor (`HashMap<lowercase_base_type, floor_div>`) from surface listings.
-fn compute_clean_base_floors_by_base(slot_id: u8, listings: &[SurfaceListing]) -> HashMap<String, f64> {
+fn compute_clean_base_floors_by_base(
+    slot_id: u8,
+    slot_key: &str,
+    listings: &[SurfaceListing],
+) -> HashMap<String, f64> {
+    let is_hyb_gloves = is_hybrid_gloves_slot(slot_id, slot_key);
     let mut by_base: HashMap<String, Vec<(f64, f64)>> = HashMap::new();
     for l in listings {
         if l.corrupted || l.fractured || l.crafted || !l.price_div.is_finite() || l.price_div <= 0.0 {
@@ -2563,7 +2609,10 @@ fn compute_clean_base_floors_by_base(slot_id: u8, listings: &[SurfaceListing]) -
         let is_base_sample = l.source_query.contains("base")
             || match slot_id {
                 SLOT_BOOTS => l.ilvl >= 82 && l.sockets >= 2 && l.ms < 25,
-                SLOT_GLOVES => l.ilvl >= 80 && l.sockets >= 2 && !l.has_horror && l.proj_es < 115.0,
+                SLOT_GLOVES => {
+                    let es_cap = if is_hyb_gloves { 65.0 } else { 115.0 };
+                    l.ilvl >= 80 && l.sockets >= 2 && !l.has_horror && l.proj_es < es_cap
+                }
                 SLOT_HELMET => l.ilvl >= 80 && l.sockets >= 2 && l.proj_es < 220.0,
                 SLOT_BODY => l.ilvl >= 79 && l.sockets >= 3 && l.quality >= 25 && l.proj_es < 400.0,
                 SLOT_TWO_HAND_SWORD => l.ilvl >= 82 && l.sockets >= 2 && l.melee_skills < 3,
@@ -2612,7 +2661,11 @@ pub fn warm_slot_surface(
     };
     let specs = match slot_id {
         SLOT_BOOTS => boots_int_query_specs(),
-        SLOT_GLOVES => gloves_int_query_specs(),
+        SLOT_GLOVES => match canon_key {
+            "Gloves (STR/INT)" => gloves_hybrid_query_specs("str_int"),
+            "Gloves (DEX/INT)" => gloves_hybrid_query_specs("dex_int"),
+            _ => gloves_int_query_specs(),
+        },
         SLOT_HELMET => helmet_int_query_specs(),
         SLOT_FOCUS => focus_query_specs(),
         SLOT_BODY => body_armour_int_query_specs(),
@@ -2888,7 +2941,7 @@ pub fn warm_slot_surface(
                 prev_surface.as_ref(),
                 &completed_tags,
             );
-            let by_base = compute_clean_base_floors_by_base(slot_id, &merged_listings);
+            let by_base = compute_clean_base_floors_by_base(slot_id, canon_key, &merged_listings);
             let partial = LiveSlotSurface {
                 schema_version: LIVE_SURFACE_SCHEMA_VERSION,
                 league: eff_league.to_string(),
@@ -2929,7 +2982,7 @@ pub fn warm_slot_surface(
         bail!("Live Trade2 surface warming returned 0 listings for {canon_key}");
     }
 
-    let by_base = compute_clean_base_floors_by_base(slot_id, &final_listings);
+    let by_base = compute_clean_base_floors_by_base(slot_id, canon_key, &final_listings);
     let surface = LiveSlotSurface {
         schema_version: LIVE_SURFACE_SCHEMA_VERSION,
         league: eff_league.to_string(),
@@ -3375,9 +3428,15 @@ fn listing_to_comp_match(l: &SurfaceListing, slot_id: u8) -> SurfaceCompMatch {
 }
 
 impl LiveSurfaceValuator {
+    #[inline]
+    fn is_hybrid_gloves(&self) -> bool {
+        is_hybrid_gloves_slot(self.slot_id, &self.surface.slot_key)
+    }
+
     /// Build a fast valuator from a warmed [`LiveSlotSurface`].
     pub fn from_surface(surface: LiveSlotSurface) -> Self {
         let slot_id = surface.slot_id;
+        let is_hyb_gloves = is_hybrid_gloves_slot(slot_id, &surface.slot_key);
         let mut strata: HashMap<StratumKey, Vec<CompactPoint>> = HashMap::new();
         let mut base_prices: Vec<(f64, f64)> = Vec::new();
 
@@ -3414,16 +3473,20 @@ impl LiveSurfaceValuator {
                     }
                 }
                 SLOT_GLOVES => {
+                    let base_es_cap = if is_hyb_gloves { 65.0 } else { 115.0 };
+                    let min_stratum_es = if is_hyb_gloves { 35.0 } else { 55.0 };
                     if !l.fractured
                         && !l.crafted
                         && !l.has_horror
                         && l.ilvl >= 80
                         && l.sockets >= 2
-                        && (l.source_query == "g2_i80_base_floor" || l.proj_es < 115.0)
+                        && (l.source_query == "g2_i80_base_floor"
+                            || l.source_query == "g2_hyb_i80_base_floor"
+                            || l.proj_es < base_es_cap)
                     {
                         base_prices.push((l.price_div, 1.0));
                     }
-                    if l.proj_es >= 55.0 {
+                    if l.proj_es >= min_stratum_es {
                         let key = StratumKey {
                             sockets: l.sockets.clamp(1, 2),
                             has_horror: l.has_horror,
@@ -3774,7 +3837,13 @@ impl LiveSurfaceValuator {
                 // AND immune to high-ES queries inflating p10 above real low-ES comps, e.g. 184 ES Boots).
                 let lo_idx = 1usize.min(pts.len() - 1);
                 let floor_anchor = match slot_id {
-                    SLOT_GLOVES => 75.0,
+                    SLOT_GLOVES => {
+                        if is_hyb_gloves {
+                            45.0
+                        } else {
+                            75.0
+                        }
+                    }
                     SLOT_FOCUS => 160.0,
                     SLOT_HELMET => 220.0,
                     SLOT_BODY => 600.0,
@@ -3936,16 +4005,21 @@ impl LiveSurfaceValuator {
                     has_horror: false,
                     ..k_h
                 };
+                let (h_lo, h_hi) = if is_hyb_gloves {
+                    (65.0, 170.0)
+                } else {
+                    (140.0, 300.0)
+                };
                 match (strata.get(&k_h), strata.get(&k_nh)) {
                     (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
                         let h_mid: Vec<(f64, f64)> = h_pts
                             .iter()
-                            .filter(|p| (140.0..=300.0).contains(&p.proj_es))
+                            .filter(|p| (h_lo..=h_hi).contains(&p.proj_es))
                             .map(|p| (p.price_div, 1.0))
                             .collect();
                         let nh_mid: Vec<(f64, f64)> = nh_pts
                             .iter()
-                            .filter(|p| (140.0..=300.0).contains(&p.proj_es))
+                            .filter(|p| (h_lo..=h_hi).contains(&p.proj_es))
                             .map(|p| (p.price_div, 1.0))
                             .collect();
                         let (_, hp) = robust_weighted_quantiles(if h_mid.len() >= 3 {
@@ -3970,7 +4044,7 @@ impl LiveSurfaceValuator {
             _ => 1.0,
         };
 
-        // Empirical 1S / 2S discount ratio for Gloves (INT)
+        // Empirical 1S / 2S discount ratio for Gloves (INT / Hybrid)
         let one_socket_ratio = if slot_id == SLOT_GLOVES {
             let k2 = StratumKey {
                 sockets: 2,
@@ -3980,16 +4054,21 @@ impl LiveSurfaceValuator {
                 sockets: 1,
                 ..Default::default()
             };
+            let (s1_lo, s1_hi) = if is_hyb_gloves {
+                (65.0, 150.0)
+            } else {
+                (120.0, 260.0)
+            };
             match (strata.get(&k2), strata.get(&k1)) {
                 (Some(p2), Some(p1)) if p2.len() >= 4 && p1.len() >= 4 => {
                     let s2: Vec<(f64, f64)> = p2
                         .iter()
-                        .filter(|p| (120.0..=260.0).contains(&p.proj_es))
+                        .filter(|p| (s1_lo..=s1_hi).contains(&p.proj_es))
                         .map(|p| (p.price_div, 1.0))
                         .collect();
                     let s1: Vec<(f64, f64)> = p1
                         .iter()
-                        .filter(|p| (120.0..=260.0).contains(&p.proj_es))
+                        .filter(|p| (s1_lo..=s1_hi).contains(&p.proj_es))
                         .map(|p| (p.price_div, 1.0))
                         .collect();
                     let (_, v2) = robust_weighted_quantiles(if s2.len() >= 3 { &s2 } else { &[] });
@@ -4006,7 +4085,8 @@ impl LiveSurfaceValuator {
             1.0
         };
 
-        let mut clean_base_floor_by_base = compute_clean_base_floors_by_base(slot_id, &surface.listings);
+        let mut clean_base_floor_by_base =
+            compute_clean_base_floors_by_base(slot_id, &surface.slot_key, &surface.listings);
         for (bt, v) in &surface.clean_base_floor_by_base {
             if v.is_finite() && *v > 0.0 {
                 clean_base_floor_by_base
@@ -4032,7 +4112,7 @@ impl LiveSurfaceValuator {
     /// Pure in-memory constructor for unit tests (zero disk/network I/O).
     pub fn from_listings(slot_key: &str, listings: Vec<SurfaceListing>) -> Self {
         let slot_id = slot_key_to_id(slot_key);
-        let by_base = compute_clean_base_floors_by_base(slot_id, &listings);
+        let by_base = compute_clean_base_floors_by_base(slot_id, slot_key, &listings);
         let surface = LiveSlotSurface {
             schema_version: LIVE_SURFACE_SCHEMA_VERSION,
             league: "Test".into(),
@@ -4171,7 +4251,15 @@ impl LiveSurfaceValuator {
         }
         match self.slot_id {
             SLOT_BOOTS => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
-            SLOT_GLOVES => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
+            SLOT_GLOVES => {
+                if self.surface.slot_key.eq_ignore_ascii_case("Gloves (STR/INT)") {
+                    meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es > 0 && meta.sockets >= 1
+                } else if self.surface.slot_key.eq_ignore_ascii_case("Gloves (DEX/INT)") {
+                    meta.base_ev > 0 && meta.base_ar == 0 && meta.base_es > 0 && meta.sockets >= 1
+                } else {
+                    meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1
+                }
+            }
             SLOT_HELMET => meta.base_ar == 0 && meta.base_ev == 0,
             SLOT_FOCUS => true,
             SLOT_BODY => meta.base_ar == 0 && meta.base_ev == 0,
@@ -4670,7 +4758,13 @@ impl LiveSurfaceValuator {
             return None;
         }
         let default_anchor = match self.slot_id {
-            SLOT_GLOVES => 90.0,
+            SLOT_GLOVES => {
+                if self.is_hybrid_gloves() {
+                    55.0
+                } else {
+                    90.0
+                }
+            }
             SLOT_FOCUS => 180.0,
             SLOT_HELMET => 260.0,
             SLOT_BODY => 650.0,
@@ -4752,7 +4846,11 @@ impl LiveSurfaceValuator {
             SLOT_FOCUS => (22.0, 18.0, 1.45),
             SLOT_HELMET => (26.0, 28.0, 0.95),
             SLOT_BODY => (32.0, 32.0, 0.90),
-            SLOT_GLOVES => (34.0, 44.0, 0.50),
+            SLOT_GLOVES => (
+                if self.is_hybrid_gloves() { 22.0 } else { 34.0 },
+                44.0,
+                0.50,
+            ),
             SLOT_AMULET => (10.0, 34.0, 0.75),
             SLOT_SCEPTRE => (12.0, 26.0, 0.85),
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.55),
@@ -5218,11 +5316,20 @@ impl LiveSurfaceValuator {
                 eval_1s_nh()?
             };
 
-            if s.has_horror && s.proj_es < 220.0 {
-                let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
-                let atten = t * t;
-                q_fast *= atten;
-                q_fair *= atten;
+            if s.has_horror {
+                if self.is_hybrid_gloves() {
+                    if s.proj_es < 100.0 {
+                        let t = ((s.proj_es - 50.0) / 50.0).clamp(0.15, 1.0);
+                        let atten = t * t;
+                        q_fast *= atten;
+                        q_fair *= atten;
+                    }
+                } else if s.proj_es < 220.0 {
+                    let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
+                    let atten = t * t;
+                    q_fast *= atten;
+                    q_fair *= atten;
+                }
             }
             return Some((round_surface_div(q_fast), round_surface_div(q_fair)));
         }
@@ -5244,13 +5351,22 @@ impl LiveSurfaceValuator {
                 .unwrap_or((0.0, 0.0))
         };
 
-        // Low-ES Horror clamp on Gloves: the warmed 2S Horror stratum starts around 220+ ES,
-        // so low-ES (<220 ES) Horror gloves must not extrapolate onto 250-350 ES Horror comps.
-        if s.has_horror && s.proj_es < 220.0 {
-            let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
-            let atten = t * t;
-            q_fast *= atten;
-            q_fair *= atten;
+        // Low-ES Horror clamp on Gloves: pure-INT 2S Horror starts around 220+ ES, while hybrid
+        // STR/INT & DEX/INT 2S Horror starts around 100+ ES (so a 108 ES T1 hybrid glove is not crushed).
+        if s.has_horror {
+            if self.is_hybrid_gloves() {
+                if s.proj_es < 100.0 {
+                    let t = ((s.proj_es - 50.0) / 50.0).clamp(0.15, 1.0);
+                    let atten = t * t;
+                    q_fast *= atten;
+                    q_fair *= atten;
+                }
+            } else if s.proj_es < 220.0 {
+                let t = ((s.proj_es - 110.0) / 110.0).clamp(0.12, 1.0);
+                let atten = t * t;
+                q_fast *= atten;
+                q_fair *= atten;
+            }
         }
 
         // Crafted-without-Horror permanent lockout penalty on 2S Gloves (blocks Essence of Horror!)
@@ -7908,7 +8024,7 @@ mod tests {
         assert!(is_live_surface_supported("Two-Hand Sword"));
         assert!(is_live_surface_supported("two_hand_sword"));
         assert!(is_live_surface_supported("2h sword"));
-        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 16);
+        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 18);
 
         // 1. Verify Trade2 query construction: weapon.twosword, securable, price asc, <= 4 verified stat filters
         let specs = two_hand_sword_query_specs();
@@ -8591,7 +8707,7 @@ mod tests {
             "missing Pure-ES Focus stratum MUST return None from eval_state_checked so engine falls back to GBDT (never 0.00d!)"
         );
 
-        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 16);
+        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 18);
         for slot in SUPPORTED_SURFACE_SLOTS {
             assert!(
                 is_live_surface_supported(slot),
@@ -10981,5 +11097,207 @@ Fractured Item";
             .eval_state_checked(&st_mi, &meta_mi)
             .expect("Miracle Gyre prices cleanly on warmed Minion Crit Ring surface");
         assert!(mi_fair >= 3.0, "Miracle Gyre fair={mi_fair}d");
+    }
+
+    #[test]
+    fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
+        assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 18);
+        for alias in [
+            "Gloves (STR/INT)",
+            "gloves_str_int",
+            "Gloves (DEX/INT)",
+            "gloves_dex_int",
+        ] {
+            assert!(
+                is_live_surface_supported(alias),
+                "expected live surface support for {alias}"
+            );
+        }
+        assert!(SUPPORTED_SURFACE_SLOTS.contains(&"Gloves (STR/INT)"));
+        assert!(SUPPORTED_SURFACE_SLOTS.contains(&"Gloves (DEX/INT)"));
+
+        let str_specs = gloves_hybrid_query_specs("str_int");
+        assert_eq!(str_specs.len(), 5);
+        for spec in &str_specs {
+            let q = &spec.body["query"];
+            assert_eq!(q["status"]["option"], "securable");
+            assert_eq!(
+                q["filters"]["type_filters"]["filters"]["category"]["option"],
+                "armour.gloves"
+            );
+            assert_eq!(
+                q["filters"]["type_filters"]["filters"]["rarity"]["option"],
+                "nonunique"
+            );
+            assert_eq!(
+                q["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
+                "false"
+            );
+            let eq = &q["filters"]["equipment_filters"]["filters"];
+            assert_eq!(
+                eq["ar"]["min"], 1,
+                "Gloves (STR/INT) query {} must require ar.min=1 so pure-INT Vaal Gloves never pollute it",
+                spec.tag
+            );
+            assert_eq!(
+                eq["ev"]["max"], 0,
+                "Gloves (STR/INT) query {} must require ev.max=0",
+                spec.tag
+            );
+            let stat_count: usize = q["stats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| g["filters"].as_array().map(|a| a.len()).unwrap_or(0))
+                .sum();
+            assert!(
+                stat_count <= 4,
+                "query {} exceeded 4 stat filters ({stat_count})",
+                spec.tag
+            );
+        }
+
+        let dex_specs = gloves_hybrid_query_specs("dex_int");
+        assert_eq!(dex_specs.len(), 5);
+        for spec in &dex_specs {
+            let eq = &spec.body["query"]["filters"]["equipment_filters"]["filters"];
+            assert_eq!(
+                eq["ev"]["min"], 1,
+                "Gloves (DEX/INT) query {} must require ev.min=1 so pure-INT Vaal Gloves never pollute it",
+                spec.tag
+            );
+            assert_eq!(
+                eq["ar"]["max"], 0,
+                "Gloves (DEX/INT) query {} must require ar.max=0",
+                spec.tag
+            );
+        }
+    }
+
+    #[test]
+    fn gloves_str_int_108_es_horror_not_crushed_by_pure_int_clamp() {
+        let mk_hyb = |id: &str, socks: u8, horror: bool, es: f64, res: f64, price: f64| SurfaceListing {
+            id: id.into(),
+            name: format!("Hybrid Gloves {id}"),
+            base_type: "Gleaming Cuffs".into(),
+            ilvl: 81,
+            sockets: socks,
+            ms: 0,
+            has_horror: horror,
+            has_cbf: false,
+            has_chill_imm: false,
+            has_cb_imm: false,
+            has_grenade: false,
+            listed_es: es,
+            proj_es: es,
+            ele_res: res,
+            chaos_res: 0.0,
+            int_attr: 0.0,
+            rarity: 0.0,
+            minion_skills: 0,
+            spell_skills: 0,
+            melee_skills: 0,
+            proj_skills: 0,
+            cast_speed: 0.0,
+            atk_speed: 0.0,
+            es_recharge: 0.0,
+            crit_score: 0.0,
+            more_spell_dmg: 0.0,
+            flat_atk_dmg: 0.0,
+            spirit: 0.0,
+            quality: 20,
+            eff_res_score: res,
+            fractured: false,
+            crafted: horror,
+            desecrated: false,
+            corrupted: false,
+            price_amount: price,
+            price_currency: "divine".into(),
+            price_div: price,
+            price_label: format!("{price:.2}d"),
+            indexed_utc: String::new(),
+            key_stats: format!("{socks}S {es:.0} ES"),
+            source_query: if es < 60.0 {
+                "g2_hyb_i80_base_floor".into()
+            } else {
+                "g2_hyb_horror_es70".into()
+            },
+        };
+
+        let val = LiveSurfaceValuator::from_listings(
+            "Gloves (STR/INT)",
+            vec![
+                mk_hyb("h1", 2, true, 90.0, 50.0, 14.0),
+                mk_hyb("h2", 2, true, 102.0, 60.0, 18.0),
+                mk_hyb("h3", 2, true, 110.0, 65.0, 22.0),
+                mk_hyb("h4", 2, true, 125.0, 75.0, 28.0),
+                mk_hyb("h5", 2, true, 140.0, 80.0, 35.0),
+                mk_hyb("n2_1", 2, false, 88.0, 50.0, 4.0),
+                mk_hyb("n2_2", 2, false, 100.0, 60.0, 5.5),
+                mk_hyb("n2_3", 2, false, 112.0, 70.0, 7.0),
+                mk_hyb("n2_4", 2, false, 126.0, 75.0, 9.0),
+                mk_hyb("b1", 2, false, 40.0, 0.0, 0.5),
+                mk_hyb("b2", 2, false, 45.0, 0.0, 0.6),
+            ],
+        );
+
+        // Gleaming Cuffs (STR/INT): base_ar > 0, base_ev == 0, base_es = 24, 2S Q20 -> ~108 ES proj with Horror
+        let meta_gleaming = ItemMeta {
+            slot_id: SLOT_GLOVES,
+            base_ar: 62,
+            base_ev: 0,
+            base_es: 24,
+            ilvl: 81,
+            sockets: 2,
+            actual_sockets: 2,
+            quality: 20,
+            actual_quality: 20,
+            ..ItemMeta::default()
+        };
+        let meta_pure_int = ItemMeta {
+            slot_id: SLOT_GLOVES,
+            base_ar: 0,
+            base_ev: 0,
+            base_es: 57,
+            ilvl: 81,
+            sockets: 2,
+            ..ItemMeta::default()
+        };
+        let meta_dex_int = ItemMeta {
+            slot_id: SLOT_GLOVES,
+            base_ar: 0,
+            base_ev: 62,
+            base_es: 24,
+            ilvl: 81,
+            sockets: 2,
+            ..ItemMeta::default()
+        };
+        assert!(val.covers_item(&meta_gleaming));
+        assert!(!val.covers_item(&meta_pure_int));
+        assert!(!val.covers_item(&meta_dex_int));
+
+        // 2S Horror Gleaming Cuffs (~108 ES projected: (24 + 14) * 1.2 * (1 + 0.80 + 0.56) = 107.6 ES)
+        let st_108 = CraftState::from_slice(&[
+            pack_mod(0, FAM_PCT_ES, 1, 75, 80, 0),
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 14, 0),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+            pack_mod(1, FAM_GOOD_INT, 2, 75, 25, 0),
+        ]);
+        let s_stats = LiveSurfaceValuator::extract_state_stats(&st_108, &meta_gleaming);
+        assert!(s_stats.has_horror, "st_108 must have Horror flag set");
+        assert!(
+            (104.0..=114.0).contains(&s_stats.proj_es),
+            "expected ~108 proj_es on Gleaming Cuffs, got {:.1}",
+            s_stats.proj_es
+        );
+
+        let (fast_d, fair_d) = val
+            .eval_state_checked(&st_108, &meta_gleaming)
+            .expect("108 ES Gleaming Cuffs evaluates cleanly on Gloves (STR/INT) surface");
+        assert!(
+            (16.0..=28.0).contains(&fair_d),
+            "108 ES 2S Horror Gleaming Cuffs must NOT be crushed by pure-INT <220 ES clamp (expected ~18-24d, got fast={fast_d:.2}d fair={fair_d:.2}d)"
+        );
     }
 }

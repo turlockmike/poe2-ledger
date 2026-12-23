@@ -99,6 +99,8 @@ fn short_surface_label(slot_key: &str) -> &'static str {
     match slot_key {
         "Boots (INT)" => "Boots",
         "Gloves (INT)" => "Gloves",
+        "Gloves (STR/INT)" => "Gloves-SI",
+        "Gloves (DEX/INT)" => "Gloves-DI",
         "Helmet (INT)" => "Helmet",
         "Focus" => "Focus",
         "Body Armour (INT)" => "Body",
@@ -630,7 +632,7 @@ mod tests {
         assert_eq!(rep.craft_lab.max_ms, 74.0);
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
-        assert_eq!(rep.surfaces.len(), 16);
+        assert_eq!(rep.surfaces.len(), 18);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
@@ -648,8 +650,8 @@ mod tests {
         assert!(txt.contains("Boots 15m/3"));
         assert!(txt.contains("Crossbow 390m/2 [STALE]"));
         assert!(txt.contains("2H-Sword -- [STALE]"));
-        assert!(txt.contains("Surfaces (1/4):"));
-        assert!(txt.contains("Surfaces (4/4):"));
+        assert!(txt.contains("Surfaces (1/5):"));
+        assert!(txt.contains("Surfaces (5/5):"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

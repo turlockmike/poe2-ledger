@@ -795,18 +795,18 @@ fn run_hud_worker(
                             tracing::warn!(code, "Ange session expired");
                         }
                         Err(e) => {
-                            snap.ange_status = Some(format!("Ange refresh failed: {e}"));
-                            tracing::warn!(error = %e, "Ange sales refresh failed");
+                            snap.ange_status = Some(format!("Ange refresh failed: {e:#}"));
+                            tracing::warn!(error = %format!("{e:#}"), "Ange sales refresh failed");
                         }
                     }
                 }
             });
         if let Err(e) = spawn_res {
-            tracing::warn!(error = %e, "failed to spawn Ange sales refresh thread");
+            tracing::warn!(error = %format!("{e:#}"), "failed to spawn Ange sales refresh thread");
             ange_refresh_in_flight.store(false, Ordering::Release);
             if let Ok(mut snap) = web_snap.lock() {
                 snap.ange_refreshing = false;
-                snap.ange_status = Some(format!("Ange thread error: {e}"));
+                snap.ange_status = Some(format!("Ange thread error: {e:#}"));
             }
         }
     };
@@ -1271,22 +1271,22 @@ fn run_hud_worker(
                                         }
                                         Err(e) => {
                                             tracing::warn!(
-                                                error = %e,
+                                                error = %format!("{e:#}"),
                                                 "Merchant Reprice scan failed"
                                             );
                                             snap.merchant_status =
-                                                Some(format!("Refresh failed: {e}"));
+                                                Some(format!("Refresh failed: {e:#}"));
                                         }
                                     }
                                 }
                             });
                         if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn merchant refresh thread");
+                            tracing::warn!(error = %format!("{e:#}"), "failed to spawn merchant refresh thread");
                             merchant_refresh_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.merchant_refreshing = false;
                                 snap.merchant_status =
-                                    Some(format!("Refresh thread error: {e}"));
+                                    Some(format!("Refresh thread error: {e:#}"));
                             }
                         }
                     }
@@ -1349,22 +1349,22 @@ fn run_hud_worker(
                                         }
                                         Err(e) => {
                                             tracing::warn!(
-                                                error = %e,
+                                                error = %format!("{e:#}"),
                                                 "Live Trade2 merchant tab refresh failed"
                                             );
                                             snap.merchant_status =
-                                                Some(format!("Tab sync failed: {e}"));
+                                                Some(format!("Tab sync failed: {e:#}"));
                                         }
                                     }
                                 }
                             });
                         if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn merchant live tab refresh thread");
+                            tracing::warn!(error = %format!("{e:#}"), "failed to spawn merchant live tab refresh thread");
                             merchant_refresh_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.merchant_refreshing = false;
                                 snap.merchant_status =
-                                    Some(format!("Tab sync thread error: {e}"));
+                                    Some(format!("Tab sync thread error: {e:#}"));
                             }
                         }
                     }
@@ -1436,28 +1436,28 @@ fn run_hud_worker(
                                                 }
                                                 Err(e) => {
                                                     snap.ange_status = Some(format!(
-                                                        "Signed in, sales fetch failed: {e}"
+                                                        "Signed in, sales fetch failed: {e:#}"
                                                     ));
                                                 }
                                             }
                                         }
                                     }
                                     Err(e) => {
-                                        tracing::info!(error = %e, "isolated PoE sign-in ended");
+                                        tracing::info!(error = %format!("{e:#}"), "isolated PoE sign-in ended");
                                         if let Ok(mut snap) = snap_bg.lock() {
                                             snap.ange_logging_in = false;
-                                            snap.ange_status = Some(format!("{e}"));
+                                            snap.ange_status = Some(format!("{e:#}"));
                                             snap.ange_seq = snap.ange_seq.wrapping_add(1);
                                         }
                                     }
                                 }
                             });
                         if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn Ange login thread");
+                            tracing::warn!(error = %format!("{e:#}"), "failed to spawn Ange login thread");
                             ange_login_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.ange_logging_in = false;
-                                snap.ange_status = Some(format!("Login thread error: {e}"));
+                                snap.ange_status = Some(format!("Login thread error: {e:#}"));
                             }
                         }
                     }
@@ -1560,22 +1560,22 @@ fn run_hud_worker(
                                         }
                                         Err(e) => {
                                             tracing::warn!(
-                                                error = %e,
+                                                error = %format!("{e:#}"),
                                                 "Wisdom Craft Stash scan failed"
                                             );
                                             snap.craft_stash_status =
-                                                Some(format!("Scan failed: {e}"));
+                                                Some(format!("Scan failed: {e:#}"));
                                         }
                                     }
                                 }
                             });
                         if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn craft stash scan thread");
+                            tracing::warn!(error = %format!("{e:#}"), "failed to spawn craft stash scan thread");
                             craft_stash_scan_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.craft_stash_scanning = false;
                                 snap.craft_stash_status =
-                                    Some(format!("Scan thread error: {e}"));
+                                    Some(format!("Scan thread error: {e:#}"));
                             }
                         }
                     }
@@ -1666,22 +1666,22 @@ fn run_hud_worker(
                                         }
                                         Err(e) => {
                                             tracing::warn!(
-                                                error = %e,
+                                                error = %format!("{e:#}"),
                                                 "Client.txt trade sync failed"
                                             );
                                             snap.trades_status =
-                                                Some(format!("Scan failed: {e}"));
+                                                Some(format!("Scan failed: {e:#}"));
                                         }
                                     }
                                 }
                             });
                         if let Err(e) = spawn_res {
-                            tracing::warn!(error = %e, "failed to spawn trades scan thread");
+                            tracing::warn!(error = %format!("{e:#}"), "failed to spawn trades scan thread");
                             trades_scan_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.trades_scanning = false;
                                 snap.trades_status =
-                                    Some(format!("Scan thread error: {e}"));
+                                    Some(format!("Scan thread error: {e:#}"));
                             }
                         }
                     }
