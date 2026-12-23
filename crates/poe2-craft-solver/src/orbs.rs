@@ -14,11 +14,12 @@ use crate::solver::{
     ACT_ALCHEMY, ACT_ANCIENT_RIB_P, ACT_ANCIENT_RIB_S, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S,
     ACT_AUGMENT, ACT_BLAZING_FLUX, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C, ACT_CHAOS_LOOP,
     ACT_CHILLING_FLUX, ACT_CRACKLING_FLUX, ACT_ELDRA, ACT_ERASURE_P, ACT_ERASURE_S,
-    ACT_ESSENCE_DESEC_CYCLE_P, ACT_ESSENCE_DESEC_CYCLE_S, ACT_ESSENCE_RARE, ACT_EXALT_P,
-    ACT_EXALT_P2, ACT_EXALT_S, ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE, ACT_GNAWED_RIB_P,
-    ACT_GNAWED_RIB_S, ACT_HIDE_1, ACT_HIDE_2X_P, ACT_HIDE_2X_S, ACT_HIDE_35, ACT_HIDE_50,
-    ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_REGAL,
-    ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_ECHO, ACT_UNVEIL_FM,
+    ACT_ESSENCE_DESEC_CYCLE_P, ACT_ESSENCE_DESEC_CYCLE_S, ACT_ESSENCE_RARE,
+    ACT_ESSENCE_RARE_CROSS_P, ACT_ESSENCE_RARE_CROSS_S, ACT_EXALT_P, ACT_EXALT_P2, ACT_EXALT_S,
+    ACT_EXALT_S2, ACT_FRACTURE, ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1,
+    ACT_HIDE_2X_P, ACT_HIDE_2X_S, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_S_1, ACT_HIDE_S_35,
+    ACT_HIDE_S_50, ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_REGAL, ACT_RIB_P, ACT_RIB_S,
+    ACT_SOCKET_ASTRID, ACT_STOP, ACT_TRANSMUTE, ACT_UNVEIL_ECHO, ACT_UNVEIL_FM,
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
     ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS,
     CycleEssenceEntry, ModPools, SlotCapabilities, SolverPrices, abbreviate_cycle_essence,
@@ -32,7 +33,7 @@ use crate::state::{
     FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
     FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_FOCUS, SLOT_RING,
     SLOT_SCEPTRE, SLOT_SHIELD, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
-    mod_flags, mod_ilvl, mod_is_good_for_slot, mod_side, mod_tier, mod_val, pack_mod,
+    mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod,
     slot_category,
 };
 
@@ -262,7 +263,13 @@ pub enum OrbOp {
         idx: usize,
         is_magic_upgrade: bool,
         use_side_omen: bool,
+        /// Which side to remove a modifier from (`Any` = same side as `ess.side`;
+        /// `Prefix`/`Suffix` opposite `ess.side` = cross-side Crystallisation into open `ess.side`).
+        remove_side: SideFilter,
     },
+    /// Socket `Astrid's Creativity` permanently into 1 rune socket (consumes 1 Iron Rune slot,
+    /// raises effective Crafted/Essence/Alloy cap from 1 -> 2).
+    SocketAstrid,
     Forgemark {
         kind: ForgemarkKind,
         target_idx: i8,
@@ -330,7 +337,7 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
             catalyst_idx: None,
         },
         ACT_CATALYSE_P | ACT_CATALYSE_S => OrbOp::Exalt {
-            grade: OrbGrade::Greater,
+            grade: gp,
             side: if act.kind == ACT_CATALYSE_P {
                 SideFilter::Prefix
             } else {
@@ -350,13 +357,21 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
         ACT_WHITTLE_G | ACT_WHITTLE_P => OrbOp::Chaos {
             grade: if act.kind == ACT_WHITTLE_P {
                 OrbGrade::Perfect
+            } else if act.target_idx == 1 {
+                OrbGrade::Regular
             } else {
                 OrbGrade::Greater
             },
             remove: RemoveSelector::LowestIlvl(SideFilter::Any),
         },
         ACT_ERASURE_P | ACT_ERASURE_S => OrbOp::Chaos {
-            grade: gp,
+            grade: if act.grade_perfect {
+                OrbGrade::Perfect
+            } else if act.target_idx == 1 {
+                OrbGrade::Regular
+            } else {
+                OrbGrade::Greater
+            },
             remove: RemoveSelector::AnyUnfrac(if act.kind == ACT_ERASURE_P {
                 SideFilter::Prefix
             } else {
@@ -364,7 +379,13 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
             }),
         },
         ACT_WHITTLE_ERASURE_P | ACT_WHITTLE_ERASURE_S => OrbOp::Chaos {
-            grade: gp,
+            grade: if act.grade_perfect {
+                OrbGrade::Perfect
+            } else if act.target_idx == 1 {
+                OrbGrade::Regular
+            } else {
+                OrbGrade::Greater
+            },
             remove: RemoveSelector::LowestIlvl(if act.kind == ACT_WHITTLE_ERASURE_P {
                 SideFilter::Prefix
             } else {
@@ -379,12 +400,27 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
             idx,
             is_magic_upgrade: true,
             use_side_omen: false,
+            remove_side: SideFilter::Any,
         },
         ACT_ESSENCE_RARE => OrbOp::Essence {
             idx,
             is_magic_upgrade: false,
             use_side_omen: act.grade_perfect,
+            remove_side: SideFilter::Any,
         },
+        ACT_ESSENCE_RARE_CROSS_P => OrbOp::Essence {
+            idx,
+            is_magic_upgrade: false,
+            use_side_omen: act.grade_perfect,
+            remove_side: SideFilter::Prefix,
+        },
+        ACT_ESSENCE_RARE_CROSS_S => OrbOp::Essence {
+            idx,
+            is_magic_upgrade: false,
+            use_side_omen: act.grade_perfect,
+            remove_side: SideFilter::Suffix,
+        },
+        ACT_SOCKET_ASTRID => OrbOp::SocketAstrid,
         ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_HIDE_35 | ACT_HIDE_S_35 | ACT_HIDE_50 | ACT_HIDE_S_50 => {
             let kind = match act.kind {
                 ACT_HIDE_1 | ACT_HIDE_S_1 => ForgemarkKind::Tier1,
@@ -457,6 +493,19 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
 // =========================================================================
 // Slot-Specific Currency Name Lookups (Data Table)
 // =========================================================================
+
+pub(crate) fn slot_forgemark_names_for_meta(
+    meta: &ItemMeta,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    let (fm35, fm50, mut bv, bone) = slot_forgemark_names(meta.slot_id);
+    if matches!(
+        meta.canonical_slot_key(),
+        Some("One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail")
+    ) {
+        bv = "";
+    }
+    (fm35, fm50, bv, bone)
+}
 
 pub(crate) fn slot_forgemark_names(
     slot_id: u8,
@@ -555,7 +604,9 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
             (idxs, cnt, 0)
         }
         RemoveSelector::LowestIlvl(side_f) => {
-            let skip_mask = FLG_FRAC | FLG_VEILED | FLG_FM_VEILED;
+            // Unrevealed Forgemark/Bloodmark veils (`FLG_FM_VEILED`) are NOT fractured yet and do NOT
+            // shield or shift `Omen of Whittling` targeting.
+            let skip_mask = FLG_FRAC | FLG_VEILED;
             let mut lo_i = 255u8;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
@@ -913,24 +964,51 @@ pub fn apply_orb_op(
         OrbOp::Essence {
             idx,
             is_magic_upgrade,
+            remove_side,
             ..
         } => {
             let Some(ess) = caps.essences.get(idx) else {
                 return;
             };
-            let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, FLG_CRAFTED);
+            // Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier (do NOT stamp FLG_CRAFTED!).
+            let flg = if is_magic_upgrade { 0 } else { FLG_CRAFTED };
+            let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, flg);
             if is_magic_upgrade {
                 out.push((1.0, st.as_rare().with_added(tok)));
                 return;
             }
-            let side_f = SideFilter::from_side(ess.side);
-            let (idxs, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(side_f));
+            let same_f = SideFilter::from_side(ess.side);
+            let eff_remove_side = if remove_side == SideFilter::Any {
+                same_f
+            } else {
+                remove_side
+            };
+            if eff_remove_side != same_f {
+                // Cross-side Crystallisation requires an open slot on `ess.side`.
+                let (op, os) = st.open_ps_for(meta);
+                let open_same = if ess.side == 0 { op } else { os };
+                if open_same == 0 {
+                    return;
+                }
+            }
+            let (idxs, cnt, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(eff_remove_side));
             if cnt == 0 {
                 return;
             }
             let pr = 1.0 / (cnt as f64);
             for &rm in idxs.iter().take(cnt) {
                 add_trans(out, pr, st.with_replaced(rm, tok));
+            }
+        }
+
+        OrbOp::SocketAstrid => {
+            if !meta.corrupted
+                && st.is_rare()
+                && meta.sockets >= 1
+                && st.eff_astrids_rune_sockets(meta) == 0
+                && st.eff_crafted_mod_cap(meta) == 1
+            {
+                out.push((1.0, st.with_astrid_socketed()));
             }
         }
 
@@ -996,7 +1074,7 @@ pub fn apply_orb_op(
             }
             let (i1, i2) = (target_idx1 as usize, target_idx2 as usize);
             let (m1, m2) = (st.mods[i1], st.mods[i2]);
-            let locked_mask = FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED;
+            let locked_mask = FLG_FRAC | FLG_VEILED | FLG_FM_VEILED;
             if (mod_flags(m1) & locked_mask) != 0 || (mod_flags(m2) & locked_mask) != 0 {
                 return;
             }
@@ -1635,6 +1713,7 @@ pub fn describe_orb_move(
             idx,
             is_magic_upgrade,
             use_side_omen,
+            remove_side,
         } => {
             let Some(e) = caps.essences.get(idx) else {
                 let (lbl, conc) = if is_magic_upgrade {
@@ -1655,10 +1734,14 @@ pub fn describe_orb_move(
                     outcome_summary,
                 );
             }
+            let eff_rm = if remove_side == SideFilter::Any { sf } else { remove_side };
+            let is_cross = eff_rm != sf;
             let open_same = if e.side == 0 { open_p } else { open_s };
-            let omen_pref = sf.omen_prefix();
+            let omen_pref = eff_rm.omen_prefix();
             let omen = if use_side_omen {
                 format!("Omen of {omen_pref} Crystallisation")
+            } else if is_cross {
+                format!("NONE (0 unfractured {}s)", sf.word())
             } else if e.side == 0 && p_cnt >= max_p {
                 format!("NONE ({max_p}/{max_p} Prefixes full)")
             } else if e.side == 1 && s_cnt >= max_s {
@@ -1668,6 +1751,8 @@ pub fn describe_orb_move(
             };
             let tag = if use_side_omen {
                 format!("Omen of {omen_pref} Crystallisation + ")
+            } else if is_cross {
+                "[NO Omen — 0% risk] ".into()
             } else if open_same == 0 {
                 let cap_s = if e.side == 0 { max_p } else { max_s };
                 format!("[NO Omen — {cap_s}/{cap_s} {} full] ", sf.short())
@@ -1680,8 +1765,25 @@ pub fn describe_orb_move(
             } else {
                 e.name.clone()
             };
-            OrbMoveDesc::new(omen, format!("{tag}{} ({tail})", e.name), concise, outcome_summary)
+            let label = if is_cross {
+                format!(
+                    "{tag}{} ({tail} — removes 1 {}, 0% risk to {}s)",
+                    e.name,
+                    eff_rm.word(),
+                    sf.word()
+                )
+            } else {
+                format!("{tag}{} ({tail})", e.name)
+            };
+            OrbMoveDesc::new(omen, label, concise, outcome_summary)
         }
+
+        OrbOp::SocketAstrid => OrbMoveDesc::new(
+            "NONE",
+            "Socket Astrid's Creativity (consumes 1 rune socket -> unlocks 2nd Crafted/Essence mod)",
+            "Socket Astrid's Creativity",
+            "Permanently consumes 1 rune socket to raise Crafted/Essence/Alloy cap from 1 -> 2",
+        ),
 
         OrbOp::Forgemark { kind, target_idx } => {
             let target_tok = (target_idx >= 0 && (target_idx as usize) < (st.len as usize))
@@ -1935,7 +2037,7 @@ pub fn describe_orb_move(
             let lone_idx = target_idx.max(0) as usize;
             let lone_is_desec = lone_idx < (st.len as usize)
                 && (mod_flags(st.mods[lone_idx]) & FLG_DESEC) != 0;
-            let ess_name = cheapest_cycle_essence(st, side, lone_idx, lone_is_desec, &caps, pr)
+            let ess_name = cheapest_cycle_essence(st, meta, side, lone_idx, lone_is_desec, &caps, pr)
                 .map(|(ce, _)| ce.name.as_str())
                 .or_else(|| caps.cycle_essences[side as usize].first().map(|c| c.name.as_str()))
                 .unwrap_or("Perfect Essence");
@@ -2030,6 +2132,9 @@ pub fn generate_legal_actions(
             emit_exalt_side(st, meta, pr, pools, 0, open_p, open_s, has_fm_veiled, cpd, out);
             emit_exalt_side(st, meta, pr, pools, 1, open_s, open_p, has_fm_veiled, cpd, out);
             emit_rare_essences(st, meta, pr, &caps, open_p, open_s, cpd, out);
+            if !has_fm_veiled {
+                emit_socket_astrid(st, meta, pr, &caps, open_p, open_s, cpd, out);
+            }
             if !fractured {
                 emit_forgemarks(st, meta, pr, pools, &caps, cpd, out);
             }
@@ -2077,23 +2182,18 @@ fn emit_magic_actions(
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
-    let crafted_cap = meta.crafted_mod_cap.max(1);
-    let crafted_cnt = (0..(st.len as usize))
-        .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
-        .count() as u8;
-    if crafted_cnt < crafted_cap {
-        for (idx, ge) in caps.essences.iter().enumerate() {
-            if !ge.is_greater || idx > i8::MAX as usize {
-                continue;
-            }
-            let has_fam = (0..(st.len as usize)).any(|i| {
-                mod_side(st.mods[i]) == ge.side && mod_fams_collide(mod_fam(st.mods[i]), ge.fam)
-            });
-            if !has_fam
-                && let Some(ge_c) = pr.price_chaos(&ge.name)
-            {
-                out.push(Action { kind: ACT_G_ESSENCE, grade_perfect: false, target_idx: idx as i8, cost_d: ge_c / cpd });
-            }
+    // Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier and NEVER consume the crafted cap.
+    for (idx, ge) in caps.essences.iter().enumerate() {
+        if !ge.is_greater || idx > i8::MAX as usize {
+            continue;
+        }
+        let has_fam = (0..(st.len as usize)).any(|i| {
+            mod_side(st.mods[i]) == ge.side && mod_fams_collide(mod_fam(st.mods[i]), ge.fam)
+        });
+        if !has_fam
+            && let Some(ge_c) = pr.price_chaos(&ge.name)
+        {
+            out.push(Action { kind: ACT_G_ESSENCE, grade_perfect: false, target_idx: idx as i8, cost_d: ge_c / cpd });
         }
     }
     let (p_cnt, s_cnt) = st.count_ps();
@@ -2198,18 +2298,32 @@ fn emit_exalt_side(
     if meta.ilvl >= 35
         && matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
         && !has_fm_veiled
-        && let (Some(co), Some(ge), Some(p)) = (pr.price_chaos("Omen of Catalysing Exaltation"), g_ex_c, pools)
+        && let (Some(co), Some(p)) = (pr.price_chaos("Omen of Catalysing Exaltation"), pools)
     {
         let blk = if side == 0 { st.prefix_blocked_mask() } else { st.suffix_blocked_mask() };
         for (ci, &(bit, cat_name)) in CATALYST_SPECS.iter().enumerate() {
-            if p.has_catalyst_target(side, 35, blk, bit)
-                && let Some(cat_unit) = pr.price_chaos(cat_name)
+            let Some(cat_unit) = pr.price_chaos(cat_name) else {
+                continue;
+            };
+            if let Some(ge) = g_ex_c
+                && p.has_catalyst_target(side, 35, blk, bit)
             {
                 out.push(Action {
                     kind: act_cat,
                     grade_perfect: false,
                     target_idx: ci as i8,
                     cost_d: (side_c + co + 20.0 * cat_unit + ge) / cpd,
+                });
+            }
+            if meta.ilvl >= 50
+                && let Some(pe) = p_ex_c
+                && p.has_catalyst_target(side, 50, blk, bit)
+            {
+                out.push(Action {
+                    kind: act_cat,
+                    grade_perfect: true,
+                    target_idx: ci as i8,
+                    cost_d: (side_c + co + 20.0 * cat_unit + pe) / cpd,
                 });
             }
         }
@@ -2227,7 +2341,7 @@ fn emit_rare_essences(
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
-    let crafted_cap = meta.crafted_mod_cap.max(1);
+    let crafted_cap = st.eff_crafted_mod_cap(meta);
     let crafted_cnt = (0..(st.len as usize))
         .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
         .count() as u8;
@@ -2243,14 +2357,6 @@ fn emit_rare_essences(
         if !ess.is_perfect || idx > i8::MAX as usize {
             continue;
         }
-        let (unfrac_same, unfrac_other, open_same, cryst_c_opt) = if ess.side == 0 {
-            (unfrac_p, unfrac_s, open_p, sin_c)
-        } else {
-            (unfrac_s, unfrac_p, open_s, dex_c)
-        };
-        if unfrac_same == 0 {
-            continue;
-        }
         let already_has = (0..(st.len as usize)).any(|i| {
             mod_side(st.mods[i]) == ess.side && mod_fams_collide(mod_fam(st.mods[i]), ess.fam)
         });
@@ -2260,14 +2366,117 @@ fn emit_rare_essences(
         let Some(ess_c) = pr.price_chaos(&ess.name) else {
             continue;
         };
-        let need_omen = open_same > 0 && unfrac_other > 0;
-        if need_omen {
-            if let Some(omen_c) = cryst_c_opt {
-                out.push(Action { kind: ACT_ESSENCE_RARE, grade_perfect: true, target_idx: idx as i8, cost_d: (ess_c + omen_c) / cpd });
+        let (unfrac_same, unfrac_other, open_same, same_cryst_opt, cross_cryst_opt, cross_act) =
+            if ess.side == 0 {
+                (unfrac_p, unfrac_s, open_p, sin_c, dex_c, ACT_ESSENCE_RARE_CROSS_S)
+            } else {
+                (unfrac_s, unfrac_p, open_s, dex_c, sin_c, ACT_ESSENCE_RARE_CROSS_P)
+            };
+
+        // 1. Same-side replacement (removes 1 random unfractured mod on `ess.side`)
+        if unfrac_same > 0 {
+            let need_omen = open_same > 0 && unfrac_other > 0;
+            if need_omen {
+                if let Some(omen_c) = same_cryst_opt {
+                    out.push(Action {
+                        kind: ACT_ESSENCE_RARE,
+                        grade_perfect: true,
+                        target_idx: idx as i8,
+                        cost_d: (ess_c + omen_c) / cpd,
+                    });
+                }
+            } else {
+                out.push(Action {
+                    kind: ACT_ESSENCE_RARE,
+                    grade_perfect: false,
+                    target_idx: idx as i8,
+                    cost_d: ess_c / cpd,
+                });
             }
-        } else {
-            out.push(Action { kind: ACT_ESSENCE_RARE, grade_perfect: false, target_idx: idx as i8, cost_d: ess_c / cpd });
         }
+
+        // 2. Cross-side Crystallisation (when `open_same > 0 && unfrac_other > 0`):
+        //    Removes 1 random unfractured mod on the OPPOSITE side and adds `ess` into the open
+        //    slot on `ess.side` at 0% risk to existing `ess.side` mods!
+        //    When `unfrac_same == 0`, NO Omen is even required.
+        if open_same > 0 && unfrac_other > 0 {
+            let need_cross_omen = unfrac_same > 0;
+            if need_cross_omen {
+                if let Some(omen_c) = cross_cryst_opt {
+                    out.push(Action {
+                        kind: cross_act,
+                        grade_perfect: true,
+                        target_idx: idx as i8,
+                        cost_d: (ess_c + omen_c) / cpd,
+                    });
+                }
+            } else {
+                out.push(Action {
+                    kind: cross_act,
+                    grade_perfect: false,
+                    target_idx: idx as i8,
+                    cost_d: ess_c / cpd,
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_socket_astrid(
+    st: &CraftState,
+    meta: &ItemMeta,
+    pr: &SolverPrices,
+    caps: &SlotCapabilities,
+    open_p: u8,
+    open_s: u8,
+    cpd: f64,
+    out: &mut Vec<Action>,
+) {
+    if meta.corrupted
+        || meta.sockets < 1
+        || st.eff_astrids_rune_sockets(meta) > 0
+        || st.eff_crafted_mod_cap(meta) != 1
+        || caps.essences.is_empty()
+    {
+        return;
+    }
+    let crafted_cnt = (0..(st.len as usize))
+        .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
+        .count() as u8;
+    if crafted_cnt != 1 {
+        return;
+    }
+    let Some(astrid_c) = pr.price_chaos("Astrid's Creativity") else {
+        return;
+    };
+    let (_, unfrac_p, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Prefix));
+    let (_, unfrac_s, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Suffix));
+    // Only emit when a legal, priced 2nd Perfect Essence / Alloy exists for this slot.
+    let has_second_essence = caps.essences.iter().any(|ess| {
+        if !ess.is_perfect || pr.price_chaos(&ess.name).is_none() {
+            return false;
+        }
+        let already_has = (0..(st.len as usize)).any(|i| {
+            mod_side(st.mods[i]) == ess.side && mod_fams_collide(mod_fam(st.mods[i]), ess.fam)
+        });
+        if already_has {
+            return false;
+        }
+        let (unfrac_same, unfrac_other, open_same) = if ess.side == 0 {
+            (unfrac_p, unfrac_s, open_p)
+        } else {
+            (unfrac_s, unfrac_p, open_s)
+        };
+        unfrac_same > 0 || (open_same > 0 && unfrac_other > 0)
+    });
+    if has_second_essence {
+        out.push(Action {
+            kind: ACT_SOCKET_ASTRID,
+            grade_perfect: false,
+            target_idx: -1,
+            cost_d: astrid_c / cpd,
+        });
     }
 }
 
@@ -2281,7 +2490,7 @@ fn emit_forgemarks(
     out: &mut Vec<Action>,
 ) {
     let cat = slot_category(meta.slot_id);
-    let (fm35_nm, fm50_nm, bv_nm, _) = slot_forgemark_names(meta.slot_id);
+    let (fm35_nm, fm50_nm, bv_nm, _) = slot_forgemark_names_for_meta(meta);
     let fm1_nm = slot_scarlet_fm_name(meta.slot_id);
     let has_i50 = cat != CAT_JEWEL && !fm50_nm.is_empty() && fm50_nm != fm35_nm;
     let bv_min_ilvl = if caps.bloodmark_min_ilvl > 0 {
@@ -2323,7 +2532,7 @@ fn emit_forgemarks(
         if mfam == FAM_ELDRA_VEIL || mfam == FAM_SEVIRA_VEIL {
             has_bv_veil = true;
         }
-        if (mf & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
+        if (mf & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
             continue;
         }
         if meta.is_good_mod(m) {
@@ -2379,16 +2588,25 @@ fn emit_forgemarks(
         -1
     };
 
+    let (max_p, max_s) = meta.max_ps();
     let side_acts = [
-        (0usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
-        (1usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_HIDE_2X_S),
+        (0usize, max_p as usize, ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50, ACT_HIDE_2X_P),
+        (1usize, max_s as usize, ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50, ACT_HIDE_2X_S),
     ];
-    for &(s, k1, k35, k50, k2x) in &side_acts {
-        let tidx = dead_idx[s];
+    for &(s, max_side, k1, k35, k50, k2x) in &side_acts {
         let cycle_setup_ok = !has_any_fm_veil
             && !caps.cycle_essences[s].is_empty()
             && !side_has_crafted_or_desec[1 - s]
-            && non_chase_all[s].len() == 3;
+            && max_side >= 2
+            && non_chase_all[s].len() == max_side;
+        // On 2-slot sides (e.g. Lament Amulet Prefix `2P`), 1 Forgemark already sets up the Cycle.
+        let tidx = if dead_idx[s] >= 0 {
+            dead_idx[s]
+        } else if cycle_setup_ok && max_side == 2 {
+            non_chase_all[s][0].4
+        } else {
+            -1
+        };
         if tidx < 0 && !cycle_setup_ok {
             continue;
         }
@@ -2402,16 +2620,9 @@ fn emit_forgemarks(
             out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
         }
         // Stacked 2x Forgemark before Single Reveal (Pure Expectimax — Zero Heuristics!):
-        // - When `cycle_setup_ok` (`3/3` non-chase mods, cycle scrubber available, clean opposite side),
-        //   emit ALL 3 distinct pairs (`C(3,2) = 3`) so Expectimax evaluates every keeper vs brick-blocker
-        //   trade-off using exact `poe2db` blocked-family pool math (e.g., leaving high-weight
-        //   `ReducedAilmentDuration` / `LifeRegeneration` / `IncreasedMana` unfractured to block bricks
-        //   during Reveal, then scrubbing it with the 5c Cycle).
-        // - Otherwise, if `>= 2` weak/dead candidates exist (`side_cands[s]`), emit the Keeper Pair
-        //   targeting the 2 deadest mods while protecting T1/T2 keepers and chase mods at 0% risk.
         let mut pairs: [(i8, i8); 3] = [(-1, -1); 3];
         let mut pair_cnt = 0usize;
-        if cycle_setup_ok {
+        if cycle_setup_ok && max_side >= 3 {
             let m0 = non_chase_all[s][0].4;
             let m1 = non_chase_all[s][1].4;
             let m2 = non_chase_all[s][2].4;
@@ -2443,12 +2654,21 @@ fn emit_forgemarks(
                 });
             }
         }
-        if tidx >= 0
-            && has_i50
+        if has_i50
             && meta.ilvl >= 50
             && let Some(c50) = pr.price_chaos(fm50_nm)
         {
-            out.push(Action { kind: k50, grade_perfect: false, target_idx: tidx, cost_d: c50 / cpd });
+            if tidx >= 0 {
+                out.push(Action { kind: k50, grade_perfect: false, target_idx: tidx, cost_d: c50 / cpd });
+            }
+            for &(idx1, idx2) in &pairs[..pair_cnt] {
+                out.push(Action {
+                    kind: k2x,
+                    grade_perfect: true,
+                    target_idx: (idx1 << 3) | idx2,
+                    cost_d: (2.0 * c50) / cpd,
+                });
+            }
         }
     }
 
@@ -2473,8 +2693,8 @@ fn emit_forgemarks(
     {
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
-            if (mod_flags(m) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
-                && mod_is_good_for_slot(m, meta.slot_id)
+            if (mod_flags(m) & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+                && meta.is_good_mod(m)
                 && mod_tier(m) >= 2
                 && pools.is_none_or(|p| p.next_tier_upgrade(mod_side(m), mod_fam(m), mod_tier(m), mod_val(m)).is_some())
             {
@@ -2624,6 +2844,7 @@ pub fn find_essence_desec_cycle_target(
 /// scrubber on `side` for the Double-Fracture Essence-Desecration Cycle.
 pub fn cheapest_cycle_essence<'a>(
     st: &CraftState,
+    meta: &ItemMeta,
     side: u8,
     lone_idx: usize,
     lone_is_desec: bool,
@@ -2634,6 +2855,7 @@ pub fn cheapest_cycle_essence<'a>(
     if list.is_empty() {
         return None;
     }
+    let strip_frac = !(FLG_FRAC as u64);
     let mut best: Option<(&'a CycleEssenceEntry, f64)> = None;
     for ce in list {
         if ce.name.eq_ignore_ascii_case("Essence of the Breach")
@@ -2641,20 +2863,31 @@ pub fn cheapest_cycle_essence<'a>(
         {
             continue;
         }
+        let ce_hash = crate::state::fnv1a_lower_hash(&ce.family_str);
         // Check family collision against fractured mods on `side` (and against `lone_idx` when
-        // applying the scrubber Essence directly on top of a failed Desecrated mod).
-        // Dead-bucket essence-exclusive families (`FAM_DEAD_P`/`FAM_DEAD_S`) never collide with
-        // natural semantic families on fractured mods.
-        if ce.fam_id != FAM_DEAD_P && ce.fam_id != FAM_DEAD_S {
-            let collides = (0..(st.len as usize)).any(|i| {
-                let m = st.mods[i];
-                mod_side(m) == side
-                    && (i != lone_idx || lone_is_desec)
-                    && mod_fams_collide(mod_fam(m), ce.fam_id)
-            });
-            if collides {
-                continue;
+        // applying the scrubber Essence directly on top of a failed Desecrated mod) using BOTH
+        // semantic family collisions AND exact `root_mod_fam_hashes` matching for dead-bucket families!
+        let collides = (0..(st.len as usize)).any(|i| {
+            let m = st.mods[i];
+            if mod_side(m) != side || (i == lone_idx && !lone_is_desec) {
+                return false;
             }
+            if ce.fam_id != FAM_DEAD_P
+                && ce.fam_id != FAM_DEAD_S
+                && mod_fams_collide(mod_fam(m), ce.fam_id)
+            {
+                return true;
+            }
+            if ce_hash != 0 {
+                let m_nf = m & strip_frac;
+                return meta.root_mod_fam_hashes.iter().any(|&(rt, rh)| {
+                    rh == ce_hash && rt != 0 && (rt & strip_frac) == m_nf
+                });
+            }
+            false
+        });
+        if collides {
+            continue;
         }
         let Some(price_c) = pr.price_chaos(&ce.name) else {
             continue;
@@ -2715,7 +2948,7 @@ fn emit_essence_desec_cycle(
             continue;
         }
         let Some((_, ess_c)) =
-            cheapest_cycle_essence(st, side, lone_idx, lone_is_desec, caps, pr)
+            cheapest_cycle_essence(st, meta, side, lone_idx, lone_is_desec, caps, pr)
         else {
             continue;
         };
@@ -2821,11 +3054,17 @@ fn emit_chaos_and_omens(
     out: &mut Vec<Action>,
 ) {
     let cat = slot_category(meta.slot_id);
+    let rc_opt = pr.price_chaos("Chaos Orb");
     let gc_opt = if meta.ilvl >= 35 { pr.price_chaos("Greater Chaos Orb") } else { None };
     let pc_opt = if meta.ilvl >= 50 { pr.price_chaos("Perfect Chaos Orb") } else { None };
     let wh_opt = pr.price_chaos("Omen of Whittling");
 
-    let push_chaos_grades = |out: &mut Vec<Action>, kind_g: u8, kind_p: u8, base_c: f64, idx_g: i8, idx_p: i8| {
+    let push_chaos_grades = |out: &mut Vec<Action>, kind_g: u8, kind_p: u8, base_c: f64, idx_r: Option<i8>, idx_g: i8, idx_p: i8| {
+        if let Some(ir) = idx_r
+            && let Some(rc) = rc_opt
+        {
+            out.push(Action { kind: kind_g, grade_perfect: false, target_idx: ir, cost_d: (base_c + rc) / cpd });
+        }
         if let Some(gc) = gc_opt {
             out.push(Action { kind: kind_g, grade_perfect: false, target_idx: idx_g, cost_d: (base_c + gc) / cpd });
         }
@@ -2842,7 +3081,7 @@ fn emit_chaos_and_omens(
             if (mod_flags(m) & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1 {
                 hits_crafted_keeper = true;
             }
-            if !mod_is_good_for_slot(m, meta.slot_id) || (meta.ilvl >= 75 && mod_tier(m) >= 4) {
+            if !meta.is_good_mod(m) || (meta.ilvl >= 75 && mod_tier(m) >= 4) {
                 any_upgradeable = true;
             }
         }
@@ -2856,11 +3095,11 @@ fn emit_chaos_and_omens(
         && let Some(wh_c) = wh_opt
         && is_upgradeable_whittle(&lo_idxs, lo_cnt)
     {
-        push_chaos_grades(out, ACT_WHITTLE_G, ACT_WHITTLE_P, wh_c, -1, -1);
+        push_chaos_grades(out, ACT_WHITTLE_G, ACT_WHITTLE_P, wh_c, Some(1), -1, -1);
     }
 
     // 2. Sinistral / Dextral Erasure AND stacked Whittling + Erasure
-    if meta.ilvl >= 35 && !has_fm_veiled && cat != CAT_JEWEL {
+    if !has_fm_veiled && cat != CAT_JEWEL {
         for &(side_f, opp_f, omen_nm, era_act, wh_era_act) in &[
             (SideFilter::Prefix, SideFilter::Suffix, "Omen of Sinistral Erasure", ACT_ERASURE_P, ACT_WHITTLE_ERASURE_P),
             (SideFilter::Suffix, SideFilter::Prefix, "Omen of Dextral Erasure", ACT_ERASURE_S, ACT_WHITTLE_ERASURE_S),
@@ -2879,7 +3118,7 @@ fn emit_chaos_and_omens(
                 if meta.is_good_mod(m) { s_good += 1; } else { s_dead += 1; }
             }
             if s_dead > 0 && s_good <= 2 {
-                push_chaos_grades(out, era_act, era_act, er_c, -1, -1);
+                push_chaos_grades(out, era_act, era_act, er_c, Some(1), -1, -1);
             }
             // Stacked Whittling + Erasure: useful when the opposite side has lower OR tied ilvl
             // (eliminates 50/50 risk on exact ilvl ties as well as protecting strictly lower opposite-side keepers!).
@@ -2887,7 +3126,7 @@ fn emit_chaos_and_omens(
                 let (ls_idxs, ls_cnt, ls_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(side_f));
                 let (_, _, lo_opp_i) = select_remove_indices(st, RemoveSelector::LowestIlvl(opp_f));
                 if ls_cnt > 0 && lo_opp_i <= ls_i && is_upgradeable_whittle(&ls_idxs, ls_cnt) {
-                    push_chaos_grades(out, wh_era_act, wh_era_act, wh_c + er_c, -1, -1);
+                    push_chaos_grades(out, wh_era_act, wh_era_act, wh_c + er_c, Some(1), -1, -1);
                 }
             }
         }
@@ -2907,7 +3146,7 @@ fn emit_chaos_and_omens(
                     let m = st.mods[i];
                     let mt = mod_tier(m);
                     (mod_flags(m) & FLG_FM_VEILED) == 0
-                        && mod_is_good_for_slot(m, meta.slot_id)
+                        && meta.is_good_mod(m)
                         && mt > 0
                         && mt <= 2
                 })
@@ -2916,7 +3155,7 @@ fn emit_chaos_and_omens(
                 let m = st.mods[i];
                 let mt = mod_tier(m);
                 (mod_flags(m) & FLG_FM_VEILED) == 0
-                    && mod_is_good_for_slot(m, meta.slot_id)
+                    && meta.is_good_mod(m)
                     && mt > 0
                     && mt <= 2
                     && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
@@ -2925,7 +3164,7 @@ fn emit_chaos_and_omens(
             let has_scrubbable_desec = u_idxs.iter().take(unfrac_cnt).any(|&i| {
                 let m = st.mods[i];
                 (mod_flags(m) & (FLG_DESEC | FLG_VEILED)) != 0
-                    && (!mod_is_good_for_slot(m, meta.slot_id)
+                    && (!meta.is_good_mod(m)
                         || (!is_chase_family(mod_fam(m)) && mod_tier(m) >= 2))
             });
             let strong_non_desec_cnt = u_idxs
@@ -2935,7 +3174,7 @@ fn emit_chaos_and_omens(
                     let m = st.mods[i];
                     let mt = mod_tier(m);
                     (mod_flags(m) & (FLG_FM_VEILED | FLG_DESEC | FLG_VEILED)) == 0
-                        && mod_is_good_for_slot(m, meta.slot_id)
+                        && meta.is_good_mod(m)
                         && mt > 0
                         && mt <= 2
                 })
@@ -2944,7 +3183,7 @@ fn emit_chaos_and_omens(
                 let m = st.mods[i];
                 let mt = mod_tier(m);
                 (mod_flags(m) & (FLG_FM_VEILED | FLG_DESEC | FLG_VEILED)) == 0
-                    && mod_is_good_for_slot(m, meta.slot_id)
+                    && meta.is_good_mod(m)
                     && mt > 0
                     && mt <= 2
                     && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
@@ -2956,11 +3195,11 @@ fn emit_chaos_and_omens(
                             && !has_strong_non_desec_prefix_or_chase
                             && strong_non_desec_cnt <= 1)))
                 || !has_strong_unfrac;
-            if allow_chaos && let Some(ch_c) = pr.price_chaos("Chaos Orb") {
+            if allow_chaos && let Some(ch_c) = rc_opt {
                 out.push(Action { kind: ACT_CHAOS_1C, grade_perfect: false, target_idx: -1, cost_d: ch_c / cpd });
             }
             if unfrac_cnt == 1 || (fractured && !has_strong_unfrac && unfrac_cnt <= 2) {
-                push_chaos_grades(out, ACT_CHAOS_1C, ACT_CHAOS_1C, 0.0, 1, 2);
+                push_chaos_grades(out, ACT_CHAOS_1C, ACT_CHAOS_1C, 0.0, None, 1, 2);
             }
         }
     }
@@ -3045,7 +3284,7 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
     // On fractured items, a non-chase T2+ Desecrated mod is itself scrubbable filler rather than a keeper.
     let is_unfrac_keeper = |m: u64| -> bool {
         let mt = mod_tier(m);
-        if !mod_is_good_for_slot(m, meta.slot_id) || mt == 0 || mt > 2 {
+        if !meta.is_good_mod(m) || mt == 0 || mt > 2 {
             return false;
         }
         if fractured

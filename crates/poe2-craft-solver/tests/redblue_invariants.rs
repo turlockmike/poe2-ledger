@@ -1093,18 +1093,41 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     );
     let rare_boots = trans[0].1;
     assert!(rare_boots.is_rare());
-    assert_ne!(
+    // PoE2 1.0 verified: Greater Essences (Magic -> Rare) add a NON-CRAFTED explicit modifier!
+    assert_eq!(
         rare_boots.flags_union() & FLG_CRAFTED,
         0,
-        "ACT_G_ESSENCE MUST set FLG_CRAFTED"
+        "ACT_G_ESSENCE (Magic -> Rare) must NOT stamp FLG_CRAFTED"
     );
     legal_actions_with_pools(&rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
+    let horror_act = acts
+        .iter()
+        .find(|a| a.kind == ACT_ESSENCE_RARE)
+        .copied()
+        .expect("Rare Essences/Horror MUST remain legal after Magic->Rare Greater Essence!");
+    transitions(
+        &rare_boots,
+        &horror_act,
+        &boots_meta,
+        &boots_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    let crafted_boots = trans[0].1;
+    assert_ne!(
+        crafted_boots.flags_union() & FLG_CRAFTED,
+        0,
+        "Rare Perfect/Corrupted Essence MUST set FLG_CRAFTED"
+    );
+    legal_actions_with_pools(&crafted_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
-        "Rare Essences/Horror MUST be illegal after ACT_G_ESSENCE sets FLG_CRAFTED!"
+        "2nd Rare Essence MUST be blocked once FLG_CRAFTED hits 1/1 crafted cap!"
     );
 
-    // Case 2: Bow Magic -> Haste sets FLG_CRAFTED -> PE_Battle & SovAlloy MUST be illegal!
+    // Case 2: Bow Magic -> Greater Essence of Haste does NOT set FLG_CRAFTED -> PE_Battle remains legal,
+    // and applying PE_Battle sets FLG_CRAFTED and blocks subsequent Rare Essences!
     let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);
     let bow_meta = ItemMeta {
         slot_id: SLOT_BOW,
@@ -1133,16 +1156,31 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         &mut trans,
     );
     let rare_bow = trans[0].1;
-    assert_ne!(rare_bow.flags_union() & FLG_CRAFTED, 0);
+    assert_eq!(rare_bow.flags_union() & FLG_CRAFTED, 0);
     legal_actions_with_pools(&rare_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
+    let bow_ess = acts
+        .iter()
+        .find(|a| a.kind == ACT_ESSENCE_RARE)
+        .copied()
+        .expect("PE_Battle / SovAlloy MUST remain legal after Magic->Rare Greater Essence!");
+    transitions(
+        &rare_bow,
+        &bow_ess,
+        &bow_meta,
+        &bow_pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    let crafted_bow = trans[0].1;
+    assert_ne!(crafted_bow.flags_union() & FLG_CRAFTED, 0);
+    legal_actions_with_pools(&crafted_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
     assert!(
-        !acts
-            .iter()
-            .any(|a| a.kind == ACT_ESSENCE_RARE),
-        "PE_Battle & SovAlloy MUST be illegal after FLG_CRAFTED is set!"
+        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "2nd Rare Essence MUST be blocked once FLG_CRAFTED is set!"
     );
 
-    // Case 3: Wand Magic -> Alacrity sets FLG_CRAFTED -> PE_Sorcery MUST be illegal!
+    // Case 3: Wand Magic -> Greater Essence of Alacrity does NOT set FLG_CRAFTED -> PE_Sorcery remains legal!
     let (wand_pools, _) = pdb.build_mod_pools("Wand", 82);
     let wand_meta = ItemMeta {
         slot_id: SLOT_WAND,
@@ -1167,11 +1205,11 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         &mut trans,
     );
     let rare_wand = trans[0].1;
-    assert_ne!(rare_wand.flags_union() & FLG_CRAFTED, 0);
+    assert_eq!(rare_wand.flags_union() & FLG_CRAFTED, 0);
     legal_actions_with_pools(&rare_wand, &wand_meta, &pr, Some(&wand_pools), &mut acts);
     assert!(
-        !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
-        "PE_Sorcery MUST be illegal after FLG_CRAFTED is set!"
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "PE_Sorcery MUST remain legal after Magic->Rare Greater Essence!"
     );
 }
 
@@ -3491,12 +3529,14 @@ fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
     let (st, meta) = state_from_parsed(&parsed);
     assert_eq!(meta.actual_quality, 0);
     let fc = compute_finishing_cost(&meta, &pr);
-    assert_eq!(fc.quality_currency.as_deref(), Some("Arcanist's Etcher"));
-    assert_eq!(fc.missing_quality, 20);
+    // Focus must NOT deduct Arcanist's Etcher (Trade2 auto-projects Q20 ES on Focus/Armour);
+    // finishing cost = 1 * Greater Iron Rune (0.10d) + 1 * Artificer's Orb (0.10d) = 0.20d.
+    assert_eq!(fc.quality_currency, None);
+    assert_eq!(fc.missing_quality, 0);
     assert_eq!(fc.missing_iron_runes, 1);
-    assert!((fc.total_div - 1.20).abs() < 1e-6, "expected 1.20d finishing cost, got {:?}", fc);
+    assert!((fc.total_div - 0.20).abs() < 1e-6, "expected 0.20d finishing cost (no Etcher deduction), got {:?}", fc);
 
-    // GBDT predicts exp_m1(1.0986122886681098) = 2.00d -> net Sell As-Is = 2.00 - 1.20 = 0.80d
+    // GBDT predicts exp_m1(1.0986122886681098) = 2.00d -> net Sell As-Is = 2.00 - 0.20 = 1.80d
     let mut slots: Vec<Option<SlotGbdt>> = (0..MAX_SLOTS).map(|_| None).collect();
     let fnames: Vec<String> = FEATURE_NAMES.iter().map(|s| s.to_string()).collect();
     let t2d = SingleGbdt {
@@ -3523,7 +3563,7 @@ fn wave2_q0_focus_finishing_cost_deduction_and_legal_moves() {
         n_features: N_BASE_FEATURES,
     };
     let (_, net_q50) = eval_terminal_net(&st, &meta, Some(&bank), &pr);
-    assert_eq!(net_q50, 0.80, "Q0 Focus net exit EV must deduct 1.20d finishing cost");
+    assert_eq!(net_q50, 1.80, "Q0 Focus net exit EV must deduct 0.20d rune+socket cost without Etcher");
 
     // 2. Legal-moves on Rare Focus vs 2-mod Magic item (Augment blocked!) vs Noble Circlet (%ES Essence collision blocked!)
     let mut eng = CraftSolverEngine::from_parts(Some(bank), pdb, pr.clone());
@@ -3981,7 +4021,7 @@ fn inv_15_sanctified_locked_and_aura_magnitude_protected() {
     assert_eq!(rep.ranked_lines.len(), 1, "Sanctified item must only allow STOP / Sell As-Is");
     assert_eq!(rep.ranked_lines[0].kind, "STOP");
 
-    // 2. Aura Magnitude on Sceptre/Amulet must NOT classify as Trash/Other
+    // 2. Aura Magnitude on Sceptre/Amulet must NOT classify as Trash/Other or spoof Desec_CB
     let (fam, eff) = poe2_craft_solver::parser::classify_universal_mod(
         1,
         "aura skills have 20% increased magnitudes",
@@ -3992,7 +4032,9 @@ fn inv_15_sanctified_locked_and_aura_magnitude_protected() {
     );
     assert_ne!(fam, "Trash");
     assert_ne!(fam, "Other");
-    assert!(eff >= 15);
+    assert_ne!(fam, "Dead_S");
+    assert_ne!(fam, "Desec_CB", "Aura Magnitude must NOT spoof Desec_CB");
+    assert!(eff >= 10, "expected positive Aura Magnitude score >= 10, got {eff}");
 }
 
 // ============================================================================
@@ -6076,12 +6118,27 @@ Grenades have 16(15-25)% chance to activate a second time";
     let (focus_pools, _) = synth_db.build_mod_pools("Focus", 81);
     let mut acts = Vec::new();
     legal_actions_with_pools(&st_dw, &meta_dw, &pr, Some(&focus_pools), &mut acts);
-    let hide2x_acts: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_P).collect();
+    let hide2x_acts: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_P && !a.grade_perfect)
+        .collect();
+    let hide2x_p50_acts: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_P && a.grade_perfect)
+        .collect();
     assert_eq!(
         hide2x_acts.len(),
         3,
-        "Dusk Ward (T2 Hyb ES + T4 %ES + T11 Mana) MUST emit all 3 C(3,2) pairs (including Keeper Pair A and Blocker Pair B), got {}",
+        "Dusk Ward (T2 Hyb ES + T4 %ES + T11 Mana) MUST emit all 3 C(3,2) Greater pairs (including Keeper Pair A and Blocker Pair B), got {}",
         hide2x_acts.len()
+    );
+    assert_eq!(
+        hide2x_p50_acts.len(),
+        3,
+        "Dusk Ward at i81 must also emit all 3 C(3,2) Perfect i50+ pairs, got {}",
+        hide2x_p50_acts.len()
     );
     let mana_idx = (0..(st_dw.len as usize))
         .find(|&i| mod_fam(st_dw.mods[i]) == FAM_GOOD_MANA)
@@ -6135,11 +6192,25 @@ Grenades have 16(15-25)% chance to activate a second time";
     let (st_dc, meta_dc) = state_from_parsed(&parsed_dc);
     let (xbow_pools, _) = synth_db.build_mod_pools("Crossbow", 82);
     legal_actions_with_pools(&st_dc, &meta_dc, &pr, Some(&xbow_pools), &mut acts);
-    let dc_2x: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_P).collect();
+    let dc_2x: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_P && !a.grade_perfect)
+        .collect();
+    let dc_2x_p50: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_P && a.grade_perfect)
+        .collect();
     assert_eq!(
         dc_2x.len(),
         1,
-        "Dread Core (Desecrated Suffix + non-blocking Flat Ele/Atk) must emit only Keeper Pair targeting T5 Phys + T5 Light"
+        "Dread Core (Desecrated Suffix + non-blocking Flat Ele/Atk) must emit 1 Greater Keeper Pair targeting T5 Phys + T5 Light"
+    );
+    assert_eq!(
+        dc_2x_p50.len(),
+        1,
+        "Dread Core at i82 must also emit 1 Perfect i50+ Keeper Pair targeting T5 Phys + T5 Light"
     );
     let cold_idx = (0..(st_dc.len as usize))
         .find(|&i| mod_fam(st_dc.mods[i]) == FAM_FLAT_ELE && mod_tier(st_dc.mods[i]) == 1)
@@ -7053,12 +7124,27 @@ Item Level: 80
     let (body_pools, _) = synth_db.build_mod_pools("Body Armour (INT)", 80);
     let mut acts = Vec::new();
     legal_actions_with_pools(&st_s3, &meta_s3, &pr, Some(&body_pools), &mut acts);
-    let hide2x_s: Vec<_> = acts.iter().copied().filter(|a| a.kind == ACT_HIDE_2X_S).collect();
+    let hide2x_s: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_S && !a.grade_perfect)
+        .collect();
+    let hide2x_s_p50: Vec<_> = acts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == ACT_HIDE_2X_S && a.grade_perfect)
+        .collect();
     assert_eq!(
         hide2x_s.len(),
         3,
-        "Clean P3/3 S3/3 Loath Shroud must emit all 3 C(3,2) HIDE_2X_S pairs, got {}",
+        "Clean P3/3 S3/3 Loath Shroud must emit all 3 C(3,2) Greater HIDE_2X_S pairs, got {}",
         hide2x_s.len()
+    );
+    assert_eq!(
+        hide2x_s_p50.len(),
+        3,
+        "Clean P3/3 S3/3 Loath Shroud at i80 must also emit all 3 C(3,2) Perfect i50+ HIDE_2X_S pairs, got {}",
+        hide2x_s_p50.len()
     );
     let bleed_idx = (0..(st_s3.len as usize))
         .find(|&i| mod_side(st_s3.mods[i]) == 1 && mod_fam(st_s3.mods[i]) == FAM_DEAD_S)

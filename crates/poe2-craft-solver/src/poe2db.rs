@@ -1229,6 +1229,7 @@ impl Poe2Db {
             &slot.suffix
         };
         let mut out: Vec<PooledTier> = Vec::new();
+        let mut unk_tiers: Vec<PooledTier> = Vec::new();
         let mut unk = 0usize;
 
         for fam in fams {
@@ -1263,6 +1264,15 @@ impl Poe2Db {
             for (ti, t) in kept {
                 if !t.weight_known {
                     unk += 1;
+                    unk_tiers.push(PooledTier {
+                        family: fam.family.clone(),
+                        tier: ti,
+                        ilvl: t.ilvl,
+                        weight: 0,
+                        text: t.text.clone(),
+                        name: t.name.clone(),
+                        catalyst_mask: cat_mask,
+                    });
                     continue;
                 }
                 if t.weight > 0 {
@@ -1279,51 +1289,25 @@ impl Poe2Db {
             }
         }
 
-        // Uniform prior fallback when poe2db marks many tiers weight_known=false
-        if unk > 0 && (out.is_empty() || unk > out.len() * 2) {
-            for fam in fams {
-                if blocked.contains(&fam.family) {
-                    continue;
+        // Never silently drop `weight_known: false` endgame tiers (e.g. Crossbow `GrenadeCooldownUse`,
+        // Sword `MaximumRage`, Flail `Intelligence`, Dagger suffixes, Mace/Talisman Warcry Exert):
+        // assign a conservative median-known weight prior (>= 1) matching known tiers in `out`
+        // (or uniform 1000 if no known weights exist).
+        if !unk_tiers.is_empty() {
+            let prior_weight: u32 = if out.is_empty() {
+                1000
+            } else {
+                let mut known_w: Vec<u32> = out.iter().map(|p| p.weight).filter(|&w| w > 0).collect();
+                if known_w.is_empty() {
+                    1000
+                } else {
+                    known_w.sort_unstable();
+                    known_w[known_w.len() / 2].max(1)
                 }
-                let mut all_sorted: Vec<&ModTier> = fam.tiers.iter().collect();
-                all_sorted.sort_by_key(|b| std::cmp::Reverse(b.ilvl));
-                let tiered: Vec<(u8, &ModTier)> = all_sorted
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| {
-                        if t.ilvl <= max_ilvl {
-                            Some(((i + 1).min(15) as u8, t))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if tiered.is_empty() {
-                    continue;
-                }
-                let mut kept: Vec<(u8, &ModTier)> = tiered
-                    .iter()
-                    .copied()
-                    .filter(|(_, t)| t.ilvl >= min_ilvl)
-                    .collect();
-                if kept.is_empty() {
-                    kept.push(tiered[0]);
-                }
-                let cat_mask = tags_to_catalyst_mask(&fam.tags);
-                for (ti, t) in kept {
-                    if t.weight_known {
-                        continue;
-                    }
-                    out.push(PooledTier {
-                        family: fam.family.clone(),
-                        tier: ti,
-                        ilvl: t.ilvl,
-                        weight: 1000,
-                        text: t.text.clone(),
-                        name: t.name.clone(),
-                        catalyst_mask: cat_mask,
-                    });
-                }
+            };
+            for mut ut in unk_tiers {
+                ut.weight = prior_weight;
+                out.push(ut);
             }
         }
 
@@ -1622,11 +1606,14 @@ impl Poe2Db {
         }
 
         // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0 slot pools:
-        //    Eldra = Helmet/Body/Gloves/Boots ONLY; Komaki = Weapons excl. Sceptre/Quiver;
+        //    Eldra = Helmet/Body/Gloves/Boots ONLY; Komaki = Weapons excl. Sceptre/Quiver/Axe/Claw/Flail;
         //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
         let bloodmark_allowed = !matches!(
             slot_id,
             SLOT_FOCUS | SLOT_SHIELD | SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL
+        ) && !matches!(
+            slot_key,
+            "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail"
         );
         if bloodmark_allowed && !slot.bloodmark.is_empty() {
             let build_bm_outcomes = |entries: &[&BloodmarkMod], min_floor: u8| -> (u8, u8, Vec<(f64, u64)>) {
@@ -1652,11 +1639,29 @@ impl Poe2Db {
                     } else if low.contains("immune to chill") {
                         pack_mod(1, FAM_ELDRA_S, 1, 65, 1, FLG_FRAC)
                     } else if low.contains("skill reservation efficiency")
-                        || low.contains("grants skill:")
+                        || low.contains("reservation efficiency of skills")
+                        || low.contains("increased bonuses gained from left equipped ring")
+                        || low.contains("increased bonuses gained from right equipped ring")
+                        || bm.family.eq_ignore_ascii_case("RingBonuses")
+                        || low.contains("mage's legacy")
+                        || bm.family.eq_ignore_ascii_case("MagesLegacy")
+                        || low.contains("critical strikes have culling strike")
+                        || low.contains("strikes deal splash damage")
+                        || low.contains("sand disks are vampiric")
+                        || low.contains("maximum life as extra maximum energy shield")
                     {
                         pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
                     } else if low.contains("corrupted blood") {
                         pack_mod(1, FAM_DESEC_CB, 1, 65, 0, FLG_FRAC)
+                    } else if low.contains("grants skill:") {
+                        // On Body Armour, niche `Grants Skill: Withering Presence` / `Heart of Ice`
+                        // are NOT equivalent to Boots `Cannot be Frozen`; demote to `FAM_ELDRA_DECOMP`
+                        // so Bloodvial of Eldra never produces a phantom `+34d` spike on ES+Spirit chests.
+                        if slot_id == SLOT_BODY {
+                            pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)
+                        } else {
+                            pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
+                        }
                     } else if low.contains("charm slot") {
                         pack_mod(1, FAM_CHARM_SLOTS, 1, 65, mid.max(1), FLG_FRAC)
                     } else {
@@ -2240,5 +2245,167 @@ mod wave4a_poe2db_tests {
             .infer_mod_side_and_meta("Helmet (INT)", "15% increased Rarity of Items found", false, false)
             .expect("15% Rarity must disambiguate cleanly via tier-range distance");
         assert_eq!(hit15.0, "suffix");
+    }
+
+    #[test]
+    fn wave_b1_unknown_weight_endgame_mods_are_never_silently_dropped() {
+        let json = r#"{
+            "Crossbow": {
+                "prefix": [],
+                "suffix": [
+                    {"family": "AttackSpeed", "tiers": [{"ilvl": 65, "weight": 800, "weight_known": true, "str": "(20—25)% increased Attack Speed", "name": "of Celebration"}]},
+                    {"family": "CriticalStrikeChance", "tiers": [{"ilvl": 65, "weight": 600, "weight_known": true, "str": "(30—35)% increased Critical Hit Chance", "name": "of Incision"}]},
+                    {"family": "GrenadeCooldownUse", "tiers": [{"ilvl": 65, "weight": 0, "weight_known": false, "str": "Grenade Skills have +1 Cooldown Use", "name": "of the Bombardier"}]}
+                ]
+            },
+            "Two-Hand Sword": {
+                "prefix": [],
+                "suffix": [
+                    {"family": "AttackSpeed", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(20—25)% increased Attack Speed", "name": "of Celebration"}]},
+                    {"family": "Strength", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(25—30) to Strength", "name": "of the Titan"}]},
+                    {"family": "MaximumRage", "tiers": [{"ilvl": 75, "weight": 0, "weight_known": false, "str": "+10 to Maximum Rage", "name": "of Fury"}]}
+                ]
+            },
+            "Flail": {
+                "prefix": [],
+                "suffix": [
+                    {"family": "AttackSpeed", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(20—25)% increased Attack Speed", "name": "of Celebration"}]},
+                    {"family": "Strength", "tiers": [{"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(25—30) to Strength", "name": "of the Titan"}]},
+                    {"family": "Intelligence", "tiers": [{"ilvl": 74, "weight": 0, "weight_known": false, "str": "+(28—33) to Intelligence", "name": "of the Genius"}]}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load unk weight db");
+
+        let (xbow_tiers, xbow_unk) = db.build_mod_pool("Crossbow", "suffix", 0, 82, &HashSet::new());
+        assert_eq!(xbow_unk, 1);
+        let gren = xbow_tiers
+            .iter()
+            .find(|t| t.family == "GrenadeCooldownUse")
+            .expect("Crossbow GrenadeCooldownUse must NOT be dropped");
+        assert!(gren.weight >= 1, "must receive positive median prior weight");
+
+        let (sword_tiers, sword_unk) =
+            db.build_mod_pool("Two-Hand Sword", "suffix", 0, 82, &HashSet::new());
+        assert_eq!(sword_unk, 1);
+        assert!(
+            sword_tiers.iter().any(|t| t.family == "MaximumRage" && t.weight > 0),
+            "Sword MaximumRage must NOT be dropped"
+        );
+
+        let (flail_tiers, flail_unk) = db.build_mod_pool("Flail", "suffix", 0, 82, &HashSet::new());
+        assert_eq!(flail_unk, 1);
+        assert!(
+            flail_tiers.iter().any(|t| t.family == "Intelligence" && t.weight > 0),
+            "Flail Intelligence must NOT be dropped"
+        );
+    }
+
+    #[test]
+    fn wave_b1_verbatim_poe2_1_0_strings_classify_properly() {
+        let json = r#"{
+            "Amulet": {
+                "prefix": [],
+                "suffix": [],
+                "perfect_essence": [
+                    {"gen": "prefix", "ilvl": 72, "name": "Perfect Essence of Enhancement", "family": "AllDefences", "is_alloy": false, "tags": [], "str": "(20—30)% increased Global Armour, Evasion and Energy Shield"}
+                ]
+            },
+            "Ring": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"ilvl": 65, "family": "ReducedManaReservationsCost", "tags": ["conquerors_maraketh_mod"], "str": "(5—10)% increased Reservation Efficiency of Skills"}
+                ]
+            },
+            "Belt": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"ilvl": 65, "family": "RingBonuses", "tags": ["conquerors_vampire_mod"], "str": "(15—20)% increased bonuses gained from left Equipped Ring"},
+                    {"ilvl": 65, "family": "MagesLegacy", "tags": ["conquerors_vampire_mod"], "str": "Legacy of Mage's Legacy"}
+                ]
+            },
+            "Gloves (INT)": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"ilvl": 65, "family": "CullingStrikeOnCriticalHit", "tags": [], "str": "Critical Strikes have Culling Strike"}
+                ]
+            },
+            "Two-Hand Sword": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"ilvl": 65, "family": "MeleeSplash", "tags": [], "str": "Strikes deal Splash Damage"},
+                    {"ilvl": 65, "family": "VampiricSandDisks", "tags": [], "str": "Your Sand Disks are VampiricTrigger Blood Pool when your Sand Disks expire"}
+                ]
+            },
+            "Body Armour (INT)": {
+                "prefix": [],
+                "suffix": [],
+                "bloodmark": [
+                    {"ilvl": 65, "family": "", "tags": [], "str": "Grants Skill: Withering Presence"},
+                    {"ilvl": 65, "family": "", "tags": [], "str": "Grants Skill: Heart of Ice"},
+                    {"ilvl": 65, "family": "CorruptedBlood", "tags": [], "str": "Corrupted Blood cannot be inflicted on you"},
+                    {"ilvl": 65, "family": "MaximumEnergyShieldAsPercentageOfLife", "tags": [], "str": "Gain (5—10)% of maximum Life as Extra maximum Energy Shield"}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load verbatim strings db");
+
+        // 1. Amulet Perfect Essence of Enhancement kept in caps.essences (not FAM_DEAD_P)
+        let amu_caps = db.build_slot_capabilities("Amulet");
+        let enh = amu_caps
+            .essences
+            .iter()
+            .find(|e| e.name == "Perfect Essence of Enhancement")
+            .expect("Perfect Essence of Enhancement must NOT be dropped on Amulet");
+        assert_eq!(enh.side, 0);
+        assert_eq!(enh.fam, FAM_PCT_AR_EV_ES);
+
+        // 2. Ring Rithva Reservation Efficiency of Skills -> FAM_ELDRA_S (val=2)
+        let ring_caps = db.build_slot_capabilities("Ring");
+        assert_eq!(ring_caps.bloodmark_outcomes.len(), 1);
+        let ring_tok = ring_caps.bloodmark_outcomes[0].1;
+        assert_eq!(mod_fam(ring_tok), FAM_ELDRA_S);
+        assert_eq!(mod_val(ring_tok), 2);
+
+        // 3. Belt Sevira RingBonuses & Mage's Legacy -> FAM_ELDRA_S
+        let belt_caps = db.build_slot_capabilities("Belt");
+        assert!(belt_caps.bloodmark_outcomes.iter().all(|&(_, t)| mod_fam(t) == FAM_ELDRA_S));
+
+        // 4. Gloves Eldra Culling Strike -> FAM_ELDRA_S
+        let glove_caps = db.build_slot_capabilities("Gloves (INT)");
+        assert_eq!(mod_fam(glove_caps.bloodmark_outcomes[0].1), FAM_ELDRA_S);
+
+        // 5. Melee Komaki Splash + Vampiric Sand Disks -> FAM_ELDRA_S
+        let sword_caps = db.build_slot_capabilities("Two-Hand Sword");
+        assert!(sword_caps.bloodmark_outcomes.iter().all(|&(_, t)| mod_fam(t) == FAM_ELDRA_S));
+
+        // 6. Body Armour: Withering Presence / Heart of Ice demoted to FAM_ELDRA_DECOMP,
+        //    Corrupted Blood -> FAM_DESEC_CB, Life as Extra ES -> FAM_ELDRA_S
+        let body_caps = db.build_slot_capabilities("Body Armour (INT)");
+        let p_decomp: f64 = body_caps
+            .bloodmark_outcomes
+            .iter()
+            .filter(|&&(_, t)| mod_fam(t) == FAM_ELDRA_DECOMP)
+            .map(|&(p, _)| p)
+            .sum();
+        let p_cb: f64 = body_caps
+            .bloodmark_outcomes
+            .iter()
+            .filter(|&&(_, t)| mod_fam(t) == FAM_DESEC_CB)
+            .map(|&(p, _)| p)
+            .sum();
+        let p_life_es: f64 = body_caps
+            .bloodmark_outcomes
+            .iter()
+            .filter(|&&(_, t)| mod_fam(t) == FAM_ELDRA_S)
+            .map(|&(p, _)| p)
+            .sum();
+        assert!((p_decomp - 0.50).abs() < 1e-6, "2/4 Body Grants Skill must demote to DECOMP, got {p_decomp}");
+        assert!((p_cb - 0.25).abs() < 1e-6, "1/4 Corrupted Blood must be FAM_DESEC_CB, got {p_cb}");
+        assert!((p_life_es - 0.25).abs() < 1e-6, "1/4 Life as Extra ES must be FAM_ELDRA_S, got {p_life_es}");
     }
 }

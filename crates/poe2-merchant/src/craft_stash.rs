@@ -69,6 +69,157 @@ pub fn is_corrupted_item_text(text: &str) -> bool {
             }
         }
     }
+    // Stale Trade2 merged-mod items cached before `mods[1..]` preservation have `< 3` explicit
+    // Prefix headers while carrying a single combined stat line exceeding any single-mod T1 cap
+    // (e.g. `125% increased Energy Shield` on Body Armour > 110%, `108%` on Helm/Gloves/Boots/Focus > 100%,
+    // or `+171 to maximum Mana` > single-mod T1 Mana cap). Evict so refresh re-fetches exact 3P/3S.
+    if has_stale_merged_prefix_line(trimmed) {
+        return true;
+    }
+    false
+}
+
+fn extract_leading_u32(s: &str) -> Option<u32> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    s[start..i].parse::<u32>().ok()
+}
+
+fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
+    let mut item_class_low = String::new();
+    let mut quality: u32 = 0;
+    let mut saw_mod_headers = false;
+    let mut prefix_headers: usize = 0;
+    let mut past_ilvl = false;
+
+    for raw in trimmed.lines() {
+        let ln = raw.trim();
+        if let Some(rest) = ln.strip_prefix("Item Class:") {
+            item_class_low = rest.trim().to_ascii_lowercase();
+            continue;
+        }
+        if ln.starts_with("Quality:") {
+            if let Some(q) = extract_leading_u32(ln) {
+                quality = q;
+            }
+            continue;
+        }
+        if ln.starts_with("Item Level:") {
+            past_ilvl = true;
+            continue;
+        }
+        if ln.starts_with('{') {
+            let low = ln.to_ascii_lowercase();
+            if low.contains("prefix modifier") {
+                saw_mod_headers = true;
+                prefix_headers += 1;
+            } else if low.contains("suffix modifier") {
+                saw_mod_headers = true;
+            }
+            continue;
+        }
+    }
+
+    if !saw_mod_headers || !past_ilvl || prefix_headers >= 3 {
+        return false;
+    }
+
+    let es_pct_cap: Option<u32> = if item_class_low.contains("body armour") {
+        Some(110)
+    } else if item_class_low.contains("helmet")
+        || item_class_low.contains("glove")
+        || item_class_low.contains("boot")
+        || item_class_low.contains("foci")
+        || item_class_low.contains("focus")
+    {
+        Some(100)
+    } else {
+        None
+    };
+
+    let q_scale = 1.0 + (quality as f64) * 0.01;
+    let mana_cap: Option<u32> = if item_class_low.contains("boot")
+        || item_class_low.contains("glove")
+        || item_class_low.contains("belt")
+    {
+        Some(124)
+    } else if item_class_low.contains("helmet") {
+        Some(149)
+    } else if item_class_low.contains("foci")
+        || item_class_low.contains("focus")
+        || item_class_low.contains("wand")
+        || item_class_low.contains("sceptre")
+    {
+        Some(164)
+    } else if item_class_low.contains("staff") || item_class_low.contains("staves") {
+        Some(328)
+    } else if item_class_low.contains("ring") {
+        Some((179.0 * q_scale).ceil() as u32)
+    } else if item_class_low.contains("amulet") {
+        Some((189.0 * q_scale).ceil() as u32)
+    } else {
+        None
+    };
+
+    // Second pass: inspect explicit prefix lines against single-mod T1 caps.
+    let mut in_implicit = false;
+    let mut cur_is_prefix = false;
+    past_ilvl = false;
+    for raw in trimmed.lines() {
+        let ln = raw.trim();
+        if ln.starts_with("Item Level:") {
+            past_ilvl = true;
+            continue;
+        }
+        if !past_ilvl {
+            continue;
+        }
+        if ln.starts_with("--------") {
+            in_implicit = false;
+            cur_is_prefix = false;
+            continue;
+        }
+        if ln.starts_with('{') {
+            let low = ln.to_ascii_lowercase();
+            in_implicit = low.contains("implicit modifier") || low.contains("enchant");
+            cur_is_prefix = !in_implicit && low.contains("prefix modifier");
+            continue;
+        }
+        if in_implicit || !cur_is_prefix {
+            continue;
+        }
+        let low = ln.to_ascii_lowercase();
+        if low.contains("(rune)") || low.contains("(implicit)") || low.contains("(enchant)") {
+            continue;
+        }
+        if let Some(cap) = es_pct_cap
+            && low.contains("% increased energy shield")
+            && !low.contains("recharge")
+            && let Some(val) = extract_leading_u32(ln)
+            && val > cap
+        {
+            return true;
+        }
+        if let Some(cap) = mana_cap
+            && low.contains("to maximum mana")
+            && !low.contains("regen")
+            && !low.contains("leech")
+            && let Some(val) = extract_leading_u32(ln)
+            && val > cap
+        {
+            return true;
+        }
+    }
     false
 }
 
@@ -232,15 +383,21 @@ impl OrbBucket {
         let k = top_kind.trim().to_ascii_uppercase();
         match k.as_str() {
             "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => return Self::TransmuteAug,
-            "ESSENCE_RARE" | "HORROR" | "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => {
+            "ESSENCE_RARE"
+            | "ESSENCE_RARE_CROSS_P"
+            | "ESSENCE_RARE_CROSS_S"
+            | "HORROR"
+            | "G_ESSENCE"
+            | "PE_BATTLE"
+            | "PE_SORCERY" => {
                 if best_move.to_ascii_lowercase().contains("alloy") {
                     return Self::ExaltOmen;
                 }
                 return Self::Essence;
             }
             "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S"
-            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" | "VOID_FLUX" | "BLAZING_FLUX"
-            | "CHILLING_FLUX" | "CRACKLING_FLUX" => return Self::ExaltOmen,
+            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" | "SOCKET_ASTRID" | "VOID_FLUX"
+            | "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX" => return Self::ExaltOmen,
             "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P"
             | "GNAWED_RIB_S" | "LORD_DESEC" | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1"
             | "HIDE_S_35" | "HIDE_S_50" | "HIDE_2X_P" | "HIDE_2X_S" | "UNVEIL_NO_ECHO"
@@ -339,7 +496,7 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
         }
         "REGAL" => "REGAL",
         "ALCHEMY" => "ALCH",
-        "ESSENCE_RARE" => {
+        "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S" => {
             if low.contains("horror") {
                 "HORROR"
             } else if low.contains("alloy") {
@@ -348,6 +505,7 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
                 "ESS"
             }
         }
+        "SOCKET_ASTRID" => "ASTRID",
         "HORROR" => "HORROR",
         "G_ESSENCE" | "PE_BATTLE" | "PE_SORCERY" => "ESS",
         "ELDRA" => {
@@ -1162,5 +1320,82 @@ mod tests {
                 expected_tag
             );
         }
+    }
+
+    #[test]
+    fn is_corrupted_item_text_evicts_stale_merged_es_and_mana_prefixes() {
+        let stale_body = "Item Class: Body Armours\n\
+Rarity: Rare\n\
+Corpse Sanctuary\n\
+Vile Robe\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n\
++94 to maximum Energy Shield\n\
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n\
+125% increased Energy Shield\n\
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n\
++43% to Fire Resistance\n";
+        assert!(
+            is_corrupted_item_text(stale_body),
+            "Body Armour with 125% ES (> 110%) and only 2 prefix headers must be evicted"
+        );
+
+        let fixed_body = format!(
+            "{stale_body}{{ Prefix Modifier \"Seraphim's\" (Tier: 2) }}\n(merged modifier — value included above)\n"
+        );
+        assert!(
+            !is_corrupted_item_text(&fixed_body),
+            "Body Armour with all 3 prefix headers preserved must NOT be flagged corrupted"
+        );
+
+        let stale_helm = "Item Class: Helmets\n\
+Rarity: Rare\n\
+Woe Emblem\n\
+Kamasan Tiara\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n\
+108% increased Energy Shield\n\
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n\
++40% to Fire Resistance\n";
+        assert!(
+            is_corrupted_item_text(stale_helm),
+            "Helmet with 108% ES (> 100%) and < 3 prefixes must be evicted"
+        );
+
+        let stale_mana = "Item Class: Foci\n\
+Rarity: Rare\n\
+Plague Crusher\n\
+Tasalian Focus\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Zaffre\" (Tier: 1) }\n\
++171 to maximum Mana\n\
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n\
+95% increased Energy Shield\n";
+        assert!(
+            is_corrupted_item_text(stale_mana),
+            "Focus with +171 Mana (> 164 T1 cap) and < 3 prefixes must be evicted"
+        );
+
+        let clean_focus = "Item Class: Foci\n\
+Rarity: Rare\n\
+Clean Focus\n\
+Tasalian Focus\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Zaffre\" (Tier: 1) }\n\
++160 to maximum Mana\n\
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n\
+98% increased Energy Shield\n";
+        assert!(
+            !is_corrupted_item_text(clean_focus),
+            "Valid 2P Focus within T1 single-mod caps must NOT be evicted"
+        );
     }
 }

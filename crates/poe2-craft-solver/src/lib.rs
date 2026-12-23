@@ -1079,12 +1079,13 @@ fn has_submax_skill_mod(st: &CraftState, meta: &ItemMeta) -> bool {
 
 /// Wraps a primary [`LeafValuator`] (e.g. a Live Trade2 Slot Surface) with a continuous fallback
 /// to the offline GBDT bank so stepping across an observed surface boundary never produces a
-/// discontinuous phantom jump to an uncalibrated raw GBDT price.
+/// discontinuous phantom jump to an uncalibrated raw GBDT price (in EITHER direction!).
 pub(crate) struct SurfaceWithGbdtFallback<'a> {
     primary: &'a dyn LeafValuator,
     fallback: Option<&'a GbdtBank>,
-    root_down_scale: f64,
+    root_scale: f64,
     apply_to_all_fallbacks: bool,
+    lock_to_fallback: bool,
 }
 
 impl<'a> SurfaceWithGbdtFallback<'a> {
@@ -1094,45 +1095,46 @@ impl<'a> SurfaceWithGbdtFallback<'a> {
         root: &CraftState,
         meta: &ItemMeta,
     ) -> Self {
-        let mut root_down_scale = 1.0f64;
+        let mut root_scale = 1.0f64;
         let mut apply_to_all_fallbacks = false;
+        let mut lock_to_fallback = false;
         if !root.is_normal() && !root.is_magic() {
-            // Compute the local LiveSurface / GBDT downward scale anchor ONCE at root:
-            // - When root IS inside the Live Surface (`Some((_, s0_fair))`), anchor ALL fallback
-            //   children continuously onto Live Surface's price scale (`apply_to_all_fallbacks = true`)
-            //   so stepping 1 point across a surface boundary (e.g. Ring `eff_res > max_res + 25`)
-            //   cannot jump from `0.00d` to raw `6.60d` GBDT, while preserving genuine endgame
-            //   scaling whenever `s0_fair ≈ g0_fair`.
-            // - When root is already OOD (`None`), leave raw GBDT completely untouched (`1.0`),
-            //   EXCEPT on sub-max skill roots (`+1 Minion` Helmet, `+1/+2` Amulet, etc.) where we
-            //   anchor against the skill-stripped root for sub-max fallback leaves.
+            // Bidirectional cross-engine consistency:
+            // - When root IS inside the Live Surface (`Some((_, s0_fair))`), anchor ALL OOD rollout
+            //   leaves continuously onto Live Surface's price scale with bounded bidirectional ratio
+            //   `(s0_fair / g0_fair).clamp(0.005, 3.0)` (preventing both upward AND downward cliffs!).
+            // - When root itself is OOD (`None`), stay locked to consistent GBDT across ALL rollouts
+            //   (`lock_to_fallback = true`) so child states never jump discontinuously into `primary`.
             if let Some((_, s0_fair)) = primary.eval_state_checked(root, meta) {
                 let (_, g0_fair) = eval_gbdt(root, meta, fallback);
-                if g0_fair > 0.05 && s0_fair < g0_fair {
-                    root_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.005, 1.0);
+                if g0_fair > 0.05 {
+                    root_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.005, 3.0);
                     apply_to_all_fallbacks = true;
                 }
-            } else if has_submax_skill_mod(root, meta) {
-                let mut kept = [0u64; 12];
-                let mut n_kept = 0usize;
-                for i in 0..(root.len as usize) {
-                    let m = root.mods[i];
-                    if !matches!(
-                        state::mod_fam(m),
-                        state::FAM_MINION
-                            | state::FAM_SPELL_LVL
-                            | state::FAM_MELEE_LVL
-                            | state::FAM_PROJ_LVL
-                    ) {
-                        kept[n_kept] = m;
-                        n_kept += 1;
+            } else if fallback.is_some() {
+                lock_to_fallback = true;
+                if has_submax_skill_mod(root, meta) {
+                    let mut kept = [0u64; 12];
+                    let mut n_kept = 0usize;
+                    for i in 0..(root.len as usize) {
+                        let m = root.mods[i];
+                        if !matches!(
+                            state::mod_fam(m),
+                            state::FAM_MINION
+                                | state::FAM_SPELL_LVL
+                                | state::FAM_MELEE_LVL
+                                | state::FAM_PROJ_LVL
+                        ) {
+                            kept[n_kept] = m;
+                            n_kept += 1;
+                        }
                     }
-                }
-                let st0 = CraftState::from_slice(&kept[..n_kept]).with_rarity(root.rarity);
-                if let Some((_, s0_fair)) = primary.eval_state_checked(&st0, meta) {
-                    let (_, g0_fair) = eval_gbdt(&st0, meta, fallback);
-                    if g0_fair > 0.05 && s0_fair < g0_fair {
-                        root_down_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.05, 1.0);
+                    let st0 = CraftState::from_slice(&kept[..n_kept]).with_rarity(root.rarity);
+                    if let Some((_, s0_fair)) = primary.eval_state_checked(&st0, meta) {
+                        let (_, g0_fair) = eval_gbdt(&st0, meta, fallback);
+                        if g0_fair > 0.05 && s0_fair < g0_fair {
+                            root_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.05, 1.0);
+                        }
                     }
                 }
             }
@@ -1140,8 +1142,9 @@ impl<'a> SurfaceWithGbdtFallback<'a> {
         Self {
             primary,
             fallback,
-            root_down_scale,
+            root_scale,
             apply_to_all_fallbacks,
+            lock_to_fallback,
         }
     }
 
@@ -1153,12 +1156,12 @@ impl<'a> SurfaceWithGbdtFallback<'a> {
         g30: f64,
         g50: f64,
     ) -> (f64, f64) {
-        if self.root_down_scale < 1.0
+        if (self.root_scale - 1.0).abs() > 1e-6
             && !st.is_normal()
             && !st.is_magic()
             && (self.apply_to_all_fallbacks || has_submax_skill_mod(st, meta))
         {
-            let s = self.root_down_scale;
+            let s = self.root_scale;
             (
                 ((g30 * s) * 100.0).round() * 0.01,
                 ((g50 * s) * 100.0).round() * 0.01,
@@ -1172,6 +1175,10 @@ impl<'a> SurfaceWithGbdtFallback<'a> {
 impl LeafValuator for SurfaceWithGbdtFallback<'_> {
     #[inline]
     fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
+        if self.lock_to_fallback {
+            let (g30, g50) = eval_gbdt(st, meta, self.fallback);
+            return self.scale_fallback(st, meta, g30, g50);
+        }
         self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
             let (g30, g50) = eval_gbdt(st, meta, self.fallback);
             self.scale_fallback(st, meta, g30, g50)
@@ -1186,6 +1193,11 @@ impl LeafValuator for SurfaceWithGbdtFallback<'_> {
         x: &[f64; gbdt::MAX_SLOT_FEATURES],
         len: usize,
     ) -> (f64, f64) {
+        if self.lock_to_fallback {
+            let (g30, g50) = state::GbdtValuator(self.fallback)
+                .eval_state_with_features(st, meta, x, len);
+            return self.scale_fallback(st, meta, g30, g50);
+        }
         self.primary.eval_state_checked(st, meta).unwrap_or_else(|| {
             let (g30, g50) = state::GbdtValuator(self.fallback)
                 .eval_state_with_features(st, meta, x, len);
@@ -1201,6 +1213,11 @@ impl LeafValuator for SurfaceWithGbdtFallback<'_> {
         x: &[f64; gbdt::MAX_SLOT_FEATURES],
         len: usize,
     ) -> f64 {
+        if self.lock_to_fallback {
+            let g50 = state::GbdtValuator(self.fallback)
+                .eval_q50_with_features(st, meta, x, len);
+            return self.scale_fallback(st, meta, g50, g50).1;
+        }
         self.primary
             .eval_state_checked(st, meta)
             .map(|(_, q50)| q50)
@@ -1337,7 +1354,7 @@ mod fallback_handoff_tests {
         };
         let wrapped_trash = SurfaceWithGbdtFallback::new(&trash_surface, Some(&bank), &root, &meta);
         assert!(wrapped_trash.apply_to_all_fallbacks);
-        assert!((wrapped_trash.root_down_scale - 0.005).abs() < 1e-6);
+        assert!((wrapped_trash.root_scale - 0.005).abs() < 1e-6);
         let (_, v_root_trash) = wrapped_trash.eval_state(&root, &meta);
         let (_, v_child_trash) = wrapped_trash.eval_state(&child, &meta);
         assert_eq!(v_root_trash, 0.0);
@@ -1358,13 +1375,35 @@ mod fallback_handoff_tests {
             "when s0 ≈ g0, endgame fallback scaling must be preserved: got {v_child_fair} vs raw {g_child}"
         );
 
-        // Case 3: Root already OOD (`None` at root) passes through raw GBDT completely untouched (`scale = 1.0`)
+        // Case 3: Bidirectional upward anchor (`s0 > g0`, e.g. 2.5x GBDT) scales OOD child up smoothly (clamped <= 3.0)
+        let rich_surface = BoundaryRingSurface {
+            in_surface_val: (g_root * 2.2, g_root * 2.5),
+            max_mods_in_surface: 3,
+        };
+        let wrapped_rich = SurfaceWithGbdtFallback::new(&rich_surface, Some(&bank), &root, &meta);
+        assert!((wrapped_rich.root_scale - 2.5).abs() < 0.05);
+        let (_, v_child_rich) = wrapped_rich.eval_state(&child, &meta);
+        assert!(
+            v_child_rich > g_child * 2.0,
+            "rich on-surface root stepping OOD must anchor upward instead of cliffing to raw GBDT: got {v_child_rich} vs raw {g_child}"
+        );
+
+        // Case 4: Root already OOD (`None` at root) locks ALL rollouts to consistent GBDT (`lock_to_fallback = true`)
         let ood_surface = BoundaryRingSurface {
-            in_surface_val: (0.0, 0.0),
+            in_surface_val: (99.0, 99.0),
             max_mods_in_surface: 1,
         };
         let wrapped_ood = SurfaceWithGbdtFallback::new(&ood_surface, Some(&bank), &root, &meta);
-        assert_eq!(wrapped_ood.root_down_scale, 1.0);
+        assert_eq!(wrapped_ood.root_scale, 1.0);
+        assert!(wrapped_ood.lock_to_fallback);
         assert_eq!(wrapped_ood.eval_state(&child, &meta).1, g_child);
+        // Even stepping INTO a 1-mod state that `ood_surface` would cover at 99.0d stays locked to GBDT!
+        let one_mod = CraftState::from_slice(&[state::pack_mod(1, state::FAM_GOOD_RES_T1, 1, 80, 42, 0)]);
+        let (_, g_one) = eval_gbdt(&one_mod, &meta, Some(&bank));
+        assert_eq!(
+            wrapped_ood.eval_state(&one_mod, &meta).1,
+            g_one,
+            "OOD root must never jump discontinuously into primary surface on a child state"
+        );
     }
 }

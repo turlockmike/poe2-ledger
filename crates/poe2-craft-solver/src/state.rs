@@ -834,6 +834,10 @@ pub struct CraftState {
     pub is_magic: bool,
     #[serde(default = "default_rarity_rare")]
     pub rarity: u8,
+    /// True if `Astrid's Creativity` was dynamically socketed during an Expectimax rollout
+    /// (consumes 1 rune socket permanently in exchange for raising crafted mod cap `1 -> 2`).
+    #[serde(default)]
+    pub astrid_socketed: bool,
 }
 
 impl CraftState {
@@ -844,7 +848,31 @@ impl CraftState {
             len: 0,
             is_magic: false,
             rarity: RARITY_RARE,
+            astrid_socketed: false,
         }
+    }
+
+    #[inline]
+    pub const fn with_astrid_socketed(mut self) -> Self {
+        self.astrid_socketed = true;
+        self
+    }
+
+    #[inline]
+    pub const fn eff_astrids_rune_sockets(&self, meta: &ItemMeta) -> u8 {
+        meta.astrids_rune_sockets
+            .saturating_add(self.astrid_socketed as u8)
+    }
+
+    #[inline]
+    pub const fn eff_crafted_mod_cap(&self, meta: &ItemMeta) -> u8 {
+        let base = if meta.crafted_mod_cap > 0 {
+            meta.crafted_mod_cap
+        } else {
+            1
+        };
+        let cap = base.saturating_add(self.astrid_socketed as u8);
+        if cap > 2 { 2 } else { cap }
     }
 
     #[inline]
@@ -943,6 +971,7 @@ impl CraftState {
         let mut ns = Self::empty();
         ns.is_magic = self.is_magic;
         ns.rarity = self.rarity;
+        ns.astrid_socketed = self.astrid_socketed;
         let n = self.len as usize;
         let mut w = 0;
         let mut i = 0;
@@ -969,7 +998,8 @@ impl CraftState {
         } else {
             self.rarity
         } as u64;
-        let mut h: u64 = ((self.len as u64) | (eff_rarity << 4))
+        let astrid_bit = (self.astrid_socketed as u64) << 7;
+        let mut h: u64 = ((self.len as u64) | (eff_rarity << 4) | astrid_bit)
             .wrapping_mul(0x517cc1b727220a95);
         let n = self.len as usize;
         for i in 0..n {
@@ -1294,9 +1324,13 @@ pub struct ItemMeta {
     /// distinguish Axes / Claws / Flails / 2H vs 1H weapons cleanly.
     #[serde(default)]
     pub slot_key_idx: u8,
-    /// Number of rune sockets currently filled on the item (used for exact missing Iron Rune cost).
+    /// Number of rune sockets currently filled on the item (any non-bonded rune).
     #[serde(default)]
     pub filled_rune_sockets: u8,
+    /// Number of rune sockets currently filled specifically with Iron Runes (used for exact
+    /// missing Iron Rune finishing cost; non-Iron runes do NOT satisfy Iron Rune projection).
+    #[serde(default)]
+    pub filled_iron_rune_sockets: u8,
     /// Dynamic per-slot `poe2db_1_0.json` mod-family `(feature_idx, rolled_value)` pairs.
     #[serde(default)]
     pub dynamic_mods: [(u16, f32); 16],
@@ -1435,13 +1469,14 @@ pub const fn iron_rune_pct_per_socket(corrupted: bool, has_horror: bool, perfect
 }
 
 /// Live-priced quality currency name for a slot when Q20% is projected on uncorrupted items.
+/// Note: Focus/Caster weapons do NOT deduct `Arcanist's Etcher` (Trade2 auto-projects Q20 ES on
+/// Focus/Armour, and Wands/Staves/Sceptres do not project Q20 into ES/DPS).
 #[inline]
 pub const fn quality_currency_for_slot(slot_id: u8) -> Option<&'static str> {
     match slot_id {
         SLOT_BOOTS | SLOT_GLOVES | SLOT_HELMET | SLOT_BODY | SLOT_SHIELD => {
             Some("Armourer's Scrap")
         }
-        SLOT_FOCUS | SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE => Some("Arcanist's Etcher"),
         SLOT_BOW | SLOT_CROSSBOW | SLOT_SWORD | SLOT_SPEAR | SLOT_QUARTERSTAFF | SLOT_MACE => {
             Some("Blacksmith's Whetstone")
         }
@@ -1462,17 +1497,21 @@ pub struct FinishingCost {
     pub total_div: f64,
 }
 
-/// Compute exact live-priced finishing cost (in Divine Orbs) to bring an uncorrupted item from
-/// its current quality/sockets/runes to the Q20% + Greater Iron Rune state assumed by
-/// [`projected_defences`]. Uses ONLY live `SolverPrices` (zero hardcoded fallback prices).
-pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices) -> FinishingCost {
+/// Compute exact live-priced finishing cost (in Divine Orbs) for a specific rollout [`CraftState`]
+/// (accounting for static AND dynamically socketed `Astrid's Creativity`, non-Iron runes, and
+/// Trade2 Q20 auto-projection on Focus/Armour). Uses ONLY live `SolverPrices`.
+pub fn compute_finishing_cost_for_state(
+    st: &CraftState,
+    meta: &ItemMeta,
+    pr: &crate::solver::SolverPrices,
+) -> FinishingCost {
     if meta.corrupted {
         return FinishingCost::default();
     }
     let mut fc = FinishingCost::default();
     let cpd = pr.effective_cpd();
 
-    // 1. Missing Quality (Q0..19 -> Q20) for Armour / Caster Weapons / Focus / Martial Weapons
+    // 1. Missing Quality (Q0..19 -> Q20) for Armour / Martial Weapons (never Arcanist's Etcher on Focus!)
     if let Some(q_curr) = quality_currency_for_slot(meta.slot_id)
         && meta.actual_quality < 20
     {
@@ -1484,11 +1523,23 @@ pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices)
         }
     }
 
-    // 2. Missing Greater Iron Runes (and Artificer's Orbs if projected sockets > actual sockets)
+    // 2. Missing Greater Iron Runes (subtracting static + dynamically socketed Astrid's Creativity,
+    //    and counting only actual Iron Runes as already filled — non-Iron runes still need replacing!)
     let projects_iron_runes = (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0)
         || is_attack_weapon_slot(meta.slot_id);
     if projects_iron_runes && meta.sockets > 0 {
-        let missing_runes = meta.sockets.saturating_sub(meta.filled_rune_sockets);
+        let eff_astrids = st.eff_astrids_rune_sockets(meta);
+        let usable_iron_sockets = meta.sockets.saturating_sub(eff_astrids);
+        let filled_iron = if meta.filled_iron_rune_sockets > 0 {
+            meta.filled_iron_rune_sockets
+        } else if meta.actual_rune_es_inc > 0 || meta.weapon_rune_phys_inc > 0 {
+            meta.filled_rune_sockets
+                .saturating_sub(meta.astrids_rune_sockets)
+        } else {
+            0
+        }
+        .min(usable_iron_sockets);
+        let missing_runes = usable_iron_sockets.saturating_sub(filled_iron);
         fc.missing_iron_runes = missing_runes;
         if missing_runes > 0
             && let Some(rune_c) = pr.price_chaos("Greater Iron Rune")
@@ -1506,6 +1557,13 @@ pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices)
 
     fc.total_div = fc.quality_cost_div + fc.rune_cost_div + fc.socket_cost_div;
     fc
+}
+
+/// Compute exact live-priced finishing cost (in Divine Orbs) to bring an uncorrupted item from
+/// its current quality/sockets/runes to the Q20% + Greater Iron Rune state assumed by
+/// [`projected_defences`]. Uses ONLY live `SolverPrices` (zero hardcoded fallback prices).
+pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices) -> FinishingCost {
+    compute_finishing_cost_for_state(&CraftState::empty(), meta, pr)
 }
 
 #[inline]
@@ -1549,9 +1607,15 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             let per_rune = iron_rune_pct_per_socket(meta.corrupted, false, perfect_runes);
             let project_iron_runes = !meta.corrupted
                 && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
-            let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
+            let eff_iron_sockets = (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
             let rune_phys_inc = if project_iron_runes {
-                (eff_iron_sockets * per_rune).max(meta.weapon_rune_phys_inc)
+                if st.astrid_socketed {
+                    eff_iron_sockets * per_rune
+                } else {
+                    (eff_iron_sockets * per_rune).max(meta.weapon_rune_phys_inc)
+                }
+            } else if st.astrid_socketed && !meta.corrupted {
+                meta.weapon_rune_phys_inc - per_rune
             } else {
                 meta.weapon_rune_phys_inc
             };
@@ -1622,9 +1686,11 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
         }
     }
     let per_rune = iron_rune_pct_per_socket(meta.corrupted, has_horror, perfect_runes);
-    let eff_iron_sockets = (meta.sockets.saturating_sub(meta.astrids_rune_sockets)) as i32;
+    let eff_iron_sockets = (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
     let rune_inc = if meta.corrupted {
         0
+    } else if st.astrid_socketed {
+        eff_iron_sockets * per_rune
     } else {
         (eff_iron_sockets * per_rune).max(meta.actual_rune_es_inc)
     };
@@ -1790,7 +1856,7 @@ pub fn build_feature_vec_into(
             FAM_ELDRA_S => {
                 if meta.slot_id == SLOT_RING && v > 0.0 {
                     out[19] += v;
-                    if v >= 18.0 {
+                    if v <= 2.0 || v >= 18.0 {
                         out[26] = 1.0;
                     }
                 } else {
@@ -1833,12 +1899,38 @@ pub fn build_feature_vec_into(
             _ => out[i] += eb,
         }
     }
+    if meta.slot_id == SLOT_QUIVER && out[27] > 0.0 && out[6] > 0.0 {
+        // Ulaman Quiver Desecrated Prefix: "Increases and Reductions to Projectile Speed also apply
+        // to Damage with Bows" — couple Projectile Speed (`out[6]`) directly into BowProjDmg (`out[21]`).
+        out[21] += out[6];
+    }
     if meta.slot_id == SLOT_RING {
         if meta.is_mnemonic_ring && out[13] <= 0.0 {
             out[13] = 6.0;
             out[27] = 1.0;
         } else if out[13] >= 6.0 {
             out[27] = 1.0;
+        }
+        // Pure Minion Crit Ring (has active Minion Crit mod and 0 player flat attack damage):
+        // zero player Attack Speed (`out[8]`) so player Attack Speed / Swift Alloy doesn't spoof DPS value.
+        if out[8] > 0.0 && out[20] <= 0.0 {
+            let has_minion_crit = (0..n).any(|i| {
+                let m = st.mods[i];
+                let mf = mod_fam(m);
+                if mf != FAM_CRIT_CHANCE && mf != FAM_CRIT_MULTI {
+                    return false;
+                }
+                meta.root_mod_minion_scores.iter().any(|&(rt, sc)| {
+                    sc > 0.0
+                        && rt != 0
+                        && mod_side(rt) == mod_side(m)
+                        && mod_fam(rt) == mf
+                        && mod_val(rt) == mod_val(m)
+                })
+            });
+            if has_minion_crit {
+                out[8] = 0.0;
+            }
         }
     }
 
@@ -2191,14 +2283,16 @@ fn adjust_gbdt_prediction(
     mut q30: f64,
     mut q50: f64,
 ) -> (f64, f64) {
-    if meta.corrupted
-        && meta.slot_id == SLOT_BOOTS
-        && x.len() >= 7
-        && x[6] < 20.0
-        && x[0] < 140.0
-    {
-        q30 *= 0.20;
-        q50 *= 0.20;
+    if meta.corrupted && !st.is_normal() && !st.is_magic() {
+        if meta.slot_id == SLOT_BOOTS && x.len() >= 7 && x[6] < 20.0 && x[0] < 140.0 {
+            q30 *= 0.20;
+            q50 *= 0.20;
+        } else {
+            // Universal corrupted non-base discount on GBDT fallback (corrupted items cannot be
+            // modified, catalyzed, quality-boosted, or socket-upgraded).
+            q30 *= 0.80;
+            q50 *= 0.80;
+        }
     }
     // Bricked low-ES Rare pure-ES Body Armours cannot inherit finished 3-prefix endgame 3S Vile Robe
     // prices (`860-1150+ ES`) from GBDT training splits (including `>= 35 Spirit` chests that lack

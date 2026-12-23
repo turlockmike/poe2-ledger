@@ -1924,6 +1924,7 @@ fn append_explicit_mod_sections(
         "explicitMods",
     ];
     let mut entries: Vec<ParsedTrade2ModEntry> = Vec::new();
+    let mut secondary_mods: Vec<(bool, bool, bool, String, String)> = Vec::new();
     let mut has_any_frac = false;
 
     for key in KEYS {
@@ -1969,11 +1970,8 @@ fn append_explicit_mod_sections(
             if is_frac {
                 has_any_frac = true;
             }
-            let m0 = obj
-                .and_then(|o| o.get("mods"))
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_object());
+            let mods_arr = obj.and_then(|o| o.get("mods")).and_then(|v| v.as_array());
+            let m0 = mods_arr.and_then(|a| a.first()).and_then(|v| v.as_object());
             let mod_name = m0
                 .and_then(|o| o.get("name"))
                 .and_then(|v| v.as_str())
@@ -1987,6 +1985,50 @@ fn append_explicit_mod_sections(
                 .trim()
                 .to_string();
             let has_mod_meta = m0.is_some() && (!tier_str.is_empty() || !mod_name.is_empty());
+
+            // Preserve ALL secondary merged mods (`mods[1..]`) when GGG merges two affixes onto one
+            // stat line (e.g. `125% ES` = `%ES + Hybrid %ES`, `+171 Mana` = `Flat Mana + Hybrid Mana`).
+            if let Some(arr_m) = mods_arr
+                && arr_m.len() > 1
+            {
+                for mk in arr_m.iter().skip(1) {
+                    let Some(mo) = mk.as_object() else {
+                        continue;
+                    };
+                    let s_name = mo
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let s_tier = mo
+                        .get("tier")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if s_name.is_empty() && s_tier.is_empty() {
+                        continue;
+                    }
+                    let mk_flags = mo.get("flags").and_then(|v| v.as_object());
+                    let s_frac = mk_flags
+                        .and_then(|f| f.get("fractured"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(is_frac);
+                    let s_desec = mk_flags
+                        .and_then(|f| f.get("desecrated"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(is_desec);
+                    let s_craft = mk_flags
+                        .and_then(|f| f.get("crafted"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(is_craft);
+                    if s_frac {
+                        has_any_frac = true;
+                    }
+                    secondary_mods.push((s_frac, s_desec, s_craft, s_name, s_tier));
+                }
+            }
 
             entries.push(ParsedTrade2ModEntry {
                 key,
@@ -2005,7 +2047,7 @@ fn append_explicit_mod_sections(
         return has_any_frac;
     }
 
-    let any_has_mod_meta = entries.iter().any(|e| e.has_mod_meta);
+    let any_has_mod_meta = entries.iter().any(|e| e.has_mod_meta) || !secondary_mods.is_empty();
     if any_has_mod_meta {
         // Group hybrid multi-line mods sharing (flags, name, tier) under one `{ ... }` header.
         type GroupKey = (bool, bool, bool, String, String);
@@ -2036,6 +2078,30 @@ fn append_explicit_mod_sections(
                     e.lines,
                 ));
             }
+        }
+
+        // Emit any merged secondary mods (`mods[1..]`) whose own stat line did not appear separately,
+        // preserving exact Prefix/Suffix counts without double-counting the already-summed stat value.
+        for (is_frac, is_desec, is_craft, mod_name, tier_str) in secondary_mods {
+            let gkey = (
+                is_frac,
+                is_desec,
+                is_craft,
+                mod_name.clone(),
+                tier_str.clone(),
+            );
+            if seen_group.contains_key(&gkey) {
+                continue;
+            }
+            seen_group.insert(gkey, grouped.len());
+            grouped.push((
+                is_frac,
+                is_desec,
+                is_craft,
+                mod_name,
+                tier_str,
+                vec!["(merged modifier — value included above)".to_string()],
+            ));
         }
 
         let mut out_lines = Vec::new();
@@ -3096,5 +3162,86 @@ mod rate_state_tests {
             "expected account 300s window to block >= 295s, got {:?}",
             b2.wait_needed()
         );
+    }
+
+    #[test]
+    fn trade2_merged_mods_emit_all_affix_headers_without_duplicating_existing_hybrid() {
+        // Case 1: 3P/3S Body Armour where hybrid `Seraphim's` merged BOTH its flat ES and %ES
+        // into `Resplendent` and `Unfaltering`, so `Seraphim's` ONLY appears as `mods[1]`.
+        let item = serde_json::json!({
+            "explicitMods": [
+                {
+                    "description": "+118 to maximum Energy Shield",
+                    "mods": [
+                        {"name": "Resplendent", "tier": "P1"},
+                        {"name": "Seraphim's", "tier": "P2"}
+                    ]
+                },
+                {
+                    "description": "125% increased Energy Shield",
+                    "mods": [
+                        {"name": "Unfaltering", "tier": "P1"},
+                        {"name": "Seraphim's", "tier": "P2"}
+                    ]
+                },
+                {
+                    "description": "+43% to Fire Resistance",
+                    "mods": [{"name": "of Tzteosh", "tier": "S1"}]
+                },
+                {
+                    "description": "+44% to Cold Resistance",
+                    "mods": [{"name": "of Haast", "tier": "S1"}]
+                },
+                {
+                    "description": "+24% to Chaos Resistance",
+                    "mods": [{"name": "of Bameth", "tier": "S1"}]
+                }
+            ]
+        });
+        let mut sections = Vec::new();
+        append_explicit_mod_sections(&mut sections, &item);
+        assert_eq!(sections.len(), 1);
+        let text = sections[0].join("\n");
+        let prefix_headers = text.matches("{ Prefix Modifier ").count();
+        let suffix_headers = text.matches("{ Suffix Modifier ").count();
+        assert_eq!(prefix_headers, 3, "must preserve all 3 prefixes:\n{text}");
+        assert_eq!(suffix_headers, 3, "must preserve all 3 suffixes:\n{text}");
+        assert_eq!(
+            text.matches("Seraphim's").count(),
+            1,
+            "secondary merged mod must be emitted exactly once even if merged into 2 lines:\n{text}"
+        );
+        assert_eq!(
+            text.matches("125% increased Energy Shield").count(),
+            1,
+            "must not duplicate numeric stat line:\n{text}"
+        );
+
+        // Case 2: Hybrid mod whose second line (`+35 to Stun Threshold`) IS present separately
+        // must NOT be emitted twice.
+        let item2 = serde_json::json!({
+            "explicitMods": [
+                {
+                    "description": "125% increased Energy Shield",
+                    "mods": [
+                        {"name": "Unfaltering", "tier": "P1"},
+                        {"name": "Djinn's", "tier": "P2"}
+                    ]
+                },
+                {
+                    "description": "+35 to Stun Threshold",
+                    "mods": [{"name": "Djinn's", "tier": "P2"}]
+                }
+            ]
+        });
+        let mut sections2 = Vec::new();
+        append_explicit_mod_sections(&mut sections2, &item2);
+        let text2 = sections2[0].join("\n");
+        assert_eq!(
+            text2.matches("{ Prefix Modifier ").count(),
+            2,
+            "hybrid with separate line must remain 2 prefixes:\n{text2}"
+        );
+        assert_eq!(text2.matches("Djinn's").count(), 1);
     }
 }

@@ -223,6 +223,8 @@ pub struct ParsedItem {
     #[serde(default)]
     pub filled_rune_sockets: u8,
     #[serde(default)]
+    pub filled_iron_rune_sockets: u8,
+    #[serde(default)]
     pub dynamic_mods: Vec<(u16, f32)>,
     /// Per-source dynamic mod entries `(mod_idx_or_neg1, feature_idx, val)` where `>= 0`
     /// identifies `self.mods[mod_idx]` and `-1` denotes an implicit modifier.
@@ -269,6 +271,7 @@ impl Default for ParsedItem {
             implicits: Vec::new(),
             runes: Vec::new(),
             filled_rune_sockets: 0,
+            filled_iron_rune_sockets: 0,
             dynamic_mods: Vec::new(),
             dynamic_mod_entries: Vec::new(),
             slot_n_features: crate::gbdt::N_BASE_FEATURES as u16,
@@ -1115,7 +1118,11 @@ const JEWEL_PATTERNS: &[(&[&str], &str, usize)] = &[
         2,
     ),
     (
-        &["increased block", "increased global defences"],
+        &[
+            "increased block",
+            "increased global defences",
+            "increased global armour, evasion and energy shield",
+        ],
         "BaseLocalDefences",
         0,
     ),
@@ -1247,7 +1254,29 @@ pub fn classify_universal_mod(
         return ("Desec_CB", val);
     }
     if low.contains("aura skills have") && low.contains("increased magnitude") {
-        return ("Desec_CB", val.max(15));
+        // Route Aura Magnitude (`Perfect Essence of Command` / Amulet & Jewel Desecrated) to a
+        // non-CB family so it never spoofs `FAM_DESEC_CB` or triggers Chronal Sceptre hallucinations.
+        return if matches!(slot_id, SLOT_SCEPTRE | SLOT_JEWEL) {
+            ("BowProjDmg", ((val as f64) * 0.5).round().max(1.0) as u16)
+        } else {
+            ("SpellDmg", val.max(1))
+        };
+    }
+    // Merged Trade2 secondary mod placeholder: preserve its poe2db family with val=0 so p/s counts
+    // stay exact without double-counting the already-summed stat line above.
+    if low.contains("merged modifier") && !raw_fam.is_empty() {
+        let mapped = match raw_fam {
+            "BaseLocalDefencesAndDefencePercent" => "BaseLocalDefencesAndDefencePercent",
+            "DefencesPercentAndStunThreshold" => "DefencesPercentAndStunThreshold",
+            "BaseLocalDefencesAndLife" => "BaseLocalDefencesAndLife",
+            "BaseLocalDefencesAndMana" => "BaseLocalDefencesAndMana",
+            "DefencesPercent" | "EnergyShieldPercent" => "DefencesPercent",
+            "BaseLocalDefences" | "IncreasedEnergyShield" => "BaseLocalDefences",
+            "IncreasedMana" => "Good_Mana",
+            "IncreasedLife" => "Good_Life",
+            _ => if side == 0 { "Dead_P" } else { "Dead_S" },
+        };
+        return (mapped, 0);
     }
     if slot_id == SLOT_JEWEL && low.contains("to maximum rage") {
         return ("MeleeSkills", val.max(1));
@@ -1336,6 +1365,11 @@ pub fn classify_universal_mod(
             return classify_spell_ele_dmg(low, val, slot_id);
         }
         let primary = low.split(" + ").next().unwrap_or(low);
+        if primary.contains("increased global armour, evasion and energy shield")
+            || primary.contains("increased global defences")
+        {
+            return ("PctAREVES", val);
+        }
         if cat == CAT_ARMOUR
             && primary.contains("increased")
             && !contains_any(
@@ -1397,6 +1431,8 @@ pub fn classify_universal_mod(
                 }
             } else if primary.contains("increased maximum energy shield") {
                 return ("DefencesPercent", val);
+            } else if primary.contains("to maximum energy shield") {
+                return ("BaseLocalDefences", val);
             }
         }
         if cat == CAT_ARMOUR && primary.contains("evasion") && !primary.contains("from equipped") {
@@ -2980,32 +3016,38 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         ));
     }
 
-    // Count non-bonded filled rune sockets (clamped to observed sockets) for finishing cost deduction.
-    // PoE2 merges identical socketed Iron Runes into a single combined line (e.g.
-    // "36% increased Physical Damage (rune)" or "36% increased Armour, Evasion and Energy Shield (rune)"
-    // on a 2S item -> 2 filled sockets when value >= 30.0).
-    let non_bonded_runes: u8 = it
-        .runes
-        .iter()
-        .filter(|r| !r.trim_start().to_ascii_lowercase().starts_with("bonded:"))
-        .map(|r| {
-            let low = r.to_ascii_lowercase();
-            let is_iron_rune = low.contains("increased")
-                && (low.contains("physical damage")
-                    || low.contains("armour, evasion and energy shield")
-                    || low.contains("energy shield")
-                    || low.contains("evasion")
-                    || low.contains("armour"));
-            if is_iron_rune {
-                let v = extract_midpoint_int(r) as f64;
-                if v >= 30.0 {
-                    return ((v / 18.0).round() as u8).max(2);
-                }
+    // Count non-bonded filled rune sockets AND Iron-Rune-specific filled sockets (clamped to sockets)
+    // for accurate finishing cost deduction (non-Iron runes like Resistance runes do NOT replace Iron Runes).
+    let mut non_bonded_runes: u8 = 0;
+    let mut iron_runes: u8 = 0;
+    for r in &it.runes {
+        let rl = r.trim_start().to_ascii_lowercase();
+        if rl.starts_with("bonded:") {
+            continue;
+        }
+        let is_iron_rune = rl.contains("increased")
+            && (rl.contains("physical damage")
+                || rl.contains("armour, evasion and energy shield")
+                || rl.contains("energy shield")
+                || rl.contains("evasion")
+                || rl.contains("armour"));
+        let cnt: u8 = if is_iron_rune {
+            let v = extract_midpoint_int(r) as f64;
+            if v >= 30.0 {
+                ((v / 18.0).round() as u8).max(2)
+            } else {
+                1
             }
-            1u8
-        })
-        .fold(0u8, u8::saturating_add);
+        } else {
+            1
+        };
+        non_bonded_runes = non_bonded_runes.saturating_add(cnt);
+        if is_iron_rune {
+            iron_runes = iron_runes.saturating_add(cnt);
+        }
+    }
     it.filled_rune_sockets = non_bonded_runes.min(it.sockets);
+    it.filled_iron_rune_sockets = iron_runes.min(it.sockets);
 
     // Populate ALL dynamic per-slot poe2db_1_0.json mod-family features (zero dropped mods!).
     let slot_id = slot_key_to_id(&it.slot_key);
@@ -3103,15 +3145,19 @@ pub fn parsed_mod_to_token(
             || m.name.eq_ignore_ascii_case("of the veil"));
 
     let (fam_name, ilvl): (String, u8) = if veiled {
-        (
-            if side == 0 {
-                "Desec_Veil_P"
-            } else {
-                "Desec_Veil"
-            }
-            .to_string(),
-            65,
-        )
+        let name_low = m.name.to_ascii_lowercase();
+        let vfam = if name_low.contains("ulaman") || low.contains("ulaman") {
+            "Lord_Ulaman_Veil"
+        } else if name_low.contains("amanamu") || low.contains("amanamu") {
+            "Lord_Amanamu_Veil"
+        } else if name_low.contains("kurgal") || low.contains("kurgal") {
+            "Lord_Kurgal_Veil"
+        } else if side == 0 {
+            "Desec_Veil_P"
+        } else {
+            "Desec_Veil"
+        };
+        (vfam.to_string(), 65)
     } else if low.contains("bloodmarked by sevira") {
         fm_veiled = true;
         ("Sevira_Veil".to_string(), 65)
@@ -3183,7 +3229,18 @@ pub fn parsed_mod_to_token(
     } else if low.contains("immune to chill") {
         val = 1;
         ("Eldra_S".to_string(), 65)
-    } else if low.contains("skill reservation efficiency") {
+    } else if low.contains("skill reservation efficiency")
+        || low.contains("reservation efficiency of skills")
+        || low.contains("increased bonuses gained from left equipped ring")
+        || low.contains("increased bonuses gained from right equipped ring")
+        || m.family.eq_ignore_ascii_case("RingBonuses")
+        || low.contains("mage's legacy")
+        || m.family.eq_ignore_ascii_case("MagesLegacy")
+        || low.contains("critical strikes have culling strike")
+        || low.contains("strikes deal splash damage")
+        || low.contains("sand disks are vampiric")
+        || low.contains("maximum life as extra maximum energy shield")
+    {
         val = 2;
         ("Eldra_S".to_string(), 65)
     } else if low.contains("mana cost efficiency") && !low.contains("reduced") {
@@ -3203,8 +3260,13 @@ pub fn parsed_mod_to_token(
     } else if low.contains("grants skill: decompose") {
         ("Eldra_Decomp".to_string(), 65)
     } else if low.contains("grants skill:") && !low.starts_with("grants skill: level ") {
-        val = 0;
-        ("Eldra_S".to_string(), 65)
+        if slot_key_to_id(slot_key) == SLOT_BODY {
+            val = 0;
+            ("Eldra_Decomp".to_string(), 65)
+        } else {
+            val = 0;
+            ("Eldra_S".to_string(), 65)
+        }
     } else if low.contains("increased maximum mana") {
         ("Desec_CB".to_string(), 65)
     } else if contains_any(
@@ -3269,7 +3331,7 @@ pub fn parsed_mod_to_token(
     if m.crafted || fam_id == FAM_HORROR || fam_id == FAM_CRAFTED_CHASE {
         flags |= FLG_CRAFTED;
     }
-    if m.desecrated || veiled || fam_id == FAM_DESEC_CB {
+    if m.desecrated || veiled {
         flags |= FLG_DESEC;
     }
     if veiled {
@@ -3347,11 +3409,28 @@ fn accumulate_extra_line(
             "cannot be frozen",
             "immune to chill",
             "skill reservation efficiency",
+            "reservation efficiency of skills",
+            "increased bonuses gained from left equipped ring",
+            "increased bonuses gained from right equipped ring",
+            "mage's legacy",
+            "critical strikes have culling strike",
+            "strikes deal splash damage",
+            "sand disks are vampiric",
+            "maximum life as extra maximum energy shield",
         ],
-    ) || (low.contains("grants skill:") && !low.starts_with("grants skill: level ")))
+    ) || (slot_id != SLOT_BODY
+        && low.contains("grants skill:")
+        && !low.starts_with("grants skill: level ")))
         && !low.contains("decompose")
     {
         extra[26] = 1.0;
+    }
+    if low.contains("increased global armour, evasion and energy shield")
+        || low.contains("increased global defences")
+    {
+        extra[0] += v;
+        extra[1] += v;
+        extra[2] += v;
     }
     if contains_any(
         &low,
@@ -3994,8 +4073,14 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let actual_quality = it.quality;
 
     let bt_trimmed = it.base_type.trim();
-    let is_breach_ring =
-        bt_trimmed.eq_ignore_ascii_case("breach ring") || (slot_id == SLOT_RING && it.quality >= 40);
+    let is_breach_ring = bt_trimmed.eq_ignore_ascii_case("breach ring");
+    let has_max_quality_40 = is_breach_ring
+        || (slot_id == SLOT_RING
+            && (it.quality >= 40
+                || it.mods.iter().any(|m| {
+                    let ml = m.text.to_ascii_lowercase();
+                    ml.contains("to maximum quality") || ml.contains("maximum quality is 40%")
+                })));
     let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
 
     let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
@@ -4042,7 +4127,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let quality = if corrupted {
         it.quality
     } else {
-        it.quality.max(if is_breach_ring { 40 } else { 20 })
+        it.quality.max(if has_max_quality_40 { 40 } else { 20 })
     };
     let sockets = if corrupted
         || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
@@ -4191,6 +4276,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         astrids_rune_sockets,
         slot_key_idx: slot_key_to_canonical_idx(&it.slot_key),
         filled_rune_sockets: it.filled_rune_sockets,
+        filled_iron_rune_sockets: it.filled_iron_rune_sockets,
         dynamic_mods,
         dynamic_mod_origins,
         dynamic_mods_len: dyn_len as u8,
@@ -4369,7 +4455,7 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
                     ("sevira", ("Bloodvial of Sevira", "0% BRICK")),
                     ("komaki", ("Bloodvial of Komaki", "0% BRICK")),
                 ],
-                ("Bloodvial of Eldra", "66.7% CBF"),
+                ("Bloodvial of Eldra", "0% BRICK"),
             );
             (nm.into(), badge.into())
         }
@@ -4462,7 +4548,7 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
                 if is_p { "PREFIX LOOP" } else { "SUFFIX LOOP" }.into(),
             )
         }
-        "ESSENCE_RARE" => {
+        "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S" => {
             let core = strip_bracket_tags(raw_label);
             let after_plus = core.rsplit(" + ").next().unwrap_or(&core);
             let name = after_plus.split('(').next().unwrap_or(after_plus).trim();
@@ -4481,6 +4567,7 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
                 badge.into(),
             )
         }
+        "SOCKET_ASTRID" => ("Socket Astrid's Creativity".into(), "2ND CRAFT".into()),
         "HORROR" => (
             "Essence of Horror".into(),
             if low.contains("no omen") { "NO OMEN" } else { "+DEXTRAL" }.into(),
@@ -4555,17 +4642,24 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             (nm, badge.into())
         }
         "CATALYSE_P" | "CATALYSE_S" => (
-            "Catalysing Exalt".into(),
+            if is_perfect {
+                "Catalysing Perfect Exalt"
+            } else {
+                "Catalysing Exalt"
+            }
+            .into(),
             if k.contains('P') { "+PREFIX" } else { "+SUFFIX" }.into(),
         ),
         "UNVEIL_FM" => ("Reveal Forgemark".into(), "LOCKS FRAC".into()),
         "UNVEIL_NO_ECHO" => ("Unveil (No Echo)".into(), "CHOOSE 1/3".into()),
         "UNVEIL_ECHO" => ("Abyssal Echoes -> Unveil".into(), "OMEN BEFORE WELL".into()),
         "WHITTLE" | "WHITTLE_G" | "WHITTLE_P" => (
-            if k == "WHITTLE_P" {
+            if k == "WHITTLE_P" || is_perfect {
                 "Whittling + Perfect Chaos"
-            } else {
+            } else if low.contains("greater") {
                 "Whittling + Greater Chaos"
+            } else {
+                "Whittling + Chaos"
             }
             .into(),
             "LOWEST iLVL".into(),
@@ -4588,15 +4682,23 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             let dir = if k == "ERASURE_P" { "Sinistral" } else { "Dextral" };
             let nm = if is_perfect {
                 format!("{dir} Erasure + Perfect Chaos")
+            } else if low.contains("greater") {
+                format!("{dir} Erasure + Greater Chaos")
             } else {
-                format!("{dir} Erasure")
+                format!("{dir} Erasure + Chaos")
             };
             (nm, "STRIP".into())
         }
         "WHITTLE_ERASURE_P" | "WHITTLE_ERASURE_S" => {
             let dir = if k == "WHITTLE_ERASURE_P" { "Sinistral" } else { "Dextral" };
-            let grade = if is_perfect { "Perfect" } else { "Greater" };
-            (format!("Whittling + {dir} Erasure + {grade} Chaos"), "SNIPE SIDE".into())
+            let grade = if is_perfect {
+                "Perfect Chaos"
+            } else if low.contains("greater") {
+                "Greater Chaos"
+            } else {
+                "Chaos"
+            };
+            (format!("Whittling + {dir} Erasure + {grade}"), "SNIPE SIDE".into())
         }
         "CHAOS_1C" => (
             if is_perfect {
@@ -4686,7 +4788,7 @@ pub fn build_visual_plan(
             let tok = parsed_mod_to_token(pm, &parsed.slot_key, &mut extra_fams);
             let is_veiled = tok.is_veiled() || tok.is_fm_veiled();
             let is_good =
-                tok.is_good_for_slot(meta.slot_id) || is_good_parsed_mod(&pm.side, &pm.text, pm.tier);
+                meta.is_good_mod(tok.pack()) || is_good_parsed_mod(&pm.side, &pm.text, pm.tier);
             let status = if pm.fractured {
                 "fractured"
             } else if is_veiled {
@@ -5178,14 +5280,22 @@ pub fn build_visual_plan(
                     t_mode = "remove".to_string();
                 }
             }
-            "ESSENCE_RARE" | "HORROR" | "PE_BATTLE" | "PE_SORCERY" | "SOV_ALLOY" => {
+            "ESSENCE_RARE"
+            | "ESSENCE_RARE_CROSS_P"
+            | "ESSENCE_RARE_CROSS_S"
+            | "HORROR"
+            | "PE_BATTLE"
+            | "PE_SORCERY"
+            | "SOV_ALLOY" => {
                 let act_low = ln.action.to_ascii_lowercase();
                 let p_full_tag = format!("{max_p}/{max_p} p full");
-                let is_prefix = k == "PE_SORCERY"
-                    || act_low.contains("sinistral crystallisation")
-                    || act_low.contains(&p_full_tag)
-                    || act_low.contains("3/3 p full")
-                    || act_low.ends_with("(p)");
+                let is_prefix = k == "ESSENCE_RARE_CROSS_P"
+                    || (k != "ESSENCE_RARE_CROSS_S"
+                        && (k == "PE_SORCERY"
+                            || act_low.contains("sinistral crystallisation")
+                            || act_low.contains(&p_full_tag)
+                            || act_low.contains("3/3 p full")
+                            || act_low.ends_with("(p)")));
                 let side_slots = if is_prefix { &p_slots } else { &s_slots };
                 let unfrac: Vec<&VisualModSlot> = side_slots
                     .iter()
@@ -5205,6 +5315,11 @@ pub fn build_visual_plan(
                     }
                     .to_string();
                 }
+            }
+            "SOCKET_ASTRID" => {
+                t_id = "SOCKET".to_string();
+                t_mode = "add".to_string();
+                t_txt = "1 Rune Socket (Crafted cap 1 -> 2)".to_string();
             }
             "UNVEIL_FM" | "UNVEIL_NO_ECHO" | "UNVEIL_ECHO" => {
                 if k == "UNVEIL_FM" {

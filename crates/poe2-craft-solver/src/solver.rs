@@ -299,6 +299,7 @@ impl SolverPrices {
                 ("Greater Iron Rune", 0.81),
                 ("Masterwork Rune", 8.00),
                 ("Perfect Iron Rune", 20.47),
+                ("Astrid's Creativity", 45.0),
             ],
         )
     }
@@ -1730,6 +1731,15 @@ pub const ACT_ESSENCE_DESEC_CYCLE_P: u8 = 53;
 /// Closed-form Double-Fracture Essence-Desecration Cycle ("Free Omen of Light" Loop) on a full
 /// Suffix side with `max_s - 1` fractured Suffixes (`target_idx`: index of the lone unfractured Suffix).
 pub const ACT_ESSENCE_DESEC_CYCLE_S: u8 = 54;
+/// Cross-side Crystallisation: removes 1 random unfractured Prefix (`Omen of Sinistral Crystallisation`
+/// when unfractured Suffixes > 0, else 0-Omen) and adds a Suffix Perfect Essence / Alloy into an open Suffix.
+pub const ACT_ESSENCE_RARE_CROSS_P: u8 = 55;
+/// Cross-side Crystallisation: removes 1 random unfractured Suffix (`Omen of Dextral Crystallisation`
+/// when unfractured Prefixes > 0, else 0-Omen) and adds a Prefix Perfect Essence / Alloy into an open Prefix.
+pub const ACT_ESSENCE_RARE_CROSS_S: u8 = 56;
+/// Socket `Astrid's Creativity` permanently into 1 rune socket (consumes 1 Iron Rune slot, raises
+/// effective Crafted/Essence/Alloy cap from `1 -> 2`).
+pub const ACT_SOCKET_ASTRID: u8 = 57;
 
 /// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
 pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
@@ -1807,6 +1817,9 @@ pub fn action_kind_str(kind: u8) -> &'static str {
         ACT_HIDE_2X_S => "HIDE_2X_S",
         ACT_ESSENCE_DESEC_CYCLE_P => "ESSENCE_DESEC_CYCLE_P",
         ACT_ESSENCE_DESEC_CYCLE_S => "ESSENCE_DESEC_CYCLE_S",
+        ACT_ESSENCE_RARE_CROSS_P => "ESSENCE_RARE_CROSS_P",
+        ACT_ESSENCE_RARE_CROSS_S => "ESSENCE_RARE_CROSS_S",
+        ACT_SOCKET_ASTRID => "SOCKET_ASTRID",
         ACT_UPGRADE_FM => "UPGRADE_FM",
         ACT_AUGMENT => "AUGMENT",
         ACT_REGAL => "REGAL",
@@ -1967,6 +1980,7 @@ struct EssenceDesecCyclePlan {
     first_step_needs_essence: bool,
     first_cycle_cost_d: f64,
     v_loop_d: f64,
+    #[allow(dead_code)]
     optimal_ev_d: f64,
     p_hit: f64,
     miss_prob: f64,
@@ -2303,15 +2317,20 @@ fn describe_single_transition(
             ),
             _ => "Upgrades 1 mod +1 tier".into(),
         },
-        ACT_ESSENCE_RARE => match (removed.first(), added.first()) {
-            (Some(&rem), Some(&add)) => format!(
-                "Removes {} -> Adds {}",
-                describe_mod_token(rem, meta.slot_id),
-                describe_mod_token(add, meta.slot_id)
-            ),
-            (None, Some(&add)) => format!("Adds {}", describe_mod_token(add, meta.slot_id)),
-            _ => "Applies Essence".into(),
-        },
+        ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S => {
+            match (removed.first(), added.first()) {
+                (Some(&rem), Some(&add)) => format!(
+                    "Removes {} -> Adds {}",
+                    describe_mod_token(rem, meta.slot_id),
+                    describe_mod_token(add, meta.slot_id)
+                ),
+                (None, Some(&add)) => format!("Adds {}", describe_mod_token(add, meta.slot_id)),
+                _ => "Applies Essence".into(),
+            }
+        }
+        ACT_SOCKET_ASTRID => {
+            "Sockets Astrid's Creativity (1 rune socket consumed; Crafted cap 1 -> 2)".into()
+        }
         ACT_RIB_P | ACT_RIB_S | ACT_ANCIENT_RIB_P | ACT_ANCIENT_RIB_S | ACT_GNAWED_RIB_P
         | ACT_GNAWED_RIB_S | ACT_LORD_DESEC => {
             if let Some(&rem) = removed.first() {
@@ -2427,7 +2446,7 @@ fn dedup_stacked_forgemark_pairs(
     raw_evs: &HashMap<(String, String), f64>,
     downsides: &HashMap<(String, String), f64>,
 ) {
-    let mut best_by_kind: HashMap<String, (usize, f64, f64)> = HashMap::new();
+    let mut best_by_kind_cost: HashMap<(String, i64), (usize, f64, f64)> = HashMap::new();
     let mut keep = vec![true; ranked.len()];
     for (i, line) in ranked.iter().enumerate() {
         if !matches!(line.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
@@ -2436,7 +2455,8 @@ fn dedup_stacked_forgemark_pairs(
         let key = (line.kind.clone(), line.action.clone());
         let ev = raw_evs.get(&key).copied().unwrap_or(line.ev_d);
         let ds = downsides.get(&key).copied().unwrap_or(0.0);
-        if let Some((prev_i, prev_ev, prev_ds)) = best_by_kind.get_mut(&line.kind) {
+        let gkey = (line.kind.clone(), (line.cost_d * 100.0).round() as i64);
+        if let Some((prev_i, prev_ev, prev_ds)) = best_by_kind_cost.get_mut(&gkey) {
             if ev > *prev_ev + 1e-9 || ((ev - *prev_ev).abs() <= 1e-9 && ds < *prev_ds) {
                 keep[*prev_i] = false;
                 *prev_i = i;
@@ -2446,7 +2466,7 @@ fn dedup_stacked_forgemark_pairs(
                 keep[i] = false;
             }
         } else {
-            best_by_kind.insert(line.kind.clone(), (i, ev, ds));
+            best_by_kind_cost.insert(gkey, (i, ev, ds));
         }
     }
     let mut idx = 0usize;
@@ -2762,7 +2782,15 @@ fn prune_dynamic_actions_with_valuator(
 
     let ess_cnt = if prune_essences {
         acts.iter()
-            .filter(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE))
+            .filter(|a| {
+                matches!(
+                    a.kind,
+                    ACT_ESSENCE_RARE
+                        | ACT_ESSENCE_RARE_CROSS_P
+                        | ACT_ESSENCE_RARE_CROSS_S
+                        | ACT_G_ESSENCE
+                )
+            })
             .count()
     } else {
         0
@@ -2878,7 +2906,13 @@ fn prune_dynamic_actions_with_valuator(
         let mut pbuf2 = Vec::with_capacity(28);
         let mut trans = Vec::with_capacity(16);
         for (i, a) in acts.iter().enumerate() {
-            if matches!(a.kind, ACT_ESSENCE_RARE | ACT_G_ESSENCE) {
+            if matches!(
+                a.kind,
+                ACT_ESSENCE_RARE
+                    | ACT_ESSENCE_RARE_CROSS_P
+                    | ACT_ESSENCE_RARE_CROSS_S
+                    | ACT_G_ESSENCE
+            ) {
                 transitions(st, a, meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
                 let score = if trans.is_empty() {
                     f64::NEG_INFINITY
@@ -2903,12 +2937,14 @@ fn prune_dynamic_actions_with_valuator(
         if scored.len() > limit {
             scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
             for &(idx, _) in scored.iter().skip(limit) {
-                let is_horror_anchor = acts[idx].kind == ACT_ESSENCE_RARE
-                    && pools
-                        .caps
-                        .essences
-                        .get(acts[idx].target_idx.max(0) as usize)
-                        .is_some_and(|e| e.fam == FAM_HORROR);
+                let is_horror_anchor = matches!(
+                    acts[idx].kind,
+                    ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S
+                ) && pools
+                    .caps
+                    .essences
+                    .get(acts[idx].target_idx.max(0) as usize)
+                    .is_some_and(|e| e.fam == FAM_HORROR);
                 if !is_horror_anchor {
                     keep[idx] = false;
                 }
@@ -3371,7 +3407,7 @@ pub(crate) fn eval_feature_hash_and_vec(
     }
     let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, x);
     let raw_flg = st.flags_union();
-    let flg = if include_flags || st.is_normal() || st.is_magic() {
+    let flg = if include_flags || st.is_normal() || st.is_magic() || st.astrid_socketed {
         ((raw_flg & (FLG_FRAC | FLG_CRAFTED | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) as u64)
             | ((st.rarity as u64) << 8)
             | (if st.is_magic() { 1u64 << 12 } else { 0 })
@@ -3380,6 +3416,7 @@ pub(crate) fn eval_feature_hash_and_vec(
             } else {
                 0
             })
+            | (if st.astrid_socketed { 1u64 << 18 } else { 0 })
     } else {
         0u64
     };
@@ -3469,9 +3506,12 @@ impl<'a> ExpectimaxEngine<'a> {
         } else {
             let raw_q50 = self.valuator.eval_q50_with_features(st, &self.meta, &x, len);
             let floor = effective_base_floor_d(st, &self.meta, self.valuator, self.pr);
-            let net_q50 = ((raw_q50 - self.finishing_cost_div).max(floor).max(0.0) * 100.0)
-                .round()
-                * 0.01;
+            let eff_fin = if st.astrid_socketed {
+                compute_finishing_cost_for_state(st, &self.meta, self.pr).total_div
+            } else {
+                self.finishing_cost_div
+            };
+            let net_q50 = ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01;
             self.eval_cache.insert(fh, fh.0, net_q50, |k| k.0);
             net_q50
         };
@@ -3608,6 +3648,7 @@ impl<'a> ExpectimaxEngine<'a> {
         }
         let (ess_entry, ess_c) = crate::orbs::cheapest_cycle_essence(
             st,
+            &self.meta,
             side,
             lone_idx,
             lone_is_desec,
@@ -3665,7 +3706,7 @@ impl<'a> ExpectimaxEngine<'a> {
             && (0..(base.len as usize))
                 .filter(|&i| (mod_flags(base.mods[i]) & FLG_CRAFTED) != 0)
                 .count()
-                < (self.meta.crafted_mod_cap.max(1) as usize)
+                < (base.eff_crafted_mod_cap(&self.meta) as usize)
             && (0..(base.len as usize)).any(|i| {
                 mod_side(base.mods[i]) == opp_side && (mod_flags(base.mods[i]) & FLG_FRAC) == 0
             })
@@ -3846,7 +3887,7 @@ impl<'a> ExpectimaxEngine<'a> {
         if caps.essences.is_empty() || self.meta.corrupted {
             return best;
         }
-        let crafted_cap = self.meta.crafted_mod_cap.max(1);
+        let crafted_cap = st.eff_crafted_mod_cap(&self.meta);
         let crafted_cnt = (0..(st.len as usize))
             .filter(|&i| (mod_flags(st.mods[i]) & FLG_CRAFTED) != 0)
             .count() as u8;
@@ -4001,9 +4042,9 @@ impl<'a> ExpectimaxEngine<'a> {
                         if let Some((lone_idx, _)) = tgt
                             && let Some(plan) = self.eval_essence_desec_cycle(&st, side, false)
                             && plan.p_hit >= 0.02
-                            && plan.optimal_ev_d > best_v + min_gain_d
+                            && plan.ce_ev_d > best_v + min_gain_d
                         {
-                            best_v = plan.optimal_ev_d;
+                            best_v = plan.ce_ev_d;
                             best_a = Action {
                                 kind: if side == 0 {
                                     ACT_ESSENCE_DESEC_CYCLE_P
@@ -4043,6 +4084,28 @@ impl<'a> ExpectimaxEngine<'a> {
         let mut acts = self.scratch_acts.pop().unwrap_or_else(|| Vec::with_capacity(28));
         acts.clear();
         legal_actions_with_pools(&st, &self.meta, self.pr, Some(self.pools), &mut acts);
+
+        // Fix FLG_FM_VEILED horizon mirage: while holding an unrevealed paid Forgemark/Bloodmark veil
+        // inside Expectimax rollouts, do NOT explore dominated random-removal Essence/Chaos/Annul/
+        // Desecration moves (which risk destroying the paid veil and create a +1 free reveal ply!).
+        // Allow ONLY `RevealForgemarks` (`ACT_UNVEIL_FM`) and non-destructive Forgemark/Bloodvial stacking.
+        if (flg_cur & FLG_FM_VEILED) != 0 {
+            acts.retain(|a| {
+                matches!(
+                    a.kind,
+                    ACT_STOP
+                        | ACT_UNVEIL_FM
+                        | ACT_HIDE_1
+                        | ACT_HIDE_35
+                        | ACT_HIDE_50
+                        | ACT_HIDE_S_1
+                        | ACT_HIDE_S_35
+                        | ACT_HIDE_S_50
+                        | ACT_ELDRA
+                        | ACT_UPGRADE_FM
+                )
+            });
+        }
 
         let (op, os) = st.open_ps_for(&self.meta);
         if op >= 2 {
@@ -4101,7 +4164,11 @@ impl<'a> ExpectimaxEngine<'a> {
             if has_rib_s && a.kind == ACT_GNAWED_RIB_S {
                 return false;
             }
-            if a.kind == ACT_ESSENCE_RARE && self.inner_rare_essence_mask != u128::MAX {
+            if matches!(
+                a.kind,
+                ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S
+            ) && self.inner_rare_essence_mask != u128::MAX
+            {
                 let idx = a.target_idx.max(0) as u32;
                 if idx >= 128 || (self.inner_rare_essence_mask & (1u128 << idx)) == 0 {
                     return false;
@@ -4178,9 +4245,9 @@ impl<'a> ExpectimaxEngine<'a> {
                 let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
                 if let Some(plan) = self.eval_essence_desec_cycle(&st, side, false)
                     && plan.p_hit >= 0.02
-                    && plan.optimal_ev_d > best_v + 1e-6
+                    && plan.ce_ev_d > best_v + 1e-6
                 {
-                    best_v = plan.optimal_ev_d;
+                    best_v = plan.ce_ev_d;
                     best_a = Action {
                         kind: act.kind,
                         grade_perfect: false,
@@ -4553,7 +4620,12 @@ pub fn run_expectimax_with_valuator(
     legal_actions_with_pools(&root, &meta, pr, Some(pools), &mut root_acts);
     let root_rare_ess_before = root_acts
         .iter()
-        .filter(|a| a.kind == ACT_ESSENCE_RARE)
+        .filter(|a| {
+            matches!(
+                a.kind,
+                ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S
+            )
+        })
         .count();
     let root_greater_ess_before = root_acts
         .iter()
@@ -4579,7 +4651,10 @@ pub fn run_expectimax_with_valuator(
         let mut mask = 0u128;
         let mut kept = 0usize;
         for a in &root_acts {
-            if a.kind == ACT_ESSENCE_RARE {
+            if matches!(
+                a.kind,
+                ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S
+            ) {
                 let idx = a.target_idx.max(0) as u32;
                 let is_anchor = pools
                     .caps
@@ -4795,8 +4870,8 @@ pub fn run_expectimax_with_valuator(
                 let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
                 let sev = eng
                     .eval_essence_desec_cycle(&root, side, false)
-                    .filter(|p| p.p_hit >= 0.02 && p.optimal_ev_d > cur_val + min_gain_d)
-                    .map_or(f64::NEG_INFINITY, |p| p.optimal_ev_d);
+                    .filter(|p| p.p_hit >= 0.02 && p.ce_ev_d > cur_val + min_gain_d)
+                    .map_or(f64::NEG_INFINITY, |p| p.ce_ev_d);
                 if sev > best_screen {
                     best_screen = sev;
                 }
@@ -4887,7 +4962,11 @@ pub fn run_expectimax_with_valuator(
             }
             let bucket = match act.kind {
                 ACT_STOP => Some(0),
-                ACT_ESSENCE_RARE | ACT_G_ESSENCE => Some(1),
+                ACT_ESSENCE_RARE
+                    | ACT_ESSENCE_RARE_CROSS_P
+                    | ACT_ESSENCE_RARE_CROSS_S
+                    | ACT_G_ESSENCE
+                    | ACT_SOCKET_ASTRID => Some(1),
                 ACT_RIB_P | ACT_ANCIENT_RIB_P => Some(2),
                 ACT_RIB_S | ACT_ANCIENT_RIB_S => Some(3),
                 ACT_LORD_DESEC => Some(4),
@@ -4925,24 +5004,26 @@ pub fn run_expectimax_with_valuator(
         // keeping clearly dominated alternate pairs at their exact `d=0` (with O(1) Cycle) EV so 6-pair
         // clean 3P/3S weapons stay well under 75ms!
         for k2x in [ACT_HIDE_2X_P, ACT_HIDE_2X_S] {
-            let best_i = root_acts
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| a.kind == k2x)
-                .max_by(|&(i, _), &(j, _)| {
-                    screen_scores[i]
-                        .1
-                        .partial_cmp(&screen_scores[j].1)
-                        .unwrap_or(Ordering::Equal)
-                })
-                .map(|(i, _)| i);
-            if let Some(bi) = best_i {
-                let best_sc = screen_scores[bi].1;
-                for (i, a) in root_acts.iter().enumerate() {
-                    if a.kind == k2x && i != bi {
-                        promote_depth[i] = 0;
-                        if best_sc.is_finite() && (best_sc - screen_scores[i].1) > 0.50 {
-                            skip_dominated_root[i] = true;
+            for gp in [false, true] {
+                let best_i = root_acts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.kind == k2x && a.grade_perfect == gp)
+                    .max_by(|&(i, _), &(j, _)| {
+                        screen_scores[i]
+                            .1
+                            .partial_cmp(&screen_scores[j].1)
+                            .unwrap_or(Ordering::Equal)
+                    })
+                    .map(|(i, _)| i);
+                if let Some(bi) = best_i {
+                    let best_sc = screen_scores[bi].1;
+                    for (i, a) in root_acts.iter().enumerate() {
+                        if a.kind == k2x && a.grade_perfect == gp && i != bi {
+                            promote_depth[i] = 0;
+                            if best_sc.is_finite() && (best_sc - screen_scores[i].1) > 0.50 {
+                                skip_dominated_root[i] = true;
+                            }
                         }
                     }
                 }
@@ -5013,7 +5094,7 @@ pub fn run_expectimax_with_valuator(
             let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
             if let Some(plan) = eng.eval_essence_desec_cycle(&root, side, true)
                 && plan.p_hit >= 0.02
-                && plan.optimal_ev_d > cur_val + min_gain_d
+                && plan.ce_ev_d > cur_val + min_gain_d
             {
                 let cyc_lbl = format_essence_desec_cycle_label(&plan, pr.effective_cpd());
                 let outs = build_essence_desec_cycle_outcomes(&root, &meta, &plan);
@@ -5022,15 +5103,16 @@ pub fn run_expectimax_with_valuator(
                 } else {
                     Vec::new()
                 };
-                downsides_by_key.insert((kstr.clone(), cyc_lbl.clone()), 0.0);
-                raw_evs_by_key.insert((kstr.clone(), cyc_lbl.clone()), plan.optimal_ev_d);
+                // Pass real geometric spend-tail downside into risk calibration (never hardcoded 0.0).
+                downsides_by_key.insert((kstr.clone(), cyc_lbl.clone()), plan.std_spend_d);
+                raw_evs_by_key.insert((kstr.clone(), cyc_lbl.clone()), plan.ce_ev_d);
                 ranked.push(RawRankedLine {
                     action: cyc_lbl,
                     kind: kstr,
                     cost_d: ((plan.first_cycle_cost_d * 10_000.0).round() * 0.0001).max(0.0001),
-                    ev_d: (plan.optimal_ev_d * 100.0).round() * 0.01,
+                    ev_d: (plan.ce_ev_d * 100.0).round() * 0.01,
                     floor_ev_d: None,
-                    gain_d: ((plan.optimal_ev_d - cur_val) * 100.0).round() * 0.01,
+                    gain_d: ((plan.ce_ev_d - cur_val) * 100.0).round() * 0.01,
                     exp_total_spend_d: Some((plan.expected_total_spend_d * 100.0).round() * 0.01),
                     std_d: Some((plan.std_spend_d * 100.0).round() * 0.01),
                     outcomes: outs,
@@ -5075,7 +5157,7 @@ pub fn run_expectimax_with_valuator(
             // 2x Forgemark reveals & fractures both mods immediately; 1 post-reveal ply captures
             // optimal follow-up while staying <5ms and preserving Bellman monotonicity.
             1
-        } else if depth >= 3
+        } else if (depth >= 3
             && matches!(
                 act.kind,
                 ACT_WHITTLE_G
@@ -5085,33 +5167,38 @@ pub fn run_expectimax_with_valuator(
                     | ACT_WHITTLE_ERASURE_P
                     | ACT_WHITTLE_ERASURE_S
                     | ACT_FRACTURE
-            )
-        {
-            1
-        } else if depth >= 4
-            && !matches!(
-                act.kind,
-                ACT_ESSENCE_RARE
-                    | ACT_HIDE_1
-                    | ACT_HIDE_S_1
-                    | ACT_HIDE_35
-                    | ACT_HIDE_S_35
-                    | ACT_HIDE_50
-                    | ACT_HIDE_S_50
-                    | ACT_ELDRA
-                    | ACT_RIB_P
-                    | ACT_RIB_S
-                    | ACT_ANCIENT_RIB_P
-                    | ACT_ANCIENT_RIB_S
-                    | ACT_LORD_DESEC
-            )
+            ))
+            || (depth >= 4
+                && !matches!(
+                    act.kind,
+                    ACT_ESSENCE_RARE
+                        | ACT_ESSENCE_RARE_CROSS_P
+                        | ACT_ESSENCE_RARE_CROSS_S
+                        | ACT_SOCKET_ASTRID
+                        | ACT_HIDE_1
+                        | ACT_HIDE_S_1
+                        | ACT_HIDE_35
+                        | ACT_HIDE_S_35
+                        | ACT_HIDE_50
+                        | ACT_HIDE_S_50
+                        | ACT_ELDRA
+                        | ACT_RIB_P
+                        | ACT_RIB_S
+                        | ACT_ANCIENT_RIB_P
+                        | ACT_ANCIENT_RIB_S
+                        | ACT_LORD_DESEC
+                ))
         {
             2
         } else {
             depth.saturating_sub(1)
         };
         let root_next_d = if use_root_beam {
-            full_root_next_d.min(promote_depth[act_idx])
+            if act.kind == ACT_SOCKET_ASTRID {
+                full_root_next_d.min(2)
+            } else {
+                full_root_next_d.min(promote_depth[act_idx])
+            }
         } else {
             full_root_next_d
         };
@@ -5134,6 +5221,13 @@ pub fn run_expectimax_with_valuator(
             if matches!(
                 act.kind,
                 ACT_CHAOS_1C
+                    | ACT_WHITTLE_G
+                    | ACT_WHITTLE_P
+                    | ACT_ERASURE_P
+                    | ACT_ERASURE_S
+                    | ACT_WHITTLE_ERASURE_P
+                    | ACT_WHITTLE_ERASURE_S
+                    | ACT_FRACTURE
                     | ACT_EXALT_P2
                     | ACT_EXALT_S2
                     | ACT_CATALYSE_P
@@ -6680,7 +6774,8 @@ mod tests {
         let mut pbuf2 = Vec::new();
         let mut trans = Vec::new();
 
-        // Magic Ring with 1 prefix -> Opulence legal, sets FLG_CRAFTED, val=17, ilvl=40
+        // Magic Ring with 1 prefix -> Opulence legal, does NOT stamp FLG_CRAFTED (Greater Essence is non-crafted!),
+        // val=17, ilvl=40, so Perfect/Corrupted Essences remain legal afterward!
         let ring_magic = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 1, 60, 80, 0)])
             .with_rarity(RARITY_MAGIC);
         let ring_meta = ItemMeta {
@@ -6702,9 +6797,18 @@ mod tests {
             .map(|i| ns.mods[i])
             .find(|&m| mod_fam(m) == FAM_GOOD_RARITY)
             .expect("Opulence added rarity");
-        assert_ne!(mod_flags(added) & FLG_CRAFTED, 0, "must set FLG_CRAFTED");
+        assert_eq!(
+            mod_flags(added) & FLG_CRAFTED,
+            0,
+            "Greater Essence (Magic->Rare) must NOT stamp FLG_CRAFTED"
+        );
         assert_eq!(mod_val(added), 17);
         assert_eq!(mod_ilvl(added), 40);
+        // Crafted count is 0, so Rare Perfect/Corrupted Essences remain legal afterward!
+        let crafted_cnt = (0..(ns.len as usize))
+            .filter(|&i| (mod_flags(ns.mods[i]) & FLG_CRAFTED) != 0)
+            .count();
+        assert_eq!(crafted_cnt, 0);
 
         // Already has Rarity -> Opulence blocked!
         let ring_has_rar = CraftState::from_slice(&[pack_mod(1, FAM_GOOD_RARITY, 2, 40, 17, 0)])
@@ -7458,11 +7562,15 @@ Regenerate 6 Life per second\n";
     }
 
     #[test]
-    fn test_forgemark_and_bloodvial_exclude_desecrated_targets() {
+    fn test_forgemark_and_bloodvial_allowed_on_revealed_desec_while_fracture_excludes_desec() {
         let pr = SolverPrices::test_fixture();
         let mut acts = Vec::new();
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        let pools = ModPools::default();
 
-        // 1) Dead prefix and dead suffix are BOTH desecrated -> Forgemarks & Bloodvials must be blocked
+        // 1) Revealed FLG_DESEC dead prefix/suffix -> Forgemarks & Bloodvials ARE legal and clear FLG_DESEC!
         let st_desec_dead = CraftState::from_slice(&[
             pack_mod(0, FAM_MS, 1, 82, 35, 0),
             pack_mod(0, FAM_DEAD_P, 5, 20, 10, FLG_DESEC),
@@ -7475,15 +7583,32 @@ Regenerate 6 Life per second\n";
             ..ItemMeta::default()
         };
         legal_actions_with_pools(&st_desec_dead, &meta82, &pr, None, &mut acts);
+        let hide_p = acts
+            .iter()
+            .find(|a| a.kind == ACT_HIDE_35)
+            .copied()
+            .expect("Incurable Hide MUST be legal on revealed FLG_DESEC Prefix");
         assert!(
-            !acts.iter().any(|a| matches!(
-                a.kind,
-                ACT_ELDRA | ACT_HIDE_S_35 | ACT_HIDE_35 | ACT_HIDE_50
-            )),
-            "Forgemarks and Bloodvials must refuse FLG_DESEC targets"
+            acts.iter().any(|a| a.kind == ACT_ELDRA),
+            "Bloodvial of Eldra MUST be legal on revealed FLG_DESEC Suffix"
+        );
+        // Fracturing Orb STILL excludes FLG_DESEC from its >= 4 fracturable mod gate (only 2 non-desec mods)!
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_FRACTURE),
+            "Fracturing Orb must still exclude FLG_DESEC from 4-mod gate"
+        );
+        transitions(&st_desec_dead, &hide_p, &meta82, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        let veiled_st = trans[0].1;
+        let p_desec_left = (0..(veiled_st.len as usize)).any(|i| {
+            mod_side(veiled_st.mods[i]) == 0 && (mod_flags(veiled_st.mods[i]) & FLG_DESEC) != 0
+        });
+        assert!(
+            !p_desec_left,
+            "Veiling a revealed FLG_DESEC Prefix with Incurable Hide must clear FLG_DESEC on that mod"
         );
 
-        // 2) ilvl <= 35 Upgrading Forgemark must also refuse FLG_DESEC targets
+        // 2) ilvl <= 35 Upgrading Forgemark is also legal on revealed FLG_DESEC and clears FLG_DESEC
         let st_desec_upg = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_LIFE, 2, 30, 100, FLG_DESEC)]);
         let meta35 = ItemMeta {
             slot_id: SLOT_BOOTS,
@@ -7492,13 +7617,13 @@ Regenerate 6 Life per second\n";
         };
         legal_actions_with_pools(&st_desec_upg, &meta35, &pr, None, &mut acts);
         assert!(
-            !acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
-            "Upgrading Forgemark must refuse FLG_DESEC targets"
+            acts.iter().any(|a| a.kind == ACT_UPGRADE_FM),
+            "Upgrading Forgemark MUST be legal on revealed FLG_DESEC targets"
         );
     }
 
     #[test]
-    fn test_plain_ctrl_c_sovereign_alloy_and_desec_cb_set_flags() {
+    fn test_plain_ctrl_c_sovereign_alloy_sets_crafted_and_cb_never_spoofs_desec() {
         let txt = "Item Class: Boots\n\
 Rarity: Rare\n\
 Alloy Stride\n\
@@ -7518,10 +7643,10 @@ Corrupted Blood cannot be inflicted on you\n";
             0,
             "25% Sovereign Alloy (FAM_HORROR) must set FLG_CRAFTED even on plain Ctrl+C"
         );
-        assert_ne!(
+        assert_eq!(
             st.flags_union() & FLG_DESEC,
             0,
-            "Desecrated-exclusive FAM_DESEC_CB mod must set FLG_DESEC even on plain Ctrl+C"
+            "FLG_DESEC must come strictly from m.desecrated || veiled, NEVER from FAM_DESEC_CB"
         );
     }
 
@@ -9216,5 +9341,343 @@ Fractured Item";
             (v2 - 30.0).abs() < 1e-9,
             "optimal stopping must stop ONLY on >V* outcomes (expected 30.0d, got {v2:.6}d)"
         );
+    }
+
+    #[test]
+    fn wave_b1_aura_magnitude_crafted_never_spoofs_desec_or_omen_of_light() {
+        let txt = "Item Class: Sceptres\n\
+Rarity: Rare\n\
+Chronal Test\n\
+Chronal Sceptre\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Overlord's\" (Tier: 1) }\n\
++4 to Level of all Minion Skills\n\
+{ Crafted Suffix Modifier \"of Command\" }\n\
+Aura Skills have 18(15-20)% increased Magnitudes (crafted)\n\
+{ Suffix Modifier \"of the Lizard\" (Tier: 5) }\n\
+6.0 Life Regeneration per second\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let parsed = crate::parser::parse_poe2_item(txt, &pdb).expect("parse sceptre");
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        assert_eq!(st.flags_union() & FLG_DESEC, 0, "Crafted Aura Magnitude must NOT set FLG_DESEC");
+        assert_ne!(st.flags_union() & FLG_CRAFTED, 0, "Crafted Aura Magnitude must set FLG_CRAFTED");
+        assert!(
+            (0..(st.len as usize)).all(|i| mod_fam(st.mods[i]) != FAM_DESEC_CB),
+            "Aura Magnitude must NOT route to FAM_DESEC_CB"
+        );
+
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, None, &mut acts);
+        assert!(
+            acts.iter().any(|a| matches!(a.kind, ACT_RIB_P | ACT_RIB_S)),
+            "Desecration must remain LEGAL when only Crafted Aura Magnitude is present"
+        );
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+            "Omen of Light must NOT be legal on a Crafted mod"
+        );
+    }
+
+    #[test]
+    fn wave_b1_cross_side_crystallisation_preserves_both_prefixes_on_fixture_3_solar_amulet() {
+        let json = r#"{
+            "Amulet": {
+                "prefix": [
+                    {"family": "BaseSpirit", "tiers": [{"ilvl": 75, "weight": 500, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Empress'"}]},
+                    {"family": "IncreasedEnergyShield", "tiers": [{"ilvl": 75, "weight": 800, "weight_known": true, "str": "+(80—89) to maximum Energy Shield", "name": "Incandescent"}]}
+                ],
+                "suffix": [
+                    {"family": "MinionSkills", "tiers": [{"ilvl": 75, "weight": 200, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Overseer"}]},
+                    {"family": "LifeRegeneration", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "(5.1—8.0) Life Regeneration per second", "name": "of the Lizard"}]},
+                    {"family": "StunThreshold", "tiers": [{"ilvl": 20, "weight": 1000, "weight_known": true, "str": "+(55—84) to Stun Threshold", "name": "of the Crab"}]}
+                ],
+                "perfect_essence": [
+                    {"gen": "prefix", "ilvl": 72, "name": "Perfect Essence of Enhancement", "family": "AllDefences", "is_alloy": false, "tags": [], "str": "(20—30)% increased Global Armour, Evasion and Energy Shield"}
+                ]
+            }
+        }"#;
+        let pdb = crate::poe2db::Poe2Db::load_from_str(json).expect("load amulet db");
+        let txt = "Item Class: Amulets\n\
+Rarity: Rare\n\
+Loath Torc\n\
+Solar Amulet\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Implicit Modifier }\n\
++14(10-15) to Spirit (implicit)\n\
+--------\n\
+{ Prefix Modifier \"Empress'\" (Tier: 1) }\n\
++49(47-50) to Spirit\n\
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Defences }\n\
++85(80-89) to maximum Energy Shield\n\
+{ Fractured Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion }\n\
++3 to Level of all Minion Skills (fractured)\n\
+{ Suffix Modifier \"of the Lizard\" (Tier: 5) — Life }\n\
+6.2(5.1-8.0) Life Regeneration per second\n\
+{ Suffix Modifier \"of the Crab\" (Tier: 5) }\n\
++68(55-84) to Stun Threshold\n\
+--------\n\
+Fractured Item\n";
+        let parsed = crate::parser::parse_poe2_item(txt, &pdb).expect("parse fixture 3");
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        let (pools, _) = pdb.build_mod_pools("Amulet", 82);
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
+
+        let cross_enh = acts
+            .iter()
+            .find(|a| {
+                a.kind == ACT_ESSENCE_RARE_CROSS_S
+                    && action_label_with_pools(&st, a, &meta, &pr, Some(&pools))
+                        .contains("Dextral Crystallisation")
+                    && action_label_with_pools(&st, a, &meta, &pr, Some(&pools))
+                        .contains("Perfect Essence of Enhancement")
+            })
+            .copied()
+            .expect("must emit Omen of Dextral Crystallisation + Perfect Essence of Enhancement");
+
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        transitions(&st, &cross_enh, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert!(!trans.is_empty(), "cross-side Crystallisation must emit valid transitions");
+        let p_sum: f64 = trans.iter().map(|&(p, _)| p).sum();
+        assert!((p_sum - 1.0).abs() < 1e-6, "transition probabilities must sum to 1.0");
+        for &(_, ns) in &trans {
+            let has_spirit = (0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_GOOD_SPIRIT);
+            let has_es = (0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_FLAT_ES);
+            let has_enh = (0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_PCT_AR_EV_ES);
+            let has_minion = (0..(ns.len as usize)).any(|i| mod_fam(ns.mods[i]) == FAM_MINION);
+            assert!(has_spirit && has_es, "100% of both Prefixes (Spirit + Flat ES) must be preserved!");
+            assert!(has_enh, "Enhancement must be added into open P3!");
+            assert!(has_minion, "Fractured +3 Minion must be preserved!");
+            assert_eq!(ns.count_ps(), (3, 2));
+        }
+    }
+
+    #[test]
+    fn wave_b1_socket_astrid_on_fixture_2_sword_unlocks_2nd_crafted_and_prices_iron_penalty() {
+        let txt = "Item Class: Two Hand Swords\n\
+Rarity: Rare\n\
+Brood Edge\n\
+Exceptional Broad Greatsword\n\
+--------\n\
+Quality: +20% (augmented)\n\
+Physical Damage: 412-698 (augmented)\n\
+Critical Hit Chance: 5.00%\n\
+Attacks per Second: 1.52 (augmented)\n\
+--------\n\
+Sockets: S S\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Prefix Modifier \"Merciless\" (Tier: 1) }\n\
+175(170-179)% increased Physical Damage\n\
+{ Prefix Modifier \"Flaring\" (Tier: 1) }\n\
+Adds 44(34-51) to 75(58-86) Physical Damage\n\
+{ Prefix Modifier \"Dictator's\" (Tier: 1) }\n\
+77(75-79)% increased Physical Damage\n\
++188(175-200) to Accuracy Rating\n\
+{ Crafted Suffix Modifier \"of Battle\" }\n\
++3 to Level of all Attack Skills (crafted)\n\
+{ Suffix Modifier \"of Celebration\" (Tier: 1) }\n\
+27(26-28)% increased Attack Speed\n\
+{ Suffix Modifier \"of the Hearth\" (Tier: 5) }\n\
+18(15-20)% increased Light Radius\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let parsed = crate::parser::parse_poe2_item(txt, &pdb).expect("parse fixture 2 sword");
+        let (st, meta) = crate::parser::state_from_parsed(&parsed);
+        let pools = ModPools {
+            caps: SlotCapabilities::fallback(SLOT_SWORD, Some("Two-Hand Sword")),
+            ..ModPools::default()
+        };
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+        legal_actions_with_pools(&st, &meta, &pr, Some(&pools), &mut acts);
+
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+            "At 1/1 crafted cap, 2nd Essence must be blocked before socketing Astrid's"
+        );
+        let astrid_act = acts
+            .iter()
+            .find(|a| a.kind == ACT_SOCKET_ASTRID)
+            .copied()
+            .expect("ACT_SOCKET_ASTRID must be emitted on 2S Broad Greatsword with 1/1 Crafted mod");
+
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        let mut trans = Vec::new();
+        transitions(&st, &astrid_act, &meta, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+        assert_eq!(trans.len(), 1);
+        let ns = trans[0].1;
+        assert!(ns.astrid_socketed);
+        assert_eq!(ns.eff_crafted_mod_cap(&meta), 2);
+        assert_eq!(ns.eff_astrids_rune_sockets(&meta), 1);
+
+        // Iron Rune DPS penalty must be priced into projected_defences!
+        let (dps_before, _, _) = projected_defences(&st, &meta, false);
+        let (dps_after, _, _) = projected_defences(&ns, &meta, false);
+        assert!(
+            dps_after < dps_before,
+            "Socketing Astrid's must price in the 1-socket Iron Rune DPS penalty ({dps_after} < {dps_before})"
+        );
+        // Finishing cost must need 1 fewer Iron Rune!
+        let fc_before = compute_finishing_cost_for_state(&st, &meta, &pr);
+        let fc_after = compute_finishing_cost_for_state(&ns, &meta, &pr);
+        assert_eq!(fc_before.missing_iron_runes, 2);
+        assert_eq!(fc_after.missing_iron_runes, 1);
+
+        // Now a 2nd Perfect Essence / Alloy is legal on `ns`!
+        legal_actions_with_pools(&ns, &meta, &pr, Some(&pools), &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+            "After ACT_SOCKET_ASTRID, 2nd Perfect Essence / Alloy must become legal"
+        );
+        assert!(
+            !acts.iter().any(|a| a.kind == ACT_SOCKET_ASTRID),
+            "Must not allow socketing Astrid's twice"
+        );
+    }
+
+    #[test]
+    fn wave_b1_legal_moves_guards_and_feature_integrity() {
+        let pr = SolverPrices::test_fixture();
+        let mut acts = Vec::new();
+
+        // 1. Regular 1c Chaos on Whittling, Erasure, and stacked Whittling+Erasure
+        let st_wh = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 80, 90, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 80, 100, 0),
+            pack_mod(0, FAM_GOOD_SPIRIT, 2, 50, 51, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 77, 43, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 77, 44, 0),
+            pack_mod(1, FAM_DEAD_S, 2, 76, 48, 0),
+        ]);
+        let body_meta = ItemMeta { slot_id: SLOT_BODY, ilvl: 82, ..ItemMeta::default() };
+        legal_actions_with_pools(&st_wh, &body_meta, &pr, None, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_WHITTLE_ERASURE_S && !a.grade_perfect && a.target_idx == 1),
+            "Regular 1c Chaos must be emitted for stacked Whittling + Dextral Erasure"
+        );
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ERASURE_S && !a.grade_perfect && a.target_idx == 1),
+            "Regular 1c Chaos must be emitted for Dextral Erasure"
+        );
+
+        // 2. LowestIlvl must NOT skip FLG_FM_VEILED (unrevealed veil does not shield Whittling)
+        let st_fm_low = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 80, 90, 0),
+            pack_mod(1, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED),
+        ]);
+        let (lo_idxs, lo_cnt, lo_i) = crate::orbs::select_remove_indices(
+            &st_fm_low,
+            crate::orbs::RemoveSelector::LowestIlvl(crate::orbs::SideFilter::Any),
+        );
+        assert_eq!(lo_cnt, 1);
+        assert_eq!(lo_i, 35);
+        assert_ne!(mod_flags(st_fm_low.mods[lo_idxs[0]]) & FLG_FM_VEILED, 0);
+
+        // 3. 2x Tier-50 Forgemark emitted when ilvl >= 50 and 2 dead mods exist
+        let st_2dead = CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0),
+            pack_mod(1, FAM_DEAD_S, 5, 25, 0, 0),
+        ]);
+        let boot_meta = ItemMeta { slot_id: SLOT_BOOTS, ilvl: 82, ..ItemMeta::default() };
+        legal_actions_with_pools(&st_2dead, &boot_meta, &pr, None, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_HIDE_2X_S && a.grade_perfect),
+            "2x Tier-50 Forgemark (Undying Hide) must be emitted at ilvl >= 50"
+        );
+
+        // 4. Komaki blocked on Axe / Claw / Flail
+        for sk in ["One-Hand Axe", "Two-Hand Axe", "Claw", "Flail"] {
+            let meta = ItemMeta {
+                slot_id: slot_key_to_id(sk),
+                slot_key_idx: slot_key_to_canonical_idx(sk),
+                ilvl: 82,
+                ..ItemMeta::default()
+            };
+            let (_, _, bv, _) = crate::orbs::slot_forgemark_names_for_meta(&meta);
+            assert!(bv.is_empty(), "Bloodvial of Komaki must be blocked on {sk}");
+        }
+
+        // 5. Quiver Ulaman FAM_DESEC_CB x Proj Speed couples into feature 21 (BowProjDmg)
+        let q_meta = ItemMeta { slot_id: SLOT_QUIVER, ilvl: 82, ..ItemMeta::default() };
+        let q_no_ulaman = CraftState::from_slice(&[pack_mod(1, FAM_MS, 1, 82, 41, 0)]);
+        let q_ulaman = CraftState::from_slice(&[
+            pack_mod(0, FAM_DESEC_CB, 1, 65, 1, FLG_DESEC),
+            pack_mod(1, FAM_MS, 1, 82, 41, 0),
+        ]);
+        let fv_no = build_feature_vec(&q_no_ulaman, &q_meta);
+        let fv_yes = build_feature_vec(&q_ulaman, &q_meta);
+        assert!((fv_yes[21] - fv_no[21] - 41.0).abs() < 1e-6, "Quiver Ulaman must add Proj Speed (+41) into feature 21");
+
+        // 6. Focus Q0 does NOT deduct Arcanist's Etcher, and non-Iron runes still count as missing Iron Runes
+        let focus_txt = "Item Class: Foci\n\
+Rarity: Rare\n\
+Test Focus\n\
+Tasalian Focus\n\
+--------\n\
+Energy Shield: 300 (augmented)\n\
+Sockets: S\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
++12% to Fire Resistance (rune)\n\
+--------\n\
+{ Prefix Modifier \"Incandescent\" (Tier: 1) }\n\
++86 to maximum Energy Shield\n";
+        let pdb = crate::poe2db::Poe2Db::empty();
+        let pf = crate::parser::parse_poe2_item(focus_txt, &pdb).expect("parse focus");
+        let (st_f, meta_f) = crate::parser::state_from_parsed(&pf);
+        let fc_f = compute_finishing_cost_for_state(&st_f, &meta_f, &pr);
+        assert_eq!(fc_f.quality_cost_div, 0.0, "Focus must NOT deduct Arcanist's Etcher");
+        assert_eq!(fc_f.missing_iron_runes, 1, "Non-Iron Fire Res rune must still need 1 Iron Rune");
+
+        // 7. is_breach_ring separated from Q40 catalyzed Amethyst Ring, and veiled Lord headers preserved
+        let q40_amethyst = "Item Class: Rings\n\
+Rarity: Rare\n\
+Catalyzed Band\n\
+Amethyst Ring\n\
+--------\n\
+Quality: +40% (augmented)\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Desecrated Prefix Modifier \"Ulaman's\" }\n\
+Veiled Prefix\n";
+        let p_am = crate::parser::parse_poe2_item(q40_amethyst, &pdb).expect("parse q40 amethyst");
+        let (st_am, meta_am) = crate::parser::state_from_parsed(&p_am);
+        assert!(!meta_am.is_breach_ring, "Q40 Amethyst Ring must NOT set is_breach_ring");
+        assert_eq!(meta_am.quality, 40, "Q40 Amethyst Ring must preserve quality=40");
+        assert_eq!(
+            mod_fam(st_am.mods[0]),
+            FAM_LORD_ULAMAN_VEIL,
+            "Veiled Ulaman's header must preserve FAM_LORD_ULAMAN_VEIL"
+        );
+
+        // 8. Pure Minion Crit Ring zeroes player FAM_ATK_SPEED in GBDT features
+        let m_ring = "Item Class: Rings\n\
+Rarity: Rare\n\
+Minion Loop\n\
+Gold Ring\n\
+--------\n\
+Item Level: 82\n\
+--------\n\
+{ Suffix Modifier \"of Command\" (Tier: 1) }\n\
+Minions have 35% increased Critical Hit Chance\n\
+{ Suffix Modifier \"of Skill\" (Tier: 1) }\n\
+10% increased Attack Speed\n";
+        let p_mr = crate::parser::parse_poe2_item(m_ring, &pdb).expect("parse minion crit ring");
+        let (st_mr, meta_mr) = crate::parser::state_from_parsed(&p_mr);
+        let fv_mr = build_feature_vec(&st_mr, &meta_mr);
+        assert_eq!(fv_mr[8], 0.0, "Pure Minion Crit Ring without player flat dmg must zero out[8] (FAM_ATK_SPEED)");
     }
 }

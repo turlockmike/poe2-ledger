@@ -1025,7 +1025,11 @@ fn test_quiver_cycle22_features_and_ulaman_double_dip() {
     let x_ul = build_feature_vec(&st_ul, &meta_ul);
     assert!((x_ul[6] - 60.0).abs() < 1e-6, "Ulaman Volant x[6]=60, got {}", x_ul[6]);
     assert!((x_ul[27] - 1.0).abs() < 1e-6, "Ulaman prefix -> x[27]=1, got {}", x_ul[27]);
-    assert!((x_ul[21] - 40.0).abs() < 1e-6, "Unscaled raw bow dmg = 40, got {}", x_ul[21]);
+    assert!(
+        (x_ul[21] - 100.0).abs() < 1e-6,
+        "Ulaman couples Proj Speed (60) into BowProjDmg: 40 + 60 = 100, got {}",
+        x_ul[21]
+    );
     assert!((x_ul[26] - 1.0).abs() < 1e-6, "Ulaman two additional projectiles -> x[26]=1, got {}", x_ul[26]);
 
     // 3. Penetrating Quiver implicit (+100% Surpassing chance to Pierce) + "Projectiles Pierce an additional Target"
