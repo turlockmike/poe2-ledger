@@ -6964,6 +6964,37 @@ Adds 2(1-3) to 55(48-59) Lightning damage to Attacks
         "5xT1 Deadeye Quiver MUST return None (clean OOD fallback) against 1ex junk Quivers — never 1c!"
     );
 
+    // Also verify against 5ex mid-tier qv_high_dps comps (proj=181..204, res=148..158) that #08
+    // (proj=233, res=192) STILL cleanly triggers OOD fallback instead of collapsing to 1c!
+    let mut mid_tier_comps = junk_listings.clone();
+    for (i, (p_es, r_sc)) in [
+        (204.0, 157.8),
+        (192.0, 151.1),
+        (185.0, 149.4),
+        (183.0, 148.5),
+        (181.0, 148.9),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        mid_tier_comps.push(SurfaceListing {
+            id: format!("mid_hi_{i}"),
+            name: format!("Mid HighDPS {i}"),
+            base_type: "Visceral Quiver".into(),
+            ilvl: 81,
+            proj_es: p_es,
+            eff_res_score: r_sc,
+            price_div: 0.017,
+            source_query: "qv_high_dps".into(),
+            ..Default::default()
+        });
+    }
+    let val_mid_only = LiveSurfaceValuator::from_listings("Quiver", mid_tier_comps);
+    assert!(
+        val_mid_only.eval_state_checked(&st_08, &meta_08).is_none(),
+        "5xT1 Deadeye Quiver MUST return None against 5ex mid-tier Quivers (max 204/158) — never 1c!"
+    );
+
     // 4. With real endgame high-DPS + Ulaman Quiver comps alongside 1ex junk comps, #08 prices
     // in multi-divine range and ranks `Omen of the Sovereign` (Ulaman) #1!
     let mut mixed_comps = junk_listings;

@@ -3885,16 +3885,16 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
         };
         let pts = self.strata.get(&target_k)?;
-        if is_upper_ood(pts, s.proj_es, s.eff_res, 35.0, 35.0) {
+        if is_upper_ood(pts, s.proj_es, s.eff_res, 15.0, 15.0) {
             return None;
         }
-        // High-DPS endgame Deadeye Quiver guard: require >= 3 comparable high-DPS listings so a
-        // 5xT1 Quiver (e.g. T1 Phys + T1 Light + T1 Proj Speed + T1 AS + T1 Crit Multi) NEVER
-        // collapses onto 1ex junk Quivers — cleanly delegating to Quiver GBDT instead.
+        // High-DPS endgame Deadeye Quiver guard: require >= 3 closely comparable high-DPS listings
+        // so a 5xT1 Quiver (e.g. T1 Phys + T1 Light + T1 Proj Speed + T1 AS + T1 Crit Multi) NEVER
+        // collapses onto 1ex-5ex mid-tier Quivers — cleanly delegating to Quiver GBDT instead.
         if s.proj_es >= 165.0 {
             let local_hi = pts
                 .iter()
-                .filter(|pt| pt.proj_es >= s.proj_es - 55.0 && pt.eff_res >= s.eff_res - 50.0)
+                .filter(|pt| pt.proj_es >= s.proj_es - 25.0 && pt.eff_res >= s.eff_res - 25.0)
                 .count();
             if local_hi < 3 {
                 return None;
