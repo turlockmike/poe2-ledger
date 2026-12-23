@@ -1223,6 +1223,7 @@ Item Level: 82
             indexed_utc: String::new(),
             key_stats: String::new(),
             source_query: "test".into(),
+            ..Default::default()
         };
         let focus_surf = LiveSlotSurface {
             schema_version: LIVE_SURFACE_SCHEMA_VERSION,
@@ -1241,6 +1242,7 @@ Item Level: 82
                 mk_focus("f4", 435.0, 85.0, 54.0),
             ],
             clean_base_floor_by_base: Default::default(),
+            ..Default::default()
         };
         save_live_surface_atomic(&live_surface_path(&league_dir, "Focus"), &focus_surf).unwrap();
 
@@ -1532,6 +1534,7 @@ Item Level: 82
             indexed_utc: String::new(),
             key_stats: String::new(),
             source_query: "test".into(),
+            ..Default::default()
         };
         let mut surf = poe2_merchant::live_surface::LiveSlotSurface {
             schema_version: poe2_merchant::live_surface::LIVE_SURFACE_SCHEMA_VERSION,
@@ -1545,6 +1548,7 @@ Item Level: 82
             queries: Vec::new(),
             listings: vec![sample_listing],
             clean_base_floor_by_base: Default::default(),
+            ..Default::default()
         };
         poe2_merchant::live_surface::save_live_surface_atomic(&surf_path, &surf).unwrap();
 

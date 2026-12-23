@@ -1745,6 +1745,7 @@ mod tests {
             indexed_utc: "2026-12-22T00:00:00Z".into(),
             key_stats: String::new(),
             source_query: "s2_ms35_nohorror_es190".into(),
+            ..Default::default()
         };
 
         let surf = LiveSlotSurface {
@@ -1765,6 +1766,7 @@ mod tests {
                 make_boot_listing("b5", 250.0, 18.0),
             ],
             clean_base_floor_by_base: HashMap::new(),
+            ..Default::default()
         };
 
         let mut surfaces = HashMap::new();

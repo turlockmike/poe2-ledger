@@ -1,0 +1,1234 @@
+//! Verified PoE2 1.0 Trade2 stat IDs, declarative query specs per slot (`<= 4` unauth stat
+//! filters), active spec tag enumeration, and obsolete tag pruning.
+
+#![forbid(unsafe_code)]
+
+use crate::live_surface::types::{SLOT_TWO_HAND_SWORD, SurfaceListing, SurfaceQueryMeta};
+use poe2_craft_solver::state::{
+    SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS,
+    SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
+    SLOT_WAND,
+};
+use std::collections::HashSet;
+
+/// All 19 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
+pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
+    "Boots (INT)",
+    "Gloves (INT)",
+    "Gloves (STR)",
+    "Gloves (STR/INT)",
+    "Gloves (DEX/INT)",
+    "Helmet (INT)",
+    "Focus",
+    "Body Armour (INT)",
+    "Amulet",
+    "Two-Hand Sword",
+    "Crossbow",
+    "Sceptre",
+    "Ring",
+    "Belt",
+    "Wand",
+    "Quarterstaff",
+    "Bow",
+    "Quiver",
+    "Sapphire Jewel",
+];
+
+// Verified PoE2 1.0 Trade2 stat IDs (sourced from local trade2_stats.json)
+pub(crate) const STAT_MOVEMENT_SPEED: &str = "pseudo.pseudo_increased_movement_speed";
+pub(crate) const STAT_HORROR_CRAFT: &str = "crafted.stat_2081918629";
+pub(crate) const STAT_MINION_LVL_EXP: &str = "explicit.stat_2162097452";
+pub(crate) const STAT_MINION_LVL_DES: &str = "desecrated.stat_2162097452";
+pub(crate) const STAT_MINION_LVL_FRAC: &str = "fractured.stat_2162097452";
+pub(crate) const STAT_SPELL_LVL_EXP: &str = "explicit.stat_124131830";
+pub(crate) const STAT_SPELL_LVL_FRAC: &str = "fractured.stat_124131830";
+pub(crate) const STAT_MELEE_LVL_EXP: &str = "explicit.stat_9187492";
+pub(crate) const STAT_MELEE_LVL_FRAC: &str = "fractured.stat_9187492";
+pub(crate) const STAT_ATTACK_LVL_EXP: &str = "explicit.stat_3035140377";
+pub(crate) const STAT_ATTACK_LVL_CRAFT: &str = "crafted.stat_3035140377";
+pub(crate) const STAT_PROJ_LVL_EXP: &str = "explicit.stat_1202301673";
+pub(crate) const STAT_PROJ_LVL_FRAC: &str = "fractured.stat_1202301673";
+pub(crate) const STAT_GRENADE_DOUBLE_DES: &str = "desecrated.stat_538981065";
+pub(crate) const STAT_GRENADE_CD_DES: &str = "desecrated.stat_2250681686";
+pub(crate) const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
+pub(crate) const STAT_SPIRIT_DES: &str = "desecrated.stat_3981240776";
+pub(crate) const STAT_SPIRIT_FRAC: &str = "fractured.stat_3981240776";
+pub(crate) const STAT_LIGHTNING_SPELL_LVL_EXP: &str = "explicit.stat_1545858329";
+pub(crate) const STAT_FIRE_SPELL_LVL_EXP: &str = "explicit.stat_591105508";
+pub(crate) const STAT_COLD_SPELL_LVL_EXP: &str = "explicit.stat_2254480358";
+pub(crate) const STAT_PHYS_SPELL_LVL_EXP: &str = "explicit.stat_1600707273";
+pub(crate) const STAT_CAST_SPEED_EXP: &str = "explicit.stat_2891184298";
+pub(crate) const STAT_ATK_SPEED_EXP: &str = "explicit.stat_681332047";
+pub(crate) const STAT_SPELL_CRIT_CHANCE_EXP: &str = "explicit.stat_737908626";
+pub(crate) const STAT_SPELL_CRIT_DMG_EXP: &str = "explicit.stat_274716455";
+pub(crate) const STAT_MINION_SPEED_EXP: &str = "explicit.stat_3091578504";
+pub(crate) const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
+pub(crate) const STAT_ALLY_ATK_SPEED_EXP: &str = "explicit.stat_1998951374";
+pub(crate) const STAT_MINION_CRIT_CHANCE_EXP: &str = "explicit.stat_491450213";
+pub(crate) const STAT_MINION_CRIT_DMG_EXP: &str = "explicit.stat_1854213750";
+pub(crate) const STAT_MINION_ALL_RES_EXP: &str = "explicit.stat_1423639565";
+pub(crate) const STAT_MINION_LIFE_EXP: &str = "explicit.stat_770672621";
+pub(crate) const STAT_MINION_AOE_EXP: &str = "explicit.stat_3811191316";
+pub(crate) const STAT_MINION_DMG_EXP: &str = "explicit.stat_1589917703";
+pub(crate) const STAT_OFFERING_DUR_EXP: &str = "explicit.stat_2957407601";
+pub(crate) const STAT_MELEE_SPLASH_CRAFT: &str = "crafted.stat_3249412463";
+pub(crate) const STAT_MELEE_SPLASH_EXP: &str = "explicit.stat_3249412463";
+pub(crate) const STAT_MELEE_SPLASH_FRAC: &str = "fractured.stat_3249412463";
+pub(crate) const STAT_MAX_QUALITY_CRAFT: &str = "crafted.stat_2039822488";
+pub(crate) const STAT_SKILL_RES_EFF_FRAC: &str = "fractured.stat_2587176568";
+pub(crate) const STAT_SKILL_RES_EFF_EXP: &str = "explicit.stat_2587176568";
+pub(crate) const STAT_RING_BONUS_LEFT_FRAC: &str = "fractured.stat_513747733";
+pub(crate) const STAT_RING_BONUS_RIGHT_FRAC: &str = "fractured.stat_3885501357";
+pub(crate) const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
+pub(crate) const STAT_ELE_RES: &str = "pseudo.pseudo_total_elemental_resistance";
+pub(crate) const STAT_CHAOS_RES: &str = "pseudo.pseudo_total_chaos_resistance";
+pub(crate) const STAT_LIFE: &str = "pseudo.pseudo_total_life";
+
+/// Canonicalize a supported Live Trade2 Slot Surface slot key, returning `(canonical_key, slot_id)`.
+pub(crate) fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> {
+    match slot_key.trim().to_ascii_lowercase().as_str() {
+        "boots (int)" | "boots_int" => Some(("Boots (INT)", SLOT_BOOTS)),
+        "gloves (int)" | "gloves_int" => Some(("Gloves (INT)", SLOT_GLOVES)),
+        "gloves (str)" | "gloves_str" => Some(("Gloves (STR)", SLOT_GLOVES)),
+        "gloves (str/int)" | "gloves_str_int" => Some(("Gloves (STR/INT)", SLOT_GLOVES)),
+        "gloves (dex/int)" | "gloves_dex_int" => Some(("Gloves (DEX/INT)", SLOT_GLOVES)),
+        "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
+        "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
+        "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
+        "amulet" | "amulets" => Some(("Amulet", SLOT_AMULET)),
+        "two-hand sword" | "two_hand_sword" | "two hand sword" | "two-hand swords"
+        | "twohand_sword" | "2h sword" => Some(("Two-Hand Sword", SLOT_TWO_HAND_SWORD)),
+        "crossbow" | "crossbows" | "xbow" => Some(("Crossbow", SLOT_CROSSBOW)),
+        "sceptre" | "sceptres" => Some(("Sceptre", SLOT_SCEPTRE)),
+        "ring" | "rings" => Some(("Ring", SLOT_RING)),
+        "belt" | "belts" => Some(("Belt", SLOT_BELT)),
+        "wand" | "wands" => Some(("Wand", SLOT_WAND)),
+        "quarterstaff" | "quarterstaves" | "warstaff" => Some(("Quarterstaff", SLOT_QUARTERSTAFF)),
+        "bow" | "bows" => Some(("Bow", SLOT_BOW)),
+        "quiver" | "quivers" => Some(("Quiver", SLOT_QUIVER)),
+        "sapphire jewel" | "sapphire_jewel" | "jewel" | "jewels" => {
+            Some(("Sapphire Jewel", SLOT_JEWEL))
+        }
+        "ruby jewel" | "ruby_jewel" => Some(("Ruby Jewel", SLOT_JEWEL)),
+        "emerald jewel" | "emerald_jewel" => Some(("Emerald Jewel", SLOT_JEWEL)),
+        _ => None,
+    }
+}
+
+/// True if `slot_key` has a configured Live Trade2 Slot Surface profile (19 slots + Ruby/Emerald Jewels).
+pub fn is_live_surface_supported(slot_key: &str) -> bool {
+    resolve_supported_surface_slot(slot_key).is_some()
+}
+
+/// Specification for one Trade2 query inside a slot surface profile.
+pub(crate) struct SurfaceQuerySpec {
+    pub(crate) tag: &'static str,
+    pub(crate) max_fetch: usize,
+    pub(crate) body: serde_json::Value,
+}
+
+/// Declarative Trade2 query builder replacing per-slot JSON closures.
+pub(crate) struct SurfaceQueryBuilder {
+    category: &'static str,
+    rarity_opt: &'static str,
+    base_type: Option<&'static str>,
+    min_ar: Option<u64>,
+    min_ev: Option<u64>,
+    max_ar_zero: bool,
+    max_ev_zero: bool,
+    max_es_zero: bool,
+    min_es: Option<u64>,
+    min_dps: Option<u64>,
+    min_pdps: Option<u64>,
+    min_sockets: Option<u64>,
+    max_sockets: Option<u64>,
+    min_ilvl: Option<u64>,
+    min_quality: Option<u64>,
+    fractured_false: bool,
+    desecrated_opt: Option<&'static str>,
+    and_filters: Vec<serde_json::Value>,
+    extra_groups: Vec<serde_json::Value>,
+}
+
+impl SurfaceQueryBuilder {
+    fn new(category: &'static str) -> Self {
+        Self {
+            category,
+            rarity_opt: "nonunique",
+            base_type: None,
+            min_ar: None,
+            min_ev: None,
+            max_ar_zero: false,
+            max_ev_zero: false,
+            max_es_zero: false,
+            min_es: None,
+            min_dps: None,
+            min_pdps: None,
+            min_sockets: None,
+            max_sockets: None,
+            min_ilvl: None,
+            min_quality: None,
+            fractured_false: false,
+            desecrated_opt: None,
+            and_filters: Vec::new(),
+            extra_groups: Vec::new(),
+        }
+    }
+
+    fn rarity(mut self, r: &'static str) -> Self {
+        self.rarity_opt = r;
+        self
+    }
+    fn base_type(mut self, bt: &'static str) -> Self {
+        self.base_type = Some(bt);
+        self
+    }
+    fn pure_int(mut self) -> Self {
+        self.max_ar_zero = true;
+        self.max_ev_zero = true;
+        self
+    }
+    fn pure_str(mut self) -> Self {
+        self.min_ar = Some(1);
+        self.max_ev_zero = true;
+        self.max_es_zero = true;
+        self
+    }
+    fn hybrid_str_int(mut self) -> Self {
+        self.min_ar = Some(1);
+        self.max_ev_zero = true;
+        self
+    }
+    fn hybrid_dex_int(mut self) -> Self {
+        self.min_ev = Some(1);
+        self.max_ar_zero = true;
+        self
+    }
+    fn min_ar(mut self, v: u64) -> Self {
+        if v > 0 {
+            self.min_ar = Some(v);
+        }
+        self
+    }
+    fn min_es(mut self, v: u64) -> Self {
+        if v > 0 {
+            self.min_es = Some(v);
+        }
+        self
+    }
+    fn min_dps(mut self, v: u64) -> Self {
+        if v > 0 {
+            self.min_dps = Some(v);
+        }
+        self
+    }
+    fn min_pdps(mut self, v: u64) -> Self {
+        if v > 0 {
+            self.min_pdps = Some(v);
+        }
+        self
+    }
+    fn sockets(mut self, mn: u64, mx: Option<u64>) -> Self {
+        self.min_sockets = Some(mn);
+        self.max_sockets = mx;
+        self
+    }
+    fn min_ilvl(mut self, v: u64) -> Self {
+        self.min_ilvl = Some(v);
+        self
+    }
+    fn min_quality(mut self, v: u64) -> Self {
+        self.min_quality = Some(v);
+        self
+    }
+    fn unfractured(mut self) -> Self {
+        self.fractured_false = true;
+        self
+    }
+    fn desecrated(mut self, opt: &'static str) -> Self {
+        self.desecrated_opt = Some(opt);
+        self
+    }
+
+    fn horror(mut self, mode: Option<bool>) -> Self {
+        match mode {
+            Some(true) => self
+                .and_filters
+                .push(serde_json::json!({ "id": STAT_HORROR_CRAFT, "value": { "min": 55 } })),
+            Some(false) => self.extra_groups.push(
+                serde_json::json!({ "type": "not", "filters": [{ "id": STAT_HORROR_CRAFT }] }),
+            ),
+            None => {}
+        }
+        self
+    }
+
+    fn stat_range(mut self, id: &str, mn: Option<u64>, mx: Option<u64>) -> Self {
+        if mn.is_some() || mx.is_some() {
+            let mut val = serde_json::Map::new();
+            if let Some(a) = mn {
+                val.insert("min".into(), serde_json::json!(a));
+            }
+            if let Some(b) = mx {
+                val.insert("max".into(), serde_json::json!(b));
+            }
+            self.and_filters
+                .push(serde_json::json!({ "id": id, "value": serde_json::Value::Object(val) }));
+        }
+        self
+    }
+
+    fn group(mut self, g: serde_json::Value) -> Self {
+        self.extra_groups.push(g);
+        self
+    }
+
+    fn build(self, tag: &'static str, max_fetch: usize) -> SurfaceQuerySpec {
+        let mut equip_f = serde_json::Map::new();
+        if let Some(ar) = self.min_ar {
+            equip_f.insert("ar".into(), serde_json::json!({ "min": ar }));
+        } else if self.max_ar_zero {
+            equip_f.insert("ar".into(), serde_json::json!({ "max": 0 }));
+        }
+        if let Some(ev) = self.min_ev {
+            equip_f.insert("ev".into(), serde_json::json!({ "min": ev }));
+        } else if self.max_ev_zero {
+            equip_f.insert("ev".into(), serde_json::json!({ "max": 0 }));
+        }
+        if let Some(es) = self.min_es {
+            equip_f.insert("es".into(), serde_json::json!({ "min": es }));
+        } else if self.max_es_zero {
+            equip_f.insert("es".into(), serde_json::json!({ "max": 0 }));
+        }
+        if let Some(dps) = self.min_dps {
+            equip_f.insert("dps".into(), serde_json::json!({ "min": dps }));
+        }
+        if let Some(pdps) = self.min_pdps {
+            equip_f.insert("pdps".into(), serde_json::json!({ "min": pdps }));
+        }
+        if let Some(mn) = self.min_sockets {
+            let mut sock = serde_json::Map::new();
+            sock.insert("min".into(), serde_json::json!(mn));
+            if let Some(mx) = self.max_sockets {
+                sock.insert("max".into(), serde_json::json!(mx));
+            }
+            equip_f.insert("rune_sockets".into(), serde_json::Value::Object(sock));
+        }
+        let mut misc_f = serde_json::Map::new();
+        misc_f.insert("corrupted".into(), serde_json::json!({ "option": "false" }));
+        if self.fractured_false {
+            misc_f.insert(
+                "fractured_item".into(),
+                serde_json::json!({ "option": "false" }),
+            );
+        }
+        if let Some(des) = self.desecrated_opt {
+            misc_f.insert("desecrated".into(), serde_json::json!({ "option": des }));
+        }
+        if let Some(il) = self.min_ilvl {
+            misc_f.insert("ilvl".into(), serde_json::json!({ "min": il }));
+        }
+        if let Some(q) = self.min_quality {
+            misc_f.insert("quality".into(), serde_json::json!({ "min": q }));
+        }
+        let mut stat_groups: Vec<serde_json::Value> = Vec::new();
+        if !self.and_filters.is_empty() || self.extra_groups.is_empty() {
+            stat_groups.push(serde_json::json!({ "type": "and", "filters": self.and_filters }));
+        }
+        stat_groups.extend(self.extra_groups);
+
+        let mut filters_obj = serde_json::Map::new();
+        filters_obj.insert(
+            "type_filters".into(),
+            serde_json::json!({ "filters": { "category": { "option": self.category }, "rarity": { "option": self.rarity_opt } } }),
+        );
+        if !equip_f.is_empty() {
+            filters_obj.insert(
+                "equipment_filters".into(),
+                serde_json::json!({ "filters": serde_json::Value::Object(equip_f) }),
+            );
+        }
+        filters_obj.insert(
+            "misc_filters".into(),
+            serde_json::json!({ "filters": serde_json::Value::Object(misc_f) }),
+        );
+
+        let mut query_obj = serde_json::Map::new();
+        query_obj.insert("status".into(), serde_json::json!({ "option": "securable" }));
+        if let Some(bt) = self.base_type {
+            query_obj.insert("type".into(), serde_json::json!(bt));
+        }
+        query_obj.insert("stats".into(), serde_json::Value::Array(stat_groups));
+        query_obj.insert("filters".into(), serde_json::Value::Object(filters_obj));
+
+        SurfaceQuerySpec {
+            tag,
+            max_fetch,
+            body: serde_json::json!({
+                "query": serde_json::Value::Object(query_obj),
+                "sort": { "price": "asc" }
+            }),
+        }
+    }
+}
+
+pub(crate) fn boots_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let b = || SurfaceQueryBuilder::new("armour.boots").pure_int().sockets(2, None);
+    vec![
+        b().min_es(175)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(true))
+            .build("s2_ms35_horror_es175", 30),
+        b().min_es(275)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(true))
+            .build("s2_ms35_horror_es275", 30),
+        b().min_es(190)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(false))
+            .build("s2_ms35_nohorror_es190", 20),
+        b().min_es(170)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(30), Some(34))
+            .horror(Some(true))
+            .build("s2_ms30_horror_es170", 20),
+        b().min_es(170)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(25), Some(29))
+            .horror(Some(true))
+            .build("s2_ms25_horror_es170", 20),
+        b().min_es(55)
+            .min_ilvl(82)
+            .unfractured()
+            .build("s2_i82_base_floor", 20),
+        SurfaceQueryBuilder::new("armour.boots")
+            .pure_int()
+            .sockets(1, Some(1))
+            .min_es(170)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(30), None)
+            .build("s1_ms30_es170", 20),
+    ]
+}
+
+pub(crate) fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let g = || SurfaceQueryBuilder::new("armour.gloves").pure_int();
+    vec![
+        g().sockets(2, None)
+            .min_es(140)
+            .horror(Some(true))
+            .build("g2_horror_es140", 30),
+        g().sockets(2, None)
+            .min_es(240)
+            .horror(Some(true))
+            .build("g2_horror_es240", 30),
+        g().sockets(2, None)
+            .min_es(160)
+            .horror(Some(false))
+            .build("g2_nohorror_es160", 20),
+        g().sockets(1, Some(1))
+            .min_es(160)
+            .horror(Some(false))
+            .build("g1_nohorror_es160", 20),
+        g().sockets(1, Some(1))
+            .min_es(220)
+            .horror(Some(false))
+            .build("g1_nohorror_es220", 25),
+        g().sockets(2, None)
+            .min_es(40)
+            .min_ilvl(80)
+            .unfractured()
+            .build("g2_i80_base_floor", 20),
+    ]
+}
+
+pub(crate) fn gloves_str_query_specs() -> Vec<SurfaceQuerySpec> {
+    let g = || SurfaceQueryBuilder::new("armour.gloves").pure_str();
+    let melee2 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 2 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 2 } }
+            ]
+        })
+    };
+    vec![
+        g().sockets(2, None)
+            .group(melee2())
+            .build("gstr_melee2_2s", 30),
+        g().group(melee2())
+            .stat_range(STAT_ATK_SPEED_EXP, Some(8), None)
+            .build("gstr_melee2_as", 25),
+        g().min_ar(250)
+            .stat_range(STAT_LIFE, Some(70), None)
+            .stat_range(STAT_ELE_RES, Some(45), None)
+            .build("gstr_ar_life_res", 25),
+        g().sockets(2, None)
+            .horror(Some(true))
+            .build("gstr_horror_2s", 25),
+        g().sockets(2, None)
+            .min_ar(100)
+            .min_ilvl(80)
+            .unfractured()
+            .build("gstr_2s_i80_base", 20),
+    ]
+}
+
+pub(crate) fn gloves_hybrid_query_specs(kind: &str) -> Vec<SurfaceQuerySpec> {
+    let g = || {
+        let b = SurfaceQueryBuilder::new("armour.gloves");
+        if kind.eq_ignore_ascii_case("dex_int") {
+            b.hybrid_dex_int()
+        } else {
+            b.hybrid_str_int()
+        }
+    };
+    vec![
+        g().sockets(2, None)
+            .min_es(70)
+            .horror(Some(true))
+            .build("g2_hyb_horror_es70", 30),
+        g().sockets(2, None)
+            .min_es(115)
+            .horror(Some(true))
+            .build("g2_hyb_horror_es115", 30),
+        g().sockets(2, None)
+            .min_es(80)
+            .horror(Some(false))
+            .build("g2_hyb_nohorror_es80", 20),
+        g().sockets(1, Some(1))
+            .min_es(80)
+            .horror(Some(false))
+            .build("g1_hyb_nohorror_es80", 20),
+        g().sockets(2, None)
+            .min_es(25)
+            .min_ilvl(80)
+            .unfractured()
+            .build("g2_hyb_i80_base_floor", 20),
+    ]
+}
+
+pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
+    let f = || SurfaceQueryBuilder::new("armour.focus");
+    let minion = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_LVL_DES, "value": { "min": 1 } },
+                { "id": STAT_MINION_LVL_EXP, "value": { "min": 1 } }
+            ]
+        })
+    };
+    let noskill = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_MINION_LVL_DES },
+                { "id": STAT_MINION_LVL_EXP },
+                { "id": STAT_SPELL_LVL_EXP }
+            ]
+        })
+    };
+    let spell_crit_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPELL_CRIT_CHANCE_EXP, "value": { "min": 50 } },
+                { "id": STAT_SPELL_CRIT_DMG_EXP, "value": { "min": 25 } }
+            ]
+        })
+    };
+    let cast_or_crit = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_CAST_SPEED_EXP, "value": { "min": 16 } },
+                { "id": STAT_SPELL_CRIT_CHANCE_EXP, "value": { "min": 50 } },
+                { "id": STAT_SPELL_CRIT_DMG_EXP, "value": { "min": 25 } }
+            ]
+        })
+    };
+    vec![
+        f().min_es(200).group(minion()).build("f_m1_es200", 30),
+        f().min_es(360).group(minion()).build("f_m1_es360", 30),
+        f().min_es(200)
+            .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
+            .build("f_s1_es200", 20),
+        f().min_es(340)
+            .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
+            .build("f_s1_es340", 20),
+        f().min_es(280)
+            .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
+            .group(cast_or_crit())
+            .build("f_s1_cast_crit", 25),
+        f().min_es(360)
+            .stat_range(STAT_CAST_SPEED_EXP, Some(16), None)
+            .group(spell_crit_any())
+            .build("f_es360_cast_crit", 25),
+        f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
+        f().min_es(490).group(noskill()).build("f_es490_noskill", 20),
+    ]
+}
+
+pub(crate) fn helmet_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let h = || SurfaceQueryBuilder::new("armour.helmet").pure_int();
+    let minion2 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_LVL_EXP, "value": { "min": 2 } },
+                { "id": STAT_MINION_LVL_DES, "value": { "min": 2 } }
+            ]
+        })
+    };
+    let no_minion = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_MINION_LVL_EXP },
+                { "id": STAT_MINION_LVL_DES }
+            ]
+        })
+    };
+    vec![
+        h().sockets(2, None)
+            .min_es(300)
+            .group(minion2())
+            .build("h_2s_m2_es300", 25),
+        h().min_es(300).group(minion2()).build("h_m2_es300", 25),
+        h().sockets(2, None)
+            .min_es(240)
+            .group(no_minion())
+            .build("h_2s_es240_noskill", 25),
+        h().sockets(2, None)
+            .min_es(360)
+            .group(no_minion())
+            .build("h_2s_es360_noskill", 25),
+        h().min_es(380)
+            .group(no_minion())
+            .build("h_es380_noskill", 20),
+        h().min_es(80)
+            .sockets(2, None)
+            .min_ilvl(80)
+            .unfractured()
+            .build("h_2s_i80_base", 20),
+    ]
+}
+
+pub(crate) fn body_armour_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let b = || SurfaceQueryBuilder::new("armour.chest").pure_int();
+    let spirit = |min_sp: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_DES, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+            ]
+        })
+    };
+    vec![
+        b().min_es(920).build("b_es920", 20),
+        b().min_es(1050).build("b_es1050", 30),
+        b().min_es(1120).build("b_es1120", 20),
+        b().rarity("rare")
+            .sockets(3, None)
+            .min_es(800)
+            .build("b_3s_es800", 25),
+        b().rarity("rare")
+            .sockets(3, None)
+            .min_es(650)
+            .group(spirit(45))
+            .build("b_3s_spirit45_es650", 25),
+        b().min_es(800)
+            .group(spirit(45))
+            .build("b_spirit45_es800", 20),
+        b().min_es(860)
+            .group(spirit(45))
+            .build("b_spirit45_es860", 20),
+        b().base_type("Vile Robe")
+            .min_es(185)
+            .sockets(3, None)
+            .min_quality(25)
+            .min_ilvl(79)
+            .unfractured()
+            .build("b_3s_q25_base", 20),
+    ]
+}
+
+pub(crate) fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
+    let a = || SurfaceQueryBuilder::new("accessory.amulet");
+    let skill_count = |exp_id: &str, frac_id: &str, min_lvl: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": exp_id, "value": { "min": min_lvl } },
+                { "id": frac_id, "value": { "min": min_lvl } }
+            ]
+        })
+    };
+    let spirit_pair = |min_sp: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+            ]
+        })
+    };
+    let spirit_all = |min_sp: u64| {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPIRIT_EXP, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_DES, "value": { "min": min_sp } },
+                { "id": STAT_SPIRIT_FRAC, "value": { "min": min_sp } }
+            ]
+        })
+    };
+    vec![
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
+            .group(spirit_pair(35))
+            .build("a_spell3_spirit", 25),
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
+            .build("a_spell3", 20),
+        a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
+            .group(spirit_pair(35))
+            .build("a_melee3_spirit", 25),
+        a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
+            .build("a_melee3", 20),
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
+            .group(spirit_pair(35))
+            .build("a_minion3_spirit", 25),
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
+            .build("a_minion3", 20),
+        a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
+            .build("a_proj3", 20),
+        a().base_type("Gold Amulet")
+            .stat_range(STAT_RARITY_EXP, Some(16), None)
+            .group(spirit_pair(35))
+            .build("a_gold_rarity_spirit", 25),
+        a().stat_range(STAT_RARITY_EXP, Some(24), None)
+            .stat_range(STAT_SPIRIT_EXP, Some(35), None)
+            .stat_range(STAT_CHAOS_RES, Some(14), None)
+            .build("a_rarity_spirit_chaos", 20),
+        a().group(spirit_all(45)).build("a_spirit45", 20),
+    ]
+}
+
+pub(crate) fn two_hand_sword_query_specs() -> Vec<SurfaceQuerySpec> {
+    let sw = || SurfaceQueryBuilder::new("weapon.twosword");
+    let melee4 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    let atk3 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_ATTACK_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_CRAFT, "value": { "min": 3 } }
+            ]
+        })
+    };
+    let no_skill_2h = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_ATTACK_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_CRAFT, "value": { "min": 3 } },
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    vec![
+        sw().sockets(2, Some(2))
+            .min_pdps(650)
+            .group(melee4())
+            .build("tws_2s_pdps650_melee4", 25),
+        sw().sockets(2, Some(2))
+            .min_pdps(550)
+            .group(atk3())
+            .build("tws_2s_pdps550_atk3", 25),
+        sw().sockets(2, Some(2))
+            .min_pdps(700)
+            .group(atk3())
+            .build("tws_2s_pdps700_atk3", 25),
+        sw().sockets(2, None)
+            .min_pdps(850)
+            .build("tws_2s_pdps850", 25),
+        sw().sockets(3, None)
+            .min_pdps(700)
+            .build("tws_3s_pdps700", 25),
+        sw().sockets(2, Some(2))
+            .min_pdps(550)
+            .group(no_skill_2h())
+            .build("tws_2s_pdps550_noskill", 20),
+        sw().sockets(2, None)
+            .min_pdps(700)
+            .min_ilvl(82)
+            .unfractured()
+            .build("tws_2s_pdps700_base", 20),
+    ]
+}
+
+pub(crate) fn crossbow_query_specs() -> Vec<SurfaceQuerySpec> {
+    let xb = || SurfaceQueryBuilder::new("weapon.crossbow");
+    let proj5 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 5 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 5 } }
+            ]
+        })
+    };
+    let no_proj5 = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 5 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 5 } }
+            ]
+        })
+    };
+    let grenade_desec = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_GRENADE_DOUBLE_DES, "value": { "min": 15 } },
+                { "id": STAT_GRENADE_CD_DES, "value": { "min": 1 } }
+            ]
+        })
+    };
+    vec![
+        xb().sockets(2, None)
+            .min_dps(450)
+            .group(proj5())
+            .build("xb_2s_dps450_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(450)
+            .group(proj5())
+            .group(grenade_desec())
+            .build("xb_2s_dps450_proj5_grenade", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .group(proj5())
+            .build("xb_2s_dps600_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(750)
+            .group(proj5())
+            .build("xb_2s_dps750_proj5", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .desecrated("true")
+            .group(proj5())
+            .build("xb_2s_dps600_proj5_desec", 25),
+        xb().sockets(2, None)
+            .min_dps(600)
+            .group(no_proj5())
+            .build("xb_2s_dps600_noproj", 20),
+        xb().sockets(2, None)
+            .min_ilvl(81)
+            .unfractured()
+            .build("xb_2s_i81_base", 20),
+    ]
+}
+
+pub(crate) fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
+    let sc = || SurfaceQueryBuilder::new("weapon.sceptre");
+    let m4 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_MINION_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    vec![
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(15), None)
+            .build("sc_rattling_m4_ally_spd", 25),
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_rattling_m4_sp45", 25),
+        sc().base_type("Rattling Sceptre")
+            .group(m4())
+            .build("sc_rattling_m4_all", 20),
+        sc().base_type("Rattling Sceptre")
+            .min_ilvl(78)
+            .unfractured()
+            .build("sc_rattling_i78_base", 15),
+        sc().group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(55), None)
+            .build("sc_m4_sp55", 25),
+        sc().group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(15), None)
+            .build("sc_m4_spirit_ally", 25),
+        sc().group(m4())
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_m4_spirit", 25),
+        sc().stat_range(STAT_MINION_LVL_EXP, Some(3), Some(3))
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .build("sc_m3_spirit", 20),
+    ]
+}
+
+pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
+    let rg = || SurfaceQueryBuilder::new("accessory.ring");
+    let minion_crit_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_CRIT_CHANCE_EXP, "value": { "min": 20 } },
+                { "id": STAT_MINION_CRIT_DMG_EXP, "value": { "min": 15 } }
+            ]
+        })
+    };
+    let minion_breach_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_CRIT_CHANCE_EXP, "value": { "min": 18 } },
+                { "id": STAT_MINION_CRIT_DMG_EXP, "value": { "min": 15 } },
+                { "id": STAT_MINION_DMG_EXP, "value": { "min": 18 } },
+                { "id": STAT_MAX_QUALITY_CRAFT, "value": { "min": 20 } }
+            ]
+        })
+    };
+    let rithva_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SKILL_RES_EFF_FRAC, "value": { "min": 5 } },
+                { "id": STAT_SKILL_RES_EFF_EXP, "value": { "min": 5 } }
+            ]
+        })
+    };
+    vec![
+        rg().base_type("Breach Ring")
+            .stat_range(STAT_ELE_RES, Some(80), None)
+            .build("rg_breach_res", 25),
+        rg().base_type("Breach Ring")
+            .min_ilvl(82)
+            .unfractured()
+            .build("rg_breach_base", 20),
+        rg().base_type("Amethyst Ring")
+            .stat_range(STAT_LIFE, Some(70), None)
+            .stat_range(STAT_ELE_RES, Some(60), None)
+            .build("rg_amethyst_life_es", 25),
+        rg().stat_range(STAT_ELE_RES, Some(90), None)
+            .stat_range(STAT_CHAOS_RES, Some(18), None)
+            .build("rg_res_chaos", 25),
+        rg().base_type("Gold Ring")
+            .stat_range(STAT_RARITY_EXP, Some(16), None)
+            .stat_range(STAT_CHAOS_RES, Some(14), None)
+            .build("rg_gold_rarity_chaos", 20),
+        rg().stat_range(STAT_RARITY_EXP, Some(18), None)
+            .stat_range(STAT_ELE_RES, Some(60), None)
+            .build("rg_rarity_res", 20),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(20), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(15), None)
+            .build("rg_minion_crit", 25),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(20), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(15), None)
+            .stat_range(STAT_RARITY_EXP, Some(12), None)
+            .build("rg_minion_crit_rarity", 25),
+        rg().min_quality(40)
+            .group(minion_breach_any())
+            .build("rg_minion_breach_q40", 25),
+        rg().group(minion_crit_any())
+            .stat_range(STAT_MINION_ALL_RES_EXP, Some(18), None)
+            .build("rg_minion_crit_res", 20),
+        rg().group(rithva_any()).build("rg_rithva_reseff", 25),
+    ]
+}
+
+pub(crate) fn belt_query_specs() -> Vec<SurfaceQuerySpec> {
+    let bl = || SurfaceQueryBuilder::new("accessory.belt");
+    let melee_splash_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_SPLASH_CRAFT },
+                { "id": STAT_MELEE_SPLASH_EXP },
+                { "id": STAT_MELEE_SPLASH_FRAC }
+            ]
+        })
+    };
+    let minion_belt_sec = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_AOE_EXP, "value": { "min": 14 } },
+                { "id": STAT_OFFERING_DUR_EXP, "value": { "min": 30 } },
+                { "id": STAT_MELEE_SPLASH_CRAFT }
+            ]
+        })
+    };
+    let sevira_ring_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_RING_BONUS_LEFT_FRAC, "value": { "min": 10 } },
+                { "id": STAT_RING_BONUS_RIGHT_FRAC, "value": { "min": 10 } }
+            ]
+        })
+    };
+    vec![
+        bl().stat_range(STAT_LIFE, Some(100), None)
+            .stat_range(STAT_ELE_RES, Some(70), None)
+            .stat_range(STAT_CHAOS_RES, Some(18), None)
+            .build("bl_life_res_chaos", 25),
+        bl().stat_range(STAT_LIFE, Some(110), None)
+            .stat_range(STAT_ELE_RES, Some(80), None)
+            .build("bl_life_res", 25),
+        bl().stat_range(STAT_ELE_RES, Some(60), None)
+            .stat_range(STAT_CHAOS_RES, Some(20), None)
+            .build("bl_res_chaos", 20),
+        bl().group(melee_splash_any()).build("bl_minion_splash", 25),
+        bl().stat_range(STAT_MINION_LIFE_EXP, Some(18), None)
+            .group(minion_belt_sec())
+            .build("bl_minion_life_aoe", 25),
+        bl().group(sevira_ring_any()).build("bl_sevira_ring", 20),
+        bl().min_ilvl(82).unfractured().build("bl_i82_base", 20),
+    ]
+}
+
+pub(crate) fn wand_query_specs() -> Vec<SurfaceQuerySpec> {
+    let wd = || SurfaceQueryBuilder::new("weapon.wand");
+    let spell_min = |mn: u64, mx: Option<u64>| {
+        let mut val = serde_json::Map::new();
+        val.insert("min".into(), serde_json::json!(mn));
+        if let Some(m) = mx {
+            val.insert("max".into(), serde_json::json!(m));
+        }
+        let v = serde_json::Value::Object(val);
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_LIGHTNING_SPELL_LVL_EXP, "value": v.clone() },
+                { "id": STAT_FIRE_SPELL_LVL_EXP, "value": v.clone() },
+                { "id": STAT_COLD_SPELL_LVL_EXP, "value": v.clone() },
+                { "id": STAT_PHYS_SPELL_LVL_EXP, "value": v }
+            ]
+        })
+    };
+    let spell4_ele3 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_LIGHTNING_SPELL_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_FIRE_SPELL_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_COLD_SPELL_LVL_EXP, "value": { "min": 4 } }
+            ]
+        })
+    };
+    vec![
+        wd().group(spell4_ele3())
+            .stat_range(STAT_CAST_SPEED_EXP, Some(20), None)
+            .build("wd_spell4_cast", 25),
+        wd().group(spell_min(5, None)).build("wd_spell5", 25),
+        wd().group(spell_min(4, Some(4))).build("wd_spell4", 25),
+        wd().group(spell_min(3, Some(3))).build("wd_spell3", 20),
+        wd().min_ilvl(81).unfractured().build("wd_i81_base", 20),
+    ]
+}
+
+pub(crate) fn quarterstaff_query_specs() -> Vec<SurfaceQuerySpec> {
+    let qs = || SurfaceQueryBuilder::new("weapon.warstaff");
+    vec![
+        qs().sockets(2, None)
+            .min_pdps(500)
+            .build("qs_2s_pdps500", 25),
+        qs().sockets(2, None)
+            .min_pdps(650)
+            .build("qs_2s_pdps650", 25),
+        qs().sockets(2, None)
+            .min_pdps(800)
+            .build("qs_2s_pdps800", 25),
+        qs().sockets(2, None)
+            .min_dps(650)
+            .build("qs_2s_dps650", 20),
+        qs().sockets(2, None)
+            .min_ilvl(82)
+            .unfractured()
+            .build("qs_2s_i82_base", 20),
+    ]
+}
+
+pub(crate) fn bow_query_specs() -> Vec<SurfaceQuerySpec> {
+    let bw = || SurfaceQueryBuilder::new("weapon.bow");
+    let proj4 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    let no_proj4 = || {
+        serde_json::json!({
+            "type": "not",
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    vec![
+        bw().sockets(2, None)
+            .min_pdps(400)
+            .group(proj4())
+            .build("bw_2s_pdps400_proj4", 25),
+        bw().sockets(2, None)
+            .min_dps(550)
+            .group(proj4())
+            .build("bw_2s_dps550_proj4", 25),
+        bw().sockets(2, None)
+            .min_dps(450)
+            .group(no_proj4())
+            .build("bw_2s_dps450_noproj", 20),
+        bw().sockets(2, None)
+            .min_ilvl(82)
+            .unfractured()
+            .build("bw_2s_i82_base", 20),
+    ]
+}
+
+pub(crate) fn quiver_query_specs() -> Vec<SurfaceQuerySpec> {
+    let qv = || SurfaceQueryBuilder::new("armour.quiver");
+    let proj2 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_PROJ_LVL_EXP, "value": { "min": 2 } },
+                { "id": STAT_PROJ_LVL_FRAC, "value": { "min": 2 } }
+            ]
+        })
+    };
+    vec![
+        qv().group(proj2()).build("qv_proj2", 25),
+        qv().group(proj2())
+            .stat_range(STAT_LIFE, Some(70), None)
+            .build("qv_proj2_life", 25),
+        qv().stat_range(STAT_PROJ_LVL_EXP, Some(1), Some(1))
+            .build("qv_proj1", 20),
+        qv().min_ilvl(82).unfractured().build("qv_i82_base", 20),
+    ]
+}
+
+pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
+    let jw = || SurfaceQueryBuilder::new("jewel");
+    let minion_jw = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MINION_SPEED_EXP, "value": { "min": 3 } },
+                { "id": STAT_MINION_CRIT_DMG_EXP, "value": { "min": 16 } },
+                { "id": STAT_MINION_CRIT_CHANCE_EXP, "value": { "min": 12 } }
+            ]
+        })
+    };
+    match canon_key {
+        "Ruby Jewel" => vec![
+            jw().base_type("Ruby Jewel")
+                .min_ilvl(75)
+                .build("jw_ruby_all", 25),
+            jw().base_type("Ruby Jewel")
+                .min_ilvl(80)
+                .unfractured()
+                .build("jw_ruby_i80", 20),
+        ],
+        "Emerald Jewel" => vec![
+            jw().base_type("Emerald Jewel")
+                .min_ilvl(75)
+                .build("jw_emerald_all", 25),
+            jw().base_type("Emerald Jewel")
+                .min_ilvl(80)
+                .unfractured()
+                .build("jw_emerald_i80", 20),
+        ],
+        _ => vec![
+            jw().base_type("Sapphire Jewel")
+                .stat_range(STAT_CAST_SPEED_EXP, Some(3), None)
+                .build("jw_sapphire_cast", 25),
+            jw().base_type("Sapphire Jewel")
+                .group(minion_jw())
+                .build("jw_sapphire_minion", 25),
+            jw().base_type("Sapphire Jewel")
+                .min_ilvl(75)
+                .build("jw_sapphire_all", 25),
+            jw().base_type("Ruby Jewel")
+                .min_ilvl(75)
+                .build("jw_ruby_all", 20),
+            jw().base_type("Emerald Jewel")
+                .min_ilvl(75)
+                .build("jw_emerald_all", 20),
+        ],
+    }
+}
+
+/// Build the full list of active [`SurfaceQuerySpec`]s for `(canon_key, slot_id)`.
+pub(crate) fn query_specs_for_slot(canon_key: &str, slot_id: u8) -> Vec<SurfaceQuerySpec> {
+    match slot_id {
+        SLOT_BOOTS => boots_int_query_specs(),
+        SLOT_GLOVES => match canon_key {
+            "Gloves (STR)" => gloves_str_query_specs(),
+            "Gloves (STR/INT)" => gloves_hybrid_query_specs("str_int"),
+            "Gloves (DEX/INT)" => gloves_hybrid_query_specs("dex_int"),
+            _ => gloves_int_query_specs(),
+        },
+        SLOT_HELMET => helmet_int_query_specs(),
+        SLOT_FOCUS => focus_query_specs(),
+        SLOT_BODY => body_armour_int_query_specs(),
+        SLOT_AMULET => amulet_query_specs(),
+        SLOT_TWO_HAND_SWORD => two_hand_sword_query_specs(),
+        SLOT_CROSSBOW => crossbow_query_specs(),
+        SLOT_SCEPTRE => sceptre_query_specs(),
+        SLOT_RING => ring_query_specs(),
+        SLOT_BELT => belt_query_specs(),
+        SLOT_WAND => wand_query_specs(),
+        SLOT_QUARTERSTAFF => quarterstaff_query_specs(),
+        SLOT_BOW => bow_query_specs(),
+        SLOT_QUIVER => quiver_query_specs(),
+        SLOT_JEWEL => jewel_query_specs(canon_key),
+        _ => Vec::new(),
+    }
+}
+
+/// Return all active query spec tags configured for `slot_key`, or `None` if unsupported.
+pub fn active_spec_tags(slot_key: &str) -> Option<Vec<&'static str>> {
+    let (canon_key, slot_id) = resolve_supported_surface_slot(slot_key)?;
+    Some(
+        query_specs_for_slot(canon_key, slot_id)
+            .into_iter()
+            .map(|s| s.tag)
+            .collect(),
+    )
+}
+
+/// Prune any `listings` and `queries` entries whose query tag is no longer present in `active_tags`.
+/// Returns `(removed_listings, removed_queries)`.
+pub fn prune_obsolete_surface_tags(
+    listings: &mut Vec<SurfaceListing>,
+    queries: &mut Vec<SurfaceQueryMeta>,
+    active_tags: &[&str],
+) -> (usize, usize) {
+    let allowed: HashSet<&str> = active_tags.iter().copied().collect();
+    let before_l = listings.len();
+    let before_q = queries.len();
+    listings.retain(|l| allowed.contains(l.source_query.as_str()));
+    queries.retain(|q| allowed.contains(q.tag.as_str()));
+    (before_l - listings.len(), before_q - queries.len())
+}

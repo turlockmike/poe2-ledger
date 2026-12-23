@@ -679,6 +679,7 @@ mod tests {
             indexed_utc: String::new(),
             key_stats: format!("{proj_es:.0} ES · +{minion_skills} Minion"),
             source_query: "test_focus".into(),
+            ..Default::default()
         }
     }
 
@@ -725,6 +726,7 @@ mod tests {
             queries: Vec::new(),
             listings,
             clean_base_floor_by_base: Default::default(),
+            ..Default::default()
         }
     }
 

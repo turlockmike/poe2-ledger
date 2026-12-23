@@ -491,6 +491,7 @@ mod tests {
             indexed_utc: String::new(),
             key_stats: String::new(),
             source_query: "test".into(),
+            ..Default::default()
         }
     }
 
@@ -607,6 +608,7 @@ mod tests {
                 queries: Vec::new(),
                 listings: (0..count).map(|i| dummy_listing(&format!("{slot}_{i}"))).collect(),
                 clean_base_floor_by_base: Default::default(),
+                ..Default::default()
             };
             save_live_surface_atomic(&live_surface_path(&lg_dir, slot), &surf).unwrap();
         }
@@ -632,7 +634,8 @@ mod tests {
         assert_eq!(rep.craft_lab.max_ms, 74.0);
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
-        assert_eq!(rep.surfaces.len(), 18);
+        assert_eq!(rep.surfaces.len(), SUPPORTED_SURFACE_SLOTS.len());
+        assert_eq!(rep.surfaces.len(), 19);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();

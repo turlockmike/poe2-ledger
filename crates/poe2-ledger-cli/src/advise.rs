@@ -2374,6 +2374,7 @@ Fractured Item";
             indexed_utc: String::new(),
             key_stats: format!("{dps:.0} DPS · i82 · +5 to Level of all Projectile Skills"),
             source_query: q.into(),
+            ..Default::default()
         };
         let surface = LiveSlotSurface {
             schema_version: LIVE_SURFACE_SCHEMA_VERSION,
@@ -2400,6 +2401,7 @@ Fractured Item";
                 mk_xb("h2", 828.0, 75.0, 100.0, 105.0, "xb_2s_dps750_proj5"),
             ],
             clean_base_floor_by_base: Default::default(),
+            ..Default::default()
         };
         let valuator = LiveSurfaceValuator::from_surface(surface);
         assert!(valuator.covers_item(&meta));

@@ -1342,7 +1342,10 @@ fn check_cross_process_rate_limit(
     cache_path: &Path,
     query_hash: &str,
 ) -> Result<Option<LiveCompsResult>> {
-    let rl = load_trade2_rate_limit(rl_path);
+    let rl = {
+        let _lock = crate::live_surface::rate_limit::Trade2RateLimitLock::acquire(rl_path);
+        load_trade2_rate_limit(rl_path)
+    };
     let now_ms = now_epoch_millis();
     if rl.retry_after_epoch_ms > now_ms {
         let rem_ms = rl.retry_after_epoch_ms - now_ms;
@@ -1362,15 +1365,7 @@ fn check_cross_process_rate_limit(
 }
 
 pub(crate) fn record_rate_limit_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
-    let now_ms = now_epoch_millis();
-    let mut rl = load_trade2_rate_limit(rl_path);
-    rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(now_ms.saturating_add(pace_ms));
-    if let Some(secs) = retry_after_secs {
-        rl.retry_after_epoch_ms = rl
-            .retry_after_epoch_ms
-            .max(now_ms.saturating_add(secs.saturating_mul(1000)));
-    }
-    save_trade2_rate_limit(rl_path, &rl);
+    crate::live_surface::rate_limit::record_pace(rl_path, pace_ms, retry_after_secs);
 }
 
 enum Trade2JsonOutcome {

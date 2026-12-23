@@ -1,0 +1,1390 @@
+//! Trade2 `/fetch` JSON listing parser (`parse_trade2_surface_entry`) and per-slot
+//! suffix/secondary quality scoring functions.
+
+#![forbid(unsafe_code)]
+
+use crate::live_comps::{extract_listing_key_stats, strip_poe2_markup};
+use crate::live_surface::types::{
+    SurfaceListing, convert_price_to_div, format_price_label, parse_iso8601_utc_secs,
+};
+use poe2_craft_solver::parser::extract_midpoint_int;
+use poe2_craft_solver::state::{GREATER_IRON_RUNE_PCT, iron_rune_pct_per_socket};
+use poe2_craft_solver::{compute_belt_flask_score, compute_mod_minion_score, lookup_base};
+
+/// Extract midpoint of `"adds X to Y ..."` attack damage lines for weapon DPS normalization.
+pub(crate) fn parse_added_range_mid(low: &str) -> f64 {
+    let mut nums: Vec<f64> = Vec::new();
+    let mut cur = String::new();
+    for ch in low.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<f64>() {
+                nums.push(v);
+                if nums.len() >= 2 {
+                    break;
+                }
+            }
+            cur.clear();
+        }
+    }
+    if nums.len() < 2
+        && !cur.is_empty()
+        && let Ok(v) = cur.parse::<f64>()
+    {
+        nums.push(v);
+    }
+    match nums.as_slice() {
+        [a, b, ..] => 0.5 * (a + b),
+        [a] => *a,
+        _ => 0.0,
+    }
+}
+
+/// Extract normalized [`SurfaceListing`] from one GGG Trade2 `/fetch` result JSON object.
+pub fn parse_trade2_surface_entry(
+    entry: &serde_json::Value,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    source_query: &str,
+) -> Option<SurfaceListing> {
+    let id = entry.get("id")?.as_str()?.to_string();
+    let item = entry.get("item")?;
+    let listing = entry.get("listing")?;
+    let price = listing.get("price")?;
+    let amount = price.get("amount")?.as_f64()?;
+    let currency = price.get("currency")?.as_str()?.to_string();
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    let price_div = convert_price_to_div(amount, &currency, chaos_per_div, ex_per_div);
+    if !price_div.is_finite() || price_div <= 0.0 || price_div > 500.0 {
+        return None;
+    }
+    let corrupted = item
+        .get("corrupted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if corrupted {
+        return None;
+    }
+
+    let name = strip_poe2_markup(item.get("name").and_then(|v| v.as_str()).unwrap_or(""))
+        .trim()
+        .to_string();
+    let base_type = strip_poe2_markup(item.get("baseType").and_then(|v| v.as_str()).unwrap_or(""))
+        .trim()
+        .to_string();
+    let ilvl = item
+        .get("ilvl")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        .min(100) as u8;
+    let sockets = item
+        .get("sockets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len().min(6) as u8)
+        .unwrap_or(0);
+
+    let mut quality = 0u8;
+    let mut quality_is_minion = false;
+    if let Some(arr) = item.get("properties").and_then(|v| v.as_array()) {
+        for pr in arr {
+            let nm = strip_poe2_markup(pr.get("name").and_then(|s| s.as_str()).unwrap_or(""))
+                .to_ascii_lowercase();
+            if nm.contains("quality") {
+                if nm.contains("minion") {
+                    quality_is_minion = true;
+                }
+                let val_s = pr
+                    .get("values")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                quality = quality.max(extract_midpoint_int(val_s).min(100) as u8);
+            }
+        }
+    }
+
+    let mut fractured = item
+        .get("fractured")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || item
+            .get("fracturedMods")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty())
+        || item
+            .get("extended")
+            .and_then(|e| e.get("hashes"))
+            .and_then(|h| h.get("fractured"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+    let mut crafted = item
+        .get("craftedMods")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+        || item
+            .get("extended")
+            .and_then(|e| e.get("hashes"))
+            .and_then(|h| h.get("crafted"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+    let mut desecrated = item
+        .get("desecratedMods")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+        || item
+            .get("extended")
+            .and_then(|e| e.get("hashes"))
+            .and_then(|h| h.get("desecrated"))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+
+    let listed_es = item
+        .get("extended")
+        .and_then(|e| e.get("es"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let listed_ev = item
+        .get("extended")
+        .and_then(|e| e.get("ev"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let listed_ar = item
+        .get("extended")
+        .and_then(|e| e.get("ar"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let listed_dps = item
+        .get("extended")
+        .and_then(|e| e.get("dps"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let listed_pdps = item
+        .get("extended")
+        .and_then(|e| e.get("pdps"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let subcat_low = item
+        .get("extended")
+        .and_then(|e| e.get("subcategories"))
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Keep pure ES items for pure-ES surfaces (skip hybrid AR/ES or EV/ES bases),
+    // while preserving hybrid Gloves queries (`g1_hyb_*` / `g2_hyb_*`) and STR Gloves (`gstr_*`).
+    let is_hybrid_gloves_query =
+        source_query.starts_with("g1_hyb_") || source_query.starts_with("g2_hyb_");
+    let is_str_gloves_query = source_query.starts_with("gstr_");
+    let is_pure_es_query = !is_hybrid_gloves_query
+        && !is_str_gloves_query
+        && (source_query.starts_with("s2_")
+            || source_query.starts_with("g1_")
+            || source_query.starts_with("g2_")
+            || source_query.starts_with("h_")
+            || source_query.starts_with("f_")
+            || source_query.starts_with("b_"));
+    if is_pure_es_query && (listed_ev > 0.0 || listed_ar > 0.0) {
+        return None;
+    }
+    if is_str_gloves_query && (listed_ev > 0.0 || listed_es > 0.0) {
+        return None;
+    }
+
+    let bt_low = base_type.to_ascii_lowercase();
+    let is_focus =
+        source_query.starts_with("f_") || bt_low.contains("focus") || bt_low.contains("foci");
+    let is_str_gloves = is_str_gloves_query
+        || bt_low.contains("mitts")
+        || (subcat_low == "gloves" && listed_ar > 0.0 && listed_es == 0.0 && listed_ev == 0.0);
+    let is_gloves = is_str_gloves
+        || source_query.starts_with("g1_")
+        || source_query.starts_with("g2_")
+        || bt_low.contains("glove")
+        || bt_low.contains("gauntlet")
+        || bt_low.contains("cuffs")
+        || bt_low.contains("wraps")
+        || bt_low.contains("bracers");
+    let is_helmet = source_query.starts_with("h_")
+        || bt_low.contains("tiara")
+        || bt_low.contains("circlet")
+        || bt_low.contains("crown")
+        || bt_low.contains("diadem")
+        || bt_low.contains("veil")
+        || bt_low.contains("mask");
+    let is_body = source_query.starts_with("b_")
+        || bt_low.contains("robe")
+        || bt_low.contains("raiment")
+        || bt_low.contains("mantle")
+        || bt_low.contains("vestment");
+    let is_amulet = source_query.starts_with("a_") || bt_low.contains("amulet");
+    let is_crossbow =
+        source_query.starts_with("xb_") || subcat_low == "crossbow" || bt_low.contains("crossbow");
+    let is_bow = !is_crossbow
+        && (source_query.starts_with("bw_") || subcat_low == "bow" || bt_low.contains("bow"));
+    let is_quarterstaff = source_query.starts_with("qs_")
+        || subcat_low == "warstaff"
+        || bt_low.contains("quarterstaff");
+    let is_2h_sword = source_query.starts_with("tws_")
+        || subcat_low == "twosword"
+        || bt_low.contains("greatsword")
+        || bt_low.contains("claymore")
+        || bt_low.contains("flamberge")
+        || bt_low.contains("zweihander")
+        || bt_low.contains("broadblade")
+        || bt_low.contains("longsword")
+        || bt_low.contains("two-hand sword")
+        || bt_low.contains("two hand sword");
+    let is_sceptre =
+        source_query.starts_with("sc_") || subcat_low == "sceptre" || bt_low.contains("sceptre");
+    let is_ring =
+        source_query.starts_with("rg_") || subcat_low == "ring" || bt_low.contains("ring");
+    let is_belt =
+        source_query.starts_with("bl_") || subcat_low == "belt" || bt_low.contains("belt");
+    let is_wand =
+        source_query.starts_with("wd_") || subcat_low == "wand" || bt_low.contains("wand");
+    let is_quiver =
+        source_query.starts_with("qv_") || subcat_low == "quiver" || bt_low.contains("quiver");
+    let is_jewel =
+        source_query.starts_with("jw_") || subcat_low == "jewel" || bt_low.contains("jewel");
+    let is_atk_weapon = is_2h_sword || is_crossbow || is_bow || is_quarterstaff;
+
+    // Collect explicit / desecrated / fractured / crafted mod lines (EXCLUDING runeMods so
+    // socketed Resistance Runes do not inflate eff_res_score or distort projected ES/AR!).
+    let mut flat_es = 0i32;
+    let mut inc_es = 0i32;
+    let mut flat_ar = 0i32;
+    let mut inc_ar = 0i32;
+    let mut pct_max_es = 0.0f64;
+    let mut phys_pct = 0i32;
+    let mut flat_phys = 0.0f64;
+    let mut flat_ele = 0.0f64;
+    let mut max_life = 0.0f64;
+    let mut max_mana = 0.0f64;
+    let mut charm_slots = 0u8;
+    let mut minion_score = 0.0f64;
+    let mut has_melee_splash = false;
+    let mut flask_score = 0.0f64;
+    let mut ms = 0u8;
+    let mut has_horror = false;
+    let mut has_cbf = false;
+    let mut has_chill_imm = false;
+    let mut has_cb_imm = false;
+    let mut has_life_as_es = false;
+    let mut has_eldra_cull = false;
+    let mut has_sevira = false;
+    let mut has_max_quality_20 = bt_low.contains("breach ring");
+    let mut rithva_reseff = 0.0f64;
+    let mut has_grenade = is_crossbow
+        && (source_query.contains("desec") || source_query.contains("grenade"));
+    let mut ele_res = 0.0f64;
+    let mut chaos_res = 0.0f64;
+    let mut int_attr = 0.0f64;
+    let mut rarity = 0.0f64;
+    let mut minion_skills = 0u8;
+    let mut spell_skills = 0u8;
+    let mut melee_skills = 0u8;
+    let mut proj_skills = 0u8;
+    let mut cast_speed = 0.0f64;
+    let mut atk_speed = 0.0f64;
+    let mut es_recharge = 0.0f64;
+    let mut crit_score = 0.0f64;
+    let mut spell_crit_chance = 0.0f64;
+    let mut spell_crit_damage = 0.0f64;
+    let mut more_spell_dmg = 0.0f64;
+    let mut flat_atk_dmg = 0.0f64;
+    let mut spirit = 0.0f64;
+    let mut affix_count = 0u8;
+
+    for field in [
+        "explicitMods",
+        "desecratedMods",
+        "fracturedMods",
+        "craftedMods",
+    ] {
+        let Some(arr) = item.get(field).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        affix_count = affix_count.saturating_add(arr.len().min(6) as u8).min(6);
+        for mv in arr {
+            if let Some(dom) = mv.get("domain").and_then(|d| d.as_str()) {
+                match dom {
+                    "fractured" => fractured = true,
+                    "crafted" => crafted = true,
+                    "desecrated" => desecrated = true,
+                    _ => {}
+                }
+            }
+            if mv
+                .get("flags")
+                .and_then(|f| f.get("fractured"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                fractured = true;
+            }
+            let Some(raw) = mv
+                .as_str()
+                .or_else(|| mv.get("description").and_then(|d| d.as_str()))
+            else {
+                continue;
+            };
+            let clean = strip_poe2_markup(raw);
+            for line in clean.split('\n') {
+                let low = line.trim().to_ascii_lowercase();
+                if low.is_empty() {
+                    continue;
+                }
+                let v = extract_midpoint_int(&low) as f64;
+                if low.contains("effect of socketed augment") {
+                    if v >= 50.0 || v == 0.0 {
+                        has_horror = true;
+                    }
+                    continue;
+                }
+                if low.contains("to maximum quality") || low.contains("maximum quality is 40%") {
+                    has_max_quality_20 = true;
+                    continue;
+                }
+                if low.contains("reservation efficiency of skills")
+                    || low.contains("skill reservation efficiency")
+                {
+                    rithva_reseff += v.max(5.0);
+                    continue;
+                }
+                if low.contains("cannot be frozen") {
+                    has_cbf = true;
+                    continue;
+                }
+                if low.contains("immune to chill") {
+                    has_chill_imm = true;
+                    continue;
+                }
+                if low.contains("corrupted blood") {
+                    has_cb_imm = true;
+                    continue;
+                }
+                if low.contains("maximum life as extra maximum energy shield") {
+                    has_life_as_es = true;
+                    continue;
+                }
+                if low.contains("critical strikes have culling strike") {
+                    has_eldra_cull = true;
+                    continue;
+                }
+                if is_belt
+                    && (low.contains("bonuses gained from left equipped ring")
+                        || low.contains("bonuses gained from right equipped ring")
+                        || low.contains("mage's legacy")
+                        || low.contains("grants skill: purity of"))
+                {
+                    has_sevira = true;
+                    continue;
+                }
+                if low.contains("to level of all minion skills") {
+                    minion_skills = minion_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
+                if low.contains("to level of all") && low.contains("spell skills") {
+                    spell_skills = spell_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
+                if low.contains("to level of all attack skills") {
+                    if is_crossbow || is_bow {
+                        proj_skills = proj_skills.max((v.round() as u8).clamp(1, 5));
+                    } else {
+                        melee_skills = melee_skills.max((v.round() as u8).clamp(1, 5));
+                    }
+                    continue;
+                }
+                if low.contains("to level of all melee skills") {
+                    melee_skills = melee_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
+                if low.contains("to level of all projectile skills") {
+                    proj_skills = proj_skills.max((v.round() as u8).clamp(1, 5));
+                    continue;
+                }
+                // Crossbow & Two-Hand Sword Abyssal / Desecrated chase modifiers
+                if is_crossbow {
+                    if low.contains("grenade skills have") && low.contains("cooldown use") {
+                        flat_atk_dmg += v.max(1.0) * 60.0;
+                        has_grenade = true;
+                        continue;
+                    }
+                    if low.contains("grenades have") && low.contains("activate a second time") {
+                        flat_atk_dmg += v.max(15.0) * 3.0;
+                        has_grenade = true;
+                        continue;
+                    }
+                    if low.contains("increased grenade damage") {
+                        flat_atk_dmg += v * 0.55;
+                        has_grenade = true;
+                        continue;
+                    }
+                    if low.contains("increased reload speed")
+                        || (low.contains("reload") && low.contains("immediate"))
+                    {
+                        flat_atk_dmg += v;
+                        continue;
+                    }
+                }
+                if is_2h_sword
+                    && (low.contains("from ready stance")
+                        || low.contains("buried blades are in your presence")
+                        || low.contains("empowered attacks deal"))
+                    && low.contains("increased damage")
+                {
+                    flat_atk_dmg += v.max(45.0);
+                    continue;
+                }
+                if is_atk_weapon {
+                    if low.contains("increased physical damage") {
+                        phys_pct += v.round() as i32;
+                        continue;
+                    }
+                    if low.contains("adds ")
+                        && low.contains("physical damage")
+                        && !low.contains("to attacks")
+                    {
+                        flat_phys += parse_added_range_mid(&low);
+                        continue;
+                    }
+                    if low.contains("adds ")
+                        && (low.contains("fire damage")
+                            || low.contains("cold damage")
+                            || low.contains("lightning damage"))
+                        && !low.contains("to attacks")
+                    {
+                        flat_ele += parse_added_range_mid(&low);
+                        continue;
+                    }
+                }
+                if is_str_gloves
+                    && !low.contains("armour break")
+                    && !low.contains("applies to")
+                    && !low.contains("from equipped")
+                {
+                    if low.contains("to armour") && !low.contains("increased") {
+                        flat_ar += v.round() as i32;
+                        continue;
+                    }
+                    if low.contains("increased armour") {
+                        inc_ar += v.round() as i32;
+                        continue;
+                    }
+                }
+                if low.contains("to maximum life")
+                    && !low.contains("regen")
+                    && !low.contains("leech")
+                    && !low.contains("minion")
+                {
+                    max_life += v;
+                } else if is_amulet
+                    && low.contains("increased maximum life")
+                    && !low.contains("minion")
+                {
+                    max_life += v * 8.0;
+                }
+                if low.contains("to maximum mana") && !low.contains("regen") && !low.contains("leech")
+                {
+                    max_mana += v;
+                } else if (is_amulet || is_ring) && low.contains("increased maximum mana") {
+                    max_mana += v * 8.0;
+                }
+                if low.contains("charm slot") {
+                    charm_slots = charm_slots.max((v.round() as u8).min(6));
+                }
+                if is_belt || is_ring || is_amulet {
+                    let ms_val = compute_mod_minion_score(&low, v as f32) as f64;
+                    if ms_val > 0.0 {
+                        minion_score += ms_val;
+                        if low.contains("melee splash") {
+                            has_melee_splash = true;
+                        }
+                    }
+                    if is_belt {
+                        flask_score += compute_belt_flask_score(&low, v as f32) as f64;
+                    }
+                }
+                if is_sceptre || is_jewel {
+                    if low.contains("minions deal") && low.contains("increased damage") {
+                        more_spell_dmg += v;
+                        continue;
+                    }
+                    if low.contains("minions have") && low.contains("attack and cast speed") {
+                        cast_speed += v * 2.0;
+                        continue;
+                    }
+                    if low.contains("allies in your presence")
+                        && (low.contains("critical") || low.contains("increased damage"))
+                    {
+                        crit_score += v;
+                        continue;
+                    }
+                }
+                if is_wand && low.contains("increased spell damage") {
+                    more_spell_dmg += v * 0.7;
+                    continue;
+                }
+                if is_quiver
+                    && (low.contains("increased damage with bow")
+                        || low.contains("increased projectile speed"))
+                {
+                    flat_atk_dmg += v;
+                    continue;
+                }
+                if (is_2h_sword || is_crossbow || is_bow || is_quarterstaff)
+                    && low.contains("gain ")
+                    && low.contains("damage as extra")
+                    && !low.contains("runic ward")
+                {
+                    more_spell_dmg += v;
+                    continue;
+                }
+                if low.contains("increased movement speed") && !low.contains("minion") {
+                    ms = ms.max((v.round() as u8).min(60));
+                    continue;
+                }
+                if low.contains("increased energy shield recharge rate")
+                    || low.contains("faster start of energy shield recharge")
+                {
+                    es_recharge += v;
+                    continue;
+                }
+                if low.contains("to spirit")
+                    && !low.contains("reservation")
+                    && !low.contains("minion")
+                {
+                    spirit += v;
+                    continue;
+                }
+                if low.contains("to maximum energy shield")
+                    && !low.contains("increased")
+                    && !low.contains("minion")
+                {
+                    flat_es += v.round() as i32;
+                    continue;
+                }
+                if low.contains("increased maximum energy shield")
+                    && !low.contains("recharge")
+                    && !low.contains("minion")
+                {
+                    pct_max_es += v;
+                    continue;
+                }
+                if (low.contains("increased energy shield")
+                    || (low.contains("increased ") && low.contains("and energy shield")))
+                    && !low.contains("recharge")
+                    && !low.contains("minion")
+                    && !low.contains("maximum")
+                    && !low.contains("from equipped")
+                {
+                    inc_es += v.round() as i32;
+                    continue;
+                }
+                if low.contains("increased cast speed") && !low.contains("minion") {
+                    cast_speed += v;
+                    continue;
+                }
+                if low.contains("increased attack speed")
+                    && !low.contains("minion")
+                    && !low.contains("companion")
+                {
+                    atk_speed += v;
+                    continue;
+                }
+                if low.contains("more spell damage") {
+                    more_spell_dmg += v;
+                    continue;
+                }
+                if !low.contains("minion") && !low.contains("against you") {
+                    if low.contains("critical hit chance for spells")
+                        || low.contains("spell critical hit chance")
+                        || low.contains("critical strike chance for spells")
+                    {
+                        spell_crit_chance += v;
+                        crit_score += v;
+                        continue;
+                    }
+                    if low.contains("critical spell damage bonus")
+                        || low.contains("critical damage bonus for spell")
+                    {
+                        spell_crit_damage += v;
+                        crit_score += v;
+                        continue;
+                    }
+                    if low.contains("critical hit chance")
+                        || low.contains("critical strike chance")
+                        || low.contains("critical damage bonus")
+                        || low.contains("critical strike multiplier")
+                    {
+                        crit_score += v;
+                        continue;
+                    }
+                }
+                if low.contains("adds ")
+                    && low.contains("damage to attacks")
+                    && (low.contains("physical")
+                        || low.contains("fire")
+                        || low.contains("cold")
+                        || low.contains("lightning"))
+                {
+                    flat_atk_dmg += v;
+                    continue;
+                }
+                if !low.contains("minion") && !low.contains("enemies") && !low.contains("penetrates")
+                {
+                    if low.contains("to all elemental resistances") {
+                        ele_res += 3.0 * v;
+                    } else if low.contains("and chaos resistance") {
+                        ele_res += v;
+                        chaos_res += v;
+                    } else if low.contains("to fire resistance")
+                        || low.contains("to cold resistance")
+                        || low.contains("to lightning resistance")
+                    {
+                        ele_res += v;
+                    } else if low.contains("to chaos resistance") {
+                        chaos_res += v;
+                    }
+                }
+                if low.contains("to all attributes") {
+                    int_attr += 2.5 * v;
+                } else if low.contains("to intelligence")
+                    || low.contains("to strength")
+                    || low.contains("to dexterity")
+                {
+                    int_attr += v;
+                }
+                if low.contains("increased rarity of items found") {
+                    rarity += v;
+                }
+            }
+        }
+    }
+
+    // Amulet / Belt / Ring / Quiver / Sceptre implicits
+    if (is_amulet || is_belt || is_ring || is_quiver || is_sceptre)
+        && let Some(arr) = item.get("implicitMods").and_then(|v| v.as_array())
+    {
+        for mv in arr {
+            let Some(raw) = mv
+                .as_str()
+                .or_else(|| mv.get("description").and_then(|d| d.as_str()))
+            else {
+                continue;
+            };
+            let clean = strip_poe2_markup(raw);
+            for line in clean.split('\n') {
+                let low = line.trim().to_ascii_lowercase();
+                if low.is_empty() {
+                    continue;
+                }
+                let v = extract_midpoint_int(&low) as f64;
+                if low.contains("maximum quality") {
+                    has_max_quality_20 = true;
+                } else if low.contains("charm slot") {
+                    charm_slots = charm_slots.max((v.round() as u8).min(6));
+                } else if low.contains("to spirit")
+                    && !low.contains("reservation")
+                    && !low.contains("minion")
+                {
+                    spirit += v;
+                } else if low.contains("to maximum life") && !low.contains("regen") {
+                    max_life += v;
+                } else if low.contains("to maximum mana") && !low.contains("regen") {
+                    max_mana += v;
+                } else if is_belt && compute_belt_flask_score(&low, v as f32) > 0.0 {
+                    flask_score += (compute_belt_flask_score(&low, v as f32) as f64) * 0.6;
+                } else if low.contains("increased maximum energy shield")
+                    && !low.contains("recharge")
+                    && !low.contains("minion")
+                {
+                    pct_max_es += v;
+                } else if low.contains("to maximum energy shield")
+                    && !low.contains("increased")
+                    && !low.contains("minion")
+                {
+                    flat_es += v.round() as i32;
+                } else if low.contains("to all elemental resistances") {
+                    ele_res += 3.0 * v;
+                } else if low.contains("to fire resistance")
+                    || low.contains("to cold resistance")
+                    || low.contains("to lightning resistance")
+                {
+                    ele_res += v;
+                } else if low.contains("to chaos resistance") {
+                    chaos_res += v;
+                } else if low.contains("to all attributes") {
+                    int_attr += 2.5 * v;
+                } else if low.contains("to intelligence")
+                    || low.contains("to strength")
+                    || low.contains("to dexterity")
+                {
+                    int_attr += v;
+                } else if low.contains("increased rarity of items found") {
+                    rarity += v;
+                } else if low.contains("critical hit chance") {
+                    crit_score += v;
+                }
+            }
+        }
+    }
+
+    // Sceptre base Spirit from item properties header (e.g. `Spirit: 185 (augmented)`)
+    if is_sceptre
+        && let Some(arr) = item.get("properties").and_then(|v| v.as_array())
+    {
+        for pr in arr {
+            let nm = strip_poe2_markup(pr.get("name").and_then(|s| s.as_str()).unwrap_or(""))
+                .to_ascii_lowercase();
+            if nm == "spirit"
+                && let Some(val_s) = pr
+                    .get("values")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|s| s.as_str())
+            {
+                spirit = spirit.max(extract_midpoint_int(val_s) as f64);
+            }
+        }
+    }
+
+    // Exact Q20 + sockets * Greater Iron Rune ES/AR/DPS projection:
+    let eff_sockets = if is_focus || is_gloves || is_helmet {
+        sockets.max(1)
+    } else {
+        sockets
+    };
+    let mut obs_rune_es = 0i32;
+    let mut obs_rune_ar = 0i32;
+    let mut obs_rune_phys = 0i32;
+    if let Some(arr) = item.get("runeMods").and_then(|v| v.as_array()) {
+        for rv in arr {
+            if let Some(rs) = rv
+                .as_str()
+                .or_else(|| rv.get("description").and_then(|d| d.as_str()))
+            {
+                let rl = strip_poe2_markup(rs).to_ascii_lowercase();
+                if rl.contains("increased") && rl.contains("energy shield") {
+                    obs_rune_es += extract_midpoint_int(&rl) as i32;
+                }
+                if rl.contains("increased") && rl.contains("armour") {
+                    obs_rune_ar += extract_midpoint_int(&rl) as i32;
+                }
+                if rl.contains("increased") && rl.contains("physical damage") {
+                    obs_rune_phys += extract_midpoint_int(&rl) as i32;
+                }
+            }
+        }
+    }
+    let per_rune = iron_rune_pct_per_socket(false, has_horror && !is_focus, false);
+    let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
+    let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
+    let (listed_stat_out, proj_es) = if is_atk_weapon {
+        let want_pdps = is_2h_sword || is_quarterstaff;
+        let listed_v = if want_pdps {
+            if listed_pdps > 0.0 {
+                listed_pdps
+            } else {
+                listed_dps
+            }
+        } else if listed_dps > 0.0 {
+            listed_dps
+        } else {
+            listed_pdps
+        };
+        let proj_v = if let Some(spec) =
+            lookup_base(&base_type).filter(|s| s.aps > 0.0 && (s.phys_min + s.phys_max) > 0.0)
+        {
+            let wep_rune_inc = ((sockets as i32) * GREATER_IRON_RUNE_PCT).max(obs_rune_phys);
+            let base_phys_avg = 0.5 * (spec.phys_min + spec.phys_max);
+            let proj_phys_avg = (base_phys_avg + flat_phys)
+                * (1.0 + ((phys_pct + wep_rune_inc) as f64) * 0.01)
+                * q_mult;
+            let eff_aps = spec.aps * (1.0 + atk_speed * 0.01);
+            let calc_pdps = proj_phys_avg * eff_aps;
+            let calc_edps = if listed_dps > listed_pdps && listed_pdps > 0.0 {
+                (listed_dps - listed_pdps).max(flat_ele * eff_aps)
+            } else {
+                flat_ele * eff_aps
+            };
+            let calc_tot = calc_pdps + calc_edps;
+            let listed_pdps_norm = if listed_pdps > 0.0 {
+                if wep_rune_inc > obs_rune_phys {
+                    let denom = 1.0 + ((phys_pct + obs_rune_phys) as f64) * 0.01;
+                    let numer = 1.0 + ((phys_pct + wep_rune_inc) as f64) * 0.01;
+                    listed_pdps * (numer / denom).clamp(1.0, 1.50)
+                } else {
+                    listed_pdps
+                }
+            } else {
+                0.0
+            };
+            let eff_pdps = calc_pdps.max(listed_pdps_norm);
+            let eff_tot = eff_pdps + calc_edps;
+            let computed = if want_pdps { eff_pdps } else { eff_tot };
+            if computed > 0.0 {
+                computed
+            } else if listed_v > 0.0 {
+                listed_v
+            } else {
+                calc_tot
+            }
+        } else {
+            listed_v
+        };
+        (listed_v.round(), proj_v.round())
+    } else if is_str_gloves {
+        let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
+        let proj_ar = if let Some(spec) = lookup_base(&base_type).filter(|s| s.ar > 0.0) {
+            let base_ar = spec.ar.round() as i32;
+            (((base_ar + flat_ar) as f64)
+                * (1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01)
+                * q_mult)
+                .round()
+        } else if listed_ar > 0.0 {
+            let denom = 1.0 + ((inc_ar + obs_rune_ar) as f64) * 0.01;
+            let numer = 1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01;
+            if denom > 0.1 {
+                (listed_ar * numer / denom).round()
+            } else {
+                listed_ar.round()
+            }
+        } else {
+            0.0
+        };
+        (listed_ar.round(), proj_ar)
+    } else if is_amulet {
+        (listed_es.round(), spirit.round())
+    } else if is_sceptre {
+        let listed_sp = spirit.round();
+        let proj_sp = if !corrupted && quality < 20 && spirit > 0.0 {
+            let cur_q = 1.0 + (quality as f64) * 0.01;
+            (spirit * (1.20 / cur_q)).round()
+        } else {
+            listed_sp
+        };
+        (listed_sp, proj_sp)
+    } else if is_ring {
+        let primary = max_life * 0.5
+            + (flat_es as f64) * 1.4
+            + minion_score * 0.9
+            + rarity * 1.6
+            + rithva_reseff * 6.0;
+        (listed_es.round(), primary.round())
+    } else if is_belt {
+        let primary =
+            max_life + (flat_es as f64) * 1.4 + (charm_slots as f64) * 40.0 + minion_score * 0.9;
+        (listed_es.round(), primary.round())
+    } else if is_wand {
+        let primary = more_spell_dmg + cast_speed * 2.0 + crit_score * 0.6;
+        (listed_es.round(), primary.round())
+    } else if is_quiver {
+        let primary = flat_atk_dmg + max_life * 0.5 + atk_speed * 3.0 + crit_score * 0.8;
+        (listed_es.round(), primary.round())
+    } else if is_jewel {
+        let primary = pct_max_es * 3.0
+            + more_spell_dmg * 2.0
+            + cast_speed * 6.0
+            + atk_speed * 6.0
+            + crit_score * 2.0
+            + (ms as f64) * 15.0;
+        (listed_es.round(), primary.round())
+    } else if let Some(spec) = lookup_base(&base_type).filter(|s| s.es > 0.0) {
+        let base_es = spec.es.round() as i32;
+        (
+            listed_es.round(),
+            (((base_es + flat_es) as f64) * (1.0 + ((inc_es + rune_inc) as f64) * 0.01) * q_mult)
+                .round(),
+        )
+    } else if listed_es > 0.0 {
+        let denom = 1.0 + ((inc_es + obs_rune_es) as f64) * 0.01;
+        let numer = 1.0 + ((inc_es + rune_inc) as f64) * 0.01;
+        let p = if denom > 0.1 {
+            (listed_es * numer / denom).round()
+        } else {
+            listed_es.round()
+        };
+        (listed_es.round(), p)
+    } else {
+        (listed_es.round(), 0.0)
+    };
+
+    if is_belt {
+        if has_melee_splash || minion_score >= 25.0 || source_query.starts_with("bl_minion_") {
+            minion_skills = 1;
+        }
+        more_spell_dmg = more_spell_dmg.max(minion_score);
+    } else if is_ring {
+        if minion_score >= 25.0 || quality_is_minion || source_query.starts_with("rg_minion_") {
+            minion_skills = 1;
+        }
+        more_spell_dmg = more_spell_dmg.max(minion_score);
+    }
+
+    let eff_res_score = if is_2h_sword || is_quarterstaff {
+        compute_two_hand_sword_suffix_score(
+            atk_speed,
+            crit_score,
+            int_attr,
+            flat_atk_dmg,
+            more_spell_dmg,
+        )
+    } else if is_crossbow || is_bow {
+        compute_crossbow_suffix_score(
+            atk_speed,
+            crit_score,
+            int_attr,
+            flat_atk_dmg,
+            more_spell_dmg,
+        )
+    } else if is_amulet {
+        compute_amulet_suffix_score(
+            pct_max_es,
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            cast_speed,
+            crit_score,
+            flat_es as f64,
+        ) + 0.35 * max_life
+            + 0.15 * max_mana
+            + 0.80 * minion_score
+            + 4.5 * rithva_reseff
+    } else if is_sceptre {
+        more_spell_dmg
+            + cast_speed * 2.0
+            + atk_speed * 2.0
+            + crit_score * 1.1
+            + int_attr * 0.8
+            + ele_res * 0.5
+    } else if is_ring {
+        compute_ring_suffix_score(
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            flat_atk_dmg,
+            max_life,
+            max_mana,
+            cast_speed,
+            atk_speed,
+            crit_score,
+            minion_score,
+        ) + 4.5 * rithva_reseff
+    } else if is_belt {
+        compute_belt_suffix_score(
+            ele_res,
+            chaos_res,
+            int_attr,
+            max_life,
+            max_mana,
+            flask_score,
+            minion_score,
+        ) + if has_sevira { 40.0 } else { 0.0 }
+    } else if is_wand {
+        cast_speed * 2.2 + crit_score * 0.8 + more_spell_dmg * 0.7 + int_attr * 0.7
+    } else if is_quiver {
+        atk_speed * 2.5 + crit_score * 1.0 + flat_atk_dmg * 0.8 + max_life * 0.4 + int_attr * 0.5
+    } else if is_jewel {
+        pct_max_es * 2.0 + more_spell_dmg + cast_speed * 4.0 + atk_speed * 4.0 + crit_score * 1.5
+    } else if is_focus {
+        compute_focus_suffix_score_detailed(
+            minion_skills,
+            ele_res,
+            chaos_res,
+            int_attr,
+            es_recharge,
+            cast_speed,
+            spell_crit_chance,
+            spell_crit_damage,
+            crit_score,
+            more_spell_dmg,
+        )
+    } else if is_helmet {
+        compute_helmet_suffix_score(ele_res, chaos_res, int_attr, rarity, es_recharge)
+    } else if is_body {
+        compute_body_suffix_score_with_eldra(
+            ele_res,
+            chaos_res,
+            int_attr,
+            es_recharge,
+            has_cb_imm,
+            has_life_as_es,
+        )
+    } else if is_str_gloves {
+        compute_str_gloves_suffix_score(
+            max_life,
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            atk_speed,
+            crit_score,
+            flat_atk_dmg,
+            has_eldra_cull,
+        )
+    } else if is_gloves {
+        compute_gloves_suffix_score(
+            ele_res,
+            chaos_res,
+            int_attr,
+            rarity,
+            atk_speed,
+            cast_speed,
+            crit_score,
+            melee_skills,
+            flat_atk_dmg,
+        ) + if has_eldra_cull { 30.0 } else { 0.0 }
+    } else {
+        compute_boots_suffix_score(ele_res, chaos_res, int_attr, rarity, has_cbf, has_cb_imm)
+    };
+
+    let indexed_utc = listing
+        .get("indexed")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let indexed_utc_secs = parse_iso8601_utc_secs(&indexed_utc);
+    let key_stats = extract_listing_key_stats(item, ilvl);
+    if is_crossbow && key_stats.to_ascii_lowercase().contains("grenade") {
+        has_grenade = true;
+    }
+
+    Some(SurfaceListing {
+        id,
+        name,
+        base_type,
+        ilvl,
+        sockets,
+        ms,
+        has_horror,
+        has_cbf: has_cbf || (is_body && has_life_as_es),
+        has_chill_imm,
+        has_cb_imm,
+        has_grenade,
+        listed_es: listed_stat_out,
+        proj_es,
+        ele_res,
+        chaos_res,
+        int_attr,
+        rarity,
+        minion_skills,
+        spell_skills,
+        melee_skills,
+        proj_skills,
+        cast_speed,
+        atk_speed,
+        es_recharge,
+        crit_score,
+        more_spell_dmg,
+        flat_atk_dmg,
+        spirit,
+        quality,
+        eff_res_score: (eff_res_score * 10.0).round() * 0.1,
+        fractured,
+        crafted: crafted || has_horror,
+        desecrated,
+        corrupted,
+        price_amount: amount,
+        price_currency: currency.clone(),
+        price_div: (price_div * 1000.0).round() * 0.001,
+        price_label: format_price_label(amount, &currency),
+        indexed_utc,
+        indexed_utc_secs,
+        key_stats,
+        source_query: source_query.to_string(),
+        has_max_quality_20,
+        quality_is_minion,
+        rithva_reseff,
+        minion_score,
+        max_life,
+        flat_es: flat_es as f64,
+        charm_slots,
+        has_sevira,
+        listed_ar,
+        has_eldra_cull,
+        spell_crit_chance,
+        spell_crit_damage,
+        affix_count,
+    })
+}
+
+#[inline]
+pub(crate) fn compute_boots_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    has_cbf: bool,
+    has_cb_imm: bool,
+) -> f64 {
+    // PoE2 1.0 tier-for-tier exchange rate: T1 Ele Res (41-45%, mid 43) vs T1 Chaos Res (24-27%, mid 25.5) -> 1.70x
+    ele_res
+        + 1.70 * chaos_res
+        + 0.8 * int_attr
+        + 1.5 * rarity
+        + if has_cbf { 42.0 } else { 0.0 }
+        + if has_cb_imm { 32.0 } else { 0.0 }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_gloves_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    atk_speed: f64,
+    cast_speed: f64,
+    crit_score: f64,
+    melee_skills: u8,
+    flat_atk_dmg: f64,
+) -> f64 {
+    ele_res
+        + 1.70 * chaos_res
+        + 0.8 * int_attr
+        + 1.5 * rarity
+        + 2.2 * atk_speed
+        + 1.6 * cast_speed
+        + 0.6 * crit_score
+        + 18.0 * (melee_skills as f64)
+        + 0.35 * flat_atk_dmg
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_str_gloves_suffix_score(
+    max_life: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    atk_speed: f64,
+    crit_score: f64,
+    flat_atk_dmg: f64,
+    has_eldra_cull: bool,
+) -> f64 {
+    0.55 * max_life
+        + ele_res
+        + 1.75 * chaos_res
+        + 0.75 * int_attr
+        + 1.2 * rarity
+        + 3.0 * atk_speed
+        + 0.75 * crit_score
+        + 0.65 * flat_atk_dmg
+        + if has_eldra_cull { 38.0 } else { 0.0 }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_focus_suffix_score(
+    minion_skills: u8,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    es_recharge: f64,
+    cast_speed: f64,
+    crit_score: f64,
+    more_spell_dmg: f64,
+) -> f64 {
+    if minion_skills > 0 {
+        ele_res + 1.70 * chaos_res + 0.9 * int_attr + 1.25 * es_recharge
+    } else {
+        ele_res
+            + 1.70 * chaos_res
+            + 0.8 * int_attr
+            + 1.10 * es_recharge
+            + 2.10 * cast_speed
+            + 0.55 * crit_score
+            + 1.15 * more_spell_dmg
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_focus_suffix_score_detailed(
+    minion_skills: u8,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    es_recharge: f64,
+    cast_speed: f64,
+    spell_crit_chance: f64,
+    spell_crit_damage: f64,
+    crit_score: f64,
+    more_spell_dmg: f64,
+) -> f64 {
+    if minion_skills > 0 {
+        ele_res + 1.70 * chaos_res + 0.9 * int_attr + 1.25 * es_recharge
+    } else {
+        let crit_contrib = if spell_crit_chance > 0.0 || spell_crit_damage > 0.0 {
+            let other_crit = (crit_score - spell_crit_chance - spell_crit_damage).max(0.0);
+            0.60 * spell_crit_chance + 1.40 * spell_crit_damage + 0.55 * other_crit
+        } else {
+            0.55 * crit_score
+        };
+        ele_res
+            + 1.70 * chaos_res
+            + 0.8 * int_attr
+            + 1.10 * es_recharge
+            + 2.10 * cast_speed
+            + crit_contrib
+            + 1.15 * more_spell_dmg
+    }
+}
+
+#[inline]
+pub(crate) fn compute_helmet_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    es_recharge: f64,
+) -> f64 {
+    ele_res + 1.80 * chaos_res + 0.95 * int_attr + 1.60 * rarity + 1.20 * es_recharge
+}
+
+#[cfg(test)]
+#[inline]
+pub(crate) fn compute_body_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    es_recharge: f64,
+    has_cb_imm: bool,
+) -> f64 {
+    compute_body_suffix_score_with_eldra(ele_res, chaos_res, int_attr, es_recharge, has_cb_imm, false)
+}
+
+#[inline]
+pub(crate) fn compute_body_suffix_score_with_eldra(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    es_recharge: f64,
+    has_cb_imm: bool,
+    has_life_as_es: bool,
+) -> f64 {
+    ele_res
+        + 2.00 * chaos_res
+        + 1.05 * int_attr
+        + 1.35 * es_recharge
+        + if has_cb_imm { 28.0 } else { 0.0 }
+        + if has_life_as_es { 24.0 } else { 0.0 }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_amulet_suffix_score(
+    pct_max_es: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    cast_speed: f64,
+    crit_score: f64,
+    flat_es: f64,
+) -> f64 {
+    1.45 * pct_max_es
+        + ele_res
+        + 1.75 * chaos_res
+        + int_attr
+        + 1.85 * rarity
+        + 2.20 * cast_speed
+        + 0.85 * crit_score
+        + 0.75 * flat_es
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_ring_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    flat_atk_dmg: f64,
+    max_life: f64,
+    max_mana: f64,
+    cast_speed: f64,
+    atk_speed: f64,
+    crit_score: f64,
+    minion_score: f64,
+) -> f64 {
+    let eff_atk_spd = if minion_score >= 30.0 { 0.0 } else { atk_speed };
+    let eff_flat_atk = if minion_score >= 30.0 { 0.0 } else { flat_atk_dmg };
+    ele_res
+        + 1.85 * chaos_res
+        + 0.85 * int_attr
+        + 1.85 * rarity
+        + 0.90 * eff_flat_atk
+        + 0.35 * max_life
+        + 0.18 * max_mana
+        + 2.00 * cast_speed
+        + 1.80 * eff_atk_spd
+        + 0.80 * crit_score
+        + minion_score
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_belt_suffix_score(
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    max_life: f64,
+    max_mana: f64,
+    flask_score: f64,
+    minion_score: f64,
+) -> f64 {
+    ele_res
+        + 2.40 * chaos_res
+        + 0.85 * int_attr
+        + 0.45 * max_life
+        + 0.15 * max_mana
+        + 0.50 * flask_score
+        + minion_score
+}
+
+#[inline]
+pub(crate) fn compute_two_hand_sword_suffix_score(
+    atk_speed: f64,
+    crit_score: f64,
+    int_attr: f64,
+    ready_stance_score: f64,
+    extra_dmg: f64,
+) -> f64 {
+    2.00 * atk_speed
+        + 0.90 * crit_score
+        + 0.45 * int_attr
+        + 1.00 * ready_stance_score
+        + 1.20 * extra_dmg
+}
+
+#[inline]
+pub(crate) fn compute_crossbow_suffix_score(
+    atk_speed: f64,
+    crit_score: f64,
+    int_attr: f64,
+    grenade_score: f64,
+    extra_dmg: f64,
+) -> f64 {
+    1.80 * atk_speed
+        + 0.80 * crit_score
+        + 0.40 * int_attr
+        + 1.00 * grenade_score
+        + 1.20 * extra_dmg
+}
