@@ -43,7 +43,7 @@ pub use poe2db::{
 pub use solver::{
     Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,
     CAT_TAG_COLD, CAT_TAG_DEFENCES, CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA,
-    CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, DEFAULT_SOLVE_DEPTH,
+    CAT_TAG_MINION, CAT_TAG_PHYS, CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, DEFAULT_SOLVE_DEPTH,
     EssenceEntry, ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, MdpSummary,
     ModPools, ParetoMove, PoolEntry, RawRankedLine, RiskRollout, SlotCapabilities, SolverPrices,
     SolverRiskConfig, UnveilPickTarget, compute_legal_moves, eval_terminal_net,

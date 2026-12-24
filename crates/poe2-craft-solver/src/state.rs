@@ -1565,6 +1565,51 @@ pub fn compute_finishing_cost_for_state(
         if let Some(unit_c) = pr.price_chaos(q_curr) {
             fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
         }
+    } else if meta.slot_id == SLOT_RING {
+        // 1b. Missing Necrotic Catalyst quality on Minion Rings (`>= 2` Minion mods) whose
+        //     valuation projects onto Q20 (standard), Q40 (`Essence of the Breach` or Breach Ring),
+        //     or Q60 (`Breach Ring` + `Essence of the Breach`).
+        let mut minion_mods = 0u8;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let s = mod_side(m);
+            let f = mod_fam(m);
+            let v = mod_val(m);
+            let is_root_minion = (0..(meta.root_mod_minion_scores.len())).any(|ri| {
+                let (rm, _) = meta.root_mod_minion_scores[ri];
+                let (rk, _) = meta.root_mod_minion_stats[ri];
+                rm != 0
+                    && rk != MINION_KIND_NONE
+                    && rk != MINION_KIND_OTHER
+                    && mod_side(rm) == s
+                    && mod_fam(rm) == f
+                    && mod_val(rm) == v
+            });
+            if is_root_minion
+                || matches!(f, FAM_CRIT_CHANCE | FAM_CRIT_MULTI)
+                || (f == FAM_BOW_PROJ_DMG && (mod_flags(m) & FLG_DESEC) == 0 && v > 0)
+            {
+                minion_mods = minion_mods.saturating_add(1);
+            }
+        }
+        if minion_mods >= 2 {
+            let has_breach_ess = st.has_crafted_chase();
+            let target_q: u8 = if meta.is_breach_ring && has_breach_ess {
+                60
+            } else if meta.is_breach_ring || has_breach_ess {
+                40
+            } else {
+                20
+            };
+            let missing_q = target_q.saturating_sub(meta.actual_quality);
+            if missing_q > 0
+                && let Some(unit_c) = pr.price_chaos("Necrotic Catalyst")
+            {
+                fc.quality_currency = Some("Necrotic Catalyst".to_string());
+                fc.missing_quality = missing_q;
+                fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
+            }
+        }
     }
 
     // 2. Missing Greater Iron Runes (subtracting static + dynamically socketed Astrid's Creativity,

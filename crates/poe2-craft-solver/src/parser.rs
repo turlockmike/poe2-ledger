@@ -5661,12 +5661,14 @@ pub fn build_item_warnings_with_val(
     }
     let has_ilvl1_horror = (0..(root.len as usize)).any(|i| {
         let m = root.mods[i];
-        mod_fam(m) == FAM_HORROR && mod_ilvl(m) <= 1
+        mod_fam(m) == FAM_HORROR && mod_ilvl(m) <= 1 && (mod_flags(m) & FLG_FRAC) == 0
     });
     let has_ilvl1_crafted_other = !has_ilvl1_horror
         && (0..(root.len as usize)).any(|i| {
             let m = root.mods[i];
-            (mod_flags(m) & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1
+            (mod_flags(m) & FLG_CRAFTED) != 0
+                && (mod_flags(m) & FLG_FRAC) == 0
+                && mod_ilvl(m) <= 1
         });
     if has_ilvl1_horror {
         warnings.push(

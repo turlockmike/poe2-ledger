@@ -36,8 +36,9 @@ Authoritative, solver-verified reference for Path of Exile 2 **1.0 (*Conquerors 
    - Corrupted Essence modifiers such as **`Essence of Horror`** (`60% increased effect of Socketed Augment Items`) and **`Essence of Insanity`** carry **`ilvl = 1`**.
    - A plain **`Omen of Whittling`** will target and delete an `ilvl = 1` Crafted modifier ahead of all higher-ilvl mods. Always Whittle **before** applying Horror/Insanity, or stack **`Omen of Whittling + Omen of Sinistral/Dextral Erasure`** so Whittling only inspects the opposite side.
 9. **`Essence of the Breach` (`+20% to Maximum Quality`):**
-   - Adds a Prefix `{ Crafted }` modifier (`ilvl 72`) on **Rings & Amulets** granting `+20% to Maximum Quality`.
-   - It does **not** fracture itself and cannot stack twice; on a `Breach Ring` (`40%` base max quality), it unlocks **`60%` maximum quality** for Catalyst scaling (Life, ES, Minion, Attack, etc.).
+   - Adds a Prefix **`{ Fractured, Crafted }`** modifier (`"Breachlord's"`, `ilvl 1`) on **Rings & Amulets** granting `+20% to Maximum Quality` (verified live on `Carrion Band` & `Chimeric Twirl`).
+   - **Fractures itself & marks the item `Fractured Item`:** Once applied, **NO Forgemark / Hide / Auric Gold / Eternal Gold / Bloodvial (`Rithva`/`Sevira`) / Fracturing Orb** can be used afterwards — always apply any Forgemark/Bloodvial **BEFORE** `Essence of the Breach`! Because the mod is Fractured, subsequent `Annul` / `Chaos` / `Whittling` / `Sinistral Necromancy` cannot delete it.
+   - Cannot stack twice; unlocks **`40%` maximum quality** on standard Rings/Amulets and **`60%` maximum quality** on a `Breach Ring` (`40%` base max quality) for Catalyst scaling (`Necrotic` for Minion, `Flesh` for Life, `Reaver` for Attack, etc.).
 
 ---
 

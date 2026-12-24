@@ -8684,8 +8684,8 @@ fn carrion_band_minion_ring_no_life_outlier_cliff_and_breach_line() {
             top.ev_d
         );
         assert!(
-            (2.5..=8.5).contains(&top.ev_d),
-            "[{tag}] Carrion Band top EV must reflect real Q40 Breach line (2.5d..8.5d), got {:.2}d ({})",
+            (1.5..=8.5).contains(&top.ev_d),
+            "[{tag}] Carrion Band top EV must reflect real Q40 Breach line net of 40x Necrotic Catalyst finishing cost (1.5d..8.5d), got {:.2}d ({})",
             top.ev_d,
             top.short_name
         );

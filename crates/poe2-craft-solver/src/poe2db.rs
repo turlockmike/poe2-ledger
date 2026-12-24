@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::parser::{classify_universal_mod, extract_midpoint_int};
 use crate::solver::{
     CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
-    CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_PHYS, CAT_TAG_SPEED,
+    CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_MINION, CAT_TAG_PHYS,
+    CAT_TAG_SPEED,
     CycleEssenceEntry, EssenceEntry, ModPools, PoolEntry, SlotCapabilities,
 };
 use crate::state::*;
@@ -438,6 +439,7 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
             "fire" | "fire_resistance" => mask |= CAT_TAG_FIRE,
             "cold" | "cold_resistance" => mask |= CAT_TAG_COLD,
             "lightning" | "lightning_resistance" => mask |= CAT_TAG_LIGHTNING,
+            "minion" => mask |= CAT_TAG_MINION,
             _ => {}
         }
     }

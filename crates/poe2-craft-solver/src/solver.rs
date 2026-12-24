@@ -276,6 +276,7 @@ impl SolverPrices {
                 ("Xoph's Catalyst", 0.25),
                 ("Tul's Catalyst", 0.25),
                 ("Esh's Catalyst", 0.25),
+                ("Necrotic Catalyst", 0.77),
                 ("Greater Orb of Augmentation", 0.07),
                 ("Perfect Orb of Augmentation", 4.37),
                 ("Greater Orb of Transmutation", 0.05),
@@ -318,6 +319,7 @@ pub const CAT_TAG_PHYS: u16 = 1 << 8;
 pub const CAT_TAG_FIRE: u16 = 1 << 9;
 pub const CAT_TAG_COLD: u16 = 1 << 10;
 pub const CAT_TAG_LIGHTNING: u16 = 1 << 11;
+pub const CAT_TAG_MINION: u16 = 1 << 12;
 
 /// Canonical PoE2 1.0 Catalyst `(tag_bit, poe_ninja_name)` table.
 pub const CATALYST_SPECS: &[(u16, &str)] = &[
@@ -333,6 +335,7 @@ pub const CATALYST_SPECS: &[(u16, &str)] = &[
     (CAT_TAG_FIRE, "Xoph's Catalyst"),
     (CAT_TAG_COLD, "Tul's Catalyst"),
     (CAT_TAG_LIGHTNING, "Esh's Catalyst"),
+    (CAT_TAG_MINION, "Necrotic Catalyst"),
 ];
 
 /// PoE2 1.0 20% Catalyst Quality weight multiplier when consumed by `Omen of Catalysing Exaltation`.
@@ -3942,6 +3945,7 @@ struct ExpectimaxEngine<'a> {
     risk: SolverRiskConfig,
     finishing_cost_div: f64,
     finishing_cost_astrid_div: f64,
+    finishing_cost_breach_div: f64,
     chaos_c_floor: f64,
     /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
     /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
@@ -3998,6 +4002,8 @@ impl<'a> ExpectimaxEngine<'a> {
             );
             let eff_fin = if st.astrid_socketed {
                 self.finishing_cost_astrid_div
+            } else if self.meta.slot_id == SLOT_RING && st.has_crafted_chase() {
+                self.finishing_cost_breach_div
             } else {
                 self.finishing_cost_div
             };
@@ -4950,10 +4956,27 @@ pub fn run_expectimax_with_valuator(
     let eff_cpd = pr.effective_cpd();
     let min_gain_d = risk.min_actionable_gain_div(eff_cpd);
     let click_friction_d = risk.click_friction_div(eff_cpd);
-    let finishing_cost_div = compute_finishing_cost(&meta, pr).total_div;
+    let finishing_cost_div = compute_finishing_cost_for_state(&root, &meta, pr).total_div;
     let mut astrid_probe = root;
     astrid_probe.astrid_socketed = true;
     let finishing_cost_astrid_div = compute_finishing_cost_for_state(&astrid_probe, &meta, pr).total_div;
+    let finishing_cost_breach_div = if meta.slot_id == SLOT_RING {
+        let breach_probe = if root.has_crafted_chase() {
+            root
+        } else {
+            root.with_added(pack_mod(
+                0,
+                FAM_CRAFTED_CHASE,
+                1,
+                1,
+                20,
+                FLG_CRAFTED | FLG_FRAC,
+            ))
+        };
+        compute_finishing_cost_for_state(&breach_probe, &meta, pr).total_div
+    } else {
+        finishing_cost_div
+    };
     let (root_p_cnt_init, root_s_cnt_init) = root.count_ps();
     let (root_max_p_init, root_max_s_init) = meta.max_ps();
     let root_caps_init = resolve_caps(&meta, Some(pools));
@@ -4991,6 +5014,7 @@ pub fn run_expectimax_with_valuator(
         risk,
         finishing_cost_div,
         finishing_cost_astrid_div,
+        finishing_cost_breach_div,
         chaos_c_floor,
         root_is_normal: root.is_normal(),
         allow_inner_hide_2x_side,

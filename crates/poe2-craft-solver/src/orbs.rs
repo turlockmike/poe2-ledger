@@ -969,7 +969,15 @@ pub fn apply_orb_op(
             };
             // Verified live PoE2 1.0: BOTH Greater Essences (Magic -> Rare) and Perfect/Corrupted
             // Essences (Rare -> Rare) stamp `FLG_CRAFTED`, consuming the 1/1 Crafted modifier cap.
-            let flg = FLG_CRAFTED;
+            // `Essence of the Breach` (`+20% to Maximum Quality`) ALSO fractures its added mod
+            // (`{ Fractured Crafted Prefix Modifier "Breachlord's" }`), making the item a
+            // `Fractured Item` so NO Forgemark / Hide / Bloodvial / Fracturing Orb can be used
+            // afterwards, and protecting `+20% Max Quality` from Annul/Chaos/Whittling!
+            let flg = if ess.name.eq_ignore_ascii_case("Essence of the Breach") {
+                FLG_CRAFTED | FLG_FRAC
+            } else {
+                FLG_CRAFTED
+            };
             let tok = pack_mod(ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, flg);
             if is_magic_upgrade {
                 out.push((1.0, st.as_rare().with_added(tok)));
@@ -2136,7 +2144,7 @@ pub(crate) struct ResolvedPrices {
     pub greater_exalt: Option<f64>,
     pub perfect_exalt: Option<f64>,
     pub catalyse_omen: Option<f64>,
-    pub catalysts: [Option<f64>; 12],
+    pub catalysts: [Option<f64>; 13],
     pub sin_cryst: Option<f64>,
     pub dex_cryst: Option<f64>,
     pub astrid: Option<f64>,
@@ -2177,7 +2185,7 @@ impl ResolvedPrices {
         let (_, upg_aliases) = slot_upgrade_fm_names(meta.slot_id);
         let (pres_nm, anc_nm, gn_nm) = slot_bone_names(meta.slot_id);
 
-        let mut catalysts = [None; 12];
+        let mut catalysts = [None; 13];
         if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET) {
             for (ci, &(_, cat_name)) in CATALYST_SPECS.iter().enumerate() {
                 if ci < catalysts.len() {
@@ -3997,6 +4005,120 @@ Fractured Item";
             acts.iter().any(|a| a.kind == ACT_WHITTLE_G),
             "Crafted mod with ilvl > 1 that is dead/upgradeable MUST still allow Whittling"
         );
+    }
+
+    #[test]
+    fn essence_of_the_breach_fractures_item_blocks_forgemarks_and_charges_necrotic_catalysts() {
+        use crate::poe2db::tags_to_catalyst_mask;
+        use crate::solver::{CAT_TAG_MINION, EssenceEntry};
+        use crate::state::{
+            FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, compute_finishing_cost_for_state,
+        };
+
+        let pr = SolverPrices::test_fixture();
+        let meta = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 80,
+            actual_quality: 0,
+            ..ItemMeta::default()
+        };
+        let mut pools = ModPools::default();
+        pools.caps.initialized = true;
+        pools.caps.essences.push(EssenceEntry {
+            name: "Essence of the Breach".into(),
+            side: 0,
+            fam: FAM_CRAFTED_CHASE,
+            tier: 1,
+            ilvl: 1,
+            val: 20,
+            is_greater: false,
+            is_perfect: true,
+            is_alloy: false,
+            mod_text: "+20% to Maximum Quality".into(),
+        });
+
+        // Clean Q0 2-Minion-mod Ring (P3/S3)
+        let st_clean = CraftState::empty()
+            .with_added(pack_mod(0, FAM_DEAD_P, 6, 40, 0, 0))
+            .with_added(pack_mod(0, FAM_DEAD_P, 5, 50, 0, 0))
+            .with_added(pack_mod(0, FAM_DEAD_P, 4, 60, 0, 0))
+            .with_added(pack_mod(1, FAM_CRIT_CHANCE, 1, 70, 7, 0))
+            .with_added(pack_mod(1, FAM_CRIT_MULTI, 1, 70, 5, 0))
+            .with_added(pack_mod(1, FAM_GOOD_RES, 4, 40, 28, 0));
+
+        // 1. Finishing cost BEFORE Essence of the Breach: 20x Necrotic Catalyst (Q0 -> Q20)
+        let fc_before = compute_finishing_cost_for_state(&st_clean, &meta, &pr);
+        assert_eq!(fc_before.quality_currency.as_deref(), Some("Necrotic Catalyst"));
+        assert_eq!(fc_before.missing_quality, 20);
+        assert!(fc_before.quality_cost_div > 0.0);
+
+        // 2. Apply Essence of the Breach -> MUST stamp BOTH FLG_CRAFTED | FLG_FRAC!
+        let breach_act = Action {
+            kind: ACT_ESSENCE_RARE,
+            grade_perfect: false,
+            target_idx: 0,
+            cost_d: 0.2,
+        };
+        let mut trans = Vec::new();
+        let mut pbuf = Vec::new();
+        let mut pbuf2 = Vec::new();
+        apply_orb_op(
+            &st_clean,
+            &breach_act,
+            &meta,
+            &pools,
+            &mut pbuf,
+            &mut pbuf2,
+            &mut trans,
+        );
+        assert!(!trans.is_empty(), "Essence of the Breach must produce transitions");
+        for &(_, post) in &trans {
+            assert_ne!(
+                post.flags_union() & FLG_FRAC,
+                0,
+                "Essence of the Breach MUST fracture the item (FLG_FRAC)"
+            );
+            assert!(
+                (0..(post.len as usize)).any(|i| {
+                    let m = post.mods[i];
+                    mod_fam(m) == FAM_CRAFTED_CHASE
+                        && (mod_flags(m) & (FLG_CRAFTED | FLG_FRAC)) == (FLG_CRAFTED | FLG_FRAC)
+                }),
+                "+20% Max Quality mod from Essence of the Breach must carry FLG_CRAFTED | FLG_FRAC"
+            );
+
+            // 3. After Essence of the Breach, NO Forgemark / Hide / Auric Gold / Bloodvial / Fracturing Orb is legal!
+            let mut post_acts = Vec::new();
+            generate_legal_actions(&post, &meta, &pr, Some(&pools), &mut post_acts);
+            assert!(
+                !post_acts.iter().any(|a| matches!(
+                    a.kind,
+                    ACT_HIDE_1
+                        | ACT_HIDE_35
+                        | ACT_HIDE_50
+                        | ACT_HIDE_S_1
+                        | ACT_HIDE_S_35
+                        | ACT_HIDE_S_50
+                        | ACT_HIDE_2X_P
+                        | ACT_HIDE_2X_S
+                        | ACT_ELDRA
+                        | ACT_FRACTURE
+                )),
+                "Fractured post-Breach ring must NEVER emit Forgemarks, Hides, Bloodvials, or Fracturing Orb"
+            );
+
+            // 4. Finishing cost AFTER Essence of the Breach: 40x Necrotic Catalyst (Q0 -> Q40)!
+            let fc_after = compute_finishing_cost_for_state(&post, &meta, &pr);
+            assert_eq!(fc_after.quality_currency.as_deref(), Some("Necrotic Catalyst"));
+            assert_eq!(fc_after.missing_quality, 40);
+            assert!(
+                (fc_after.quality_cost_div - 2.0 * fc_before.quality_cost_div).abs() < 1e-9,
+                "Q0->Q40 finishing cost must be exactly 2x Q0->Q20 (40x vs 20x Necrotic Catalyst)"
+            );
+        }
+
+        // 5. Necrotic Catalyst maps cleanly from `minion` tag for Catalysing Exalt on Amulets/Rings.
+        assert_eq!(tags_to_catalyst_mask(&["minion".into()]), CAT_TAG_MINION);
     }
 }
 
