@@ -133,8 +133,9 @@ pub fn select_resumable_tags(
 }
 
 /// Merge newly fetched surface listings/queries with a pre-warm snapshot (`prev`) so that a
-/// mid-warm HTTP 429 NEVER overwrites or wipes previously cached un-fetched strata!
-/// All listings from `prev` whose `source_query` is NOT in `completed_tags` are preserved (deduped by `id`).
+/// mid-warm HTTP 429 NEVER overwrites or wipes previously cached un-fetched strata, while any
+/// query tag that received fresh listings (even from a partial chunk-1 fetch before a 429)
+/// cleanly REPLACES `prev`'s stale listings for that same tag instead of mixing two days' cohorts!
 pub fn merge_surface_with_previous(
     listings: &[SurfaceListing],
     queries_meta: &[SurfaceQueryMeta],
@@ -144,7 +145,11 @@ pub fn merge_surface_with_previous(
     let mut out_listings: Vec<SurfaceListing> =
         Vec::with_capacity(listings.len() + prev.map_or(0, |p| p.listings.len()));
     let mut seen_ids: HashSet<String> = HashSet::with_capacity(listings.len() * 2 + 16);
+    let mut replaced_tags: HashSet<&str> = completed_tags.iter().map(String::as_str).collect();
     for l in listings {
+        if !l.source_query.is_empty() {
+            replaced_tags.insert(l.source_query.as_str());
+        }
         if seen_ids.insert(l.id.clone()) {
             out_listings.push(l.clone());
         }
@@ -154,12 +159,13 @@ pub fn merge_surface_with_previous(
 
     if let Some(old_surf) = prev {
         for old in &old_surf.listings {
-            if !completed_tags.contains(&old.source_query) && seen_ids.insert(old.id.clone()) {
+            if !replaced_tags.contains(old.source_query.as_str()) && seen_ids.insert(old.id.clone())
+            {
                 out_listings.push(old.clone());
             }
         }
         for oq in &old_surf.queries {
-            if !completed_tags.contains(&oq.tag) && seen_q.insert(oq.tag.clone()) {
+            if !replaced_tags.contains(oq.tag.as_str()) && seen_q.insert(oq.tag.clone()) {
                 out_queries.push(oq.clone());
             }
         }
@@ -784,7 +790,10 @@ pub fn warm_slot_surface(
                 total_matches,
                 fetched_count: fetched_here,
                 search_id,
-                fetched_at_epoch_s: q_now,
+                // Mark interrupted partial queries with `fetched_at_epoch_s = 0` so resumable
+                // warming retries them to full `max_fetch` on the next warm instead of skipping
+                // them for 6h as if all chunks had completed.
+                fetched_at_epoch_s: if query_interrupted { 0 } else { q_now },
             });
         }
 

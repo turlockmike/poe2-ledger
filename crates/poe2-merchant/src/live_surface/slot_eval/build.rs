@@ -12,8 +12,8 @@ use super::{
 };
 use crate::live_surface::compute_clean_base_floors_by_base;
 use crate::live_surface::parse::{
-    compute_amulet_suffix_score, compute_body_suffix_score_with_eldra, compute_boots_suffix_score,
-    compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
+    compute_amulet_suffix_score_for_skills, compute_body_suffix_score_with_eldra,
+    compute_boots_suffix_score, compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
     compute_gloves_suffix_score, compute_helmet_suffix_score, compute_str_gloves_suffix_score,
     compute_two_hand_sword_suffix_score,
 };
@@ -88,16 +88,26 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
             l.has_cb_imm,
             l.has_life_as_es || l.has_cbf,
         ),
-        SurfaceSlot::Amulet => l.eff_res_score.max(compute_amulet_suffix_score(
-            0.0,
-            l.ele_res,
-            l.chaos_res,
-            l.int_attr,
-            l.rarity,
-            l.cast_speed,
-            l.crit_score,
-            0.0,
-        )),
+        SurfaceSlot::Amulet => {
+            let pure_minion = l.minion_skills > 0 && l.spell_skills == 0;
+            let raw_eff = if pure_minion {
+                (l.eff_res_score - 2.20 * l.cast_speed - 0.85 * l.crit_score).max(0.0)
+            } else {
+                l.eff_res_score
+            };
+            raw_eff.max(compute_amulet_suffix_score_for_skills(
+                l.minion_skills,
+                l.spell_skills,
+                0.0,
+                l.ele_res,
+                l.chaos_res,
+                l.int_attr,
+                l.rarity,
+                l.cast_speed,
+                l.crit_score,
+                0.0,
+            ))
+        }
         SurfaceSlot::TwoHandSword | SurfaceSlot::Quarterstaff => {
             l.eff_res_score.max(compute_two_hand_sword_suffix_score(
                 l.atk_speed,
@@ -223,9 +233,56 @@ impl LiveSurfaceValuator {
         let mut strata: HashMap<StratumKey, Vec<CompactPoint>> = HashMap::new();
         let mut base_prices: Vec<(f64, f64)> = Vec::new();
 
+        // Defense-in-depth cohort hygiene for already-on-disk surfaces:
+        // 1. If a `source_query` tag has `>= 5` timestamped listings AND legacy `None`-timestamp
+        //    listings (left over from an interrupted partial merge), drop the legacy ghosts.
+        // 2. If `surface.queries` records `fetched_count >= 5` for a tag and total non-corrupted
+        //    listings for that tag exceed `fetched_count`, keep only the leading `fetched_count`
+        //    listings (which `merge_surface_with_previous` places first as the freshest cohort).
+        let mut tag_meta_cap: HashMap<&str, usize> = HashMap::new();
+        for q in &surface.queries {
+            if !q.tag.is_empty() && q.fetched_count >= 5 {
+                tag_meta_cap
+                    .entry(q.tag.as_str())
+                    .and_modify(|c| *c = (*c).max(q.fetched_count))
+                    .or_insert(q.fetched_count);
+            }
+        }
+        let mut tag_ts_counts: HashMap<&str, usize> = HashMap::new();
+        let mut tag_total_counts: HashMap<&str, usize> = HashMap::new();
+        for l in &surface.listings {
+            if l.corrupted || !l.price_div.is_finite() || l.price_div <= 0.0 {
+                continue;
+            }
+            if !l.source_query.is_empty() {
+                *tag_total_counts.entry(l.source_query.as_str()).or_insert(0) += 1;
+                if l.effective_indexed_utc_secs().is_some() {
+                    *tag_ts_counts.entry(l.source_query.as_str()).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut tag_accepted: HashMap<&str, usize> = HashMap::new();
+
         for (idx, l) in surface.listings.iter().enumerate() {
             if l.corrupted || !l.price_div.is_finite() || l.price_div <= 0.0 {
                 continue;
+            }
+            if !l.source_query.is_empty() {
+                let tag = l.source_query.as_str();
+                if tag_ts_counts.get(tag).copied().unwrap_or(0) >= 5
+                    && l.effective_indexed_utc_secs().is_none()
+                {
+                    continue;
+                }
+                if let Some(&cap) = tag_meta_cap.get(tag)
+                    && tag_total_counts.get(tag).copied().unwrap_or(0) > cap
+                {
+                    let seen = tag_accepted.entry(tag).or_insert(0);
+                    if *seen >= cap {
+                        continue;
+                    }
+                    *seen += 1;
+                }
             }
             let Some(slot) = surface_slot else {
                 continue;
@@ -672,6 +729,11 @@ impl LiveSurfaceValuator {
         let mut stratum_min_es: HashMap<StratumKey, f64> = HashMap::new();
         let mut stratum_mf: HashMap<StratumKey, Vec<MultiFeaturePoint>> = HashMap::new();
         let mut stratum_mf_model: HashMap<StratumKey, StratumEmpiricalModel> = HashMap::new();
+        let mut amulet_spirit_es_slope: HashMap<StratumKey, f64> = HashMap::new();
+        let mut amulet_spirit_res_slope: HashMap<StratumKey, f64> = HashMap::new();
+        let mut amulet_spirit_mf_model: HashMap<StratumKey, StratumEmpiricalModel> = HashMap::new();
+        let mut amulet_nospirit_mf_model: HashMap<StratumKey, StratumEmpiricalModel> =
+            HashMap::new();
 
         for (key, pts) in &mut strata {
             pts.sort_by(|a, b| a.proj_es.total_cmp(&b.proj_es));
@@ -760,6 +822,89 @@ impl LiveSurfaceValuator {
                     });
                 }
                 let mf_model = StratumEmpiricalModel::fit(&mf_pts);
+
+                // Bimodal Amulet Skill+Spirit regime separation:
+                // `+3/+4 Skill` Amulet strata combine 0-Spirit (`a_*3`/`a_*4`) and 35+ Spirit
+                // (`a_*3_spirit`/`a_*4_spirit`) listings with a 6x-40x step discontinuity between
+                // regimes. Fitting `es_slope`, `res_slope`, and `StratumEmpiricalModel` across
+                // BOTH regimes jointly inflates `es_slope` onto the `0->35` cliff (crushing 35-38
+                // Spirit amulets below market floor!) and leaks cross-regime sampling differences
+                // into spurious orthogonal betas. When both regimes have `>= 6` listings, fit
+                // clean regime-local slopes & models!
+                if slot == SurfaceSlot::Amulet
+                    && (key.minion_skills > 0
+                        || key.spell_skills > 0
+                        || key.melee_skills > 0
+                        || key.proj_skills > 0)
+                {
+                    let split = pts.partition_point(|p| p.proj_es < 25.0);
+                    let n_lo = split;
+                    let n_hi = pts.len().saturating_sub(split);
+                    if n_lo >= 6 && n_hi >= 6 {
+                        let hi_pts = &pts[split..];
+                        // Within-Spirit slope (`35..52 Spirit`, never the `0->35` step!)
+                        let third = (hi_pts.len() / 3).max(2);
+                        let lo_es: f64 = hi_pts[..third].iter().map(|p| p.proj_es).sum::<f64>()
+                            / (third as f64);
+                        let hi_es: f64 = hi_pts[hi_pts.len() - third..]
+                            .iter()
+                            .map(|p| p.proj_es)
+                            .sum::<f64>()
+                            / (third as f64);
+                        let lo_pw: Vec<(f64, f64)> = hi_pts[..third]
+                            .iter()
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let hi_pw: Vec<(f64, f64)> = hi_pts[hi_pts.len() - third..]
+                            .iter()
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let (_, lo_p) = robust_weighted_quantiles(&lo_pw);
+                        let (_, hi_p) = robust_weighted_quantiles(&hi_pw);
+                        let d_es = (hi_es - lo_es).max(8.0);
+                        let sp_slope = if lo_p > 0.05 && hi_p > lo_p {
+                            ((hi_p / lo_p).ln() / d_es).clamp(0.005, 0.032)
+                        } else {
+                            0.015
+                        };
+                        amulet_spirit_es_slope.insert(*key, sp_slope);
+
+                        // Within-Spirit `eff_res` slope (strictly on `spirit >= 25`, never mixing 0-Spirit!)
+                        let mut hi_by_r: Vec<CompactPoint> = hi_pts.to_vec();
+                        hi_by_r.sort_by(|a, b| a.eff_res.total_cmp(&b.eff_res));
+                        let half = (hi_by_r.len() / 2).max(3);
+                        let lo_r: f64 = hi_by_r[..half].iter().map(|p| p.eff_res).sum::<f64>()
+                            / (half as f64);
+                        let hi_r: f64 = hi_by_r[hi_by_r.len() - half..]
+                            .iter()
+                            .map(|p| p.eff_res)
+                            .sum::<f64>()
+                            / (half as f64);
+                        let lo_rpw: Vec<(f64, f64)> = hi_by_r[..half]
+                            .iter()
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let hi_rpw: Vec<(f64, f64)> = hi_by_r[hi_by_r.len() - half..]
+                            .iter()
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let (_, lo_rp) = robust_weighted_quantiles(&lo_rpw);
+                        let (_, hi_rp) = robust_weighted_quantiles(&hi_rpw);
+                        let d_r = (hi_r - lo_r).max(25.0);
+                        let sp_r_slope = if lo_rp > 0.05 && hi_rp > lo_rp {
+                            ((hi_rp / lo_rp).ln() / d_r).clamp(0.002, 0.012)
+                        } else {
+                            0.004
+                        };
+                        amulet_spirit_res_slope.insert(*key, sp_r_slope);
+
+                        amulet_nospirit_mf_model
+                            .insert(*key, StratumEmpiricalModel::fit(&mf_pts[..split]));
+                        amulet_spirit_mf_model
+                            .insert(*key, StratumEmpiricalModel::fit(&mf_pts[split..]));
+                    }
+                }
+
                 stratum_mf.insert(*key, mf_pts);
                 stratum_mf_model.insert(*key, mf_model);
             }
@@ -1117,6 +1262,10 @@ impl LiveSurfaceValuator {
             stratum_es_slope,
             stratum_res_slope,
             stratum_min_es,
+            amulet_spirit_es_slope,
+            amulet_spirit_res_slope,
+            amulet_spirit_mf_model,
+            amulet_nospirit_mf_model,
         }
     }
 

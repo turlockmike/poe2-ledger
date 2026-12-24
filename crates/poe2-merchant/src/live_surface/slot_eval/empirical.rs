@@ -275,6 +275,14 @@ pub(crate) fn extract_listing_mf(
         }
     };
 
+    let pure_minion_amulet =
+        slot == SurfaceSlot::Amulet && l.minion_skills > 0 && l.spell_skills == 0;
+    let f7_cast = if pure_minion_amulet { 0.0 } else { l.cast_speed };
+    let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
+    let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
+    let f11_spell_eff = if pure_minion_amulet { 0.0 } else { f11_spell_dmg };
+    let f12_extra_eff = if pure_minion_amulet { 0.0 } else { l.extra_ele_dmg };
+
     let _ = eff_res;
     [
         primary as f32,
@@ -284,12 +292,12 @@ pub(crate) fn extract_listing_mf(
         f4_mana_es as f32,
         l.int_attr as f32,
         l.rarity as f32,
-        l.cast_speed as f32,
+        f7_cast as f32,
         l.atk_speed as f32,
-        f9_crit as f32,
-        f10_crit_multi as f32,
-        f11_spell_dmg as f32,
-        l.extra_ele_dmg as f32,
+        f9_crit_eff as f32,
+        f10_crit_m_eff as f32,
+        f11_spell_eff as f32,
+        f12_extra_eff as f32,
         (l.flat_atk_dmg + l.bow_dmg) as f32,
         f14_util as f32,
         f15_special as f32,
@@ -472,6 +480,14 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         }
     };
 
+    let pure_minion_amulet =
+        slot == SurfaceSlot::Amulet && s.minion_skills > 0 && s.spell_skills == 0;
+    let f7_cast = if pure_minion_amulet { 0.0 } else { s.cast_speed };
+    let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
+    let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
+    let f11_spell_eff = if pure_minion_amulet { 0.0 } else { f11_spell_dmg };
+    let f12_extra_eff = if pure_minion_amulet { 0.0 } else { s.extra_ele_dmg };
+
     [
         s.proj_es as f32,
         s.ele_res as f32,
@@ -480,12 +496,12 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         f4_mana_es as f32,
         s.int_attr as f32,
         s.rarity as f32,
-        s.cast_speed as f32,
+        f7_cast as f32,
         s.atk_speed as f32,
-        f9_crit as f32,
-        f10_crit_multi as f32,
-        f11_spell_dmg as f32,
-        s.extra_ele_dmg as f32,
+        f9_crit_eff as f32,
+        f10_crit_m_eff as f32,
+        f11_spell_eff as f32,
+        f12_extra_eff as f32,
         (s.flat_atk_dmg + s.bow_dmg) as f32,
         f14_util as f32,
         f15_special as f32,

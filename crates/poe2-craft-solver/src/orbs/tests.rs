@@ -682,3 +682,199 @@ fn p0_4_p1_3_p1_4_bloodvial_slots_trap_non_attack_and_stop_labels() {
         loop_desc.outcome_summary
     );
 }
+
+#[test]
+fn breach_catalyse_stop_banner_and_free_unveil_exempt_from_min_craft_net() {
+    use crate::state::{
+        FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_MELEE_LVL, FAM_MINION,
+        FAM_PROJ_LVL, FAM_SPELL_LVL, jewellery_catalyst_finish_step,
+    };
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Post-Breach Q0 Amulets (`[FC] +20% to Maximum Quality` + `+3` Skill) MUST emit explicit
+    //    STOP & CATALYSE instruction naming exact Catalyst + quantity + `+4` breakpoint!
+    for &(fam, exp_cat, exp_target) in &[
+        (FAM_MINION, "Necrotic Catalyst", "+4 Minion"),
+        (FAM_SPELL_LVL, "Sibilant Catalyst", "+4 Spell"),
+        (FAM_PROJ_LVL, "Sibilant Catalyst", "+4 Proj"),
+        (FAM_MELEE_LVL, "Reaver Catalyst", "+4 Melee"),
+    ] {
+        let st = CraftState::from_slice(&[
+            pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_FRAC | FLG_CRAFTED),
+            pack_mod(0, FAM_GOOD_SPIRIT, 4, 56, 36, 0),
+            pack_mod(1, fam, 1, 75, 3, 0),
+        ]);
+        let meta_q0 = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            actual_quality: 0,
+            quality: 0,
+            fractured_item: true,
+            ..ItemMeta::default()
+        };
+        let step = jewellery_catalyst_finish_step(&st, &meta_q0)
+            .expect("Q0 Breach +3 Amulet must produce catalyst finish step");
+        assert_eq!(step, (exp_cat, 34, exp_target));
+
+        let desc = describe_orb_move(&st, &Action::stop(), &meta_q0, &pr, None);
+        assert!(
+            desc.label.starts_with("STOP & CATALYSE:")
+                && desc.label.contains("34x")
+                && desc.label.contains(exp_cat)
+                && desc.label.contains(exp_target),
+            "unexpected STOP label for {exp_target}: {}",
+            desc.label
+        );
+        let (short_nm, badge) = crate::parser::short_action_name("STOP", &desc.label);
+        assert_eq!(short_nm, "Catalyse & List");
+        assert_eq!(badge, "CATALYSE");
+
+        // Once catalyzed to Q34%+, STOP reverts cleanly to Sell As-Is (no redundant catalyst step!)
+        let meta_q35 = ItemMeta {
+            actual_quality: 35,
+            quality: 35,
+            ..meta_q0
+        };
+        assert!(
+            jewellery_catalyst_finish_step(&st, &meta_q35).is_none(),
+            "Q35% Breach Amulet must not ask to apply catalysts again"
+        );
+        let desc_q35 = describe_orb_move(&st, &Action::stop(), &meta_q35, &pr, None);
+        assert!(
+            desc_q35.label.starts_with("STOP & SELL AS-IS"),
+            "Q35% STOP label should revert to Sell As-Is, got: {}",
+            desc_q35.label
+        );
+    }
+
+    // 2. Post-Breach Q0 Ring with `[FC] +20% to Maximum Quality` emits Q40% (or Q60% on Breach Ring) Catalyst banner
+    let st_ring_min = CraftState::from_slice(&[
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_FRAC | FLG_CRAFTED),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 75, 7, 0),
+        pack_mod(1, FAM_CRIT_MULTI, 1, 75, 5, 0),
+    ]);
+    let meta_ring = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        actual_quality: 0,
+        quality: 0,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    assert_eq!(
+        jewellery_catalyst_finish_step(&st_ring_min, &meta_ring),
+        Some(("Necrotic Catalyst", 40, "Q40% Minion"))
+    );
+
+    // 3. `SolveReport::apply_min_craft_net_threshold` MUST NEVER suppress a zero-cost positive-EV
+    //    Unveil (`UNVEIL_NO_ECHO` or `UNVEIL_FM`), even when `gain_d < min_craft_net_div`!
+    let mk_report = |top_kind: &str, top_short: &str, cost_d: f64, gain_d: f64| crate::SolveReport {
+        engine: "Test".into(),
+        item: "Viper Locket".into(),
+        item_name: "Viper Locket".into(),
+        base_type: "Gold Amulet".into(),
+        item_class: "Amulets".into(),
+        rarity: "Rare".into(),
+        slot_key: "Amulet".into(),
+        slot_id: SLOT_AMULET,
+        ilvl: 79,
+        quality: 0,
+        sockets: 0,
+        corrupted: false,
+        lock_reason: None,
+        slots: "P3/S3".into(),
+        visual_slots: crate::VisualSlots {
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            max_p: 3,
+            max_s: 3,
+        },
+        chaos_per_div: 23.35,
+        vendor_for_gold: false,
+        projected_es_greater: 0,
+        projected_es_perfect: 0,
+        total_dps: 0.0,
+        phys_dps: 0.0,
+        ele_dps: 0.0,
+        current_value_d: 1.80,
+        current_floor_q30_d: 1.50,
+        current_median_q50_d: 1.80,
+        comp_confidence: crate::gbdt::CompConfidence::High,
+        local_k_comps: 10,
+        knn_median_div: Some(3.0),
+        unk_poe2db_weights: 0,
+        depth: 3,
+        states_evaluated: 50,
+        elapsed_ms: 1.0,
+        warnings: Vec::new(),
+        eval_attribution: Vec::new(),
+        ranked_lines: vec![
+            crate::RankedMove {
+                action: top_short.into(),
+                kind: top_kind.into(),
+                short_name: top_short.into(),
+                badge: "CHOOSE 1/3".into(),
+                cost_d,
+                ev_d: 1.80 + gain_d,
+                floor_ev_d: Some(1.80),
+                gain_d,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "P3".into(),
+                target_mod_text: "Desecrated mod (pick 1 of 3)".into(),
+                target_mode: "unveil".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
+            },
+            crate::RankedMove {
+                action: "STOP & SELL AS-IS".into(),
+                kind: "STOP".into(),
+                short_name: "Sell As-Is".into(),
+                badge: "DONE".into(),
+                cost_d: 0.0,
+                ev_d: 1.80,
+                floor_ev_d: Some(1.50),
+                gain_d: 0.0,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: String::new(),
+                target_mod_text: "Ready to list as-is".into(),
+                target_mode: "none".into(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
+            },
+        ],
+        mdp: None,
+        listed_ask_div: None,
+        listed_ask_label: None,
+        min_net_skipped: None,
+    };
+
+    let mut rep_unveil = mk_report("UNVEIL_NO_ECHO", "Unveil (No Echo)", 0.0, 1.44);
+    assert!(
+        !rep_unveil.apply_min_craft_net_threshold(1.50),
+        "FREE (cost=0) Unveil (No Echo) with +1.44d MUST NOT be suppressed by 1.50d min_craft_net_div!"
+    );
+    assert_eq!(rep_unveil.ranked_lines[0].kind, "UNVEIL_NO_ECHO");
+    assert!(rep_unveil.min_net_skipped.is_none());
+
+    let mut rep_fm = mk_report("UNVEIL_FM", "Reveal Forgemark", 0.0, 0.85);
+    assert!(
+        !rep_fm.apply_min_craft_net_threshold(1.50),
+        "FREE (cost=0) Reveal Forgemark with +0.85d MUST NOT be suppressed by 1.50d min_craft_net_div!"
+    );
+    assert_eq!(rep_fm.ranked_lines[0].kind, "UNVEIL_FM");
+
+    let mut rep_paid = mk_report("ESSENCE_RARE", "Essence of the Breach", 0.15, 1.44);
+    assert!(
+        rep_paid.apply_min_craft_net_threshold(1.50),
+        "Paid craft with +1.44d < 1.50d threshold MUST still be demoted"
+    );
+    assert_eq!(rep_paid.ranked_lines[0].kind, "STOP");
+    assert!(rep_paid.min_net_skipped.is_some());
+}
+

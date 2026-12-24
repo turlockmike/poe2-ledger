@@ -1731,6 +1731,9 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             fmt_val(a.list_fair_div, cpd),
             fmt_val(a.list_fast_div, cpd),
         );
+        if a.verdict_badge == "CATALYSE" && !a.target_mod.is_empty() {
+            let _ = writeln!(out, "  Finish: {}", a.target_mod);
+        }
         if let Some(ref note) = a.min_net_note {
             let _ = writeln!(out, "  Note: {note}");
         }

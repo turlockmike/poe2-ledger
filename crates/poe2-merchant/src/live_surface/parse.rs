@@ -1222,7 +1222,9 @@ pub fn parse_trade2_surface_entry(
             more_spell_dmg,
         )
     } else if is_amulet {
-        compute_amulet_suffix_score(
+        compute_amulet_suffix_score_for_skills(
+            minion_skills,
+            spell_skills,
             pct_max_es,
             ele_res,
             chaos_res,
@@ -1605,6 +1607,7 @@ pub(crate) fn compute_body_suffix_score_with_eldra(
         + if has_life_as_es { 24.0 } else { 0.0 }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(crate) fn compute_amulet_suffix_score(
@@ -1617,13 +1620,46 @@ pub(crate) fn compute_amulet_suffix_score(
     crit_score: f64,
     flat_es: f64,
 ) -> f64 {
+    compute_amulet_suffix_score_for_skills(
+        0,
+        0,
+        pct_max_es,
+        ele_res,
+        chaos_res,
+        int_attr,
+        rarity,
+        cast_speed,
+        crit_score,
+        flat_es,
+    )
+}
+
+/// Skill-aware Amulet suffix/secondary quality score: pure-Minion Amulets (`minion_skills > 0 &&
+/// spell_skills == 0`) do NOT scale with player `Cast Speed` or player `Crit` (mirroring `Focus`).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_amulet_suffix_score_for_skills(
+    minion_skills: u8,
+    spell_skills: u8,
+    pct_max_es: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    rarity: f64,
+    cast_speed: f64,
+    crit_score: f64,
+    flat_es: f64,
+) -> f64 {
+    let pure_minion = minion_skills > 0 && spell_skills == 0;
+    let eff_cast = if pure_minion { 0.0 } else { cast_speed };
+    let eff_crit = if pure_minion { 0.0 } else { crit_score };
     1.45 * pct_max_es
         + ele_res
         + 1.75 * chaos_res
         + int_attr
         + 1.85 * rarity
-        + 2.20 * cast_speed
-        + 0.85 * crit_score
+        + 2.20 * eff_cast
+        + 0.85 * eff_crit
         + 0.75 * flat_es
 }
 

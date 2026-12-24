@@ -340,6 +340,23 @@ fn word_with_poe2_case(low: &str, is_first: bool) -> String {
         "onslaught",
         "unholy",
         "might",
+        "equipped",
+        "body",
+        "helmet",
+        "gloves",
+        "boots",
+        "quiver",
+        "focus",
+        "ring",
+        "amulet",
+        "belt",
+        "weapon",
+        "sceptre",
+        "wand",
+        "staff",
+        "bow",
+        "crossbow",
+        "buckler",
     ];
     if !is_first && LOWER_WORDS.contains(&low) {
         return low.to_string();
@@ -1172,6 +1189,8 @@ fn is_well_of_souls_header_up(up: &str) -> bool {
         || up.contains("ELL OR SOULS")
         || up.contains("WEIL OF SOULS")
         || up.contains("WELL OF SOURS")
+        || up.contains("THE WELL OF S")
+        || up.contains("WELL OF SO")
         || (up.contains("WELL") && up.contains("SOULS"))
 }
 
@@ -1227,22 +1246,37 @@ fn is_external_panel_stop_line(line: &str) -> bool {
         || up.contains("QUICK PRICE")
         || up.contains("EXACT MATCH")
         || up.contains("RESULTS FROM")
-        || up.starts_with("RARITY:")
+}
+
+fn is_item_tooltip_chrome_line(line: &str) -> bool {
+    let up = line.trim().to_ascii_uppercase();
+    up.starts_with("RARITY:")
+        || up.starts_with("ITEM CLASS:")
         || up.starts_with("ITEM LEVEL:")
+        || up.starts_with("REQUIRES:")
         || up.starts_with("REQUIRES LEVEL:")
         || up.starts_with("RUNE SOCKETS:")
 }
 
-/// Geometry-aware Well of Souls / Reforging Bench OCR parser using WinRT line bounding boxes.
-///
-/// Cleanly separates the 3 centered horizontal choice boxes via vertical y-band clustering,
-/// filters out off-center chat bleed and side overlays (such as PoE Overlay II), joins 2-line
-/// hybrid mods with `\n`, and joins 2-line wrapped sentence continuations with a single space.
-pub fn parse_well_of_souls_ocr_positioned(
+/// Detected Well of Souls / Reforging Bench choices together with crop-relative modal geometry
+/// so the HUD can anchor cleanly right beside the actual on-screen modal (whether Inventory is
+/// open on the right or closed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectedUnveilModal {
+    pub choices: Vec<String>,
+    pub modal_center_x: f32,
+    pub modal_right_x: f32,
+    pub modal_top_y: f32,
+    pub choice_y_centers: Vec<f32>,
+}
+
+/// Geometry-aware Well of Souls / Reforging Bench OCR parser returning both the extracted choices
+/// and the crop-relative modal coordinates (`modal_center_x`, `modal_right_x`, `choice_y_centers`).
+pub fn parse_well_of_souls_ocr_positioned_with_layout(
     lines: &[OcrTextLine],
     img_w: f32,
     img_h: f32,
-) -> Option<Vec<String>> {
+) -> Option<DetectedUnveilModal> {
     if lines.len() < 2 {
         return None;
     }
@@ -1251,7 +1285,11 @@ pub fn parse_well_of_souls_ocr_positioned(
     // ignoring small side-panel text like PoE Overlay II's "WEIL Of Sours").
     let header_line = lines
         .iter()
-        .filter(|l| is_reveal_header_line(&l.text) && !is_external_panel_stop_line(&l.text))
+        .filter(|l| {
+            is_reveal_header_line(&l.text)
+                && !is_external_panel_stop_line(&l.text)
+                && !is_item_tooltip_chrome_line(&l.text)
+        })
         .min_by(|a, b| a.y.total_cmp(&b.y));
 
     let confirm_line = lines
@@ -1260,23 +1298,25 @@ pub fn parse_well_of_souls_ocr_positioned(
         .max_by(|a, b| a.y.total_cmp(&b.y));
 
     // Reject obvious non-modal screens if neither header nor CONFIRM is present AND tooltip lines exist.
-    let has_tooltip_chrome = lines.iter().any(|l| {
-        let up = l.text.to_ascii_uppercase();
-        up.starts_with("ITEM CLASS:") || up.starts_with("ITEM LEVEL:") || up.starts_with("RARITY:")
-    });
+    let has_tooltip_chrome = lines.iter().any(|l| is_item_tooltip_chrome_line(&l.text));
     if header_line.is_none() && confirm_line.is_none() && has_tooltip_chrome {
         return None;
     }
 
     // Determine modal horizontal center (`modal_x`) from CONFIRM / header (or image center).
+    // Note: when hovering an item in the Well of Souls, the in-game tooltip can partially overlap
+    // the right side of "THE WELL OF SOULS" (clipping it to "THE WELL OF SO"), whereas the bottom
+    // `CONFIRM` button is unobstructed and always dead-center on the modal.
     let modal_x = match (header_line, confirm_line) {
         (Some(h), Some(c)) => {
             let hx = h.x + h.w * 0.5;
             let cx = c.x + c.w * 0.5;
-            if (hx - cx).abs() <= (img_w * 0.18).max(120.0) {
+            let h_up = h.text.to_ascii_uppercase();
+            let header_looks_complete =
+                h_up.contains("SOULS") || h_up.contains("SOURS") || is_reforging_header_up(&h_up);
+            if header_looks_complete && (hx - cx).abs() <= 45.0 {
                 (hx + cx) * 0.5
             } else {
-                // Prefer CONFIRM center (header OCR can drop leading letters like "ELL OF SOULS")
                 cx
             }
         }
@@ -1298,7 +1338,14 @@ pub fn parse_well_of_souls_ocr_positioned(
         (None, None) => img_w * 0.5,
     };
 
-    let max_x_dev = (img_w * 0.14).max(90.0);
+    // Scale horizontal center-alignment tolerance by vertical resolution (NOT raw wide crop width!)
+    // so wide captures that cover both left-of-inventory and centered modals still strictly exclude
+    // adjacent in-game item tooltips or side overlays.
+    let max_x_dev = if img_h > 0.0 {
+        (img_h * 0.14).clamp(85.0, 145.0)
+    } else {
+        (img_w * 0.14).clamp(85.0, 145.0)
+    };
     let y_min = header_line
         .map(|h| h.y + h.h + h.h.max(10.0) * 0.5)
         .unwrap_or(0.0);
@@ -1310,7 +1357,11 @@ pub fn parse_well_of_souls_ocr_positioned(
         .iter()
         .filter(|l| {
             let t = l.text.trim();
-            if t.len() < 3 || is_modal_chrome_line(t) || is_external_panel_stop_line(t) {
+            if t.len() < 3
+                || is_modal_chrome_line(t)
+                || is_external_panel_stop_line(t)
+                || is_item_tooltip_chrome_line(t)
+            {
                 return false;
             }
             let cx = l.x + l.w * 0.5;
@@ -1355,13 +1406,17 @@ pub fn parse_well_of_souls_ocr_positioned(
     }
 
     // Keep only clusters that look like PoE2 mod choices (drops stray item/UI specks)
-    let mut mod_clusters: Vec<(f32, f32, String)> = Vec::new();
+    let mut mod_clusters: Vec<(f32, f32, f32, String)> = Vec::new();
     for cl in clusters {
         let joined = join_cluster_lines(&cl.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
         if looks_like_poe2_mod_choice(&joined) {
             let y0 = cl.first().map(|l| l.y).unwrap_or(0.0);
             let y1 = cl.last().map(|l| l.y + l.h).unwrap_or(y0);
-            mod_clusters.push((y0, y1, joined));
+            let max_r = cl
+                .iter()
+                .map(|l| l.x + l.w)
+                .fold(modal_x, f32::max);
+            mod_clusters.push((y0, y1, max_r, joined));
         }
     }
 
@@ -1378,17 +1433,53 @@ pub fn parse_well_of_souls_ocr_positioned(
         }
     }
 
-    // If > 3 clusters slipped through (e.g. text above the choice panel), keep the bottom 3 right above CONFIRM.
+    // If > 3 clusters slipped through (e.g. tooltip lines above the choice panel), keep the bottom 3 right above CONFIRM.
     if mod_clusters.len() > 3 {
         let drop_n = mod_clusters.len() - 3;
         mod_clusters.drain(0..drop_n);
     }
 
     if mod_clusters.len() >= 2 {
-        Some(mod_clusters.into_iter().map(|(_, _, s)| s).collect())
+        let first_y = mod_clusters.first().map(|c| c.0).unwrap_or(0.0);
+        let last_y = mod_clusters.last().map(|c| c.1).unwrap_or(first_y);
+        let box_span_y = (last_y - first_y).max(120.0);
+        let max_text_right = mod_clusters
+            .iter()
+            .map(|c| c.2)
+            .fold(modal_x, f32::max);
+        // The Well of Souls outer ornate box border extends symmetrically ~1.05x the 3-choice
+        // vertical span around `modal_x` (e.g. ~375px half-width at 1440p).
+        let est_half_w = (box_span_y * 1.12).clamp(240.0, 410.0);
+        let modal_right_x = (modal_x + est_half_w).max(max_text_right + 36.0);
+        let modal_top_y = header_line.map(|h| h.y).unwrap_or((first_y - 60.0).max(0.0));
+        let choice_y_centers: Vec<f32> = mod_clusters
+            .iter()
+            .map(|(y0, y1, _, _)| (y0 + y1) * 0.5)
+            .collect();
+        let choices: Vec<String> = mod_clusters.into_iter().map(|(_, _, _, s)| s).collect();
+        Some(DetectedUnveilModal {
+            choices,
+            modal_center_x: modal_x,
+            modal_right_x,
+            modal_top_y,
+            choice_y_centers,
+        })
     } else {
         None
     }
+}
+
+/// Geometry-aware Well of Souls / Reforging Bench OCR parser using WinRT line bounding boxes.
+///
+/// Cleanly separates the 3 centered horizontal choice boxes via vertical y-band clustering,
+/// filters out off-center chat bleed and side overlays (such as PoE Overlay II), joins 2-line
+/// hybrid mods with `\n`, and joins 2-line wrapped sentence continuations with a single space.
+pub fn parse_well_of_souls_ocr_positioned(
+    lines: &[OcrTextLine],
+    img_w: f32,
+    img_h: f32,
+) -> Option<Vec<String>> {
+    parse_well_of_souls_ocr_positioned_with_layout(lines, img_w, img_h).map(|m| m.choices)
 }
 
 /// Join 1–3 OCR lines that belong to the SAME horizontal Well of Souls / Reforging choice box.
@@ -1488,6 +1579,13 @@ fn prev_ends_incomplete_sentence(prev: &str) -> bool {
             | "per"
             | "or"
             | "and"
+            | "body"
+            | "equipped"
+            | "global"
+            | "energy"
+            | "evasion"
+            | "maximum"
+            | "minimum"
     )
 }
 
@@ -1507,10 +1605,7 @@ pub fn parse_well_of_souls_ocr(lines: &[String]) -> Option<Vec<String>> {
                     .any(|x| x.to_ascii_uppercase().contains("DESECRAT")))
     });
     let has_confirm = lines.iter().any(|l| is_reveal_confirm_footer(l));
-    let has_tooltip_chrome = lines.iter().any(|l| {
-        let up = l.to_ascii_uppercase();
-        up.starts_with("ITEM CLASS:") || up.starts_with("ITEM LEVEL:") || up.starts_with("RARITY:")
-    });
+    let has_tooltip_chrome = lines.iter().any(|l| is_item_tooltip_chrome_line(l));
 
     if !has_header && (!has_confirm || has_tooltip_chrome) {
         return None;
@@ -1544,11 +1639,19 @@ pub fn parse_well_of_souls_ocr(lines: &[String]) -> Option<Vec<String>> {
         if is_external_panel_stop_line(t) {
             break;
         }
+        // An in-game item tooltip beside the Well of Souls item slot appears ABOVE the 3 choice
+        // boxes in reading order; skip tooltip chrome lines rather than aborting before the boxes.
+        if is_item_tooltip_chrome_line(t) {
+            if grouped.len() >= 2 {
+                break;
+            }
+            continue;
+        }
         if is_modal_chrome_line(t) {
             continue;
         }
 
-        // Wrapped sentence continuation line (e.g. "AN ENDURANCE CHARGE RECENTLY", "RECENTLY")
+        // Wrapped sentence continuation line (e.g. "AN ENDURANCE CHARGE RECENTLY", "ARMOUR", "RECENTLY")
         if !looks_like_poe2_mod_line(t) {
             if let Some(prev) = grouped.last_mut()
                 && is_wrapped_continuation_line(prev, t)
@@ -1572,7 +1675,8 @@ pub fn parse_well_of_souls_ocr(lines: &[String]) -> Option<Vec<String>> {
     }
 
     if grouped.len() > 3 {
-        grouped.truncate(3);
+        let drop_n = grouped.len() - 3;
+        grouped.drain(0..drop_n);
     }
     if grouped.len() >= 2 {
         Some(grouped)
@@ -1602,6 +1706,14 @@ fn is_wrapped_continuation_line(prev: &str, next: &str) -> bool {
     matches!(
         nl.as_str(),
         "recently"
+            | "armour"
+            | "shield"
+            | "rating"
+            | "damage"
+            | "skills"
+            | "threshold"
+            | "resistance"
+            | "resistances"
             | "on kill"
             | "on hit"
             | "while moving"
@@ -1722,10 +1834,15 @@ fn is_hybrid_companion_line(prev: &str, next: &str) -> bool {
     let flat_ar_ev = p.contains("to armour") && n.contains("to evasion rating");
     let flat_ar_es = p.contains("to armour") && n.contains("to maximum energy shield");
 
-    // Percent defence + Life / Mana / Stun / Flat defence hybrids
-    let p_pct_def = p.contains("increased energy shield")
-        || p.contains("increased armour")
-        || p.contains("increased evasion");
+    // Percent local defence + Life / Mana / Stun / Flat defence hybrids (never merge global
+    // Amulet mods like "increased Energy Shield from Equipped Body Armour" or "increased maximum
+    // Energy Shield" with an adjacent standalone Life/Mana choice box!).
+    let p_pct_def = !p.contains("from equipped")
+        && !p.contains("increased maximum")
+        && !p.contains("global")
+        && (p.contains("increased energy shield")
+            || p.contains("increased armour")
+            || p.contains("increased evasion"));
     let n_def_companion = n.contains("to maximum life")
         || n.contains("to maximum mana")
         || n.contains("stun threshold")
@@ -2358,5 +2475,128 @@ Bloodmarked by Eldra
             "+1 to Level of all Minion Skills".to_string(),
         ];
         assert!(parse_well_of_souls_ocr(&non_altar).is_none());
+    }
+
+    #[test]
+    fn viper_locket_left_shifted_modal_with_tooltip_and_equipped_body_armour_es() {
+        // Exact Ctrl+Alt+C paste of a veiled Breach Amulet ("Viper Locket") at the Well of Souls
+        let viper_locket = "\
+Item Class: Amulets
+Rarity: Rare
+Viper Locket
+Gold Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+19(12-20)% increased Rarity of Items found
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Scholar's\" (Tier: 4) — Damage, Caster }
+23(24-28)% increased Spell Damage
+{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }
++27(26-30)% to Lightning Resistance
+{ Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion, Gem }
++3 to Level of all Minion Skills
+{ Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }
++22(21-24) to Dexterity
+{ Prefix Modifier \"Veiled\" }
+Desecrated Prefix
+--------
+Fractured Item";
+
+        assert!(
+            has_unrevealed_veil(viper_locket),
+            "Ctrl+Alt+C veiled amulet must trigger auto-unveil detection"
+        );
+
+        // Simulate a 1741x1210 crop from 2560x1440 with Inventory open on the right:
+        // - Well of Souls modal sits left-of-center (modal_x = 640 inside the crop)
+        // - Header right side is clipped to "THE WELL OF SO" by an overlapping tooltip/card
+        // - Full in-game item tooltip sits at the top-right (x = 920..1460, y = 40..340)
+        let positioned = vec![
+            ocr_line("THE WELL OF SO", 510.0, 120.0, 220.0, 26.0),
+            // Open in-game item tooltip to the right of the item slot (must NOT break parsing!)
+            ocr_line("VIPER LOCKET", 960.0, 80.0, 180.0, 20.0),
+            ocr_line("GOLD AMULET", 960.0, 108.0, 170.0, 18.0),
+            ocr_line("ITEM LEVEL: 79", 960.0, 140.0, 150.0, 18.0),
+            ocr_line("REQUIRES: LEVEL 60", 960.0, 165.0, 180.0, 18.0),
+            ocr_line("23% INCREASED SPELL DAMAGE", 960.0, 210.0, 290.0, 18.0),
+            ocr_line("+3 TO LEVEL OF ALL MINION SKILLS", 960.0, 236.0, 320.0, 18.0),
+            ocr_line("+27% TO LIGHTNING RESISTANCE", 960.0, 262.0, 280.0, 18.0),
+            // Centered Well of Souls choice boxes (modal_x = 640)
+            ocr_line("+131 TO MAXIMUM LIFE", 510.0, 520.0, 260.0, 24.0),
+            ocr_line(
+                "40% INCREASED ENERGY SHIELD FROM EQUIPPED BODY",
+                360.0,
+                620.0,
+                560.0,
+                24.0,
+            ),
+            ocr_line("ARMOUR", 590.0, 650.0, 100.0, 24.0),
+            ocr_line("+54 TO MAXIMUM MANA", 508.0, 745.0, 264.0, 24.0),
+            ocr_line("CONFIRM", 575.0, 840.0, 130.0, 20.0),
+        ];
+
+        let layout = parse_well_of_souls_ocr_positioned_with_layout(&positioned, 1741.0, 1210.0)
+            .expect("left-shifted 1440p modal with open tooltip must parse cleanly");
+        assert_eq!(layout.choices.len(), 3, "got: {:?}", layout.choices);
+        assert_eq!(layout.choices[0], "+131 TO MAXIMUM LIFE");
+        assert_eq!(
+            layout.choices[1],
+            "40% INCREASED ENERGY SHIELD FROM EQUIPPED BODY ARMOUR"
+        );
+        assert_eq!(layout.choices[2], "+54 TO MAXIMUM MANA");
+        assert!(
+            (layout.modal_center_x - 640.0).abs() < 10.0,
+            "modal center must track CONFIRM (640), got {}",
+            layout.modal_center_x
+        );
+        assert_eq!(layout.choice_y_centers.len(), 3);
+        assert!(layout.modal_right_x > 920.0);
+
+        // Plain-text fallback must also survive tooltip chrome lines AND wrap "ARMOUR" cleanly!
+        let plain: Vec<String> = vec![
+            "THE WELL OF SO".into(),
+            "ITEM LEVEL: 79".into(),
+            "REQUIRES: LEVEL 60".into(),
+            "+131 TO MAXIMUM LIFE".into(),
+            "40% INCREASED ENERGY SHIELD FROM EQUIPPED BODY".into(),
+            "ARMOUR".into(),
+            "+54 TO MAXIMUM MANA".into(),
+            "CONFIRM".into(),
+        ];
+        assert_eq!(
+            parse_well_of_souls_ocr(&plain).expect("plain fallback must parse"),
+            layout.choices
+        );
+
+        // Verify exact casing + parser classification of "40% increased Energy Shield from Equipped Body Armour"
+        assert_eq!(
+            normalize_ocr_mod_display(&layout.choices[1]),
+            "40% increased Energy Shield from Equipped Body Armour"
+        );
+
+        let db = load_test_poe2db();
+        let stripped = strip_veiled_placeholder(viper_locket);
+        let with_body_es = append_unveil_choice(
+            &stripped,
+            "40% increased Energy Shield from Equipped Body Armour",
+            "prefix",
+            false,
+        );
+        let parsed = parse_poe2_item(&with_body_es, &db).expect("parse candidate amulet");
+        let (st, _meta) = state_from_parsed(&parsed);
+        let pct_es_val = (0..st.len as usize)
+            .find(|&i| crate::state::mod_fam(st.mods[i]) == crate::state::FAM_PCT_ES)
+            .map(|i| crate::state::mod_val(st.mods[i]))
+            .unwrap_or(0);
+        assert!(
+            pct_es_val >= 20,
+            "40% increased Energy Shield from Equipped Body Armour MUST classify as FAM_PCT_ES (got {pct_es_val}, NOT FAM_DEAD_P)"
+        );
     }
 }

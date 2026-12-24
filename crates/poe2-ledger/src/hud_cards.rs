@@ -326,10 +326,14 @@ pub(crate) fn build_craft_solver_hud_card_with_meta(
     let val_str = fmt_hud_craft_val(report.current_value_d, cpd);
     let q30_str = fmt_hud_craft_val(report.current_floor_q30_d, cpd);
 
+    let is_catalyse_stop =
+        is_stop && top.is_some_and(|m| m.action.starts_with("STOP & CATALYSE:"));
     let slot_hdr = if let Some(ref reason) = lock_reason {
         format!("{} · {reason} · LOCKED", report.slot_key)
     } else if is_stop && report.vendor_for_gold {
         format!("{} · VENDOR", report.slot_key)
+    } else if is_catalyse_stop {
+        format!("{} · CATALYSE & LIST", report.slot_key)
     } else if is_stop {
         format!("{} · SELL AS-IS", report.slot_key)
     } else {
@@ -390,6 +394,11 @@ pub(crate) fn build_craft_solver_hud_card_with_meta(
     } else {
         let h = if let Some(ref skip) = report.min_net_skipped {
             format!("LIST: SELL AS-IS · {val_str} ({})", skip.hud_note)
+        } else if is_catalyse_stop
+            && let Some(m) = top
+            && !m.target_mod_text.is_empty()
+        {
+            format!("FINISH: {} · {val_str}", m.target_mod_text)
         } else {
             format!("LIST: SELL AS-IS · {val_str} (q30 {q30_str})")
         };
@@ -464,6 +473,12 @@ pub(crate) fn build_craft_solver_hud_card_with_meta(
                 if !slots_1b.is_empty() {
                     return Some(format!("{slots_1b} · Locks Fractured"));
                 }
+            }
+            if m.kind == "STOP"
+                && m.action.starts_with("STOP & CATALYSE:")
+                && !m.target_mod_text.is_empty()
+            {
+                return Some(m.target_mod_text.clone());
             }
             if matches!(m.kind.as_str(), "CATALYSE_P" | "CATALYSE_S")
                 && let Some(cat_full) =
@@ -897,27 +912,37 @@ pub(crate) fn abbreviate_hud_mod_text(raw: &str) -> String {
     s.chars().take(28).collect()
 }
 
-/// Compute the fast center modal crop rectangle where PoE2 renders the Well of Souls / Reforging
-/// Bench reveal modal (`<= 960x960`, strictly under the 980x980 vision budget).
-fn center_unveil_crop_box(client: poe2_core::models::PixelBox) -> poe2_core::models::PixelBox {
-    let min_w = 480.min(client.width).max(1);
-    let min_h = 480.min(client.height).max(1);
-    let max_w = 960.min(client.width).max(min_w);
-    let max_h = 960.min(client.height).max(min_h);
-    let crop_w = ((client.width as f64 * 0.48).round() as i32).clamp(min_w, max_w);
-    let crop_h = ((client.height as f64 * 0.75).round() as i32).clamp(min_h, max_h);
-    let x = client.x + (client.width - crop_w) / 2;
-    let y = client.y + (((client.height - crop_h) as f64) * 0.48).round() as i32;
+/// Compute the playfield-aware capture rectangle covering BOTH possible PoE2 Well of Souls /
+/// Reforging Bench modal positions:
+/// - Left-center (`x ≈ 35%` of the 16:9 playfield) when the Inventory panel is open on the right.
+/// - Dead-center (`x = 50%` of the 16:9 playfield) when Inventory is closed.
+///
+/// Works identically across 1080p, 1440p, 4K, and ultrawide (21:9 / 32:9) monitors via `GameView`
+/// (`crop_left`). Runs strictly on manual `Ctrl+C` (veiled items only) or `F8`.
+pub(crate) fn center_unveil_crop_box(
+    client: poe2_core::models::PixelBox,
+) -> poe2_core::models::PixelBox {
+    let view = poe2_core::models::GameView::new(client.width, client.height);
+    let pf_x = client.x + view.crop_left;
+    let pf_w = (client.width - view.crop_left * 2).max(1);
+    let pf_h = client.height.max(1);
+
+    let x0 = (pf_x + ((pf_w as f64) * 0.10).round() as i32).max(client.x);
+    let x1 = (pf_x + ((pf_w as f64) * 0.78).round() as i32).min(client.x + client.width);
+    let y0 = (client.y + ((pf_h as f64) * 0.06).round() as i32).max(client.y);
+    let y1 = (client.y + ((pf_h as f64) * 0.90).round() as i32).min(client.y + client.height);
+
     poe2_core::models::PixelBox {
-        x,
-        y,
-        width: crop_w,
-        height: crop_h,
+        x: x0,
+        y: y0,
+        width: (x1 - x0).max(1),
+        height: (y1 - y0).max(1),
     }
 }
 
-/// Capture ONLY the fast center modal crop (`<= 960x960`), run positioned WinRT OCR, and build a
-/// top-to-bottom ordered [`HudUnveilCard`]. Invoked strictly on manual `Ctrl+C` (veiled items) or `F8`.
+/// Capture the Well of Souls / Reforging Bench modal region (cleanly excluding our HUD via
+/// `WDA_EXCLUDEFROMCAPTURE`), run positioned WinRT OCR, and build a top-to-bottom ordered
+/// [`HudUnveilCard`]. Invoked strictly on manual `Ctrl+C` (veiled items) or `F8`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn capture_and_build_unveil_card(
     client_box: poe2_core::models::PixelBox,
@@ -946,7 +971,7 @@ pub(crate) fn capture_and_build_unveil_card(
         && let Some(h) = hud
     {
         h.set_capture_visible(false);
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(30));
     }
     let captured = capturer.capture(crop_box);
     if hud_visible
@@ -957,12 +982,15 @@ pub(crate) fn capture_and_build_unveil_card(
     let frame = match captured {
         Ok(f) => f,
         Err(e) => {
-            tracing::warn!(error = %e, "unveil center-crop capture failed");
+            tracing::warn!(error = %e, crop = ?crop_box, "unveil modal capture failed");
             return None;
         }
     };
+    let offset_x = crop_box.x - client_box.x;
+    let offset_y = crop_box.y - client_box.y;
     scan_frame_and_build_unveil_card(
         frame,
+        (offset_x, offset_y),
         item_text,
         ocr,
         state_dir,
@@ -976,12 +1004,13 @@ pub(crate) fn capture_and_build_unveil_card(
     )
 }
 
-/// Run positioned WinRT OCR on a captured center modal frame, extract the 2–3 unveil/forgemark
-/// choices, evaluate them through the active valuator (LiveSurface / GBDT) + `poe2db` tier lookup +
+/// Run positioned WinRT OCR on a captured modal frame, extract the 2–3 unveil/forgemark choices,
+/// evaluate them through the active valuator (LiveSurface / GBDT) + `poe2db` tier lookup +
 /// exact best-of-3 Echoes reroll EV, and build a top-to-bottom ordered [`HudUnveilCard`].
 #[allow(clippy::too_many_arguments)]
-fn scan_frame_and_build_unveil_card(
+pub(crate) fn scan_frame_and_build_unveil_card(
     frame: &poe2_cv::ImageBgr,
+    crop_offset: (i32, i32),
     item_text: &str,
     ocr: &WinRtOcr,
     state_dir: &Path,
@@ -999,7 +1028,13 @@ fn scan_frame_and_build_unveil_card(
     >,
     t0: Instant,
 ) -> Option<poe2_core::models::HudUnveilCard> {
-    let raw_lines = ocr.recognize_positioned_lines(frame).ok()?;
+    let raw_lines = match ocr.recognize_positioned_lines(frame) {
+        Ok(lines) => lines,
+        Err(e) => {
+            tracing::warn!(error = %e, "unveil WinRT OCR failed");
+            return None;
+        }
+    };
     let positioned: Vec<poe2_craft_solver::OcrTextLine> = raw_lines
         .iter()
         .map(|l| poe2_craft_solver::OcrTextLine {
@@ -1012,12 +1047,30 @@ fn scan_frame_and_build_unveil_card(
         .collect();
     let plain: Vec<String> = raw_lines.into_iter().map(|l| l.text).collect();
 
-    let choices = poe2_craft_solver::parse_well_of_souls_ocr_positioned(
-        &positioned,
-        frame.width as f32,
-        frame.height as f32,
-    )
-    .or_else(|| poe2_craft_solver::parse_well_of_souls_ocr(&plain))?;
+    let (choices, modal_right_x, choice_y_centers) =
+        if let Some(layout) = poe2_craft_solver::unveil::parse_well_of_souls_ocr_positioned_with_layout(
+            &positioned,
+            frame.width as f32,
+            frame.height as f32,
+        ) {
+            let rx = crop_offset.0 + layout.modal_right_x.round() as i32;
+            let ys = layout
+                .choice_y_centers
+                .into_iter()
+                .map(|y| crop_offset.1 + y.round() as i32)
+                .collect();
+            (layout.choices, Some(rx), ys)
+        } else if let Some(fallback_choices) = poe2_craft_solver::parse_well_of_souls_ocr(&plain) {
+            (fallback_choices, None, Vec::new())
+        } else {
+            tracing::debug!(
+                ocr_lines = plain.len(),
+                frame_w = frame.width,
+                frame_h = frame.height,
+                "unveil OCR did not detect Well of Souls / Reforging modal choices"
+            );
+            return None;
+        };
 
     let detected_modal = poe2_craft_solver::detect_reveal_modal_kind(&plain);
     let gbdt = load_gbdt_bank_cached(state_dir, data_dir, league, gbdt_bank_cache);
@@ -1045,15 +1098,20 @@ fn scan_frame_and_build_unveil_card(
                 }
             });
 
-    let mut urep = poe2_craft_solver::rank_unveil_choices_with_valuator(
+    let mut urep = match poe2_craft_solver::rank_unveil_choices_with_valuator(
         item_text,
         &choices,
         gbdt,
         surface_val,
         db_ref,
         &sprices,
-    )
-    .ok()?;
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, choices = ?choices, "unveil choice ranking failed");
+            return None;
+        }
+    };
 
     // Keep HUD rows in exact top-to-bottom on-screen box order (#1, #2, #3 matching in-game boxes!)
     urep.choices.sort_by_key(|c| c.index);
@@ -1107,6 +1165,8 @@ fn scan_frame_and_build_unveil_card(
         verdict_banner: urep.verdict_banner,
         choices: hud_choices,
         elapsed_ms: t0.elapsed().as_millis() as u64,
+        modal_right_x,
+        choice_y_centers,
     })
 }
 
@@ -2036,5 +2096,34 @@ mod tests {
             abbreviate_hud_mod_text("Minions have +19% to all Elemental Resistances"),
             "Minions +19% All Ele Res"
         );
+    }
+
+    #[test]
+    fn unveil_crop_box_covers_both_left_of_inventory_and_centered_modals() {
+        // 1440p (2560x1440): must cover BOTH left-of-inventory Well of Souls (x ~ 500..1320)
+        // AND dead-center Well of Souls (x ~ 880..1680), plus header (y ~ 140) through CONFIRM (y ~ 1150).
+        let b1440 = center_unveil_crop_box(poe2_core::models::PixelBox::new(0, 0, 2560, 1440));
+        assert!(b1440.x <= 320, "must cover left edge of left-shifted modal: {b1440:?}");
+        assert!(
+            b1440.x + b1440.width >= 1850,
+            "must cover right edge of centered modal: {b1440:?}"
+        );
+        assert!(b1440.y <= 120, "must cover top header at 1440p: {b1440:?}");
+        assert!(
+            b1440.y + b1440.height >= 1250,
+            "must cover bottom CONFIRM button at 1440p: {b1440:?}"
+        );
+
+        // 1080p (1920x1080)
+        let b1080 = center_unveil_crop_box(poe2_core::models::PixelBox::new(0, 0, 1920, 1080));
+        assert!(b1080.x <= 220 && b1080.x + b1080.width >= 1450);
+        assert!(b1080.y <= 90 && b1080.y + b1080.height >= 940);
+
+        // Ultrawide 21:9 (3440x1440, native active playfield) and 32:9 (5120x1440, pillarboxed at 2.4*h)
+        let buw21 = center_unveil_crop_box(poe2_core::models::PixelBox::new(0, 0, 3440, 1440));
+        assert!(buw21.x <= 400 && buw21.x + buw21.width >= 2600, "21:9 crop: {buw21:?}");
+        let buw32 = center_unveil_crop_box(poe2_core::models::PixelBox::new(0, 0, 5120, 1440));
+        assert!(buw32.x >= 832 && buw32.x <= 1250, "32:9 pillarbox crop_left respected: {buw32:?}");
+        assert!(buw32.x + buw32.width >= 3400 && buw32.x + buw32.width <= 4288);
     }
 }

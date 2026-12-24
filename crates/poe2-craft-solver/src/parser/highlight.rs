@@ -105,7 +105,13 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
     let low = raw_label.to_ascii_lowercase();
     let is_perfect = low.contains("perfect");
     match k.as_str() {
-        "STOP" => ("Sell As-Is".into(), "DONE".into()),
+        "STOP" => {
+            if low.starts_with("stop & catalyse:") {
+                ("Catalyse & List".into(), "CATALYSE".into())
+            } else {
+                ("Sell As-Is".into(), "DONE".into())
+            }
+        }
         "PE_BATTLE" => ("Perfect Essence of Battle".into(), "+2/+3 ATTACK".into()),
         "PE_SORCERY" => ("Perfect Essence of Sorcery".into(), "+2/+3 SPELL".into()),
         "SOV_ALLOY" => ("Sovereign Alloy".into(), "ALLOY".into()),
@@ -1107,7 +1113,9 @@ pub fn build_visual_plan(
                 } else {
                     t_mode = "none".to_string();
                     let uses_iron = ln.action.contains("Greater Iron");
-                    t_txt = if ln.ev_d < 0.85 {
+                    t_txt = if let Some(cat_step) = ln.action.strip_prefix("STOP & CATALYSE: ") {
+                        cat_step.replace("(->", "->").replace("),", ",")
+                    } else if ln.ev_d < 0.85 {
                         if uses_iron {
                             format!("List ~{val_c:.0}c (Q20 + cheap Greater Iron <1c)")
                         } else {

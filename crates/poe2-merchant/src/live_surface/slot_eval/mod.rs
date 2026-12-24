@@ -581,6 +581,10 @@ pub struct LiveSurfaceValuator {
     stratum_es_slope: HashMap<StratumKey, f64>,
     stratum_res_slope: HashMap<StratumKey, f64>,
     stratum_min_es: HashMap<StratumKey, f64>,
+    amulet_spirit_es_slope: HashMap<StratumKey, f64>,
+    amulet_spirit_res_slope: HashMap<StratumKey, f64>,
+    amulet_spirit_mf_model: HashMap<StratumKey, StratumEmpiricalModel>,
+    amulet_nospirit_mf_model: HashMap<StratumKey, StratumEmpiricalModel>,
 }
 
 impl LiveSurfaceValuator {
@@ -849,12 +853,23 @@ impl LiveSurfaceValuator {
         let slice_max_es = slice.last().map(|p| p.proj_es).unwrap_or(query_es);
 
         // Empirical multi-feature lookup (stack-only, O(1) slice, zero heap allocs).
+        let mf_model_opt = if slot == SurfaceSlot::Amulet {
+            if query_es >= 25.0 {
+                self.amulet_spirit_mf_model
+                    .get(&key)
+                    .or_else(|| self.stratum_mf_model.get(&key))
+            } else {
+                self.amulet_nospirit_mf_model
+                    .get(&key)
+                    .or_else(|| self.stratum_mf_model.get(&key))
+            }
+        } else {
+            self.stratum_mf_model.get(&key)
+        };
         let mf_ctx = if spec.uses_multi_feature {
-            if let (Some(q), Some(model), Some(mf_all)) = (
-                query_mf,
-                self.stratum_mf_model.get(&key),
-                self.stratum_mf.get(&key),
-            ) {
+            if let (Some(q), Some(model), Some(mf_all)) =
+                (query_mf, mf_model_opt, self.stratum_mf.get(&key))
+            {
                 if model.n_samples >= 8
                     && (model.active_mask & !1u16) != 0
                     && mf_all.len() == pts.len()
@@ -991,11 +1006,25 @@ impl LiveSurfaceValuator {
         };
 
         let default_slope = spec.es_slope_bounds.2;
-        let slope = *self.stratum_es_slope.get(&key).unwrap_or(&default_slope);
+        let slope = if slot == SurfaceSlot::Amulet && query_es >= 25.0 {
+            self.amulet_spirit_es_slope
+                .get(&key)
+                .or_else(|| self.stratum_es_slope.get(&key))
+                .copied()
+                .unwrap_or(default_slope)
+        } else {
+            *self.stratum_es_slope.get(&key).unwrap_or(&default_slope)
+        };
         let (_es_delta, es_mult) = match slot {
             SurfaceSlot::Amulet => {
                 let d = (query_es - mean_es).clamp(-45.0, 45.0);
-                (d, (slope * d).exp().clamp(0.35, 2.50))
+                let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+                let eff_slope = if inside_slice && d < 0.0 {
+                    slope * 0.45
+                } else {
+                    slope
+                };
+                (d, (eff_slope * d).exp().clamp(0.35, 2.50))
             }
             SurfaceSlot::TwoHandSword
             | SurfaceSlot::Crossbow
@@ -1052,9 +1081,21 @@ impl LiveSurfaceValuator {
                 let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
                 (r_slope * res_delta).exp().clamp(0.70, 1.25)
             }
+            SurfaceSlot::Amulet => {
+                let r_slope = if query_es >= 25.0 {
+                    self.amulet_spirit_res_slope
+                        .get(&key)
+                        .or_else(|| self.stratum_res_slope.get(&key))
+                        .copied()
+                        .unwrap_or(0.004)
+                } else {
+                    *self.stratum_res_slope.get(&key).unwrap_or(&0.009)
+                };
+                let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
+                (r_slope * res_delta).exp().clamp(0.45, 2.20)
+            }
             SurfaceSlot::Focus
             | SurfaceSlot::HelmetInt
-            | SurfaceSlot::Amulet
             | SurfaceSlot::TwoHandSword
             | SurfaceSlot::Crossbow
             | SurfaceSlot::Sceptre

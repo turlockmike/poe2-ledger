@@ -656,6 +656,13 @@ pub struct HudUnveilCard {
     /// Choices ordered top-to-bottom (`#1`, `#2`, `#3`) matching the in-game modal boxes.
     pub choices: Vec<HudUnveilChoice>,
     pub elapsed_ms: u64,
+    /// Optional client-space X coordinate for the right edge of the detected modal so the HUD
+    /// anchors cleanly beside the modal whether Inventory is open (left-shifted) or closed.
+    #[serde(default)]
+    pub modal_right_x: Option<i32>,
+    /// Optional client-space Y centers of the detected in-game choice boxes (`#1`, `#2`, `#3`).
+    #[serde(default)]
+    pub choice_y_centers: Vec<i32>,
 }
 
 /// Compact Direct2D upgrade / local price-check card rendered near the cursor after `Ctrl+C` or `Alt+C`.

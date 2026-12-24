@@ -1555,6 +1555,128 @@ pub struct FinishingCost {
     pub total_div: f64,
 }
 
+/// Identify any required Catalyst quality-finishing step on uncorrupted Jewellery before listing:
+/// - Amulet with `Essence of the Breach` (`[FC] +20% to Maximum Quality`, `st.has_crafted_chase()`)
+///   carrying a `+3` Skill modifier and `actual_quality < 34`: returns `(catalyst_name, missing_q, target_desc)`
+///   for the exact Q34% `+3 -> +4` breakpoint (`Necrotic` Minion / `Sibilant` Spell & Proj / `Reaver` Melee).
+/// - Ring with `>= 2` Minion modifiers below its target quality (`20%`, `40%` Breach / Breach Essence,
+///   or `60%` Breach Ring + Breach Essence): returns `("Necrotic Catalyst", missing_q, target_desc)`.
+/// - Non-Minion Ring with `Essence of the Breach` (`st.has_crafted_chase()`) below `40%` (or `60%`
+///   on Breach Ring): returns the matching Attack/Caster/Life/Defence Catalyst step.
+pub fn jewellery_catalyst_finish_step(
+    st: &CraftState,
+    meta: &ItemMeta,
+) -> Option<(&'static str, u8, &'static str)> {
+    if meta.corrupted {
+        return None;
+    }
+    if meta.slot_id == SLOT_AMULET && st.has_crafted_chase() {
+        let mut found: Option<(&'static str, &'static str)> = None;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let f = mod_fam(m);
+            let v = mod_val(m);
+            if v >= 3 {
+                match f {
+                    FAM_MINION => {
+                        found = Some(("Necrotic Catalyst", "+4 Minion"));
+                        break;
+                    }
+                    FAM_SPELL_LVL => {
+                        found = Some(("Sibilant Catalyst", "+4 Spell"));
+                    }
+                    FAM_PROJ_LVL => {
+                        found = Some(("Sibilant Catalyst", "+4 Proj"));
+                    }
+                    FAM_MELEE_LVL if found.is_none() => {
+                        found = Some(("Reaver Catalyst", "+4 Melee"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((cat_name, target_desc)) = found {
+            let missing_q = 34u8.saturating_sub(meta.actual_quality);
+            if missing_q > 0 {
+                return Some((cat_name, missing_q, target_desc));
+            }
+        }
+        return None;
+    }
+    if meta.slot_id == SLOT_RING {
+        let mut minion_mods = 0u8;
+        let mut has_attack = false;
+        let mut has_caster = false;
+        let mut has_life = false;
+        let mut has_def = false;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let s = mod_side(m);
+            let f = mod_fam(m);
+            let v = mod_val(m);
+            let is_root_minion = (0..(meta.root_mod_minion_scores.len())).any(|ri| {
+                let (rm, _) = meta.root_mod_minion_scores[ri];
+                let (rk, _) = meta.root_mod_minion_stats[ri];
+                rm != 0
+                    && rk != MINION_KIND_NONE
+                    && rk != MINION_KIND_OTHER
+                    && mod_side(rm) == s
+                    && mod_fam(rm) == f
+                    && mod_val(rm) == v
+            });
+            if is_root_minion
+                || matches!(f, FAM_CRIT_CHANCE | FAM_CRIT_MULTI)
+                || (f == FAM_BOW_PROJ_DMG && (mod_flags(m) & FLG_DESEC) == 0 && v > 0)
+            {
+                minion_mods = minion_mods.saturating_add(1);
+            }
+            match f {
+                FAM_FLAT_ATK | FAM_FLAT_ELE | FAM_ATK_SPEED | FAM_PHYS_PCT => has_attack = true,
+                FAM_CAST_SPEED | FAM_SPELL_DMG => has_caster = true,
+                FAM_GOOD_LIFE => has_life = true,
+                FAM_FLAT_ES | FAM_PCT_ES => has_def = true,
+                _ => {}
+            }
+        }
+        let has_breach_ess = st.has_crafted_chase();
+        if minion_mods >= 2 {
+            let (target_q, target_desc) = if meta.is_breach_ring && has_breach_ess {
+                (60u8, "Q60% Minion")
+            } else if meta.is_breach_ring || has_breach_ess {
+                (40u8, "Q40% Minion")
+            } else {
+                (20u8, "Q20% Minion")
+            };
+            let missing_q = target_q.saturating_sub(meta.actual_quality);
+            if missing_q > 0 {
+                return Some(("Necrotic Catalyst", missing_q, target_desc));
+            }
+        } else if has_breach_ess {
+            let (target_q, target_desc) = if meta.is_breach_ring {
+                (60u8, "Q60%")
+            } else {
+                (40u8, "Q40%")
+            };
+            let missing_q = target_q.saturating_sub(meta.actual_quality);
+            if missing_q > 0 {
+                let cat_name = if has_attack {
+                    "Reaver Catalyst"
+                } else if has_caster {
+                    "Sibilant Catalyst"
+                } else if has_life {
+                    "Flesh Catalyst"
+                } else if has_def {
+                    "Carapace Catalyst"
+                } else {
+                    "Catalysts"
+                };
+                return Some((cat_name, missing_q, target_desc));
+            }
+        }
+    }
+    None
+}
+
 /// Compute exact live-priced finishing cost (in Divine Orbs) for a specific rollout [`CraftState`]
 /// (accounting for static AND dynamically socketed `Astrid's Creativity`, non-Iron runes, and
 /// Trade2 Q20 auto-projection on Focus/Armour). Uses ONLY live `SolverPrices`.
@@ -1579,87 +1701,17 @@ pub fn compute_finishing_cost_for_state(
         if let Some(unit_c) = pr.price_chaos(q_curr) {
             fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
         }
-    } else if meta.slot_id == SLOT_RING {
-        // 1b. Missing Necrotic Catalyst quality on Minion Rings (`>= 2` Minion mods) whose
-        //     valuation projects onto Q20 (standard), Q40 (`Essence of the Breach` or Breach Ring),
-        //     or Q60 (`Breach Ring` + `Essence of the Breach`).
-        let mut minion_mods = 0u8;
-        for i in 0..(st.len as usize) {
-            let m = st.mods[i];
-            let s = mod_side(m);
-            let f = mod_fam(m);
-            let v = mod_val(m);
-            let is_root_minion = (0..(meta.root_mod_minion_scores.len())).any(|ri| {
-                let (rm, _) = meta.root_mod_minion_scores[ri];
-                let (rk, _) = meta.root_mod_minion_stats[ri];
-                rm != 0
-                    && rk != MINION_KIND_NONE
-                    && rk != MINION_KIND_OTHER
-                    && mod_side(rm) == s
-                    && mod_fam(rm) == f
-                    && mod_val(rm) == v
-            });
-            if is_root_minion
-                || matches!(f, FAM_CRIT_CHANCE | FAM_CRIT_MULTI)
-                || (f == FAM_BOW_PROJ_DMG && (mod_flags(m) & FLG_DESEC) == 0 && v > 0)
-            {
-                minion_mods = minion_mods.saturating_add(1);
-            }
-        }
-        if minion_mods >= 2 {
-            let has_breach_ess = st.has_crafted_chase();
-            let target_q: u8 = if meta.is_breach_ring && has_breach_ess {
-                60
-            } else if meta.is_breach_ring || has_breach_ess {
-                40
-            } else {
-                20
-            };
-            let missing_q = target_q.saturating_sub(meta.actual_quality);
-            if missing_q > 0
-                && let Some(unit_c) = pr.price_chaos("Necrotic Catalyst")
-            {
-                fc.quality_currency = Some("Necrotic Catalyst".to_string());
-                fc.missing_quality = missing_q;
-                fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
-            }
-        }
-    } else if meta.slot_id == SLOT_AMULET && st.has_crafted_chase() {
-        // 1c. Missing Catalyst quality for the `+3 -> +4` Skill Amulet breakpoint
-        //     (`Essence of the Breach` +20% max quality -> Q34% turns +3 into floor(3 * 1.34) = +4).
-        //     Deduct the exact matching Catalyst (`Necrotic` Minion / `Sibilant` Spell / `Reaver`
-        //     Melee) so cheap Necrotic (+4 Minion) and expensive Sibilant/Reaver (+4 Spell/Melee)
-        //     are priced accurately inside Expectimax & live valuation.
-        let mut cat_name: Option<&'static str> = None;
-        for i in 0..(st.len as usize) {
-            let m = st.mods[i];
-            let f = mod_fam(m);
-            let v = mod_val(m);
-            if v >= 3 {
-                match f {
-                    FAM_MINION => {
-                        cat_name = Some("Necrotic Catalyst");
-                        break;
-                    }
-                    FAM_SPELL_LVL | FAM_PROJ_LVL => {
-                        cat_name = Some("Sibilant Catalyst");
-                    }
-                    FAM_MELEE_LVL if cat_name.is_none() => {
-                        cat_name = Some("Reaver Catalyst");
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Some(cn) = cat_name {
-            let missing_q = 34u8.saturating_sub(meta.actual_quality);
-            if missing_q > 0
-                && let Some(unit_c) = pr.price_chaos(cn)
-            {
-                fc.quality_currency = Some(cn.to_string());
-                fc.missing_quality = missing_q;
-                fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
-            }
+    } else if let Some((cat_name, missing_q, target_desc)) =
+        jewellery_catalyst_finish_step(st, meta)
+    {
+        // 1b/1c. Deduct live Catalyst cost on Minion Rings (`Q20`/`Q40`/`Q60` Necrotic) and
+        //        Breach Amulets (`Q34` `+3 -> +4` Necrotic/Sibilant/Reaver) whose valuation
+        //        projects onto the catalyzed breakpoint!
+        let deduct_catalyst = meta.slot_id == SLOT_AMULET || target_desc.contains("Minion");
+        if deduct_catalyst && let Some(unit_c) = pr.price_chaos(cat_name) {
+            fc.quality_currency = Some(cat_name.to_string());
+            fc.missing_quality = missing_q;
+            fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
         }
     }
 

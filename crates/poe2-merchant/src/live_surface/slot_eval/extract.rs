@@ -4,8 +4,9 @@
 
 use super::{ExtractedStateStats, LiveSurfaceValuator, bucket_ms, bucket_spirit};
 use crate::live_surface::parse::{
-    compute_amulet_suffix_score, compute_belt_suffix_score, compute_body_suffix_score_with_eldra,
-    compute_boots_suffix_score, compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
+    compute_amulet_suffix_score_for_skills, compute_belt_suffix_score,
+    compute_body_suffix_score_with_eldra, compute_boots_suffix_score,
+    compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
     compute_gloves_suffix_score, compute_helmet_suffix_score, compute_quiver_scores,
     compute_ring_suffix_score, compute_str_gloves_suffix_score,
     compute_two_hand_sword_suffix_score,
@@ -649,7 +650,9 @@ impl LiveSurfaceValuator {
                 has_life_as_es,
             ),
             SLOT_AMULET => {
-                compute_amulet_suffix_score(
+                compute_amulet_suffix_score_for_skills(
+                    minion_skills,
+                    spell_skills,
                     pct_max_es,
                     ele_res,
                     chaos_res,

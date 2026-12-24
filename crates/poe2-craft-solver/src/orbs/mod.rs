@@ -672,6 +672,20 @@ pub fn describe_orb_move(
 
     match decode_orb_op(act, meta) {
         OrbOp::Stop => {
+            if let Some((cat_name, missing_q, target_desc)) =
+                crate::state::jewellery_catalyst_finish_step(st, meta)
+            {
+                return OrbMoveDesc::new(
+                    "NONE",
+                    format!(
+                        "STOP & CATALYSE: Apply {missing_q}x {cat_name} (-> {target_desc}), then list"
+                    ),
+                    "Catalyse & List",
+                    format!(
+                        "Apply {missing_q}x {cat_name} to reach {target_desc}, then list (catalyst cost deducted)"
+                    ),
+                );
+            }
             let label = if meta.corrupted {
                 "STOP & SELL AS-IS (Corrupted — list directly)"
             } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)

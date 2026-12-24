@@ -2631,3 +2631,317 @@ fn amulet_plus4_breach_breakpoint_and_focus_1_0_1_eldra_surface() {
     );
 }
 
+#[test]
+fn amulet_minion_partial_merge_cohort_hygiene_bimodal_spirit_and_dead_caster_mods() {
+    let now_s = 1_798_131_338i64;
+
+    // 1. `merge_surface_with_previous` MUST replace a tag's stale listings whenever fresh listings
+    //    were fetched for that tag — even if the tag was interrupted on chunk 2 (`!completed_tags`)!
+    let prev = LiveSlotSurface {
+        schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Amulet".into(),
+        slot_id: SLOT_AMULET,
+        fetched_at_utc: "2026-12-23T00:00:00Z".into(),
+        fetched_at_epoch_s: (now_s - 86_400) as u64,
+        chaos_per_div: 23.35,
+        ex_per_div: 292.0,
+        queries: vec![
+            SurfaceQueryMeta {
+                tag: "a_minion3_spirit".into(),
+                total_matches: 3500,
+                fetched_count: 25,
+                search_id: "old_m3sp".into(),
+                fetched_at_epoch_s: (now_s - 86_400) as u64,
+            },
+            SurfaceQueryMeta {
+                tag: "a_minion4_spirit".into(),
+                total_matches: 1300,
+                fetched_count: 25,
+                search_id: "old_m4sp".into(),
+                fetched_at_epoch_s: (now_s - 86_400) as u64,
+            },
+        ],
+        listings: vec![
+            SurfaceListing {
+                id: "stale_m3_12d".into(),
+                source_query: "a_minion3_spirit".into(),
+                minion_skills: 3,
+                spirit: 36.0,
+                proj_es: 36.0,
+                price_div: 12.0,
+                ..Default::default()
+            },
+            SurfaceListing {
+                id: "keep_m4_19d".into(),
+                source_query: "a_minion4_spirit".into(),
+                minion_skills: 4,
+                spirit: 38.0,
+                proj_es: 38.0,
+                price_div: 19.0,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let partial_fresh = vec![SurfaceListing {
+        id: "fresh_m3_5d".into(),
+        source_query: "a_minion3_spirit".into(),
+        minion_skills: 3,
+        spirit: 37.0,
+        proj_es: 37.0,
+        price_div: 5.0,
+        indexed_utc_secs: Some(now_s - 3_600),
+        ..Default::default()
+    }];
+    let partial_q = vec![SurfaceQueryMeta {
+        tag: "a_minion3_spirit".into(),
+        total_matches: 3504,
+        fetched_count: 1,
+        search_id: "new_m3sp".into(),
+        fetched_at_epoch_s: 0,
+    }];
+    let completed = HashSet::new(); // interrupted on chunk 2 -> NOT in completed_tags!
+    let (merged_l, _) =
+        merge_surface_with_previous(&partial_fresh, &partial_q, Some(&prev), &completed);
+    assert!(
+        merged_l.iter().any(|l| l.id == "fresh_m3_5d"),
+        "fresh partial listing must be kept"
+    );
+    assert!(
+        !merged_l.iter().any(|l| l.id == "stale_m3_12d"),
+        "partial fresh fetch for a_minion3_spirit MUST replace stale previous listings for that tag!"
+    );
+    assert!(
+        merged_l.iter().any(|l| l.id == "keep_m4_19d"),
+        "untouched tags from prev must still be preserved"
+    );
+
+    // 2. Defense-in-depth in `from_surface`: even an already-on-disk contaminated surface
+    //    (10 fresh timestamped 4-7d listings followed by 20 stale timestamp-less 10-13d ghosts,
+    //    plus bimodal 0-Spirit vs 35+ Spirit cohorts in both +3 and +4 Minion) MUST:
+    //    (a) purge the stale 10-13d ghosts cleanly,
+    //    (b) price +3 Minion + 36-38 Spirit (`Armageddon Braid` / `Viper Locket`) near 5-7d (NEVER 10-16d!),
+    //    (c) treat dead player Spell Damage & Cast Speed on +3 Minion Amulets as 0.00d impact,
+    //    (d) price +4 Minion + 36 Spirit (`Armageddon Braid` post-Breach) at >= 17.5d gross (NEVER crushed below 17d!).
+    let mut listings = Vec::new();
+    // 15x `a_minion3` (0 Spirit -> 0.14d)
+    for i in 0..15 {
+        listings.push(SurfaceListing {
+            id: format!("m3_0_{i}"),
+            base_type: "Jade Amulet".into(),
+            ilvl: 81,
+            minion_skills: 3,
+            spirit: 0.0,
+            proj_es: 0.0,
+            int_attr: 15.0 + (i % 3) as f64 * 8.0,
+            eff_res_score: 40.0 + (i % 4) as f64 * 10.0,
+            price_div: 0.14,
+            source_query: "a_minion3".into(),
+            ..Default::default()
+        });
+    }
+    // 10x FRESH timestamped `a_minion3_spirit` (35..42 Spirit -> 4..7d)
+    for (i, &(sp, price, int_v)) in [
+        (37.0, 4.0, 0.0),
+        (38.0, 4.0, 28.0),
+        (39.0, 5.0, 12.0),
+        (37.0, 5.0, 23.0),
+        (42.0, 6.0, 0.0),
+        (36.0, 6.0, 52.0),
+        (37.0, 6.0, 0.0),
+        (38.0, 6.0, 13.0),
+        (35.0, 6.0, 0.0),
+        (35.0, 7.0, 41.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        listings.push(SurfaceListing {
+            id: format!("m3sp_fresh_{i}"),
+            base_type: "Lapis Amulet".into(),
+            ilvl: 81,
+            minion_skills: 3,
+            spirit: sp,
+            proj_es: sp,
+            int_attr: int_v,
+            eff_res_score: int_v + 15.0,
+            price_div: price,
+            indexed_utc_secs: Some(now_s - 100_000),
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        });
+    }
+    // 20x STALE legacy timestamp-less ghosts appended behind fresh `a_minion3_spirit` (10..13d, with ele_res + rarity!)
+    for i in 0..20 {
+        listings.push(SurfaceListing {
+            id: format!("m3sp_ghost_{i}"),
+            base_type: "Gold Amulet".into(),
+            ilvl: 82,
+            minion_skills: 3,
+            spirit: 36.0 + (i % 5) as f64,
+            proj_es: 36.0 + (i % 5) as f64,
+            ele_res: 25.0 + (i % 3) as f64 * 5.0,
+            rarity: 16.0,
+            int_attr: 25.0,
+            eff_res_score: 80.0,
+            price_div: 11.0 + (i % 3) as f64,
+            indexed_utc_secs: None,
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        });
+    }
+    // 15x `a_minion4` (0 Spirit -> 3.0d)
+    for i in 0..15 {
+        listings.push(SurfaceListing {
+            id: format!("m4_0_{i}"),
+            base_type: "Jade Amulet".into(),
+            ilvl: 80,
+            minion_skills: 4,
+            spirit: 0.0,
+            proj_es: 0.0,
+            quality: 34,
+            has_max_quality_20: true,
+            ele_res: 20.0,
+            eff_res_score: 50.0,
+            price_div: 3.0,
+            indexed_utc_secs: Some(now_s - 10_000),
+            source_query: "a_minion4".into(),
+            ..Default::default()
+        });
+    }
+    // 15x `a_minion4_spirit` (35..47 Spirit -> 17..23d)
+    for i in 0..15 {
+        let sp = 35.0 + (i as f64) * 0.85;
+        let price = 17.5 + (i as f64) * 0.35;
+        listings.push(SurfaceListing {
+            id: format!("m4sp_{i}"),
+            base_type: "Gold Amulet".into(),
+            ilvl: 82,
+            minion_skills: 4,
+            spirit: sp,
+            proj_es: sp,
+            quality: 34,
+            has_max_quality_20: true,
+            int_attr: 15.0 + (i % 4) as f64 * 6.0,
+            spell_dmg_inc: if i % 3 == 0 { 35.0 } else { 0.0 },
+            cast_speed: if i % 2 == 0 { 18.0 } else { 0.0 },
+            eff_res_score: 40.0 + (i % 3) as f64 * 12.0,
+            price_div: price,
+            indexed_utc_secs: Some(now_s - 5_000),
+            source_query: "a_minion4_spirit".into(),
+            ..Default::default()
+        });
+    }
+
+    let surf = LiveSlotSurface {
+        schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Amulet".into(),
+        slot_id: SLOT_AMULET,
+        fetched_at_utc: "2026-12-24T16:55:38Z".into(),
+        fetched_at_epoch_s: now_s as u64,
+        chaos_per_div: 23.35,
+        ex_per_div: 292.0,
+        queries: vec![
+            SurfaceQueryMeta {
+                tag: "a_minion3".into(),
+                total_matches: 10000,
+                fetched_count: 15,
+                search_id: "q1".into(),
+                fetched_at_epoch_s: 0,
+            },
+            SurfaceQueryMeta {
+                tag: "a_minion3_spirit".into(),
+                total_matches: 3504,
+                fetched_count: 10,
+                search_id: "q2".into(),
+                fetched_at_epoch_s: (now_s - 100_000) as u64,
+            },
+            SurfaceQueryMeta {
+                tag: "a_minion4".into(),
+                total_matches: 4119,
+                fetched_count: 15,
+                search_id: "q3".into(),
+                fetched_at_epoch_s: now_s as u64,
+            },
+            SurfaceQueryMeta {
+                tag: "a_minion4_spirit".into(),
+                total_matches: 1314,
+                fetched_count: 15,
+                search_id: "q4".into(),
+                fetched_at_epoch_s: now_s as u64,
+            },
+        ],
+        listings,
+        ..Default::default()
+    };
+    let val = LiveSurfaceValuator::from_surface(surf);
+
+    let mut meta_gold = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    meta_gold.extra_bonus[12] = 18.0; // Gold Amulet 18% Rarity implicit
+
+    // Armageddon Braid (without vs with dead 34% Spell Damage + 18% Cast Speed)
+    let st_arm_clean = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 4, 56, 36, 0),
+        pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+        pack_mod(1, FAM_GOOD_INT, 2, 66, 30, 0),
+    ]);
+    let st_arm_with_caster = st_arm_clean
+        .with_added(pack_mod(0, FAM_SPELL_DMG, 3, 55, 34, 0))
+        .with_added(pack_mod(1, FAM_CAST_SPEED, 2, 60, 18, 0));
+
+    // Viper Locket (+38 Spirit, +27% Light Res, +3 Minion, 23% Spell Damage)
+    let st_viper = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 3, 66, 38, 0),
+        pack_mod(0, FAM_SPELL_DMG, 4, 42, 23, 0),
+        pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+        pack_mod(1, FAM_GOOD_RES, 4, 44, 27, 0),
+    ]);
+
+    let (_, v_arm_clean) = val
+        .eval_state_checked(&st_arm_clean, &meta_gold)
+        .expect("Armageddon Braid clean eval");
+    let (_, v_arm_caster) = val
+        .eval_state_checked(&st_arm_with_caster, &meta_gold)
+        .expect("Armageddon Braid with Spell Dmg + Cast Speed eval");
+    let (_, v_viper) = val
+        .eval_state_checked(&st_viper, &meta_gold)
+        .expect("Viper Locket eval");
+
+    assert!(
+        (v_arm_caster - v_arm_clean).abs() < 1e-6,
+        "Dead player Spell Damage & Cast Speed on +3 Minion Amulet MUST have 0.00d impact ({v_arm_clean:.2}d vs {v_arm_caster:.2}d)"
+    );
+    assert!(
+        (4.0..=7.5).contains(&v_arm_caster),
+        "Armageddon Braid must price in the 4-7.5d fresh cohort (not stale 10d+ ghosts), got {v_arm_caster:.2}d"
+    );
+    assert!(
+        (4.5..=8.0).contains(&v_viper),
+        "Viper Locket must price in the 4.5-8.0d fresh cohort (not 15d+ extrapolation), got {v_viper:.2}d"
+    );
+
+    // Post-Breach Armageddon Braid (+3 Minion + 36 Spirit + [FC] +20% Max Quality -> projected +4 Minion)
+    let st_arm_post_breach = st_arm_clean.with_added(pack_mod(
+        0,
+        FAM_CRAFTED_CHASE,
+        1,
+        1,
+        20,
+        FLG_FRAC | FLG_CRAFTED,
+    ));
+    let (_, v_arm_m4) = val
+        .eval_state_checked(&st_arm_post_breach, &meta_gold)
+        .expect("Post-Breach Armageddon Braid eval");
+    assert!(
+        v_arm_m4 >= 17.5,
+        "Post-Breach +4 Minion + 36 Spirit gross value must be >= 17.5d (never crushed below 17d floor by 0->35 Spirit cliff!), got {v_arm_m4:.2}d"
+    );
+}
+
+

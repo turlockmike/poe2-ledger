@@ -2922,13 +2922,23 @@ pub mod win {
                 + (n as f32) * (row_h + 6.0 * s)
                 + pad * 1.4;
 
-            // Place cleanly to the RIGHT of the centered Well of Souls modal when space permits,
-            // falling back to top-center above the modal header on narrow displays.
-            let right_of_modal = (self.width as f32) * 0.5 + 360.0 * s;
+            // Place snugly to the RIGHT of the detected Well of Souls / Reforging Bench modal
+            // (works whether Inventory is open and pushes the modal left, or closed/centered!),
+            // aligning vertically with the 3 in-game choice boxes. Falls back to top-center on
+            // narrow displays.
+            let right_of_modal = unveil
+                .modal_right_x
+                .map(|rx| (rx as f32) + 18.0 * s)
+                .unwrap_or_else(|| (self.width as f32) * 0.5 + 360.0 * s);
+            let desired_top = if let Some(&first_choice_y) = unveil.choice_y_centers.first() {
+                let rows_offset = hdr_h + (if has_banner { banner_h + 14.0 * s } else { 7.0 * s });
+                ((first_choice_y as f32) - rows_offset - row_h * 0.5).max(32.0 * s)
+            } else {
+                ((self.height as f32) * 0.36).max(48.0 * s)
+            };
+            let clamped_top = desired_top.min(((self.height as f32) - card_h - 16.0 * s).max(20.0 * s));
             let (left, top) = if right_of_modal + card_w + 16.0 * s <= self.width as f32 {
-                let desired_top = ((self.height as f32) * 0.36).max(48.0 * s);
-                let clamped_top = desired_top.min(((self.height as f32) - card_h - 16.0 * s).max(20.0 * s));
-                (right_of_modal, clamped_top)
+                (right_of_modal.max(16.0 * s), clamped_top)
             } else {
                 (((self.width as f32) - card_w) * 0.5, 24.0 * s)
             };
@@ -3170,13 +3180,22 @@ pub mod win {
                         lx += pill_w + 7.0 * s;
                     }
 
-                    // Clean mod text (renders 2-line hybrids cleanly across 2 compact lines!)
-                    let mod_right = rrect.right - 122.0 * s;
+                    // Clean mod text (renders 2-line hybrids AND long single-line mods across 2
+                    // compact lines so verbose mods like "40% increased Energy Shield from Equipped
+                    // Body Armour" never clip mid-word!)
+                    let mod_right = rrect.right - 134.0 * s;
                     let mod_col = if c.is_best { "#f7f3e8" } else { "#a9a091" };
-                    let mod_lines: Vec<&str> = c.mod_text.lines().collect();
-                    if mod_lines.len() >= 2 {
-                        let l1_w: Vec<u16> = mod_lines[0].encode_utf16().collect();
-                        let l2_w: Vec<u16> = mod_lines[1].encode_utf16().collect();
+                    let explicit_lines: Vec<&str> = c.mod_text.lines().collect();
+                    let (line1, line2): (String, Option<String>) = if explicit_lines.len() >= 2 {
+                        (explicit_lines[0].to_string(), Some(explicit_lines[1].to_string()))
+                    } else if c.mod_text.chars().count() > 34 {
+                        split_unveil_mod_two_lines(&c.mod_text, 34)
+                    } else {
+                        (c.mod_text.clone(), None)
+                    };
+                    if let Some(l2) = line2 {
+                        let l1_w: Vec<u16> = line1.encode_utf16().collect();
+                        let l2_w: Vec<u16> = l2.encode_utf16().collect();
                         self.dynamic_brush.SetColor(&parse_hex_color(mod_col, 1.0));
                         self.d2d_ctx.DrawText(
                             &l1_w,
@@ -3205,8 +3224,7 @@ pub mod win {
                             Default::default(),
                         );
                     } else {
-                        let single = c.mod_text.replace('\n', " / ");
-                        let mod_w: Vec<u16> = single.encode_utf16().collect();
+                        let mod_w: Vec<u16> = line1.encode_utf16().collect();
                         self.dynamic_brush.SetColor(&parse_hex_color(mod_col, 1.0));
                         self.d2d_ctx.DrawText(
                             &mod_w,
@@ -3245,7 +3263,7 @@ pub mod win {
                         &rhs_w,
                         &self.fmt_card_meta,
                         &D2D_RECT_F {
-                            left: rrect.right - 118.0 * s,
+                            left: rrect.right - 130.0 * s,
                             top: rrect.top + (if has_mdp_upside { 6.0 } else { 13.0 }) * s,
                             right: rrect.right - 8.0 * s,
                             bottom: rrect.top + (if has_mdp_upside { 24.0 } else { row_h - 4.0 }) * s,
@@ -3262,7 +3280,7 @@ pub mod win {
                             &mdp_w,
                             &self.fmt_card_meta,
                             &D2D_RECT_F {
-                                left: rrect.right - 118.0 * s,
+                                left: rrect.right - 130.0 * s,
                                 top: rrect.top + 24.0 * s,
                                 right: rrect.right - 8.0 * s,
                                 bottom: rrect.bottom - 3.0 * s,
@@ -4049,6 +4067,35 @@ pub mod win {
         true
     }
 
+    /// Split a long single-line unveiled mod string cleanly at a word boundary into at most
+    /// 2 lines so verbose mods like `"40% increased Energy Shield from Equipped Body Armour"`
+    /// render fully inside the 2-line Direct2D unveil row without clipping mid-word.
+    fn split_unveil_mod_two_lines(text: &str, max_first_line: usize) -> (String, Option<String>) {
+        let trimmed = text.trim();
+        if trimmed.chars().count() <= max_first_line {
+            return (trimmed.to_string(), None);
+        }
+        let mut split_byte = None;
+        let mut char_count = 0usize;
+        for (byte_idx, ch) in trimmed.char_indices() {
+            if ch.is_whitespace() && char_count <= max_first_line && char_count >= 12 {
+                split_byte = Some(byte_idx);
+            }
+            char_count += 1;
+            if char_count > max_first_line && split_byte.is_some() {
+                break;
+            }
+        }
+        if let Some(idx) = split_byte {
+            let l1 = trimmed[..idx].trim_end().to_string();
+            let l2 = trimmed[idx..].trim_start().to_string();
+            if !l1.is_empty() && !l2.is_empty() {
+                return (l1, Some(l2));
+            }
+        }
+        (trimmed.to_string(), None)
+    }
+
     fn parse_hex_color(hex: &str, alpha: f32) -> D2D1_COLOR_F {
         let h = hex.trim().trim_start_matches('#');
         if h.len() == 6
@@ -4361,6 +4408,20 @@ pub mod win {
                 .as_deref(),
                 Some("+ SINISTRAL EXALT + CATALYSING · 20× NEURAL")
             );
+        }
+
+        #[test]
+        fn split_unveil_mod_two_lines_wraps_long_equipped_body_armour_mod() {
+            let (l1, l2) = split_unveil_mod_two_lines(
+                "40% increased Energy Shield from Equipped Body Armour",
+                34,
+            );
+            assert_eq!(l1, "40% increased Energy Shield from");
+            assert_eq!(l2.as_deref(), Some("Equipped Body Armour"));
+
+            let (s1, s2) = split_unveil_mod_two_lines("+131 to maximum Life", 34);
+            assert_eq!(s1, "+131 to maximum Life");
+            assert!(s2.is_none());
         }
 
         #[test]

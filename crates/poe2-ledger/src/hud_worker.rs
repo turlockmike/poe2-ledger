@@ -1418,19 +1418,26 @@ pub(crate) fn run_hud_worker(
             }
         }
 
-        // Manual Well of Souls / Reforging Bench Unveil rescan (`F8`): captures ONLY the fast
-        // center modal crop (<= 960x960) and re-ranks choices after clicking Echoes Reroll (`⟳`).
+        // Manual Well of Souls / Reforging Bench Unveil rescan (`F8`): captures the playfield
+        // modal region and re-ranks choices after clicking Echoes Reroll (`⟳`) or opening the modal.
         if trigger_unveil
             && enabled
             && let Some(ref win) = current_win
             && win.visible_unobstructed
         {
             let t0 = Instant::now();
-            let item_text_opt = web_snap
-                .lock()
-                .ok()
-                .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()))
-                .or_else(|| read_clipboard_text().filter(|t| is_poe2_clipboard_item(t)));
+            let clip_item = read_clipboard_text().filter(|t| is_poe2_clipboard_item(t));
+            let item_text_opt = clip_item
+                .as_ref()
+                .filter(|t| poe2_craft_solver::has_unrevealed_veil(t))
+                .cloned()
+                .or_else(|| {
+                    web_snap
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()))
+                })
+                .or(clip_item);
             if let Some(item_text) = item_text_opt
                 && let Some(ucard) = capture_and_build_unveil_card(
                     win.client_box,

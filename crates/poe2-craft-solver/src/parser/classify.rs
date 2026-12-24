@@ -765,8 +765,35 @@ pub fn classify_universal_mod(
                 }
             } else if primary.contains("increased maximum energy shield") {
                 return ("DefencesPercent", val);
+            } else if primary.contains("increased energy shield from equipped body armour")
+                || raw_fam == "MaximumEnergyShieldFromBodyArmour"
+            {
+                // Kurgal's Amulet Desecrated Prefix: (35-50)% increased Energy Shield from Equipped
+                // Body Armour (~0.65x global % max ES equivalent since Body Armour supplies ~60% of ES).
+                return (
+                    "DefencesPercent",
+                    (((val as f64) * 0.65).round() as u16).max(1),
+                );
             } else if primary.contains("to maximum energy shield") {
                 return ("BaseLocalDefences", val);
+            }
+        }
+        if cat != CAT_ARMOUR {
+            if primary.contains("increased evasion rating from equipped body armour")
+                || raw_fam == "EvasionRatingFromBodyArmour"
+            {
+                return (
+                    "PctEV",
+                    (((val as f64) * 0.65).round() as u16).max(1),
+                );
+            }
+            if primary.contains("increased armour from equipped body armour")
+                || raw_fam == "BodyArmourFromBodyArmour"
+            {
+                return (
+                    "PctAR",
+                    (((val as f64) * 0.65).round() as u16).max(1),
+                );
             }
         }
         if cat == CAT_ARMOUR && primary.contains("evasion") && !primary.contains("from equipped") {

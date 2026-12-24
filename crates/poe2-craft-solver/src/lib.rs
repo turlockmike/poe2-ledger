@@ -377,6 +377,15 @@ impl SolveReport {
         {
             return false;
         }
+        // Never suppress a FREE (0.00d cost) positive-EV Unveil / Forgemark Reveal on an
+        // already-veiled item — clicking Reveal costs nothing and strictly dominates selling veiled.
+        if (top.kind.eq_ignore_ascii_case("unveil_no_echo")
+            || top.kind.eq_ignore_ascii_case("unveil_fm"))
+            && top.cost_d <= 1e-9
+            && top.gain_d > 0.0
+        {
+            return false;
+        }
         if top.gain_d >= min_net_div - 1e-9 {
             return false;
         }
