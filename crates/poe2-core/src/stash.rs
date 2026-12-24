@@ -565,7 +565,7 @@ impl StashTabReader {
                     && let Some(crop) = rs.crop.as_ref()
                 {
                     let lettering = slot_lettering_mask(crop, 6);
-                    let strip_val = bottom_strip_value(crop, &lettering);
+                    let strip_val = bottom_strip_value(crop, &lettering, usual);
                     let (_, ring_bright) = ring_stats(crop, Some(&lettering));
                     covered = strip_val < usual
                         || (ring_bright >= 0.0 && ring_bright < usual * RING_COVERED_BELOW);
@@ -756,7 +756,7 @@ fn bright_percentile(crop: &ImageBgr) -> u8 {
     0
 }
 
-fn bottom_strip_value(crop: &ImageBgr, lettering: &ImageGray) -> f64 {
+fn bottom_strip_value(crop: &ImageBgr, lettering: &ImageGray, usual: f64) -> f64 {
     let w = crop.width;
     let h = crop.height;
     let y0 = h.saturating_sub(RING);
@@ -781,13 +781,25 @@ fn bottom_strip_value(crop: &ImageBgr, lettering: &ImageGray) -> f64 {
         return f64::INFINITY;
     }
     all_vals.sort_unstable();
-    let quarter = all_vals[all_vals.len() / 4] as f64 / COVERED_QUARTER_BELOW;
-    let mut darkest_part = f64::INFINITY;
-    for pv in &mut part_vals {
+    let mut part_meds = [f64::INFINITY; LABEL_PARTS];
+    for (dst, pv) in part_meds.iter_mut().zip(part_vals.iter_mut()) {
         if !pv.is_empty() {
             pv.sort_unstable();
-            let med = pv[pv.len() / 2] as f64 / COVERED_BELOW;
-            darkest_part = darkest_part.min(med);
+            *dst = pv[pv.len() / 2] as f64;
+        }
+    }
+    // A rectangular tooltip/dialog overlapping a ~60px slot always covers at least one outer
+    // corner (left or right third). If BOTH outer thirds remain at full item-ground brightness
+    // (>= 0.70 * usual), any darkening in the center third is centered item artwork (e.g.
+    // Crystallised Corruption's dark circular rim), never an occluding tooltip.
+    if usual > 0.0 && part_meds[0] >= usual * 0.70 && part_meds[2] >= usual * 0.70 {
+        return f64::INFINITY;
+    }
+    let quarter = all_vals[all_vals.len() / 4] as f64 / COVERED_QUARTER_BELOW;
+    let mut darkest_part = f64::INFINITY;
+    for med in part_meds {
+        if med.is_finite() {
+            darkest_part = darkest_part.min(med / COVERED_BELOW);
         }
     }
     darkest_part.min(quarter)

@@ -785,7 +785,8 @@ impl OverlayEngine {
                 // (never on clean frames!). Search box is clamped <= 980x980 so sub_half fits
                 // inside a single 512x512 FFT (~8-12ms instead of ~330ms!).
                 let has_prices = !self.price_book.by_name.is_empty();
-                let any_covered = slots.iter().any(|s| s.present && s.covered);
+                let covered_count = slots.iter().filter(|s| s.present && s.covered).count();
+                let any_covered = covered_count > 0;
                 let prev_clean_count = self
                     .last_clean_stash
                     .as_ref()
@@ -793,9 +794,7 @@ impl OverlayEngine {
                     .map(|(_, l)| l.len())
                     .unwrap_or(0);
                 let missing_slots = labels.len() < prev_clean_count;
-                let need_tooltip_scan =
-                    (self.settings.tooltip_cutout && (any_covered || missing_slots))
-                        || (!any_covered && missing_slots);
+                let need_tooltip_scan = any_covered || missing_slots;
                 let detected_tooltips: Vec<PixelBox> = if need_tooltip_scan {
                     let sx = (win.window_box.x - 40).max(0);
                     let sy = (win.window_box.y - 200).max(0);
@@ -816,8 +815,26 @@ impl OverlayEngine {
                     Vec::new()
                 };
                 let tooltip_occluded = !detected_tooltips.is_empty();
+                // Defense-in-depth: if no tooltip overlaps the stash and at most 2 slots tripped
+                // the dark-edge heuristic (e.g. dark-rimmed item art), recover their stack counts
+                // instead of silently freezing state.json for the entire stash tab.
+                let unoccluded_clean = !tooltip_occluded && covered_count <= 2;
+                if unoccluded_clean
+                    && any_covered
+                    && let Some(dr) = &self.stack_digits
+                {
+                    for slot in &mut slots {
+                        if slot.present && slot.covered {
+                            slot.covered = false;
+                            if slot.stack_count.is_none() {
+                                slot.stack_count =
+                                    Some(dr.read_slot(frame, slot.bounds.to_rect()).unwrap_or(1));
+                            }
+                        }
+                    }
+                }
 
-                if !any_covered && !tooltip_occluded {
+                if unoccluded_clean {
                     // Clean unoccluded frame with loaded prices: save full label snapshot for cutout mode
                     // (never save an empty snapshot before prices load, which caused labels=0 on hover startup!).
                     if has_prices && !labels.is_empty() {

@@ -954,3 +954,65 @@ fn poe2_1_0_1_expedition_top_row_parity() {
         assert_eq!(verified.as_deref(), Some(expected_name));
     }
 }
+
+#[test]
+fn dark_bottom_centered_item_is_never_marked_covered_while_tooltip_corner_still_is() {
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+
+    let mut frame = build_synthetic_orbs_frame(&ui);
+    let ground = [60, 16, 16];
+    // Establish usual ground median with 3 clean items
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Divine Orb", 534.5, 329.5, ground);
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Exalted Orb", 84.5, 509.5, ground);
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Chaos Orb", 84.5, 599.5, ground);
+
+    // Free slot #49 (606.5, 950.5): dark-bottomed centered artwork (e.g. Crystallised Corruption)
+    // whose dark rim touches only the middle third of the bottom 6px strip while both outer corners
+    // remain bright blue item ground.
+    stamp_catalog_item_into_slot(
+        &mut frame,
+        &catalog,
+        &cat_dir,
+        "Crystallised Corruption",
+        606.5,
+        950.5,
+        ground,
+    );
+    stamp_digits_into_slot(&mut frame, &ui, 606.5, 950.5, "4", [240, 240, 240]);
+    let bx49 = 607usize - 35;
+    let by49 = 951usize - 35;
+    for y in (by49 + 58)..(by49 + 65) {
+        for x in (bx49 + 25)..(bx49 + 45) {
+            frame.set(x, y, [8, 8, 8]);
+        }
+    }
+
+    // Free slot #48 (525.5, 950.5): actual tooltip covering the left half of the bottom strip
+    stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, "Architect's Orb", 525.5, 950.5, ground);
+    let bx48 = 526usize - 35;
+    let by48 = 951usize - 35;
+    for y in (by48 + 56)..(by48 + 65) {
+        for x in (bx48 + 5)..(bx48 + 42) {
+            frame.set(x, y, [6, 6, 6]);
+        }
+    }
+
+    let win = reader.locate(&frame).expect("locate Orbs tab");
+    let slots = reader.read(&frame, &win);
+    assert!(slots[49].present);
+    assert!(
+        !slots[49].covered,
+        "centered dark artwork with bright left/right ground corners must not be marked covered"
+    );
+    assert_eq!(slots[49].stack_count, Some(4));
+
+    assert!(slots[48].present);
+    assert!(
+        slots[48].covered,
+        "a tooltip darkening an outer corner of the bottom strip must still be marked covered"
+    );
+}
