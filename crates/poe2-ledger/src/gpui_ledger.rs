@@ -488,13 +488,9 @@ impl LedgerApp {
                 {
                     return false;
                 }
-                if !query_low.is_empty()
-                    && !item.name.to_ascii_lowercase().contains(&query_low)
-                    && !tab.to_ascii_lowercase().contains(&query_low)
-                {
-                    return false;
-                }
-                true
+                query_low.is_empty()
+                    || item.name.to_ascii_lowercase().contains(&query_low)
+                    || tab.to_ascii_lowercase().contains(&query_low)
             })
             .collect();
 
