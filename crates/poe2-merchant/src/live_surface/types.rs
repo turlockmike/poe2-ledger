@@ -212,6 +212,10 @@ impl SurfaceListing {
         if self.minion_dmg > 0.0 {
             return self.minion_dmg;
         }
+        let low = self.key_stats.to_ascii_lowercase();
+        if low.contains("if you") || low.contains("recently") {
+            return 0.0;
+        }
         extract_key_stats_minion_num(&self.key_stats, "minions deal ", "increased damage")
             .unwrap_or(0.0)
     }

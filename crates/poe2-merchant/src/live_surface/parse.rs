@@ -534,8 +534,10 @@ pub fn parse_trade2_surface_entry(
                             minion_speed += v;
                         } else if low.contains("minions have") && low.contains("maximum life") {
                             minion_life += v;
-                        } else if (low.contains("minions deal") && low.contains("increased damage"))
-                            || low.contains("increased minion damage")
+                        } else if ((low.contains("minions deal") && low.contains("increased damage"))
+                            || low.contains("increased minion damage"))
+                            && !low.contains("if you've")
+                            && !low.contains("recently")
                         {
                             minion_dmg += v;
                         }

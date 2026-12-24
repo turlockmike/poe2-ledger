@@ -4344,6 +4344,9 @@ pub fn classify_mod_minion_kind(low: &str) -> u8 {
     if (low.contains("minions deal") && low.contains("increased damage"))
         || low.contains("increased minion damage")
     {
+        if low.contains("if you've") || low.contains("recently") {
+            return MINION_KIND_OTHER;
+        }
         return MINION_KIND_DMG;
     }
     if low.contains("offering skills have ") && low.contains("duration") {
@@ -4387,6 +4390,9 @@ pub fn compute_mod_minion_score(low: &str, v: f32) -> f32 {
     if (low.contains("minions deal") && low.contains("increased damage"))
         || low.contains("increased minion damage")
     {
+        if low.contains("if you've") || low.contains("recently") {
+            return v * 1.2;
+        }
         return v * 2.4;
     }
     0.0

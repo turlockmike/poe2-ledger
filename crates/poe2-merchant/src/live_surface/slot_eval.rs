@@ -29,7 +29,7 @@ use poe2_craft_solver::state::{
     MINION_KIND_SPEED, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET, SLOT_BELT, SLOT_BODY,
     SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL,
     SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_WAND, crafting_base_floor_d,
-    mod_fam, mod_ilvl, mod_side, mod_tier, mod_val, projected_defences, projected_es,
+    mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, projected_defences, projected_es,
     sceptre_base_tier_from_name, slot_key_to_id,
 };
 use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name};
@@ -535,7 +535,16 @@ impl LiveSurfaceValuator {
                 if l.minion_crit_damage <= 0.0 {
                     l.minion_crit_damage = l.effective_minion_crit_damage();
                 }
-                if l.minion_dmg <= 0.0 {
+                if l.minion_dmg > 0.0
+                    && l.key_stats.to_ascii_lowercase().contains("if you")
+                {
+                    // Cached conditional Amanamu Desecrated prefix (`Minions deal X% increased
+                    // Damage if you've Hit Recently`) is NOT unrollable native Breach Minion Damage!
+                    l.minion_dmg = 0.0;
+                }
+                if l.minion_dmg <= 0.0
+                    && !l.key_stats.to_ascii_lowercase().contains("if you")
+                {
                     l.minion_dmg = l.effective_minion_dmg();
                 }
                 if l.minion_speed <= 0.0 {
@@ -1907,14 +1916,24 @@ impl LiveSurfaceValuator {
                 FAM_FLAT_ATK | FAM_FLAT_ELE => flat_atk_dmg += v,
                 FAM_BOW_PROJ_DMG => {
                     bow_proj_dmg += v;
-                    // On Ring, Breach / Amanamu `Minions deal X% increased Damage` is stored in
-                    // `FAM_BOW_PROJ_DMG` at `0.35x`.
+                    // On Ring, native Breach `Minions deal X% increased Damage` (unconditional,
+                    // non-Desecrated) is stored in `FAM_BOW_PROJ_DMG` at `0.35x`. By contrast, the
+                    // Amanamu Desecrated Prefix (`Omen of the Liege`, `FLG_DESEC`) is conditional
+                    // (`if you've Hit Recently`) and MUST NOT inflate `minion_dmg` / `minion_mod_count`
+                    // as if it were an unrollable native Breach Minion Damage drop!
                     if meta.slot_id == SLOT_RING && rm_kind != MINION_KIND_DMG && v > 0.0 {
                         let real_mdmg = v / 0.35;
-                        minion_dmg += real_mdmg;
-                        if !is_root_minion {
-                            minion_score += real_mdmg * 2.4;
-                            minion_mod_count = minion_mod_count.saturating_add(1);
+                        let is_desec_cond = (mod_flags(m) & FLG_DESEC) != 0;
+                        if is_desec_cond {
+                            if !is_root_minion {
+                                minion_score += real_mdmg * 1.2;
+                            }
+                        } else {
+                            minion_dmg += real_mdmg;
+                            if !is_root_minion {
+                                minion_score += real_mdmg * 2.4;
+                                minion_mod_count = minion_mod_count.saturating_add(1);
+                            }
                         }
                     }
                 }

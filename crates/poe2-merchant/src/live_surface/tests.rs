@@ -6508,13 +6508,13 @@ fn wave_d_storm_loop_dual_t1_minion_crit_rarity_ring_differentiation() {
             minion_score: 205.0,
             minion_crit_chance: 42.0 + (i as f64),
             minion_crit_damage: 28.0 + (i as f64) * 0.5,
-            minion_dmg: 18.0,
+            minion_dmg: 0.0,
             rarity: 17.0,
             proj_es: 210.0,
             eff_res_score: 230.0,
             price_div: *price,
             source_query: "rg_minion_t1_crit".into(),
-            key_stats: "i80 · Minions have 43% increased Critical Hit Chance · Minions have 29% increased Critical Damage Bonus · Minions deal 18% increased Damage".into(),
+            key_stats: "i80 · Minions have 43% increased Critical Hit Chance · Minions have 29% increased Critical Damage Bonus · Minions deal 18% increased Damage if you've Hit Recently".into(),
             ..Default::default()
         });
     }
@@ -7946,4 +7946,63 @@ fn ring_query_specs_cover_all_breach_minion_2mod_and_3mod_pairs_under_filter_cap
             "'{tag}' must have 2..=4 stat filters (unauth Trade2 cap), got {stat_count}"
         );
     }
+}
+
+#[test]
+fn ring_conditional_amanamu_minion_dmg_never_masquerades_as_native_breach_minion_dmg() {
+    // Regression: `Minions deal X% increased Damage if you've Hit Recently` (5.4c `Omen of the
+    // Liege` Amanamu Desecrated Prefix) is conditional and sells for ~5c on Trade2. It must NOT
+    // populate `minion_dmg` or inflate `minion_mod_count` like native Breach `Minions deal X%
+    // increased Damage` (which caused fake +7d Liege spikes on i66 Ruby Rings and polluted
+    // `Ghoul Knuckle`'s comps with 5c rings).
+    let cond_json = serde_json::json!({
+        "id": "cond_amanamu_1",
+        "item": {
+            "name": "Cheap Liege Ring",
+            "baseType": "Ruby Ring",
+            "ilvl": 80,
+            "corrupted": false,
+            "explicitMods": [
+                "Minions have 11% increased Attack and Cast Speed",
+                "Minions have 35% increased Critical Hit Chance"
+            ],
+            "desecratedMods": [
+                "Minions deal 29% increased Damage if you've Hit Recently"
+            ]
+        },
+        "listing": { "indexed": "2026-12-24T06:00:00Z", "price": { "amount": 5.0, "currency": "chaos" } }
+    });
+    let sl = parse_trade2_surface_entry(&cond_json, 25.0, 290.0, "rg_minion_spd_crit")
+        .expect("parse conditional Amanamu ring");
+    assert_eq!(
+        sl.minion_dmg, 0.0,
+        "conditional `if you've Hit Recently` must NOT populate native Breach `minion_dmg`"
+    );
+    assert_eq!(sl.minion_speed, 11.0);
+    assert_eq!(sl.minion_crit_chance, 35.0);
+    assert_eq!(sl.minion_mod_count(), 2);
+
+    // Simulated `Omen of the Liege` Desecrated Prefix rollout must increase `minion_score` modestly
+    // without inflating `minion_dmg` or `minion_mod_count`!
+    let meta_ring = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 80,
+        actual_quality: 20,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let with_liege = CraftState::from_slice(&[
+        pack_mod(0, FAM_BOW_PROJ_DMG, 1, 65, 7, FLG_DESEC),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 70, 6, 0),
+        pack_mod(1, FAM_CRIT_MULTI, 1, 70, 5, 0),
+    ]);
+    let s_liege = LiveSurfaceValuator::extract_state_stats(&with_liege, &meta_ring);
+    assert_eq!(
+        s_liege.minion_dmg, 0.0,
+        "Desecrated Amanamu rollout must NOT inflate native Breach `minion_dmg`"
+    );
+    assert_eq!(
+        s_liege.minion_mod_count, 2,
+        "Desecrated Amanamu rollout must NOT inflate `minion_mod_count` to 3"
+    );
 }
