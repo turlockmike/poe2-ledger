@@ -1763,7 +1763,35 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     // Only keep up to 6 mods in CraftState AND only back-compute weapon/armour bases from kept mods
     // so dropped (>6) mods are never subtracted from base DPS/APS/defences.
     for m in it.mods.iter().take(kept) {
-        let tok = parsed_mod_to_token(m, &it.slot_key, &mut extra_fams);
+        let mut tok = parsed_mod_to_token(m, &it.slot_key, &mut extra_fams);
+        let ml = m.text.to_ascii_lowercase();
+        let first_ml = ml.split(" + ").next().unwrap_or(&ml);
+        // Apply `Ctrl+Alt+C` Catalyst quality header (`— 60% Increased`) when PoE2 displays
+        // unscaled base roll values on the body line (exact PoE2 floor rounding).
+        if m.quality_inc_pct > 0
+            && tok.val > 0
+            && tok.fam != FAM_CRAFTED_CHASE
+            && tok.fam != FAM_HORROR
+        {
+            let q_scale = 1.0 + (m.quality_inc_pct as f64) * 0.01;
+            if slot_id == SLOT_RING
+                && ((tok.fam == FAM_BOW_PROJ_DMG && first_ml.contains("minions deal"))
+                    || (tok.fam == FAM_ATK_SPEED
+                        && first_ml.contains("minions have ")
+                        && first_ml.contains("attack and cast speed"))
+                    || (matches!(tok.fam, FAM_CRIT_CHANCE | FAM_CRIT_MULTI)
+                        && first_ml.contains("minions have ")))
+            {
+                let scaled_raw = (extract_stat_f64(&m.text) * q_scale).floor();
+                let factor = if tok.fam == FAM_BOW_PROJ_DMG { 0.35 } else { 0.20 };
+                tok.val = (scaled_raw * factor).round().clamp(1.0, 1023.0) as u16;
+            } else if tok.fam == FAM_ALL_RES {
+                let per_ele = ((tok.val as f64) / 3.0 * q_scale).floor();
+                tok.val = (per_ele * 3.0).clamp(0.0, 1023.0) as u16;
+            } else {
+                tok.val = ((tok.val as f64) * q_scale).floor().clamp(0.0, 1023.0) as u16;
+            }
+        }
         if tok.side == 0 {
             match tok.fam {
                 FAM_FLAT_ES => parsed_es_flat += tok.val as i32,
@@ -1881,8 +1909,14 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         }
 
         // Staff/Wand/Ring/Sceptre & flat-damage exact f64 fractional adjustments on kept mods
-        let ml = m.text.to_ascii_lowercase();
-        let first_ml = ml.split(" + ").next().unwrap_or(&ml);
+        let scaled_stat_f64 = |txt: &str| -> f64 {
+            let v = extract_stat_f64(txt);
+            if m.quality_inc_pct > 0 {
+                (v * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor()
+            } else {
+                v
+            }
+        };
         if slot_id == SLOT_STAFF
             && tok.fam == FAM_SPELL_LVL
             && ml.contains("to level of all spell skills")
@@ -1894,43 +1928,48 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             && ml.contains("more ")
             && is_spell_ele_dmg_line(&ml)
         {
-            let raw_v = extract_stat_f64(&m.text);
+            let raw_v = scaled_stat_f64(&m.text);
             extra_bonus[18] += 1.5 * raw_v - (tok.val as f64);
         }
         if matches!(tok.fam, FAM_FLAT_ATK | FAM_FLAT_ELE)
             && let Some(mid_f64) = extract_added_range_midpoint_f64(first_ml)
         {
-            extra_bonus[20] += mid_f64 - (tok.val as f64);
+            let eff_mid = if m.quality_inc_pct > 0 {
+                (mid_f64 * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor()
+            } else {
+                mid_f64
+            };
+            extra_bonus[20] += eff_mid - (tok.val as f64);
         }
         if slot_id == SLOT_RING {
             if tok.fam == FAM_BOW_PROJ_DMG && first_ml.contains("minions deal") {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[21] += 0.35 * raw_v - (tok.val as f64);
             } else if tok.fam == FAM_ATK_SPEED
                 && first_ml.contains("minions have ")
                 && first_ml.contains("attack and cast speed")
             {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[8] += 0.20 * raw_v - (tok.val as f64);
             } else if tok.fam == FAM_CRIT_CHANCE && first_ml.contains("minions have ") {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[22] += 0.20 * raw_v - (tok.val as f64);
             } else if tok.fam == FAM_CRIT_MULTI && first_ml.contains("minions have ") {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[23] += 0.20 * raw_v - (tok.val as f64);
             }
         } else if slot_id != SLOT_JEWEL {
             if tok.fam == FAM_CRIT_CHANCE && first_ml.contains("minions have ") {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[22] += 0.70 * raw_v - (tok.val as f64);
             } else if tok.fam == FAM_CRIT_MULTI && first_ml.contains("minions have ") {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[23] += 0.80 * raw_v - (tok.val as f64);
             } else if slot_id == SLOT_SCEPTRE
                 && tok.fam == FAM_BOW_PROJ_DMG
                 && is_minion_util_line(first_ml)
             {
-                let raw_v = extract_stat_f64(&m.text);
+                let raw_v = scaled_stat_f64(&m.text);
                 extra_bonus[21] += 0.50 * raw_v - (tok.val as f64);
             }
         }
@@ -2219,7 +2258,12 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             root_mod_fam_hashes[idx] = (p_tok, h);
         }
         let ml = m.text.to_ascii_lowercase();
-        let mv = extract_stat_f64(&m.text) as f32;
+        let mv_raw = extract_stat_f64(&m.text);
+        let mv = if m.quality_inc_pct > 0 {
+            (mv_raw * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor() as f32
+        } else {
+            mv_raw as f32
+        };
         if ml.contains("melee splash") {
             has_melee_splash = true;
             root_mod_minion_scores[idx] = (p_tok, 55.0);

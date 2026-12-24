@@ -872,7 +872,17 @@ fn listing_to_state_stats_and_meta(
     let mut minion_score = l.effective_minion_score();
     let mut primary = primary;
     let mut eff_res = eff_res;
-    if slot_id == SLOT_RING && !l.corrupted && l.quality == 0 && minion_mod_count >= 2 {
+    let already_catalyzed = minion_crit_chance > 36.0
+        || minion_crit_damage > 25.0
+        || minion_dmg > 30.0
+        || minion_speed > 9.0
+        || minion_life > 26.0;
+    if slot_id == SLOT_RING
+        && !l.corrupted
+        && l.quality == 0
+        && minion_mod_count >= 2
+        && !already_catalyzed
+    {
         let prev_ms = minion_score;
         let new_base = minion_crit_chance * 2.2
             + minion_crit_damage * 2.8

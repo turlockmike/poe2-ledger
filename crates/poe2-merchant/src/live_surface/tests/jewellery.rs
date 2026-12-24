@@ -2317,12 +2317,10 @@ fn carrion_band_minion_ring_no_life_outlier_cliff_and_breach_line() {
         ],
         "essence": [],
         "perfect_essence": [
-          {"name": "Essence of the Breach", "side": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
+          {"name": "Essence of the Breach", "gen": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
         ],
         "desecrated_prefix": [
-          {"family": "AmanamuMinionDamage", "lord": "Amanamu", "tiers": [
-            {"ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently", "name": "Amanamu's"}
-          ]}
+          {"family": "AmanamuMinionDamage", "lord": "Amanamu", "ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently"}
         ],
         "desecrated_suffix": [],
         "bloodmark": []
@@ -2941,6 +2939,405 @@ fn amulet_minion_partial_merge_cohort_hygiene_bimodal_spirit_and_dead_caster_mod
     assert!(
         v_arm_m4 >= 17.5,
         "Post-Breach +4 Minion + 36 Spirit gross value must be >= 17.5d (never crushed below 17d floor by 0->35 Spirit cliff!), got {v_arm_m4:.2}d"
+    );
+}
+
+#[test]
+fn empyrean_grip_and_apocalypse_whorl_q40_q60_catalyst_no_crash_and_breach_amanamu_ev() {
+    use poe2_craft_solver::state::{compute_finishing_cost_for_state, jewellery_catalyst_finish_step};
+
+    // 1. Trade2 parse parity: PoE2 1.0 Breach Ring native `+20% to Maximum Quality` implicit
+    //    MUST NOT set `has_max_quality_20` (reserved strictly for explicit/crafted Essence of the Breach).
+    let native_breach_1_0 = serde_json::json!({
+        "id": "br_native_1_0",
+        "listing": { "price": { "amount": 1.0, "currency": "divine" } },
+        "item": {
+            "baseType": "Breach Ring",
+            "ilvl": 82,
+            "implicitMods": ["+20% to Maximum Quality"],
+            "explicitMods": ["+61 to maximum Mana", "+28% to Lightning Resistance"]
+        }
+    });
+    let sl_br_1_0 = parse_trade2_surface_entry(&native_breach_1_0, 25.0, 250.0, "rg_breach_res")
+        .expect("parse PoE2 1.0 Breach Ring");
+    assert!(
+        !sl_br_1_0.has_max_quality_20,
+        "Breach Ring native `+20% to Maximum Quality` implicit must NOT set has_max_quality_20"
+    );
+
+    // 2. Build realistic Ring surface matching live PoE2 1.0 Trade2 strata:
+    //    - Junk Q60 Breach Rings (`0.20d`, some with 1 random Minion Life/Res line)
+    //    - Junk Q40 Breach Rings (`0.28d`, single minion mod)
+    //    - Cheap `1c` (`0.04d`) Q0/Q20 Dual-Crit Rings (`rg_minion_crit`)
+    //    - Real Q40% Dual-Crit Rings (`rg_minion_dualcrit_q40`, 10-12d floor, mixed Breach & Prismatic)
+    //    - Real Q60% Dual-Crit Breach Rings (`rg_minion_dualcrit_q60`, 14-16d bare, 20-32d w/ Amanamu)
+    let mut listings: Vec<SurfaceListing> = Vec::new();
+    for i in 0..8 {
+        let has_junk_min = i < 4;
+        let mlife = if has_junk_min { 22.0 } else { 0.0 };
+        let ms = mlife * 1.6;
+        listings.push(SurfaceListing {
+            id: format!("junk_q60_{i}"),
+            name: format!("Junk Q60 {i}"),
+            base_type: "Breach Ring".into(),
+            ilvl: 82,
+            quality: 60,
+            crafted: true,
+            fractured: true,
+            has_max_quality_20: true,
+            minion_life: mlife,
+            minion_score: ms,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + 20.0,
+            price_div: 0.20 + (i as f64) * 0.01,
+            source_query: "rg_breach_q60".into(),
+            ..Default::default()
+        });
+    }
+    for i in 0..8 {
+        let mlife = 20.0;
+        let ms = mlife * 1.6;
+        listings.push(SurfaceListing {
+            id: format!("junk_q40_{i}"),
+            name: format!("Junk Q40 {i}"),
+            base_type: "Breach Ring".into(),
+            ilvl: 82,
+            quality: 40,
+            minion_life: mlife,
+            minion_score: ms,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + 15.0,
+            price_div: 0.28 + (i as f64) * 0.02,
+            source_query: "rg_minion_breach_q40".into(),
+            ..Default::default()
+        });
+    }
+    for i in 0..12 {
+        let mcc = 30.0 + (i % 5) as f64;
+        let mcd = 21.0 + (i % 4) as f64;
+        let ms = mcc * 2.2 + mcd * 2.8;
+        listings.push(SurfaceListing {
+            id: format!("cheap_q0_{i}"),
+            name: format!("Cheap Crit {i}"),
+            base_type: "Emerald Ring".into(),
+            ilvl: 78,
+            quality: 0,
+            minion_crit_chance: mcc,
+            minion_crit_damage: mcd,
+            minion_score: ms,
+            ele_res: 20.0,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + 20.0,
+            price_div: 0.035 + (i as f64) * 0.002,
+            source_query: "rg_minion_crit".into(),
+            ..Default::default()
+        });
+    }
+    for (i, (bt, price, mcc, mcd, res)) in [
+        ("Breach Ring", 10.0, 46.0, 35.0, 20.0),
+        ("Prismatic Ring", 10.5, 46.0, 33.0, 24.0),
+        ("Breach Ring", 11.0, 48.0, 35.0, 25.0),
+        ("Gold Ring", 11.0, 47.0, 34.0, 18.0),
+        ("Breach Ring", 11.5, 48.0, 35.0, 28.0),
+        ("Breach Ring", 12.0, 49.0, 35.0, 26.0),
+        ("Amethyst Ring", 12.0, 47.0, 33.0, 22.0),
+        ("Breach Ring", 12.5, 49.0, 35.0, 30.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let is_br = bt == "Breach Ring";
+        let ms = mcc * 2.2 + mcd * 2.8;
+        listings.push(SurfaceListing {
+            id: format!("q40_dc_{i}"),
+            name: format!("Q40 DualCrit {i}"),
+            base_type: bt.into(),
+            ilvl: 82,
+            quality: 40,
+            crafted: !is_br,
+            fractured: !is_br,
+            has_max_quality_20: !is_br,
+            minion_crit_chance: mcc,
+            minion_crit_damage: mcd,
+            minion_score: ms,
+            ele_res: res,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + res,
+            price_div: price,
+            source_query: "rg_minion_dualcrit_q40".into(),
+            ..Default::default()
+        });
+    }
+    for (i, (price, mcc, mcd, amanamu_scaled, res)) in [
+        (14.0, 52.0, 38.0, 0.0, 20.0),
+        (15.0, 54.0, 39.0, 0.0, 26.0),
+        (16.0, 54.0, 40.0, 0.0, 28.0),
+        (19.0, 54.0, 40.0, 28.0, 25.0),
+        (22.0, 54.0, 40.0, 32.0, 28.0),
+        (25.0, 55.0, 40.0, 34.0, 30.0),
+        (28.0, 56.0, 40.0, 36.0, 32.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ms = mcc * 2.2 + mcd * 2.8 + amanamu_scaled * 1.2;
+        listings.push(SurfaceListing {
+            id: format!("q60_dc_{i}"),
+            name: format!("Q60 DualCrit {i}"),
+            base_type: "Breach Ring".into(),
+            ilvl: 82,
+            quality: 60,
+            crafted: true,
+            fractured: true,
+            has_max_quality_20: true,
+            minion_crit_chance: mcc,
+            minion_crit_damage: mcd,
+            minion_score: ms,
+            ele_res: res,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + res,
+            price_div: price,
+            source_query: "rg_minion_dualcrit_q60".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Ring", listings);
+
+    let ring_db_json = r#"{
+      "_meta": {"version": "empyrean-apoc-test-1.0"},
+      "Ring": {
+        "prefix": [
+          {"family": "IncreasedMana", "tiers": [
+            {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["mana"], "str": "+(55—64) to maximum Mana", "name": "Cerulean"}
+          ]},
+          {"family": "BaseEvasion", "tiers": [
+            {"ilvl": 35, "weight": 1000, "weight_known": true, "tags": ["defences"], "str": "+(80—107) to Evasion Rating", "name": "Blurred"}
+          ]},
+          {"family": "LightningDamage", "tiers": [
+            {"ilvl": 50, "weight": 1000, "weight_known": true, "tags": ["damage","elemental","lightning"], "str": "(35—40)% increased Lightning Damage", "name": "Smiting"}
+          ]},
+          {"family": "IncreasedAccuracy", "tiers": [
+            {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["attack"], "str": "+(124—167) to Accuracy Rating", "name": "Consistent"}
+          ]},
+          {"family": "AddedLightningDamage", "tiers": [
+            {"ilvl": 54, "weight": 1000, "weight_known": true, "tags": ["damage","elemental","lightning","attack"], "str": "Adds (1—3) to (48—59) Lightning damage to Attacks", "name": "Discharging"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "MinionCriticalStrikeChance", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (29—36)% increased Critical Hit Chance", "name": "of Puncturing"}
+          ]},
+          {"family": "MinionCriticalStrikeMultiplier", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (21—25)% increased Critical Damage Bonus", "name": "of Devastation"}
+          ]},
+          {"family": "LightningResistance", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["elemental","lightning","resistance"], "str": "+(26—30)% to Lightning Resistance", "name": "of the Tempest"}
+          ]},
+          {"family": "Dexterity", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["attribute"], "str": "+(21—24) to Dexterity", "name": "of the Panther"}
+          ]}
+        ],
+        "essence": [],
+        "perfect_essence": [
+          {"name": "Essence of the Breach", "gen": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
+        ],
+        "desecrated_prefix": [
+          {"family": "AmanamuMinionDamage", "lord": "Amanamu", "ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently"}
+        ],
+        "desecrated_suffix": [],
+        "bloodmark": []
+      }
+    }"#;
+    let pdb = poe2_craft_solver::Poe2Db::load_from_str(ring_db_json).expect("parse ring db");
+    let mut pr = poe2_craft_solver::SolverPrices::test_fixture();
+    pr.insert("Essence of the Breach", 3.7);
+    pr.insert("Necrotic Catalyst", 0.88); // ~0.035d at 25c/div
+    pr.insert("Omen of Sinistral Necromancy", 8.0);
+    pr.insert("Omen of the Liege", 4.0);
+    pr.insert("Preserved Collarbone", 1.0);
+
+    let emp_pre = concat!(
+        "Item Class: Rings\nRarity: Rare\nEmpyrean Grip\nBreach Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n+61(55-64) to maximum Mana\n",
+        "{ Prefix Modifier \"Blurred\" (Tier: 5) — Evasion }\n+95(80-107) to Evasion Rating\n",
+        "{ Prefix Modifier \"Smiting\" (Tier: 1) — Damage, Elemental, Lightning }\n37(35-40)% increased Lightning Damage\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n+28(26-30)% to Lightning Resistance\n",
+    );
+    let emp_post_q0 = concat!(
+        "Item Class: Rings\nRarity: Rare\nEmpyrean Grip\nBreach Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n+61(55-64) to maximum Mana\n",
+        "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion }\nMinions deal 20(15-25)% increased Damage if you've Hit Recently\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n+28(26-30)% to Lightning Resistance\n--------\nFractured Item\n",
+    );
+    let emp_post_q60 = concat!(
+        "Item Class: Rings\nRarity: Rare\nEmpyrean Grip\nBreach Ring\n--------\n",
+        "Quality (Minion Modifiers): +60% (augmented)\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n+61(55-64) to maximum Mana\n",
+        "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion — 60% Increased }\nMinions deal 20(15-25)% increased Damage if you've Hit Recently\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n+28(26-30)% to Lightning Resistance\n--------\nFractured Item\n",
+    );
+    let apoc_q0 = concat!(
+        "Item Class: Rings\nRarity: Rare\nApocalypse Whorl\nPrismatic Ring\n--------\n",
+        "Item Level: 79\n--------\n",
+        "{ Implicit Modifier — Elemental, Fire, Cold, Lightning, Resistance }\n+8(7-10)% to all Elemental Resistances\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Consistent\" (Tier: 4) — Attack }\n+157(124-167) to Accuracy Rating\n",
+        "{ Prefix Modifier \"Discharging\" (Tier: 2) — Damage, Elemental, Lightning, Attack }\nAdds 2(1-3) to 56(48-59) Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }\nMinions have 24(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical }\nMinions have 33(29-36)% increased Critical Hit Chance\n",
+        "{ Desecrated Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }\n+21(21-24) to Dexterity\n--------\nFractured Item\n",
+    );
+    let apoc_q40 = concat!(
+        "Item Class: Rings\nRarity: Rare\nApocalypse Whorl\nPrismatic Ring\n--------\n",
+        "Quality (Minion Modifiers): +40% (augmented)\n--------\n",
+        "Item Level: 79\n--------\n",
+        "{ Implicit Modifier — Elemental, Fire, Cold, Lightning, Resistance }\n+8(7-10)% to all Elemental Resistances\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Consistent\" (Tier: 4) — Attack }\n+157(124-167) to Accuracy Rating\n",
+        "{ Prefix Modifier \"Discharging\" (Tier: 2) — Damage, Elemental, Lightning, Attack }\nAdds 2(1-3) to 56(48-59) Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 40% Increased }\nMinions have 24(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 40% Increased }\nMinions have 33(29-36)% increased Critical Hit Chance\n",
+        "{ Desecrated Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }\n+21(21-24) to Dexterity\n--------\nFractured Item\n",
+    );
+
+    let (st_ep, meta_ep) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(emp_pre, &pdb).unwrap(),
+    );
+    let (st_e0, meta_e0) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(emp_post_q0, &pdb).unwrap(),
+    );
+    let (st_e60, meta_e60) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(emp_post_q60, &pdb).unwrap(),
+    );
+    let (st_a0, meta_a0) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(apoc_q0, &pdb).unwrap(),
+    );
+    let (st_a40, meta_a40) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(apoc_q40, &pdb).unwrap(),
+    );
+
+    // A. Empyrean Grip Q0 vs Q60: NEVER crash to 0.20d! Both see 54%/40% + 32% Amanamu at Q60%!
+    let s_e0 = LiveSurfaceValuator::extract_state_stats(&st_e0, &meta_e0);
+    let s_e60 = LiveSurfaceValuator::extract_state_stats(&st_e60, &meta_e60);
+    assert_eq!(s_e0.minion_mod_count, 2, "Amanamu must NOT inflate minion_mod_count to 3");
+    assert_eq!(s_e60.minion_mod_count, 2, "Q60 Amanamu must NOT inflate minion_mod_count to 3");
+    assert_eq!(s_e0.minion_crit_chance, 54.0);
+    assert_eq!(s_e60.minion_crit_chance, 54.0);
+    assert_eq!(s_e0.minion_crit_damage, 40.0);
+    assert_eq!(s_e60.minion_crit_damage, 40.0);
+
+    let (_, v_e0_gross) = val.eval_state_checked(&st_e0, &meta_e0).expect("Empyrean Q0 eval");
+    let (_, v_e60_gross) = val.eval_state_checked(&st_e60, &meta_e60).expect("Empyrean Q60 eval");
+    assert!(
+        (16.0..=30.0).contains(&v_e60_gross),
+        "Q60 Empyrean Grip (54/40 + Amanamu) must price in 16-30d band (never 0.20d!), got {v_e60_gross:.2}d"
+    );
+    assert!(
+        (v_e60_gross - v_e0_gross).abs() < 0.15,
+        "Q0 projected gross ({v_e0_gross:.2}d) and Q60 actual ({v_e60_gross:.2}d) must match within 0.15d!"
+    );
+    let fin_e0 = compute_finishing_cost_for_state(&st_e0, &meta_e0, &pr).total_div;
+    let fin_e60 = compute_finishing_cost_for_state(&st_e60, &meta_e60, &pr).total_div;
+    assert!(fin_e0 > 1.5 && fin_e60 == 0.0, "Q0 charges 60x Necrotic ({fin_e0:.2}d), Q60 charges 0");
+    assert_eq!(
+        jewellery_catalyst_finish_step(&st_e0, &meta_e0),
+        Some(("Necrotic Catalyst", 60, "Q60% Minion"))
+    );
+    assert_eq!(jewellery_catalyst_finish_step(&st_e60, &meta_e60), None);
+
+    // B. Apocalypse Whorl Q0 vs Q40: NEVER crash to 0.03d, never dragged down by 1c Q0/Q20 rings!
+    let (_, v_a0_gross) = val.eval_state_checked(&st_a0, &meta_a0).expect("Apoc Whorl Q0 eval");
+    let (_, v_a40_gross) = val.eval_state_checked(&st_a40, &meta_a40).expect("Apoc Whorl Q40 eval");
+    assert!(
+        (9.5..=13.5).contains(&v_a40_gross),
+        "Q40 Apocalypse Whorl (46/33) must price in 9.5-13.5d band (never 0.03d!), got {v_a40_gross:.2}d"
+    );
+    assert!(
+        (v_a40_gross - v_a0_gross).abs() < 0.05,
+        "Q0 projected gross ({v_a0_gross:.2}d) and Q40 actual ({v_a40_gross:.2}d) must match!"
+    );
+    let apoc_comps = val.matching_comps(&st_a40, &meta_a40, 5);
+    assert!(!apoc_comps.is_empty());
+    assert!(
+        apoc_comps.iter().all(|c| c.price_div >= 9.0),
+        "Apocalypse Whorl Q40 LIVE COMPS must show real Q40 10-12d comps (not 1c Q0/Q20 junk!), got {:?}",
+        apoc_comps.iter().map(|c| c.price_div).collect::<Vec<_>>()
+    );
+
+    // C. Pre-Breach Empyrean Grip: prices in Q40 Dual-Crit band (NOT 1.00d!) and Expectimax
+    //    recommends `#1 Essence of the Breach` (40% -> 60% Max Quality) with strong positive Net EV!
+    let (_, v_ep_gross) = val.eval_state_checked(&st_ep, &meta_ep).expect("Pre-Breach Empyrean eval");
+    assert!(
+        (9.5..=13.5).contains(&v_ep_gross),
+        "Pre-Breach Q40 Breach Ring Empyrean Grip must price in 9.5-13.5d Q40 band (not 1.00d!), got {v_ep_gross:.2}d"
+    );
+    let mut eng = poe2_craft_solver::CraftSolverEngine::from_parts(None, pdb, pr);
+    let rep = eng
+        .solve_item_with_valuator(emp_pre, 3, &val)
+        .expect("solve Pre-Breach Empyrean Grip");
+    let top = rep.ranked_lines.first().expect("non-empty ranked_lines");
+    assert!(
+        top.action.to_ascii_lowercase().contains("essence of the breach"),
+        "Pre-Breach Empyrean Grip MUST recommend #1 Essence of the Breach (40% -> 60%), got {} (EV {:.2}d); all lines ({}): {:?}",
+        top.action,
+        top.ev_d,
+        rep.ranked_lines.len(),
+        rep.ranked_lines.iter().map(|l| (&l.kind, &l.action, l.cost_d, l.ev_d)).collect::<Vec<_>>()
+    );
+    assert!(
+        top.gain_d >= 2.0,
+        "Essence of the Breach on Pre-Breach Empyrean Grip must clear >= +2.0d net EV (got +{:.2}d, EV {:.2}d vs cur {:.2}d)",
+        top.gain_d,
+        top.ev_d,
+        rep.current_value_d
+    );
+
+    // D. Post-Breach Empyrean Grip BEFORE Amanamu (2 dead prefixes + [FC] Breach) -> recommends
+    //    `Sinistral Necromancy + Omen of the Liege` (Amanamu) at 0% risk to fractured Breach!
+    let emp_post_no_amanamu = concat!(
+        "Item Class: Rings\nRarity: Rare\nEmpyrean Grip\nBreach Ring\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n+61(55-64) to maximum Mana\n",
+        "{ Prefix Modifier \"Blurred\" (Tier: 5) — Evasion }\n+95(80-107) to Evasion Rating\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n+28(26-30)% to Lightning Resistance\n--------\nFractured Item\n",
+    );
+    let (st_eno, meta_eno) = poe2_craft_solver::state_from_parsed(
+        &poe2_craft_solver::parse_poe2_item(emp_post_no_amanamu, eng.poe2db()).unwrap(),
+    );
+    let (_, v_eno_gross) = val
+        .eval_state_checked(&st_eno, &meta_eno)
+        .expect("Post-Breach no-Amanamu eval");
+    assert!(
+        v_e0_gross > v_eno_gross + 1.0,
+        "Adding Amanamu Minion Damage on Q60 Empyrean Grip must strictly increase value ({v_e0_gross:.2}d vs {v_eno_gross:.2}d)"
+    );
+    let rep_am = eng
+        .solve_item_with_valuator(emp_post_no_amanamu, 3, &val)
+        .expect("solve Post-Breach no-Amanamu Empyrean Grip");
+    let top_am = rep_am.ranked_lines.first().expect("non-empty ranked_lines");
+    assert!(
+        top_am.kind == "LORD_DESEC" || top_am.action.to_ascii_lowercase().contains("liege"),
+        "Post-Breach Empyrean Grip with 2 dead prefixes MUST recommend #1 Sinistral Necromancy + Omen of the Liege (Amanamu), got {} ({})",
+        top_am.action,
+        top_am.kind
     );
 }
 

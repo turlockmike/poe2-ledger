@@ -197,6 +197,10 @@ pub struct ParsedMod {
     pub family: String,
     pub ilvl: u8,
     pub is_good: bool,
+    /// Catalyst quality multiplier reported on `Ctrl+Alt+C` headers (e.g. `— 60% Increased` -> `60`),
+    /// where PoE2 prints unscaled base roll values on the body line instead of catalyzed values.
+    #[serde(default)]
+    pub quality_inc_pct: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -873,9 +877,9 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
     false
 }
 
-/// Parse `{ [Fractured] [Desecrated] [Crafted] [Forgemarked] [Bloodmarked] [Veiled] Prefix|Suffix Modifier ["Name"] [(Tier: N)] ... }`.
-/// Returns `(fractured, desecrated, crafted, forgemarked, bloodmarked, veiled_hdr, side, name, tier)`.
-type ModHeaderParsed = (bool, bool, bool, bool, bool, bool, String, String, u8);
+/// Parse `{ [Fractured] [Desecrated] [Crafted] [Forgemarked] [Bloodmarked] [Veiled] Prefix|Suffix Modifier ["Name"] [(Tier: N)] [... — Q% Increased] }`.
+/// Returns `(fractured, desecrated, crafted, forgemarked, bloodmarked, veiled_hdr, side, name, tier, quality_inc_pct)`.
+type ModHeaderParsed = (bool, bool, bool, bool, bool, bool, String, String, u8, u8);
 
 fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
     let s = line.trim();
@@ -957,6 +961,21 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
             tier = t;
         }
     }
+    let mut quality_inc_pct: u8 = 0;
+    if let Some(inc_pos) = after_low.rfind("% increased") {
+        let before = after_name[..inc_pos].trim_end();
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(q) = digits.parse::<u8>() {
+            quality_inc_pct = q.min(100);
+        }
+    }
     Some((
         fractured,
         desecrated,
@@ -967,6 +986,7 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         side.to_string(),
         name,
         tier,
+        quality_inc_pct,
     ))
 }
 
@@ -1909,6 +1929,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             side,
             name,
             mut tier,
+            quality_inc_pct,
         )) = parse_mod_header(lines[idx])
         {
             saw_advanced_headers = true;
@@ -1986,6 +2007,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 family: fam,
                 ilvl,
                 is_good,
+                quality_inc_pct,
             });
             idx = j;
         } else {
@@ -2076,6 +2098,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 family: fam,
                 ilvl,
                 is_good,
+                quality_inc_pct: 0,
             });
         }
         merge_plain_hybrid_mods(&mut it, &raw_magic_header, pdb);

@@ -506,3 +506,158 @@ fn p0_6_and_p1_2_p1_6_corrupted_blood_on_hit_alloys_puppet_master_base_classes_a
     assert_ne!(min_e.catalyst_mask & crate::solver::CAT_TAG_MINION, 0, "+3 Minion must get synthesized CAT_TAG_MINION");
     assert_eq!(spl_e.catalyst_mask & crate::solver::CAT_TAG_MINION, 0, "+3 Spell must NOT get CAT_TAG_MINION");
 }
+
+#[test]
+fn catalyzed_ring_header_quality_inc_pct_scales_empyrean_grip_and_apocalypse_whorl() {
+    let ring_db_json = r#"{
+      "_meta": {"version": "cat-ring-parser-test"},
+      "Ring": {
+        "prefix": [
+          {"family": "IncreasedMana", "tiers": [
+            {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["mana"], "str": "+(55—64) to maximum Mana", "name": "Cerulean"}
+          ]},
+          {"family": "IncreasedAccuracy", "tiers": [
+            {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["attack"], "str": "+(124—167) to Accuracy Rating", "name": "Consistent"}
+          ]},
+          {"family": "AddedLightningDamage", "tiers": [
+            {"ilvl": 54, "weight": 1000, "weight_known": true, "tags": ["damage","elemental","lightning","attack"], "str": "Adds (1—3) to (48—59) Lightning damage to Attacks", "name": "Discharging"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "MinionCriticalStrikeChance", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (29—36)% increased Critical Hit Chance", "name": "of Puncturing"}
+          ]},
+          {"family": "MinionCriticalStrikeMultiplier", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (21—25)% increased Critical Damage Bonus", "name": "of Devastation"}
+          ]},
+          {"family": "LightningResistance", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["elemental","lightning","resistance"], "str": "+(26—30)% to Lightning Resistance", "name": "of the Tempest"}
+          ]},
+          {"family": "Dexterity", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["attribute"], "str": "+(21—24) to Dexterity", "name": "of the Panther"}
+          ]}
+        ],
+        "perfect_essence": [
+          {"name": "Essence of the Breach", "gen": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
+        ],
+        "desecrated_prefix": [
+          {"family": "AmanamuMinionDamage", "lord": "Amanamu", "ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently"}
+        ],
+        "desecrated_suffix": [],
+        "bloodmark": []
+      }
+    }"#;
+    let pdb = crate::poe2db::Poe2Db::load_from_str(ring_db_json).expect("load ring db");
+
+    // Live Ctrl+Alt+C paste of Q60% Empyrean Grip (unscaled rolls in text + `— 60% Increased` in headers)
+    let empyrean_q60 = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Empyrean Grip\n",
+        "Breach Ring\n",
+        "--------\n",
+        "Quality (Minion Modifiers): +60% (augmented)\n",
+        "--------\n",
+        "Requires: Level 52\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "+20% to Maximum Quality\n",
+        "--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n",
+        "+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n",
+        "+61(55-64) to maximum Mana\n",
+        "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion — 60% Increased }\n",
+        "Minions deal 20(15-25)% increased Damage if you've Hit Recently\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\n",
+        "Minions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }\n",
+        "Minions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n",
+        "+28(26-30)% to Lightning Resistance\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let parsed_e = parse_poe2_item(empyrean_q60, &pdb).expect("parse Empyrean Grip Q60");
+    assert_eq!(parsed_e.quality, 60);
+    let m_amanamu = parsed_e.mods.iter().find(|m| m.text.contains("Hit Recently")).unwrap();
+    let m_cd = parsed_e.mods.iter().find(|m| m.text.contains("Critical Damage")).unwrap();
+    let m_cc = parsed_e.mods.iter().find(|m| m.text.contains("Critical Hit Chance")).unwrap();
+    let m_res = parsed_e.mods.iter().find(|m| m.text.contains("Lightning Resistance")).unwrap();
+    assert_eq!(m_amanamu.quality_inc_pct, 60);
+    assert_eq!(m_cd.quality_inc_pct, 60);
+    assert_eq!(m_cc.quality_inc_pct, 60);
+    assert_eq!(m_res.quality_inc_pct, 0);
+
+    let (_, meta_e) = state_from_parsed(&parsed_e);
+    let cc_val = meta_e
+        .root_mod_minion_stats
+        .iter()
+        .find(|&&(k, _)| k == MINION_KIND_CRIT_CHANCE)
+        .map(|&(_, v)| v)
+        .unwrap_or(0.0);
+    let cd_val = meta_e
+        .root_mod_minion_stats
+        .iter()
+        .find(|&&(k, _)| k == MINION_KIND_CRIT_DAMAGE)
+        .map(|&(_, v)| v)
+        .unwrap_or(0.0);
+    let am_val = meta_e
+        .root_mod_minion_stats
+        .iter()
+        .find(|&&(k, _)| k == MINION_KIND_OTHER)
+        .map(|&(_, v)| v)
+        .unwrap_or(0.0);
+    assert_eq!(cc_val, 54.0, "floor(34 * 1.60) == 54");
+    assert_eq!(cd_val, 40.0, "floor(25 * 1.60) == 40");
+    assert_eq!(am_val, 32.0, "floor(20 * 1.60) == 32");
+
+    // Live Ctrl+Alt+C paste of Q40% Apocalypse Whorl (`— 40% Increased`)
+    let apoc_q40 = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Apocalypse Whorl\n",
+        "Prismatic Ring\n",
+        "--------\n",
+        "Quality (Minion Modifiers): +40% (augmented)\n",
+        "--------\n",
+        "Item Level: 79\n",
+        "--------\n",
+        "{ Implicit Modifier — Elemental, Fire, Cold, Lightning, Resistance }\n",
+        "+8(7-10)% to all Elemental Resistances\n",
+        "--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n",
+        "+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Consistent\" (Tier: 4) — Attack }\n",
+        "+157(124-167) to Accuracy Rating\n",
+        "{ Prefix Modifier \"Discharging\" (Tier: 2) — Damage, Elemental, Lightning, Attack }\n",
+        "Adds 2(1-3) to 56(48-59) Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 40% Increased }\n",
+        "Minions have 24(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 40% Increased }\n",
+        "Minions have 33(29-36)% increased Critical Hit Chance\n",
+        "{ Desecrated Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }\n",
+        "+21(21-24) to Dexterity\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let parsed_a = parse_poe2_item(apoc_q40, &pdb).expect("parse Apocalypse Whorl Q40");
+    assert_eq!(parsed_a.quality, 40);
+    let (_, meta_a) = state_from_parsed(&parsed_a);
+    let a_cc = meta_a
+        .root_mod_minion_stats
+        .iter()
+        .find(|&&(k, _)| k == MINION_KIND_CRIT_CHANCE)
+        .map(|&(_, v)| v)
+        .unwrap_or(0.0);
+    let a_cd = meta_a
+        .root_mod_minion_stats
+        .iter()
+        .find(|&&(k, _)| k == MINION_KIND_CRIT_DAMAGE)
+        .map(|&(_, v)| v)
+        .unwrap_or(0.0);
+    assert_eq!(a_cc, 46.0, "floor(33 * 1.40) == 46");
+    assert_eq!(a_cd, 33.0, "floor(24 * 1.40) == 33");
+}

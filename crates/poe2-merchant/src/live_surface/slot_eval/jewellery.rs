@@ -73,10 +73,14 @@ impl LiveSurfaceValuator {
             let d_ele = (p.ele_res - s.ele_res) / 38.0;
             let d_rar = (p.rarity - s.rarity) / 20.0;
             let d_rithva = (p.rithva_reseff - s.rithva_reseff) / 4.0;
-            let d_qual = if target_q >= 35.0 || p.l_q >= 35.0 {
-                (p.l_q - target_q) / 14.0
+            let (d_qual, w_qual) = if target_q >= 35.0 || p.l_q >= 35.0 {
+                if target_is_minion {
+                    ((p.l_q - target_q) / 8.0, 1.65)
+                } else {
+                    ((p.l_q - target_q) / 14.0, 0.90)
+                }
             } else {
-                0.0
+                (0.0, 0.0)
             };
 
             let mut dist2 = 0.60 * d_proj * d_proj
@@ -87,17 +91,17 @@ impl LiveSurfaceValuator {
                 + 0.55 * d_ele * d_ele
                 + 0.85 * d_rar * d_rar
                 + 1.25 * d_rithva * d_rithva
-                + 0.90 * d_qual * d_qual;
+                + w_qual * d_qual * d_qual;
 
             if target_is_minion {
                 let d_min = (p.eff_minion_score - s.minion_score) / 34.0;
                 let d_mcc = if s.minion_crit_chance > 0.0 || p.minion_crit_chance > 0.0 {
-                    (p.minion_crit_chance - s.minion_crit_chance) / 10.0
+                    (p.minion_crit_chance - s.minion_crit_chance) / 7.5
                 } else {
                     0.0
                 };
                 let d_mcd = if s.minion_crit_damage > 0.0 || p.minion_crit_damage > 0.0 {
-                    (p.minion_crit_damage - s.minion_crit_damage) / 7.5
+                    (p.minion_crit_damage - s.minion_crit_damage) / 5.5
                 } else {
                     0.0
                 };
@@ -122,8 +126,8 @@ impl LiveSurfaceValuator {
                     0.0
                 };
                 dist2 += 1.15 * d_min * d_min
-                    + 1.25 * d_mcc * d_mcc
-                    + 1.25 * d_mcd * d_mcd
+                    + 1.35 * d_mcc * d_mcc
+                    + 1.35 * d_mcd * d_mcd
                     + 1.10 * d_mdmg * d_mdmg
                     + 1.45 * d_mspd * d_mspd
                     + 0.75 * d_mlife * d_mlife
@@ -211,48 +215,43 @@ impl LiveSurfaceValuator {
                 && (s.minion_dmg >= 18.0
                     || s.minion_crit_chance >= 30.0
                     || s.minion_crit_damage >= 20.0);
-            let candidates = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)];
-            // Prefer exact base-tier stratum, but for rare 3-4 Minion-mod Breach Speed rings on
-            // scarce bases (e.g. Unset/Breach Ring) fall back to `Standard Ring (Minion)` when the
-            // base-specific stratum lacks >= 3 matching 3+ mod Breach Speed comps!
-            let m_key = if has_breach_speed_combo {
-                candidates.into_iter().find(|k| {
-                    self.strata.get(k).is_some_and(|v| v.len() >= 3)
-                        && self
-                            .stratum_stats
-                            .get(k)
-                            .is_some_and(|st| st.breach_speed_comps >= 3)
-                })?
-            } else {
-                candidates
-                    .into_iter()
-                    .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
-            };
-            if let Some(&st) = self.stratum_stats.get(&m_key) {
-                if s.proj_es > st.max_proj + 70.0 || s.eff_res > st.max_res + 65.0 {
-                    return None;
+            // Dual-T1 Minion Crit (`>= 34%` Crit Chance AND `>= 24%` Crit Damage Bonus)
+            // or Dual Minion Crit + Rarity/Minion Dmg rings MUST match a stratum with `>= 3`
+            // real dual-T1 crit comps (falling back from sparse Breach/Unset strata into
+            // `Standard Ring (Minion)` where `rg_minion_t1_crit` lives, and returning `None`
+            // only if NO Minion Ring stratum has `>= 3` matching comps!).
+            let has_dual_t1_crit =
+                s.minion_crit_chance >= 34.0 && s.minion_crit_damage >= 24.0;
+            let has_dual_t1_chase =
+                has_dual_t1_crit && s.rarity >= 14.0 && s.minion_dmg >= 12.0;
+            let has_dual_crit_chase = s.minion_crit_chance >= 30.0
+                && s.minion_crit_damage >= 20.0
+                && (s.rarity >= 14.0 || s.minion_dmg >= 14.0);
+            let candidates = [mk(0, 1, 0), mk(bt, 1, 0), mk(2, 1, 0)];
+            let m_key = candidates.into_iter().find(|k| {
+                if !self.strata.get(k).is_some_and(|v| v.len() >= 3) {
+                    return false;
                 }
-                // Dual-T1 Minion Crit (`>= 35%` Crit Chance AND `>= 24%` Crit Damage Bonus)
-                // or Dual Minion Crit + Rarity/Minion Dmg rings (e.g. `Storm Loop`) MUST NOT
-                // collapse onto 1-mod / T3-crit `5c` rings when the surface lacks >= 3 matching
-                // dual-T1 crit comps — trigger clean OOD fallback to Ring GBDT!
-                let has_dual_t1_crit =
-                    s.minion_crit_chance >= 35.0 && s.minion_crit_damage >= 24.0;
-                let has_dual_crit_chase = s.minion_crit_chance >= 30.0
-                    && s.minion_crit_damage >= 20.0
-                    && (s.rarity >= 14.0 || s.minion_dmg >= 14.0);
-                if has_dual_t1_crit {
-                    let dual_t1_comps = if s.rarity >= 14.0 && s.minion_dmg >= 12.0 {
-                        st.dual_t1_chase_comps
-                    } else {
-                        st.dual_t1_comps
-                    };
-                    if dual_t1_comps < 3 {
-                        return None;
-                    }
-                } else if has_dual_crit_chase && st.dual_chase_comps < 3 {
-                    return None;
+                let Some(&st) = self.stratum_stats.get(k) else {
+                    return false;
+                };
+                if has_breach_speed_combo && st.breach_speed_comps < 3 {
+                    return false;
                 }
+                if has_dual_t1_chase {
+                    st.dual_t1_chase_comps >= 3
+                } else if has_dual_t1_crit {
+                    st.dual_t1_comps >= 3
+                } else if has_dual_crit_chase {
+                    st.dual_chase_comps >= 3
+                } else {
+                    true
+                }
+            })?;
+            if let Some(&st) = self.stratum_stats.get(&m_key)
+                && (s.proj_es > st.max_proj + 70.0 || s.eff_res > st.max_res + 65.0)
+            {
+                return None;
             }
             return self.eval_ring_stratum(m_key, s);
         }

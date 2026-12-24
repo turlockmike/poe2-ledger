@@ -553,28 +553,34 @@ impl LiveSurfaceValuator {
                         && (s.minion_dmg >= 18.0
                             || s.minion_crit_chance >= 30.0
                             || s.minion_crit_damage >= 20.0);
-                    let candidates = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)];
-                    let picked = if has_breach_speed_combo {
-                        candidates.into_iter().find(|k| {
-                            self.strata.get(k).is_some_and(|v| {
-                                v.iter()
-                                    .filter(|p| {
-                                        let l = &self.surface.listings[p.listing_idx];
-                                        l.minion_speed >= 6.0
-                                            && l.minion_mod_count() >= 3
-                                            && (l.minion_dmg >= 16.0
-                                                || l.minion_crit_chance >= 28.0
-                                                || l.minion_crit_damage >= 18.0)
-                                    })
-                                    .count()
-                                    >= 3
-                            })
-                        })
-                    } else {
-                        candidates
-                            .into_iter()
-                            .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
-                    };
+                    let has_dual_t1_crit =
+                        s.minion_crit_chance >= 34.0 && s.minion_crit_damage >= 24.0;
+                    let has_dual_t1_chase =
+                        has_dual_t1_crit && s.rarity >= 14.0 && s.minion_dmg >= 12.0;
+                    let has_dual_crit_chase = s.minion_crit_chance >= 30.0
+                        && s.minion_crit_damage >= 20.0
+                        && (s.rarity >= 14.0 || s.minion_dmg >= 14.0);
+                    let candidates = [mk(0, 1, 0), mk(bt, 1, 0), mk(2, 1, 0)];
+                    let picked = candidates.into_iter().find(|k| {
+                        if !self.strata.get(k).is_some_and(|v| !v.is_empty()) {
+                            return false;
+                        }
+                        let Some(&st) = self.stratum_stats.get(k) else {
+                            return true;
+                        };
+                        if has_breach_speed_combo && st.breach_speed_comps < 3 {
+                            return false;
+                        }
+                        if has_dual_t1_chase {
+                            st.dual_t1_chase_comps >= 3
+                        } else if has_dual_t1_crit {
+                            st.dual_t1_comps >= 3
+                        } else if has_dual_crit_chase {
+                            st.dual_chase_comps >= 3
+                        } else {
+                            true
+                        }
+                    });
                     match picked {
                         Some(k) => k,
                         None => return Vec::new(),
@@ -723,20 +729,63 @@ impl LiveSurfaceValuator {
                     let d_ch = (l.chaos_res - s.chaos_res) / 7.5;
                     dist += 1.2 * d_ch * d_ch;
                 } else if slot == SurfaceSlot::Ring {
+                    let is_min_q = s.minion_score >= 25.0;
+                    let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    let has_breach_ess = if is_breach_l {
+                        l.source_query == "rg_breach_q60"
+                            || l.source_query == "rg_minion_dualcrit_q60"
+                            || (l.has_max_quality_20 && (l.crafted || l.fractured))
+                    } else {
+                        l.has_max_quality_20
+                    };
+                    let inferred_min_q = if l.source_query == "rg_minion_dualcrit_q60"
+                        || l.minion_crit_chance >= 51.0
+                        || l.minion_crit_damage >= 36.0
+                    {
+                        60.0
+                    } else if l.source_query == "rg_minion_dualcrit_q40"
+                        || l.minion_crit_chance >= 44.0
+                        || l.minion_crit_damage >= 31.0
+                    {
+                        40.0
+                    } else {
+                        0.0
+                    };
+                    let cap_q = if is_breach_l && has_breach_ess {
+                        60.0
+                    } else if is_breach_l || has_breach_ess {
+                        40.0
+                    } else {
+                        20.0
+                    };
+                    let l_q = if l.corrupted {
+                        if l.quality > 0 { l.quality as f64 } else { 20.0 }
+                    } else {
+                        (l.quality as f64).max(cap_q).max(inferred_min_q)
+                    };
+                    let target_q = s.eff_quality as f64;
+                    if target_q >= 35.0 || l_q >= 35.0 {
+                        let (d_q, w_q) = if is_min_q {
+                            ((l_q - target_q) / 8.0, 1.65)
+                        } else {
+                            ((l_q - target_q) / 14.0, 0.90)
+                        };
+                        dist += w_q * d_q * d_q;
+                    }
                     let d_ch = (l.chaos_res - s.chaos_res) / 12.0;
                     let d_life = (l.max_life - s.max_life) / 45.0;
                     let d_flat_es = (l.flat_es - s.flat_es) / 28.0;
                     dist += 0.7 * (d_ch * d_ch + d_life * d_life + d_flat_es * d_flat_es);
-                    if s.minion_score >= 25.0 {
-                        let d_mcc = (l.minion_crit_chance - s.minion_crit_chance) / 10.0;
-                        let d_mcd = (l.minion_crit_damage - s.minion_crit_damage) / 7.5;
+                    if is_min_q {
+                        let d_mcc = (l.minion_crit_chance - s.minion_crit_chance) / 7.5;
+                        let d_mcd = (l.minion_crit_damage - s.minion_crit_damage) / 5.5;
                         let d_mdmg = (l.minion_dmg - s.minion_dmg) / 9.0;
                         let d_mspd = (l.minion_speed - s.minion_speed) / 2.5;
                         let d_mlife = (l.minion_life - s.minion_life) / 9.0;
                         let d_mcnt =
                             (l.minion_mod_count() as f64 - s.minion_mod_count as f64) / 0.75;
-                        dist += 1.25 * d_mcc * d_mcc
-                            + 1.25 * d_mcd * d_mcd
+                        dist += 1.35 * d_mcc * d_mcc
+                            + 1.35 * d_mcd * d_mcd
                             + 1.10 * d_mdmg * d_mdmg
                             + 1.45 * d_mspd * d_mspd
                             + 0.75 * d_mlife * d_mlife
