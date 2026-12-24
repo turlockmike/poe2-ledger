@@ -13,6 +13,9 @@
   {
    "kind": "Orbs",
    "template": "stash-orbs.png",
+   "extraTemplates": [
+    "stash-orbs-1_0_0.png"
+   ],
    "categories": [
     "Currency",
     "Fragments",
@@ -20,7 +23,7 @@
     "Verisium",
     "Forgemarks"
    ],
-   "source": "orbs_tast_19.png",
+   "source": "orbs_1_0_1",
    "slots": [
     {
      "x": 84.5,

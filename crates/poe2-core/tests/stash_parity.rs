@@ -588,3 +588,74 @@ fn hermetic_synthetic_orbs_tab_verifies_locate_read_and_identify_without_env() {
     assert_eq!(found.get(&37), Some(&(Some("Bloodvial of Eldra".into()), Some(1), false)));
     assert_eq!(found.get(&38), Some(&(Some("Greater Chaos Orb".into()), Some(1), false)));
 }
+
+#[test]
+fn orbs_tab_recognizes_both_1_0_1_and_legacy_1_0_0_templates_with_51_slot_layout() {
+    use poe2_cv::{ImageBgr, Rect, imread_gray};
+
+    let ui = repo_data_dir().join("ui");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+    assert_eq!(reader.tab_kinds().len(), 13);
+
+    for tmpl_name in ["stash-orbs.png", "stash-orbs-1_0_0.png"] {
+        let tmpl = imread_gray(ui.join(tmpl_name))
+            .unwrap_or_else(|e| panic!("load {tmpl_name}: {e}"));
+        assert_eq!((tmpl.width, tmpl.height), (820, 750));
+
+        let mut frame = ImageBgr::new(2560, 1440, [8, 8, 10]);
+        for y in 0..tmpl.height {
+            for x in 0..tmpl.width {
+                let v = tmpl.get(x, y);
+                frame.set(40 + x, 240 + y, [v, v, v]);
+            }
+        }
+
+        let win = reader
+            .locate(&frame)
+            .unwrap_or_else(|| panic!("expected {tmpl_name} to locate as Orbs"));
+        assert_eq!(win.kind, "Orbs");
+        assert!(
+            win.anchor_score >= 0.90,
+            "expected >= 0.90 anchor score for {tmpl_name}, got {:.4}",
+            win.anchor_score
+        );
+
+        let crop = frame.crop(Rect::new(40, 240, 820, 750));
+        assert!(
+            reader.is_tab_still_present(&crop, "Orbs"),
+            "expected is_tab_still_present(Orbs) == true for {tmpl_name}"
+        );
+
+        let slots = reader.read(&frame, &win);
+        assert_eq!(slots.len(), 51, "Orbs tab must have 51 slots");
+        assert_eq!(
+            slots.iter().filter(|s| s.free).count(),
+            14,
+            "Orbs tab must have 14 bottom free slots"
+        );
+        assert_eq!(slots[13].name.as_deref(), Some("Fracturing Orb"));
+        assert_eq!(slots[14].name.as_deref(), Some("Divine Orb"));
+        assert_eq!(slots[15].name.as_deref(), Some("Artificer's Orb"));
+        assert_eq!(slots[20].name.as_deref(), Some("Hinekora's Lock"));
+        assert_eq!(slots[21].name.as_deref(), Some("Arcanist's Etcher"));
+        assert_eq!(slots[22].name.as_deref(), Some("Armourer's Scrap"));
+        assert_eq!(slots[23].name.as_deref(), Some("Blacksmith's Whetstone"));
+        assert_eq!(slots[27].name.as_deref(), Some("Glassblower's Bauble"));
+        assert_eq!(slots[28].name.as_deref(), Some("Gemcutter's Prism"));
+        assert_eq!(slots[32].name.as_deref(), Some("Scroll of Wisdom"));
+        assert_eq!(slots[33].name.as_deref(), Some("Transmutation Shard"));
+        assert_eq!(slots[34].name.as_deref(), Some("Regal Shard"));
+        assert_eq!(slots[35].name.as_deref(), Some("Chance Shard"));
+        assert_eq!(slots[36].name.as_deref(), Some("Artificer's Shard"));
+        for slot in &slots[37..51] {
+            assert!(slot.free && slot.name.is_none());
+        }
+        if tmpl_name == "stash-orbs.png" {
+            assert_eq!(
+                slots.iter().filter(|s| s.present).count(),
+                0,
+                "clean 1.0.1 template must have 0 false-positive present slots"
+            );
+        }
+    }
+}

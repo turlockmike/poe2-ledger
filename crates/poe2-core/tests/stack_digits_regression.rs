@@ -221,3 +221,33 @@ fn recovers_from_capline_poisoning_highlight_left_of_digits() {
         "reader must retry after a capline-poisoning left highlight and decode 42, got {got:?}"
     );
 }
+
+#[test]
+fn reads_narrow_descender_five_in_70px_currency_slots() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    // In 70x70 1440p Currency cells, PoE2's Fontin '5' can measure 6x15 (aspect = 0.40 <= 0.44),
+    // which must decode as '5' rather than being rejected by the narrow-'1'-only branch.
+    for (text, expected) in [("50", 50u32), ("125", 125u32), ("3665", 3665u32)] {
+        let mut cell = ImageBgr::new(70, 70, [14, 14, 20]);
+        let mut cur_x = 8usize;
+        for ch in text.chars() {
+            let (w, h, y0) = match ch {
+                '1' => (5, 13, 7),
+                '5' => (6, 15, 7),
+                '3' => (8, 15, 7),
+                '6' => (9, 15, 5),
+                _ => (9, 13, 7),
+            };
+            paint_digit_into(&mut cell, ch, cur_x, y0, w, h, [242, 242, 242]);
+            cur_x += w + 2;
+        }
+        let got = reader.read_slot(&cell, Rect::new(0, 0, 70, 70));
+        assert_eq!(
+            got,
+            Some(expected),
+            "expected narrow-'5' stack '{text}' to decode as Some({expected}), got {got:?}"
+        );
+    }
+}

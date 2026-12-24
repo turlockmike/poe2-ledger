@@ -87,6 +87,8 @@ struct SubtabSpec {
 struct TabSpec {
     kind: String,
     template: String,
+    #[serde(default)]
+    extra_templates: Vec<String>,
     categories: Vec<String>,
     slots: Vec<SlotSpec>,
     #[serde(default)]
@@ -110,10 +112,30 @@ struct Tile {
 }
 
 #[derive(Debug, Clone)]
-struct TabModel {
-    spec: TabSpec,
+struct TemplateVariant {
     tiles: Vec<Tile>,
     full: Vec<Tile>,
+}
+
+#[derive(Debug, Clone)]
+struct TabModel {
+    spec: TabSpec,
+    variants: Vec<TemplateVariant>,
+}
+
+impl TabModel {
+    fn best_score(&self, img_hp: &[f32]) -> (f64, &TemplateVariant) {
+        let mut best_s = f64::NEG_INFINITY;
+        let mut best_v = &self.variants[0];
+        for v in &self.variants {
+            let s = score_tiles(img_hp, &v.tiles, BEST_TILES);
+            if s > best_s {
+                best_s = s;
+                best_v = v;
+            }
+        }
+        (best_s, best_v)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,39 +189,50 @@ impl StashTabReader {
             .tabs
             .par_iter()
             .map(|spec| -> anyhow::Result<TabModel> {
-                let full = imread_gray(ui_dir.join(&spec.template))?;
-                let mut full_mask = ImageGray::new(full.width, full.height, 255);
-                for s in &spec.slots {
-                    let rx = (s.x - s.w as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.x;
-                    let ry = (s.y - s.h as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.y;
-                    draw_rect_filled_gray(
-                        &mut full_mask,
-                        Rect::new(
-                            rx,
-                            ry,
-                            s.w + 2 * SLOT_MASK_MARGIN,
-                            s.h + 2 * SLOT_MASK_MARGIN,
-                        ),
-                        0,
-                    );
-                }
-                if let Some(masks) = &spec.masks {
-                    for m in masks {
+                let template_names: Vec<&str> = std::iter::once(spec.template.as_str())
+                    .chain(spec.extra_templates.iter().map(String::as_str))
+                    .collect();
+                let mut variants = Vec::with_capacity(template_names.len());
+                for tmpl_name in template_names {
+                    let full = imread_gray(ui_dir.join(tmpl_name))?;
+                    let mut full_mask = ImageGray::new(full.width, full.height, 255);
+                    for s in &spec.slots {
+                        let rx =
+                            (s.x - s.w as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.x;
+                        let ry =
+                            (s.y - s.h as f64 / 2.0 - SLOT_MASK_MARGIN as f64) as i32 - a.y;
                         draw_rect_filled_gray(
                             &mut full_mask,
-                            Rect::new(m.x - a.x, m.y - a.y, m.width, m.height),
+                            Rect::new(
+                                rx,
+                                ry,
+                                s.w + 2 * SLOT_MASK_MARGIN,
+                                s.h + 2 * SLOT_MASK_MARGIN,
+                            ),
                             0,
                         );
                     }
+                    if let Some(masks) = &spec.masks {
+                        for m in masks {
+                            draw_rect_filled_gray(
+                                &mut full_mask,
+                                Rect::new(m.x - a.x, m.y - a.y, m.width, m.height),
+                                0,
+                            );
+                        }
+                    }
+                    let hp = high_pass(&full, width, height);
+                    let mask_small = resize_gray(&full_mask, width, height, Interpolation::Nearest);
+                    let tiles = build_tiles(&hp, width, height, |x, y| mask_small.get(x, y) != 0);
+                    let full_tiles = build_tiles(&hp, width, height, |_, _| true);
+                    variants.push(TemplateVariant {
+                        tiles,
+                        full: full_tiles,
+                    });
                 }
-                let hp = high_pass(&full, width, height);
-                let mask_small = resize_gray(&full_mask, width, height, Interpolation::Nearest);
-                let tiles = build_tiles(&hp, width, height, |x, y| mask_small.get(x, y) != 0);
-                let full_tiles = build_tiles(&hp, width, height, |_, _| true);
                 Ok(TabModel {
                     spec: spec.clone(),
-                    tiles,
-                    full: full_tiles,
+                    variants,
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -275,7 +308,7 @@ impl StashTabReader {
                 .map(|bt| score_tiles(&img_hp, bt, 1.0))
                 .fold(0.0f64, f64::max);
             for tab in &self.tabs {
-                let s = score_tiles(&img_hp, &tab.tiles, BEST_TILES);
+                let (s, _) = tab.best_score(&img_hp);
                 scores.push((tab.spec.kind.clone(), mode, dx, dy, s, blank_max));
             }
         }
@@ -337,7 +370,7 @@ impl StashTabReader {
             }
 
             for tab in &self.tabs {
-                let s = score_tiles(&img_hp, &tab.tiles, BEST_TILES);
+                let (s, variant) = tab.best_score(&img_hp);
                 if s < MINIMUM_SCORE {
                     continue;
                 }
@@ -359,7 +392,7 @@ impl StashTabReader {
                         if active.max(other) >= MINIMUM_LIT_GLOW {
                             continue;
                         }
-                        rank = score_tiles(&img_hp, &tab.full, BEST_TILES);
+                        rank = score_tiles(&img_hp, &variant.full, BEST_TILES);
                         if rank < MINIMUM_FULL_SCORE {
                             continue;
                         }
@@ -448,7 +481,7 @@ impl StashTabReader {
         {
             return false;
         }
-        score_tiles(&img_hp, &tab.tiles, BEST_TILES) >= MINIMUM_SCORE
+        tab.best_score(&img_hp).0 >= MINIMUM_SCORE
     }
 
     pub fn read(&self, bgr: &ImageBgr, window: &StashTabWindow) -> Vec<StashSlot> {

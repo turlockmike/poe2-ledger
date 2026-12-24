@@ -178,15 +178,25 @@ impl StackDigitReader {
                 let matched = if aspect <= 0.44 {
                     // Narrow glyph: verify against the '1' template on both centered-padded and
                     // stretched 14x22 canvases so bright art slivers never become fake '1's.
+                    // Also allow tall-descender digits (e.g. Fontin '5'/'3'/'7' at 6x15 -> aspect
+                    // 0.40) when aspect >= 0.35 and a non-'1' digit template scores strongly and
+                    // clearly beats '1'.
                     let padded = pad_narrow_centered(&crop);
                     let stretched = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);
                     let s_pad = self.score_specific(&padded, '1').unwrap_or(-1.0);
                     let s_str = self.score_specific(&stretched, '1').unwrap_or(-1.0);
-                    let best = s_pad.max(s_str);
-                    if best >= 0.55 {
-                        Some(('1', best))
+                    let s_one = s_pad.max(s_str);
+                    let best_other = if aspect >= 0.35 {
+                        self.match_digit(&stretched, true)
+                            .filter(|&(_, s)| s >= 0.55)
                     } else {
                         None
+                    };
+                    match (s_one >= 0.55, best_other) {
+                        (true, Some((ch, s))) if s > s_one => Some((ch, s)),
+                        (true, _) => Some(('1', s_one)),
+                        (false, Some((ch, s))) => Some((ch, s)),
+                        (false, None) => None,
                     }
                 } else {
                     let resized = resize_gray(&crop, DIGIT_W, DIGIT_H, Interpolation::Area);

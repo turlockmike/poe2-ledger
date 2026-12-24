@@ -315,7 +315,22 @@ fn main() -> Result<()> {
             let Some(win) = reader.locate(&bgr) else {
                 anyhow::bail!("No special stash tab detected in {:?}", image);
             };
-            let slots = reader.read(&bgr, &win);
+            let mut slots = reader.read(&bgr, &win);
+            let cat_dir = cli.data_dir.join("catalog");
+            if let Ok(catalog) = poe2_core::models::Catalog::load(cat_dir.join("catalog.json")) {
+                let mut id = poe2_core::stash::StashIdentifier::new(&catalog, &cat_dir);
+                let pool: Vec<String> = catalog
+                    .items
+                    .iter()
+                    .filter(|i| i.kind == "currency")
+                    .map(|i| i.name_en.clone())
+                    .collect();
+                for s in &mut slots {
+                    if s.present && (s.name.is_none() || s.alternatives.is_some()) {
+                        s.name = id.verify_or_identify(&bgr, &win.kind, s, &pool);
+                    }
+                }
+            }
             if json {
                 println!(
                     "{}",
