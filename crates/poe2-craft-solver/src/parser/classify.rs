@@ -956,7 +956,7 @@ pub fn classify_universal_mod(
     if let Some(res) = classify_skill_level_mod(low, val, slot_id) {
         return res;
     }
-    // 1.0.1 Sceptre Puppet Master & Komaki bloodmark/alloy modifiers
+    // 1.0.1 Sceptre Puppet Master & Komaki bloodmark/alloy modifiers + Sanguar/Bloodbound Corrupted Essences
     if low.contains("effect of puppet master") {
         let v = extract_number_before(low, "increased effect of puppet master", val);
         return ("BowProjDmg", v.max(1));
@@ -964,6 +964,17 @@ pub fn classify_universal_mod(
     if low.contains("maximum stacks of puppet master") {
         let v = extract_number_before(low, "maximum stacks of puppet master", val);
         return ("BowProjDmg", v.max(1).saturating_mul(10));
+    }
+    if low.contains("puppet master stack") || low.contains("gain a puppet master") {
+        return ("BowProjDmg", val.max(1));
+    }
+    if low.contains("empowered spells") && low.contains("corrupted blood") {
+        // 1.0.1 Essence of the Sanguar (Wand/Staff Suffix, ilvl 63) — NEVER spoof FAM_DESEC_CB!
+        return ("SpellDmg", val.max(1));
+    }
+    if low.contains("inflicts corrupted blood") && low.contains("damage dealt") {
+        // 1.0.1 Bloodbound Essence (Attack Weapon Suffix, ilvl 63) — NEVER spoof FAM_DESEC_CB!
+        return ("BowProjDmg", val.max(1));
     }
     if low.contains("regenerate ") && low.contains("rage per second") {
         let v = extract_number_before(low, "rage per second", val);

@@ -464,9 +464,11 @@ impl LiveSurfaceValuator {
                 + minion_extra_score;
         }
         // On uncorrupted Amulets carrying `Essence of the Breach` (`+20% to Maximum Quality`),
-        // Q34%+ Catalyst quality upgrades `+3` Skill levels to `floor(3 * 1.34) = +4`
-        // (`34x Necrotic` for Minion, `34x Sibilant` for Spell, `34x Reaver` for Melee — exact
-        // Catalyst cost is deducted in `compute_finishing_cost_for_state`).
+        // Q34%+ Catalyst quality upgrades Catalyst-tagged `+3` Skill levels to `floor(3 * 1.34) = +4`
+        // (`34x Necrotic` for Minion [`minion`], `34x Sibilant` for Spell [`caster`], `34x Reaver`
+        // for Melee [`attack`] — exact Catalyst cost is deducted in `compute_finishing_cost_for_state`).
+        // Verified in PoE2 1.0.1 `Mods.datc64`: `+3 Projectile Skills` has empty `ImplicitTags` (`[]`)
+        // and CANNOT be scaled to `+4` by any Catalyst!
         if meta.slot_id == SLOT_AMULET && !meta.corrupted && has_max_quality_20 && eff_quality >= 34
         {
             if minion_skills == 3 {
@@ -477,9 +479,6 @@ impl LiveSurfaceValuator {
             }
             if melee_skills == 3 {
                 melee_skills = 4;
-            }
-            if proj_skills == 3 {
-                proj_skills = 4;
             }
         }
         // Jewellery holds only ONE Catalyst type: when `minion_projected` already scaled Minion

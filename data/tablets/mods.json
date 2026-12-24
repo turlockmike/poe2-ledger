@@ -463,11 +463,11 @@
      "de": "Karte verfügt über # zufälligen zusätzlichen Modifikator",
      "stat": "map_number_of_additional_mods",
      "min": 1,
-     "max": 2,
+     "max": 1,
      "tiers": [
       [
        1,
-       2
+       1
       ]
      ],
      "trade": "explicit.stat_588512487"
@@ -1276,11 +1276,11 @@
      "de": "Expeditionen in der Karte enthalten # zusätzliche Bosse, die in Eis eingeschlossen sind",
      "stat": "map_expedition_num_frozen_bosses_+",
      "min": 1,
-     "max": 2,
+     "max": 1,
      "tiers": [
       [
        1,
-       2
+       1
       ]
      ],
      "trade": "explicit.stat_1183698646"

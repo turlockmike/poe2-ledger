@@ -28,6 +28,11 @@ pub struct ModTier {
     pub weight: u32,
     #[serde(default = "default_true")]
     pub weight_known: bool,
+    /// Optional per-tier `Mods.datc64` `ImplicitTags` (present on multi-tag families such as
+    /// Amulet `IncreaseSocketedGemLevel` and Wand/Staff elemental `+Spell`). When `Some`,
+    /// overrides family-level `tags` verbatim (including `Some([])` for unscalable Projectile/Trap skills).
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
     #[serde(rename = "str", default)]
     pub text: String,
     #[serde(default)]
@@ -436,10 +441,10 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
             "attribute" => mask |= CAT_TAG_ATTR,
             "chaos" | "chaos_damage" | "chaos_resistance" => mask |= CAT_TAG_CHAOS,
             "physical" | "physical_damage" => mask |= CAT_TAG_PHYS,
-            "fire" | "fire_resistance" => mask |= CAT_TAG_FIRE,
-            "cold" | "cold_resistance" => mask |= CAT_TAG_COLD,
-            "lightning" | "lightning_resistance" => mask |= CAT_TAG_LIGHTNING,
-            "minion" => mask |= CAT_TAG_MINION,
+            "fire" | "fire_damage" | "fire_resistance" => mask |= CAT_TAG_FIRE,
+            "cold" | "cold_damage" | "cold_resistance" => mask |= CAT_TAG_COLD,
+            "lightning" | "lightning_damage" | "lightning_resistance" => mask |= CAT_TAG_LIGHTNING,
+            "minion" | "minion_damage" => mask |= CAT_TAG_MINION,
             _ => {}
         }
     }
@@ -1244,9 +1249,34 @@ impl Poe2Db {
             }
             let cat_mask = tags_to_catalyst_mask(&fam.tags);
             let is_jewellery_slot = matches!(slot_key, "Ring" | "Amulet");
+            let is_jewellery_gem_lvl =
+                is_jewellery_slot && fam.family.eq_ignore_ascii_case("IncreaseSocketedGemLevel");
             for (ti, t) in kept {
-                let mut tier_cat_mask = cat_mask;
-                if is_jewellery_slot && t.text.to_ascii_lowercase().contains("minion") {
+                let mut tier_cat_mask = if let Some(ref tt) = t.tags {
+                    tags_to_catalyst_mask(tt)
+                } else if is_jewellery_gem_lvl {
+                    // Verified in PoE2 1.0.1 Mods.datc64 `ImplicitTags`: Amulet `IncreaseSocketedGemLevel`
+                    // shares one family across 5 distinct skill-type mods with DIFFERENT Catalyst tags:
+                    // Spell=['caster','gem'], Minion=['minion','gem'], Melee=['attack'],
+                    // Projectile=[], Trap=[] (Projectile/Trap have NO Catalyst tag!).
+                    let t_low = t.text.to_ascii_lowercase();
+                    if t_low.contains("minion") {
+                        CAT_TAG_MINION
+                    } else if t_low.contains("spell") {
+                        CAT_TAG_CASTER
+                    } else if t_low.contains("melee") {
+                        CAT_TAG_ATTACK
+                    } else {
+                        0
+                    }
+                } else {
+                    cat_mask
+                };
+                if t.tags.is_none()
+                    && !is_jewellery_gem_lvl
+                    && is_jewellery_slot
+                    && t.text.to_ascii_lowercase().contains("minion")
+                {
                     tier_cat_mask |= CAT_TAG_MINION;
                 }
                 if !t.weight_known {
@@ -1398,6 +1428,21 @@ impl Poe2Db {
         if src.is_empty() {
             return Vec::new();
         }
+        let mut known_weights: Vec<u32> = src
+            .iter()
+            .filter(|m| {
+                lord_filter.is_none_or(|lf| m.lord.to_ascii_lowercase().contains(lf))
+                    && m.weight_known
+                    && m.weight > 0
+            })
+            .map(|m| m.weight)
+            .collect();
+        let unk_prior: u64 = if known_weights.is_empty() {
+            1
+        } else {
+            known_weights.sort_unstable();
+            known_weights[known_weights.len() / 2].max(1) as u64
+        };
         let mut buckets: HashMap<(u8, u8), (u64, u64, u64)> = HashMap::new();
         for m in src {
             if let Some(lf) = lord_filter
@@ -1409,7 +1454,13 @@ impl Poe2Db {
             if mi > max_ilvl {
                 continue;
             }
-            let w = (m.weight.max(1)) as u64;
+            let w = if m.weight_known && m.weight > 0 {
+                m.weight as u64
+            } else if known_weights.is_empty() {
+                (m.weight.max(1)) as u64
+            } else {
+                unk_prior
+            };
             let low = m.text.to_ascii_lowercase();
             let mid_val = extract_midpoint_int(&m.text);
 
@@ -1592,17 +1643,15 @@ impl Poe2Db {
             *dst = list;
         }
 
-        // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0.1 slot pools:
+        // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0.1 Mods.datc64 Domain=30 slot pools:
         //    Eldra = Armour (Helmet/Body/Gloves/Boots) + Focus / Shield (Tower/Crest/Targe) / Buckler;
-        //    Komaki = Weapons including Sceptre (1.0.1 Reforging fix) excl. Quiver/Crossbow/Quarterstaff/Spear/Talisman/Axe/Claw/Flail/Trap;
+        //    Komaki = Weapons incl. Sceptre, Crossbow, Quarterstaff, Spear, Talisman & Trap (0 Domain=30 mods on Quiver/Axe/Claw/Flail);
         //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
-        let bloodmark_allowed = !matches!(
-            slot_id,
-            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
-        ) && !matches!(
-            slot_key,
-            "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap" | "Talisman"
-        );
+        let bloodmark_allowed = !matches!(slot_id, SLOT_QUIVER | SLOT_JEWEL)
+            && !matches!(
+                slot_key,
+                "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail"
+            );
         if bloodmark_allowed && !slot.bloodmark.is_empty() {
             let build_bm_outcomes = |entries: &[&BloodmarkMod], min_floor: u8| -> (u8, u8, Vec<(f64, u64)>) {
                 if entries.is_empty() {
@@ -1616,8 +1665,25 @@ impl Poe2Db {
                     .min()
                     .unwrap_or(65);
                 let min_ilvl = raw_min.max(min_floor);
-                let mut counts: HashMap<u64, usize> = HashMap::new();
+                let mut known_w: Vec<u32> = entries
+                    .iter()
+                    .filter(|b| b.weight_known && b.weight > 0)
+                    .map(|b| b.weight)
+                    .collect();
+                let fallback_w: f64 = if known_w.is_empty() {
+                    1.0
+                } else {
+                    known_w.sort_unstable();
+                    known_w[known_w.len() / 2].max(1) as f64
+                };
+                let mut weights: HashMap<u64, f64> = HashMap::new();
+                let mut total_w = 0.0f64;
                 for bm in entries {
+                    let bw = if bm.weight_known && bm.weight > 0 {
+                        bm.weight as f64
+                    } else {
+                        fallback_w
+                    };
                     let low = bm.text.to_ascii_lowercase();
                     let mid = extract_midpoint_int(&bm.text);
                     let tok = if low.contains("grants skill: decompose") {
@@ -1668,12 +1734,17 @@ impl Poe2Db {
                             pack_mod(1, fid, 1, 65, cval, FLG_FRAC)
                         }
                     };
-                    *counts.entry(tok).or_insert(0) += 1;
+                    *weights.entry(tok).or_insert(0.0) += bw;
+                    total_w += bw;
                 }
-                let inv = 1.0 / (n as f64);
-                let mut outcomes: Vec<(f64, u64)> = counts
+                let inv = if total_w > 0.0 {
+                    1.0 / total_w
+                } else {
+                    1.0 / (n as f64)
+                };
+                let mut outcomes: Vec<(f64, u64)> = weights
                     .into_iter()
-                    .map(|(tok, c)| ((c as f64) * inv, tok))
+                    .map(|(tok, w)| (w * inv, tok))
                     .collect();
                 outcomes.sort_by_key(|&(_, tok)| tok);
                 (n.min(255) as u8, min_ilvl, outcomes)
@@ -2476,5 +2547,139 @@ mod wave4a_poe2db_tests {
         // 1.0.1 unlocked Bloodvial of Komaki on Sceptre; Quiver remains blocked from Bloodvials
         assert_eq!(db.build_slot_capabilities("Sceptre").bloodmark_count, 1);
         assert_eq!(db.build_slot_capabilities("Quiver").bloodmark_count, 0);
+    }
+
+    #[test]
+    fn poe2_1_0_1_gamepack_reconciliation_catalyst_tags_komaki_weapons_sanguar_essences_and_bm_weights() {
+        let json = r#"{
+            "Amulet": {
+                "prefix": [],
+                "suffix": [
+                    {
+                        "family": "IncreaseSocketedGemLevel",
+                        "tags": ["caster", "gem"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "tags": ["caster", "gem"], "str": "+3 to Level of all Spell Skills", "name": "of the Sorcerer"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "tags": ["gem", "minion"], "str": "+3 to Level of all Minion Skills", "name": "of the Necromancer"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "tags": ["attack"], "str": "+3 to Level of all Melee Skills", "name": "of the Gladiator"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "tags": [], "str": "+3 to Level of all Projectile Skills", "name": "of the Sniper"},
+                            {"ilvl": 75, "weight": 1, "weight_known": false, "str": "+3 to Level of all Trap Skills", "name": "of the Saboteur"}
+                        ]
+                    }
+                ]
+            },
+            "Crossbow": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1000, "weight_known": true, "family": "AdditionalProjectiles", "tags": ["conquerors_karui_mod"], "str": "(15—25)% chance to double Projectiles of Merging Skills"},
+                    {"gen": "suffix", "ilvl": 65, "weight": 250, "weight_known": true, "family": "MeleeSplash", "tags": ["conquerors_karui_mod"], "str": "Strikes deal Splash Damage"}
+                ],
+                "perfect_essence": [
+                    {"gen": "suffix", "ilvl": 63, "name": "Bloodbound Essence", "family": "CorruptedBloodFromAmbush", "is_alloy": false, "tags": [], "str": "Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21—27)% of Damage Dealt"}
+                ]
+            },
+            "Quarterstaff": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "MeleeSplash", "tags": ["conquerors_karui_mod"], "str": "Strikes deal Splash Damage"}
+                ]
+            },
+            "Spear": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "PhysicalDamageInflictsCorruptedBlood", "tags": ["conquerors_karui_mod"], "str": "Inflicts Corrupted Blood equal to (25—35)% of Physical Hit Damage"}
+                ]
+            },
+            "Talisman": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "MeleeSplash", "tags": ["conquerors_karui_mod"], "str": "Strikes deal Splash Damage"}
+                ]
+            },
+            "Trap": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "ImpaleSurpassingChanceExtraction", "tags": ["conquerors_karui_mod"], "str": "(25—40)% Surpassing chance to extract an additional Impale"}
+                ]
+            },
+            "Wand": {
+                "perfect_essence": [
+                    {"gen": "suffix", "ilvl": 63, "name": "Essence of the Sanguar", "family": "CorruptedBloodFromAmbush", "is_alloy": false, "tags": [], "str": "Empowered Spells inflict Corrupted Blood onHit equal to (20—30)% of Damage Dealt"}
+                ]
+            },
+            "Sceptre": {
+                "suffix": [
+                    {
+                        "family": "MinionGainPuppetMasterOnCommand",
+                        "tags": ["minion"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 1, "weight_known": false, "str": "(36—50)% Surpassing Chance to gain a Puppet Master stack whenever you use a Command Skill", "name": "of the Master"}
+                        ]
+                    }
+                ]
+            },
+            "Claw": {
+                "bloodmark": [
+                    {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "ShouldStayBlocked", "tags": [], "str": "Strikes deal Splash Damage"}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load 1.0.1 gamepack reconciliation db");
+
+        // 1. Exact Mods.datc64 Catalyst tags for Amulet IncreaseSocketedGemLevel + minion_damage tag
+        assert_eq!(tags_to_catalyst_mask(&["minion_damage".to_string()]), CAT_TAG_MINION);
+        let (amu_tiers, _) = db.build_mod_pool("Amulet", "suffix", 0, 82, &HashSet::new());
+        let mask_of = |needle: &str| {
+            amu_tiers
+                .iter()
+                .find(|t| t.text.contains(needle))
+                .expect(needle)
+                .catalyst_mask
+        };
+        assert_eq!(mask_of("Spell Skills"), CAT_TAG_CASTER);
+        assert_eq!(mask_of("Minion Skills"), CAT_TAG_MINION);
+        assert_eq!(mask_of("Melee Skills"), CAT_TAG_ATTACK);
+        assert_eq!(mask_of("Projectile Skills"), 0, "Projectile Skills has ImplicitTags=[] in 1.0.1");
+        assert_eq!(mask_of("Trap Skills"), 0, "Trap Skills has ImplicitTags=[] in 1.0.1");
+
+        // 2. Bloodvial of Komaki unlocked on Crossbow/Quarterstaff/Spear/Talisman/Trap; blocked on Claw
+        for slot in ["Crossbow", "Quarterstaff", "Spear", "Talisman", "Trap"] {
+            assert!(
+                db.build_slot_capabilities(slot).bloodmark_count >= 1,
+                "1.0.1 Mods.datc64 Domain=30 enables Bloodvial of Komaki on {slot}"
+            );
+        }
+        assert_eq!(db.build_slot_capabilities("Claw").bloodmark_count, 0);
+
+        // 3. Weighted Bloodmark outcomes honor weight_known=true weights (1000 vs 250 -> 0.80 / 0.20)
+        let xb_caps = db.build_slot_capabilities("Crossbow");
+        let p_splash: f64 = xb_caps
+            .bloodmark_outcomes
+            .iter()
+            .filter(|&&(_, t)| mod_fam(t) == FAM_ELDRA_S)
+            .map(|&(p, _)| p)
+            .sum();
+        assert!((p_splash - 0.20).abs() < 1e-6, "Expected 250/1250 = 0.20 weighted Bloodmark prob, got {p_splash}");
+
+        // 4. Spear "Inflicts Corrupted Blood" bloodmark must NEVER map to FAM_DESEC_CB (immunity)
+        let sp_caps = db.build_slot_capabilities("Spear");
+        assert!(sp_caps.bloodmark_outcomes.iter().all(|&(_, t)| mod_fam(t) != FAM_DESEC_CB));
+
+        // 5. Essence of the Sanguar & Bloodbound Essence retained in caps.essences (never FAM_DEAD_S or FAM_DESEC_CB)
+        let bb = xb_caps
+            .essences
+            .iter()
+            .find(|e| e.name == "Bloodbound Essence")
+            .expect("Bloodbound Essence must be retained on Crossbow");
+        assert_eq!(bb.fam, FAM_BOW_PROJ_DMG);
+        let wand_caps = db.build_slot_capabilities("Wand");
+        let sg = wand_caps
+            .essences
+            .iter()
+            .find(|e| e.name == "Essence of the Sanguar")
+            .expect("Essence of the Sanguar must be retained on Wand");
+        assert_eq!(sg.fam, FAM_SPELL_DMG);
+
+        // 6. Sceptre 1.0.1 normal suffix MinionGainPuppetMasterOnCommand classified cleanly
+        let (sc_pools, _) = db.build_mod_pools("Sceptre", 82);
+        assert!(
+            sc_pools.s0.iter().any(|e| mod_fam(e.mod_u64) == FAM_BOW_PROJ_DMG),
+            "Sceptre MinionGainPuppetMasterOnCommand must classify as FAM_BOW_PROJ_DMG (not Dead_S)"
+        );
     }
 }

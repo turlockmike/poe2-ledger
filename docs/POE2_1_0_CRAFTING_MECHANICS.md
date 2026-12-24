@@ -36,9 +36,10 @@ Authoritative, solver-verified reference for Path of Exile 2 **1.0 (*Conquerors 
    - Corrupted Essence modifiers such as **`Essence of Horror`** (`60% increased effect of Socketed Augment Items`) and **`Essence of Insanity`** carry **`ilvl = 1`**.
    - A plain **`Omen of Whittling`** will target and delete an `ilvl = 1` Crafted modifier ahead of all higher-ilvl mods. Always Whittle **before** applying Horror/Insanity, or stack **`Omen of Whittling + Omen of Sinistral/Dextral Erasure`** so Whittling only inspects the opposite side.
 9. **`Essence of the Breach` (`+20% to Maximum Quality`):**
-   - Adds a Prefix **`{ Fractured, Crafted }`** modifier (`"Breachlord's"`, `ilvl 1`) on **Rings & Amulets** granting `+20% to Maximum Quality` (verified live on `Carrion Band` & `Chimeric Twirl`).
+   - Adds a Prefix **`{ Fractured, Crafted }`** modifier (`"Breachlord's"`, `ilvl 72` in `Mods.datc64`) on **Rings & Amulets** granting `+20% to Maximum Quality` (verified live on `Carrion Band` & `Chimeric Twirl`).
    - **Fractures itself & marks the item `Fractured Item`:** Once applied, **NO Forgemark / Hide / Auric Gold / Eternal Gold / Bloodvial (`Rithva`/`Sevira`) / Fracturing Orb** can be used afterwards — always apply any Forgemark/Bloodvial **BEFORE** `Essence of the Breach`! Because the mod is Fractured, subsequent `Annul` / `Chaos` / `Whittling` / `Sinistral Necromancy` cannot delete it.
    - Cannot stack twice; unlocks **`40%` maximum quality** on standard Rings/Amulets and **`60%` maximum quality** on a `Breach Ring` (`40%` base max quality) for Catalyst scaling (`Necrotic` for Minion, `Flesh` for Life, `Reaver` for Attack, etc.).
+   - **Amulet `+3 -> +4` Skill Catalyst Breakpoint (Q34%+, verified in `Mods.datc64` `ImplicitTags`):** `+3 Spell Skills` (`['caster', 'gem']` -> `Sibilant Catalyst`), `+3 Minion Skills` (`['minion', 'gem']` -> `Necrotic Catalyst`), and `+3 Melee Skills` (`['attack']` -> `Reaver Catalyst`) scale to `+4` at `>= 34%` quality. **`+3 Projectile Skills` and `+3 Trap Skills` carry empty `ImplicitTags` (`[]`)** and **CANNOT** be scaled to `+4` by any Catalyst!
 
 ---
 
@@ -53,9 +54,9 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 | `Greater Transmute` / `Greater Augment` | `min_ilvl 44` | **Yes** | Magic crafting floor (`44`). |
 | `Perfect Transmute` / `Perfect Augment` | `min_ilvl 70` | **Yes** | High-tier Magic crafting floor (`70`). |
 | `Greater Regal` / `Greater Exalt` / `Greater Chaos` | `min_ilvl 35` *(not 50)* | **Yes** | Rare crafting floor (`35`). |
-| `Greater Forgemark` (`Incurable Hide` / `Auric Gold` / `Sanguine Iron`) | `min_ilvl 35` *(not 50)* | **Yes** | Often outperforms Perfect Forgemarks on cost/EV. |
+| `Greater Forgemark` (`Incurable Hide` / `Auric Gold` / `Sanguine Iron`) | `min_ilvl 35` *(not 50)* | **Yes** | Often outperforms Perfect Forgemarks on cost/EV. Belts accept both Hide & Gold (Hide is typically cheaper). |
 | `Perfect Regal` / `Perfect Exalt` / `Perfect Chaos` | `min_ilvl 50` *(not 70)* | **Yes** | High-tier Rare floor (`50`). |
-| `Perfect Forgemark` (`Undying Hide` / `Eternal Gold` / `Sovereign Iron`) | `min_ilvl 50` *(not 70)* | **Yes** | High-budget Forgemark tier (`50`). |
+| `Perfect Forgemark` (`Undying Hide` / `Eternal Gold` / `Sovereign Iron`) | `min_ilvl 50` *(not 70)* | **Yes** | High-budget Forgemark tier (`50`). Belts accept both Hide & Gold. |
 | `Base Forgemarks` (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`) | **`max_ilvl 64`** | N/A | **Illegal** on endgame `ilvl 65+` bases. |
 | `Upgrading Forgemarks` (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`) | **`max_ilvl 35`** | N/A | Formerly Crimson Leather/Silver/Copper; upgrades chosen mod **`+1` tier** (ignoring the `ilvl 35` cap) and fractures on Reveal. Works on Essence & revealed Desecrated mods. |
 | `Ancient Rib` / `Ancient Collarbone` / `Ancient Jawbone` | `min_ilvl 40` (requires item `ilvl >= 40`) | **Yes** | High-floor Abyssal Desecration (`40`). |
@@ -87,10 +88,10 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 | **`Bloodvial of Eldra`** | **Armour + Offhands** (`Helmet`, `Body Armour`, `Gloves`, `Boots`, **`Focus`, `Shield`, `Buckler`** — offhands added in `1.0.1`) | **NOT** Belt, Ring, Amulet, Weapon, or Quiver | Boots: `Cannot be Frozen`; Gloves: `Critical Strikes have Culling Strike`; Body: `Corrupted Blood` immunity, `% max Life as Extra ES`; Focus (`1.0.1`, exact 3-mod pool = 100% deterministic pick): `+1 Summoned Totems`, `(20–30)% CDR`, `(75–100)% reduced Critical Damage Bonus`. |
 | **`Bloodvial of Rithva`** | **`Rings` & `Amulets`** (`conquerors_maraketh_mod`) | Not Belts or Armour | Ring: `(5–10)% increased Reservation Efficiency of Skills` (5-mod pool; Ring-only, NOT Amulet). |
 | **`Bloodvial of Sevira`** | **`Belts` & `Amulets`** (`conquerors_vampire_mod`; drop level 75, mod `ilvl 65`) | Not Rings or Armour | Belt: `+1 Charm Slot`, `Purity`, `(15–20)% increased bonuses gained from left/right Equipped Ring`, `Legacy of Mage's Legacy`. |
-| **`Bloodvial of Komaki`** | **Weapons ONLY** (including `Sceptre` — Reforging fixed in `1.0.1`) | **0 mods** on `Quiver`, `Axe`, `Claw`, `Flail` | 2H Sword / Melee: `Strikes deal Splash Damage`, `Sand Disks are Vampiric`; Sceptre (`1.0.1`, exact 2-mod pool = 100% deterministic): `(20–30)% increased Effect of Puppet Master`, `Allies in your Presence Regenerate 3 Rage/s`. |
-| **`Raw Bloodstone`** | **Magic / Rare Jewels** (`2P / 2S`) | Not gear | Jewel Bloodmark suffix outcomes. |
+| **`Bloodvial of Komaki`** | **Weapons ONLY** (incl. `Sceptre` [1.0.1 Reforging fix], `Crossbow`, `Quarterstaff`, `Spear`, `Talisman`, `Trap`, `Bow`, `Wand`, `Staff`, `Sword`, `Mace`, `Dagger`) | **0 `Domain=30` mods** on `Quiver`, `One-Hand/Two-Hand Axe`, `Claw`, `Flail` | 2H Sword / Melee / Spear / Quarterstaff / Talisman: `Strikes deal Splash Damage`, `Sand Disks are Vampiric`, `Lunar Blessing`/`Walking Calamity` all forms; Crossbow: `(15–25)%` double Merging Projectiles; Sceptre (`1.0.1`, exact 2-mod pool = 100% deterministic): `(20–30)% increased Effect of Puppet Master`, `Allies in your Presence Regenerate 3 Rage/s`. |
+| **`Raw Bloodstone` / `Bloodstone of Sevira`** | **Magic / Rare Jewels** (`2P / 2S`) | Not gear | `Raw Bloodstone` = Jewel Forgemark (`min_ilvl 0`); `Bloodstone of Sevira` = Jewel Bloodmark (`conquerors_vampire_jewel_mod`, `min_ilvl 0`). |
 
-> **Important Weighting Caveat (`weight_known: false`):** In `poe2db_1_0.json`, **Bloodmark** and **Desecrated** modifier pools carry `weight_known: false` because GGG does not expose exact in-game spawn weights for those tables. Actual in-game weights are **non-uniform**. The solver assigns conservative median-known priors and treats flat-uniform odds as approximate upper bounds — always sensitivity-test high-budget Bloodvial/Desecrate EV estimates rather than assuming exact uniform odds.
+> **Important Weighting Caveat (`weight_known: false`):** Verified directly in PoE2 1.0.1 client `Mods.datc64` (18,770 rows): GGG strips numeric spawn weights server-side and ships only binary `{0, 1}` spawnability masks in client bundles. Consequently, **Bloodmark**, **Desecrated**, and ~1,954 newer normal tiers carry `weight_known: false` on `poe2db.tw` (`DropChance = 1` placeholder). Actual server-side weights are **non-uniform**. The solver assigns conservative median-known priors (or uniform priors when all weights in a pool are unknown) and treats flat-uniform odds as approximate upper bounds — always sensitivity-test high-budget Bloodvial/Desecrate EV estimates rather than assuming exact uniform odds.
 
 ---
 
@@ -140,7 +141,7 @@ Before recommending any PoE2 1.0 craft, recipe, or crafting step — or shipping
    - (a) `Omen of Whittling` if the bad Desecrated mod has strictly the lowest `ilvl`,
    - (b) Forgemark / Bloodvial veil-reset if the item is unfractured, and
    - (c) Double-Fracture Essence-Desecrate Cycle if `max_side - 1` mods are fractured on that side.
-8. **PoE2 1.0.1 Legality Trap Check:** Reject `Omen of Homogenising`, `Recombinator`, `Greater Essence` on Rares, Abyssal Lord Omens on Armour/Focus/Shield/Buckler, Bloodvials on ineligible slots (`Eldra` != Belt/Jewellery/Weapon/Quiver — `Focus`/`Shield`/`Buckler` unlocked in `1.0.1`; `Komaki` != Sceptre/Quiver/Axe/Claw/Flail), and `Fracturing Orb` with `< 4` non-desecrated explicit mods.
+8. **PoE2 1.0.1 Legality Trap Check:** Reject `Omen of Homogenising`, `Recombinator`, `Greater Essence` on Rares, Abyssal Lord Omens on Armour/Focus/Shield/Buckler, Bloodvials on ineligible slots (`Eldra` != Belt/Jewellery/Weapon/Quiver — `Focus`/`Shield`/`Buckler` unlocked in `1.0.1`; `Komaki` != Quiver/Axe/Claw/Flail — `Sceptre`/`Crossbow`/`Quarterstaff`/`Spear`/`Talisman`/`Trap` ALL have legal `Domain=30` pools), Catalysts on `+3 Projectile/Trap Skills` Amulets (`implicit_tags = []`), and `Fracturing Orb` with `< 4` non-desecrated explicit mods.
 9. **Empirical Solver Cross-Check (`pcb.exe advise` & `legal-moves`):** Run offline `pcb.exe advise --no-warm --no-log` and inspect `#1` plus `#2–#4` alternatives and `warnings`; flag any `Unmodeled T1/T2` or stale live surface before trusting raw EV.
 10. **Finish & Net-Cost Audit:** Account for `Q20`, `Masterwork Rune` arbitrage, `Astrid's Creativity` socket tradeoff, `Void Flux` (Ele -> Chaos Res), and Divine Orb roll EV before quoting final net profit.
 
@@ -151,31 +152,30 @@ Before recommending any PoE2 1.0 craft, recipe, or crafting step — or shipping
 Verified changes from the official Path of Exile 2 **`1.0.1`** patch notes affecting crafting, bases, and vision templates:
 
 1. **Forgemarks, Bloodvials & Abyssal Lord Omens:**
-   - **`Bloodvial of Eldra` Unlocked on `Shield`, `Focus`, and `Buckler`:** `Tower Shield`, `Crest Shield`, `Targe`, `Focus`, and `Buckler` (`ilvl >= 65`, Suffix only, `Fractured: No`) are now eligible for `Bloodvial of Eldra`. Still blocked on `Belt`, `Ring`, `Amulet`, `Weapon`, and `Quiver`. Re-sync `poe2db_1_0.json` once `1.0.1` data deploys to populate exact offhand Eldra modifier tables (when `bloodmark` is empty on a pre-sync JSON, the solver safely suppresses EV simulation rather than fabricating outcomes).
+   - **`Bloodvial of Eldra` Unlocked on `Shield`, `Focus`, and `Buckler`:** `Tower Shield`, `Crest Shield`, `Targe`, `Focus`, and `Buckler` (`ilvl >= 65`, Suffix only, `Fractured: No`) are now eligible for `Bloodvial of Eldra` (verified in `ConquerorsCurrencyTypes.datc64` & `Mods.datc64` `Domain=30`: `Focus` = 3 mods, Shields & `Buckler` = 4 mods). Still blocked on `Belt`, `Ring`, `Amulet`, `Weapon`, and `Quiver`. (If a pre-sync JSON has an empty `bloodmark` array, the solver safely suppresses EV simulation rather than fabricating outcomes.)
    - **`Bloodvial of Komaki` Sceptre Reforging Fix:** Fixed a bug where Sceptres bearing `"Bloodmarked by Komaki"` could not be Reforged at the Reforging Bench.
    - **Abyssal Lord Omens (`Omen of the Blackblooded`, `Omen of the Sovereign`, `Omen of the Liege`) on Swords, Traps & Daggers:** Fixed a bug preventing these three Omens from working on **Swords**, **Traps**, and **Daggers**. They remain strictly **Weapons, Quivers & Jewellery ONLY** (never legal on Armour, Focus, Shield, or Buckler).
    - **Runeforging Skill-Granting Mod Fix:** Fixed a bug where Runeforging an item with a skill-granting modifier removed that skill.
 2. **New `1.0.1` Crafting Currencies, Bases & Core Mod Pool Changes:**
-   - **New Sanguar-Exclusive Essences:** `Essence of the Sanguar` and `Bloodbound Essence` (priced under `poe.ninja` `Essences`).
-   - **New Socketable:** `Bat Idol` (Hunting Grounds reward, priced under `poe.ninja` `Idols`).
-   - **New Amulet Bases:** `Enriched Crimson Amulet` and `Enriched Bloodstone Amulet`.
+   - **New Sanguar-Exclusive Corrupted Essences (Rare -> Rare, Suffix, `Mods.Level = 63`):**
+     - `Essence of the Sanguar` (**Wands & Staves ONLY** — NOT Focus/Sceptre): *Empowered Spells inflict Corrupted Blood onHit equal to (20–30)% of Damage Dealt*.
+     - `Bloodbound Essence` (**14 Martial Weapons incl. Traps** — NOT Claws/Wands/Staves/Sceptres): *Critical Hits with this weapon inflicts Corrupted Blood onHit equal to (21–27)% of Damage Dealt*.
+   - **New Socketable:** `Bat Idol` (`dlvl 65`, `req 50`, **`Limited to: 1`**, Hunting Grounds reward, priced under `poe.ninja` `Idols`). Boots: Blood Ground while moving (`25%` max Life/s Phys) + Bonded `2%` Life regen/s while Sprinting; Sceptre: Minions Leech `8%` Phys Attack damage as Life + Bonded `25%` of Minion Leech also Leeches to you.
+   - **New Amulet Bases (`dlvl 65`):** `Enriched Crimson Amulet` (`(1.5–3)%` Life Regen/s implicit) and `Enriched Bloodstone Amulet` (`(5–7)%` increased Maximum Life implicit).
    - **`Runeforged Exquisite Vest` Fix:** Now grants **`340` Evasion** (up from `187`) and **`0` Energy Shield** (fixed bug where `Exquisite Vest` gained Energy Shield when Runeforging).
-   - **Sceptre Core Pool:** Enabled two `Puppet Master` modifiers in the core Sceptre modifier pool.
-3. **Jewellery `1.0.1` Modifier Range Buffs & Weight Shifts** *(existing items update via Divine Orb; re-sync `poe2db_1_0.json` once `1.0.1` deploys)*:
-   - **Ring `% increased Fire / Cold / Lightning / Chaos Damage`:**
-     - `T4` (`Searing` / `Bitter` / `Charged` / `Impure`): **`12–14%`** *(was `8–12%`)*
-     - `T3` (`Sizzling` / `Biting` / `Hissing` / `Tainted`): **`15–18%`** *(was `13–17%`)*
-     - `T2` (`Blistering` / `Alpine` / `Bolting` / `Clouded`): **`19–23%`** *(was `18–22%`)*
-     - `T1` (`Cauterising` / `Snowy` / `Coursing` / `Darkened`): **`24–28%`** *(was `23–28%`)*
-     - Roll weight increased by roughly **`+50%`**.
-   - **Amulet `% increased Spell Damage`:**
-     - `Apprentice's`: **`14–18%`** *(was `9–14%`)*
-     - `Adept's`: **`19–23%`** *(was `15–20%`)*
-     - `Scholar's`: **`24–28%`** *(was `21–26%`)*
-     - `Professor's`: **`29–34%`** *(was `27–32%`)*
-     - `Occultist's`: **`35–41%`** *(was `33–38%`)*
-     - `Incanter's`: **`42–48%`** *(was `39–45%`)*
-   - **Ring & Amulet Weight Shifts:** `Cast Speed` appears **`+25%`** more often; `Life Regeneration` appears **`-20%`** less often.
+   - **Sceptre Core Pool:** Enabled two `Puppet Master` normal Suffix tiers (`of Manipulation` `i55` `20–35%`, `of the Master` `i75` `36–50%` Surpassing Chance to gain a Puppet Master stack on Command Skill).
+3. **Jewellery `1.0.1` Modifier Range Buffs & Weight Shifts** *(verified directly in PoE2 1.0.1 `Mods.datc64` & live `poe2db.tw`; existing items update via Divine Orb)*:
+   - **Ring `% increased Fire / Cold / Lightning / Chaos Damage` (Prefix, 6 tiers total):**
+     - `T6` (`i8`): **`12–14%`** | `T5` (`i16`): **`15–18%`** | `T4` (`i33`): **`19–23%`** | `T3` (`i46`): **`24–28%`** | **`T2` (`i65`): `29–34%`** | **`T1` (`i75`): `35–40%`**.
+     - Server-side roll weight increased by roughly **`+50%`**.
+   - **Amulet `% increased Spell Damage` (Prefix, 6 tiers):**
+     - `Apprentice's` (`i1`): **`14–18%`** *(was `9–14%`)*
+     - `Adept's` (`i16`): **`19–23%`** *(was `15–20%`)*
+     - `Scholar's` (`i33`): **`24–28%`** *(was `21–26%`)*
+     - `Professor's` (`i46`): **`29–34%`** *(was `27–32%`)*
+     - `Occultist's` (`i60`): **`35–41%`** *(was `33–38%`)*
+     - `Incanter's` (`i75`): **`42–48%`** *(was `39–45%`)*
+   - **Ring vs Amulet Cast Speed & Life Regen:** Ring Cast Speed has `5` tiers (`i1–i60`, up to `19–20%`); Amulet has `6` tiers (adds `i66` `21–24%`). Ring Life Regen caps at `7` tiers (`i47` `13.1–18`/s); Amulet has `10` tiers (`i75` `29.1–33`/s). Server-side weights: `Cast Speed` **`+25%`**, `Life Regeneration` **`-20%`**.
 4. **Atlas `Armaments of Evil` Multichoice Node (`1.0.1`):**
    - Multichoice node letting Tier 5 Rares dropped by Abyssal Monsters roll your choice of: `1` Desecrated Modifier, `10%` chance of `2` Desecrated Modifiers, or **normal maximum sockets** (`1S` Gloves/Boots/Helmets, `2S` Body Armour — **NOT** Exceptional `+1` socket `2S`/`3S` bases). This socket choice functions as an opt-out for players who want **non-Desecrated** Tier 5 Abyssal rares rather than a source of Exceptional `2S`/`3S` bases.
 5. **Currency Stash Tab Art Updated (`1.0.1` — Verified):**

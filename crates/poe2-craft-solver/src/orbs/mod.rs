@@ -43,11 +43,9 @@ use crate::state::{
     FAM_DESEC_VEIL_P, FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
     FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL,
     FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
-    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_CROSSBOW,
-    SLOT_QUARTERSTAFF, SLOT_RING, SLOT_SCEPTRE, SLOT_SPEAR, SLOT_STAFF, SLOT_WAND,
-    is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
-    mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod,
-    slot_category,
+    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_RING,
+    SLOT_SCEPTRE, SLOT_STAFF, SLOT_WAND, is_chase_family, mod_dead_priority, mod_fam,
+    mod_fams_collide, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod, slot_category,
 };
 
 pub const ABYSSAL_LORD_OMENS: &[(&str, &str)] = &[
@@ -511,19 +509,12 @@ pub(crate) fn slot_forgemark_names_for_meta(
     meta: &ItemMeta,
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     let (fm35, fm50, mut bv, bone) = slot_forgemark_names(meta.slot_id);
+    // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Crossbow (3), Quarterstaff (6), Spear (4),
+    // Talisman (7), Trap (2), and Sceptre (2) ALL have legal Bloodvial of Komaki pools;
+    // only Axes, Claws, and Flails have 0 Domain=30 bloodmarks (plus Quiver/Jewel).
     if matches!(
         meta.canonical_slot_key(),
-        Some(
-            "One-Hand Axe"
-                | "Two-Hand Axe"
-                | "Claw"
-                | "Flail"
-                | "Trap"
-                | "Crossbow"
-                | "Quarterstaff"
-                | "Spear"
-                | "Talisman"
-        )
+        Some("One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail")
     ) {
         bv = "";
     }
@@ -540,9 +531,6 @@ pub(crate) fn slot_forgemark_names(
             "Bloodvial of Sevira",
             "Preserved Collarbone",
         );
-    }
-    if matches!(slot_id, SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR) {
-        return ("Sanguine Iron", "Sovereign Iron", "", "Preserved Jawbone");
     }
     match slot_category(slot_id) {
         CAT_JEWELLERY => (

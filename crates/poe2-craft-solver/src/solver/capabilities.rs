@@ -96,7 +96,7 @@ impl SlotCapabilities {
         let is_trap = slot_key == Some("Trap");
         let is_axe_or_flail = matches!(
             slot_key,
-            Some("One-Hand Axe" | "Two-Hand Axe" | "Flail" | "Trap")
+            Some("One-Hand Axe" | "Two-Hand Axe" | "Flail")
         );
         let is_2h_martial = matches!(
             slot_key,
@@ -264,13 +264,48 @@ impl SlotCapabilities {
                     (4.0 / 8.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
                 ],
             )
-        } else if matches!(
-            slot_id,
-            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
-        ) || is_claw
+        } else if matches!(slot_id, SLOT_QUIVER | SLOT_JEWEL)
+            || is_claw
             || is_axe_or_flail
         {
             (0, 0, Vec::new())
+        } else if slot_id == SLOT_CROSSBOW {
+            // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Crossbow has 3 Komaki bloodmarks.
+            (
+                3,
+                65,
+                vec![(1.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC))],
+            )
+        } else if slot_id == SLOT_QUARTERSTAFF {
+            // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Quarterstaff has 6 Komaki bloodmarks
+            // (1/6 Melee Splash), Talisman has 7 Komaki bloodmarks (1/7 Melee Splash).
+            let n = if slot_key == Some("Talisman") { 7u8 } else { 6u8 };
+            let p_splash = 1.0 / (n as f64);
+            (
+                n,
+                65,
+                vec![
+                    (p_splash, pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)),
+                    (1.0 - p_splash, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
+                ],
+            )
+        } else if slot_id == SLOT_SPEAR {
+            // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Spear has 4 Komaki bloodmarks (1/4 Melee Splash).
+            (
+                4,
+                65,
+                vec![
+                    (0.25, pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)),
+                    (0.75, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
+                ],
+            )
+        } else if is_trap {
+            // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Trap has 2 Komaki bloodmarks.
+            (
+                2,
+                65,
+                vec![(1.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC))],
+            )
         } else if slot_id == SLOT_SCEPTRE {
             // PoE2 1.0.1 fixed Sceptre Komaki Reforging; exact 2-mod Karui Sceptre pool
             // ((20-30)% Effect of Puppet Master + Allies Regenerate 3 Rage/s).
