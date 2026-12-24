@@ -115,24 +115,38 @@ fn has_catalog_asset(dir: &Path) -> bool {
     dir.join("catalog").join("catalog.json").is_file()
 }
 
-fn resolve_data_dir(arg: Option<PathBuf>) -> PathBuf {
+fn resolve_data_dir_with(arg: Option<PathBuf>, exe_dir: Option<&Path>, cwd: &Path) -> PathBuf {
     if let Some(p) = arg {
         return p;
     }
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    if let Some(ref dir) = exe_dir {
+    // When running from Cargo's `target/<profile>/` build tree inside the workspace, prefer
+    // the live `<repo>/data` over any stale `target/<profile>/data` copy left behind by an
+    // older manual staging run. Standalone/packaged releases have no `target/<profile>` +
+    // `Cargo.toml` parent and continue to resolve `<exe_dir>/data` first.
+    if let Some(dir) = exe_dir
+        && dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case("target"))
+        && let Some(repo_root) = dir.parent().and_then(Path::parent)
+        && repo_root.join("Cargo.toml").is_file()
+    {
+        let repo_data = repo_root.join("data");
+        if has_catalog_asset(&repo_data) {
+            return repo_data;
+        }
+    }
+    if let Some(dir) = exe_dir {
         let beside = dir.join("data");
         if has_catalog_asset(&beside) {
             return beside;
         }
     }
-    let cwd_data = PathBuf::from("data");
+    let cwd_data = cwd.join("data");
     if has_catalog_asset(&cwd_data) {
         return cwd_data;
     }
-    if let Some(ref dir) = exe_dir
+    if let Some(dir) = exe_dir
         && let Some(repo_root) = dir.parent().and_then(Path::parent)
     {
         let repo_data = repo_root.join("data");
@@ -141,6 +155,14 @@ fn resolve_data_dir(arg: Option<PathBuf>) -> PathBuf {
         }
     }
     cwd_data
+}
+
+fn resolve_data_dir(arg: Option<PathBuf>) -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    resolve_data_dir_with(arg, exe_dir.as_deref(), &cwd)
 }
 
 #[cfg(windows)]
@@ -318,6 +340,10 @@ fn run_app(has_console: bool) -> Result<()> {
     }
 
     validate_data_dir(&data_dir)?;
+    tracing::info!(
+        data_dir = %data_dir.display(),
+        "resolved asset data directory"
+    );
 
     let mut settings = Settings::load_with_backup(&state_dir.join("settings.json"));
     let user_had_explicit_league = settings.league.is_some() || args.league.is_some();
@@ -700,5 +726,45 @@ mod tests {
             src.contains("PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 15_000"),
             "Ctrl+C Craft HUD timeout must be >= 15000ms so deep Ring/Amulet solves never drop"
         );
+    }
+
+    #[test]
+    fn resolve_data_dir_prefers_workspace_over_stale_target_data() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_ledger_resolve_data_dir_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Simulated Cargo workspace with both fresh `<repo>/data` and stale `target/release/data`
+        let repo = tmp.join("workspace_repo");
+        let exe_dir = repo.join("target").join("release");
+        let stale_data = exe_dir.join("data");
+        let fresh_data = repo.join("data");
+        std::fs::create_dir_all(stale_data.join("catalog")).unwrap();
+        std::fs::create_dir_all(fresh_data.join("catalog")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(stale_data.join("catalog").join("catalog.json"), "{}").unwrap();
+        std::fs::write(fresh_data.join("catalog").join("catalog.json"), "{}").unwrap();
+
+        let resolved = resolve_data_dir_with(None, Some(&exe_dir), &tmp);
+        assert_eq!(
+            resolved, fresh_data,
+            "Cargo target/<profile> binary must prefer workspace data/ over stale target/<profile>/data/"
+        );
+
+        // Standalone packaged release (no Cargo.toml / target parent) must still use `<exe_dir>/data`
+        let pkg = tmp.join("portable_release");
+        let pkg_data = pkg.join("data");
+        std::fs::create_dir_all(pkg_data.join("catalog")).unwrap();
+        std::fs::write(pkg_data.join("catalog").join("catalog.json"), "{}").unwrap();
+
+        let resolved_pkg = resolve_data_dir_with(None, Some(&pkg), &tmp);
+        assert_eq!(
+            resolved_pkg, pkg_data,
+            "packaged release must resolve data/ beside the executable"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

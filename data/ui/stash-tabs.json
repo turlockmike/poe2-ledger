@@ -934,45 +934,59 @@
     },
     {
      "x": 411,
-     "y": 793.5,
+     "y": 712.5,
      "w": 64,
      "h": 64,
      "name": "Essence of Hysteria"
     },
     {
      "x": 482,
-     "y": 793.5,
+     "y": 712.5,
      "w": 64,
      "h": 64,
      "name": "Essence of Horror"
     },
     {
      "x": 411,
-     "y": 874.5,
+     "y": 793.5,
      "w": 64,
      "h": 64,
      "name": "Essence of Delirium"
     },
     {
      "x": 482,
-     "y": 874.5,
+     "y": 793.5,
      "w": 64,
      "h": 64,
      "name": "Essence of Insanity"
     },
     {
      "x": 411,
-     "y": 955.5,
+     "y": 874.5,
      "w": 64,
      "h": 64,
      "name": "Essence of the Abyss"
     },
     {
      "x": 482,
-     "y": 955.5,
+     "y": 874.5,
      "w": 64,
      "h": 64,
      "name": "Essence of the Breach"
+    },
+    {
+     "x": 411,
+     "y": 955.5,
+     "w": 64,
+     "h": 64,
+     "name": "Essence of the Sanguar"
+    },
+    {
+     "x": 482,
+     "y": 955.5,
+     "w": 64,
+     "h": 64,
+     "name": "Bloodbound Essence"
     }
    ],
    "masks": [
@@ -3736,46 +3750,53 @@
      "name": "Ox Idol"
     },
     {
-     "x": 219.5,
+     "x": 174.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Stag Idol"
     },
     {
-     "x": 309.5,
+     "x": 264.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Rabbit Idol"
     },
     {
-     "x": 399.5,
+     "x": 354.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Fox Idol"
     },
     {
-     "x": 489.5,
+     "x": 444.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Panther Idol"
     },
     {
-     "x": 579.5,
+     "x": 534.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Stoat Idol"
     },
     {
-     "x": 669.5,
+     "x": 624.5,
      "y": 443.5,
      "w": 70,
      "h": 70,
      "name": "Hawk Idol"
+    },
+    {
+     "x": 714.5,
+     "y": 443.5,
+     "w": 70,
+     "h": 70,
+     "name": "Bat Idol"
     },
     {
      "x": 174.5,

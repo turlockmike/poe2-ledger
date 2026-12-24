@@ -1602,6 +1602,28 @@ pub(crate) fn run_hud_worker(
                                         summary = ?scene.summary_lines,
                                         "drew HUD scene (manual scan)"
                                     );
+                                    if scene.labels.is_empty() && !engine.is_in_map() {
+                                        let view = poe2_core::models::GameView::new(
+                                            frame.width as i32,
+                                            frame.height as i32,
+                                        );
+                                        let norm = view.normalize(frame);
+                                        let top = engine.stash_reader.diagnose_top_scores(&norm, 3);
+                                        let top_fmt: Vec<String> = top
+                                            .into_iter()
+                                            .map(|(k, m, dx, dy, s, b)| {
+                                                format!(
+                                                    "{k}({m:?},{dx},{dy})={s:.3}/blank={b:.3}"
+                                                )
+                                            })
+                                            .collect();
+                                        tracing::info!(
+                                            frame_w = frame.width,
+                                            frame_h = frame.height,
+                                            top_scores = ?top_fmt,
+                                            "manual scan detected 0 stash labels"
+                                        );
+                                    }
                                 }
                                 Err(e) => {
                                     tracing::warn!(

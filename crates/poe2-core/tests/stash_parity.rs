@@ -659,3 +659,298 @@ fn orbs_tab_recognizes_both_1_0_1_and_legacy_1_0_0_templates_with_51_slot_layout
         }
     }
 }
+
+fn build_synthetic_tab_frame(ui_dir: &Path, tmpl_name: &str) -> poe2_cv::ImageBgr {
+    use poe2_cv::{ImageBgr, imread_gray};
+
+    let tmpl = imread_gray(ui_dir.join(tmpl_name))
+        .unwrap_or_else(|e| panic!("load {tmpl_name}: {e}"));
+    let mut frame = ImageBgr::new(2560, 1440, [8, 8, 10]);
+    for y in 0..tmpl.height {
+        for x in 0..tmpl.width {
+            let v = tmpl.get(x, y);
+            frame.set(40 + x, 240 + y, [v, v, v]);
+        }
+    }
+    frame
+}
+
+fn stamp_catalog_item_sized(
+    frame: &mut poe2_cv::ImageBgr,
+    catalog: &Catalog,
+    cat_dir: &Path,
+    item_name: &str,
+    center: (f64, f64),
+    slot_size: usize,
+    ground_bgr: [u8; 3],
+) {
+    use poe2_cv::{imread_bgra, resize_bgra_area};
+
+    let (center_x, center_y) = center;
+
+    let item = catalog
+        .items
+        .iter()
+        .find(|i| i.name_en == item_name)
+        .unwrap_or_else(|| panic!("missing catalog item {item_name}"));
+    let (bgra, _) = imread_bgra(cat_dir.join(&item.image)).expect("load item webp");
+    let half = slot_size / 2;
+    let bx = center_x.round() as usize - half;
+    let by = center_y.round() as usize - half;
+    for y in by..(by + slot_size) {
+        for x in bx..(bx + slot_size) {
+            frame.set(x, y, ground_bgr);
+        }
+    }
+    let art_sz = slot_size.saturating_sub(8);
+    let resized = resize_bgra_area(&bgra, art_sz, art_sz);
+    let comp = resized.composite_over(ground_bgr);
+    let ox = bx + (slot_size - art_sz) / 2;
+    let oy = by + (slot_size - art_sz) / 2;
+    for y in 0..art_sz {
+        for x in 0..art_sz {
+            frame.set(ox + x, oy + y, comp.get(x, y));
+        }
+    }
+}
+
+fn stamp_digits_sized(
+    frame: &mut poe2_cv::ImageBgr,
+    ui_dir: &Path,
+    center_x: f64,
+    center_y: f64,
+    slot_size: usize,
+    text: &str,
+    bgr: [u8; 3],
+) {
+    use poe2_cv::{Interpolation, imread_gray, resize_gray};
+
+    let half = slot_size / 2;
+    let bx = center_x.round() as usize - half;
+    let by = center_y.round() as usize - half;
+    let mut cur_x = bx + 5;
+    let y0 = by + 5;
+    for ch in text.chars() {
+        let tmpl = imread_gray(ui_dir.join("stack-digits").join(format!("{ch}.png")))
+            .expect("load digit template");
+        let w = if ch == '1' { 6 } else { 9 };
+        let h = 15usize;
+        let scaled = resize_gray(&tmpl, w, h, Interpolation::Area);
+        for y in 0..h {
+            for x in 0..w {
+                if scaled.get(x, y) >= 120 {
+                    for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let px = (cur_x + x) as i32 + dx;
+                            let py = (y0 + y) as i32 + dy;
+                            if px >= 0 && py >= 0 {
+                                frame.set(px as usize, py as usize, [12, 12, 16]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                if scaled.get(x, y) >= 120 {
+                    frame.set(cur_x + x, y0 + y, bgr);
+                }
+            }
+        }
+        cur_x += w + 1;
+    }
+}
+
+#[test]
+fn all_active_stash_tab_slots_resolve_in_catalog_with_icons() {
+    let data = repo_data_dir();
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog.json");
+    let by_name: std::collections::HashMap<&str, &str> = catalog
+        .items
+        .iter()
+        .map(|i| (i.name_en.as_str(), i.image.as_str()))
+        .collect();
+
+    // Verify all PoE2 1.0.1 additions are present in catalog.json with on-disk icons
+    for required in [
+        "Essence of the Sanguar",
+        "Bloodbound Essence",
+        "Bat Idol",
+        "Soul Core of Vizoma",
+        "Innocence's Ambition",
+        "Sin's Lament",
+    ] {
+        let img = by_name
+            .get(required)
+            .unwrap_or_else(|| panic!("PoE2 1.0.1 catalog missing '{required}'"));
+        assert!(
+            cat_dir.join(img).is_file(),
+            "missing icon file for '{required}': {img}"
+        );
+    }
+
+    let raw = std::fs::read_to_string(data.join("ui/stash-tabs.json")).expect("read stash-tabs");
+    let json: serde_json::Value = serde_json::from_str(&raw).expect("parse stash-tabs.json");
+    let tabs = json["tabs"].as_array().expect("tabs array");
+    for tab in tabs {
+        let kind = tab["kind"].as_str().unwrap_or("");
+        for (idx, slot) in tab["slots"].as_array().unwrap().iter().enumerate() {
+            let Some(name) = slot.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            // Skip retired pre-1.0 left-gutter Ritual placeholders (x=59.0)
+            let x = slot["x"].as_f64().unwrap_or(0.0);
+            if kind == "Ritual" && x <= 60.0 {
+                continue;
+            }
+            let img = by_name.get(name).unwrap_or_else(|| {
+                panic!("stash-tabs.json tab '{kind}' slot #{idx} ('{name}') missing from catalog.json")
+            });
+            assert!(
+                cat_dir.join(img).is_file(),
+                "stash-tabs.json tab '{kind}' slot #{idx} ('{name}') missing icon '{img}'"
+            );
+        }
+    }
+}
+
+#[test]
+fn poe2_1_0_1_essence_tab_corrupted_column_parity() {
+    use poe2_core::stash::StashIdentifier;
+
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+    let mut id = StashIdentifier::new(&catalog, &cat_dir);
+
+    let mut frame = build_synthetic_tab_frame(&ui, "stash-essence.png");
+    let ground = [60, 16, 16];
+    let cases: &[(usize, &str, f64, f64, u32)] = &[
+        (76, "Essence of Hysteria", 411.0, 712.5, 5),
+        (77, "Essence of Horror", 482.0, 712.5, 4),
+        (78, "Essence of Delirium", 411.0, 793.5, 4),
+        (79, "Essence of Insanity", 482.0, 793.5, 2),
+        (80, "Essence of the Abyss", 411.0, 874.5, 2),
+        (81, "Essence of the Breach", 482.0, 874.5, 10),
+        (82, "Essence of the Sanguar", 411.0, 955.5, 3),
+        (83, "Bloodbound Essence", 482.0, 955.5, 2),
+    ];
+
+    for &(_, name, cx, cy, qty) in cases {
+        stamp_catalog_item_sized(&mut frame, &catalog, &cat_dir, name, (cx, cy), 64, ground);
+        stamp_digits_sized(&mut frame, &ui, cx, cy, 64, &qty.to_string(), [240, 240, 240]);
+    }
+
+    let win = reader.locate(&frame).expect("locate Essence tab");
+    assert_eq!(win.kind, "Essence");
+    let slots = reader.read(&frame, &win);
+    assert_eq!(slots.len(), 84, "PoE2 1.0.1 Essence tab must have 84 slots");
+
+    for &(idx, expected_name, _, _, expected_qty) in cases {
+        let sl = &slots[idx];
+        assert!(sl.present, "Essence slot #{idx} ({expected_name}) must be present");
+        assert_eq!(sl.name.as_deref(), Some(expected_name));
+        assert_eq!(
+            sl.stack_count,
+            Some(expected_qty),
+            "Essence slot #{idx} ({expected_name}) stack count mismatch"
+        );
+        let verified = id.verify_or_identify(&frame, &win.kind, sl, &[]);
+        assert_eq!(
+            verified.as_deref(),
+            Some(expected_name),
+            "Essence slot #{idx} ({expected_name}) icon verification failed"
+        );
+    }
+}
+
+#[test]
+fn poe2_1_0_1_socketable_idole_row2_parity() {
+    use poe2_core::stash::StashIdentifier;
+
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+    let mut id = StashIdentifier::new(&catalog, &cat_dir);
+
+    let mut frame = build_synthetic_tab_frame(&ui, "stash-socketable4.png");
+    // Illuminate the Idols subtab warm-gold border (`active: x=498, y=235, 54x6`)
+    for y in 235..241 {
+        for x in 498..552 {
+            frame.set(x, y, [40, 140, 220]);
+        }
+    }
+
+    let ground = [60, 16, 16];
+    let cases: &[(usize, &str, f64, f64, u32)] = &[
+        (8, "Stag Idol", 174.5, 443.5, 2),
+        (11, "Panther Idol", 444.5, 443.5, 2),
+        (14, "Bat Idol", 714.5, 443.5, 1),
+    ];
+    for &(_, name, cx, cy, qty) in cases {
+        stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, name, cx, cy, ground);
+        if qty > 1 {
+            stamp_digits_into_slot(&mut frame, &ui, cx, cy, &qty.to_string(), [240, 240, 240]);
+        }
+    }
+
+    let win = reader.locate(&frame).expect("locate Socketable Idole tab");
+    assert_eq!(win.kind, "Socketable Idole");
+    let slots = reader.read(&frame, &win);
+    assert_eq!(slots.len(), 32, "PoE2 1.0.1 Socketable Idole tab must have 32 slots");
+
+    for &(idx, expected_name, _, _, expected_qty) in cases {
+        let sl = &slots[idx];
+        assert!(sl.present, "Idole slot #{idx} ({expected_name}) must be present");
+        assert_eq!(sl.name.as_deref(), Some(expected_name));
+        assert_eq!(sl.stack_count, Some(expected_qty));
+        let verified = id.verify_or_identify(&frame, &win.kind, sl, &[]);
+        assert_eq!(verified.as_deref(), Some(expected_name));
+    }
+}
+
+#[test]
+fn poe2_1_0_1_expedition_top_row_parity() {
+    use poe2_core::stash::StashIdentifier;
+
+    let data = repo_data_dir();
+    let ui = data.join("ui");
+    let cat_dir = data.join("catalog");
+    let catalog = Catalog::load(cat_dir.join("catalog.json")).expect("load catalog");
+    let reader = StashTabReader::load(&ui).expect("load StashTabReader");
+    let mut id = StashIdentifier::new(&catalog, &cat_dir);
+
+    let mut frame = build_synthetic_tab_frame(&ui, "stash-expedition.png");
+    let ground = [60, 16, 16];
+    let cases: &[(usize, &str, f64, f64, u32)] = &[
+        (0, "Expedition Logbook", 264.5, 274.5, 7),
+        (3, "Uhtred's Saga", 534.5, 274.5, 1),
+        (4, "Olroth's Saga", 624.5, 274.5, 3),
+        (5, "Verisium", 309.5, 571.5, 6029),
+    ];
+    for &(_, name, cx, cy, qty) in cases {
+        stamp_catalog_item_into_slot(&mut frame, &catalog, &cat_dir, name, cx, cy, ground);
+        if qty > 1 {
+            let color = if qty >= 5000 { [105, 195, 240] } else { [240, 240, 240] };
+            stamp_digits_into_slot(&mut frame, &ui, cx, cy, &qty.to_string(), color);
+        }
+    }
+
+    let win = reader.locate(&frame).expect("locate Expedition tab");
+    assert_eq!(win.kind, "Expedition");
+    let slots = reader.read(&frame, &win);
+    for &(idx, expected_name, _, _, expected_qty) in cases {
+        let sl = &slots[idx];
+        assert!(sl.present, "Expedition slot #{idx} ({expected_name}) must be present");
+        assert_eq!(sl.name.as_deref(), Some(expected_name));
+        assert_eq!(sl.stack_count, Some(expected_qty));
+        let verified = id.verify_or_identify(&frame, &win.kind, sl, &[]);
+        assert_eq!(verified.as_deref(), Some(expected_name));
+    }
+}
