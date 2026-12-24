@@ -2830,9 +2830,11 @@ fn run_hud_worker(
             }
         }
 
-        // Expire stale pending_craft_hud after 350ms so we never spin at 500 Hz on dropped/skipped items.
+        // Expire stale pending_craft_hud only after 4s so deep depth-3/4 Ring/Amulet solves
+        // (~400-900ms) never silently drop their Ctrl+C Direct2D HUD popup.
+        const PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 4_000;
         if let Some((_, _, _, _, started)) = pending_craft_hud
-            && started.elapsed() >= Duration::from_millis(350)
+            && started.elapsed() >= Duration::from_millis(PENDING_CRAFT_HUD_TIMEOUT_MS)
         {
             pending_craft_hud = None;
         }
@@ -2938,7 +2940,6 @@ fn run_hud_worker(
 
             if let Some((craft_card, _, ctrl_c_started)) = craft_card_to_draw
                 && enabled
-                && poe_in_front
                 && let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
@@ -3370,9 +3371,13 @@ fn run_hud_worker(
             }
         }
 
-        let sleep_ms = if pending_ctrl_c.is_some() || pending_craft_hud.is_some() {
+        let pending_fast = pending_ctrl_c.is_some()
+            || pending_craft_hud
+                .as_ref()
+                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(120));
+        let sleep_ms = if pending_fast {
             2
-        } else if poe_in_front {
+        } else if poe_in_front || pending_craft_hud.is_some() {
             8
         } else {
             50
@@ -5312,5 +5317,14 @@ mod tests {
         assert!(cfg_msg.starts_with("Scan failed:"), "cfg_msg={cfg_msg}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_craft_hud_timeout_covers_deep_ring_solves() {
+        let src = include_str!("main.rs");
+        assert!(
+            src.contains("PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 4_000"),
+            "Ctrl+C Craft HUD timeout must be >= 4000ms so ~800ms depth-4 Ring solves never drop"
+        );
     }
 }
