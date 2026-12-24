@@ -58,6 +58,66 @@ pub struct CraftLabUiState {
     pub show_all_history: bool,
 }
 
+/// One-click minimum crafting profit threshold presets surfaced in the Craft Lab header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinProfitPreset {
+    Off,
+    D1,
+    D1_5,
+    D2,
+    D3,
+    D5,
+}
+
+impl MinProfitPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::D1,
+        Self::D1_5,
+        Self::D2,
+        Self::D3,
+        Self::D5,
+    ];
+
+    pub const fn to_div(self) -> f64 {
+        match self {
+            Self::Off => 0.0,
+            Self::D1 => 1.0,
+            Self::D1_5 => 1.5,
+            Self::D2 => 2.0,
+            Self::D3 => 3.0,
+            Self::D5 => 5.0,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::D1 => "1d",
+            Self::D1_5 => "1.5d",
+            Self::D2 => "2d",
+            Self::D3 => "3d",
+            Self::D5 => "5d",
+        }
+    }
+
+    pub fn from_div(v: f64) -> Self {
+        if !v.is_finite() || v <= 0.05 {
+            Self::Off
+        } else if v < 1.25 {
+            Self::D1
+        } else if v < 1.75 {
+            Self::D1_5
+        } else if v < 2.5 {
+            Self::D2
+        } else if v < 4.0 {
+            Self::D3
+        } else {
+            Self::D5
+        }
+    }
+}
+
 /// Format a Divine value cleanly: Chaos under `0.85d`, Divines at or above `0.85d`.
 pub fn fmt_craft_value(val_d: f64, cpd: f64) -> String {
     if !val_d.is_finite() {
@@ -158,7 +218,9 @@ pub fn format_craft_brief_clipboard(report: &SolveReport, cpd: f64) -> String {
         poe2_merchant::format_listable_price(report.current_value_d, cpd)
     );
     let mut line3_parts: Vec<String> = Vec::new();
-    if let Some(m) = top
+    if let Some(ref skip) = report.min_net_skipped {
+        line3_parts.push(skip.note.clone());
+    } else if let Some(m) = top
         && let Some(ref pick_hint) = m.unveil_pick_hint
         && !pick_hint.trim().is_empty()
     {
@@ -538,10 +600,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
 
     let mut root = div().w_full().min_w_0().flex().flex_col().gap(px(12.0));
 
-    // 1. Slim Top Bar with Paste Item + Live Surface Freshness Badge + Interactive [Warm <Slot>] + [Check Trade2]
+    // 1. Slim Top Bar with Paste Item + Live Surface Freshness Badge + Min Profit pills + Interactive [Warm <Slot>] + [Check Trade2]
     root = root.child(render_top_bar(
         craft_snap,
         app.snap.surface_warming_slot.as_deref(),
+        app.snap.settings.min_craft_net_div,
         cx,
     ));
 
@@ -723,10 +786,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     root
 }
 
-/// Slim top bar: `[Paste Item]` · Live Surface Freshness Badge · `[Warm <Slot>]` · `[Check Trade2]`.
+/// Slim top bar: `[Paste Item]` · Live Surface Freshness Badge · `Min Profit` preset pills · `[Warm <Slot>]` · `[Check Trade2]`.
 fn render_top_bar(
     craft_snap: &CraftLabSnapshot,
     warming_slot: Option<&str>,
+    min_craft_net_div: f64,
     cx: &mut Context<LedgerApp>,
 ) -> Div {
     let surf_info = format_gpui_surface_status(craft_snap);
@@ -736,6 +800,77 @@ fn render_top_bar(
         .map(|r| r.slot_key.clone())
         .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk));
     let is_warming = warming_slot.is_some();
+    let active_min = MinProfitPreset::from_div(min_craft_net_div);
+
+    let min_profit_bar = div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .py(px(3.0))
+        .rounded(px(5.0))
+        .bg(rgb(RECESS_BG))
+        .border_1()
+        .border_color(rgb(if active_min == MinProfitPreset::Off {
+            BORDER
+        } else {
+            GOLD_BORDER
+        }))
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .child(
+            div()
+                .pr(px(4.0))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if active_min == MinProfitPreset::Off {
+                    MUTED
+                } else {
+                    AMBER
+                }))
+                .child("MIN PROFIT"),
+        )
+        .children(MinProfitPreset::ALL.iter().copied().enumerate().map(|(i, opt)| {
+            let active = active_min == opt;
+            let is_off = opt == MinProfitPreset::Off;
+            let (bg, bdr, fg) = if active {
+                if is_off {
+                    (0x1f1c18, GOLD_BORDER, TEXT)
+                } else {
+                    (0x2a1f0d, GOLD, GOLD_HI)
+                }
+            } else {
+                (0x110f13, 0x262018, MUTED)
+            };
+            div()
+                .id(("cl-min-profit", i))
+                .px(px(6.5))
+                .py(px(2.5))
+                .rounded(px(3.5))
+                .cursor_pointer()
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(bdr))
+                .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                .font_family("Consolas")
+                .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(fg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut p = this.current_settings_payload();
+                    p.min_craft_net_div = Some(opt.to_div());
+                    let msg = if opt == MinProfitPreset::Off {
+                        "Min craft profit: Off".to_string()
+                    } else {
+                        format!("Min craft profit: {} (re-evaluating…)", opt.label())
+                    };
+                    this.push_settings(p, Some(&msg), cx);
+                }))
+                .child(opt.label())
+        }));
 
     let badge_slot = slot_for_warm.clone();
     let badge_el = div()
@@ -792,8 +927,9 @@ fn render_top_bar(
 
     div()
         .w_full()
-        .h(px(44.0))
+        .min_h(px(44.0))
         .px(px(14.0))
+        .py(px(6.0))
         .rounded(px(6.0))
         .bg(linear_gradient(
             180.0,
@@ -803,6 +939,7 @@ fn render_top_bar(
         .border_1()
         .border_color(rgb(BORDER))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(10.0))
@@ -829,62 +966,71 @@ fn render_top_bar(
                 )
                 .when(has_report, |d| d.child(badge_el)),
         )
-        .when(has_report, |d| {
-            let mut rhs = div().flex_shrink_0().flex().items_center().gap(px(8.0));
-            if let Some(sk) = slot_for_warm {
-                let warm_label = if is_warming {
-                    "Warming…".to_string()
-                } else {
-                    format!("Warm {sk}")
-                };
-                let sk_click = sk.clone();
-                let mut warm_btn = poe_btn("cl-warm-slot")
-                    .px(px(10.0))
-                    .py(px(4.5))
-                    .child(warm_label);
-                if is_warming {
-                    warm_btn = warm_btn
-                        .opacity(0.65)
-                        .border_color(rgb(AMBER))
-                        .text_color(rgb(AMBER));
-                } else {
-                    warm_btn = warm_btn
-                        .when(surf_info.needs_update, |b| {
-                            b.border_color(rgb(CYAN)).text_color(rgb(CYAN))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.snap.surface_warming_slot.is_none() {
-                                let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
-                                    slot_key: sk_click.clone(),
-                                });
-                                this.show_toast(
-                                    format!("Warming {sk_click} surface in background…"),
-                                    CYAN,
-                                );
-                                cx.notify();
-                            }
-                        }));
+        .child({
+            let mut rhs = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(min_profit_bar);
+            if has_report {
+                if let Some(sk) = slot_for_warm {
+                    let warm_label = if is_warming {
+                        "Warming…".to_string()
+                    } else {
+                        format!("Warm {sk}")
+                    };
+                    let sk_click = sk.clone();
+                    let mut warm_btn = poe_btn("cl-warm-slot")
+                        .px(px(10.0))
+                        .py(px(4.5))
+                        .child(warm_label);
+                    if is_warming {
+                        warm_btn = warm_btn
+                            .opacity(0.65)
+                            .border_color(rgb(AMBER))
+                            .text_color(rgb(AMBER));
+                    } else {
+                        warm_btn = warm_btn
+                            .when(surf_info.needs_update, |b| {
+                                b.border_color(rgb(CYAN)).text_color(rgb(CYAN))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.snap.surface_warming_slot.is_none() {
+                                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
+                                        slot_key: sk_click.clone(),
+                                    });
+                                    this.show_toast(
+                                        format!("Warming {sk_click} surface in background…"),
+                                        CYAN,
+                                    );
+                                    cx.notify();
+                                }
+                            }));
+                    }
+                    rhs = rhs.child(warm_btn);
                 }
-                rhs = rhs.child(warm_btn);
+                let mut btn = poe_btn("cl-live-comps")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.craft_lab_ui.details_expanded = true;
+                        let _ = this
+                            .cmd_tx
+                            .send(WebCmd::FetchCraftLiveComps { no_cache: false });
+                        this.show_toast("Checking Trade2 listings…", GOLD);
+                        cx.notify();
+                    }))
+                    .child(if craft_snap.live_comps_loading {
+                        "Checking…"
+                    } else {
+                        "Check Trade2"
+                    });
+                if is_low && !craft_snap.live_comps_loading {
+                    btn = btn.border_color(rgb(AMBER)).text_color(rgb(AMBER));
+                }
+                rhs = rhs.child(btn);
             }
-            let mut btn = poe_btn("cl-live-comps")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.craft_lab_ui.details_expanded = true;
-                    let _ = this
-                        .cmd_tx
-                        .send(WebCmd::FetchCraftLiveComps { no_cache: false });
-                    this.show_toast("Checking Trade2 listings…", GOLD);
-                    cx.notify();
-                }))
-                .child(if craft_snap.live_comps_loading {
-                    "Checking…"
-                } else {
-                    "Check Trade2"
-                });
-            if is_low && !craft_snap.live_comps_loading {
-                btn = btn.border_color(rgb(AMBER)).text_color(rgb(AMBER));
-            }
-            d.child(rhs.child(btn))
+            rhs
         })
 }
 
@@ -1367,6 +1513,13 @@ fn render_hero_pedestal_right(
                     .text_color(rgb(if lock_reason.is_some() { RED } else { TEXT }))
                     .child(action_title),
             );
+
+        if selected_idx == 0
+            && is_stop
+            && let Some(ref skip) = report.min_net_skipped
+        {
+            title_block = title_block.child(badge_chip(&skip.note, AMBER, 0x241b0c, 0x7a5720));
+        }
 
         if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
             let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
@@ -2574,6 +2727,7 @@ mod tests {
             mdp: None,
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         };
         let brief = format_craft_brief_clipboard(&rep, 22.0);
         let lines: Vec<&str> = brief.lines().collect();
@@ -2675,6 +2829,7 @@ mod tests {
                 mdp: None,
                 listed_ask_div: None,
                 listed_ask_label: None,
+                min_net_skipped: None,
             }),
             ..Default::default()
         };
@@ -2697,5 +2852,18 @@ mod tests {
         let partial = format_gpui_surface_status(&snap);
         assert_eq!(partial.label, "Ring · Partial 7/8 · 4m");
         assert!(partial.needs_update);
+    }
+
+    #[test]
+    fn min_profit_presets_match_data_backed_values_and_round_trip() {
+        let labels: Vec<&str> = MinProfitPreset::ALL.iter().map(|p| p.label()).collect();
+        assert_eq!(labels, vec!["Off", "1d", "1.5d", "2d", "3d", "5d"]);
+        for preset in MinProfitPreset::ALL {
+            assert_eq!(MinProfitPreset::from_div(preset.to_div()), preset);
+        }
+        assert_eq!(MinProfitPreset::from_div(0.0), MinProfitPreset::Off);
+        assert_eq!(MinProfitPreset::from_div(f64::NAN), MinProfitPreset::Off);
+        assert_eq!(MinProfitPreset::from_div(1.5), MinProfitPreset::D1_5);
+        assert_eq!(MinProfitPreset::from_div(10.0), MinProfitPreset::D5);
     }
 }

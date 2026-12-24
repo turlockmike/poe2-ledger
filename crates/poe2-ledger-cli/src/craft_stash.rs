@@ -72,6 +72,9 @@ pub struct CraftStashArgs {
     /// Filter table rows by verdict (`all`, `craft`, `sell`, `junk`).
     #[arg(long, value_enum, default_value_t = CraftStashFilterArg::All)]
     pub filter: CraftStashFilterArg,
+    /// Minimum net crafting profit in Divines; crafts below this are demoted from `CRAFT` to `SELL`/`JUNK` (default: 0.0).
+    #[arg(long = "min-net", value_name = "DIV", default_value_t = 0.0)]
+    pub min_net: f64,
     /// Emit structured JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -364,7 +367,7 @@ pub fn run_craft_stash(
         None => None,
     };
 
-    let sheet = if args.refresh || args.cached {
+    let mut sheet = if args.refresh || args.cached {
         let opts = CraftStashScanOptions {
             league: league.to_string(),
             state_dir: state_dir.to_path_buf(),
@@ -374,6 +377,7 @@ pub fn run_craft_stash(
             prices_override,
             from_cache_only: args.cached && !args.refresh,
             force_rescan: args.force,
+            min_craft_net_div: args.min_net.max(0.0),
         };
         run_craft_stash_scan(&opts, None)?
     } else {
@@ -388,6 +392,27 @@ pub fn run_craft_stash(
             }
         }
     };
+
+    if args.min_net.is_finite() && args.min_net > 0.0 {
+        let cpd = sheet.effective_cpd();
+        let junk_floor_d = 2.0 / cpd;
+        for it in &mut sheet.items {
+            if it.verdict == CraftVerdict::Craft && it.net_gain_d < args.min_net - 1e-9 {
+                it.verdict = if it.as_is_d >= junk_floor_d {
+                    CraftVerdict::Sell
+                } else {
+                    CraftVerdict::Junk
+                };
+                if it.verdict == CraftVerdict::Sell {
+                    it.short_tag = "SELL".to_string();
+                    it.best_move = "Sell As-Is".to_string();
+                } else {
+                    it.short_tag = "JUNK".to_string();
+                    it.best_move = "Vendor for Gold".to_string();
+                }
+            }
+        }
+    }
 
     let report = build_craft_stash_report(&sheet, args.tab.as_deref(), args.filter);
     if args.json {

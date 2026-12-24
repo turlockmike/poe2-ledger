@@ -32,6 +32,7 @@ pub struct MerchantArgs {
     pub account: Option<String>,
     pub tab: Option<String>,
     pub playbook: bool,
+    pub min_net: f64,
     pub json: bool,
 }
 
@@ -439,6 +440,7 @@ pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
             account_override: args.account.clone(),
             from_cache_only: args.cached && !args.refresh,
             force_rescan: args.force,
+            min_craft_net_div: args.min_net.max(0.0),
         };
         Some(run_merchant_reprice_scan(&opts, None)?)
     } else {
@@ -769,6 +771,7 @@ mod tests {
             account: None,
             tab: None,
             playbook: false,
+            min_net: 0.0,
             json: true,
         })
         .expect("run_merchant --cached --json");

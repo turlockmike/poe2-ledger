@@ -1641,28 +1641,9 @@ pub mod win {
             };
             let long_action = act_txt.chars().count() > 20;
 
-            // Optional concise subline under Action Name (Echo YES/NO, 2x Forgemark target, or Normal/Magic base cue)
-            let (subline_txt, subline_col): (Option<String>, &str) =
-                if let Some(ref echo) = ch.echo_callout
-                    && !echo.trim().is_empty()
-                {
-                    let col = if ch.echo_recommended == Some(true) {
-                        "#5ce8ab"
-                    } else {
-                        "#f0b94a"
-                    };
-                    (Some(echo.clone()), col)
-                } else if let Some(ref sub) = ch.move_subline
-                    && !sub.trim().is_empty()
-                {
-                    (Some(sub.clone()), "#f0c76e")
-                } else if is_normal {
-                    (Some("NORMAL BASE · TRANSMUTE / ALCH".to_string()), "#8fd0e6")
-                } else if is_magic && !has_mod_map {
-                    (Some("MAGIC · AUG / REGAL / G.ESS".to_string()), "#88b8ff")
-                } else {
-                    (None, "#c9bea9")
-                };
+            // Optional concise subline under Action Name (Min-net skipped note, Echo YES/NO, 2x Forgemark target, or Normal/Magic base cue)
+            let (subline_txt, subline_col) =
+                resolve_hud_craft_subline(ch, is_normal, is_magic, has_mod_map);
 
             let left_w = if has_mod_map { 224.0 * s } else { 260.0 * s };
             let right_w = if has_mod_map { 304.0 * s } else { 0.0 };
@@ -2049,13 +2030,7 @@ pub mod win {
                     omen_badge_txt.is_some(),
                     s,
                 );
-                let sock_bdr = if is_locked {
-                    "#d94b4b"
-                } else if ch.is_stop {
-                    if ch.vendor_for_gold { "#f0b94a" } else { "#68d89b" }
-                } else {
-                    "#c8a156"
-                };
+                let sock_bdr = resolve_hud_craft_socket_border(ch);
 
                 // Draw enlarged Omen socket(s) with vivid amethyst-gold frame
                 let omen_rad = if pedestal.omen_sockets.len() >= 2 { 6.0 * s } else { 7.0 * s };
@@ -3230,6 +3205,71 @@ pub mod win {
 
     const HUD_SURFACE_STALE_SECS: u64 = 21_600;
 
+    /// Resolve the concise subline text and hex color displayed under the HUD action title.
+    /// Prioritizes muted amber styling when a craft was demoted below `min_craft_net_div`.
+    pub fn resolve_hud_craft_subline(
+        ch: &poe2_core::models::HudCraftCard,
+        is_normal: bool,
+        is_magic: bool,
+        has_mod_map: bool,
+    ) -> (Option<String>, &'static str) {
+        let is_min_net_skipped = ch
+            .min_net_note
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty());
+        if is_min_net_skipped {
+            let sub = ch
+                .move_subline
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(ch.min_net_note.as_deref())
+                .map(sanitize_hud_single_line);
+            return (sub, "#e6a84c");
+        }
+        if let Some(ref echo) = ch.echo_callout
+            && !echo.trim().is_empty()
+        {
+            let col = if ch.echo_recommended == Some(true) {
+                "#5ce8ab"
+            } else {
+                "#f0b94a"
+            };
+            (Some(echo.clone()), col)
+        } else if let Some(ref sub) = ch.move_subline
+            && !sub.trim().is_empty()
+        {
+            (Some(sub.clone()), "#f0c76e")
+        } else if is_normal {
+            (Some("NORMAL BASE · TRANSMUTE / ALCH".to_string()), "#8fd0e6")
+        } else if is_magic && !has_mod_map {
+            (Some("MAGIC · AUG / REGAL / G.ESS".to_string()), "#88b8ff")
+        } else {
+            (None, "#c9bea9")
+        }
+    }
+
+    /// Resolve the primary currency socket frame color on the Direct2D HUD card.
+    /// Uses muted amber (`#d49b42`) — never emerald green — when below `min_craft_net_div`.
+    pub fn resolve_hud_craft_socket_border(ch: &poe2_core::models::HudCraftCard) -> &'static str {
+        if ch.lock_reason.is_some() {
+            "#d94b4b"
+        } else if ch
+            .min_net_note
+            .as_deref()
+            .is_some_and(|n| !n.trim().is_empty())
+        {
+            "#d49b42"
+        } else if ch.is_stop {
+            if ch.vendor_for_gold {
+                "#f0b94a"
+            } else {
+                "#68d89b"
+            }
+        } else {
+            "#c8a156"
+        }
+    }
+
     /// Returns `true` only when the HUD valuation is backed by a fresh (`<= 6h`) Live Trade2
     /// surface with at least 1 matched comparable.
     pub fn is_hud_market_live_fresh(ch: &poe2_core::models::HudCraftCard) -> bool {
@@ -3863,6 +3903,14 @@ pub mod win {
             // Never repeats list_price when fast floor equals list_price
             card.live_comps_min_d = Some(28.0);
             assert_eq!(format_hud_fast_sale_caption(&card), None);
+
+            // Below min_craft_net_div: crisp amber subline, non-green socket border
+            card.min_net_note = Some("Best craft +0.15d < 1.0d min (2x Incurable Hide)".into());
+            card.move_subline = Some("Best craft +0.15d < 1.0d min".into());
+            let (sub, col) = resolve_hud_craft_subline(&card, false, false, true);
+            assert_eq!(sub.as_deref(), Some("Best craft +0.15d < 1.0d min"));
+            assert_eq!(col, "#e6a84c");
+            assert_eq!(resolve_hud_craft_socket_border(&card), "#d49b42");
         }
 
         #[test]

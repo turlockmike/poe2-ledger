@@ -962,6 +962,7 @@ mod tests {
             },
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         }
     }
 

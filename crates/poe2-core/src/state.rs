@@ -1245,6 +1245,10 @@ pub struct Settings {
     pub hide_muted_stash: bool,
     /// Minimum expected craft value cutoff (Divines) synced between Craft Stash UI & F7 HUD.
     pub craft_stash_min_gain_div: f64,
+    /// Minimum net crafting profit (Divines) required before recommending a craft over `Sell As-Is`
+    /// in Craft Lab, live `Ctrl+C` HUD, and Craft Stash (`0.0` = Off / no filter).
+    #[serde(default, alias = "min_craft_net_div")]
+    pub min_craft_net_div: f64,
     pub theme: HudTheme,
 }
 
@@ -1287,6 +1291,7 @@ impl Default for Settings {
             extra_tabs: Vec::new(),
             hide_muted_stash: true,
             craft_stash_min_gain_div: 0.5,
+            min_craft_net_div: 0.0,
             theme: HudTheme::default(),
         }
     }
@@ -1336,5 +1341,41 @@ impl NameDictionary {
 
     pub fn to_de<'a>(&'a self, name: &'a str) -> &'a str {
         self.en_to_de.get(name).map(|s| s.as_str()).unwrap_or(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_min_craft_net_div_round_trips_and_defaults_on_legacy_json() {
+        // Default must stay 0.0 so all existing callers/tests keep exact behavior
+        let def = Settings::default();
+        assert_eq!(def.min_craft_net_div, 0.0);
+
+        // Legacy settings.json without minCraftNetDiv must deserialize cleanly to 0.0
+        let legacy_raw = r#"{"league":"Conquerors of Wraeclast","language":"en"}"#;
+        let legacy: Settings = serde_json::from_str(legacy_raw).expect("legacy settings json");
+        assert_eq!(legacy.min_craft_net_div, 0.0);
+
+        // Snake-case alias also deserializes cleanly
+        let snake_raw = r#"{"min_craft_net_div":1.5}"#;
+        let snake: Settings = serde_json::from_str(snake_raw).expect("snake alias settings");
+        assert!((snake.min_craft_net_div - 1.5).abs() < 1e-9);
+
+        // Round-trip via disk save_atomic + load_with_backup
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-settings-min-net-{}.json",
+            std::process::id()
+        ));
+        let s = Settings {
+            min_craft_net_div: 1.5,
+            ..Default::default()
+        };
+        s.save_atomic(&tmp).expect("save settings");
+        let loaded = Settings::load_with_backup(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert!((loaded.min_craft_net_div - 1.5).abs() < 1e-9);
     }
 }

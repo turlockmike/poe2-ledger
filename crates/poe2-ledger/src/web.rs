@@ -95,6 +95,8 @@ pub struct SettingsUpdatePayload {
     pub hide_muted_stash: Option<bool>,
     #[serde(default)]
     pub craft_stash_min_gain_div: Option<f64>,
+    #[serde(default, alias = "min_craft_net_div")]
+    pub min_craft_net_div: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -571,6 +573,12 @@ fn handle_client(
                     && min_gain >= 0.0
                 {
                     guard.settings.craft_stash_min_gain_div = min_gain;
+                }
+                if let Some(min_net) = payload.min_craft_net_div
+                    && min_net.is_finite()
+                    && min_net >= 0.0
+                {
+                    guard.settings.min_craft_net_div = min_net;
                 }
                 if league_changed {
                     guard.league = payload.league.clone();
@@ -1060,6 +1068,7 @@ mod tests {
             bag_skip_left_cols: 0,
             hide_muted_stash: None,
             craft_stash_min_gain_div: None,
+            min_craft_net_div: None,
         }
     }
 

@@ -56,6 +56,7 @@ pub fn solver_prices_from_book(book: &PriceBook) -> SolverPrices {
 pub enum CraftLabReq {
     SetLeague(String),
     SetPriceBook(Box<PriceBook>),
+    SetMinCraftNet(f64),
     ReloadSurface(String),
     SolveText {
         req_id: u64,
@@ -135,6 +136,8 @@ pub struct CraftLabSnapshot {
     pub live_comps_error: Option<String>,
     #[serde(default)]
     pub live_comps: Option<LiveCompsResult>,
+    #[serde(default)]
+    pub min_craft_net_div: f64,
     pub history: Vec<CraftHistoryEntry>,
 }
 
@@ -697,6 +700,8 @@ fn run_craft_lab_worker(
     let mut engine = load_engine_for_league(&state_dir, &data_dir, &league, initial_prices);
     let mut surface_cache: HashMap<PathBuf, (SystemTime, LiveSurfaceValuator)> = HashMap::new();
     let mut next_history_id: u64 = 0;
+    let mut min_craft_net_div: f64 = 0.0;
+    let mut last_raw_report: Option<SolveReport> = None;
 
     let mut snap = CraftLabSnapshot {
         league: league.clone(),
@@ -751,6 +756,40 @@ fn run_craft_lab_worker(
                 if load_live_surface_valuator_cached(&path, &mut surface_cache).is_some() {
                     tracing::info!(slot = %slot_key, "reloaded warmed live surface into craft worker cache");
                 }
+            }
+            CraftLabReq::SetMinCraftNet(min_div) => {
+                let clamped = if min_div.is_finite() && min_div > 0.0 {
+                    min_div
+                } else {
+                    0.0
+                };
+                min_craft_net_div = clamped;
+                snap.min_craft_net_div = clamped;
+                if let Some(ref raw_rep) = last_raw_report {
+                    let mut filtered = raw_rep.clone();
+                    filtered.apply_min_craft_net_threshold(min_craft_net_div);
+                    if let Some(raw_txt) = snap.last_raw_text.as_deref()
+                        && let Some(top_h) = snap.history.first_mut()
+                        && top_h.raw_text == raw_txt
+                    {
+                        let (best_action, best_ev_d) = filtered
+                            .ranked_lines
+                            .first()
+                            .map(|m| (m.short_name.clone(), m.ev_d))
+                            .unwrap_or_else(|| {
+                                ("Sell As-Is".to_string(), filtered.current_value_d)
+                            });
+                        top_h.best_action = best_action;
+                        top_h.best_ev_d = best_ev_d;
+                    }
+                    snap.report = Some(filtered);
+                }
+                tracing::info!(
+                    min_craft_net_div,
+                    re_evaluated = snap.report.is_some(),
+                    "craft lab worker updated min craft net profit threshold"
+                );
+                push_snapshot(&mut snap, &evt_tx);
             }
             CraftLabReq::SetPriceBook(book) => {
                 let cur = engine.prices();
@@ -883,7 +922,10 @@ fn run_craft_lab_worker(
                 let mut pending_hist_rec = None;
                 let mut skipped_auto_err = false;
                 match solve_res {
-                    Ok(report) => {
+                    Ok(raw_report) => {
+                        last_raw_report = Some(raw_report.clone());
+                        let mut report = raw_report;
+                        report.apply_min_craft_net_threshold(min_craft_net_div);
                         record_history_entry(
                             &mut snap.history,
                             &mut next_history_id,
@@ -1522,6 +1564,86 @@ Item Level: 82
         assert!(srep.corrupted, "Sanctified item must set corrupted/locked flag");
         assert_eq!(srep.ranked_lines.len(), 1, "Sanctified item must allow STOP only");
         assert_eq!(srep.ranked_lines[0].kind, "STOP");
+
+        let _ = req_tx.send(CraftLabReq::Shutdown);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn worker_set_min_craft_net_re_evaluates_current_item_live() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-craft-lab-min-net-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let req_tx = spawn_craft_lab_worker(
+            tmp.clone(),
+            tmp.clone(),
+            "Standard".into(),
+            PriceBook::new("Standard"),
+            evt_tx,
+        )
+        .unwrap();
+        let _ = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("init");
+
+        req_tx
+            .send(CraftLabReq::SolveText {
+                req_id: 1,
+                item_text: SAMPLE_BOOTS.to_string(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+
+        let mut base_snap = None;
+        for _ in 0..4 {
+            if let CraftLabEvt::Snapshot(s) = evt_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("solve")
+                && !s.solving
+                && s.report.is_some()
+            {
+                base_snap = Some(s);
+                break;
+            }
+        }
+        let base_snap = base_snap.expect("base solved snap");
+        let base_rep = base_snap.report.expect("base report");
+        let orig_top = base_rep.ranked_lines[0].clone();
+
+        // Raise threshold well above any move's gain -> re-evaluates immediately on SetMinCraftNet
+        req_tx.send(CraftLabReq::SetMinCraftNet(500.0)).unwrap();
+        let CraftLabEvt::Snapshot(high_snap) = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("high min net snapshot")
+        else {
+            panic!("expected snapshot");
+        };
+        assert!((high_snap.min_craft_net_div - 500.0).abs() < 1e-9);
+        let high_rep = high_snap.report.expect("high report");
+        if !orig_top.kind.eq_ignore_ascii_case("STOP") {
+            assert_eq!(high_rep.ranked_lines[0].kind, "STOP");
+            assert_eq!(high_rep.ranked_lines[1].short_name, orig_top.short_name);
+            assert!(high_rep.min_net_skipped.is_some());
+        }
+
+        // Lower back to 0.0 -> restores original #1 immediately
+        req_tx.send(CraftLabReq::SetMinCraftNet(0.0)).unwrap();
+        let CraftLabEvt::Snapshot(off_snap) = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("off min net snapshot")
+        else {
+            panic!("expected snapshot");
+        };
+        let off_rep = off_snap.report.expect("off report");
+        assert_eq!(off_rep.ranked_lines[0].short_name, orig_top.short_name);
+        assert!(off_rep.min_net_skipped.is_none());
 
         let _ = req_tx.send(CraftLabReq::Shutdown);
         let _ = std::fs::remove_dir_all(&tmp);

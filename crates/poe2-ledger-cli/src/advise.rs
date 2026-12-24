@@ -74,6 +74,9 @@ pub struct AdviseArgs {
     /// Skip appending this solve to `craft_history.jsonl` (ideal for automated benchmarks/replays).
     #[arg(long)]
     pub no_log: bool,
+    /// Minimum net crafting profit in Divines; crafts below this promote `Sell As-Is` to #1 (default: 0.0 = Off).
+    #[arg(long = "min-net", value_name = "DIV", default_value_t = 0.0)]
+    pub min_net: f64,
     /// Emit structured `AdviseReport` JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -145,6 +148,10 @@ pub struct AdviseReport {
     pub unveil_picks: Vec<poe2_craft_solver::UnveilPickTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unveil_pick_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_net_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_net_skipped: Option<poe2_craft_solver::MinCraftNetSkipped>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub divine_tip: Option<String>,
     #[serde(default)]
@@ -603,7 +610,7 @@ pub fn run_advise(
         load_live_surface(&surf_path)
     };
 
-    let (report, live_comps, surface_used, surface_age_secs, surface_listings, active_valuator): (
+    let (mut report, live_comps, surface_used, surface_age_secs, surface_listings, active_valuator): (
         SolveReport,
         Vec<SurfaceCompMatch>,
         bool,
@@ -634,6 +641,9 @@ pub fn run_advise(
     };
 
     let cpd = report.chaos_per_div.max(1.0);
+    if args.min_net.is_finite() && args.min_net > 0.0 {
+        report.apply_min_craft_net_threshold(args.min_net);
+    }
     let (p_cnt, s_cnt) = root.count_ps();
     let flg = root.flags_union();
     let flags = AdviseFlags {
@@ -980,6 +990,8 @@ pub fn run_advise(
         miss_summary,
         unveil_picks: top.map(|m| m.unveil_picks.clone()).unwrap_or_default(),
         unveil_pick_hint: top.and_then(|m| m.unveil_pick_hint.clone()),
+        min_net_note: report.min_net_skipped.as_ref().map(|s| s.note.clone()),
+        min_net_skipped: report.min_net_skipped.clone(),
         divine_tip,
         branches,
         live_comps,
@@ -1709,6 +1721,9 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             fmt_val(a.list_fair_div, cpd),
             fmt_val(a.list_fast_div, cpd),
         );
+        if let Some(ref note) = a.min_net_note {
+            let _ = writeln!(out, "  Note: {note}");
+        }
     } else {
         let click = if !a.target_slot.is_empty() && !a.target_mod.is_empty() {
             format!(" | Click: {} ({})", a.target_slot, a.target_mod)
@@ -1938,6 +1953,8 @@ mod tests {
             miss_summary: String::new(),
             unveil_picks: Vec::new(),
             unveil_pick_hint: None,
+            min_net_note: None,
+            min_net_skipped: None,
             divine_tip: None,
             branches: Vec::new(),
             live_comps: Vec::new(),
@@ -2705,6 +2722,7 @@ Fractured Item";
             warm: false,
             no_warm: true,
             no_log: true,
+            min_net: 0.0,
             json: true,
         };
         let out = run_advise(&args, "Conquerors of Wraeclast", &state_dir, &data_dir)
@@ -2746,6 +2764,96 @@ Fractured Item";
             rep.alternatives
         );
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn advise_min_net_promotes_sell_as_is_and_emits_note_and_runner_up() {
+        // Test AdviseReport + terminal formatting with min_net_note & #2 skipped craft
+        let mut rep = dummy_report();
+        rep.item_name = "Dread Stride".into();
+        rep.base_type = "Sekhema Sandals".into();
+        rep.slot_key = "Boots (INT)".into();
+        rep.ilvl = 66;
+        rep.verdict_kind = "STOP".into();
+        rep.verdict_move_id = "sell_as_is".into();
+        rep.verdict_move = "Sell As-Is".into();
+        rep.min_net_note = Some("Best craft +0.15d < 1.0d min (2x Incurable Hide)".into());
+        rep.min_net_skipped = Some(poe2_craft_solver::MinCraftNetSkipped {
+            min_net_div: 1.0,
+            skipped_move: "2x Incurable Hide".into(),
+            skipped_net_div: 0.15,
+            note: "Best craft +0.15d < 1.0d min (2x Incurable Hide)".into(),
+            hud_note: "Best craft +0.15d < 1.0d min".into(),
+        });
+        rep.alternatives = vec![AdviseAlternative {
+            rank: 2,
+            move_id: "forgemark_2x_prefix".into(),
+            short_name: "2x Incurable Hide".into(),
+            action: "2x Incurable Hide".into(),
+            badge: "2x VEIL".into(),
+            target_mod: "+12 Mana + +8 Life".into(),
+            cost_d: 0.70,
+            ev_d: 10.15,
+            net_d: 0.15,
+        }];
+        let rendered = format_advise_terminal(&rep);
+        assert!(rendered.contains("VERDICT: STOP & LIST"), "got:\n{rendered}");
+        assert!(
+            rendered.contains("Note: Best craft +0.15d < 1.0d min (2x Incurable Hide)"),
+            "expected min_net note in terminal output, got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("#2 2x Incurable Hide"),
+            "expected skipped move as #2 alternative, got:\n{rendered}"
+        );
+
+        // End-to-end run_advise with --min-net 0.0 vs --min-net 999.0 on a craftable item
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pcb-advise-min-net-e2e-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let item_path = tmp_dir.join("boot.txt");
+        let state_dir = tmp_dir.join("state");
+        let data_dir = tmp_dir.join("data");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            &item_path,
+            "Item Class: Boots\nRarity: Rare\nGrim Tread\nSekhema Sandals\n--------\nQuality: +20% (augmented)\nEnergy Shield: 242 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+48 to maximum Energy Shield\n88% increased Energy Shield\n+38% to Fire Resistance\n+14 to Stun Threshold\n",
+        )
+        .unwrap();
+
+        let mk_args = |min_net: f64| AdviseArgs {
+            file: Some(item_path.clone()),
+            trade2_json: None,
+            stdin: false,
+            clipboard: false,
+            league: Some("Standard".into()),
+            depth: 2,
+            warm: false,
+            no_warm: true,
+            no_log: true,
+            min_net,
+            json: true,
+        };
+        let out0 = run_advise(&mk_args(0.0), "Standard", &state_dir, &data_dir).unwrap();
+        let rep0: AdviseReport = serde_json::from_str(&out0).unwrap();
+        assert!(rep0.min_net_note.is_none());
+
+        let out_hi = run_advise(&mk_args(999.0), "Standard", &state_dir, &data_dir).unwrap();
+        let rep_hi: AdviseReport = serde_json::from_str(&out_hi).unwrap();
+        if rep0.verdict_kind != "STOP" {
+            assert_eq!(rep_hi.verdict_kind, "STOP");
+            assert_eq!(rep_hi.verdict_move, "Sell As-Is");
+            assert!(rep_hi.min_net_note.as_deref().is_some_and(|n| n.contains("< 999.0d min")));
+            assert_eq!(
+                rep_hi.alternatives.first().map(|a| a.short_name.as_str()),
+                Some(rep0.verdict_move.as_str())
+            );
+        }
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -39,6 +39,8 @@ pub struct CraftStashScanOptions {
     pub prices_override: Option<Vec<u32>>,
     pub from_cache_only: bool,
     pub force_rescan: bool,
+    /// Optional minimum net crafting profit in Divines (`0.0` = use default `MIN_CRAFT_NET_GAIN_D`).
+    pub min_craft_net_div: f64,
 }
 
 /// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
@@ -163,6 +165,18 @@ pub fn classify_solved_item_with_prices(
     report: &SolveReport,
     prices: Option<&SolverPrices>,
 ) -> CraftStashItem {
+    classify_solved_item_with_min_net(entry, report, prices, 0.0)
+}
+
+/// Classify a solved [`TradeStashEntry`] honoring an explicit `min_craft_net_div` profit floor:
+/// items whose best craft net EV falls below `min_craft_net_div` are demoted from `CRAFT` to
+/// `SELL` (or `JUNK` if below the `2c` vendor floor).
+pub fn classify_solved_item_with_min_net(
+    entry: &TradeStashEntry,
+    report: &SolveReport,
+    prices: Option<&SolverPrices>,
+    min_craft_net_div: f64,
+) -> CraftStashItem {
     let cpd = if report.chaos_per_div.is_finite() && report.chaos_per_div > 0.0 {
         report.chaos_per_div
     } else if let Some(pr) = prices
@@ -261,6 +275,17 @@ pub fn classify_solved_item_with_prices(
 
     let is_stop = top_kind.eq_ignore_ascii_case("STOP");
     let is_vendor_kind = top_kind.eq_ignore_ascii_case("VENDOR");
+    let eff_min_net = if min_craft_net_div.is_finite() && min_craft_net_div > 0.0 {
+        MIN_CRAFT_NET_GAIN_D.max(min_craft_net_div)
+    } else {
+        MIN_CRAFT_NET_GAIN_D
+    };
+    let below_custom_min = min_craft_net_div.is_finite()
+        && min_craft_net_div > 0.0
+        && !is_stop
+        && !is_vendor_kind
+        && net_gain_d >= MIN_CRAFT_NET_GAIN_D
+        && net_gain_d < eff_min_net - 1e-9;
 
     let verdict = if report.vendor_for_gold
         || opt_ev_d < junk_floor_d
@@ -268,7 +293,7 @@ pub fn classify_solved_item_with_prices(
         || (is_stop && as_is_d < junk_floor_d)
     {
         CraftVerdict::Junk
-    } else if !is_stop && net_gain_d >= MIN_CRAFT_NET_GAIN_D {
+    } else if !is_stop && net_gain_d >= eff_min_net - 1e-9 {
         CraftVerdict::Craft
     } else if as_is_d >= junk_floor_d {
         CraftVerdict::Sell
@@ -296,6 +321,15 @@ pub fn classify_solved_item_with_prices(
             format!(
                 "Vendor for Gold (<2c; est {})",
                 format_compact_val(opt_ev_d, cpd)
+            )
+        }
+        CraftVerdict::Sell if below_custom_min => {
+            let skipped = top.map(|m| m.short_name.as_str()).unwrap_or("craft");
+            format!(
+                "Sell As-Is {} (best {} < {} min: {skipped})",
+                format_listable_price(as_is_d, cpd),
+                poe2_craft_solver::fmt_craft_net_div(net_gain_d),
+                poe2_craft_solver::fmt_min_div_threshold(min_craft_net_div),
             )
         }
         CraftVerdict::Sell => {
@@ -509,6 +543,31 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
     existing_items: Option<&HashMap<String, CraftStashItem>>,
     surfaces: &HashMap<String, LiveSurfaceValuator>,
 ) -> CraftStashSheet {
+    evaluate_trade_stash_entries_with_surfaces_and_min_net(
+        entries,
+        league,
+        account,
+        grid_override,
+        engine,
+        existing_items,
+        surfaces,
+        0.0,
+    )
+}
+
+/// Evaluate fetched [`TradeStashEntry`] items using preloaded per-slot [`LiveSurfaceValuator`]s
+/// while enforcing a minimum crafting profit threshold (`min_craft_net_div`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_trade_stash_entries_with_surfaces_and_min_net(
+    entries: Vec<TradeStashEntry>,
+    league: &str,
+    account: &str,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    existing_items: Option<&HashMap<String, CraftStashItem>>,
+    surfaces: &HashMap<String, LiveSurfaceValuator>,
+    min_craft_net_div: f64,
+) -> CraftStashSheet {
     struct UnsolvedGroup<'a> {
         text: &'a str,
         slot_key: String,
@@ -523,11 +582,24 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     let mut reused_count = 0usize;
 
+    let eff_min_net = if min_craft_net_div.is_finite() && min_craft_net_div > 0.0 {
+        MIN_CRAFT_NET_GAIN_D.max(min_craft_net_div)
+    } else {
+        MIN_CRAFT_NET_GAIN_D
+    };
+
     for (idx, entry) in entries.iter().enumerate() {
-        if let Some(prev_map) = existing_items
-            && let Some(prev) = prev_map.get(&entry.id)
-            && prev.item_text == entry.item_text
-        {
+        let can_reuse = existing_items
+            .and_then(|prev_map| prev_map.get(&entry.id))
+            .filter(|prev| {
+                prev.item_text == entry.item_text
+                    && !(prev.verdict == CraftVerdict::Craft
+                        && prev.net_gain_d < eff_min_net - 1e-9)
+                    && !(prev.verdict == CraftVerdict::Sell
+                        && !prev.top_kind.eq_ignore_ascii_case("STOP")
+                        && prev.net_gain_d >= eff_min_net - 1e-9)
+            });
+        if let Some(prev) = can_reuse {
             let mut reused = prev.clone();
             // Refresh live stash placement & price tag in case the item moved tabs/slots.
             reused.tab = entry.tab.clone();
@@ -682,10 +754,11 @@ pub fn evaluate_trade_stash_entries_with_surfaces(
             match rep {
                 Ok(report) => {
                     for orig_idx in group.indices {
-                        results[orig_idx] = Some(classify_solved_item_with_prices(
+                        results[orig_idx] = Some(classify_solved_item_with_min_net(
                             &entries[orig_idx],
                             &report,
                             Some(engine.prices()),
+                            min_craft_net_div,
                         ));
                     }
                 }
@@ -909,7 +982,7 @@ pub fn run_craft_stash_scan(
             None
         };
 
-    let mut sheet = evaluate_trade_stash_entries_with_surfaces(
+    let mut sheet = evaluate_trade_stash_entries_with_surfaces_and_min_net(
         entries,
         &opts.league,
         &cfg.account,
@@ -917,6 +990,7 @@ pub fn run_craft_stash_scan(
         &engine,
         existing_items.as_ref(),
         &surfaces,
+        opts.min_craft_net_div,
     );
 
     sheet
@@ -1313,6 +1387,7 @@ mod tests {
             mdp: None,
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         }
     }
 
@@ -1952,5 +2027,29 @@ mod tests {
         assert_eq!(item_key.verdict, CraftVerdict::Sell);
         assert_eq!(item_key.short_tag, "CHECK");
         assert!(!item_key.best_move.contains("Vendor"));
+    }
+
+    #[test]
+    fn classify_solved_item_honors_min_craft_net_div_threshold() {
+        let entry = sample_entry("e-min", "Craft", 0, 0);
+
+        // +0.15d net gain: CRAFT when threshold is 0.0, SELL when threshold is 1.0
+        let rep_low = make_report(2.0, "HIDE_2X_P", "2x Incurable Hide", 2.15, 0.70, false);
+        let item_off = classify_solved_item_with_min_net(&entry, &rep_low, None, 0.0);
+        assert_eq!(item_off.verdict, CraftVerdict::Craft);
+
+        let item_filtered = classify_solved_item_with_min_net(&entry, &rep_low, None, 1.0);
+        assert_eq!(item_filtered.verdict, CraftVerdict::Sell);
+        assert_eq!(item_filtered.best_move, "Sell As-Is");
+        assert!(
+            item_filtered.summary_line.contains("+0.15d < 1.0d min"),
+            "unexpected summary: {}",
+            item_filtered.summary_line
+        );
+
+        // +5.0d net gain: stays CRAFT even with threshold 1.0
+        let rep_hi = make_report(2.0, "HIDE_2X_P", "2x Incurable Hide", 7.0, 0.70, false);
+        let item_hi = classify_solved_item_with_min_net(&entry, &rep_hi, None, 1.0);
+        assert_eq!(item_hi.verdict, CraftVerdict::Craft);
     }
 }

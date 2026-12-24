@@ -597,6 +597,10 @@ pub struct HudCraftCard {
     /// `Some(-1)` = red/muted PASS (`profit < 0.0d`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snipe_tier: Option<i8>,
+    /// Reason badge when a craft move was skipped because its net EV was below `min_craft_net_div`
+    /// (e.g. `"Best craft +0.15d < 1.0d min (2x Incurable Hide)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_net_note: Option<String>,
 }
 
 /// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.

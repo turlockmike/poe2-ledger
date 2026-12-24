@@ -41,6 +41,9 @@ pub struct MerchantScanOptions {
     pub account_override: Option<String>,
     pub from_cache_only: bool,
     pub force_rescan: bool,
+    /// Minimum net crafting profit (Divines) before recommending `CRAFT` instead of `HOLD`
+    /// (`0.0` uses the default `1.5d` merchant pull-and-craft floor).
+    pub min_craft_net_div: f64,
 }
 
 /// Direction for clean PoE2 merchant price rounding.
@@ -223,6 +226,19 @@ pub fn classify_merchant_item(
     cpd: f64,
     epd: f64,
 ) -> RepriceItem {
+    classify_merchant_item_with_min_net(entry, report, now, cpd, epd, 0.0)
+}
+
+/// Classify a merchant listing honoring an explicit `min_craft_net_div` threshold
+/// (effective craft promotion floor is `1.5_f64.max(min_craft_net_div)`).
+pub fn classify_merchant_item_with_min_net(
+    entry: &TradeMerchantEntry,
+    report: Option<&SolveReport>,
+    now: DateTime<Utc>,
+    cpd: f64,
+    epd: f64,
+    min_craft_net_div: f64,
+) -> RepriceItem {
     let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
         cpd
     } else {
@@ -357,7 +373,12 @@ pub fn classify_merchant_item(
             )
         }
     } else if opt_ev_d >= ask_div * 1.05
-        && opt_ev_d - model_d >= 1.5
+        && opt_ev_d - model_d
+            >= if min_craft_net_div.is_finite() && min_craft_net_div > 1.5 {
+                min_craft_net_div
+            } else {
+                1.5
+            }
         && !top_kind.eq_ignore_ascii_case("STOP")
         && !top_kind.eq_ignore_ascii_case("VENDOR")
         && !craft_tip.is_empty()
@@ -425,6 +446,16 @@ pub fn evaluate_merchant_entries(
     grid_override: &HashMap<String, u32>,
     engine: &CraftSolverEngine,
     now: DateTime<Utc>,
+) -> RepriceSheet {
+    evaluate_merchant_entries_with_min_net(entries, grid_override, engine, now, 0.0)
+}
+
+pub fn evaluate_merchant_entries_with_min_net(
+    entries: Vec<TradeMerchantEntry>,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    now: DateTime<Utc>,
+    min_craft_net_div: f64,
 ) -> RepriceSheet {
     let prices = engine.prices();
     let cpd = prices.cpd;
@@ -548,7 +579,14 @@ pub fn evaluate_merchant_entries(
         .iter()
         .enumerate()
         .map(|(idx, entry)| {
-            classify_merchant_item(entry, solved_by_idx[idx].as_ref(), now, cpd, epd)
+            classify_merchant_item_with_min_net(
+                entry,
+                solved_by_idx[idx].as_ref(),
+                now,
+                cpd,
+                epd,
+                min_craft_net_div,
+            )
         })
         .collect();
 
@@ -740,7 +778,13 @@ pub fn run_merchant_reprice_scan(
     let book = ninja.load_cached_book(&opts.league);
     engine.set_prices(solver_prices_from_book(&book));
 
-    let mut sheet = evaluate_merchant_entries(entries, &cfg.grid_override, &engine, Utc::now());
+    let mut sheet = evaluate_merchant_entries_with_min_net(
+        entries,
+        &cfg.grid_override,
+        &engine,
+        Utc::now(),
+        opts.min_craft_net_div,
+    );
     sheet.account = Some(cfg.account.clone());
 
     let sheet_path = reprice_sheet_path(&opts.state_dir, &opts.league);
@@ -1224,6 +1268,7 @@ mod tests {
             mdp: None,
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         }
     }
 
@@ -1380,6 +1425,7 @@ mod tests {
             account_override: None,
             from_cache_only: true,
             force_rescan: false,
+            min_craft_net_div: 0.0,
         };
         let sheet = run_merchant_reprice_scan(&opts, None).expect("offline cached merchant scan");
 
@@ -1422,6 +1468,11 @@ mod tests {
         let r_good_ev = make_solve_report(4.5, "HIDE_35", "Incurable Hide", 7.0);
         let item_good = classify_merchant_item(&e_good, Some(&r_good_ev), now, 25.0, 200.0);
         assert_eq!(item_good.parsed_action(), RepriceAction::Craft);
+
+        // With min_craft_net_div = 3.0, +2.5d gain is below threshold -> HOLD instead of CRAFT
+        let item_filtered =
+            classify_merchant_item_with_min_net(&e_good, Some(&r_good_ev), now, 25.0, 200.0, 3.0);
+        assert_eq!(item_filtered.parsed_action(), RepriceAction::Hold);
     }
 
     #[test]

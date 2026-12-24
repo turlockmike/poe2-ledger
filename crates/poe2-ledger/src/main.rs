@@ -683,6 +683,9 @@ fn run_hud_worker(
         engine.price_book.clone(),
         craft_evt_tx,
     )?;
+    let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SetMinCraftNet(
+        engine.settings.min_craft_net_div,
+    ));
 
     let ocr = WinRtOcr::new(engine.settings.language.clone());
     let mut keys = KeyEdgeTracker::new(ScanKey::parse(&engine.settings.scan_key));
@@ -1058,6 +1061,17 @@ fn run_hud_worker(
                     {
                         engine.settings.craft_stash_min_gain_div = min_gain;
                     }
+                    if let Some(min_net) = payload.min_craft_net_div
+                        && min_net.is_finite()
+                        && min_net >= 0.0
+                    {
+                        let changed = (engine.settings.min_craft_net_div - min_net).abs() > 1e-9;
+                        engine.settings.min_craft_net_div = min_net;
+                        if changed {
+                            let _ = craft_req_tx
+                                .send(craft_lab_worker::CraftLabReq::SetMinCraftNet(min_net));
+                        }
+                    }
                     ocr.set_language(&engine.settings.language);
                     let _ = build_req_tx.send(build_worker::BuildReq::Configure {
                         pob2_exe: pob2_exe
@@ -1313,6 +1327,7 @@ fn run_hud_worker(
                             account_override: None,
                             from_cache_only: false,
                             force_rescan: force,
+                            min_craft_net_div: engine.settings.min_craft_net_div,
                         };
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-merchant-refresh".into())
@@ -1598,6 +1613,7 @@ fn run_hud_worker(
                             prices_override: None,
                             from_cache_only: false,
                             force_rescan: force,
+                            min_craft_net_div: engine.settings.min_craft_net_div,
                         };
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-craft-stash-scan".into())
@@ -2112,7 +2128,10 @@ fn run_hud_worker(
                                     tabs.len(),
                                     win.client_box,
                                     &engine.settings.theme,
-                                    engine.settings.craft_stash_min_gain_div,
+                                    engine
+                                        .settings
+                                        .craft_stash_min_gain_div
+                                        .max(engine.settings.min_craft_net_div),
                                 );
                             if hud.is_none()
                                 && hud_retry_after
@@ -3495,7 +3514,11 @@ fn build_craft_solver_hud_card_with_meta(
         );
         (h, d)
     } else {
-        let h = format!("LIST: SELL AS-IS · {val_str} (q30 {q30_str})");
+        let h = if let Some(ref skip) = report.min_net_skipped {
+            format!("LIST: SELL AS-IS · {val_str} ({})", skip.hud_note)
+        } else {
+            format!("LIST: SELL AS-IS · {val_str} (q30 {q30_str})")
+        };
         let d = format!(
             "Sell {val_str} · Floor q30 {q30_str} · Median {} · {}",
             fmt_hud_craft_val(report.current_median_q50_d, cpd),
@@ -3535,40 +3558,47 @@ fn build_craft_solver_hud_card_with_meta(
     let move_name = top
         .map(|m| m.short_name.replace("2x ", "2× "))
         .unwrap_or_else(|| "Sell As-Is".to_string());
-    let move_subline = top.and_then(|m| {
-        if matches!(
-            m.kind.as_str(),
-            "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S"
-        ) {
-            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
-            let cyc_note = m
-                .action
-                .rfind("(~")
-                .and_then(|pos| m.action[pos + 1..].strip_suffix(')'))
-                .unwrap_or("Free Omen of Light Loop");
-            if !slots_1b.is_empty() {
-                return Some(format!("{slots_1b} · {cyc_note}"));
+    let min_net_note = report.min_net_skipped.as_ref().map(|s| s.note.clone());
+    let move_subline = if let Some(ref skip) = report.min_net_skipped {
+        Some(skip.hud_note.clone())
+    } else {
+        top.and_then(|m| {
+            if matches!(
+                m.kind.as_str(),
+                "ESSENCE_DESEC_CYCLE_P" | "ESSENCE_DESEC_CYCLE_S"
+            ) {
+                let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+                let cyc_note = m
+                    .action
+                    .rfind("(~")
+                    .and_then(|pos| m.action[pos + 1..].strip_suffix(')'))
+                    .unwrap_or("Free Omen of Light Loop");
+                if !slots_1b.is_empty() {
+                    return Some(format!("{slots_1b} · {cyc_note}"));
+                }
+                return Some(cyc_note.to_string());
             }
-            return Some(cyc_note.to_string());
-        }
-        if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
-            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
-            if !slots_1b.is_empty() {
-                return Some(format!("{slots_1b} · Reveal After Both"));
+            if matches!(m.kind.as_str(), "HIDE_2X_P" | "HIDE_2X_S") {
+                let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+                if !slots_1b.is_empty() {
+                    return Some(format!("{slots_1b} · Reveal After Both"));
+                }
+                return Some("Stack 2 Veils · Reveal After Both".to_string());
             }
-            return Some("Stack 2 Veils · Reveal After Both".to_string());
-        }
-        if m.kind == "UNVEIL_FM" {
-            let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
-            if !slots_1b.is_empty() {
-                return Some(format!("{slots_1b} · Locks Fractured"));
+            if m.kind == "UNVEIL_FM" {
+                let slots_1b = poe2_craft_solver::format_target_slot_1based(&m.target_slot_id);
+                if !slots_1b.is_empty() {
+                    return Some(format!("{slots_1b} · Locks Fractured"));
+                }
             }
-        }
-        None
-    });
+            None
+        })
+    };
 
     // P1-1: Compute exact Abyssal Echoes YES/NO callout when both UNVEIL_ECHO and UNVEIL_NO_ECHO exist
-    let (echo_callout, echo_recommended) = {
+    let (echo_callout, echo_recommended) = if report.min_net_skipped.is_some() {
+        (None, None)
+    } else {
         let m_echo = report.ranked_lines.iter().find(|m| m.kind == "UNVEIL_ECHO");
         let m_no = report.ranked_lines.iter().find(|m| m.kind == "UNVEIL_NO_ECHO");
         if let (Some(me), Some(mn)) = (m_echo, m_no) {
@@ -3598,13 +3628,18 @@ fn build_craft_solver_hud_card_with_meta(
     let ev_str = fmt_hud_craft_val(ev_d, cpd);
     let cost_str = fmt_hud_craft_val(cost_d, cpd);
 
+    let min_buy_profit = report
+        .min_net_skipped
+        .as_ref()
+        .map(|s| s.min_net_div.max(2.0))
+        .unwrap_or(2.0);
     let (listed_ask_div, snipe_badge, snipe_tier) = if let Some(ask_d) = report.listed_ask_div {
         let profit = ev_d - ask_d;
         let ask_lbl = report
             .listed_ask_label
             .clone()
             .unwrap_or_else(|| fmt_hud_craft_val(ask_d, cpd));
-        let (badge, tier) = if profit >= 2.0 {
+        let (badge, tier) = if profit >= min_buy_profit {
             (format!("BUY +{profit:.1}d (Ask {ask_lbl})"), 1i8)
         } else if profit >= 0.0 {
             (format!("EVEN +{profit:.1}d (Ask {ask_lbl})"), 0i8)
@@ -3890,6 +3925,7 @@ fn build_craft_solver_hud_card_with_meta(
         listed_ask_div,
         snipe_badge,
         snipe_tier,
+        min_net_note,
     };
 
     poe2_core::models::HudUpgradeCard {
@@ -4354,6 +4390,7 @@ mod tests {
             mdp: None,
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         };
         let card = build_craft_solver_hud_card(&rep, 22.0, 500, 500);
         let ch = card.craft_hud.expect("craft_hud present");
@@ -4450,6 +4487,7 @@ mod tests {
             mdp: None,
             listed_ask_div: None,
             listed_ask_label: None,
+            min_net_skipped: None,
         };
 
         // 1. Stacked 2x Forgemark highlights BOTH P2 & P3 rows + 1-indexed subline + strips "2x " for icon
@@ -4649,6 +4687,90 @@ mod tests {
             .unwrap();
         assert_eq!(ch_pass.snipe_badge.as_deref(), Some("PASS -3.5d (Ask 9d)"));
         assert_eq!(ch_pass.snipe_tier, Some(-1));
+
+        // 6. Min craft net profit threshold: +0.15d craft demoted at 1.0d min, +5.0d craft stays #1
+        let mk_min_rep = |gain_d: f64| {
+            let mut r = base_report();
+            r.current_value_d = 2.0;
+            r.current_floor_q30_d = 1.6;
+            r.current_median_q50_d = 2.0;
+            r.ranked_lines = vec![
+                poe2_craft_solver::RankedMove {
+                    action: "2x Incurable Hide".into(),
+                    short_name: "2x Incurable Hide".into(),
+                    kind: "HIDE_2X_P".into(),
+                    badge: "2x VEIL".into(),
+                    cost_d: 0.70,
+                    ev_d: 2.0 + gain_d,
+                    floor_ev_d: None,
+                    gain_d,
+                    exp_total_spend_d: None,
+                    std_d: None,
+                    target_slot_id: "P1+P2".into(),
+                    target_mod_text: "+12 Mana + +8 Life".into(),
+                    target_mode: "remove".into(),
+                    next_step_short: "Reveal".into(),
+                    outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
+                },
+                poe2_craft_solver::RankedMove {
+                    action: "STOP".into(),
+                    short_name: "Sell As-Is".into(),
+                    kind: "STOP".into(),
+                    badge: "DONE".into(),
+                    cost_d: 0.0,
+                    ev_d: 2.0,
+                    floor_ev_d: None,
+                    gain_d: 0.0,
+                    exp_total_spend_d: None,
+                    std_d: None,
+                    target_slot_id: String::new(),
+                    target_mod_text: String::new(),
+                    target_mode: "none".into(),
+                    next_step_short: String::new(),
+                    outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
+                },
+            ];
+            r
+        };
+
+        // 0.0d min -> +0.15d stays #1
+        let mut r0 = mk_min_rep(0.15);
+        r0.apply_min_craft_net_threshold(0.0);
+        let ch0 = build_craft_solver_hud_card(&r0, 22.0, 100, 100).craft_hud.unwrap();
+        assert!(!ch0.is_stop);
+        assert_eq!(ch0.move_name, "2× Incurable Hide");
+        assert!(ch0.min_net_note.is_none());
+
+        // 1.0d min -> +0.15d demoted to #2, Sell As-Is promoted to #1 with crisp amber note
+        let mut r1 = mk_min_rep(0.15);
+        r1.listed_ask_div = Some(1.9);
+        r1.listed_ask_label = Some("1.9d".into());
+        assert!(r1.apply_min_craft_net_threshold(1.0));
+        let ch1 = build_craft_solver_hud_card(&r1, 22.0, 100, 100).craft_hud.unwrap();
+        assert!(ch1.is_stop);
+        assert_eq!(ch1.move_name, "Sell As-Is");
+        assert_eq!(ch1.runner_up_name.as_deref(), Some("2x Incurable Hide"));
+        assert_eq!(
+            ch1.move_subline.as_deref(),
+            Some("Best craft +0.15d < 1.0d min")
+        );
+        assert_eq!(
+            ch1.min_net_note.as_deref(),
+            Some("Best craft +0.15d < 1.0d min (2x Incurable Hide)")
+        );
+        assert_ne!(ch1.snipe_tier, Some(1), "below min net must NOT emit green BUY badge");
+
+        // 1.0d min -> +5.0d stays #1 untouched
+        let mut r5 = mk_min_rep(5.0);
+        assert!(!r5.apply_min_craft_net_threshold(1.0));
+        let ch5 = build_craft_solver_hud_card(&r5, 22.0, 100, 100).craft_hud.unwrap();
+        assert!(!ch5.is_stop);
+        assert_eq!(ch5.move_name, "2× Incurable Hide");
+        assert!(ch5.min_net_note.is_none());
     }
 
     #[test]

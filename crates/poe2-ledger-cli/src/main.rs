@@ -208,6 +208,9 @@ enum Cmd {
         /// Include `morning_craft_playbook.json` GO/TRAP strategy summary.
         #[arg(long)]
         playbook: bool,
+        /// Minimum net crafting profit in Divines for `CRAFT` recommendations (default: 0.0 = 1.5d merchant floor).
+        #[arg(long = "min-net", value_name = "DIV", default_value_t = 0.0)]
+        min_net: f64,
         /// Emit structured JSON to stdout for AI agents.
         #[arg(long)]
         json: bool,
@@ -576,6 +579,7 @@ fn main() -> Result<()> {
             league,
             tab,
             playbook,
+            min_net,
             json,
         } => {
             let lg = resolve_league(league, &state_dir);
@@ -589,6 +593,7 @@ fn main() -> Result<()> {
                 account,
                 tab,
                 playbook,
+                min_net,
                 json,
             })?;
             print_output(&out);
@@ -867,6 +872,8 @@ mod tests {
             "Boots",
             "--playbook",
             "--force",
+            "--min-net",
+            "1.5",
             "--json",
         ])
         .expect("parse merchant");
@@ -879,6 +886,7 @@ mod tests {
                 league,
                 tab,
                 playbook,
+                min_net,
                 json,
             } => {
                 assert!(refresh);
@@ -888,6 +896,7 @@ mod tests {
                 assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert_eq!(tab.as_deref(), Some("Boots"));
                 assert!(playbook);
+                assert!((min_net - 1.5).abs() < 1e-9);
                 assert!(json);
             }
             other => panic!("unexpected command: {other:?}"),

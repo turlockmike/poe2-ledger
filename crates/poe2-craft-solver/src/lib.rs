@@ -316,6 +316,45 @@ pub struct FeaturizeReport {
     pub q50_d: f64,
 }
 
+/// Structured metadata describing a crafting move demoted because its net EV
+/// fell below the user's `min_craft_net_div` profit threshold.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MinCraftNetSkipped {
+    pub min_net_div: f64,
+    pub skipped_move: String,
+    pub skipped_net_div: f64,
+    /// Full human-readable note for GPUI / CLI, e.g.
+    /// `"Best craft +0.15d < 1.0d min (2x Incurable Hide)"`.
+    pub note: String,
+    /// Compact HUD-safe subline (`<= 34` chars) for the Direct2D overlay, e.g.
+    /// `"Best craft +0.15d < 1.0d min"`.
+    pub hud_note: String,
+}
+
+/// Format a Divine threshold compactly (`1.0d`, `1.5d`, `0.25d`).
+pub fn fmt_min_div_threshold(min_div: f64) -> String {
+    if !min_div.is_finite() || min_div <= 0.0 {
+        return "0.0d".to_string();
+    }
+    if ((min_div * 10.0) - (min_div * 10.0).round()).abs() < 1e-6 {
+        format!("{min_div:.1}d")
+    } else {
+        format!("{min_div:.2}d")
+    }
+}
+
+/// Format a signed net crafting EV in Divines (`+0.15d`, `+1.80d`, `+12.5d`).
+pub fn fmt_craft_net_div(net_div: f64) -> String {
+    if !net_div.is_finite() {
+        return "+0.00d".to_string();
+    }
+    if net_div.abs() >= 10.0 {
+        format!("{net_div:+.1}d")
+    } else {
+        format!("{net_div:+.2}d")
+    }
+}
+
 /// Full crafting evaluation report returned by `CraftSolverEngine::solve_item`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SolveReport {
@@ -368,6 +407,87 @@ pub struct SolveReport {
     /// Compact ask display label (e.g. `"5d"`, `"80c"`, `"200ex"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed_ask_label: Option<String>,
+    /// Populated when a positive `min_craft_net_div` threshold demoted the #1 craft move
+    /// (`gain_d < min_craft_net_div`) and promoted `Sell As-Is` to #1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_net_skipped: Option<MinCraftNetSkipped>,
+}
+
+impl SolveReport {
+    /// Enforce a minimum net crafting profit threshold (in Divines).
+    ///
+    /// When `min_net_div > 0.0`, the #1 move is NOT `Sell As-Is` / `STOP` / `VENDOR`, and
+    /// `top.gain_d < min_net_div`, this promotes `Sell As-Is` to `#1` while keeping the skipped
+    /// craft move visible as `#2`, and populates `self.min_net_skipped`.
+    /// Returns `true` if a craft move was demoted.
+    pub fn apply_min_craft_net_threshold(&mut self, min_net_div: f64) -> bool {
+        self.min_net_skipped = None;
+        if !min_net_div.is_finite() || min_net_div <= 0.0 {
+            return false;
+        }
+        if self.corrupted || self.lock_reason.is_some() {
+            return false;
+        }
+        let Some(top) = self.ranked_lines.first() else {
+            return false;
+        };
+        if top.kind.eq_ignore_ascii_case("stop")
+            || top.action.eq_ignore_ascii_case("stop")
+            || top.kind.eq_ignore_ascii_case("vendor")
+        {
+            return false;
+        }
+        if top.gain_d >= min_net_div - 1e-9 {
+            return false;
+        }
+
+        let skipped_move = top.short_name.clone();
+        let skipped_net_div = top.gain_d;
+        let net_s = fmt_craft_net_div(skipped_net_div);
+        let min_s = fmt_min_div_threshold(min_net_div);
+        let note = format!("Best craft {net_s} < {min_s} min ({skipped_move})");
+        let hud_note = format!("Best craft {net_s} < {min_s} min");
+
+        let stop_move = if let Some(stop_idx) = self.ranked_lines.iter().position(|m| {
+            m.kind.eq_ignore_ascii_case("stop") || m.action.eq_ignore_ascii_case("stop")
+        }) {
+            let mut m = self.ranked_lines.remove(stop_idx);
+            if m.short_name.trim().is_empty() {
+                m.short_name = "Sell As-Is".to_string();
+            }
+            m
+        } else {
+            RankedMove {
+                action: "STOP".to_string(),
+                kind: "STOP".to_string(),
+                short_name: "Sell As-Is".to_string(),
+                badge: "DONE".to_string(),
+                cost_d: 0.0,
+                ev_d: self.current_value_d,
+                floor_ev_d: Some(self.current_floor_q30_d),
+                gain_d: 0.0,
+                exp_total_spend_d: Some(0.0),
+                std_d: Some(0.0),
+                target_slot_id: String::new(),
+                target_mod_text: String::new(),
+                target_mode: "none".to_string(),
+                next_step_short: String::new(),
+                outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
+            }
+        };
+
+        self.ranked_lines.insert(0, stop_move);
+        self.min_net_skipped = Some(MinCraftNetSkipped {
+            min_net_div,
+            skipped_move,
+            skipped_net_div,
+            note,
+            hud_note,
+        });
+        true
+    }
 }
 
 /// High-level crafting solver engine holding GBDT weights, `poe2db` mod pools, and currency rates.
@@ -990,6 +1110,7 @@ impl CraftSolverEngine {
             mdp,
             listed_ask_div,
             listed_ask_label,
+            min_net_skipped: None,
         })
     }
 }
@@ -1422,5 +1543,117 @@ mod fallback_handoff_tests {
             g_one,
             "OOD root must never jump discontinuously into primary surface on a child state"
         );
+    }
+
+    #[test]
+    fn min_craft_net_threshold_demotes_low_ev_and_preserves_high_ev() {
+        let mk_report = |gain_d: f64, move_name: &str| SolveReport {
+            engine: "Live Trade2 Surface".into(),
+            item: "Dread Stride (i66)".into(),
+            item_name: "Dread Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            rarity: "Rare".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: state::SLOT_BOOTS,
+            ilvl: 66,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            lock_reason: None,
+            slots: "P=3/3 | S=2/3".into(),
+            visual_slots: VisualSlots {
+                prefixes: Vec::new(),
+                suffixes: Vec::new(),
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 22.5,
+            vendor_for_gold: false,
+            projected_es_greater: 180,
+            projected_es_perfect: 190,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: 2.0,
+            current_floor_q30_d: 1.6,
+            current_median_q50_d: 2.0,
+            comp_confidence: CompConfidence::High,
+            local_k_comps: 10,
+            knn_median_div: Some(2.0),
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 50,
+            elapsed_ms: 5.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![
+                RankedMove {
+                    action: format!("{move_name} (P2 + P3)"),
+                    kind: "HIDE_2X_P".into(),
+                    short_name: move_name.into(),
+                    badge: "VEIL".into(),
+                    cost_d: 0.70,
+                    ev_d: 2.0 + gain_d,
+                    floor_ev_d: Some(1.7),
+                    gain_d,
+                    exp_total_spend_d: Some(0.70),
+                    std_d: Some(0.5),
+                    target_slot_id: "P1+P2".into(),
+                    target_mod_text: "Low mod".into(),
+                    target_mode: "remove".into(),
+                    next_step_short: "Reveal".into(),
+                    outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
+                },
+                RankedMove {
+                    action: "STOP".into(),
+                    kind: "STOP".into(),
+                    short_name: "Sell As-Is".into(),
+                    badge: "DONE".into(),
+                    cost_d: 0.0,
+                    ev_d: 2.0,
+                    floor_ev_d: Some(1.6),
+                    gain_d: 0.0,
+                    exp_total_spend_d: Some(0.0),
+                    std_d: Some(0.0),
+                    target_slot_id: String::new(),
+                    target_mod_text: String::new(),
+                    target_mode: "none".into(),
+                    next_step_short: String::new(),
+                    outcomes: Vec::new(),
+                    unveil_picks: Vec::new(),
+                    unveil_pick_hint: None,
+                },
+            ],
+            mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
+            min_net_skipped: None,
+        };
+
+        // 1. min = 0.0 -> +0.15d stays #1
+        let mut r_off = mk_report(0.15, "2x Incurable Hide");
+        assert!(!r_off.apply_min_craft_net_threshold(0.0));
+        assert_eq!(r_off.ranked_lines[0].short_name, "2x Incurable Hide");
+        assert!(r_off.min_net_skipped.is_none());
+
+        // 2. min = 1.0 -> +0.15d demoted to #2, Sell As-Is promoted to #1 with crisp note
+        let mut r_low = mk_report(0.15, "2x Incurable Hide");
+        assert!(r_low.apply_min_craft_net_threshold(1.0));
+        assert_eq!(r_low.ranked_lines[0].kind, "STOP");
+        assert_eq!(r_low.ranked_lines[0].short_name, "Sell As-Is");
+        assert_eq!(r_low.ranked_lines[1].short_name, "2x Incurable Hide");
+        assert!((r_low.ranked_lines[1].gain_d - 0.15).abs() < 1e-9);
+        let skip = r_low.min_net_skipped.as_ref().expect("skip metadata");
+        assert_eq!(skip.note, "Best craft +0.15d < 1.0d min (2x Incurable Hide)");
+        assert_eq!(skip.hud_note, "Best craft +0.15d < 1.0d min");
+
+        // 3. min = 1.0 -> +5.0d stays #1 untouched
+        let mut r_hi = mk_report(5.0, "2x Incurable Hide");
+        assert!(!r_hi.apply_min_craft_net_threshold(1.0));
+        assert_eq!(r_hi.ranked_lines[0].short_name, "2x Incurable Hide");
+        assert!(r_hi.min_net_skipped.is_none());
     }
 }

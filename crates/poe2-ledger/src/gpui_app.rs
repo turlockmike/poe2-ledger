@@ -182,6 +182,12 @@ pub(crate) fn apply_settings_payload(settings: &mut Settings, payload: &Settings
     {
         settings.craft_stash_min_gain_div = min_gain;
     }
+    if let Some(min_net) = payload.min_craft_net_div
+        && min_net.is_finite()
+        && min_net >= 0.0
+    {
+        settings.min_craft_net_div = min_net;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +257,7 @@ struct SnapshotFingerprint {
     extra_tabs: Vec<String>,
     hide_muted_stash: bool,
     craft_stash_min_gain_bits: u64,
+    min_craft_net_bits: u64,
 }
 
 impl SnapshotFingerprint {
@@ -308,6 +315,7 @@ impl SnapshotFingerprint {
             extra_tabs: s.settings.extra_tabs.clone(),
             hide_muted_stash: s.settings.hide_muted_stash,
             craft_stash_min_gain_bits: s.settings.craft_stash_min_gain_div.to_bits(),
+            min_craft_net_bits: s.settings.min_craft_net_div.to_bits(),
         }
     }
 }
@@ -721,6 +729,7 @@ impl LedgerApp {
             bag_skip_left_cols: s.bag_skip_left_cols,
             hide_muted_stash: Some(s.hide_muted_stash),
             craft_stash_min_gain_div: Some(s.craft_stash_min_gain_div),
+            min_craft_net_div: Some(s.min_craft_net_div),
         }
     }
 
@@ -4435,12 +4444,14 @@ mod tests {
             bag_skip_left_cols: 2,
             hide_muted_stash: None,
             craft_stash_min_gain_div: None,
+            min_craft_net_div: None,
         };
         apply_settings_payload(&mut settings, &payload);
         assert_eq!(settings.bag_skip_left_cols, 2);
         assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);
         assert!(!settings.hide_muted_stash);
         assert!((settings.craft_stash_min_gain_div - 1.0).abs() < 1e-9);
+        assert_eq!(settings.min_craft_net_div, 0.0);
         assert_eq!(settings.farming_csv_path.as_deref(), Some("runs.csv"));
         assert_eq!(settings.scan_key, "F2");
 
@@ -4448,9 +4459,11 @@ mod tests {
         let mut payload2 = payload;
         payload2.hide_muted_stash = Some(true);
         payload2.craft_stash_min_gain_div = Some(0.25);
+        payload2.min_craft_net_div = Some(1.5);
         apply_settings_payload(&mut settings, &payload2);
         assert!(settings.hide_muted_stash);
         assert!((settings.craft_stash_min_gain_div - 0.25).abs() < 1e-9);
+        assert!((settings.min_craft_net_div - 1.5).abs() < 1e-9);
         assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);
     }
 

@@ -161,31 +161,61 @@ impl MinCraftCutoff {
     }
 }
 
+#[cfg(test)]
 pub fn effective_verdict(item: &CraftStashItem, cutoff: MinCraftCutoff) -> CraftVerdict {
-    let Some(min_d) = cutoff.min_ev_d() else {
-        return item.verdict;
-    };
-    match item.verdict {
-        CraftVerdict::Craft => {
-            if item.opt_ev_d >= min_d {
-                CraftVerdict::Craft
-            } else if item.as_is_d >= min_d {
-                CraftVerdict::Sell
-            } else {
-                CraftVerdict::Junk
+    effective_verdict_with_min_net(item, cutoff, 0.0, 22.5)
+}
+
+/// Resolve the live display/actionable verdict for a Craft Stash item honoring BOTH
+/// the Craft Stash total-EV cutoff (`cutoff`) AND the global `min_craft_net_div` net-profit floor.
+pub fn effective_verdict_with_min_net(
+    item: &CraftStashItem,
+    cutoff: MinCraftCutoff,
+    min_craft_net_div: f64,
+    cpd: f64,
+) -> CraftVerdict {
+    let base = if let Some(min_d) = cutoff.min_ev_d() {
+        match item.verdict {
+            CraftVerdict::Craft => {
+                if item.opt_ev_d >= min_d {
+                    CraftVerdict::Craft
+                } else if item.as_is_d >= min_d {
+                    CraftVerdict::Sell
+                } else {
+                    CraftVerdict::Junk
+                }
             }
+            CraftVerdict::Sell => CraftVerdict::Sell,
+            CraftVerdict::Junk => CraftVerdict::Junk,
         }
-        CraftVerdict::Sell => CraftVerdict::Sell,
-        CraftVerdict::Junk => CraftVerdict::Junk,
+    } else {
+        item.verdict
+    };
+    if base == CraftVerdict::Craft
+        && min_craft_net_div.is_finite()
+        && min_craft_net_div > 0.0
+        && item.net_gain_d < min_craft_net_div - 1e-9
+    {
+        let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
+        let junk_floor_d = 2.0 / eff_cpd;
+        if item.as_is_d >= junk_floor_d {
+            CraftVerdict::Sell
+        } else {
+            CraftVerdict::Junk
+        }
+    } else {
+        base
     }
 }
 
-pub fn effective_matches_filter(
+pub fn effective_matches_filter_with_min_net(
     filter: CraftStashSweepFilter,
     item: &CraftStashItem,
     cutoff: MinCraftCutoff,
+    min_craft_net_div: f64,
+    cpd: f64,
 ) -> bool {
-    let eff = effective_verdict(item, cutoff);
+    let eff = effective_verdict_with_min_net(item, cutoff, min_craft_net_div, cpd);
     match filter {
         CraftStashSweepFilter::All => true,
         CraftStashSweepFilter::JunkSweep => eff == CraftVerdict::Junk,
@@ -209,11 +239,13 @@ pub fn effective_matches_filter(
     }
 }
 
-pub fn effective_tab_pending_counts(
+pub fn effective_tab_pending_counts_with_min_net(
     sheet: &CraftStashSheet,
     tab: &str,
     cutoff: MinCraftCutoff,
+    min_craft_net_div: f64,
 ) -> (usize, usize, usize) {
+    let cpd = sheet.effective_cpd();
     let mut craft = 0usize;
     let mut sell = 0usize;
     let mut junk = 0usize;
@@ -221,7 +253,7 @@ pub fn effective_tab_pending_counts(
         if sheet.done_ids.contains(&it.id) {
             continue;
         }
-        match effective_verdict(it, cutoff) {
+        match effective_verdict_with_min_net(it, cutoff, min_craft_net_div, cpd) {
             CraftVerdict::Craft => craft += 1,
             CraftVerdict::Sell => sell += 1,
             CraftVerdict::Junk => junk += 1,
@@ -230,15 +262,21 @@ pub fn effective_tab_pending_counts(
     (craft, sell, junk)
 }
 
-pub fn effective_undone_junk_ids(
+pub fn effective_undone_junk_ids_with_min_net(
     items: &[&CraftStashItem],
     done_set: &HashSet<String>,
     cutoff: MinCraftCutoff,
+    min_craft_net_div: f64,
+    cpd: f64,
 ) -> Vec<String> {
     items
         .iter()
         .copied()
-        .filter(|it| !done_set.contains(&it.id) && effective_verdict(it, cutoff) == CraftVerdict::Junk)
+        .filter(|it| {
+            !done_set.contains(&it.id)
+                && effective_verdict_with_min_net(it, cutoff, min_craft_net_div, cpd)
+                    == CraftVerdict::Junk
+        })
         .map(|it| it.id.clone())
         .collect()
 }
@@ -434,6 +472,7 @@ pub(crate) fn render_craft_stash_view(
     let grid_dim = sheet.grid_dim_for_tab(&active_tab);
     let sweep_filter = app.merchant_ui.craft_stash.sweep_filter;
     let min_cutoff = app.merchant_ui.craft_stash.min_craft_cutoff;
+    let min_net_div = app.snap.settings.min_craft_net_div;
     let sort_mode = app.merchant_ui.craft_stash.sort_mode;
     let query_low = app
         .merchant_ui
@@ -455,7 +494,7 @@ pub(crate) fn render_craft_stash_view(
     let mut tab_pills = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (ti, tab_name) in tabs.iter().enumerate() {
         let (pending_craft, pending_sell, pending_junk) =
-            effective_tab_pending_counts(&sheet, tab_name, min_cutoff);
+            effective_tab_pending_counts_with_min_net(&sheet, tab_name, min_cutoff, min_net_div);
         let is_active = tab_name == &active_tab;
         let tab_clone = tab_name.clone();
         tab_pills = tab_pills.child(
@@ -504,10 +543,14 @@ pub(crate) fn render_craft_stash_view(
     let count_undone = |f: CraftStashSweepFilter| -> usize {
         tab_items
             .iter()
-            .filter(|it| !done_set.contains(&it.id) && effective_matches_filter(f, it, min_cutoff))
+            .filter(|it| {
+                !done_set.contains(&it.id)
+                    && effective_matches_filter_with_min_net(f, it, min_cutoff, min_net_div, cpd)
+            })
             .count()
     };
-    let undone_junk_ids = effective_undone_junk_ids(&tab_items, done_set, min_cutoff);
+    let undone_junk_ids =
+        effective_undone_junk_ids_with_min_net(&tab_items, done_set, min_cutoff, min_net_div, cpd);
     let undone_junk_cnt = undone_junk_ids.len();
 
     let primary_chips: &[(CraftStashSweepFilter, &str, &str, u32, bool)] = &[
@@ -734,11 +777,12 @@ pub(crate) fn render_craft_stash_view(
     for (idx, it) in tab_items.iter().enumerate() {
         let is_done = done_set.contains(&it.id);
         let is_sel = selected_id == Some(it.id.as_str());
-        let matches_sweep = effective_matches_filter(sweep_filter, it, min_cutoff);
+        let matches_sweep =
+            effective_matches_filter_with_min_net(sweep_filter, it, min_cutoff, min_net_div, cpd);
         let matches_search = craft_stash_matches_search(it, &query_low);
         let dimmed = (sweep_filter.is_filtered() && (!matches_sweep || is_done))
             || (has_search && !matches_search);
-        let eff_verdict = effective_verdict(it, min_cutoff);
+        let eff_verdict = effective_verdict_with_min_net(it, min_cutoff, min_net_div, cpd);
 
         let (tile_x, tile_y, tile_w, tile_h) =
             it.tile_rect_in_canvas(GRID_CANVAS_PX, grid_dim, 1.5, 16.0);
@@ -862,14 +906,21 @@ pub(crate) fn render_craft_stash_view(
     }
 
     let search_box = render_craft_stash_search_box(app, window, cx);
-    let inspector_card =
-        render_craft_stash_inspector(selected_item, done_set, min_cutoff, cpd, cx);
+    let inspector_card = render_craft_stash_inspector(
+        selected_item,
+        done_set,
+        min_cutoff,
+        min_net_div,
+        cpd,
+        cx,
+    );
     let queue_card = render_sweep_queue(
         &tab_items,
         selected_id,
         done_set,
         sweep_filter,
         min_cutoff,
+        min_net_div,
         sort_mode,
         &query_low,
         cpd,
@@ -1167,6 +1218,7 @@ fn render_craft_stash_inspector(
     item: Option<&CraftStashItem>,
     done_set: &HashSet<String>,
     cutoff: MinCraftCutoff,
+    min_net_div: f64,
     cpd: f64,
     cx: &mut Context<LedgerApp>,
 ) -> Div {
@@ -1180,8 +1232,13 @@ fn render_craft_stash_inspector(
     };
 
     let is_done = done_set.contains(&it.id);
-    let eff_verdict = effective_verdict(it, cutoff);
+    let eff_verdict = effective_verdict_with_min_net(it, cutoff, min_net_div, cpd);
     let demoted_by_cutoff = it.verdict == CraftVerdict::Craft && eff_verdict == CraftVerdict::Junk;
+    let demoted_by_min_net = it.verdict == CraftVerdict::Craft
+        && eff_verdict == CraftVerdict::Sell
+        && min_net_div.is_finite()
+        && min_net_div > 0.0
+        && it.net_gain_d < min_net_div - 1e-9;
     let v_col = match eff_verdict {
         CraftVerdict::Junk => RED_BRIGHT,
         CraftVerdict::Sell => BLUE,
@@ -1257,6 +1314,11 @@ fn render_craft_stash_inspector(
                         .text_color(rgb(v_col))
                         .child(if is_done {
                             format!("{} · Done", eff_verdict.as_str())
+                        } else if demoted_by_min_net {
+                            format!(
+                                "SELL (<{} min)",
+                                poe2_craft_solver::fmt_min_div_threshold(min_net_div)
+                            )
                         } else if demoted_by_cutoff {
                             format!("JUNK (<{})", cutoff.label())
                         } else {
@@ -1418,6 +1480,7 @@ fn render_sweep_queue(
     done_set: &HashSet<String>,
     filter: CraftStashSweepFilter,
     cutoff: MinCraftCutoff,
+    min_net_div: f64,
     sort_mode: CraftStashSort,
     query_low: &str,
     cpd: f64,
@@ -1427,7 +1490,7 @@ fn render_sweep_queue(
         .iter()
         .copied()
         .filter(|it| {
-            effective_matches_filter(filter, it, cutoff)
+            effective_matches_filter_with_min_net(filter, it, cutoff, min_net_div, cpd)
                 && craft_stash_matches_search(it, query_low)
         })
         .collect();
@@ -1447,7 +1510,7 @@ fn render_sweep_queue(
         for (idx, it) in list.iter().take(18).enumerate() {
             let is_done = done_set.contains(&it.id);
             let is_sel = selected_id == Some(it.id.as_str());
-            let eff_verdict = effective_verdict(it, cutoff);
+            let eff_verdict = effective_verdict_with_min_net(it, cutoff, min_net_div, cpd);
             let col = if is_done {
                 DIM
             } else {
@@ -1669,6 +1732,22 @@ mod tests {
         assert_eq!(effective_verdict(&low, MinCraftCutoff::HalfDiv), CraftVerdict::Junk);
         let high = mk_item("b", CraftVerdict::Craft, 0.2, 1.5);
         assert_eq!(effective_verdict(&high, MinCraftCutoff::HalfDiv), CraftVerdict::Craft);
+
+        // Global min_craft_net_div demotes low-net crafts (+0.15d) from Craft -> Sell live
+        let penny = mk_item("c", CraftVerdict::Craft, 2.0, 2.15);
+        assert_eq!(
+            effective_verdict_with_min_net(&penny, MinCraftCutoff::HalfDiv, 0.0, 22.5),
+            CraftVerdict::Craft
+        );
+        assert_eq!(
+            effective_verdict_with_min_net(&penny, MinCraftCutoff::HalfDiv, 1.5, 22.5),
+            CraftVerdict::Sell
+        );
+        let big = mk_item("d", CraftVerdict::Craft, 2.0, 5.0);
+        assert_eq!(
+            effective_verdict_with_min_net(&big, MinCraftCutoff::HalfDiv, 1.5, 22.5),
+            CraftVerdict::Craft
+        );
     }
 
     #[test]
