@@ -1557,8 +1557,11 @@ pub struct FinishingCost {
 
 /// Identify any required Catalyst quality-finishing step on uncorrupted Jewellery before listing:
 /// - Amulet with `Essence of the Breach` (`[FC] +20% to Maximum Quality`, `st.has_crafted_chase()`)
-///   carrying a `+3` Skill modifier and `actual_quality < 34`: returns `(catalyst_name, missing_q, target_desc)`
-///   for the exact Q34% `+3 -> +4` breakpoint (`Necrotic` Minion / `Sibilant` Spell & Proj / `Reaver` Melee).
+///   carrying a Catalyst-scalable `+3` Skill modifier and `actual_quality < 34`: returns
+///   `(catalyst_name, missing_q, target_desc)` for the exact Q34% `+3 -> +4` breakpoint
+///   (`Necrotic` Minion [`minion`], `Sibilant` Spell [`caster`], `Reaver` Melee [`attack`]).
+///   Note: verified in PoE2 1.0.1 `Mods.datc64`, `+3 Projectile Skills` & `+3 Trap Skills` carry
+///   empty `ImplicitTags` (`[]`) and CANNOT be scaled to `+4` by any Catalyst.
 /// - Ring with `>= 2` Minion modifiers below its target quality (`20%`, `40%` Breach / Breach Essence,
 ///   or `60%` Breach Ring + Breach Essence): returns `("Necrotic Catalyst", missing_q, target_desc)`.
 /// - Non-Minion Ring with `Essence of the Breach` (`st.has_crafted_chase()`) below `40%` (or `60%`
@@ -1584,9 +1587,6 @@ pub fn jewellery_catalyst_finish_step(
                     }
                     FAM_SPELL_LVL => {
                         found = Some(("Sibilant Catalyst", "+4 Spell"));
-                    }
-                    FAM_PROJ_LVL => {
-                        found = Some(("Sibilant Catalyst", "+4 Proj"));
                     }
                     FAM_MELEE_LVL if found.is_none() => {
                         found = Some(("Reaver Catalyst", "+4 Melee"));

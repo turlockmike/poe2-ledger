@@ -559,7 +559,7 @@ pub fn estimate_attempt_cost_div_with_db(
     (chaos_cost / cpd).max(0.0)
 }
 
-/// Canonical `poe2db_1_0.json` slot keys across all 54 equipable PoE2 1.0 item slots.
+/// Canonical `poe2db_1_0.json` slot keys across all 55 equipable PoE2 1.0.1 item slots.
 pub const KNOWN_POE2DB_SLOTS: &[&str] = &[
     "Amulet",
     "Belt",
@@ -611,6 +611,7 @@ pub const KNOWN_POE2DB_SLOTS: &[&str] = &[
     "Talisman",
     "Targe",
     "Tower Shield",
+    "Trap",
     "Two-Hand Axe",
     "Two-Hand Mace",
     "Two-Hand Sword",

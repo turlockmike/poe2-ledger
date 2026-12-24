@@ -1271,21 +1271,73 @@ fn surface_slot_exhaustive_table_and_zero_skill_cap_clamping() {
     assert_eq!(SurfaceSlot::GlovesStrInt.spec().primary_bw, 22.0);
     assert_eq!(SurfaceSlot::GlovesDexInt.spec().primary_bw, 22.0);
 
-    // 2. Zero `skill_cap` clamping in `extract_state_stats` + Amulet Breach Q34+ `+3 -> +4` Proj!
+    // 2. Zero `skill_cap` clamping in `extract_state_stats` + Amulet Breach Q34+ `+3 -> +4`
+    //    for Catalyst-tagged skills (Spell/Minion/Melee) and NO scaling for `+3 Projectile Skills`
+    //    (verified ImplicitTags=[] in PoE2 1.0.1 Mods.datc64)!
     let meta_amu = ItemMeta {
         slot_id: SLOT_AMULET,
         ilvl: 82,
         quality: 20,
         ..ItemMeta::default()
     };
+    let st_amu_spell3_breach = CraftState::from_slice(&[
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
+    ]);
+    let s_amu_spell = LiveSurfaceValuator::extract_state_stats(&st_amu_spell3_breach, &meta_amu);
+    assert_eq!(
+        s_amu_spell.spell_skills, 4,
+        "Amulet Breach Q34+ must upgrade +3 Spell Skills to +4 (caster tag)"
+    );
     let st_amu_proj3_breach = CraftState::from_slice(&[
         pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
-        pack_mod(1, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC),
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
     ]);
     let s_amu = LiveSurfaceValuator::extract_state_stats(&st_amu_proj3_breach, &meta_amu);
     assert_eq!(
-        s_amu.proj_skills, 4,
-        "Amulet Breach Q34+ must upgrade +3 Projectile Skills to +4"
+        s_amu.proj_skills, 3,
+        "Amulet Breach Q34+ must NOT upgrade +3 Projectile Skills to +4 (ImplicitTags=[] in 1.0.1 Mods.datc64)"
+    );
+
+    // 2b. Bloodbound Essence / Essence of the Sanguar ("inflicts Corrupted Blood") must NEVER
+    //     spoof Corrupted Blood Immunity (`has_cb_imm`) in parse_trade2_surface_entry!
+    let cb_hit_entry = serde_json::json!({
+        "id": "bloodbound_bow_1",
+        "listing": {"price": {"amount": 5, "currency": "divine"}},
+        "item": {
+            "name": "Blight String",
+            "baseType": "Gemini Bow",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{}, {}],
+            "extended": {"dps": 540.0, "pdps": 540.0, "subcategories": ["bow"]},
+            "craftedMods": ["Critical Hits with this weapon inflicts Corrupted Blood onHit equal to 25% of Damage Dealt"]
+        }
+    });
+    let parsed_bb = parse_trade2_surface_entry(&cb_hit_entry, 22.5, 250.0, "bw_pdps")
+        .expect("parse Bloodbound Bow listing");
+    assert!(
+        !parsed_bb.has_cb_imm,
+        "Bloodbound Essence must NEVER set has_cb_imm=true on weapon listings"
+    );
+    let cb_imm_entry = serde_json::json!({
+        "id": "body_cb_imm_1",
+        "listing": {"price": {"amount": 12, "currency": "divine"}},
+        "item": {
+            "name": "Dread Shroud",
+            "baseType": "Vile Robe",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{}, {}],
+            "extended": {"es": 850.0, "ar": 0.0, "ev": 0.0},
+            "fracturedMods": ["Corrupted Blood cannot be inflicted on you"]
+        }
+    });
+    let parsed_imm = parse_trade2_surface_entry(&cb_imm_entry, 22.5, 250.0, "b_es800")
+        .expect("parse Body CB immunity listing");
+    assert!(
+        parsed_imm.has_cb_imm,
+        "Corrupted Blood cannot be inflicted on you MUST set has_cb_imm=true"
     );
 
     // Even a +5 skill mod on a Focus/Helmet passes through unclamped (no legacy skill_cap = 2!)

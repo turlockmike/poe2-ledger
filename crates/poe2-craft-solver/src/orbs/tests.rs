@@ -584,15 +584,24 @@ fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
     apply_orb_op(&st_fm, &breach_act, &meta_am, &pools, &mut pbuf, &mut pbuf2, &mut trans);
     assert!(trans.is_empty(), "apply_orb_op must reject Essence of the Breach while FLG_FM_VEILED");
 
-    // 3. P0-2.3: Amulet +3 Projectile Skills + Essence of the Breach charges 34x Sibilant Catalyst
+    // 3. Amulet +3 Spell Skills + Essence of the Breach charges 34x Sibilant Catalyst (caster tag),
+    //    whereas +3 Projectile Skills has ImplicitTags=[] in 1.0.1 Mods.datc64 -> 0 Catalyst charge!
+    let st_spell_breach = CraftState::from_slice(&[
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
+        pack_mod(1, crate::state::FAM_SPELL_LVL, 1, 75, 3, 0),
+    ]);
+    let fc_spell = compute_finishing_cost_for_state(&st_spell_breach, &meta_am, &pr);
+    assert_eq!(fc_spell.quality_currency.as_deref(), Some("Sibilant Catalyst"));
+    assert_eq!(fc_spell.missing_quality, 34);
+    assert!((fc_spell.quality_cost_div - (34.0 * 5.0 / 25.0)).abs() < 1e-6);
+
     let st_proj_breach = CraftState::from_slice(&[
-        pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC),
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
         pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
     ]);
-    let fc = compute_finishing_cost_for_state(&st_proj_breach, &meta_am, &pr);
-    assert_eq!(fc.quality_currency.as_deref(), Some("Sibilant Catalyst"));
-    assert_eq!(fc.missing_quality, 34);
-    assert!((fc.quality_cost_div - (34.0 * 5.0 / 25.0)).abs() < 1e-6);
+    let fc_proj = compute_finishing_cost_for_state(&st_proj_breach, &meta_am, &pr);
+    assert_eq!(fc_proj.quality_currency, None);
+    assert_eq!(fc_proj.missing_quality, 0);
 }
 
 #[test]
@@ -620,8 +629,27 @@ fn p0_4_p1_3_p1_4_bloodvial_slots_trap_non_attack_and_stop_labels() {
     generate_legal_actions(&st, &sc_meta, &pr, None, &mut acts);
     assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sceptre ilvl 82 must emit Bloodvial of Komaki");
 
-    // P0-4.3: Crossbow / Quarterstaff / Spear / Talisman have 0 bloodmarks
-    for sk in ["Crossbow", "Quarterstaff", "Spear", "Talisman"] {
+    // PoE2 1.0.1 Mods.datc64 Domain=30: Crossbow (3), Quarterstaff (6), Spear (4), Talisman (7), Trap (2)
+    // all have legal Bloodvial of Komaki pools; only Axes, Claws, and Flails have 0 bloodmarks!
+    for (sk, exp_cnt) in [
+        ("Crossbow", 3u8),
+        ("Quarterstaff", 6u8),
+        ("Spear", 4u8),
+        ("Talisman", 7u8),
+        ("Trap", 2u8),
+    ] {
+        let m = ItemMeta {
+            slot_id: slot_key_to_id(sk),
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        assert_eq!(slot_forgemark_names_for_meta(&m).2, "Bloodvial of Komaki", "{sk} must use Bloodvial of Komaki");
+        assert_eq!(SlotCapabilities::fallback(m.slot_id, Some(sk)).bloodmark_count, exp_cnt);
+        generate_legal_actions(&st, &m, &pr, None, &mut acts);
+        assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "{sk} must emit Bloodvial of Komaki");
+    }
+    for sk in ["One-Hand Axe", "Two-Hand Axe", "Claw", "Flail"] {
         let m = ItemMeta {
             slot_id: slot_key_to_id(sk),
             slot_key_idx: slot_key_to_canonical_idx(sk),
@@ -691,12 +719,13 @@ fn breach_catalyse_stop_banner_and_free_unveil_exempt_from_min_craft_net() {
     };
     let pr = SolverPrices::test_fixture();
 
-    // 1. Post-Breach Q0 Amulets (`[FC] +20% to Maximum Quality` + `+3` Skill) MUST emit explicit
-    //    STOP & CATALYSE instruction naming exact Catalyst + quantity + `+4` breakpoint!
+    // 1. Post-Breach Q0 Amulets (`[FC] +20% to Maximum Quality` + Catalyst-tagged `+3` Skill)
+    //    MUST emit explicit STOP & CATALYSE instruction naming exact Catalyst + quantity + `+4` breakpoint!
+    //    Verified in PoE2 1.0.1 Mods.datc64: Spell=['caster','gem'], Minion=['minion','gem'], Melee=['attack'];
+    //    Projectile Skills has ImplicitTags=[] and MUST NOT recommend Sibilant Catalyst!
     for &(fam, exp_cat, exp_target) in &[
         (FAM_MINION, "Necrotic Catalyst", "+4 Minion"),
         (FAM_SPELL_LVL, "Sibilant Catalyst", "+4 Spell"),
-        (FAM_PROJ_LVL, "Sibilant Catalyst", "+4 Proj"),
         (FAM_MELEE_LVL, "Reaver Catalyst", "+4 Melee"),
     ] {
         let st = CraftState::from_slice(&[
@@ -746,6 +775,26 @@ fn breach_catalyse_stop_banner_and_free_unveil_exempt_from_min_craft_net() {
             desc_q35.label
         );
     }
+
+    // +3 Projectile Skills Amulet has empty ImplicitTags in PoE2 1.0.1 Mods.datc64 -> NO Catalyst finish step!
+    let st_proj = CraftState::from_slice(&[
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_FRAC | FLG_CRAFTED),
+        pack_mod(0, FAM_GOOD_SPIRIT, 4, 56, 36, 0),
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+    ]);
+    let meta_proj_q0 = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        actual_quality: 0,
+        quality: 0,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    assert_eq!(
+        jewellery_catalyst_finish_step(&st_proj, &meta_proj_q0),
+        None,
+        "+3 Projectile Skills Amulet has ImplicitTags=[] in 1.0.1 Mods.datc64 and cannot catalyse to +4"
+    );
 
     // 2. Post-Breach Q0 Ring with `[FC] +20% to Maximum Quality` emits Q40% (or Q60% on Breach Ring) Catalyst banner
     let st_ring_min = CraftState::from_slice(&[

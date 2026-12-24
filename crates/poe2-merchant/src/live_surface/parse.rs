@@ -430,7 +430,7 @@ pub fn parse_trade2_surface_entry(
                     has_chill_imm = true;
                     continue;
                 }
-                if low.contains("corrupted blood") {
+                if low.contains("corrupted blood cannot be inflicted") {
                     has_cb_imm = true;
                     continue;
                 }

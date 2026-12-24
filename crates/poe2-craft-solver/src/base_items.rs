@@ -646,5 +646,21 @@ mod tests {
         assert_eq!(vest.item_class, "Body Armours");
         assert_eq!(vest.ev, 340.0);
         assert_eq!(vest.es, 0.0);
+
+        // PoE2 1.0.1 Verisium Unique Runeforged weapon upgrade bases (verified from WeaponTypes.datc64)
+        for (nm, cls, pmin, pmax, crit) in [
+            ("Runeforged Piercing Crossbow", "Crossbows", 27.0, 129.0, 12.0),
+            ("Runeforged Shortsword", "One Hand Swords", 74.0, 110.0, 5.0),
+            ("Runeforged Sanctuary Sword", "One Hand Swords", 57.0, 95.0, 5.0),
+            ("Runeforged Glass Shank", "Daggers", 30.0, 56.0, 15.0),
+            ("Runeforged Crone Knife", "Daggers", 27.0, 55.0, 17.0),
+            ("Runeforged Bloodletting Dagger", "Daggers", 20.0, 53.0, 16.0),
+        ] {
+            let b = lookup_base(nm).unwrap_or_else(|| panic!("{nm} must exist in base_items_1_0.json"));
+            assert_eq!(b.item_class, cls, "{nm} item_class");
+            assert_eq!(b.phys_min, pmin, "{nm} phys_min");
+            assert_eq!(b.phys_max, pmax, "{nm} phys_max");
+            assert!((b.crit - crit).abs() < 1e-6, "{nm} crit");
+        }
     }
 }

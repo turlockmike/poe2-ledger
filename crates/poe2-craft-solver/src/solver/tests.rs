@@ -1870,17 +1870,11 @@ fn test_wave2_abyssal_lord_omens_and_bloodvials_and_core_rules() {
         );
     }
 
-    // 2. Bloodvial slot accuracy (PoE2 1.0.1):
+    // 2. Bloodvial slot accuracy (PoE2 1.0.1 Mods.datc64 Domain=30):
     //    Eldra = Armour + Focus/Shield/Buckler (ilvl >= 65, NOT Belt/Ring/Amulet/Weapon/Quiver);
-    //    Komaki = Weapons incl. Sceptre (1.0.1 Reforging fix) excl. Quiver/Crossbow/Quarterstaff/Spear/Talisman/Axe/Claw/Flail/Trap;
+    //    Komaki = Weapons incl. Sceptre, Crossbow, Quarterstaff, Spear, Talisman & Trap (0 Domain=30 mods on Quiver/Axe/Claw/Flail);
     //    Amulet supports BOTH Rithva (!grade_perfect) AND Sevira (grade_perfect = true).
-    for &no_bm_slot in &[
-        SLOT_QUIVER,
-        SLOT_JEWEL,
-        SLOT_CROSSBOW,
-        SLOT_QUARTERSTAFF,
-        SLOT_SPEAR,
-    ] {
+    for &no_bm_slot in &[SLOT_QUIVER, SLOT_JEWEL] {
         let meta = ItemMeta { slot_id: no_bm_slot, ilvl: 82, ..boots_i82_meta() };
         legal_actions(&base_rare, &meta, &pr, &mut acts);
         assert!(
@@ -1888,12 +1882,14 @@ fn test_wave2_abyssal_lord_omens_and_bloodvials_and_core_rules() {
             "Bloodvials must be blocked on slot_id={no_bm_slot}"
         );
     }
-    let sc_meta82 = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..boots_i82_meta() };
-    legal_actions(&base_rare, &sc_meta82, &pr, &mut acts);
-    assert!(
-        acts.iter().any(|a| a.kind == ACT_ELDRA && !a.grade_perfect),
-        "PoE2 1.0.1 unlocked Bloodvial of Komaki on Sceptre at ilvl 65+"
-    );
+    for &komaki_wep_slot in &[SLOT_SCEPTRE, SLOT_CROSSBOW, SLOT_QUARTERSTAFF, SLOT_SPEAR] {
+        let meta = ItemMeta { slot_id: komaki_wep_slot, ilvl: 82, ..boots_i82_meta() };
+        legal_actions(&base_rare, &meta, &pr, &mut acts);
+        assert!(
+            acts.iter().any(|a| a.kind == ACT_ELDRA && !a.grade_perfect),
+            "PoE2 1.0.1 Mods.datc64 Domain=30 enables Bloodvial of Komaki on weapon slot_id={komaki_wep_slot} at ilvl 65+"
+        );
+    }
     for &offhand_eldra_slot in &[SLOT_FOCUS, SLOT_SHIELD] {
         let meta64 = ItemMeta { slot_id: offhand_eldra_slot, ilvl: 64, ..boots_i82_meta() };
         legal_actions(&base_rare, &meta64, &pr, &mut acts);

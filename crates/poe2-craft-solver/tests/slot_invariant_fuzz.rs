@@ -262,13 +262,10 @@ fn assert_legal_actions_invariants(
             );
         }
 
-        if matches!(
-            meta.slot_id,
-            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
-        ) {
+        if matches!(meta.slot_id, SLOT_QUIVER | SLOT_JEWEL) {
             assert_ne!(
                 act.kind, ACT_ELDRA,
-                "[{label}] Bloodvial MUST NOT be legal on Quiver/Jewel/Crossbow/Quarterstaff/Spear ({act_lbl})"
+                "[{label}] Gear Bloodvial MUST NOT be legal on Quiver/Jewel ({act_lbl})"
             );
         }
 
