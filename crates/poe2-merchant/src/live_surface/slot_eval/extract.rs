@@ -341,9 +341,10 @@ impl LiveSurfaceValuator {
                         }
                     }
                     SLOT_AMULET => {
-                        if mod_val(m) == 2 {
-                            rithva_reseff = rithva_reseff.max(7.5);
-                        }
+                        // Verified against poe2db_1_0.json: `(5-10)% increased Reservation Efficiency
+                        // of Skills` is Ring-only (`Bloodvial of Rithva` on Amulet rolls niche
+                        // `Grants Skill: Unleash / Impurity / Spellslinger / Sigil of Power` &
+                        // Warcry mods). Do NOT award phantom Reservation Efficiency bonus on Amulets!
                     }
                     _ => {
                         if mod_val(m) == 1 {

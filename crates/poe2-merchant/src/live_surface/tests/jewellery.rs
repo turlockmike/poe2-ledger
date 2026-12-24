@@ -2547,6 +2547,15 @@ fn amulet_plus4_breach_breakpoint_and_focus_1_0_1_eldra_surface() {
         fair_m3 <= 7.5 && fair_m4 >= 13.0 && fair_m4 >= fair_m3 * 2.5,
         "Amulet +3 Minion + Breach must jump from +3 (~4-7d, got {fair_m3:.2}d) to +4 (~14-20d fair, got {fair_m4:.2}d)"
     );
+    // Bloodvial of Rithva on Amulet does NOT grant Ring-only Reservation Efficiency -> zero phantom bonus!
+    let st_m3_rithva = st_m3.with_added(pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC));
+    let (_, fair_m3_rithva) = am_val
+        .eval_state_checked(&st_m3_rithva, &am_meta)
+        .expect("+3 + Rithva eval");
+    assert!(
+        (fair_m3_rithva - fair_m3).abs() < 0.05,
+        "Amulet Rithva Bloodmark must not award Ring-only Reservation Efficiency bonus ({fair_m3:.2}d vs {fair_m3_rithva:.2}d)"
+    );
 
     // 3. Focus 1.0.1 Bloodvial of Eldra parser + stratum elevation (`f_eldra_es300` -> 2.5d..4d vs 1c plain!)
     let eldra_json = serde_json::json!({
