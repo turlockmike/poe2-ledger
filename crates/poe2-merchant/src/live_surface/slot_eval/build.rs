@@ -1,0 +1,1138 @@
+//! Surface ingestion, stratum bucketing, slope fitting, and per-listing secondary scoring
+//! for [`LiveSurfaceValuator`].
+
+#![forbid(unsafe_code)]
+
+use super::{
+    BeltPointFast, CompactPoint, LiveSurfaceValuator, RingListingFast, RingPointFast, StratumKey,
+    StratumStats, body_base_tier_from_name, bucket_ms, bucket_spirit, bucket_sword_skill,
+    bucket_xbow_proj, jewel_base_tier_from_name, ring_base_tier_from_name,
+    robust_weighted_quantiles,
+};
+use crate::live_surface::compute_clean_base_floors_by_base;
+use crate::live_surface::parse::{
+    compute_amulet_suffix_score, compute_body_suffix_score_with_eldra, compute_boots_suffix_score,
+    compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
+    compute_gloves_suffix_score, compute_helmet_suffix_score, compute_str_gloves_suffix_score,
+    compute_two_hand_sword_suffix_score,
+};
+use crate::live_surface::types::{
+    LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SLOT_TWO_HAND_SWORD, SurfaceListing,
+    is_hybrid_gloves_slot, is_str_gloves_slot, listing_age_weight,
+};
+use poe2_craft_solver::is_top_tier_base_name;
+use poe2_craft_solver::state::{
+    SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS,
+    SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
+    SLOT_WAND, sceptre_base_tier_from_name, slot_key_to_id,
+};
+use std::collections::HashMap;
+
+pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_key: &str) -> f64 {
+    match slot_id {
+        SLOT_FOCUS => compute_focus_suffix_score_detailed(
+            l.minion_skills,
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.es_recharge,
+            l.cast_speed,
+            l.spell_crit_chance,
+            l.spell_crit_damage,
+            l.crit_score,
+            l.more_spell_dmg,
+        ),
+        SLOT_GLOVES => {
+            if is_str_gloves_slot(slot_id, slot_key) {
+                compute_str_gloves_suffix_score(
+                    l.max_life,
+                    l.ele_res,
+                    l.chaos_res,
+                    l.int_attr,
+                    l.rarity,
+                    l.atk_speed,
+                    l.crit_score,
+                    l.flat_atk_dmg,
+                    l.has_eldra_cull,
+                )
+            } else {
+                compute_gloves_suffix_score(
+                    l.ele_res,
+                    l.chaos_res,
+                    l.int_attr,
+                    l.rarity,
+                    l.atk_speed,
+                    l.cast_speed,
+                    l.crit_score,
+                    l.melee_skills,
+                    l.flat_atk_dmg,
+                ) + if l.has_eldra_cull { 30.0 } else { 0.0 }
+            }
+        }
+        SLOT_HELMET => compute_helmet_suffix_score(
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.es_recharge,
+        ),
+        SLOT_BOOTS => compute_boots_suffix_score(
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.has_cbf,
+            l.has_cb_imm,
+        ),
+        SLOT_BODY => compute_body_suffix_score_with_eldra(
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.es_recharge,
+            l.has_cb_imm,
+            l.has_cbf,
+        ),
+        SLOT_AMULET => l.eff_res_score.max(compute_amulet_suffix_score(
+            0.0,
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.rarity,
+            l.cast_speed,
+            l.crit_score,
+            0.0,
+        )),
+        SLOT_TWO_HAND_SWORD => l.eff_res_score.max(compute_two_hand_sword_suffix_score(
+            l.atk_speed,
+            l.crit_score,
+            l.int_attr,
+            l.flat_atk_dmg,
+            l.more_spell_dmg,
+        )),
+        SLOT_CROSSBOW => l.eff_res_score.max(compute_crossbow_suffix_score(
+            l.atk_speed,
+            l.crit_score,
+            l.int_attr,
+            l.flat_atk_dmg,
+            l.more_spell_dmg,
+        )),
+        _ => l.eff_res_score,
+    }
+}
+
+impl LiveSurfaceValuator {
+    /// Build a fast valuator from a warmed [`LiveSlotSurface`].
+    pub fn from_surface(mut surface: LiveSlotSurface) -> Self {
+        let slot_id = surface.slot_id;
+        if slot_id == SLOT_RING {
+            for l in &mut surface.listings {
+                if l.minion_crit_chance <= 0.0 {
+                    l.minion_crit_chance = l.effective_minion_crit_chance();
+                }
+                if l.minion_crit_damage <= 0.0 {
+                    l.minion_crit_damage = l.effective_minion_crit_damage();
+                }
+                if l.minion_dmg > 0.0
+                    && l.key_stats.to_ascii_lowercase().contains("if you")
+                {
+                    // Cached conditional Amanamu Desecrated prefix (`Minions deal X% increased
+                    // Damage if you've Hit Recently`) is NOT unrollable native Breach Minion Damage!
+                    l.minion_dmg = 0.0;
+                }
+                if l.minion_dmg <= 0.0
+                    && !l.key_stats.to_ascii_lowercase().contains("if you")
+                {
+                    l.minion_dmg = l.effective_minion_dmg();
+                }
+                if l.minion_speed <= 0.0 {
+                    l.minion_speed = l.effective_minion_speed();
+                }
+                if l.minion_life <= 0.0 {
+                    l.minion_life = l.effective_minion_life();
+                }
+                let min_cnt = l.minion_mod_count();
+                let prev_ms = l.minion_score;
+                let new_base = l.minion_crit_chance * 2.2
+                    + l.minion_crit_damage * 2.8
+                    + l.minion_dmg * 2.4
+                    + l.minion_speed * 8.5
+                    + l.minion_life * 1.6;
+                let extra_ms = (l.minion_score - new_base).max(0.0);
+                let recomp_ms = new_base + extra_ms;
+                if recomp_ms > l.minion_score {
+                    l.minion_score = recomp_ms;
+                }
+                // Project un-catalyzed (Q0) uncorrupted >= 2-Minion-mod Rings onto the cheap
+                // Q20 (or Q40 for Breach / +20% max quality) Skeletal Catalyst scale so Q0
+                // listings and Q0 evaluated items live on the exact same Q20/Q40 scale.
+                if !l.corrupted && l.quality == 0 && min_cnt >= 2 {
+                    let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    let target_q = if is_breach_l && l.has_max_quality_20 {
+                        60.0
+                    } else if is_breach_l || l.has_max_quality_20 {
+                        40.0
+                    } else {
+                        20.0
+                    };
+                    let mult = 1.0 + target_q * 0.01;
+                    l.minion_dmg = (l.minion_dmg * mult).floor();
+                    l.minion_speed = (l.minion_speed * mult).floor();
+                    l.minion_crit_chance = (l.minion_crit_chance * mult).floor();
+                    l.minion_crit_damage = (l.minion_crit_damage * mult).floor();
+                    l.minion_life = (l.minion_life * mult).floor();
+                    l.minion_score = l.minion_crit_chance * 2.2
+                        + l.minion_crit_damage * 2.8
+                        + l.minion_dmg * 2.4
+                        + l.minion_speed * 8.5
+                        + l.minion_life * 1.6
+                        + (extra_ms * mult).floor();
+                }
+                let delta_ms = (l.minion_score - prev_ms).max(0.0);
+                if delta_ms > 0.0 {
+                    l.proj_es = (l.proj_es + delta_ms * 0.9).round();
+                    l.eff_res_score = ((l.eff_res_score + delta_ms) * 10.0).round() * 0.1;
+                    l.more_spell_dmg = l.more_spell_dmg.max(l.minion_score);
+                }
+            }
+        }
+        let is_hyb_gloves = is_hybrid_gloves_slot(slot_id, &surface.slot_key);
+        let is_str_gloves = is_str_gloves_slot(slot_id, &surface.slot_key);
+
+        // Reference epoch for listing age-decay weighting:
+        // Prefer `surface.fetched_at_epoch_s`; otherwise use max `indexed_utc_secs` across listings
+        // so deterministic offline fixtures with `fetched_at_epoch_s == 0` still apply relative age decay.
+        let ref_epoch_s: i64 = if surface.fetched_at_epoch_s > 0 {
+            surface.fetched_at_epoch_s as i64
+        } else {
+            surface
+                .listings
+                .iter()
+                .filter_map(SurfaceListing::effective_indexed_utc_secs)
+                .max()
+                .unwrap_or(0)
+        };
+
+        let mut strata: HashMap<StratumKey, Vec<CompactPoint>> = HashMap::new();
+        let mut base_prices: Vec<(f64, f64)> = Vec::new();
+
+        for (idx, l) in surface.listings.iter().enumerate() {
+            if l.corrupted || !l.price_div.is_finite() || l.price_div <= 0.0 {
+                continue;
+            }
+            let age_w = listing_age_weight(l.effective_indexed_utc_secs(), ref_epoch_s);
+            let eff_res = listing_eff_score_for_slot(l, slot_id, &surface.slot_key);
+            match slot_id {
+                SLOT_BOOTS => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 82
+                        && l.sockets >= 2
+                        && (l.source_query == "s2_i82_base_floor" || l.ms < 25)
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    let ms_tier = bucket_ms(l.ms);
+                    if ms_tier > 0 && l.proj_es >= 100.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.min(2),
+                            ms_tier,
+                            has_horror: l.has_horror,
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_GLOVES if is_str_gloves => {
+                    if !l.fractured
+                        && !l.crafted
+                        && !l.has_horror
+                        && l.ilvl >= 80
+                        && l.sockets >= 2
+                        && (l.source_query == "gstr_2s_i80_base"
+                            || (l.melee_skills < 2 && l.proj_es < 260.0))
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 80.0 || l.melee_skills >= 2 || l.has_horror {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            melee_skills: l.melee_skills.min(2),
+                            has_horror: l.has_horror,
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_GLOVES => {
+                    let base_es_cap = if is_hyb_gloves { 65.0 } else { 115.0 };
+                    let min_stratum_es = if is_hyb_gloves { 35.0 } else { 55.0 };
+                    if !l.fractured
+                        && !l.crafted
+                        && !l.has_horror
+                        && l.ilvl >= 80
+                        && l.sockets >= 2
+                        && (l.source_query == "g2_i80_base_floor"
+                            || l.source_query == "g2_hyb_i80_base_floor"
+                            || l.proj_es < base_es_cap)
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= min_stratum_es {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            has_horror: l.has_horror,
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_HELMET => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 80
+                        && l.sockets >= 2
+                        && (l.source_query == "h_2s_i80_base" || l.proj_es < 220.0)
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 180.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            minion_skills: l.minion_skills.min(2),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_FOCUS if l.proj_es >= 100.0 => {
+                    let key = StratumKey {
+                        minion_skills: l.minion_skills.min(2),
+                        spell_skills: l.spell_skills.min(2),
+                        has_eldra: l.has_eldra_focus,
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_BODY => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 79
+                        && l.sockets >= 3
+                        && l.quality >= 25
+                        && is_top_tier_base_name(&l.base_type)
+                        && (l.source_query == "b_3s_q25_base" || l.proj_es < 300.0)
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 500.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(2, 3),
+                            spirit_tier: bucket_spirit(l.spirit),
+                            base_tier: body_base_tier_from_name(&l.base_type),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_AMULET => {
+                    let has_any_skill = l.minion_skills > 0
+                        || l.spell_skills > 0
+                        || l.melee_skills > 0
+                        || l.proj_skills > 0;
+                    let rarity_tier = if !has_any_skill
+                        && (l.rarity >= 30.0
+                            || l.source_query == "a_gold_rarity_spirit"
+                            || l.source_query == "a_rarity_spirit_chaos")
+                    {
+                        1
+                    } else {
+                        0
+                    };
+                    let key = StratumKey {
+                        minion_skills: l.minion_skills.min(4),
+                        spell_skills: l.spell_skills.min(4),
+                        melee_skills: l.melee_skills.min(4),
+                        proj_skills: l.proj_skills.min(4),
+                        base_tier: rarity_tier,
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.spirit.max(l.proj_es),
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_TWO_HAND_SWORD => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 82
+                        && l.sockets >= 2
+                        && l.source_query == "tws_2s_pdps700_base"
+                        && l.proj_es < 350.0
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 350.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(2, 3),
+                            melee_skills: bucket_sword_skill(l.melee_skills),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_CROSSBOW => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 81
+                        && l.sockets >= 2
+                        && l.source_query == "xb_2s_i81_base"
+                        && l.proj_es < 300.0
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 300.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            proj_skills: bucket_xbow_proj(l.proj_skills),
+                            has_grenade: l.has_grenade_mod(),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_SCEPTRE => {
+                    let bt = sceptre_base_tier_from_name(&l.base_type);
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 78
+                        && l.minion_skills < 3
+                        && l.proj_es < 140.0
+                        && (l.source_query == "sc_i78_base"
+                            || l.source_query == "sc_rattling_i78_base")
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    let key = StratumKey {
+                        minion_skills: l.minion_skills.min(4),
+                        base_tier: bt,
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es.max(l.spirit),
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_RING => {
+                    if l.source_query == "rg_breach_base" {
+                        if !l.fractured && !l.crafted && l.ilvl >= 82 {
+                            base_prices.push((l.price_div, age_w));
+                        }
+                        continue;
+                    }
+                    let key = StratumKey {
+                        base_tier: ring_base_tier_from_name(&l.base_type),
+                        minion_skills: u8::from(l.has_minion_ring_mod()),
+                        spirit_tier: u8::from(l.has_rithva_mod()),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_BELT => {
+                    if l.source_query == "bl_i82_base" {
+                        if !l.fractured && !l.crafted && l.ilvl >= 82 {
+                            base_prices.push((l.price_div, age_w));
+                        }
+                        continue;
+                    }
+                    let key = StratumKey {
+                        minion_skills: u8::from(l.has_minion_belt_mod()),
+                        spirit_tier: u8::from(l.has_sevira_belt_mod()),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_WAND => {
+                    if !l.fractured && !l.crafted && l.ilvl >= 81 && l.source_query == "wd_i81_base"
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    let key = StratumKey {
+                        spell_skills: l.spell_skills.min(5),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_QUARTERSTAFF => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 82
+                        && l.sockets >= 2
+                        && l.source_query == "qs_2s_i82_base"
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 300.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 3),
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_BOW => {
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 82
+                        && l.sockets >= 2
+                        && l.source_query == "bw_2s_i82_base"
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= 250.0 {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            proj_skills: if l.proj_skills >= 4 { 4 } else { 0 },
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SLOT_QUIVER => {
+                    if !l.fractured && !l.crafted && l.ilvl >= 82 && l.source_query == "qv_i82_base"
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    let key = StratumKey {
+                        proj_skills: l.proj_skills.min(1),
+                        has_grenade: l.has_ulaman_quiver_mod(),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                SLOT_JEWEL => {
+                    let key = StratumKey {
+                        base_tier: jewel_base_tier_from_name(&l.base_type),
+                        ..Default::default()
+                    };
+                    strata.entry(key).or_default().push(CompactPoint {
+                        proj_es: l.proj_es,
+                        eff_res,
+                        price_div: l.price_div,
+                        age_weight: age_w,
+                        crafted: l.crafted,
+                        fractured: l.fractured,
+                        listing_idx: idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        let mut stratum_es_slope: HashMap<StratumKey, f64> = HashMap::new();
+        let mut stratum_res_slope: HashMap<StratumKey, f64> = HashMap::new();
+        let mut stratum_min_es: HashMap<StratumKey, f64> = HashMap::new();
+
+        for (key, pts) in &mut strata {
+            pts.sort_by(|a, b| a.proj_es.total_cmp(&b.proj_es));
+            if !pts.is_empty() {
+                let lo_idx = 1usize.min(pts.len() - 1);
+                let floor_anchor = match slot_id {
+                    SLOT_GLOVES => {
+                        if is_str_gloves {
+                            120.0
+                        } else if is_hyb_gloves {
+                            45.0
+                        } else {
+                            75.0
+                        }
+                    }
+                    SLOT_FOCUS => 160.0,
+                    SLOT_HELMET => 220.0,
+                    SLOT_BODY => 600.0,
+                    SLOT_AMULET
+                    | SLOT_RING
+                    | SLOT_BELT
+                    | SLOT_WAND
+                    | SLOT_QUIVER
+                    | SLOT_JEWEL => 0.0,
+                    SLOT_SCEPTRE => 100.0,
+                    SLOT_TWO_HAND_SWORD => 450.0,
+                    SLOT_QUARTERSTAFF => 400.0,
+                    SLOT_CROSSBOW | SLOT_BOW => 350.0,
+                    _ => 150.0,
+                };
+                stratum_min_es.insert(*key, pts[lo_idx].proj_es.max(floor_anchor));
+            }
+            let (min_es_slope, max_es_slope, default_es_slope, min_d_es) = match slot_id {
+                SLOT_FOCUS => (0.002, 0.018, 0.006, 20.0),
+                SLOT_HELMET => (0.002, 0.020, 0.006, 20.0),
+                SLOT_BODY => (0.002, 0.024, 0.006, 20.0),
+                SLOT_AMULET => (0.008, 0.065, 0.028, 12.0),
+                SLOT_SCEPTRE => (0.008, 0.055, 0.022, 12.0),
+                SLOT_TWO_HAND_SWORD => (0.002, 0.018, 0.007, 40.0),
+                SLOT_CROSSBOW => (0.002, 0.020, 0.008, 40.0),
+                _ => (0.002, 0.015, 0.006, 20.0),
+            };
+            if pts.len() >= 8 {
+                let third = pts.len() / 3;
+                let lo_es: f64 =
+                    pts[..third].iter().map(|p| p.proj_es).sum::<f64>() / (third as f64);
+                let hi_es: f64 = pts[pts.len() - third..]
+                    .iter()
+                    .map(|p| p.proj_es)
+                    .sum::<f64>()
+                    / (third as f64);
+                let lo_pw: Vec<(f64, f64)> = pts[..third]
+                    .iter()
+                    .map(|p| (p.price_div, p.age_weight))
+                    .collect();
+                let hi_pw: Vec<(f64, f64)> = pts[pts.len() - third..]
+                    .iter()
+                    .map(|p| (p.price_div, p.age_weight))
+                    .collect();
+                let (_, lo_p) = robust_weighted_quantiles(&lo_pw);
+                let (_, hi_p) = robust_weighted_quantiles(&hi_pw);
+                let d_es = (hi_es - lo_es).max(min_d_es);
+                if lo_p > 0.05 && hi_p > lo_p {
+                    let slope = ((hi_p / lo_p).ln() / d_es).clamp(min_es_slope, max_es_slope);
+                    stratum_es_slope.insert(*key, slope);
+                } else {
+                    stratum_es_slope.insert(*key, default_es_slope);
+                }
+            } else {
+                stratum_es_slope.insert(*key, default_es_slope);
+            }
+
+            if matches!(
+                slot_id,
+                SLOT_FOCUS
+                    | SLOT_BODY
+                    | SLOT_HELMET
+                    | SLOT_AMULET
+                    | SLOT_TWO_HAND_SWORD
+                    | SLOT_CROSSBOW
+                    | SLOT_SCEPTRE
+            ) || is_str_gloves
+            {
+                if pts.len() >= 10 {
+                    let mut hi_slice: Vec<CompactPoint> = pts[pts.len() / 2..].to_vec();
+                    hi_slice.sort_by(|a, b| a.eff_res.total_cmp(&b.eff_res));
+                    let half = (hi_slice.len() / 2).max(3);
+                    let lo_r: f64 =
+                        hi_slice[..half].iter().map(|p| p.eff_res).sum::<f64>() / (half as f64);
+                    let hi_r: f64 = hi_slice[hi_slice.len() - half..]
+                        .iter()
+                        .map(|p| p.eff_res)
+                        .sum::<f64>()
+                        / (half as f64);
+                    let lo_pw: Vec<(f64, f64)> = hi_slice[..half]
+                        .iter()
+                        .map(|p| (p.price_div, p.age_weight))
+                        .collect();
+                    let hi_pw: Vec<(f64, f64)> = hi_slice[hi_slice.len() - half..]
+                        .iter()
+                        .map(|p| (p.price_div, p.age_weight))
+                        .collect();
+                    let (_, lo_p) = robust_weighted_quantiles(&lo_pw);
+                    let (_, hi_p) = robust_weighted_quantiles(&hi_pw);
+                    let d_r = (hi_r - lo_r).max(25.0);
+                    if lo_p > 0.05 && hi_p > lo_p {
+                        let r_slope = ((hi_p / lo_p).ln() / d_r).clamp(0.004, 0.015);
+                        stratum_res_slope.insert(*key, r_slope);
+                    } else {
+                        stratum_res_slope.insert(*key, 0.009);
+                    }
+                } else {
+                    stratum_res_slope.insert(*key, 0.009);
+                }
+            }
+        }
+
+        let clean_base_floor_div = if !base_prices.is_empty() {
+            let (q22, _) = robust_weighted_quantiles(&base_prices);
+            q22.max(0.05)
+        } else {
+            0.0
+        };
+
+        let horror_discount_ratio = match slot_id {
+            SLOT_BOOTS => {
+                let k_h = StratumKey {
+                    sockets: 2,
+                    ms_tier: 35,
+                    has_horror: true,
+                    ..Default::default()
+                };
+                let k_nh = StratumKey {
+                    has_horror: false,
+                    ..k_h
+                };
+                match (strata.get(&k_h), strata.get(&k_nh)) {
+                    (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
+                        let h_mid: Vec<(f64, f64)> = h_pts
+                            .iter()
+                            .filter(|p| (185.0..=260.0).contains(&p.proj_es))
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let nh_mid: Vec<(f64, f64)> = nh_pts
+                            .iter()
+                            .filter(|p| (185.0..=260.0).contains(&p.proj_es))
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let (_, hp) = robust_weighted_quantiles(if h_mid.len() >= 3 {
+                            &h_mid
+                        } else {
+                            &[]
+                        });
+                        let (_, nhp) = robust_weighted_quantiles(if nh_mid.len() >= 3 {
+                            &nh_mid
+                        } else {
+                            &[]
+                        });
+                        if hp > 0.5 && nhp > 0.1 {
+                            (nhp / hp).clamp(0.30, 0.72)
+                        } else {
+                            0.50
+                        }
+                    }
+                    _ => 0.50,
+                }
+            }
+            SLOT_GLOVES if !is_str_gloves => {
+                let k_h = StratumKey {
+                    sockets: 2,
+                    has_horror: true,
+                    ..Default::default()
+                };
+                let k_nh = StratumKey {
+                    has_horror: false,
+                    ..k_h
+                };
+                let (h_lo, h_hi) = if is_hyb_gloves {
+                    (65.0, 170.0)
+                } else {
+                    (140.0, 300.0)
+                };
+                match (strata.get(&k_h), strata.get(&k_nh)) {
+                    (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
+                        let h_mid: Vec<(f64, f64)> = h_pts
+                            .iter()
+                            .filter(|p| (h_lo..=h_hi).contains(&p.proj_es))
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let nh_mid: Vec<(f64, f64)> = nh_pts
+                            .iter()
+                            .filter(|p| (h_lo..=h_hi).contains(&p.proj_es))
+                            .map(|p| (p.price_div, p.age_weight))
+                            .collect();
+                        let (_, hp) = robust_weighted_quantiles(if h_mid.len() >= 3 {
+                            &h_mid
+                        } else {
+                            &[]
+                        });
+                        let (_, nhp) = robust_weighted_quantiles(if nh_mid.len() >= 3 {
+                            &nh_mid
+                        } else {
+                            &[]
+                        });
+                        if hp > 0.5 && nhp > 0.1 {
+                            (nhp / hp).clamp(0.15, 0.62)
+                        } else {
+                            0.35
+                        }
+                    }
+                    _ => 0.35,
+                }
+            }
+            _ => 1.0,
+        };
+
+        let one_socket_ratio = if slot_id == SLOT_GLOVES && !is_str_gloves {
+            let k2 = StratumKey {
+                sockets: 2,
+                ..Default::default()
+            };
+            let k1 = StratumKey {
+                sockets: 1,
+                ..Default::default()
+            };
+            let (s1_lo, s1_hi) = if is_hyb_gloves {
+                (65.0, 150.0)
+            } else {
+                (120.0, 260.0)
+            };
+            match (strata.get(&k2), strata.get(&k1)) {
+                (Some(p2), Some(p1)) if p2.len() >= 4 && p1.len() >= 4 => {
+                    let s2: Vec<(f64, f64)> = p2
+                        .iter()
+                        .filter(|p| (s1_lo..=s1_hi).contains(&p.proj_es))
+                        .map(|p| (p.price_div, p.age_weight))
+                        .collect();
+                    let s1: Vec<(f64, f64)> = p1
+                        .iter()
+                        .filter(|p| (s1_lo..=s1_hi).contains(&p.proj_es))
+                        .map(|p| (p.price_div, p.age_weight))
+                        .collect();
+                    let (_, v2) = robust_weighted_quantiles(if s2.len() >= 3 { &s2 } else { &[] });
+                    let (_, v1) = robust_weighted_quantiles(if s1.len() >= 3 { &s1 } else { &[] });
+                    if v2 > 0.2 && v1 > 0.05 {
+                        (v1 / v2).clamp(0.20, 0.75)
+                    } else {
+                        0.45
+                    }
+                }
+                _ => 0.45,
+            }
+        } else {
+            1.0
+        };
+
+        let mut clean_base_floor_by_base =
+            compute_clean_base_floors_by_base(slot_id, &surface.slot_key, &surface.listings);
+        for (bt, v) in &surface.clean_base_floor_by_base {
+            if v.is_finite() && *v > 0.0 {
+                clean_base_floor_by_base
+                    .entry(bt.trim().to_ascii_lowercase())
+                    .or_insert(*v);
+            }
+        }
+
+        let mut ring_q60_comps_all = 0usize;
+        let mut ring_q60_comps_minion = 0usize;
+        let mut ring_q40_comps_all = 0usize;
+        let mut ring_q40_comps_minion = 0usize;
+
+        let ring_fast: Vec<RingListingFast> = if slot_id == SLOT_RING {
+            surface
+                .listings
+                .iter()
+                .map(|l| {
+                    let is_breach = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    let cap_q = if is_breach && l.has_max_quality_20 {
+                        60.0
+                    } else if is_breach || l.has_max_quality_20 {
+                        40.0
+                    } else {
+                        20.0
+                    };
+                    let l_q = if l.corrupted {
+                        if l.quality > 0 { l.quality as f64 } else { 20.0 }
+                    } else {
+                        (l.quality as f64).max(cap_q)
+                    };
+                    if !l.corrupted {
+                        let is_q60 = l.quality >= 50 || (is_breach && l.has_max_quality_20);
+                        let is_q40 = l.quality >= 35 || l.has_max_quality_20 || is_breach;
+                        let is_min = if is_q60 || is_q40 {
+                            l.has_minion_ring_mod()
+                        } else {
+                            false
+                        };
+                        if is_q60 {
+                            ring_q60_comps_all += 1;
+                            if is_min {
+                                ring_q60_comps_minion += 1;
+                            }
+                        }
+                        if is_q40 {
+                            ring_q40_comps_all += 1;
+                            if is_min {
+                                ring_q40_comps_minion += 1;
+                            }
+                        }
+                    }
+                    RingListingFast {
+                        l_q,
+                        eff_minion_score: l.effective_minion_score(),
+                        minion_mod_count: l.minion_mod_count(),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut stratum_stats: HashMap<StratumKey, StratumStats> =
+            HashMap::with_capacity(strata.len());
+        let mut ring_strata: HashMap<StratumKey, Vec<RingPointFast>> = if slot_id == SLOT_RING {
+            HashMap::with_capacity(strata.len())
+        } else {
+            HashMap::new()
+        };
+        let mut belt_strata: HashMap<StratumKey, Vec<BeltPointFast>> = if slot_id == SLOT_BELT {
+            HashMap::with_capacity(strata.len())
+        } else {
+            HashMap::new()
+        };
+
+        for (key, pts) in &strata {
+            let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+            let mut max_res = 0.0f64;
+            let mut st = StratumStats {
+                max_proj,
+                ..Default::default()
+            };
+            for p in pts {
+                if p.eff_res > max_res {
+                    max_res = p.eff_res;
+                }
+                let l = &surface.listings[p.listing_idx];
+                match slot_id {
+                    SLOT_RING => {
+                        let rf = ring_fast[p.listing_idx];
+                        if l.minion_speed >= 6.0
+                            && rf.minion_mod_count >= 3
+                            && (l.minion_dmg >= 16.0
+                                || l.minion_crit_chance >= 28.0
+                                || l.minion_crit_damage >= 18.0)
+                        {
+                            st.breach_speed_comps += 1;
+                        }
+                        if l.minion_crit_chance >= 34.0 && l.minion_crit_damage >= 23.0 {
+                            st.dual_t1_comps += 1;
+                            if l.rarity >= 12.0 || l.minion_dmg >= 12.0 {
+                                st.dual_t1_chase_comps += 1;
+                            }
+                        }
+                        if l.minion_crit_chance >= 28.0
+                            && l.minion_crit_damage >= 18.0
+                            && (l.rarity >= 12.0 || l.minion_dmg >= 12.0)
+                        {
+                            st.dual_chase_comps += 1;
+                        }
+                        if l.rarity >= 22.0 {
+                            st.hi_rarity_comps += 1;
+                        }
+                        if l.max_life >= 45.0
+                            && (l.flat_es >= 15.0 || l.ele_res + l.chaos_res >= 60.0)
+                        {
+                            st.life_es_comps += 1;
+                        }
+                    }
+                    SLOT_BELT if l.chaos_res >= 12.0 => {
+                        st.belt_chaos_comps += 1;
+                    }
+                    SLOT_FOCUS
+                        if l.cast_speed >= 12.0
+                            || l.spell_crit_chance >= 35.0
+                            || l.spell_crit_damage >= 18.0
+                            || l.crit_score >= 40.0 =>
+                    {
+                        st.focus_caster_comps += 1;
+                    }
+                    _ => {}
+                }
+            }
+            st.max_res = max_res;
+            stratum_stats.insert(*key, st);
+
+            if slot_id == SLOT_RING {
+                let mut rpts = Vec::with_capacity(pts.len());
+                for p in pts {
+                    let l = &surface.listings[p.listing_idx];
+                    let rf = ring_fast[p.listing_idx];
+                    rpts.push(RingPointFast {
+                        proj_es: p.proj_es,
+                        eff_res: p.eff_res,
+                        price_div: p.price_div,
+                        age_weight: p.age_weight,
+                        l_q: rf.l_q,
+                        max_life: l.max_life,
+                        flat_es: l.flat_es,
+                        chaos_res: l.chaos_res,
+                        ele_res: l.ele_res,
+                        rarity: l.rarity,
+                        eff_minion_score: rf.eff_minion_score,
+                        minion_crit_chance: l.minion_crit_chance,
+                        minion_crit_damage: l.minion_crit_damage,
+                        minion_dmg: l.minion_dmg,
+                        minion_speed: l.minion_speed,
+                        minion_life: l.minion_life,
+                        minion_mod_count: rf.minion_mod_count as f64,
+                        rithva_reseff: l.rithva_reseff,
+                    });
+                }
+                ring_strata.insert(*key, rpts);
+            } else if slot_id == SLOT_BELT {
+                let mut bpts = Vec::with_capacity(pts.len());
+                for p in pts {
+                    let l = &surface.listings[p.listing_idx];
+                    bpts.push(BeltPointFast {
+                        proj_es: p.proj_es,
+                        price_div: p.price_div,
+                        age_weight: p.age_weight,
+                        ele_res: l.ele_res,
+                        chaos_res: l.chaos_res,
+                        charm_slots: l.charm_slots as f64,
+                        eff_minion_score: l.effective_minion_score(),
+                    });
+                }
+                belt_strata.insert(*key, bpts);
+            }
+        }
+
+        Self {
+            slot_id,
+            surface,
+            strata,
+            stratum_stats,
+            ring_strata,
+            belt_strata,
+            ring_q60_comps_all,
+            ring_q60_comps_minion,
+            ring_q40_comps_all,
+            ring_q40_comps_minion,
+            horror_discount_ratio,
+            one_socket_ratio,
+            clean_base_floor_div,
+            clean_base_floor_by_base,
+            stratum_es_slope,
+            stratum_res_slope,
+            stratum_min_es,
+        }
+    }
+
+    /// Pure in-memory constructor for unit tests (zero disk/network I/O).
+    pub fn from_listings(slot_key: &str, listings: Vec<SurfaceListing>) -> Self {
+        let slot_id = slot_key_to_id(slot_key);
+        let by_base = compute_clean_base_floors_by_base(slot_id, slot_key, &listings);
+        let surface = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Test".into(),
+            slot_key: slot_key.to_string(),
+            slot_id,
+            fetched_at_utc: String::new(),
+            fetched_at_epoch_s: 0,
+            chaos_per_div: 22.5,
+            ex_per_div: 250.0,
+            queries: Vec::new(),
+            listings,
+            clean_base_floor_by_base: by_base,
+            complete: true,
+            missing_tags_count: 0,
+        };
+        Self::from_surface(surface)
+    }
+}
