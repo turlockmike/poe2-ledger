@@ -183,11 +183,24 @@ impl LiveSurfaceValuator {
                 // Project un-catalyzed (Q0) uncorrupted >= 2-Minion-mod Rings onto the cheap
                 // Q20 (or Q40 for Breach / +20% max quality) Skeletal Catalyst scale so Q0
                 // listings and Q0 evaluated items live on the exact same Q20/Q40 scale.
-                if !l.corrupted && l.quality == 0 && min_cnt >= 2 {
+                // Guard against double-projecting Trade2 listings whose JSON omitted `quality`
+                // despite already displaying Q20+/Q40+ values above PoE2 1.0 Q0 T1 caps!
+                let already_catalyzed = l.minion_crit_chance > 36.0
+                    || l.minion_crit_damage > 25.0
+                    || l.minion_dmg > 30.0
+                    || l.minion_speed > 9.0
+                    || l.minion_life > 26.0;
+                if !l.corrupted && l.quality == 0 && min_cnt >= 2 && !already_catalyzed {
                     let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
-                    let target_q = if is_breach_l && l.has_max_quality_20 {
+                    let has_breach_ess = if is_breach_l {
+                        l.source_query == "rg_breach_q60"
+                            || (l.has_max_quality_20 && (l.crafted || l.fractured))
+                    } else {
+                        l.has_max_quality_20
+                    };
+                    let target_q = if is_breach_l && has_breach_ess {
                         60.0
-                    } else if is_breach_l || l.has_max_quality_20 {
+                    } else if is_breach_l || has_breach_ess {
                         40.0
                     } else {
                         20.0
@@ -575,10 +588,21 @@ impl LiveSurfaceValuator {
                         }
                         continue;
                     }
+                    let is_min = l.has_minion_ring_mod();
+                    let is_rithva = l.has_rithva_mod();
+                    // Pool all non-Rithva Minion Rings (Standard / Prismatic / Gold / Amethyst /
+                    // Unset / Breach) into a unified Minion stratum (`base_tier = 0`): Q40/Q60
+                    // Breach Rings and Q40 Essence-of-the-Breach Standard Rings trade in the exact
+                    // same Trade2 Dual-Crit market, and `RingPointFast` already distinguishes them
+                    // via `l_q` (20/40/60), `ele_res`, `chaos_res`, and `rarity`.
                     let key = StratumKey {
-                        base_tier: ring_base_tier_from_name(&l.base_type),
-                        minion_skills: u8::from(l.has_minion_ring_mod()),
-                        spirit_tier: u8::from(l.has_rithva_mod()),
+                        base_tier: if is_min && !is_rithva {
+                            0
+                        } else {
+                            ring_base_tier_from_name(&l.base_type)
+                        },
+                        minion_skills: u8::from(is_min),
+                        spirit_tier: u8::from(is_rithva),
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
@@ -1075,9 +1099,35 @@ impl LiveSurfaceValuator {
                 .iter()
                 .map(|l| {
                     let is_breach = l.base_type.to_ascii_lowercase().contains("breach ring");
-                    let cap_q = if is_breach && l.has_max_quality_20 {
+                    // Defense-in-depth for already-on-disk surfaces where Breach Ring's native
+                    // `+20% to Maximum Quality` implicit previously set `has_max_quality_20`:
+                    // `Essence of the Breach` always stamps `{ Fractured, Crafted }` (or came
+                    // from `rg_breach_q60`), whereas plain unfractured Breach Rings cap at Q40%.
+                    let has_breach_ess = if is_breach {
+                        l.source_query == "rg_breach_q60"
+                            || l.source_query == "rg_minion_dualcrit_q60"
+                            || (l.has_max_quality_20 && (l.crafted || l.fractured))
+                    } else {
+                        l.has_max_quality_20
+                    };
+                    // Catalyzed Minion Crit rolls above Q20% (43%/30%) or Q40% (50%/35%) T1 caps
+                    // prove Q40%+ / Q60% quality even when Trade2 JSON omits `properties.quality`.
+                    let inferred_min_q = if l.source_query == "rg_minion_dualcrit_q60"
+                        || l.minion_crit_chance >= 51.0
+                        || l.minion_crit_damage >= 36.0
+                    {
                         60.0
-                    } else if is_breach || l.has_max_quality_20 {
+                    } else if l.source_query == "rg_minion_dualcrit_q40"
+                        || l.minion_crit_chance >= 44.0
+                        || l.minion_crit_damage >= 31.0
+                    {
+                        40.0
+                    } else {
+                        0.0
+                    };
+                    let cap_q = if is_breach && has_breach_ess {
+                        60.0
+                    } else if is_breach || has_breach_ess {
                         40.0
                     } else {
                         20.0
@@ -1085,11 +1135,16 @@ impl LiveSurfaceValuator {
                     let l_q = if l.corrupted {
                         if l.quality > 0 { l.quality as f64 } else { 20.0 }
                     } else {
-                        (l.quality as f64).max(cap_q)
+                        (l.quality as f64).max(cap_q).max(inferred_min_q)
                     };
                     if !l.corrupted {
-                        let is_q60 = l.quality >= 50 || (is_breach && l.has_max_quality_20);
-                        let is_q40 = l.quality >= 35 || l.has_max_quality_20 || is_breach;
+                        let is_q60 = l.quality >= 50
+                            || (is_breach && has_breach_ess)
+                            || inferred_min_q >= 55.0;
+                        let is_q40 = l.quality >= 35
+                            || has_breach_ess
+                            || is_breach
+                            || inferred_min_q >= 35.0;
                         let is_min = if is_q60 || is_q40 {
                             l.has_minion_ring_mod()
                         } else {

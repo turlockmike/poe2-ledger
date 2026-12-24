@@ -139,28 +139,32 @@ impl LiveSurfaceValuator {
                 });
             if let Some(pos) = found_pos {
                 root_minion_matched[pos] = true;
-                minion_mod_count = minion_mod_count.saturating_add(1);
                 let (kind, raw_val) = meta.root_mod_minion_stats[ri];
                 root_minion_kind[pos] = kind;
                 let rv = raw_val as f64;
                 match kind {
                     MINION_KIND_CRIT_CHANCE if rv > 0.0 => {
+                        minion_mod_count = minion_mod_count.saturating_add(1);
                         minion_crit_chance += rv;
                         minion_score += rv * 2.2;
                     }
                     MINION_KIND_CRIT_DAMAGE if rv > 0.0 => {
+                        minion_mod_count = minion_mod_count.saturating_add(1);
                         minion_crit_damage += rv;
                         minion_score += rv * 2.8;
                     }
                     MINION_KIND_DMG if rv > 0.0 => {
+                        minion_mod_count = minion_mod_count.saturating_add(1);
                         minion_dmg += rv;
                         minion_score += rv * 2.4;
                     }
                     MINION_KIND_SPEED if rv > 0.0 => {
+                        minion_mod_count = minion_mod_count.saturating_add(1);
                         minion_speed += rv;
                         minion_score += rv * 8.5;
                     }
                     MINION_KIND_LIFE if rv > 0.0 => {
+                        minion_mod_count = minion_mod_count.saturating_add(1);
                         minion_life += rv;
                         minion_score += rv * 1.6;
                     }
@@ -316,7 +320,9 @@ impl LiveSurfaceValuator {
                         let is_desec_cond = (mod_flags(m) & FLG_DESEC) != 0;
                         if is_desec_cond {
                             if !is_root_minion {
-                                minion_score += real_mdmg * 1.2;
+                                let cond_s = real_mdmg * 1.2;
+                                minion_score += cond_s;
+                                minion_extra_score += cond_s;
                             }
                         } else {
                             minion_dmg += real_mdmg;
@@ -476,8 +482,11 @@ impl LiveSurfaceValuator {
                 proj_skills = 4;
             }
         }
+        // Jewellery holds only ONE Catalyst type: when `minion_projected` already scaled Minion
+        // mods with Necrotic Catalysts, do NOT also scale non-Minion mods (Res/Life/Mana/etc.)!
         if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
             && !meta.corrupted
+            && !minion_projected
             && eff_quality > meta.actual_quality.max(20)
         {
             let root_q_mult = 1.0 + (meta.actual_quality.max(20) as f64) * 0.01;

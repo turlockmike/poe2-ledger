@@ -890,7 +890,12 @@ pub fn parse_trade2_surface_entry(
                 }
                 let v = extract_midpoint_int(&low) as f64;
                 if low.contains("to maximum quality") {
-                    has_max_quality_20 = true;
+                    // Breach Ring's native PoE2 1.0 implicit is `+20% to Maximum Quality` (40% cap).
+                    // Keep `has_max_quality_20` strictly for explicit/crafted/fractured
+                    // `Essence of the Breach` (+20% above base cap -> 60% on Breach Ring).
+                    if !(is_ring && bt_low.contains("breach ring")) {
+                        has_max_quality_20 = true;
+                    }
                 } else if low.contains("charm slot") {
                     charm_slots = charm_slots.max((v.round() as u8).min(6));
                 } else if low.contains("to spirit")

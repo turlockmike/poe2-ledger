@@ -1036,6 +1036,12 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(37), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(26), None)
             .build("rg_minion_t1_crit", 25),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(44), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(32), None)
+            .build("rg_minion_dualcrit_q40", 25),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(50), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(38), None)
+            .build("rg_minion_dualcrit_q60", 25),
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(30), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(20), None)
             .stat_range(STAT_RARITY_EXP, Some(14), None)
@@ -1531,6 +1537,8 @@ mod query_unit_tests {
         assert!(bl_charm.body.to_string().contains(STAT_CHARM_SLOTS_IMP));
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_flat_atk_crit"));
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_ele_dmg_cast"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_q40"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_q60"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_melee4_spirit"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_proj3_spirit"));
 
