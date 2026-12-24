@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Stages a standalone, distributable Windows portable folder and .zip archive
-    for poe2-ledger (poe2-ledger.exe + poe2-ledger-cli.exe + data/ + docs + SHA256SUMS.txt).
+    for poe2-ledger (poe2-crafting-bench.exe + pcb.exe + data/ + docs + SHA256SUMS.txt).
 #>
 param(
     [string]$OutDir = "dist",
@@ -27,8 +27,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo build poe2-ledger-cli failed with exit code $LASTEXITCODE" }
     }
 
-    $hudExe = Join-Path $RepoRoot "target\release\poe2-ledger.exe"
-    $cliExe = Join-Path $RepoRoot "target\release\poe2-ledger-cli.exe"
+    $hudExe = Join-Path $RepoRoot "target\release\poe2-crafting-bench.exe"
+    $cliExe = Join-Path $RepoRoot "target\release\pcb.exe"
     if (-not (Test-Path $hudExe)) { throw "Missing $hudExe" }
     if (-not (Test-Path $cliExe)) { throw "Missing $cliExe" }
 
@@ -42,8 +42,8 @@ try {
     if (Test-Path $ZipPath)   { Remove-Item $ZipPath -Force }
     New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-    Copy-Item $hudExe (Join-Path $StageDir "poe2-ledger.exe")
-    Copy-Item $cliExe (Join-Path $StageDir "poe2-ledger-cli.exe")
+    Copy-Item $hudExe (Join-Path $StageDir "poe2-crafting-bench.exe")
+    Copy-Item $cliExe (Join-Path $StageDir "pcb.exe")
     Copy-Item (Join-Path $RepoRoot "data") (Join-Path $StageDir "data") -Recurse
     # Strip unused doc screenshots from packaged data
     $stageGuide = Join-Path $StageDir "data\guide"
@@ -56,32 +56,32 @@ try {
     Write-Host "Running packaged self-test..."
     $tmpState = Join-Path $DistRoot "_selftest_state"
     if (Test-Path $tmpState) { Remove-Item $tmpState -Recurse -Force }
-    $proc = Start-Process -FilePath (Join-Path $StageDir "poe2-ledger.exe") `
+    $proc = Start-Process -FilePath (Join-Path $StageDir "poe2-crafting-bench.exe") `
         -ArgumentList "--selftest", "--state-dir", $tmpState `
         -Wait -PassThru -NoNewWindow
     Remove-Item $tmpState -Recurse -Force -ErrorAction SilentlyContinue
     if ($proc.ExitCode -ne 0) {
-        throw "Packaged poe2-ledger.exe --selftest failed with exit code $($proc.ExitCode)"
+        throw "Packaged poe2-crafting-bench.exe --selftest failed with exit code $($proc.ExitCode)"
     }
 
     Write-Host "Creating $ZipPath..."
     Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
 
-    # Also refresh dist/poe2-ledger/ in place (rotating any running poe2-ledger.exe safely on Windows)
+    # Also refresh dist/poe2-ledger/ in place (rotating any running poe2-crafting-bench.exe safely on Windows)
     New-Item -ItemType Directory -Path $LiveDir -Force | Out-Null
-    Get-ChildItem (Join-Path $LiveDir "poe2-ledger.old-*.exe") -ErrorAction SilentlyContinue |
+    Get-ChildItem (Join-Path $LiveDir "poe2-crafting-bench.old-*.exe") -ErrorAction SilentlyContinue |
         ForEach-Object { Remove-Item $_.FullName -ErrorAction SilentlyContinue }
-    $liveHud = Join-Path $LiveDir "poe2-ledger.exe"
+    $liveHud = Join-Path $LiveDir "poe2-crafting-bench.exe"
     if (Test-Path $liveHud) {
         try {
             Remove-Item $liveHud -Force -ErrorAction Stop
         } catch {
             $stamp = Get-Date -Format "yyyyMMddHHmmss"
-            Rename-Item -Path $liveHud -NewName "poe2-ledger.old-$stamp.exe" -Force
+            Rename-Item -Path $liveHud -NewName "poe2-crafting-bench.old-$stamp.exe" -Force
         }
     }
     Copy-Item $hudExe $liveHud -Force
-    Copy-Item $cliExe (Join-Path $LiveDir "poe2-ledger-cli.exe") -Force
+    Copy-Item $cliExe (Join-Path $LiveDir "pcb.exe") -Force
     $liveData = Join-Path $LiveDir "data"
     if (Test-Path $liveData) { Remove-Item $liveData -Recurse -Force }
     Copy-Item (Join-Path $StageDir "data") $liveData -Recurse

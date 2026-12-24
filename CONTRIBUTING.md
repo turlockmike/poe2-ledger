@@ -30,11 +30,11 @@ Prefer iterating offline on clean (no-overlay) PNG screenshots before running li
 
 ```powershell
 # Verify stash tab detection and every slot's stack count (~25ms)
-target\release\poe2-ledger-cli.exe --data-dir data scan-stash path\to\clean_stash.png
+target\release\pcb.exe --data-dir data scan-stash path\to\clean_stash.png
 
 # Simulate full OverlayEngine frame processing and save debug renders (~45ms/frame)
 # Draws green label boxes and cyan tooltip/hint cutout boxes
-target\release\poe2-ledger-cli.exe --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
+target\release\pcb.exe --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
 ```
 
 ## Critical Technical Invariants
@@ -71,7 +71,7 @@ Do not regress these verified constraints:
    - Always run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --release` before packaging.
    - Build `poe2-ledger` and `poe2-ledger-cli` in **separate** `cargo build --release -p ...` invocations so Cargo does not unify GUI image codecs into the CLI binary.
    - Workspace release uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, with `[profile.release.package.poe2-cv]` and `[profile.release.package.poe2-core]` pinned to `opt-level = 3` for full SIMD/FFT speed.
-   - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-ledger.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-ledger.exe --selftest`, and writes `SHA256SUMS.txt`.
+   - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-crafting-bench.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-crafting-bench.exe --selftest`, and writes `SHA256SUMS.txt`.
    - Never rewrite or force-push an already-pushed release tag; fix forward with a new patch version.
 9. **Data Outlives Software — Filesystem-First Decoupling (All Crates):**
    - **Software is ephemeral; files and data last longer.** Every persistent artifact must stay decoupled from any specific UI, binary, or internal struct layout so another program (`jq`, DuckDB, Python, or a future rewrite) can read it years later without this codebase.

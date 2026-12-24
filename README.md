@@ -6,7 +6,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 
 ## Highlights
 
-- **Zero-flicker DirectComposition / Direct2D HUD (`poe2-ledger.exe`):** Click-through overlay excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never interferes with its own vision pass.
+- **Zero-flicker DirectComposition / Direct2D HUD (`poe2-crafting-bench.exe`):** Click-through overlay excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never interferes with its own vision pass.
 - **Dual-corner slot pricing:** Draws total Divine value in the bottom-left corner and optional per-unit hints in the top-right corner, staying clear of PoE2's top-left stack counts and bottom-right tier badges.
 - **On-demand single-key scan (`~`):** Press `~` (configurable: `~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`) while your stash or inventory is open to capture **1 frame** (~90–140 ms), draw slot prices + totals, and update your wealth ledger. Zero background screen captures when you aren't pressing the key.
 - **Instant zero-capture auto-dismiss:** Moving your character (`WASD`, arrow keys, `Space`, or click-to-move outside the stash/inventory panels), pressing `Esc` or `Alt+F`, Alt-Tabbing away, or changing zones (`Client.txt`) clears the overlay immediately without touching the screen.
@@ -28,7 +28,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 ## Quick Start
 
 1. Download the latest `poe2-ledger-<version>-win-x64.zip` from [Releases](https://github.com/turlockmike/poe2-ledger/releases) (or build from source below).
-2. Extract anywhere and run **`poe2-ledger.exe`**.
+2. Extract anywhere and run **`poe2-crafting-bench.exe`**.
 3. Open your stash (or inventory) in Path of Exile 2 and press **`~`** (tilde/backtick, configurable in Settings) — prices appear immediately and update your Companion Dashboard (`http://127.0.0.1:47821`). Move your character, press `Esc`, or switch tabs/close stash to dismiss the overlay instantly. Closing the Companion window minimizes it to the System Tray.
 
 ### Hotkeys
@@ -44,7 +44,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 | `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |
 | `Alt+C` | Opt-in rare item Trade2 + PoB2 upgrade check (**1 clipboard read** per press) |
 
-## Offline CLI (`poe2-ledger-cli.exe`)
+## Offline CLI (`pcb.exe`)
 
 ```powershell
 # Inspect a 1440p stash screenshot offline (tab detection + all stack counts)
@@ -90,7 +90,7 @@ cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\A
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/package-release.ps1
 ```
-Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SHA256SUMS.txt`, and runs `poe2-ledger.exe --selftest`.
+Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SHA256SUMS.txt`, and runs `poe2-crafting-bench.exe --selftest`.
 
 ## Trust, Policy Compliance & Privacy
 

@@ -4,6 +4,12 @@ All notable changes to **poe2-ledger** are documented here.
 
 ## Unreleased
 
+## 2.0.0-alpha.2 — 2026-12-24
+
+- **PoE2 Crafting Bench:** the app is now `poe2-crafting-bench.exe` and the command line tool is `pcb.exe`. The release package and `run-ledger.cmd` use the new names; before, they still picked up an old `poe2-ledger.exe`.
+- **PoE2 1.0.1 data and rules:** catalysts, Komaki on sceptres, Corrupted Blood immunity, Runeforged bases and tablets match the current patch.
+- **`pcb advise` needs its mod database:** without a usable `poe2db_1_0.json` it now stops with an error instead of advising "STOP & LIST" at a value of 0.
+
 - **GGG Developer Policy Compliance (Manual-Trigger Screen Reads & Zero-Capture Dismiss):**
   - Removed all continuous background screen-capture loops and the sub-rect stash watchdog; screen and clipboard reads now run strictly **once per manual key press** (guarded by `ggg_policy_manual_capture_only_invariant`).
   - Added configurable manual scan hotkey (default **`~`** / backtick, selectable in Settings among `~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`): one press captures a single frame and updates the stash price overlay, `state.json`/`history.jsonl`, inventory bag diff, and visible Waystone/Tablet tooltips in one pass.

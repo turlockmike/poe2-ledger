@@ -1,10 +1,10 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "EXE=%~dp0target\release\poe2-ledger.exe"
+set "EXE=%~dp0target\release\poe2-crafting-bench.exe"
 set "DATA=%~dp0data"
 if not exist "%EXE%" (
-    set "EXE=%~dp0dist\poe2-ledger\poe2-ledger.exe"
+    set "EXE=%~dp0dist\poe2-ledger\poe2-crafting-bench.exe"
     set "DATA=%~dp0dist\poe2-ledger\data"
 )
 if not exist "%EXE%" (
