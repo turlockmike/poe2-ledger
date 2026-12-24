@@ -3795,39 +3795,45 @@ impl LiveSurfaceValuator {
 
         // Minion Rings MUST ONLY price against populated Minion Ring strata (`n >= 3`)!
         if is_minion == 1 {
-            let m_key = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)]
-                .into_iter()
-                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?;
+            let has_breach_speed_combo = s.minion_speed >= 6.0
+                && s.minion_mod_count >= 3
+                && (s.minion_dmg >= 18.0
+                    || s.minion_crit_chance >= 30.0
+                    || s.minion_crit_damage >= 20.0);
+            let count_breach_speed_comps = |pts: &[CompactPoint]| -> usize {
+                pts.iter()
+                    .filter(|p| {
+                        let l = &self.surface.listings[p.listing_idx];
+                        l.minion_speed >= 6.0
+                            && l.minion_mod_count() >= 3
+                            && (l.minion_dmg >= 16.0
+                                || l.minion_crit_chance >= 28.0
+                                || l.minion_crit_damage >= 18.0)
+                    })
+                    .count()
+            };
+            let candidates = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)];
+            // Prefer exact base-tier stratum, but for rare 3-4 Minion-mod Breach Speed rings on
+            // scarce bases (e.g. Unset/Breach Ring) fall back to `Standard Ring (Minion)` when the
+            // base-specific stratum lacks >= 3 matching 3+ mod Breach Speed comps!
+            let m_key = if has_breach_speed_combo {
+                candidates
+                    .into_iter()
+                    .find(|k| {
+                        self.strata
+                            .get(k)
+                            .is_some_and(|v| v.len() >= 3 && count_breach_speed_comps(v) >= 3)
+                    })?
+            } else {
+                candidates
+                    .into_iter()
+                    .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
+            };
             if let Some(pts) = self.strata.get(&m_key) {
                 let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
                 let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
                 if s.proj_es > max_proj + 70.0 || s.eff_res > max_res + 65.0 {
                     return None;
-                }
-                // 3-4 Minion-mod Breach Rings (Minion Damage + Minion Attack & Cast Speed +
-                // Minion Crit + Minion Life, e.g. `Onslaught Eye` at 30d-400d) MUST NOT collapse
-                // onto 1-2 mod Minion Crit rings when the surface lacks >= 3 matching 3+ Minion-mod
-                // Speed/Dmg comps — trigger clean OOD fallback instead of 5c!
-                let has_breach_speed_combo = s.minion_speed >= 6.0
-                    && s.minion_mod_count >= 3
-                    && (s.minion_dmg >= 18.0
-                        || s.minion_crit_chance >= 30.0
-                        || s.minion_crit_damage >= 20.0);
-                if has_breach_speed_combo {
-                    let matching_breach_comps = pts
-                        .iter()
-                        .filter(|p| {
-                            let l = &self.surface.listings[p.listing_idx];
-                            l.minion_speed >= 6.0
-                                && l.minion_mod_count() >= 3
-                                && (l.minion_dmg >= 16.0
-                                    || l.minion_crit_chance >= 28.0
-                                    || l.minion_crit_damage >= 18.0)
-                        })
-                        .count();
-                    if matching_breach_comps < 3 {
-                        return None;
-                    }
                 }
                 // Dual-T1 Minion Crit (`>= 35%` Crit Chance AND `>= 24%` Crit Damage Bonus)
                 // or Dual Minion Crit + Rarity/Minion Dmg rings (e.g. `Storm Loop`) MUST NOT
@@ -4689,10 +4695,34 @@ impl LiveSurfaceValuator {
                         None => return Vec::new(),
                     }
                 } else if is_m == 1 {
-                    match [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)]
-                        .into_iter()
-                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
-                    {
+                    let has_breach_speed_combo = s.minion_speed >= 6.0
+                        && s.minion_mod_count >= 3
+                        && (s.minion_dmg >= 18.0
+                            || s.minion_crit_chance >= 30.0
+                            || s.minion_crit_damage >= 20.0);
+                    let candidates = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)];
+                    let picked = if has_breach_speed_combo {
+                        candidates.into_iter().find(|k| {
+                            self.strata.get(k).is_some_and(|v| {
+                                v.iter()
+                                    .filter(|p| {
+                                        let l = &self.surface.listings[p.listing_idx];
+                                        l.minion_speed >= 6.0
+                                            && l.minion_mod_count() >= 3
+                                            && (l.minion_dmg >= 16.0
+                                                || l.minion_crit_chance >= 28.0
+                                                || l.minion_crit_damage >= 18.0)
+                                    })
+                                    .count()
+                                    >= 3
+                            })
+                        })
+                    } else {
+                        candidates
+                            .into_iter()
+                            .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                    };
+                    match picked {
                         Some(k) => k,
                         None => return Vec::new(),
                     }

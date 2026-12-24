@@ -7918,3 +7918,32 @@ fn multi_hour_rate_limit_windows_cap_near_limit_pace_while_honoring_penalties() 
         "explicit active penalty (3600s) must still be honored in full, got {pace_pen}ms"
     );
 }
+
+#[test]
+fn ring_query_specs_cover_all_breach_minion_2mod_and_3mod_pairs_under_filter_cap() {
+    let specs = ring_query_specs();
+    for tag in [
+        "rg_minion_dmg_spd_crit",
+        "rg_minion_dmg_spd",
+        "rg_minion_dmg_crit",
+        "rg_minion_spd_crit",
+    ] {
+        let spec = specs
+            .iter()
+            .find(|s| s.tag == tag)
+            .unwrap_or_else(|| panic!("ring_query_specs must include '{tag}'"));
+        let stat_count: usize = spec.body["query"]["stats"]
+            .as_array()
+            .map(|groups| {
+                groups
+                    .iter()
+                    .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                    .sum()
+            })
+            .unwrap_or(0);
+        assert!(
+            (2..=4).contains(&stat_count),
+            "'{tag}' must have 2..=4 stat filters (unauth Trade2 cap), got {stat_count}"
+        );
+    }
+}
