@@ -115,20 +115,41 @@ impl LiveSurfaceValuator {
         _meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
         let sk = s.eff_sockets.clamp(1, 3);
-        let mk = |k: u8| StratumKey {
+        let sb = bucket_sword_skill(s.melee_skills);
+        let mk = |k: u8, m: u8| StratumKey {
             sockets: k,
+            melee_skills: m,
             ..Default::default()
         };
-        let target_k = [mk(sk), mk(2)]
-            .into_iter()
-            .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
+        let target_k = if sb >= 4 {
+            [mk(sk, 4), mk(2, 4), mk(sk, 3), mk(2, 3), mk(sk, 0), mk(2, 0)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
+        } else if sb == 3 {
+            [mk(sk, 3), mk(2, 3), mk(sk, 0), mk(2, 0)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
+        } else {
+            [mk(sk, 0), mk(2, 0)]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?
+        };
         if let Some(&st) = self.stratum_stats.get(&target_k)
             && is_upper_ood_stats(st, s.proj_es, s.eff_res, 100.0, 50.0)
         {
             return None;
         }
-        self.eval_in_stratum(target_k, s.proj_es, s.eff_res)
-            .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))
+        let (mut q_fast, mut q_fair) = self.eval_in_stratum(target_k, s.proj_es, s.eff_res)?;
+        if sb >= 3
+            && target_k.melee_skills >= 3
+            && self.strata.get(&mk(sk.max(2), 0)).is_some_and(|v| v.len() >= 3)
+            && let Some((f0, m0)) = self.eval_in_stratum(mk(sk.max(2), 0), s.proj_es, s.eff_res)
+            && q_fair < m0
+        {
+            q_fair = m0;
+            q_fast = q_fast.max(f0);
+        }
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     pub(super) fn eval_bow_state_opt(&self, s: ExtractedStateStats, _meta: &ItemMeta) -> Option<(f64, f64)> {

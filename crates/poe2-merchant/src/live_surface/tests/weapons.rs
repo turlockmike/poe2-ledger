@@ -1568,3 +1568,76 @@ Adds 2(1-3) to 55(48-59) Lightning damage to Attacks
     );
 }
 
+#[test]
+fn quarterstaff_stratifies_plus3_attack_melee_skills_and_avoids_1c_collapse() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_FLAT_ATK, FAM_MELEE_LVL, FAM_PHYS_PCT, FLG_CRAFTED, ItemMeta,
+        SLOT_QUARTERSTAFF, pack_mod,
+    };
+
+    // 1. Quarterstaff query specs include the new +3 Melee/Attack queries
+    let qs_tags: Vec<&str> = crate::live_surface::queries::quarterstaff_query_specs()
+        .iter()
+        .map(|s| s.tag)
+        .collect();
+    assert!(qs_tags.contains(&"qs_2s_pdps600_melee3"));
+    assert!(qs_tags.contains(&"qs_2s_dps650_melee3"));
+
+    // 2. A 685 pDPS +3 Attack Quarterstaff MUST evaluate in the +3 stratum (~1.0d-2.0d),
+    //    never collapsing onto 1c (0.04d) 0-skill 550-650 pDPS staves!
+    let mut listings = Vec::new();
+    for i in 0..6 {
+        listings.push(SurfaceListing {
+            id: format!("qs0_{i}"),
+            base_type: "Sinister Quarterstaff".into(),
+            ilvl: 80,
+            sockets: 2,
+            melee_skills: 0,
+            proj_es: 600.0 + (i as f64) * 20.0,
+            eff_res_score: 20.0,
+            price_div: 0.04,
+            source_query: "qs_2s_pdps500".into(),
+            ..Default::default()
+        });
+        listings.push(SurfaceListing {
+            id: format!("qs3_{i}"),
+            base_type: "Dreaming Quarterstaff".into(),
+            ilvl: 80,
+            sockets: 2,
+            melee_skills: 3,
+            proj_es: 610.0 + (i as f64) * 18.0,
+            eff_res_score: 25.0,
+            price_div: 1.2 + (i as f64) * 0.25,
+            source_query: "qs_2s_pdps600_melee3".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Quarterstaff", listings);
+    let meta = ItemMeta {
+        slot_id: SLOT_QUARTERSTAFF,
+        ilvl: 80,
+        sockets: 2,
+        actual_sockets: 2,
+        base_es: 650,
+        base_ev: 650,
+        actual_quality: 20,
+        quality: 20,
+        ..Default::default()
+    };
+    let st_no_skill = CraftState::empty()
+        .with_added(pack_mod(0, FAM_PHYS_PCT, 2, 74, 169, 0))
+        .with_added(pack_mod(0, FAM_FLAT_ATK, 1, 77, 54, 0));
+    let st_plus3 = st_no_skill.with_added(pack_mod(1, FAM_MELEE_LVL, 1, 1, 3, FLG_CRAFTED));
+
+    let (_, fair_0) = val
+        .eval_state_checked(&st_no_skill, &meta)
+        .expect("0-skill qs eval");
+    let (_, fair_3) = val
+        .eval_state_checked(&st_plus3, &meta)
+        .expect("+3 Attack qs eval");
+    assert!(
+        fair_0 < 0.20 && fair_3 >= 1.0,
+        "Quarterstaff +3 Attack must stratify above 1c 0-skill comps (0-skill={fair_0:.2}d, +3={fair_3:.2}d)"
+    );
+}
+

@@ -187,7 +187,11 @@ impl LiveSurfaceValuator {
                     sp if sp > 0 => format!("+{sp} Spell Wand"),
                     _ => "0 Spell Wand".into(),
                 },
-                SLOT_QUARTERSTAFF => format!("{}S Quarterstaff", k.sockets.max(1)),
+                SLOT_QUARTERSTAFF => match k.melee_skills {
+                    4.. => format!("{}S Quarterstaff · +4-5 Melee", k.sockets.max(1)),
+                    3 => format!("{}S Quarterstaff · +3 Attack/Melee", k.sockets.max(1)),
+                    _ => format!("{}S Quarterstaff", k.sockets.max(1)),
+                },
                 SLOT_BOW => match k.proj_skills {
                     4.. => format!("{}S · +4+ Proj Bow", k.sockets.max(1)),
                     _ => format!("{}S · Pure DPS Bow", k.sockets.max(1)),
@@ -605,11 +609,14 @@ impl LiveSurfaceValuator {
                     .unwrap_or_default()
             }
             SLOT_QUARTERSTAFF => {
-                let mk = |sk: u8| StratumKey {
+                let sb = bucket_sword_skill(s.melee_skills);
+                let mk = |sk: u8, m: u8| StratumKey {
                     sockets: sk,
+                    melee_skills: m,
                     ..Default::default()
                 };
-                [mk(s.eff_sockets.clamp(1, 3)), mk(2), mk(1)]
+                let sk = s.eff_sockets.clamp(1, 3);
+                [mk(sk, sb), mk(2, sb), mk(sk, 3), mk(2, 3), mk(sk, 0), mk(2, 0), mk(1, 0)]
                     .into_iter()
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()

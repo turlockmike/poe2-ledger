@@ -686,7 +686,7 @@ impl LiveSurfaceValuator {
         };
 
         let skill_cap = match meta.slot_id {
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_WAND | SLOT_BOW => 5,
+            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_WAND | SLOT_BOW | SLOT_QUARTERSTAFF => 5,
             SLOT_SCEPTRE | SLOT_AMULET => 4,
             _ => 2,
         };

@@ -572,6 +572,7 @@ impl LiveSurfaceValuator {
                     if l.proj_es >= 300.0 {
                         let key = StratumKey {
                             sockets: l.sockets.clamp(1, 3),
+                            melee_skills: bucket_sword_skill(l.melee_skills),
                             ..Default::default()
                         };
                         strata.entry(key).or_default().push(CompactPoint {

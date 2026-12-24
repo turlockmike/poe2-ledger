@@ -1099,7 +1099,26 @@ pub(crate) fn wand_query_specs() -> Vec<SurfaceQuerySpec> {
 
 pub(crate) fn quarterstaff_query_specs() -> Vec<SurfaceQuerySpec> {
     let qs = || SurfaceQueryBuilder::new("weapon.warstaff");
+    let melee_or_atk3 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_EXP, "value": { "min": 3 } },
+                { "id": STAT_ATTACK_LVL_CRAFT, "value": { "min": 3 } }
+            ]
+        })
+    };
     vec![
+        qs().sockets(2, None)
+            .min_pdps(600)
+            .group(melee_or_atk3())
+            .build("qs_2s_pdps600_melee3", 25),
+        qs().sockets(2, None)
+            .min_dps(650)
+            .group(melee_or_atk3())
+            .build("qs_2s_dps650_melee3", 25),
         qs().sockets(2, None)
             .min_pdps(500)
             .build("qs_2s_pdps500", 25),
