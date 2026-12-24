@@ -74,6 +74,16 @@ pub const FLG_DESEC: u8 = 1 << 2;
 pub const FLG_VEILED: u8 = 1 << 3;
 pub const FLG_FM_VEILED: u8 = 1 << 4;
 
+/// Minion modifier sub-kinds stored parallel to `ItemMeta::root_mod_minion_scores`.
+pub const MINION_KIND_NONE: u8 = 0;
+pub const MINION_KIND_CRIT_CHANCE: u8 = 1;
+pub const MINION_KIND_CRIT_DAMAGE: u8 = 2;
+pub const MINION_KIND_DMG: u8 = 3;
+pub const MINION_KIND_SPEED: u8 = 4;
+pub const MINION_KIND_LIFE: u8 = 5;
+pub const MINION_KIND_ALL_RES: u8 = 6;
+pub const MINION_KIND_OTHER: u8 = 7;
+
 // Canonical item rarity IDs
 pub const RARITY_NORMAL: u8 = 0;
 pub const RARITY_MAGIC: u8 = 1;
@@ -1413,6 +1423,12 @@ pub struct ItemMeta {
     /// and automatically drops any removed mod's contribution during Expectimax rollouts.
     #[serde(default)]
     pub root_mod_minion_scores: [(u64, f32); 6],
+    /// Parallel to `root_mod_minion_scores[0..6]`: `(MINION_KIND_*, raw_unscaled_val)` preserving
+    /// exact unrounded root Minion stats (`minion_dmg`, `minion_speed`, `minion_crit_chance`,
+    /// `minion_crit_damage`, `minion_life`) for LiveSurface Ring/Belt/Amulet valuation without
+    /// `0.2x`/`0.35x` packing loss or dropping `FAM_DEAD_P` Minion Life mods.
+    #[serde(default)]
+    pub root_mod_minion_stats: [(u8, f32); 6],
     /// True when the root item carries `Minions' Strikes have Melee Splash` (distinct from Essence of Horror).
     #[serde(default)]
     pub has_melee_splash: bool,

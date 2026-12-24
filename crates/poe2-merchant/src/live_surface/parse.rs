@@ -273,6 +273,8 @@ pub fn parse_trade2_surface_entry(
     let mut minion_crit_chance = 0.0f64;
     let mut minion_crit_damage = 0.0f64;
     let mut minion_dmg = 0.0f64;
+    let mut minion_speed = 0.0f64;
+    let mut minion_life = 0.0f64;
     let mut has_melee_splash = false;
     let mut flask_score = 0.0f64;
     let mut ms = 0u8;
@@ -522,9 +524,16 @@ pub fn parse_trade2_surface_entry(
                         {
                             minion_crit_chance += v;
                         } else if low.contains("minions have")
-                            && low.contains("critical damage bonus")
+                            && (low.contains("critical damage bonus")
+                                || low.contains("critical strike multiplier"))
                         {
                             minion_crit_damage += v;
+                        } else if low.contains("minions have")
+                            && low.contains("attack and cast speed")
+                        {
+                            minion_speed += v;
+                        } else if low.contains("minions have") && low.contains("maximum life") {
+                            minion_life += v;
                         } else if (low.contains("minions deal") && low.contains("increased damage"))
                             || low.contains("increased minion damage")
                         {
@@ -1188,6 +1197,8 @@ pub fn parse_trade2_surface_entry(
         minion_crit_chance,
         minion_crit_damage,
         minion_dmg,
+        minion_speed,
+        minion_life,
         max_life,
         flat_es: flat_es as f64,
         charm_slots,

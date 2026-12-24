@@ -19,15 +19,17 @@ use crate::live_surface::types::{
 };
 use poe2_craft_solver::state::{
     CraftState, FAM_ALL_RES, FAM_ATK_SPEED, FAM_BOW_PROJ_DMG, FAM_CAST_SPEED, FAM_CHARM_SLOTS,
-    FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DESEC_CB, FAM_DESEC_RES_T1,
-    FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE, FAM_FLAT_ES,
-    FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE, FAM_GOOD_MANA, FAM_GOOD_RARITY, FAM_GOOD_RES,
-    FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES, FAM_PHYS_PCT,
-    FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC,
-    FLG_VEILED, ItemMeta, LeafValuator, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET,
-    SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES,
-    SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_WAND,
-    crafting_base_floor_d, mod_fam, mod_side, mod_val, projected_defences, projected_es,
+    FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DEAD_P, FAM_DEAD_S, FAM_DESEC_CB,
+    FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE,
+    FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE, FAM_GOOD_MANA, FAM_GOOD_RARITY,
+    FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES,
+    FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED, FLG_DESEC,
+    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, LeafValuator, MINION_KIND_CRIT_CHANCE,
+    MINION_KIND_CRIT_DAMAGE, MINION_KIND_DMG, MINION_KIND_LIFE, MINION_KIND_NONE,
+    MINION_KIND_SPEED, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET, SLOT_BELT, SLOT_BODY,
+    SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL,
+    SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_WAND, crafting_base_floor_d,
+    mod_fam, mod_ilvl, mod_side, mod_tier, mod_val, projected_defences, projected_es,
     sceptre_base_tier_from_name, slot_key_to_id,
 };
 use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name};
@@ -146,6 +148,9 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) minion_crit_chance: f64,
     pub(crate) minion_crit_damage: f64,
     pub(crate) minion_dmg: f64,
+    pub(crate) minion_speed: f64,
+    pub(crate) minion_life: f64,
+    pub(crate) minion_mod_count: u8,
     pub(crate) has_melee_splash: bool,
     pub(crate) has_max_quality_20: bool,
     pub(crate) eff_quality: u8,
@@ -532,6 +537,55 @@ impl LiveSurfaceValuator {
                 }
                 if l.minion_dmg <= 0.0 {
                     l.minion_dmg = l.effective_minion_dmg();
+                }
+                if l.minion_speed <= 0.0 {
+                    l.minion_speed = l.effective_minion_speed();
+                }
+                if l.minion_life <= 0.0 {
+                    l.minion_life = l.effective_minion_life();
+                }
+                let min_cnt = l.minion_mod_count();
+                let prev_ms = l.minion_score;
+                let new_base = l.minion_crit_chance * 2.2
+                    + l.minion_crit_damage * 2.8
+                    + l.minion_dmg * 2.4
+                    + l.minion_speed * 8.5
+                    + l.minion_life * 1.6;
+                let extra_ms = (l.minion_score - new_base).max(0.0);
+                let recomp_ms = new_base + extra_ms;
+                if recomp_ms > l.minion_score {
+                    l.minion_score = recomp_ms;
+                }
+                // Project un-catalyzed (Q0) uncorrupted >= 2-Minion-mod Rings onto the cheap
+                // Q20 (or Q40 for Breach / +20% max quality) Skeletal Catalyst scale so Q0
+                // listings and Q0 evaluated items live on the exact same Q20/Q40 scale.
+                if !l.corrupted && l.quality == 0 && min_cnt >= 2 {
+                    let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    let target_q = if is_breach_l && l.has_max_quality_20 {
+                        60.0
+                    } else if is_breach_l || l.has_max_quality_20 {
+                        40.0
+                    } else {
+                        20.0
+                    };
+                    let mult = 1.0 + target_q * 0.01;
+                    l.minion_dmg = (l.minion_dmg * mult).floor();
+                    l.minion_speed = (l.minion_speed * mult).floor();
+                    l.minion_crit_chance = (l.minion_crit_chance * mult).floor();
+                    l.minion_crit_damage = (l.minion_crit_damage * mult).floor();
+                    l.minion_life = (l.minion_life * mult).floor();
+                    l.minion_score = l.minion_crit_chance * 2.2
+                        + l.minion_crit_damage * 2.8
+                        + l.minion_dmg * 2.4
+                        + l.minion_speed * 8.5
+                        + l.minion_life * 1.6
+                        + (extra_ms * mult).floor();
+                }
+                let delta_ms = (l.minion_score - prev_ms).max(0.0);
+                if delta_ms > 0.0 {
+                    l.proj_es = (l.proj_es + delta_ms * 0.9).round();
+                    l.eff_res_score = ((l.eff_res_score + delta_ms) * 10.0).round() * 0.1;
+                    l.more_spell_dmg = l.more_spell_dmg.max(l.minion_score);
                 }
             }
         }
@@ -1666,30 +1720,79 @@ impl LiveSurfaceValuator {
         let mut minion_crit_chance = 0.0f64;
         let mut minion_crit_damage = 0.0f64;
         let mut minion_dmg = 0.0f64;
+        let mut minion_speed = 0.0f64;
+        let mut minion_life = 0.0f64;
+        let mut minion_extra_score = 0.0f64;
+        let mut minion_mod_count = 0u8;
         let mut has_melee_splash = false;
         let mut root_minion_matched = [false; 8];
+        let mut root_minion_kind = [MINION_KIND_NONE; 8];
         let st_len = (st.len as usize).min(st.mods.len());
         let st_slice = &st.mods[..st_len];
-        for &(root_tok, score) in &meta.root_mod_minion_scores {
+        for (ri, &(root_tok, score)) in meta.root_mod_minion_scores.iter().enumerate() {
             if score <= 0.0 || root_tok == 0 {
                 continue;
             }
             let r_side = mod_side(root_tok);
             let r_fam = mod_fam(root_tok);
             let r_val = mod_val(root_tok);
-            if let Some(pos) = st_slice.iter().enumerate().find_map(|(idx, &m)| {
-                if idx < root_minion_matched.len()
-                    && !root_minion_matched[idx]
-                    && (m == root_tok
-                        || (mod_side(m) == r_side && mod_fam(m) == r_fam && mod_val(m) == r_val))
-                {
-                    Some(idx)
-                } else {
-                    None
-                }
-            }) {
+            let is_dead_fam = r_fam == FAM_DEAD_P || r_fam == FAM_DEAD_S;
+            let found_pos = st_slice
+                .iter()
+                .enumerate()
+                .find_map(|(idx, &m)| {
+                    (idx < root_minion_matched.len() && !root_minion_matched[idx] && m == root_tok)
+                        .then_some(idx)
+                })
+                .or_else(|| {
+                    st_slice.iter().enumerate().find_map(|(idx, &m)| {
+                        if idx < root_minion_matched.len()
+                            && !root_minion_matched[idx]
+                            && mod_side(m) == r_side
+                            && mod_fam(m) == r_fam
+                            && mod_val(m) == r_val
+                            && (!is_dead_fam
+                                || (mod_tier(m) == mod_tier(root_tok)
+                                    && mod_ilvl(m) == mod_ilvl(root_tok)))
+                        {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(pos) = found_pos {
                 root_minion_matched[pos] = true;
-                minion_score += score as f64;
+                minion_mod_count = minion_mod_count.saturating_add(1);
+                let (kind, raw_val) = meta.root_mod_minion_stats[ri];
+                root_minion_kind[pos] = kind;
+                let rv = raw_val as f64;
+                match kind {
+                    MINION_KIND_CRIT_CHANCE if rv > 0.0 => {
+                        minion_crit_chance += rv;
+                        minion_score += rv * 2.2;
+                    }
+                    MINION_KIND_CRIT_DAMAGE if rv > 0.0 => {
+                        minion_crit_damage += rv;
+                        minion_score += rv * 2.8;
+                    }
+                    MINION_KIND_DMG if rv > 0.0 => {
+                        minion_dmg += rv;
+                        minion_score += rv * 2.4;
+                    }
+                    MINION_KIND_SPEED if rv > 0.0 => {
+                        minion_speed += rv;
+                        minion_score += rv * 8.5;
+                    }
+                    MINION_KIND_LIFE if rv > 0.0 => {
+                        minion_life += rv;
+                        minion_score += rv * 1.6;
+                    }
+                    _ => {
+                        minion_score += score as f64;
+                        minion_extra_score += score as f64;
+                    }
+                }
                 if meta.has_melee_splash && r_fam == FAM_CRAFTED_CHASE {
                     has_melee_splash = true;
                 }
@@ -1702,6 +1805,11 @@ impl LiveSurfaceValuator {
             let s = mod_side(m);
             let v = mod_val(m) as f64;
             let is_root_minion = i < root_minion_matched.len() && root_minion_matched[i];
+            let rm_kind = if i < root_minion_kind.len() {
+                root_minion_kind[i]
+            } else {
+                MINION_KIND_NONE
+            };
             match f {
                 FAM_MS => {
                     if meta.slot_id == SLOT_QUIVER {
@@ -1736,9 +1844,18 @@ impl LiveSurfaceValuator {
                 FAM_GOOD_RARITY => rarity += v,
                 FAM_CAST_SPEED => cast_speed += v,
                 FAM_ATK_SPEED => {
-                    if meta.slot_id == SLOT_RING && !is_root_minion && v > 0.0 && v <= 4.0 {
-                        // Newly rolled Minion Attack & Cast Speed on Ring (stored at 0.2x)
-                        minion_score += (v / 0.2) * 3.0;
+                    if meta.slot_id == SLOT_RING
+                        && (rm_kind == MINION_KIND_SPEED || (v > 0.0 && v <= 4.0))
+                    {
+                        // Minion Attack & Cast Speed on Ring (stored at 0.2x in CraftState)
+                        if rm_kind != MINION_KIND_SPEED {
+                            let real_spd = v / 0.2;
+                            minion_speed += real_spd;
+                            if !is_root_minion {
+                                minion_score += real_spd * 8.5;
+                                minion_mod_count = minion_mod_count.saturating_add(1);
+                            }
+                        }
                     } else {
                         atk_speed += v;
                     }
@@ -1746,12 +1863,13 @@ impl LiveSurfaceValuator {
                 FAM_ES_RECHARGE => es_recharge += v,
                 FAM_CRIT_CHANCE => {
                     if meta.slot_id == SLOT_RING {
-                        if v > 0.0 {
+                        if rm_kind != MINION_KIND_CRIT_CHANCE && v > 0.0 {
                             // Minion Crit Chance on Ring is stored at 0.2x in CraftState
                             let real_cc = v / 0.2;
                             minion_crit_chance += real_cc;
                             if !is_root_minion {
                                 minion_score += real_cc * 2.2;
+                                minion_mod_count = minion_mod_count.saturating_add(1);
                             }
                         }
                     } else {
@@ -1763,12 +1881,13 @@ impl LiveSurfaceValuator {
                 }
                 FAM_CRIT_MULTI => {
                     if meta.slot_id == SLOT_RING {
-                        if v > 0.0 {
+                        if rm_kind != MINION_KIND_CRIT_DAMAGE && v > 0.0 {
                             // Minion Crit Damage Bonus on Ring is stored at 0.2x in CraftState
                             let real_cd = v / 0.2;
                             minion_crit_damage += real_cd;
                             if !is_root_minion {
                                 minion_score += real_cd * 2.8;
+                                minion_mod_count = minion_mod_count.saturating_add(1);
                             }
                         }
                     } else {
@@ -1788,13 +1907,14 @@ impl LiveSurfaceValuator {
                 FAM_FLAT_ATK | FAM_FLAT_ELE => flat_atk_dmg += v,
                 FAM_BOW_PROJ_DMG => {
                     bow_proj_dmg += v;
-                    // On Ring, Amanamu / Omen of the Liege `Minions deal (15-25)% increased Damage
-                    // if you've Hit Recently` is stored in `FAM_BOW_PROJ_DMG` at `0.35x`.
-                    if meta.slot_id == SLOT_RING && v > 0.0 {
+                    // On Ring, Breach / Amanamu `Minions deal X% increased Damage` is stored in
+                    // `FAM_BOW_PROJ_DMG` at `0.35x`.
+                    if meta.slot_id == SLOT_RING && rm_kind != MINION_KIND_DMG && v > 0.0 {
                         let real_mdmg = v / 0.35;
                         minion_dmg += real_mdmg;
                         if !is_root_minion {
-                            minion_score += real_mdmg * 1.5;
+                            minion_score += real_mdmg * 2.4;
+                            minion_mod_count = minion_mod_count.saturating_add(1);
                         }
                     }
                 }
@@ -1884,6 +2004,31 @@ impl LiveSurfaceValuator {
         } else {
             meta.actual_quality.max(meta.quality)
         };
+        // Project cheap Skeletal Catalyst scaling (`Q20` standard, `Q40` Breach / +20% max quality,
+        // `Q60` Breach + +20% max quality) on un-catalyzed Minion Rings with >= 2 Minion mods so
+        // Q0 rings (e.g. Onslaught Eye 24/8/36/18 -> Q20 28/9/43/21) compare apples-to-apples against
+        // Q20/Q40 catalyzed Trade2 listings!
+        let minion_projected = meta.slot_id == SLOT_RING
+            && !meta.corrupted
+            && minion_mod_count >= 2
+            && eff_quality > meta.actual_quality;
+        if minion_projected {
+            let cur_q_mult = 1.0 + (meta.actual_quality as f64) * 0.01;
+            let eff_q_mult = 1.0 + (eff_quality as f64) * 0.01;
+            let m_ratio = (eff_q_mult / cur_q_mult).clamp(1.0, 1.60);
+            minion_dmg = (minion_dmg * m_ratio).floor();
+            minion_speed = (minion_speed * m_ratio).floor();
+            minion_crit_chance = (minion_crit_chance * m_ratio).floor();
+            minion_crit_damage = (minion_crit_damage * m_ratio).floor();
+            minion_life = (minion_life * m_ratio).floor();
+            minion_extra_score = (minion_extra_score * m_ratio).floor();
+            minion_score = minion_crit_chance * 2.2
+                + minion_crit_damage * 2.8
+                + minion_dmg * 2.4
+                + minion_speed * 8.5
+                + minion_life * 1.6
+                + minion_extra_score;
+        }
         if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
             && !meta.corrupted
             && eff_quality > meta.actual_quality.max(20)
@@ -1895,10 +2040,14 @@ impl LiveSurfaceValuator {
             max_life *= ratio;
             flat_es *= ratio;
             pct_max_es *= ratio;
-            minion_score *= ratio;
-            minion_crit_chance *= ratio;
-            minion_crit_damage *= ratio;
-            minion_dmg *= ratio;
+            if !minion_projected {
+                minion_score *= ratio;
+                minion_crit_chance *= ratio;
+                minion_crit_damage *= ratio;
+                minion_dmg *= ratio;
+                minion_speed *= ratio;
+                minion_life *= ratio;
+            }
             flat_atk_dmg *= ratio;
             chaos_res *= ratio;
             int_attr *= ratio;
@@ -2180,6 +2329,9 @@ impl LiveSurfaceValuator {
             minion_crit_chance,
             minion_crit_damage,
             minion_dmg,
+            minion_speed,
+            minion_life,
+            minion_mod_count,
             has_melee_splash,
             has_max_quality_20,
             eff_quality,
@@ -3488,23 +3640,44 @@ impl LiveSurfaceValuator {
             let d_chaos = (l.chaos_res - s.chaos_res) / 11.0;
             let d_ele = (l.ele_res - s.ele_res) / 38.0;
             let d_rar = (l.rarity - s.rarity) / 20.0;
+            let l_mcnt = l.minion_mod_count() as f64;
+            let s_mcnt = s.minion_mod_count as f64;
             let d_min = if target_is_minion {
-                (l.effective_minion_score() - s.minion_score) / 36.0
+                (l.effective_minion_score() - s.minion_score) / 34.0
             } else {
                 0.0
             };
-            let d_mcc = if target_is_minion && s.minion_crit_chance > 0.0 {
+            let d_mcc = if target_is_minion
+                && (s.minion_crit_chance > 0.0 || l.minion_crit_chance > 0.0)
+            {
                 (l.minion_crit_chance - s.minion_crit_chance) / 10.0
             } else {
                 0.0
             };
-            let d_mcd = if target_is_minion && s.minion_crit_damage > 0.0 {
-                (l.minion_crit_damage - s.minion_crit_damage) / 7.0
+            let d_mcd = if target_is_minion
+                && (s.minion_crit_damage > 0.0 || l.minion_crit_damage > 0.0)
+            {
+                (l.minion_crit_damage - s.minion_crit_damage) / 7.5
             } else {
                 0.0
             };
-            let d_mdmg = if target_is_minion && s.minion_dmg > 0.0 {
-                (l.minion_dmg - s.minion_dmg) / 12.0
+            let d_mdmg = if target_is_minion && (s.minion_dmg > 0.0 || l.minion_dmg > 0.0) {
+                (l.minion_dmg - s.minion_dmg) / 9.0
+            } else {
+                0.0
+            };
+            let d_mspd = if target_is_minion && (s.minion_speed > 0.0 || l.minion_speed > 0.0) {
+                (l.minion_speed - s.minion_speed) / 2.5
+            } else {
+                0.0
+            };
+            let d_mlife = if target_is_minion && (s.minion_life > 0.0 || l.minion_life > 0.0) {
+                (l.minion_life - s.minion_life) / 9.0
+            } else {
+                0.0
+            };
+            let d_mcnt = if target_is_minion && (s_mcnt >= 2.0 || l_mcnt >= 2.0) {
+                (l_mcnt - s_mcnt) / 0.75
             } else {
                 0.0
             };
@@ -3524,7 +3697,10 @@ impl LiveSurfaceValuator {
                 + 1.15 * d_min * d_min
                 + 1.25 * d_mcc * d_mcc
                 + 1.25 * d_mcd * d_mcd
-                + 0.85 * d_mdmg * d_mdmg
+                + 1.10 * d_mdmg * d_mdmg
+                + 1.45 * d_mspd * d_mspd
+                + 0.75 * d_mlife * d_mlife
+                + 1.30 * d_mcnt * d_mcnt
                 + 1.25 * d_rithva * d_rithva
                 + 0.90 * d_qual * d_qual;
             let w = (-0.5 * dist2).exp().max(1e-5) * p.age_weight;
@@ -3627,6 +3803,31 @@ impl LiveSurfaceValuator {
                 let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
                 if s.proj_es > max_proj + 70.0 || s.eff_res > max_res + 65.0 {
                     return None;
+                }
+                // 3-4 Minion-mod Breach Rings (Minion Damage + Minion Attack & Cast Speed +
+                // Minion Crit + Minion Life, e.g. `Onslaught Eye` at 30d-400d) MUST NOT collapse
+                // onto 1-2 mod Minion Crit rings when the surface lacks >= 3 matching 3+ Minion-mod
+                // Speed/Dmg comps — trigger clean OOD fallback instead of 5c!
+                let has_breach_speed_combo = s.minion_speed >= 6.0
+                    && s.minion_mod_count >= 3
+                    && (s.minion_dmg >= 18.0
+                        || s.minion_crit_chance >= 30.0
+                        || s.minion_crit_damage >= 20.0);
+                if has_breach_speed_combo {
+                    let matching_breach_comps = pts
+                        .iter()
+                        .filter(|p| {
+                            let l = &self.surface.listings[p.listing_idx];
+                            l.minion_speed >= 6.0
+                                && l.minion_mod_count() >= 3
+                                && (l.minion_dmg >= 16.0
+                                    || l.minion_crit_chance >= 28.0
+                                    || l.minion_crit_damage >= 18.0)
+                        })
+                        .count();
+                    if matching_breach_comps < 3 {
+                        return None;
+                    }
                 }
                 // Dual-T1 Minion Crit (`>= 35%` Crit Chance AND `>= 24%` Crit Damage Bonus)
                 // or Dual Minion Crit + Rarity/Minion Dmg rings (e.g. `Storm Loop`) MUST NOT
@@ -4648,6 +4849,21 @@ impl LiveSurfaceValuator {
                     let d_life = (l.max_life - s.max_life) / 45.0;
                     let d_flat_es = (l.flat_es - s.flat_es) / 28.0;
                     dist += 0.7 * (d_ch * d_ch + d_life * d_life + d_flat_es * d_flat_es);
+                    if s.minion_score >= 25.0 {
+                        let d_mcc = (l.minion_crit_chance - s.minion_crit_chance) / 10.0;
+                        let d_mcd = (l.minion_crit_damage - s.minion_crit_damage) / 7.5;
+                        let d_mdmg = (l.minion_dmg - s.minion_dmg) / 9.0;
+                        let d_mspd = (l.minion_speed - s.minion_speed) / 2.5;
+                        let d_mlife = (l.minion_life - s.minion_life) / 9.0;
+                        let d_mcnt =
+                            (l.minion_mod_count() as f64 - s.minion_mod_count as f64) / 0.75;
+                        dist += 1.25 * d_mcc * d_mcc
+                            + 1.25 * d_mcd * d_mcd
+                            + 1.10 * d_mdmg * d_mdmg
+                            + 1.45 * d_mspd * d_mspd
+                            + 0.75 * d_mlife * d_mlife
+                            + 1.30 * d_mcnt * d_mcnt;
+                    }
                 } else if self.is_str_gloves() {
                     let d_as = (l.atk_speed - s.atk_speed) / 6.0;
                     dist += 0.90 * d_as * d_as;
@@ -4666,9 +4882,17 @@ impl LiveSurfaceValuator {
                 .then_with(|| a.1.price_div.total_cmp(&b.1.price_div))
         });
 
+        let best_dist = scored.first().map(|(d, _)| *d).unwrap_or(0.0);
+        let dist_cap = best_dist + 6.0;
+        let close_cnt = scored.iter().take_while(|(d, _)| *d <= dist_cap).count();
+        let take_n = if close_cnt >= limit {
+            close_cnt.min(limit * 2)
+        } else {
+            limit
+        };
         let mut picked: Vec<&SurfaceListing> = scored
             .into_iter()
-            .take(limit * 2)
+            .take(take_n)
             .map(|(_, l)| l)
             .collect();
         picked.sort_by(|a, b| a.price_div.total_cmp(&b.price_div));

@@ -1777,6 +1777,8 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
             || low.contains("to maximum life")
             || low.contains("increased physical damage")
             || low.contains("minions have")
+            || low.contains("minions deal")
+            || low.contains("increased minion damage")
             || low.contains("increased rarity of items"))
             && !low.contains("recharge")
         {
@@ -4093,6 +4095,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let mut root_mod_fam_hashes = [(0u64, 0u64); 6];
     let mut root_mod_minion_scores = [(0u64, 0.0f32); 6];
+    let mut root_mod_minion_stats = [(MINION_KIND_NONE, 0.0f32); 6];
     let mut has_melee_splash = false;
     let mut flask_util_score = 0.0f32;
     for (idx, (&p_tok, m)) in packed.iter().zip(it.mods.iter().take(kept)).enumerate().take(6) {
@@ -4105,10 +4108,12 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         if ml.contains("melee splash") {
             has_melee_splash = true;
             root_mod_minion_scores[idx] = (p_tok, 55.0);
+            root_mod_minion_stats[idx] = (MINION_KIND_OTHER, 1.0);
         } else {
             let mscore = compute_mod_minion_score(&ml, mv);
             if mscore > 0.0 {
                 root_mod_minion_scores[idx] = (p_tok, mscore);
+                root_mod_minion_stats[idx] = (classify_mod_minion_kind(&ml), mv);
             }
         }
         if slot_id == SLOT_BELT {
@@ -4303,10 +4308,48 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         },
         root_mod_fam_hashes,
         root_mod_minion_scores,
+        root_mod_minion_stats,
         has_melee_splash,
         flask_util_score,
     };
     (state, meta)
+}
+
+/// Classify a lowercased modifier line into its `MINION_KIND_*` bucket for exact unscaled
+/// root-stat preservation on [`ItemMeta::root_mod_minion_stats`].
+pub fn classify_mod_minion_kind(low: &str) -> u8 {
+    if low.contains("melee splash") {
+        return MINION_KIND_OTHER;
+    }
+    if low.contains("minions have ") {
+        if low.contains("critical hit chance") || low.contains("critical strike chance") {
+            return MINION_KIND_CRIT_CHANCE;
+        }
+        if low.contains("critical damage bonus") || low.contains("critical strike multiplier") {
+            return MINION_KIND_CRIT_DAMAGE;
+        }
+        if low.contains("attack and cast speed") {
+            return MINION_KIND_SPEED;
+        }
+        if low.contains("maximum life") {
+            return MINION_KIND_LIFE;
+        }
+        if low.contains("to all elemental resistances") {
+            return MINION_KIND_ALL_RES;
+        }
+        if low.contains("area of effect") {
+            return MINION_KIND_OTHER;
+        }
+    }
+    if (low.contains("minions deal") && low.contains("increased damage"))
+        || low.contains("increased minion damage")
+    {
+        return MINION_KIND_DMG;
+    }
+    if low.contains("offering skills have ") && low.contains("duration") {
+        return MINION_KIND_OTHER;
+    }
+    MINION_KIND_NONE
 }
 
 /// Unscaled Minion modifier score for Belt / Ring / Amulet LiveSurface stratification & valuation.
@@ -4335,14 +4378,16 @@ pub fn compute_mod_minion_score(low: &str, v: f32) -> f32 {
             return v * 1.8;
         }
         if low.contains("attack and cast speed") {
-            return v * 3.0;
+            return v * 8.5;
         }
     }
     if low.contains("offering skills have ") && low.contains("duration") {
         return v * 0.9;
     }
-    if low.contains("minions deal") && low.contains("increased damage") {
-        return v * 1.5;
+    if (low.contains("minions deal") && low.contains("increased damage"))
+        || low.contains("increased minion damage")
+    {
+        return v * 2.4;
     }
     0.0
 }

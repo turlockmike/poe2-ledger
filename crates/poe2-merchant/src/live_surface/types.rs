@@ -121,6 +121,12 @@ pub struct SurfaceListing {
     /// Parsed `Minions deal X% increased Damage` / `X% increased Minion Damage`.
     #[serde(default)]
     pub minion_dmg: f64,
+    /// Parsed `Minions have X% increased Attack and Cast Speed` (Ring/Amulet/Jewel Minion differentiation).
+    #[serde(default)]
+    pub minion_speed: f64,
+    /// Parsed `Minions have X% increased maximum Life` (Ring/Belt/Amulet Minion differentiation).
+    #[serde(default)]
+    pub minion_life: f64,
     /// Parsed flat Maximum Life (explicit + implicit) for Rings, Belts, and STR Gloves.
     #[serde(default)]
     pub max_life: f64,
@@ -210,6 +216,52 @@ impl SurfaceListing {
             .unwrap_or(0.0)
     }
 
+    /// Effective `Minions have X% increased Attack and Cast Speed`, falling back to `key_stats` on legacy caches.
+    #[inline]
+    pub fn effective_minion_speed(&self) -> f64 {
+        if self.minion_speed > 0.0 {
+            return self.minion_speed;
+        }
+        extract_key_stats_minion_num(&self.key_stats, "minions have ", "attack and cast speed")
+            .unwrap_or(0.0)
+    }
+
+    /// Effective `Minions have X% increased maximum Life`, falling back to `key_stats` on legacy caches.
+    #[inline]
+    pub fn effective_minion_life(&self) -> f64 {
+        if self.minion_life > 0.0 {
+            return self.minion_life;
+        }
+        extract_key_stats_minion_num(&self.key_stats, "minions have ", "maximum life")
+            .unwrap_or(0.0)
+    }
+
+    /// Count of distinct Minion modifier lines on this Ring/Belt/Amulet listing (`0..=6`).
+    #[inline]
+    pub fn minion_mod_count(&self) -> u8 {
+        let mut cnt = 0u8;
+        if self.effective_minion_dmg() > 0.0 {
+            cnt += 1;
+        }
+        if self.effective_minion_speed() > 0.0 {
+            cnt += 1;
+        }
+        if self.effective_minion_crit_chance() > 0.0 {
+            cnt += 1;
+        }
+        if self.effective_minion_crit_damage() > 0.0 {
+            cnt += 1;
+        }
+        if self.effective_minion_life() > 0.0 {
+            cnt += 1;
+        }
+        let low = self.key_stats.to_ascii_lowercase();
+        if low.contains("minions have +") && low.contains("all elemental res") {
+            cnt += 1;
+        }
+        cnt
+    }
+
     /// True if this Crossbow listing carries a high-impact Grenade modifier
     /// (Grenade Cooldown Use, Double-Grenade detonation chance, or Grenade Damage),
     /// or came from a Desecrated / Grenade Crossbow surface query.
@@ -252,6 +304,11 @@ impl SurfaceListing {
         self.minion_skills > 0
             || self.minion_score >= 25.0
             || self.more_spell_dmg >= 30.0
+            || self.minion_speed > 0.0
+            || self.minion_life > 0.0
+            || self.minion_dmg > 0.0
+            || self.minion_crit_chance > 0.0
+            || self.minion_crit_damage > 0.0
             || self.quality_is_minion
             || self.source_query.starts_with("rg_minion_")
             || low.contains("minion")

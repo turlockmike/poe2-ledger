@@ -7574,3 +7574,316 @@ fn unified_search_sliding_windows_min_spacing_429_persistence_and_multi_rule_fal
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ring_minion_onslaught_eye_q20_projection_4mod_breach_surface_and_hate_grasp_isolation() {
+    // 1. Verify `ring_query_specs` includes the high-end 3-4 Minion-mod Breach query (<= 4 filters)
+    let specs = ring_query_specs();
+    let dmg_spd_crit = specs
+        .iter()
+        .find(|s| s.tag == "rg_minion_dmg_spd_crit")
+        .expect("ring_query_specs must include rg_minion_dmg_spd_crit");
+    let stat_count: usize = dmg_spd_crit.body["query"]["stats"]
+        .as_array()
+        .map(|gs| gs.iter().map(|g| g["filters"].as_array().map_or(0, Vec::len)).sum())
+        .unwrap_or(0);
+    assert!(
+        stat_count <= 4,
+        "rg_minion_dmg_spd_crit must stay <= 4 unauth stat filters, got {stat_count}"
+    );
+    let body_str = dmg_spd_crit.body.to_string();
+    assert!(body_str.contains(STAT_MINION_DMG_EXP));
+    assert!(body_str.contains(STAT_MINION_SPEED_EXP));
+    assert!(body_str.contains(STAT_MINION_CRIT_CHANCE_EXP));
+    assert_eq!(
+        dmg_spd_crit.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+        "nonunique"
+    );
+    assert_eq!(
+        dmg_spd_crit.body["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
+        "false"
+    );
+
+    // 2. Verify Trade2 parser extracts `minion_speed` and `minion_life` + legacy serde compatibility
+    let mk_4mod_comp = |id: &str, dmg: u32, spd: u32, cc: u32, life: u32, q: u32, price: f64| {
+        let j = serde_json::json!({
+            "id": id,
+            "item": {
+                "name": format!("Breach Minion {id}"),
+                "baseType": "Gold Ring",
+                "ilvl": 80,
+                "corrupted": false,
+                "properties": [
+                    { "name": "Quality (Minion Modifiers)", "values": [[format!("+{q}%"), 1]] }
+                ],
+                "implicitMods": ["12% increased Rarity of Items found"],
+                "explicitMods": [
+                    format!("Minions deal {dmg}% increased Damage"),
+                    format!("Minions have {life}% increased maximum Life"),
+                    format!("Minions have {spd}% increased Attack and Cast Speed"),
+                    format!("Minions have {cc}% increased Critical Hit Chance"),
+                    "+14% to Lightning and Chaos Resistances"
+                ]
+            },
+            "listing": {
+                "indexed": "2026-12-24T05:00:00Z",
+                "price": { "amount": price, "currency": "divine" }
+            }
+        });
+        parse_trade2_surface_entry(&j, 26.0, 250.0, "rg_minion_dmg_spd_crit")
+            .expect("parse 4-mod Breach Minion Ring comp")
+    };
+
+    let sample_comp = mk_4mod_comp("m4_chk", 28, 9, 43, 21, 20, 45.0);
+    assert_eq!(sample_comp.minion_dmg, 28.0);
+    assert_eq!(sample_comp.minion_speed, 9.0);
+    assert_eq!(sample_comp.minion_crit_chance, 43.0);
+    assert_eq!(sample_comp.minion_life, 21.0);
+    assert_eq!(sample_comp.minion_mod_count(), 4);
+    assert!(sample_comp.has_minion_ring_mod());
+
+    // Backwards compatibility: legacy JSON missing `minion_speed` / `minion_life` deserializes cleanly
+    let legacy_json = serde_json::json!({
+        "id": "legacy_m",
+        "name": "Legacy Minion Ring",
+        "base_type": "Gold Ring",
+        "ilvl": 80,
+        "sockets": 0,
+        "ms": 0,
+        "has_horror": false,
+        "has_cbf": false,
+        "has_chill_imm": false,
+        "has_cb_imm": false,
+        "listed_es": 0.0,
+        "proj_es": 180.0,
+        "ele_res": 14.0,
+        "chaos_res": 14.0,
+        "int_attr": 0.0,
+        "rarity": 12.0,
+        "eff_res_score": 210.0,
+        "fractured": false,
+        "crafted": false,
+        "desecrated": false,
+        "corrupted": false,
+        "price_amount": 40.0,
+        "price_currency": "divine",
+        "price_div": 40.0,
+        "price_label": "40d",
+        "indexed_utc": "2026-12-24T05:00:00Z",
+        "key_stats": "i80 · Minions deal 28% increased Damage · Minions have 9% increased Attack and Cast Speed · Minions have 43% increased Critical Hit Chance · Minions have 21% increased maximum Life"
+    });
+    let legacy: SurfaceListing =
+        serde_json::from_value(legacy_json).expect("legacy SurfaceListing JSON must deserialize");
+    assert_eq!(legacy.minion_speed, 0.0);
+    assert_eq!(legacy.minion_life, 0.0);
+    assert_eq!(legacy.effective_minion_speed(), 9.0);
+    assert_eq!(legacy.effective_minion_life(), 21.0);
+    assert_eq!(legacy.minion_mod_count(), 4);
+
+    // 3. Parse `Onslaught Eye` (Q0 Gold Ring i80) and verify Q20 Skeletal Catalyst projection:
+    //    24% mDmg -> 28%, 8% mSpd -> 9%, 36% mCC -> 43%, 18% mLife -> 21%
+    let pdb = poe2_craft_solver::Poe2Db::load_from_str(
+        r#"{
+          "Ring": {
+            "prefix": [
+              {
+                "family": "ColdDamagePercentage",
+                "tags": ["damage", "elemental", "cold"],
+                "tiers": [
+                  {"ilvl": 75, "weight": 800, "str": "(31-36)% increased Cold Damage"}
+                ]
+              },
+              {
+                "family": "IncreasedMana",
+                "tags": ["mana"],
+                "tiers": [
+                  {"ilvl": 44, "weight": 1000, "str": "+(60-80) to maximum Mana"}
+                ]
+              }
+            ],
+            "suffix": [
+              {
+                "family": "LightningAndChaosResistance",
+                "tags": ["elemental", "lightning", "chaos", "resistance"],
+                "tiers": [
+                  {"ilvl": 65, "weight": 500, "str": "+(12-15)% to Lightning and Chaos Resistances"}
+                ]
+              }
+            ]
+          }
+        }"#,
+    )
+    .expect("valid synthetic Ring poe2db");
+
+    let onslaught_eye_txt = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Onslaught Eye\n",
+        "Gold Ring\n",
+        "--------\n",
+        "Item Level: 80\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "12(6-15)% increased Rarity of Items found\n",
+        "--------\n",
+        "{ Prefix Modifier \"of Breach\" (Tier: 3) }\n",
+        "Minions deal 24(22-24)% increased Damage\n",
+        "{ Prefix Modifier \"of Vitality\" (Tier: 4) }\n",
+        "Minions have 18(15-18)% increased maximum Life\n",
+        "{ Fractured Prefix Modifier \"Glaciated\" (Tier: 1) }\n",
+        "35(31-36)% increased Cold Damage (fractured)\n",
+        "{ Suffix Modifier \"of Celerity\" (Tier: 2) }\n",
+        "Minions have 8(7-8)% increased Attack and Cast Speed\n",
+        "{ Suffix Modifier \"of Precision\" (Tier: 3) }\n",
+        "Minions have 36(29-36)% increased Critical Hit Chance\n",
+        "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) }\n",
+        "+14(12-15)% to Lightning and Chaos Resistances\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let parsed_oe = poe2_craft_solver::parse_poe2_item(onslaught_eye_txt, &pdb)
+        .expect("parse Onslaught Eye");
+    let (st_oe, meta_oe) = poe2_craft_solver::state_from_parsed(&parsed_oe);
+    assert_eq!(meta_oe.actual_quality, 0, "Onslaught Eye is un-catalyzed Q0");
+
+    let stats_oe = LiveSurfaceValuator::extract_state_stats(&st_oe, &meta_oe);
+    assert_eq!(stats_oe.minion_mod_count, 4);
+    assert_eq!(stats_oe.minion_dmg, 28.0, "Q0 24% * 1.20 floored -> 28%");
+    assert_eq!(stats_oe.minion_speed, 9.0, "Q0 8% * 1.20 floored -> 9%");
+    assert_eq!(stats_oe.minion_crit_chance, 43.0, "Q0 36% * 1.20 floored -> 43%");
+    assert_eq!(stats_oe.minion_life, 21.0, "Q0 18% * 1.20 floored -> 21%");
+    assert!(
+        stats_oe.minion_score >= 260.0,
+        "4-Minion Q20 projected minion_score must exceed 260, got {:.1}",
+        stats_oe.minion_score
+    );
+
+    // 4. Build synthetic Ring surface with:
+    //    - 5c (0.19d) generic Gold Rings
+    //    - 3.5d..6.0d 2-mod Dual Minion Crit rings (`Hate Grasp` comps)
+    //    - 30d..80d Q20 4-Minion-mod Breach Ring comps (`Onslaught Eye` comps)
+    let mut base_listings: Vec<SurfaceListing> = Vec::new();
+    for i in 0..6 {
+        base_listings.push(SurfaceListing {
+            id: format!("gen_{i}"),
+            name: format!("Generic Gold {i}"),
+            base_type: "Gold Ring".into(),
+            ilvl: 80,
+            rarity: 12.0,
+            ele_res: 35.0,
+            chaos_res: 14.0,
+            proj_es: 30.0,
+            eff_res_score: 80.0,
+            price_amount: 5.0,
+            price_currency: "chaos".into(),
+            price_div: 0.19,
+            price_label: "5c".into(),
+            indexed_utc: "2026-12-24T05:00:00Z".into(),
+            source_query: "rg_gold_rarity_chaos".into(),
+            key_stats: "i80 · +14% to Lightning and Chaos Resistances · 12% Rarity".into(),
+            ..Default::default()
+        });
+    }
+    let mk_dual_crit_comp = |id: &str, cc: u32, cd: u32, price: f64| {
+        let j = serde_json::json!({
+            "id": id,
+            "item": {
+                "name": format!("Dual Crit {id}"),
+                "baseType": "Ruby Ring",
+                "ilvl": 80,
+                "corrupted": false,
+                "properties": [
+                    { "name": "Quality (Minion Modifiers)", "values": [["+20%", 1]] }
+                ],
+                "explicitMods": [
+                    "+65 to maximum Mana",
+                    "Adds 1 to 10 Lightning damage to Attacks",
+                    format!("Minions have {cc}% increased Critical Hit Chance"),
+                    format!("Minions have {cd}% increased Critical Damage Bonus"),
+                    "+10 to Dexterity"
+                ]
+            },
+            "listing": {
+                "indexed": "2026-12-24T05:00:00Z",
+                "price": { "amount": price, "currency": "divine" }
+            }
+        });
+        parse_trade2_surface_entry(&j, 26.0, 250.0, "rg_minion_t1_crit")
+            .expect("parse dual crit comp")
+    };
+    base_listings.push(mk_dual_crit_comp("dc1", 46, 30, 3.5));
+    base_listings.push(mk_dual_crit_comp("dc2", 48, 32, 4.2));
+    base_listings.push(mk_dual_crit_comp("dc3", 50, 33, 5.0));
+    base_listings.push(mk_dual_crit_comp("dc4", 52, 34, 6.0));
+
+    // Without 3-4 Minion-mod Speed+Dmg comps, Onslaught Eye MUST return None (clean OOD fallback, NEVER 0.19d or 4d!)
+    let val_no_4mod = LiveSurfaceValuator::from_listings("Ring", base_listings.clone());
+    assert!(
+        val_no_4mod.eval_state_checked(&st_oe, &meta_oe).is_none(),
+        "Onslaught Eye must OOD-fallback when Ring surface lacks >= 3 high-end Minion Speed+Dmg comps"
+    );
+
+    // Add 30d..80d 4-Minion-mod comps (Q20 catalyzed)
+    let mut full_listings = base_listings;
+    full_listings.push(mk_4mod_comp("m4_1", 26, 8, 40, 19, 20, 30.0));
+    full_listings.push(mk_4mod_comp("m4_2", 28, 9, 43, 21, 20, 45.0));
+    full_listings.push(mk_4mod_comp("m4_3", 30, 10, 45, 22, 20, 62.0));
+    full_listings.push(mk_4mod_comp("m4_4", 31, 10, 48, 24, 20, 80.0));
+
+    let val_full = LiveSurfaceValuator::from_listings("Ring", full_listings);
+    let (oe_fast, oe_fair) = val_full
+        .eval_state_checked(&st_oe, &meta_oe)
+        .expect("Onslaught Eye must anchor cleanly on populated 4-Minion Ring surface");
+    assert!(
+        (25.0..=90.0).contains(&oe_fair) && oe_fast >= 25.0,
+        "Onslaught Eye (4-Minion-mod Q0 -> Q20 28/9/43/21) must price in 25d-90d band (NEVER 0.19d!), got fast={oe_fast:.2}d fair={oe_fair:.2}d"
+    );
+    let oe_comps = val_full.matching_comps(&st_oe, &meta_oe, 4);
+    assert!(
+        !oe_comps.is_empty() && oe_comps.iter().all(|c| c.price_div >= 25.0),
+        "Onslaught Eye matching_comps must surface the 30d-80d 4-Minion comps, got {:?}",
+        oe_comps
+            .iter()
+            .map(|c| (&c.id, c.price_div))
+            .collect::<Vec<_>>()
+    );
+
+    // 5. Verify `Hate Grasp` (2-mod Dual Minion Crit ONLY, dead prefixes) does NOT get overvalued!
+    let hate_grasp_txt = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Hate Grasp\n",
+        "Ruby Ring\n",
+        "--------\n",
+        "Item Level: 80\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "+25(20-30)% to Fire Resistance\n",
+        "--------\n",
+        "{ Prefix Modifier \"Beryl\" (Tier: 6) }\n",
+        "+68(60-80) to maximum Mana\n",
+        "{ Prefix Modifier \"Buzzing\" (Tier: 7) }\n",
+        "Adds 1 to 10 Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Precision\" (Tier: 2) }\n",
+        "Minions have 41(37-44)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of Ruin\" (Tier: 2) }\n",
+        "Minions have 27(26-30)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of the Mongoose\" (Tier: 6) }\n",
+        "+10 to Dexterity\n",
+    );
+    let parsed_hg = poe2_craft_solver::parse_poe2_item(hate_grasp_txt, &pdb)
+        .expect("parse Hate Grasp");
+    let (st_hg, meta_hg) = poe2_craft_solver::state_from_parsed(&parsed_hg);
+    let stats_hg = LiveSurfaceValuator::extract_state_stats(&st_hg, &meta_hg);
+    assert_eq!(stats_hg.minion_mod_count, 2);
+    assert_eq!(stats_hg.minion_speed, 0.0);
+    assert_eq!(stats_hg.minion_dmg, 0.0);
+    assert_eq!(stats_hg.minion_life, 0.0);
+    let (hg_fast, hg_fair) = val_full
+        .eval_state_checked(&st_hg, &meta_hg)
+        .expect("Hate Grasp must anchor on 2-mod Dual Crit comps");
+    assert!(
+        (3.0..=8.0).contains(&hg_fair) && hg_fast <= 8.0,
+        "Hate Grasp (dual Minion Crit only, dead prefixes) must stay in 3d-8d band and NOT get inflated by 4-Minion comps, got fast={hg_fast:.2}d fair={hg_fair:.2}d"
+    );
+}

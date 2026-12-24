@@ -3779,8 +3779,14 @@ pub(crate) fn eval_feature_hash_and_vec(
             let r_side = mod_side(rtok);
             let r_fam = mod_fam(rtok);
             let r_val = mod_val(rtok);
+            let is_dead_fam = r_fam == FAM_DEAD_P || r_fam == FAM_DEAD_S;
             if st.mods[..st_len].iter().any(|&m| {
-                m == rtok || (mod_side(m) == r_side && mod_fam(m) == r_fam && mod_val(m) == r_val)
+                m == rtok
+                    || (mod_side(m) == r_side
+                        && mod_fam(m) == r_fam
+                        && mod_val(m) == r_val
+                        && (!is_dead_fam
+                            || (mod_tier(m) == mod_tier(rtok) && mod_ilvl(m) == mod_ilvl(rtok))))
             }) {
                 root_min_mask |= 1u64 << (ri & 63);
             }
