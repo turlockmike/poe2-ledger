@@ -1371,10 +1371,15 @@ fn regression_jewellery_belt_no_false_horror_and_ood_anti_vendor_guard() {
                 rep.warnings
             );
             assert!(
+                !rep.warnings.iter().any(|w| w.contains("Omen of Whittling")),
+                "Anarchy Lock must not emit noisy Omen of Whittling warning: {:?}",
+                rep.warnings
+            );
+            assert!(
                 rep.warnings
                     .iter()
-                    .any(|w| w.contains("Crafted/Essence mod is ilvl 1")),
-                "Anarchy Lock should emit accurate Crafted/Essence ilvl 1 warning: {:?}",
+                    .any(|w| w.contains("Crafted/Essence mod cap active")),
+                "Anarchy Lock should emit accurate 1/1 Crafted/Essence mod cap warning: {:?}",
                 rep.warnings
             );
             let p_minion = rep

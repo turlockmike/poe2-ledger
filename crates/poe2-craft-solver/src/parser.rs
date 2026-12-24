@@ -5659,28 +5659,7 @@ pub fn build_item_warnings_with_val(
     if cat == CAT_JEWEL {
         warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark & Preserved Cranium Desecration ARE legal; Bloodvials & Fracturing Orbs are NOT legal.".into());
     }
-    let has_ilvl1_horror = (0..(root.len as usize)).any(|i| {
-        let m = root.mods[i];
-        mod_fam(m) == FAM_HORROR && mod_ilvl(m) <= 1 && (mod_flags(m) & FLG_FRAC) == 0
-    });
-    let has_ilvl1_crafted_other = !has_ilvl1_horror
-        && (0..(root.len as usize)).any(|i| {
-            let m = root.mods[i];
-            (mod_flags(m) & FLG_CRAFTED) != 0
-                && (mod_flags(m) & FLG_FRAC) == 0
-                && mod_ilvl(m) <= 1
-        });
-    if has_ilvl1_horror {
-        warnings.push(
-            "Essence of Horror is ilvl 1 — DO NOT Omen of Whittling (it will delete Horror!)."
-                .into(),
-        );
-    } else if has_ilvl1_crafted_other {
-        warnings.push(
-            "Crafted/Essence mod is ilvl 1 — DO NOT Omen of Whittling (it will delete the crafted mod!)."
-                .into(),
-        );
-    } else if crafted_at_cap {
+    if crafted_at_cap {
         warnings.push(format!(
             "{crafted_cnt}/{crafted_cap} Crafted/Essence mod cap active — remove an existing Crafted mod before applying another Essence."
         ));

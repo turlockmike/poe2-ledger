@@ -4075,8 +4075,6 @@ fn build_craft_solver_hud_card_with_meta(
 
     let warning_short = if let Some(ref reason) = lock_reason {
         Some(format!("{reason} · LOCKED"))
-    } else if report.warnings.iter().any(|w| w.contains("DO NOT Omen of Whittling")) {
-        Some("DO NOT Whittle (Horror i1)".to_string())
     } else {
         report
             .warnings
