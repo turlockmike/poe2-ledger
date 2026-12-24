@@ -2,9 +2,10 @@
 //! 12×12 / 24×24 grid coordinate helpers, filtering/summaries, and mtime-cached [`MerchantCache`].
 
 use crate::craft_stash::CraftStashConfig;
-use crate::live_comps::{
-    format_price_label, load_trade2_rate_limit, parse_rate_limit_headers, record_rate_limit_pace,
-    url_encode_segment,
+use crate::live_comps::{format_price_label, url_encode_segment};
+use crate::live_surface::rate_limit::{
+    FETCH_MIN_PACE_MS, record_response_headers, wait_for_fetch_rate_limit_with_max,
+    wait_for_search_rate_limit_with_max,
 };
 use crate::paths::{
     craft_stash_config_path, league_dir_under, reprice_done_path, reprice_sheet_path,
@@ -19,7 +20,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Standard PoE2 stash / merchant tab dimension (12×12).
 pub const DEFAULT_GRID_DIM: u32 = 12;
@@ -1163,7 +1164,7 @@ pub fn format_listable_price(div_val: f64, chaos_per_div: f64) -> String {
 
 const TRADE2_BASE_URL: &str = "https://www.pathofexile.com";
 const MERCHANT_SYNC_UA: &str = "poe2-crafting-bench/2.0 (merchant-tabs)";
-const MAX_TRADE2_COOLDOWN_WAIT_MS: u64 = 15_000;
+const MAX_TRADE2_COOLDOWN_WAIT_MS: u64 = 45_000;
 
 /// Minimal live listing extracted from a GGG Trade2 `/api/trade2/fetch` result entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -1455,30 +1456,6 @@ fn compute_listing_age_hours(indexed_utc: &str, now: DateTime<Utc>) -> f64 {
     ((secs / 3600.0) * 10.0).round() / 10.0
 }
 
-fn now_epoch_millis_sheet() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
-        .unwrap_or(0)
-}
-
-fn wait_for_cross_process_rate_limit(rl_path: &Path) -> Result<()> {
-    let rl = load_trade2_rate_limit(rl_path);
-    let now_ms = now_epoch_millis_sheet();
-    if rl.retry_after_epoch_ms > now_ms {
-        let rem_ms = rl.retry_after_epoch_ms - now_ms;
-        if rem_ms > MAX_TRADE2_COOLDOWN_WAIT_MS {
-            let rem_s = rem_ms.div_ceil(1000);
-            bail!("Trade2 rate-limit cooldown active ({rem_s}s remaining)");
-        }
-        std::thread::sleep(Duration::from_millis(rem_ms));
-    } else if rl.next_allowed_epoch_ms > now_ms {
-        let wait_ms = (rl.next_allowed_epoch_ms - now_ms).min(MAX_TRADE2_COOLDOWN_WAIT_MS);
-        std::thread::sleep(Duration::from_millis(wait_ms));
-    }
-    Ok(())
-}
-
 fn build_securable_search_payload(
     account: &str,
     currency_band: Option<(&str, u32)>,
@@ -1512,7 +1489,7 @@ fn trade2_post_search(
     url: &str,
     body: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    wait_for_cross_process_rate_limit(rl_path)?;
+    let _ = wait_for_search_rate_limit_with_max(rl_path, MAX_TRADE2_COOLDOWN_WAIT_MS)?;
     let mut resp = agent
         .post(url)
         .header("User-Agent", MERCHANT_SYNC_UA)
@@ -1520,10 +1497,9 @@ fn trade2_post_search(
         .send_json(body)
         .context("Trade2 merchant search request failed")?;
     let status = resp.status().as_u16();
-    let (retry_after, pace_ms) = parse_rate_limit_headers(resp.headers());
-    record_rate_limit_pace(rl_path, pace_ms.max(1500), retry_after);
+    let (retry_after, _pace_ms) = record_response_headers(rl_path, resp.headers(), status == 429);
     if status == 429 {
-        let ra = retry_after.unwrap_or(10);
+        let ra = retry_after.unwrap_or(60);
         bail!("Trade2 search rate limited (429), retry after {ra}s");
     }
     if !(200..300).contains(&status) {
@@ -1539,7 +1515,8 @@ fn trade2_get_fetch(
     rl_path: &Path,
     url: &str,
 ) -> Result<serde_json::Value> {
-    wait_for_cross_process_rate_limit(rl_path)?;
+    let _ =
+        wait_for_fetch_rate_limit_with_max(rl_path, FETCH_MIN_PACE_MS, MAX_TRADE2_COOLDOWN_WAIT_MS)?;
     let mut resp = agent
         .get(url)
         .header("User-Agent", MERCHANT_SYNC_UA)
@@ -1547,10 +1524,9 @@ fn trade2_get_fetch(
         .call()
         .context("Trade2 merchant fetch request failed")?;
     let status = resp.status().as_u16();
-    let (retry_after, pace_ms) = parse_rate_limit_headers(resp.headers());
-    record_rate_limit_pace(rl_path, pace_ms.max(1200), retry_after);
+    let (retry_after, _pace_ms) = record_response_headers(rl_path, resp.headers(), status == 429);
     if status == 429 {
-        let ra = retry_after.unwrap_or(10);
+        let ra = retry_after.unwrap_or(60);
         bail!("Trade2 fetch rate limited (429), retry after {ra}s");
     }
     if !(200..300).contains(&status) {

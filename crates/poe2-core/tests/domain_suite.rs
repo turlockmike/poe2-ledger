@@ -1653,3 +1653,180 @@ fn biome_catalog_loads_poe2_1_0_maps_and_applies_bridges_and_mastered_domain() {
         vec!["Mountain".to_string(), "Water".to_string()]
     );
 }
+
+#[test]
+fn trade_client_instances_share_cross_process_rate_limit_and_429_cooldown() {
+    use poe2_core::market::TradeClient;
+    use poe2_core::state::league_state_dir;
+    use std::time::{Duration, Instant};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "poe2_trade_client_shared_rl_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("create temp dir");
+
+    let league = "Conquerors of Wraeclast";
+    let expected_rl = poe2_merchant::trade2_rate_limit_path(&league_state_dir(&tmp, league));
+
+    // Two independent TradeClient instances (simulating reprice.rs and craft_stash.rs)
+    let client_reprice = TradeClient::with_state_dir(&tmp);
+    let client_craft_stash = TradeClient::with_state_dir(&tmp);
+    assert_eq!(client_reprice.rate_limit_path_for_league(league), expected_rl);
+    assert_eq!(
+        client_craft_stash.rate_limit_path_for_league(league),
+        expected_rl
+    );
+
+    // Simulate a 429 Retry-After: 600 persisted from ANY worker/process
+    let mut hmap = ureq::http::HeaderMap::new();
+    hmap.insert("retry-after", "600".parse().unwrap());
+    hmap.insert("x-rate-limit-rules", "ip,account".parse().unwrap());
+    hmap.insert("x-rate-limit-ip", "5:10:60,15:60:120,60:300:600".parse().unwrap());
+    hmap.insert(
+        "x-rate-limit-ip-state",
+        "5:10:600,15:60:600,60:300:600".parse().unwrap(),
+    );
+    let (ra, _) = poe2_merchant::record_response_headers(&expected_rl, &hmap, true);
+    assert_eq!(ra, Some(600));
+
+    // Both independent TradeClient instances immediately observe >= 603s cooldown
+    assert!(
+        client_reprice.remaining_cooldown_secs(league) >= 603,
+        "reprice client must observe shared 429 cooldown with +5s margin"
+    );
+    assert!(
+        client_craft_stash.remaining_cooldown_secs(league) >= 603,
+        "craft_stash client must observe shared 429 cooldown with +5s margin"
+    );
+
+    // Every Trade2 entrypoint fails fast immediately WITHOUT issuing HTTP requests!
+    let t0 = Instant::now();
+    let buyout_err = client_craft_stash
+        .fetch_account_buyout_stash(league, "TestExile#1234", "wisdom", &[997, 998, 999])
+        .expect_err("Wisdom buyout scan must abort immediately during shared 429 cooldown");
+    assert!(
+        buyout_err.to_string().contains("429 cooldown"),
+        "unexpected buyout err: {buyout_err}"
+    );
+
+    let merchant_err = client_reprice
+        .fetch_account_merchant_stash(league, "TestExile#1234", Some("wisdom"))
+        .expect_err("Merchant stash scan must abort immediately during shared 429 cooldown");
+    assert!(
+        merchant_err.to_string().contains("429 cooldown"),
+        "unexpected merchant err: {merchant_err}"
+    );
+
+    // Separate client pinned directly to `expected_rl` sees identical shared state
+    let client_direct = TradeClient::with_rate_limit_path(&expected_rl);
+    assert!(client_direct.remaining_cooldown_secs(league) >= 603);
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "shared 429 rejection must be immediate (zero network), took {:?}",
+        t0.elapsed()
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() {
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs_files(&p, out);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    fn strip_comments_and_tests(src: &str) -> String {
+        let prod = src.split("mod tests {").next().unwrap_or(src);
+        let mut out = String::with_capacity(prod.len());
+        for line in prod.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    }
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let crates_dir = workspace_root.join("crates");
+    let mut files = Vec::new();
+    collect_rs_files(&crates_dir, &mut files);
+
+    let mut checked_search_files = Vec::new();
+    let mut checked_fetch_files = Vec::new();
+
+    for path in files {
+        let norm = path.to_string_lossy().replace('\\', "/");
+        if !norm.contains("/src/") || norm.ends_with("/tests.rs") {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).expect("read workspace source file");
+        let prod = strip_comments_and_tests(&raw);
+
+        let calls_search = prod.contains("/api/trade2/search");
+        let calls_fetch = prod.contains("/api/trade2/fetch");
+        if !calls_search && !calls_fetch {
+            continue;
+        }
+
+        if calls_search {
+            let has_search_guard = prod.contains("wait_for_search_rate_limit_with_max")
+                || prod.contains("wait_for_rate_limit_with_max");
+            assert!(
+                has_search_guard,
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without routing through `poe2_merchant` unified cross-process search rate-limit guard!"
+            );
+            assert!(
+                prod.contains("record_response_headers"),
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without recording GGG rate-limit headers via `record_response_headers`!"
+            );
+            checked_search_files.push(norm.clone());
+        }
+        if calls_fetch {
+            assert!(
+                prod.contains("wait_for_fetch_rate_limit_with_max"),
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without routing through `poe2_merchant` unified cross-process fetch rate-limit guard!"
+            );
+            assert!(
+                prod.contains("record_response_headers"),
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without recording GGG rate-limit headers via `record_response_headers`!"
+            );
+            checked_fetch_files.push(norm);
+        }
+    }
+
+    // Ensure the scan actually verified all known Trade2 production callers (non-vacuous invariant)
+    for expected in [
+        "poe2-core/src/market.rs",
+        "poe2-merchant/src/live_comps.rs",
+        "poe2-merchant/src/sheet.rs",
+        "poe2-merchant/src/live_surface/mod.rs",
+    ] {
+        assert!(
+            checked_search_files.iter().any(|p| p.ends_with(expected)),
+            "expected static invariant scan to cover search caller `{expected}`, got: {checked_search_files:?}"
+        );
+        assert!(
+            checked_fetch_files.iter().any(|p| p.ends_with(expected)),
+            "expected static invariant scan to cover fetch caller `{expected}`, got: {checked_fetch_files:?}"
+        );
+    }
+}

@@ -1,10 +1,13 @@
 //! Cross-process Trade2 rate-limit pacing (`trade2_rate_limit.json`), atomic lockfile
-//! (`trade2_rate_limit.lock` with >15s stale recovery & RAII `Drop`), multi-window GGG header
-//! parsing, enforced `min_pace_ms`, and configurable 65s resumable warm waits.
+//! (`trade2_rate_limit.lock` with >15s stale recovery & RAII `Drop`), multi-rule GGG header
+//! parsing (`x-rate-limit-rules` + `ip`/`account` fallback), strict sliding-window caps for
+//! BOTH `/api/trade2/search` (`<= 3/12s`, `<= 9/65s`, `<= 30/310s`, `>= 4.5s` spacing) and
+//! `/api/trade2/fetch` (`<= 14/305s`, `>= 2.5s` spacing), and atomic `+5s` 429 cooldown
+//! persistence shared across every crate, thread, and process.
 
 #![forbid(unsafe_code)]
 
-use crate::live_comps::{load_trade2_rate_limit, save_trade2_rate_limit};
+use crate::live_comps::{Trade2RateLimitState, load_trade2_rate_limit, save_trade2_rate_limit};
 use crate::live_surface::types::now_epoch_millis;
 use anyhow::{Result, bail};
 use std::fs::{self, OpenOptions};
@@ -19,33 +22,69 @@ pub const INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS: u64 = 30_000;
 /// window never aborts a slot warm mid-flight at 2/7 tags.
 pub const WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS: u64 = 65_000;
 
+/// Hard minimum spacing (4.5s) between ANY two Trade2 `/api/trade2/search` POSTs across all
+/// threads and processes (keeps max burst pace <= 13.3/min, well below GGG's 15/60s IP bucket).
+pub const SEARCH_MIN_PACE_MS: u64 = 4_500;
+
+/// Short Trade2 `/search` sliding window (12s) — leaves headroom below GGG's 5/10s IP bucket.
+pub const SEARCH_SHORT_WINDOW_MS: u64 = 12_000;
+/// Maximum Trade2 `/search` requests permitted within [`SEARCH_SHORT_WINDOW_MS`] (12s).
+pub const SEARCH_SHORT_MAX_HITS: usize = 3;
+
+/// Medium Trade2 `/search` sliding window (65s) — leaves headroom below GGG's 15/60s IP bucket.
+pub const SEARCH_MID_WINDOW_MS: u64 = 65_000;
+/// Maximum Trade2 `/search` requests permitted within [`SEARCH_MID_WINDOW_MS`] (65s).
+pub const SEARCH_MID_MAX_HITS: usize = 9;
+
+/// Long Trade2 `/search` sliding window (310s) — leaves 50% headroom below GGG's 60/300s IP
+/// bucket so a 600s search IP penalty can never be tripped even alongside browser / overlay apps.
+pub const SEARCH_LONG_WINDOW_MS: u64 = 310_000;
+/// Maximum Trade2 `/search` requests permitted within [`SEARCH_LONG_WINDOW_MS`] (310s).
+pub const SEARCH_LONG_MAX_HITS: usize = 30;
+
 /// Minimum spacing (5.0s) between Trade2 `/search` POSTs during surface warming so unauth IP
 /// buckets stay calm alongside browser traffic.
 pub const WARM_SEARCH_MIN_PACE_MS: u64 = 5_000;
 
+/// Hard minimum spacing (2.5s) between ANY two Trade2 `/api/trade2/fetch` GETs across all
+/// threads and processes.
+pub const FETCH_MIN_PACE_MS: u64 = 2_500;
+
 /// Minimum spacing (3.6s) between Trade2 `/fetch` GETs during surface warming so back-to-back
-/// multi-slot warming stays safely below GGG's `50/300s` & unauth edge fetch burst limits (~24/90s).
+/// multi-slot warming stays safely below GGG's `50/300s` & unauth edge fetch burst limits.
 pub const WARM_FETCH_MIN_PACE_MS: u64 = 3_600;
 
-/// Rolling 5-minute window (300s) used to track unauthenticated Trade2 `/fetch` budget across
+/// Rolling 305-second window used to track unauthenticated Trade2 `/fetch` budget across
 /// processes (`trade2_rate_limit.json::recent_fetch_epochs_ms`).
-pub const UNAUTH_FETCH_WINDOW_MS: u64 = 300_000;
+pub const UNAUTH_FETCH_WINDOW_MS: u64 = 305_000;
 
-/// Hard rolling cap (`<= 18` `/fetch` GETs per `300s`) preventing multi-slot warming from
-/// tripping Cloudflare's unadvertised ~20-fetch/5-min unauthenticated edge 429.
-pub const UNAUTH_FETCH_MAX_PER_WINDOW: usize = 18;
+/// Hard rolling cap (`<= 14` `/fetch` GETs per `305s`) preventing multi-slot warming and stash
+/// syncs from tripping Cloudflare's unadvertised unauthenticated edge 429.
+pub const UNAUTH_FETCH_MAX_PER_WINDOW: usize = 14;
 
 /// Soft rolling threshold above which `/fetch` GETs gently space out before reaching the cap.
-pub const UNAUTH_FETCH_SOFT_THRESHOLD: usize = 12;
+pub const UNAUTH_FETCH_SOFT_THRESHOLD: usize = 10;
 
-/// Gentle spacing (12s) applied to `/fetch` GETs once `recent_fetch_epochs_ms.len() >= 12`.
+/// Gentle spacing (12s) applied to `/fetch` GETs once `recent_fetch_epochs_ms.len() >= 10`.
 pub const UNAUTH_FETCH_SOFT_PACE_MS: u64 = 12_000;
+
+/// Safety margin added onto every HTTP 429 `Retry-After` cooldown persisted to disk.
+pub const RETRY_AFTER_SAFETY_MARGIN_SECS: u64 = 5;
+
+/// Maximum `Retry-After` duration (seconds) eligible for a single in-call retry; anything above
+/// 60s fails fast immediately after persisting `retry_after_epoch_ms` so zero workers extend a ban.
+pub const MAX_RETRYABLE_429_SECS: u64 = 60;
+
+/// Threshold (seconds) above which UI/workers surface a calm cached-sheet cooldown notice instead
+/// of firing new Trade2 sync requests.
+pub const LONG_COOLDOWN_THRESHOLD_SECS: u64 = 45;
 
 /// Age threshold after which an orphaned `trade2_rate_limit.lock` is forcibly recovered.
 pub const RATE_LIMIT_LOCK_STALE_SECS: u64 = 15;
 
 const LOCK_ACQUIRE_TIMEOUT_MS: u64 = 5_000;
 const LOCK_RETRY_SLEEP_MS: u64 = 20;
+const WINDOW_RELEASE_BUFFER_MS: u64 = 250;
 
 /// Derive the cross-process lockfile path (`trade2_rate_limit.lock`) adjacent to `rl_path`.
 pub fn rate_limit_lock_path(rl_path: &Path) -> PathBuf {
@@ -137,7 +176,8 @@ impl Drop for Trade2RateLimitLock {
 }
 
 /// Pure GGG multi-window rate-limit parser honoring ALL rules in `x-rate-limit-rules` (`ip`,
-/// `account`, etc.) and ALL `(used, max_hits, window_s)` tuples WITHOUT any artificial 12s cap.
+/// `account`, `client`, etc. — falling back to both `ip` and `account` when `x-rate-limit-rules`
+/// is omitted) and ALL `(used, max_hits, window_s)` tuples WITHOUT any artificial 12s cap.
 /// Reserves 50% headroom (`used >= max_hits * 0.5`) to prevent 60s/300s sliding-window 429 bans.
 pub fn parse_rate_limit_header_pairs<'a>(
     rules_hdr: Option<&str>,
@@ -157,6 +197,7 @@ pub fn parse_rate_limit_header_pairs<'a>(
         .unwrap_or_default();
     if rules.is_empty() {
         rules.push("ip".to_string());
+        rules.push("account".to_string());
     }
 
     for rule in rules {
@@ -206,7 +247,8 @@ pub fn parse_rate_limit_header_pairs<'a>(
     (retry_after, pace_ms)
 }
 
-pub(crate) fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
+/// Parse GGG `x-rate-limit-*` and `retry-after` headers from a `ureq` response `HeaderMap`.
+pub fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
     let rules_hdr = headers
         .get("x-rate-limit-rules")
         .and_then(|v| v.to_str().ok());
@@ -216,13 +258,85 @@ pub(crate) fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Opti
     })
 }
 
-/// Atomically inspect `trade2_rate_limit.json` under `trade2_rate_limit.lock`, reserve the next
-/// request slot honoring `min_pace_ms`, release the lock, and sleep if a wait `<= max_wait_ms` is
-/// required. Returns the actual wait duration in milliseconds.
-///
-/// - Enforces `min_pace_ms` between consecutive calls across both same-process and cross-process
-///   callers (`pcb.exe` & `poe2-crafting-bench.exe`).
-/// - Rejects waits exceeding `max_wait_ms` (`30s` interactive / `65s` during `warm_slot_surface`).
+/// Pure deterministic search sliding-window planner used by [`wait_for_rate_limit_with_max`] and
+/// [`wait_for_search_rate_limit_with_max`]. Prunes expired `recent_search_epochs_ms` (>310s),
+/// computes the earliest safe epoch-ms satisfying `retry_after_epoch_ms`, `next_allowed_epoch_ms`,
+/// `min_pace_ms`, and ALL three sliding windows (`<= 3/12s`, `<= 9/65s`, `<= 30/310s`) via exact
+/// fixed-point iteration, and returns `(wait_ms, reason_label)`.
+pub fn plan_search_slot_at(
+    rl: &mut Trade2RateLimitState,
+    now_ms: u64,
+    min_pace_ms: u64,
+) -> (u64, &'static str) {
+    rl.recent_search_epochs_ms.retain(|&ts| {
+        now_ms.saturating_sub(ts) < SEARCH_LONG_WINDOW_MS
+            && ts <= now_ms.saturating_add(SEARCH_LONG_WINDOW_MS)
+    });
+    rl.recent_search_epochs_ms.sort_unstable();
+
+    let mut candidate_ms = now_ms
+        .max(rl.retry_after_epoch_ms)
+        .max(rl.next_allowed_epoch_ms);
+    let mut reason = if rl.retry_after_epoch_ms > now_ms
+        && rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms
+    {
+        "HTTP 429 cooldown"
+    } else {
+        "Trade2 rate-limit window cooldown"
+    };
+
+    if min_pace_ms > 0
+        && let Some(&last_ts) = rl.recent_search_epochs_ms.last()
+    {
+        let spacing_target = last_ts.saturating_add(min_pace_ms);
+        if spacing_target > candidate_ms {
+            candidate_ms = spacing_target;
+            reason = "Trade2 search spacing cooldown";
+        }
+    }
+
+    const WINDOWS: [(usize, u64); 3] = [
+        (SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS),
+        (SEARCH_MID_MAX_HITS, SEARCH_MID_WINDOW_MS),
+        (SEARCH_LONG_MAX_HITS, SEARCH_LONG_WINDOW_MS),
+    ];
+
+    for _ in 0..=WINDOWS.len() {
+        let prev = candidate_ms;
+        for &(max_hits, window_ms) in &WINDOWS {
+            let active_count = rl
+                .recent_search_epochs_ms
+                .iter()
+                .filter(|&&ts| ts.saturating_add(window_ms) > candidate_ms)
+                .count();
+            if active_count >= max_hits
+                && let Some(&oldest_active) = rl
+                    .recent_search_epochs_ms
+                    .iter()
+                    .filter(|&&ts| ts.saturating_add(window_ms) > candidate_ms)
+                    .nth(active_count - max_hits)
+            {
+                let win_target = oldest_active
+                    .saturating_add(window_ms)
+                    .saturating_add(WINDOW_RELEASE_BUFFER_MS);
+                if win_target > candidate_ms {
+                    candidate_ms = win_target;
+                    reason = "Trade2 search sliding-window cooldown";
+                }
+            }
+        }
+        if candidate_ms == prev {
+            break;
+        }
+    }
+
+    (candidate_ms.saturating_sub(now_ms), reason)
+}
+
+/// Atomically inspect `trade2_rate_limit.json` under `trade2_rate_limit.lock`, enforce
+/// `retry_after_epoch_ms`, `next_allowed_epoch_ms`, `min_pace_ms`, AND the cross-process search
+/// sliding windows (`<= 3/12s`, `<= 9/65s`, `<= 30/310s`), reserve the next search slot, release
+/// the lock, and sleep if a wait `<= max_wait_ms` is required.
 pub fn wait_for_rate_limit_with_max(
     rl_path: &Path,
     min_pace_ms: u64,
@@ -236,36 +350,25 @@ pub fn wait_for_rate_limit_with_max(
         if rl.retry_after_epoch_ms > now_ms {
             let rem_ms = rl.retry_after_epoch_ms - now_ms;
             if rem_ms > max_wait_ms {
-                bail!(
-                    "HTTP 429 cooldown ({}s remaining)",
-                    rem_ms.div_ceil(1000)
-                );
+                bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
             }
         }
-        let target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
-        let wait_ms = target_ms.saturating_sub(now_ms);
+
+        let (wait_ms, reason) = plan_search_slot_at(&mut rl, now_ms, min_pace_ms);
         if wait_ms > max_wait_ms {
-            if rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms {
-                bail!(
-                    "HTTP 429 cooldown ({}s remaining)",
-                    wait_ms.div_ceil(1000)
-                );
-            }
-            bail!(
-                "Trade2 rate-limit window cooldown ({}s remaining)",
-                wait_ms.div_ceil(1000)
-            );
+            bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
         }
 
         // Reserve our slot under the lock so back-to-back calls (and concurrent processes)
-        // ALWAYS honor `min_pace_ms` even before the HTTP response headers return!
+        // ALWAYS honor `min_pace_ms` and all 3 sliding windows before the HTTP response returns!
         let ready_at_ms = now_ms.saturating_add(wait_ms);
+        rl.recent_search_epochs_ms.push(ready_at_ms);
         if min_pace_ms > 0 {
             rl.next_allowed_epoch_ms = rl
                 .next_allowed_epoch_ms
                 .max(ready_at_ms.saturating_add(min_pace_ms));
-            save_trade2_rate_limit(rl_path, &rl);
         }
+        save_trade2_rate_limit(rl_path, &rl);
         wait_ms
     };
 
@@ -275,26 +378,34 @@ pub fn wait_for_rate_limit_with_max(
     Ok(wait_ms)
 }
 
+/// Cross-process guard for EVERY Trade2 `POST /api/trade2/search/poe2/{league}` call.
+/// Enforces `>= 4,500 ms` spacing AND `<= 3/12s`, `<= 9/65s`, `<= 30/310s` sliding windows under
+/// `trade2_rate_limit.lock`.
+pub fn wait_for_search_rate_limit_with_max(rl_path: &Path, max_wait_ms: u64) -> Result<u64> {
+    wait_for_rate_limit_with_max(rl_path, SEARCH_MIN_PACE_MS, max_wait_ms)
+}
+
 /// Interactive single-call rate-limit wait (30s cap, honoring `min_pace_ms`).
 pub fn wait_for_rate_limit(rl_path: &Path, min_pace_ms: u64) -> Result<()> {
     let _ = wait_for_rate_limit_with_max(rl_path, min_pace_ms, INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS)?;
     Ok(())
 }
 
-/// Atomically enforce BOTH `wait_for_rate_limit_with_max` AND the rolling 300s unauthenticated
-/// `/fetch` budget (`<= 18` fetches per `300s`, gentle 12s spacing above `12`, waiting cleanly up
-/// to `max_wait_ms` when full) under `Trade2RateLimitLock`.
+/// Atomically enforce BOTH `retry_after`/`next_allowed`, `>= 2,500 ms` minimum fetch spacing, AND
+/// the rolling 305s unauthenticated `/fetch` budget (`<= 14` fetches per `305s`, gentle 12s
+/// spacing above `10`, waiting cleanly up to `max_wait_ms` when full) under `Trade2RateLimitLock`.
 pub fn wait_for_fetch_rate_limit_with_max(
     rl_path: &Path,
     min_pace_ms: u64,
     max_wait_ms: u64,
 ) -> Result<u64> {
+    let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
         let mut rl = load_trade2_rate_limit(rl_path);
         let now_ms = now_epoch_millis();
 
-        // Prune expired timestamps older than 300s (and guard against future clock skew > 300s).
+        // Prune expired timestamps older than 305s (and guard against future clock skew > 305s).
         rl.recent_fetch_epochs_ms.retain(|&ts| {
             now_ms.saturating_sub(ts) < UNAUTH_FETCH_WINDOW_MS
                 && ts <= now_ms.saturating_add(UNAUTH_FETCH_WINDOW_MS)
@@ -309,11 +420,17 @@ pub fn wait_for_fetch_rate_limit_with_max(
         }
 
         let base_target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
+        let spacing_target_ms = rl
+            .recent_fetch_epochs_ms
+            .last()
+            .copied()
+            .map(|last_ts| last_ts.saturating_add(eff_min_pace_ms))
+            .unwrap_or(0);
         let budget_target_ms = if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_MAX_PER_WINDOW {
             let expire_idx = rl.recent_fetch_epochs_ms.len() - UNAUTH_FETCH_MAX_PER_WINDOW;
             rl.recent_fetch_epochs_ms[expire_idx]
                 .saturating_add(UNAUTH_FETCH_WINDOW_MS)
-                .saturating_add(250)
+                .saturating_add(WINDOW_RELEASE_BUFFER_MS)
         } else if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_SOFT_THRESHOLD {
             rl.recent_fetch_epochs_ms
                 .last()
@@ -324,16 +441,18 @@ pub fn wait_for_fetch_rate_limit_with_max(
             0
         };
 
-        let target_ms = base_target_ms.max(budget_target_ms);
+        let target_ms = base_target_ms.max(spacing_target_ms).max(budget_target_ms);
         let wait_ms = target_ms.saturating_sub(now_ms);
         if wait_ms > max_wait_ms {
-            if budget_target_ms > base_target_ms {
+            if budget_target_ms > base_target_ms.max(spacing_target_ms) {
                 bail!(
-                    "Trade2 rolling 300s unauth fetch budget full ({}s remaining)",
+                    "Trade2 rolling 305s unauth fetch budget full ({}s remaining)",
                     wait_ms.div_ceil(1000)
                 );
             }
-            if rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms {
+            if rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms
+                && rl.retry_after_epoch_ms > now_ms
+            {
                 bail!("HTTP 429 cooldown ({}s remaining)", wait_ms.div_ceil(1000));
             }
             bail!(
@@ -345,15 +464,13 @@ pub fn wait_for_fetch_rate_limit_with_max(
         let ready_at_ms = now_ms.saturating_add(wait_ms);
         rl.recent_fetch_epochs_ms.push(ready_at_ms);
         let eff_pace = if rl.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
-            min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
+            eff_min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
         } else {
-            min_pace_ms
+            eff_min_pace_ms
         };
-        if eff_pace > 0 {
-            rl.next_allowed_epoch_ms = rl
-                .next_allowed_epoch_ms
-                .max(ready_at_ms.saturating_add(eff_pace));
-        }
+        rl.next_allowed_epoch_ms = rl
+            .next_allowed_epoch_ms
+            .max(ready_at_ms.saturating_add(eff_pace));
         save_trade2_rate_limit(rl_path, &rl);
         wait_ms
     };
@@ -372,9 +489,54 @@ pub fn record_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) 
     let mut rl = load_trade2_rate_limit(rl_path);
     rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(now_ms.saturating_add(pace_ms));
     if let Some(secs) = retry_after_secs {
-        rl.retry_after_epoch_ms = rl
-            .retry_after_epoch_ms
-            .max(now_ms.saturating_add(secs.saturating_mul(1000)));
+        let ra_ms = now_ms.saturating_add(secs.saturating_mul(1000));
+        rl.retry_after_epoch_ms = rl.retry_after_epoch_ms.max(ra_ms);
+        rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(ra_ms);
     }
     save_trade2_rate_limit(rl_path, &rl);
+}
+
+/// Parse ALL GGG rate-limit headers (`x-rate-limit-rules` + `ip`/`account` fallback +
+/// `retry-after`) and persist `next_allowed_epoch_ms` and `retry_after_epoch_ms` (with a `+5s`
+/// safety margin on any HTTP 429!) atomically under `trade2_rate_limit.lock`.
+///
+/// Returns `(raw_retry_after_secs, parsed_pace_ms)` where `raw_retry_after_secs` is always `Some`
+/// when `is_429 == true` (defaulting to `60` when GGG omits `Retry-After`).
+pub fn record_response_headers(
+    rl_path: &Path,
+    headers: &ureq::http::HeaderMap,
+    is_429: bool,
+) -> (Option<u64>, u64) {
+    let (ra_opt, pace_ms) = parse_rate_limit_headers(headers);
+    if is_429 {
+        let raw_retry_s = ra_opt.unwrap_or(60).max(1);
+        let padded_retry_s = raw_retry_s.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS);
+        record_pace(
+            rl_path,
+            pace_ms.max(padded_retry_s.saturating_mul(1000)),
+            Some(padded_retry_s),
+        );
+        (Some(raw_retry_s), pace_ms)
+    } else {
+        record_pace(rl_path, pace_ms, ra_opt);
+        (ra_opt, pace_ms)
+    }
+}
+
+/// Lock-free atomic read of remaining Trade2 cooldown seconds from `trade2_rate_limit.json`.
+/// Safe for UI / worker pre-flight checks before issuing any Trade2 sync call.
+pub fn remaining_cooldown_secs(rl_path: &Path) -> u64 {
+    let rl = load_trade2_rate_limit(rl_path);
+    let now_ms = now_epoch_millis();
+    let target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
+    target_ms.saturating_sub(now_ms).div_ceil(1000)
+}
+
+/// Format a Trade2 cooldown duration cleanly for user-facing status notices (`"9m 42s"` / `"35s"`).
+pub fn format_cooldown_duration(secs: u64) -> String {
+    if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
 }

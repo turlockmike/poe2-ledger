@@ -443,7 +443,7 @@ fn main() -> Result<()> {
             };
             let book: PriceBook = ninja.fetch_book(&lg, false)?;
             let q = build_rare_trade_query(&item, 10, false);
-            let trade = TradeClient::new();
+            let trade = TradeClient::with_state_dir(&state_dir);
             match trade.query_price(&lg, &q, &book)? {
                 Some(quote) => println!(
                     "{} ({}) -> {:.2} div ({} securable listings)",

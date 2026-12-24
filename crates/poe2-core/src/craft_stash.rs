@@ -911,7 +911,7 @@ pub fn run_craft_stash_scan(
         let client = match trade {
             Some(t) => t,
             None => {
-                owned_trade = TradeClient::new();
+                owned_trade = TradeClient::with_state_dir(&opts.state_dir);
                 &owned_trade
             }
         };

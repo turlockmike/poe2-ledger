@@ -246,6 +246,7 @@ struct SnapshotFingerprint {
     merchant_refreshing: bool,
     merchant_status: Option<String>,
     merchant_seq: u64,
+    trade2_cooldown_secs: u64,
     ange_connected: bool,
     ange_logging_in: bool,
     ange_refreshing: bool,
@@ -304,6 +305,7 @@ impl SnapshotFingerprint {
             merchant_refreshing: s.merchant_refreshing,
             merchant_status: s.merchant_status.clone(),
             merchant_seq: s.merchant_seq,
+            trade2_cooldown_secs: s.trade2_cooldown_secs,
             ange_connected: s.ange_connected,
             ange_logging_in: s.ange_logging_in,
             ange_refreshing: s.ange_refreshing,
@@ -872,17 +874,29 @@ impl LedgerApp {
                 self.show_toast("Refreshing prices & solving clipboard…", GOLD);
             }
             ActiveTab::Merchant => {
-                if self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::CraftStash {
-                    if !self.snap.craft_stash_scanning {
-                        let _ = self.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
-                    }
+                let cd = self.snap.trade2_cooldown_secs;
+                if cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                    self.show_toast(
+                        format!(
+                            "Trade2 cooling down ({}) — showing cached sheet",
+                            poe2_merchant::format_cooldown_duration(cd)
+                        ),
+                        AMBER,
+                    );
+                } else if self.snap.merchant_refreshing
+                    || self.snap.craft_stash_scanning
+                    || self.snap.surface_warming_slot.is_some()
+                {
+                    self.show_toast("Another Trade2 sync is already in progress", AMBER);
+                } else if self.merchant_ui.sub_tab
+                    == crate::gpui_merchant::MerchantSubTab::CraftStash
+                {
+                    let _ = self.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
                     self.show_toast("Refreshing prices & Craft Stash…", GOLD);
                 } else {
-                    if !self.snap.merchant_refreshing {
-                        let _ = self
-                            .cmd_tx
-                            .send(WebCmd::RefreshMerchantSheet { force: false });
-                    }
+                    let _ = self
+                        .cmd_tx
+                        .send(WebCmd::RefreshMerchantSheet { force: false });
                     self.show_toast("Refreshing prices & Merchant tabs…", GOLD);
                 }
             }

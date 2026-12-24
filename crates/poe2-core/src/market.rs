@@ -794,13 +794,14 @@ pub struct TradeMerchantEntry {
 pub struct TradeClient {
     agent: ureq::Agent,
     state: Mutex<TradeState>,
+    rate_limit_path: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
 struct TradeState {
     search_limit: RateBucket,
     fetch_limit: RateBucket,
-    last_search_hit: Option<Instant>,
     failures: u32,
     circuit_until: Option<Instant>,
     static_currencies: HashMap<String, String>,
@@ -833,19 +834,67 @@ fn update_bucket_from_headers<T>(bucket: &mut RateBucket, resp: &ureq::http::Res
 
 impl TradeClient {
     const BASE: &'static str = "https://www.pathofexile.com";
-    const MAX_WAIT: Duration = Duration::from_secs(12);
+    const MAX_WAIT: Duration = Duration::from_secs(30);
     const CACHE_TTL: Duration = Duration::from_secs(600);
 
-    pub fn new() -> Self {
-        let cfg = ureq::Agent::config_builder()
+    fn build_agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(USER_AGENT)
             .http_status_as_error(false)
-            .build();
+            .build()
+            .into()
+    }
+
+    pub fn new() -> Self {
         Self {
-            agent: cfg.into(),
+            agent: Self::build_agent(),
             state: Mutex::new(TradeState::default()),
+            rate_limit_path: None,
+            state_dir: None,
         }
+    }
+
+    /// Construct a [`TradeClient`] pinned to an explicit cross-process `trade2_rate_limit.json`
+    /// path (used by league-scoped workers and isolated unit tests).
+    pub fn with_rate_limit_path(rate_limit_path: impl Into<PathBuf>) -> Self {
+        Self {
+            agent: Self::build_agent(),
+            state: Mutex::new(TradeState::default()),
+            rate_limit_path: Some(rate_limit_path.into()),
+            state_dir: None,
+        }
+    }
+
+    /// Construct a [`TradeClient`] bound to a state root directory so every call resolves the
+    /// exact per-league `trade2_rate_limit.json` / `trade2_rate_limit.lock` shared with
+    /// `poe2-merchant` (`live_surface`, `live_comps`, `sheet`) and `pcb.exe`.
+    pub fn with_state_dir(state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            agent: Self::build_agent(),
+            state: Mutex::new(TradeState::default()),
+            rate_limit_path: None,
+            state_dir: Some(state_dir.into()),
+        }
+    }
+
+    /// Resolve the shared cross-process `trade2_rate_limit.json` path for `league`.
+    pub fn rate_limit_path_for_league(&self, league: &str) -> PathBuf {
+        if let Some(ref p) = self.rate_limit_path {
+            return p.clone();
+        }
+        if let Some(ref sd) = self.state_dir {
+            let lg_dir = crate::state::league_state_dir(sd, league);
+            return poe2_merchant::trade2_rate_limit_path(&lg_dir);
+        }
+        let lg_dir = poe2_merchant::resolve_league_dir(league);
+        poe2_merchant::trade2_rate_limit_path(&lg_dir)
+    }
+
+    /// Lock-free read of remaining cross-process Trade2 cooldown seconds for `league`.
+    pub fn remaining_cooldown_secs(&self, league: &str) -> u64 {
+        let rl_path = self.rate_limit_path_for_league(league);
+        poe2_merchant::remaining_cooldown_secs(&rl_path)
     }
 
     /// Execute a Trade2 search + fetch (top 10 listings), applying price-fixer filter
@@ -875,77 +924,22 @@ impl TradeClient {
 
         self.ensure_static_currencies();
 
-        // Wait on search rate bucket
-        let wait = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .search_limit
-            .wait_needed();
-        if wait > Self::MAX_WAIT {
-            anyhow::bail!("trade rate limit wait {:?} exceeds max", wait);
-        }
-        if !wait.is_zero() {
-            std::thread::sleep(wait);
-        }
-
+        let rl_path = self.rate_limit_path_for_league(league);
         let search_url = format!(
             "{}/api/trade2/search/poe2/{}",
             Self::BASE,
             url_encode(league)
         );
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .search_limit
-            .record_hit();
-        let mut sresp = match self
-            .agent
-            .post(&search_url)
-            .header("Accept", "application/json")
-            .send_json(query_body)
-        {
-            Ok(r) => r,
+        let sjson = match self.post_search_with_backoff(&rl_path, &search_url, query_body, Self::MAX_WAIT) {
+            Ok(v) => v,
             Err(e) => {
-                self.trip_failure();
-                return Err(e.into());
+                let msg = e.to_string().to_ascii_lowercase();
+                if !msg.contains("429") && !msg.contains("cooldown") && !msg.contains("rate limit") {
+                    self.trip_failure();
+                }
+                return Err(e);
             }
         };
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hdr) = sresp
-                .headers()
-                .get("x-rate-limit-ip")
-                .and_then(|v| v.to_str().ok())
-            {
-                st.search_limit.update_from_header(hdr);
-            }
-            if let Some(shdr) = sresp
-                .headers()
-                .get("x-rate-limit-ip-state")
-                .and_then(|v| v.to_str().ok())
-            {
-                st.search_limit.update_from_state_header(shdr);
-            }
-        }
-        let s_status = sresp.status().as_u16();
-        if s_status == 429 {
-            let retry_s = parse_retry_after_secs(
-                sresp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
-            )
-            .unwrap_or(60);
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .search_limit
-                .block_for(Duration::from_secs(retry_s));
-            anyhow::bail!("trade search rate limited (429), retry after {retry_s}s");
-        }
-        if !(200..300).contains(&s_status) {
-            self.trip_failure();
-            anyhow::bail!("trade search HTTP {s_status}");
-        }
-        let sjson: serde_json::Value = sresp.body_mut().read_json()?;
         let Some(qid) = sjson.get("id").and_then(|x| x.as_str()) else {
             return Ok(None);
         };
@@ -964,77 +958,21 @@ impl TradeClient {
             return Ok(None);
         }
 
-        // Wait on fetch rate bucket
-        let fwait = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fetch_limit
-            .wait_needed();
-        if fwait > Self::MAX_WAIT {
-            anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", fwait);
-        }
-        if !fwait.is_zero() {
-            std::thread::sleep(fwait);
-        }
-
         let fetch_url = format!(
             "{}/api/trade2/fetch/{}?query={qid}&realm=poe2",
             Self::BASE,
             ids.join(",")
         );
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fetch_limit
-            .record_hit();
-        let mut fresp = match self
-            .agent
-            .get(&fetch_url)
-            .header("Accept", "application/json")
-            .call()
-        {
-            Ok(r) => r,
+        let fjson = match self.get_fetch_with_backoff(&rl_path, &fetch_url, Self::MAX_WAIT) {
+            Ok(v) => v,
             Err(e) => {
-                self.trip_failure();
-                return Err(e.into());
+                let msg = e.to_string().to_ascii_lowercase();
+                if !msg.contains("429") && !msg.contains("cooldown") && !msg.contains("rate limit") {
+                    self.trip_failure();
+                }
+                return Err(e);
             }
         };
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hdr) = fresp
-                .headers()
-                .get("x-rate-limit-ip")
-                .and_then(|v| v.to_str().ok())
-            {
-                st.fetch_limit.update_from_header(hdr);
-            }
-            if let Some(shdr) = fresp
-                .headers()
-                .get("x-rate-limit-ip-state")
-                .and_then(|v| v.to_str().ok())
-            {
-                st.fetch_limit.update_from_state_header(shdr);
-            }
-        }
-        let f_status = fresp.status().as_u16();
-        if f_status == 429 {
-            let retry_s = parse_retry_after_secs(
-                fresp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
-            )
-            .unwrap_or(60);
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .fetch_limit
-                .block_for(Duration::from_secs(retry_s));
-            anyhow::bail!("trade fetch rate limited (429), retry after {retry_s}s");
-        }
-        if !(200..300).contains(&f_status) {
-            self.trip_failure();
-            anyhow::bail!("trade fetch HTTP {f_status}");
-        }
-        let fjson: serde_json::Value = fresp.body_mut().read_json()?;
         let static_map = self
             .state
             .lock()
@@ -1096,8 +1034,8 @@ impl TradeClient {
     /// Fetch all items listed by `account` in `league` at exact buyout prices in `prices`
     /// for `currency` (e.g. `currency = "wisdom"`, `prices = &[997, 998, 999]`).
     ///
-    /// Deduplicates by item ID across price queries, respects `x-rate-limit-ip` /
-    /// `x-rate-limit-ip-state` / `retry-after`, and fetches full item JSONs in batches of 10.
+    /// Deduplicates by item ID across price queries, respects cross-process `trade2_rate_limit.json`
+    /// + `trade2_rate_limit.lock`, and fetches full item JSONs in batches of 10.
     pub fn fetch_account_buyout_stash(
         &self,
         league: &str,
@@ -1114,10 +1052,11 @@ impl TradeClient {
     /// Groups contiguous buyout prices into inclusive `(lo, hi)` ranges (e.g. `[997, 998, 999]` ->
     /// `1` range search `min: 997, max: 999`) to minimize `POST /api/trade2/search` hits. When
     /// Trade2 reports `total > result.len()` (its 100-ID per-search cap), splits any multi-price
-    /// range down to individual prices and, if an individual price still exceeds 100 items, fans
-    /// out across rarity buckets (`normal`, `magic`, `rare`, `unique`) and recursively splits by
-    /// `ilvl` (`1..=100` at midpoint) until every listing ID is collected. Reuses any listing ID
-    /// already present in `cache` to skip `/api/trade2/fetch`.
+    /// range down to individual prices (stopping early once all `total` IDs are found) and, if an
+    /// individual price still exceeds 100 items, fans out across rarity buckets (`normal`, `magic`,
+    /// `rare`, `unique`) and recursively splits by `ilvl` (`1..=100` at midpoint) until every
+    /// listing ID is collected. Reuses any listing ID already present in `cache` to skip
+    /// `/api/trade2/fetch`.
     pub fn fetch_account_buyout_stash_cached(
         &self,
         league: &str,
@@ -1139,6 +1078,7 @@ impl TradeClient {
             anyhow::bail!("Trade2 buyout stash scan requires at least one buyout price");
         }
 
+        let rl_path = self.rate_limit_path_for_league(league);
         let search_url = format!(
             "{}/api/trade2/search/poe2/{}",
             Self::BASE,
@@ -1152,6 +1092,7 @@ impl TradeClient {
                 std::collections::HashSet::new();
             let range_query = build_buyout_range_search_query(acct, curr, lo, hi, None, None);
             let (total, returned_len) = self.fetch_buyout_query_batch(
+                &rl_path,
                 &search_url,
                 &range_query,
                 &mut seen_ids,
@@ -1163,11 +1104,15 @@ impl TradeClient {
             if total > returned_len {
                 if lo < hi {
                     for price in lo..=hi {
+                        if total < 10_000 && range_seen.len() >= total {
+                            break;
+                        }
                         let mut price_seen: std::collections::HashSet<String> =
                             std::collections::HashSet::new();
                         let single_query =
                             build_buyout_search_query(acct, curr, price, None, None);
                         let (p_total, p_ret) = self.fetch_buyout_query_batch(
+                            &rl_path,
                             &search_url,
                             &single_query,
                             &mut seen_ids,
@@ -1177,6 +1122,7 @@ impl TradeClient {
                         )?;
                         if p_total > p_ret {
                             self.fetch_buyout_rarity_split(
+                                &rl_path,
                                 &search_url,
                                 acct,
                                 curr,
@@ -1188,9 +1134,11 @@ impl TradeClient {
                                 &mut out,
                             )?;
                         }
+                        range_seen.extend(price_seen);
                     }
                 } else {
                     self.fetch_buyout_rarity_split(
+                        &rl_path,
                         &search_url,
                         acct,
                         curr,
@@ -1211,6 +1159,7 @@ impl TradeClient {
     #[allow(clippy::too_many_arguments)]
     fn fetch_buyout_rarity_split(
         &self,
+        rl_path: &Path,
         search_url: &str,
         account: &str,
         currency: &str,
@@ -1229,6 +1178,7 @@ impl TradeClient {
             let rarity_query =
                 build_buyout_search_query(account, currency, price, Some(rarity), None);
             let (r_total, r_ret) = self.fetch_buyout_query_batch(
+                rl_path,
                 search_url,
                 &rarity_query,
                 seen_ids,
@@ -1238,8 +1188,8 @@ impl TradeClient {
             )?;
             if r_total > r_ret {
                 self.fetch_buyout_ilvl_split(
-                    search_url, account, currency, price, rarity, 1, 100, seen_ids, price_seen,
-                    cache, out,
+                    rl_path, search_url, account, currency, price, rarity, 1, 100, seen_ids,
+                    price_seen, cache, out,
                 )?;
             }
         }
@@ -1249,6 +1199,7 @@ impl TradeClient {
     #[allow(clippy::too_many_arguments)]
     fn fetch_buyout_ilvl_split(
         &self,
+        rl_path: &Path,
         search_url: &str,
         account: &str,
         currency: &str,
@@ -1264,6 +1215,7 @@ impl TradeClient {
         let query_body =
             build_buyout_search_query(account, currency, price, Some(rarity), Some((lo, hi)));
         let (total, returned_len) = self.fetch_buyout_query_batch(
+            rl_path,
             search_url,
             &query_body,
             seen_ids,
@@ -1275,19 +1227,21 @@ impl TradeClient {
             && let Some(((l1, h1), (l2, h2))) = split_ilvl_range(lo, hi)
         {
             self.fetch_buyout_ilvl_split(
-                search_url, account, currency, price, rarity, l1, h1, seen_ids, price_seen, cache,
-                out,
+                rl_path, search_url, account, currency, price, rarity, l1, h1, seen_ids,
+                price_seen, cache, out,
             )?;
             self.fetch_buyout_ilvl_split(
-                search_url, account, currency, price, rarity, l2, h2, seen_ids, price_seen, cache,
-                out,
+                rl_path, search_url, account, currency, price, rarity, l2, h2, seen_ids,
+                price_seen, cache, out,
             )?;
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn fetch_buyout_query_batch(
         &self,
+        rl_path: &Path,
         search_url: &str,
         query_body: &serde_json::Value,
         seen_ids: &mut std::collections::HashSet<String>,
@@ -1296,9 +1250,8 @@ impl TradeClient {
         out: &mut Vec<TradeStashEntry>,
     ) -> anyhow::Result<(usize, usize)> {
         const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
-        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
 
-        let sjson = self.post_search_with_backoff(search_url, query_body, BATCH_MAX_WAIT)?;
+        let sjson = self.post_search_with_backoff(rl_path, search_url, query_body, BATCH_MAX_WAIT)?;
         let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
             return Ok((0, 0));
         };
@@ -1329,7 +1282,7 @@ impl TradeClient {
                 Self::BASE,
                 chunk.join(",")
             );
-            let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
+            let fjson = self.get_fetch_with_backoff(rl_path, &fetch_url, BATCH_MAX_WAIT)?;
             if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
                 for entry in res {
                     if let Some(parsed) = parse_trade2_stash_entry(entry) {
@@ -1338,7 +1291,6 @@ impl TradeClient {
                     }
                 }
             }
-            std::thread::sleep(MIN_FETCH_PACE);
         }
 
         Ok((total, returned_len))
@@ -1375,6 +1327,7 @@ impl TradeClient {
             anyhow::bail!("Trade2 merchant stash scan requires a non-empty account name");
         }
 
+        let rl_path = self.rate_limit_path_for_league(league);
         let search_url = format!(
             "{}/api/trade2/search/poe2/{}",
             Self::BASE,
@@ -1386,6 +1339,7 @@ impl TradeClient {
         // 1) Broad securable search sorted highest-value first so <=100 item shops take 1 search.
         let broad_query = build_merchant_search_query(acct, None, "desc");
         let (broad_total, broad_returned) = self.fetch_merchant_query_batch(
+            &rl_path,
             &search_url,
             &broad_query,
             &mut seen_ids,
@@ -1402,6 +1356,7 @@ impl TradeClient {
                 }
                 let q_desc = build_merchant_search_query(acct, Some((curr, min_val)), "desc");
                 let (band_total, band_ret) = self.fetch_merchant_query_batch(
+                    &rl_path,
                     &search_url,
                     &q_desc,
                     &mut seen_ids,
@@ -1411,6 +1366,7 @@ impl TradeClient {
                 if band_total > band_ret {
                     let q_asc = build_merchant_search_query(acct, Some((curr, min_val)), "asc");
                     let _ = self.fetch_merchant_query_batch(
+                        &rl_path,
                         &search_url,
                         &q_asc,
                         &mut seen_ids,
@@ -1426,6 +1382,7 @@ impl TradeClient {
 
     fn fetch_merchant_query_batch(
         &self,
+        rl_path: &Path,
         search_url: &str,
         query_body: &serde_json::Value,
         seen_ids: &mut std::collections::HashSet<String>,
@@ -1433,9 +1390,8 @@ impl TradeClient {
         out: &mut Vec<TradeMerchantEntry>,
     ) -> anyhow::Result<(usize, usize)> {
         const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
-        const MIN_FETCH_PACE: Duration = Duration::from_millis(1500);
 
-        let sjson = self.post_search_with_backoff(search_url, query_body, BATCH_MAX_WAIT)?;
+        let sjson = self.post_search_with_backoff(rl_path, search_url, query_body, BATCH_MAX_WAIT)?;
         let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
             return Ok((0, 0));
         };
@@ -1456,7 +1412,7 @@ impl TradeClient {
                 Self::BASE,
                 chunk.join(",")
             );
-            let fjson = self.get_fetch_with_backoff(&fetch_url, BATCH_MAX_WAIT)?;
+            let fjson = self.get_fetch_with_backoff(rl_path, &fetch_url, BATCH_MAX_WAIT)?;
             if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
                 for entry in res {
                     if let Some(parsed) = parse_trade2_merchant_entry(entry) {
@@ -1465,7 +1421,6 @@ impl TradeClient {
                     }
                 }
             }
-            std::thread::sleep(MIN_FETCH_PACE);
         }
 
         Ok((total, returned_len))
@@ -1473,57 +1428,64 @@ impl TradeClient {
 
     fn post_search_with_backoff(
         &self,
+        rl_path: &Path,
         url: &str,
         body: &serde_json::Value,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
-        // Calm multi-query buyout & merchant search sweeps (>= 3.2s spacing) so 200+ item
-        // Wisdom-tab refreshes glide safely below GGG's 600s search IP penalty.
-        const MIN_SEARCH_PACE: Duration = Duration::from_millis(3_200);
+        let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
         for attempt in 0..2 {
-            let wait = {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let pace_wait = st
-                    .last_search_hit
-                    .map(|prev| MIN_SEARCH_PACE.saturating_sub(prev.elapsed()))
-                    .unwrap_or(Duration::ZERO);
-                st.search_limit.wait_needed().max(pace_wait)
-            };
-            if wait > max_wait {
-                anyhow::bail!("trade search rate limit wait {:?} exceeds max", wait);
+            // 1. Unified cross-process search sliding-window guard (`>= 4.5s`, <=3/12s, <=9/65s,
+            //    <=30/310s, plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
+            let _ = poe2_merchant::wait_for_search_rate_limit_with_max(rl_path, max_wait_ms)?;
+
+            let local_wait = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .search_limit
+                .wait_needed();
+            if local_wait > max_wait {
+                anyhow::bail!("trade search rate limit wait {:?} exceeds max", local_wait);
             }
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
+            if !local_wait.is_zero() {
+                std::thread::sleep(local_wait);
             }
-            {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.search_limit.record_hit();
-                st.last_search_hit = Some(Instant::now());
-            }
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .search_limit
+                .record_hit();
+
             let mut resp = self
                 .agent
                 .post(url)
                 .header("Accept", "application/json")
                 .send_json(body)?;
+            let status = resp.status().as_u16();
+
+            // 2. IMMEDIATELY persist ALL GGG rate-limit headers (including 429 Retry-After + 5s)
+            //    to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`.
+            let (ra_opt, _pace_ms) =
+                poe2_merchant::record_response_headers(rl_path, resp.headers(), status == 429);
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.search_limit, &resp);
-                st.last_search_hit = Some(Instant::now());
             }
-            let status = resp.status().as_u16();
+
             if status == 429 {
-                let retry_s = parse_retry_after_secs(
-                    resp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
-                )
-                .unwrap_or(10);
-                let dur = Duration::from_secs(retry_s);
+                let retry_s = ra_opt.unwrap_or(60);
+                let padded_s = retry_s.saturating_add(poe2_merchant::RETRY_AFTER_SAFETY_MARGIN_SECS);
                 self.state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .search_limit
-                    .block_for(dur);
-                if attempt == 0 && dur <= max_wait {
-                    std::thread::sleep(dur + Duration::from_millis(250));
+                    .block_for(Duration::from_secs(padded_s));
+                // 3. NEVER blindly retry a 429 if Retry-After > 60s!
+                if attempt == 0
+                    && retry_s <= poe2_merchant::MAX_RETRYABLE_429_SECS
+                    && Duration::from_secs(padded_s) <= max_wait
+                {
                     continue;
                 }
                 anyhow::bail!("trade search rate limited (429), retry after {retry_s}s");
@@ -1538,50 +1500,67 @@ impl TradeClient {
 
     fn get_fetch_with_backoff(
         &self,
+        rl_path: &Path,
         url: &str,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
+        let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
         for attempt in 0..2 {
-            let wait = self
+            // 1. Unified cross-process fetch sliding-window guard (`>= 2.5s`, <=14/305s,
+            //    plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
+            let _ = poe2_merchant::wait_for_fetch_rate_limit_with_max(
+                rl_path,
+                poe2_merchant::FETCH_MIN_PACE_MS,
+                max_wait_ms,
+            )?;
+
+            let local_wait = self
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .fetch_limit
                 .wait_needed();
-            if wait > max_wait {
-                anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", wait);
+            if local_wait > max_wait {
+                anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", local_wait);
             }
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
+            if !local_wait.is_zero() {
+                std::thread::sleep(local_wait);
             }
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .fetch_limit
                 .record_hit();
+
             let mut resp = self
                 .agent
                 .get(url)
                 .header("Accept", "application/json")
                 .call()?;
+            let status = resp.status().as_u16();
+
+            // 2. IMMEDIATELY persist ALL GGG rate-limit headers (including 429 Retry-After + 5s)
+            //    to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`.
+            let (ra_opt, _pace_ms) =
+                poe2_merchant::record_response_headers(rl_path, resp.headers(), status == 429);
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.fetch_limit, &resp);
             }
-            let status = resp.status().as_u16();
+
             if status == 429 {
-                let retry_s = parse_retry_after_secs(
-                    resp.headers().get("retry-after").and_then(|v| v.to_str().ok()),
-                )
-                .unwrap_or(10);
-                let dur = Duration::from_secs(retry_s);
+                let retry_s = ra_opt.unwrap_or(60);
+                let padded_s = retry_s.saturating_add(poe2_merchant::RETRY_AFTER_SAFETY_MARGIN_SECS);
                 self.state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .fetch_limit
-                    .block_for(dur);
-                if attempt == 0 && dur <= max_wait {
-                    std::thread::sleep(dur + Duration::from_millis(250));
+                    .block_for(Duration::from_secs(padded_s));
+                // 3. NEVER blindly retry a 429 if Retry-After > 60s!
+                if attempt == 0
+                    && retry_s <= poe2_merchant::MAX_RETRYABLE_429_SECS
+                    && Duration::from_secs(padded_s) <= max_wait
+                {
                     continue;
                 }
                 anyhow::bail!("trade fetch rate limited (429), retry after {retry_s}s");
@@ -1655,12 +1634,6 @@ pub fn lower_with_tolerance(value: i32, pct: i32) -> i32 {
 }
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn parse_retry_after_secs(header: Option<&str>) -> Option<u64> {
-    header
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&s| s > 0)
-}
 
 pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {

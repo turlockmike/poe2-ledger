@@ -559,7 +559,7 @@ fn run_hud_worker(
     };
 
     let ninja = Arc::new(NinjaClient::new(state_dir.join("ninja")));
-    let trade = Arc::new(TradeClient::new());
+    let trade = Arc::new(TradeClient::with_state_dir(&state_dir));
     let price_fetch_in_flight = Arc::new(AtomicBool::new(false));
     let rare_check_in_flight = Arc::new(AtomicBool::new(false));
 
@@ -733,6 +733,9 @@ fn run_hud_worker(
     let ange_last_auto_refresh: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let trades_scan_in_flight = Arc::new(AtomicBool::new(false));
     let surface_warm_in_flight = Arc::new(AtomicBool::new(false));
+    // Single-flight gate serializing ALL Trade2 syncs (Reprice, Live Tabs, Craft Stash, Surface Warm)
+    // so concurrent clicks or background warms can NEVER race against GGG's IP search/fetch buckets.
+    let trade2_sync_in_flight = Arc::new(AtomicBool::new(false));
     let settings_path = state_dir.join("settings.json");
 
     let spawn_ange_refresh = |target_league: String,
@@ -1198,6 +1201,28 @@ fn run_hud_worker(
                         tracing::info!(slot = %slot_key, "live surface not configured for slot");
                         continue;
                     }
+                    let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
+                        &state_dir, &league,
+                    ));
+                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path);
+                    if rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                        tracing::info!(
+                            slot = %slot_key,
+                            cooldown_secs = rem_cd,
+                            "skipping live Trade2 surface warm while cooldown is active"
+                        );
+                        continue;
+                    }
+                    if trade2_sync_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        tracing::info!(
+                            slot = %slot_key,
+                            "skipping live Trade2 surface warm while another Trade2 sync is in flight"
+                        );
+                        continue;
+                    }
                     if surface_warm_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -1206,6 +1231,7 @@ fn run_hud_worker(
                             s.surface_warming_slot = Some(slot_key.clone());
                         }
                         let flag_bg = Arc::clone(&surface_warm_in_flight);
+                        let trade2_gate_bg = Arc::clone(&trade2_sync_in_flight);
                         let snap_bg = Arc::clone(&web_snap);
                         let craft_tx_bg = craft_req_tx.clone();
                         let state_dir_bg = state_dir.clone();
@@ -1225,6 +1251,7 @@ fn run_hud_worker(
                             .spawn(move || {
                                 struct WarmSlotGuard {
                                     flag: Arc<AtomicBool>,
+                                    trade2_gate: Arc<AtomicBool>,
                                     snap: Arc<Mutex<CompanionSnapshot>>,
                                 }
                                 impl Drop for WarmSlotGuard {
@@ -1233,10 +1260,12 @@ fn run_hud_worker(
                                             s.surface_warming_slot = None;
                                         }
                                         self.flag.store(false, Ordering::Release);
+                                        self.trade2_gate.store(false, Ordering::Release);
                                     }
                                 }
                                 let _guard = WarmSlotGuard {
                                     flag: flag_bg,
+                                    trade2_gate: trade2_gate_bg,
                                     snap: Arc::clone(&snap_bg),
                                 };
                                 let league_dir = league_state_dir(&state_dir_bg, &league_bg);
@@ -1296,7 +1325,10 @@ fn run_hud_worker(
                                 s.surface_warming_slot = None;
                             }
                             surface_warm_in_flight.store(false, Ordering::Release);
+                            trade2_sync_in_flight.store(false, Ordering::Release);
                         }
+                    } else {
+                        trade2_sync_in_flight.store(false, Ordering::Release);
                     }
                 }
                 WebCmd::MarkRepriceDone { id } => {
@@ -1305,6 +1337,32 @@ fn run_hud_worker(
                     }
                 }
                 WebCmd::RefreshMerchantSheet { force } => {
+                    let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
+                        &state_dir, &league,
+                    ));
+                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path);
+                    if rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.trade2_cooldown_secs = rem_cd;
+                            snap.merchant_status = Some(format!(
+                                "Trade2 cooling down ({}) — showing cached sheet",
+                                poe2_merchant::format_cooldown_duration(rem_cd)
+                            ));
+                        }
+                        continue;
+                    }
+                    if trade2_sync_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        if !merchant_refresh_in_flight.load(Ordering::Acquire)
+                            && let Ok(mut snap) = web_snap.lock()
+                        {
+                            snap.merchant_status =
+                                Some("Waiting — another Trade2 sync is in progress".into());
+                        }
+                        continue;
+                    }
                     if merchant_refresh_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -1320,6 +1378,8 @@ fn run_hud_worker(
                         let trade_bg = Arc::clone(&trade);
                         let snap_bg = Arc::clone(&web_snap);
                         let flag_bg = Arc::clone(&merchant_refresh_in_flight);
+                        let trade2_gate_bg = Arc::clone(&trade2_sync_in_flight);
+                        let rl_path_bg = rl_path.clone();
                         let opts = poe2_core::reprice::MerchantScanOptions {
                             league: league.clone(),
                             state_dir: state_dir.clone(),
@@ -1332,6 +1392,10 @@ fn run_hud_worker(
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-merchant-refresh".into())
                             .spawn(move || {
+                                let _gate_guard = AtomicFlagGuard {
+                                    flag: trade2_gate_bg,
+                                    value_on_drop: false,
+                                };
                                 let _guard = AtomicFlagGuard {
                                     flag: flag_bg,
                                     value_on_drop: false,
@@ -1343,6 +1407,8 @@ fn run_hud_worker(
                                 if let Ok(mut snap) = snap_bg.lock() {
                                     snap.merchant_refreshing = false;
                                     snap.merchant_seq = snap.merchant_seq.wrapping_add(1);
+                                    snap.trade2_cooldown_secs =
+                                        poe2_merchant::remaining_cooldown_secs(&rl_path_bg);
                                     match result {
                                         Ok(sheet) => {
                                             let cut = sheet
@@ -1378,8 +1444,13 @@ fn run_hud_worker(
                                                 error = %format!("{e:#}"),
                                                 "Merchant Reprice scan failed"
                                             );
-                                            snap.merchant_status =
-                                                Some(format!("Refresh failed: {e:#}"));
+                                            snap.merchant_status = Some(
+                                                format_trade2_sync_status_error(
+                                                    "Refresh failed",
+                                                    &e,
+                                                    &rl_path_bg,
+                                                ),
+                                            );
                                         }
                                     }
                                 }
@@ -1387,15 +1458,44 @@ fn run_hud_worker(
                         if let Err(e) = spawn_res {
                             tracing::warn!(error = %format!("{e:#}"), "failed to spawn merchant refresh thread");
                             merchant_refresh_in_flight.store(false, Ordering::Release);
+                            trade2_sync_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.merchant_refreshing = false;
                                 snap.merchant_status =
                                     Some(format!("Refresh thread error: {e:#}"));
                             }
                         }
+                    } else {
+                        trade2_sync_in_flight.store(false, Ordering::Release);
                     }
                 }
                 WebCmd::RefreshLiveMerchantTabs => {
+                    let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
+                        &state_dir, &league,
+                    ));
+                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path);
+                    if rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.trade2_cooldown_secs = rem_cd;
+                            snap.merchant_status = Some(format!(
+                                "Trade2 cooling down ({}) — showing cached sheet",
+                                poe2_merchant::format_cooldown_duration(rem_cd)
+                            ));
+                        }
+                        continue;
+                    }
+                    if trade2_sync_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        if !merchant_refresh_in_flight.load(Ordering::Acquire)
+                            && let Ok(mut snap) = web_snap.lock()
+                        {
+                            snap.merchant_status =
+                                Some("Waiting — another Trade2 sync is in progress".into());
+                        }
+                        continue;
+                    }
                     if merchant_refresh_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -1409,11 +1509,17 @@ fn run_hud_worker(
                         };
                         let snap_bg = Arc::clone(&web_snap);
                         let flag_bg = Arc::clone(&merchant_refresh_in_flight);
+                        let trade2_gate_bg = Arc::clone(&trade2_sync_in_flight);
+                        let rl_path_bg = rl_path.clone();
                         let sdir_bg = state_dir.clone();
                         let lg_bg = league.clone();
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-merchant-tabs-refresh".into())
                             .spawn(move || {
+                                let _gate_guard = AtomicFlagGuard {
+                                    flag: trade2_gate_bg,
+                                    value_on_drop: false,
+                                };
                                 let _guard = AtomicFlagGuard {
                                     flag: flag_bg,
                                     value_on_drop: false,
@@ -1437,6 +1543,8 @@ fn run_hud_worker(
                                 if let Ok(mut snap) = snap_bg.lock() {
                                     snap.merchant_refreshing = false;
                                     snap.merchant_seq = snap.merchant_seq.wrapping_add(1);
+                                    snap.trade2_cooldown_secs =
+                                        poe2_merchant::remaining_cooldown_secs(&rl_path_bg);
                                     match result {
                                         Ok(res) => {
                                             let msg = format!(
@@ -1456,8 +1564,13 @@ fn run_hud_worker(
                                                 error = %format!("{e:#}"),
                                                 "Live Trade2 merchant tab refresh failed"
                                             );
-                                            snap.merchant_status =
-                                                Some(format!("Tab sync failed: {e:#}"));
+                                            snap.merchant_status = Some(
+                                                format_trade2_sync_status_error(
+                                                    "Tab sync failed",
+                                                    &e,
+                                                    &rl_path_bg,
+                                                ),
+                                            );
                                         }
                                     }
                                 }
@@ -1465,12 +1578,15 @@ fn run_hud_worker(
                         if let Err(e) = spawn_res {
                             tracing::warn!(error = %format!("{e:#}"), "failed to spawn merchant live tab refresh thread");
                             merchant_refresh_in_flight.store(false, Ordering::Release);
+                            trade2_sync_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.merchant_refreshing = false;
                                 snap.merchant_status =
                                     Some(format!("Tab sync thread error: {e:#}"));
                             }
                         }
+                    } else {
+                        trade2_sync_in_flight.store(false, Ordering::Release);
                     }
                 }
                 WebCmd::AngeLogin => {
@@ -1589,6 +1705,32 @@ fn run_hud_worker(
                     );
                 }
                 WebCmd::ScanCraftStash { force } => {
+                    let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
+                        &state_dir, &league,
+                    ));
+                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path);
+                    if rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.trade2_cooldown_secs = rem_cd;
+                            snap.craft_stash_status = Some(format!(
+                                "Trade2 cooling down ({}) — showing cached sheet",
+                                poe2_merchant::format_cooldown_duration(rem_cd)
+                            ));
+                        }
+                        continue;
+                    }
+                    if trade2_sync_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        if !craft_stash_scan_in_flight.load(Ordering::Acquire)
+                            && let Ok(mut snap) = web_snap.lock()
+                        {
+                            snap.craft_stash_status =
+                                Some("Waiting — another Trade2 sync is in progress".into());
+                        }
+                        continue;
+                    }
                     if craft_stash_scan_in_flight
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -1604,6 +1746,8 @@ fn run_hud_worker(
                         let trade_bg = Arc::clone(&trade);
                         let snap_bg = Arc::clone(&web_snap);
                         let flag_bg = Arc::clone(&craft_stash_scan_in_flight);
+                        let trade2_gate_bg = Arc::clone(&trade2_sync_in_flight);
+                        let rl_path_bg = rl_path.clone();
                         let opts = poe2_core::craft_stash::CraftStashScanOptions {
                             league: league.clone(),
                             state_dir: state_dir.clone(),
@@ -1618,6 +1762,10 @@ fn run_hud_worker(
                         let spawn_res = std::thread::Builder::new()
                             .name("poe2-craft-stash-scan".into())
                             .spawn(move || {
+                                let _gate_guard = AtomicFlagGuard {
+                                    flag: trade2_gate_bg,
+                                    value_on_drop: false,
+                                };
                                 let _guard = AtomicFlagGuard {
                                     flag: flag_bg,
                                     value_on_drop: false,
@@ -1629,6 +1777,8 @@ fn run_hud_worker(
                                 if let Ok(mut snap) = snap_bg.lock() {
                                     snap.craft_stash_scanning = false;
                                     snap.craft_stash_seq = snap.craft_stash_seq.wrapping_add(1);
+                                    snap.trade2_cooldown_secs =
+                                        poe2_merchant::remaining_cooldown_secs(&rl_path_bg);
                                     match result {
                                         Ok(sheet) => {
                                             let c = sheet
@@ -1670,8 +1820,13 @@ fn run_hud_worker(
                                                 error = %format!("{e:#}"),
                                                 "Wisdom Craft Stash scan failed"
                                             );
-                                            snap.craft_stash_status =
-                                                Some(format!("Scan failed: {e:#}"));
+                                            snap.craft_stash_status = Some(
+                                                format_trade2_sync_status_error(
+                                                    "Scan failed",
+                                                    &e,
+                                                    &rl_path_bg,
+                                                ),
+                                            );
                                         }
                                     }
                                 }
@@ -1679,12 +1834,15 @@ fn run_hud_worker(
                         if let Err(e) = spawn_res {
                             tracing::warn!(error = %format!("{e:#}"), "failed to spawn craft stash scan thread");
                             craft_stash_scan_in_flight.store(false, Ordering::Release);
+                            trade2_sync_in_flight.store(false, Ordering::Release);
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.craft_stash_scanning = false;
                                 snap.craft_stash_status =
                                     Some(format!("Scan thread error: {e:#}"));
                             }
                         }
+                    } else {
+                        trade2_sync_in_flight.store(false, Ordering::Release);
                     }
                 }
                 WebCmd::ToggleCraftStashDone { id } => {
@@ -3159,6 +3317,10 @@ fn run_hud_worker(
             last_snap_sync = Instant::now();
             let is_refreshing =
                 price_fetch_in_flight.load(Ordering::Acquire) || pending_price_fetch.is_some();
+            let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
+                &state_dir, &league,
+            ));
+            let cd_secs = poe2_merchant::remaining_cooldown_secs(&rl_path);
             if let Ok(mut snap) = web_snap.lock() {
                 snap.league = league.clone();
                 snap.ex_per_div = engine.price_book.ex_per_div;
@@ -3180,6 +3342,23 @@ fn run_hud_worker(
                 snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
                 snap.state = engine.state.clone();
                 snap.history = engine.stash_history.clone();
+                snap.trade2_cooldown_secs = cd_secs;
+                if cd_secs == 0 {
+                    if snap
+                        .merchant_status
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("cooling down"))
+                    {
+                        snap.merchant_status = None;
+                    }
+                    if snap
+                        .craft_stash_status
+                        .as_deref()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("cooling down"))
+                    {
+                        snap.craft_stash_status = None;
+                    }
+                }
                 snap.recent_runs = engine
                     .run_tracker
                     .session_runs
@@ -3200,6 +3379,35 @@ fn run_hud_worker(
         };
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
+}
+
+/// Format a Trade2 sync error calmly when GGG rate-limit cooldown / 429 is active so the
+/// cached Craft Stash / Merchant sheet stays visible with a clear countdown notice instead of
+/// a raw red error banner.
+#[cfg(any(windows, test))]
+fn format_trade2_sync_status_error(
+    op_label: &str,
+    err: &anyhow::Error,
+    rl_path: &Path,
+) -> String {
+    let full = format!("{err:#}");
+    let low = full.to_ascii_lowercase();
+    let rem_cd = poe2_merchant::remaining_cooldown_secs(rl_path);
+    let is_rate_limited = rem_cd > 0
+        || low.contains("429")
+        || low.contains("rate limited")
+        || low.contains("rate-limit")
+        || low.contains("cooldown")
+        || low.contains("retry after")
+        || low.contains("budget full");
+    if is_rate_limited {
+        let secs = if rem_cd > 0 { rem_cd } else { 60 };
+        return format!(
+            "Trade2 cooling down ({}) — showing cached sheet",
+            poe2_merchant::format_cooldown_duration(secs)
+        );
+    }
+    format!("{op_label}: {full}")
 }
 
 /// Select the next Merchant tab with pending `CUT`/`RAISE` price changes by tab name
@@ -5076,5 +5284,33 @@ mod tests {
             capture_sites, 3,
             "expected strictly 3 manual capture sites (ScanScreen, Diagnose, and manual Ctrl+C/F8 Unveil), found {capture_sites}"
         );
+    }
+
+    #[test]
+    fn trade2_sync_status_formats_429_as_calm_cached_cooldown_notice() {
+        let dir = std::env::temp_dir().join(format!("poe2_ledger_cd_ui_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rl_path = dir.join("trade2_rate_limit.json");
+
+        poe2_merchant::record_pace(&rl_path, 605_000, Some(605));
+
+        let err = anyhow::anyhow!(
+            "Trade2 Wisdom-tab buyout scan failed: trade search rate limited (429), retry after 600s"
+        );
+        let msg = format_trade2_sync_status_error("Scan failed", &err, &rl_path);
+        assert!(
+            msg.starts_with("Trade2 cooling down (10m "),
+            "expected calm cooldown notice with cached-sheet message, got: {msg}"
+        );
+        assert!(msg.contains("showing cached sheet"), "msg={msg}");
+        assert!(!msg.to_ascii_lowercase().contains("failed"), "msg={msg}");
+
+        let clean_path = dir.join("clean_rl.json");
+        let cfg_err = anyhow::anyhow!("Craft Stash account is not configured");
+        let cfg_msg = format_trade2_sync_status_error("Scan failed", &cfg_err, &clean_path);
+        assert!(cfg_msg.starts_with("Scan failed:"), "cfg_msg={cfg_msg}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -187,7 +187,10 @@ pub struct Trade2RateLimitState {
     pub next_allowed_epoch_ms: u64,
     #[serde(default)]
     pub retry_after_epoch_ms: u64,
-    /// Rolling epoch-ms timestamps of recent unauthenticated Trade2 `/fetch` GETs (pruned to 300s).
+    /// Rolling epoch-ms timestamps of recent Trade2 `/search` POSTs (pruned to 310s).
+    #[serde(default)]
+    pub recent_search_epochs_ms: Vec<u64>,
+    /// Rolling epoch-ms timestamps of recent unauthenticated Trade2 `/fetch` GETs (pruned to 305s).
     #[serde(default)]
     pub recent_fetch_epochs_ms: Vec<u64>,
 }
@@ -203,6 +206,7 @@ fn now_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 fn now_epoch_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1303,72 +1307,24 @@ pub(crate) fn url_encode_segment(s: &str) -> String {
     out
 }
 
-/// Parse GGG `Retry-After` (seconds) and `X-Rate-Limit-Ip-State` / `X-Rate-Limit-Ip` headers
-/// into `(retry_after_secs, recommended_pace_ms)` WITHOUT sleeping unconditionally.
-pub(crate) fn parse_rate_limit_headers(headers: &ureq::http::HeaderMap) -> (Option<u64>, u64) {
-    let retry_after = headers
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
-
-    let mut pace_ms = 600u64;
-    let state = headers
-        .get("x-rate-limit-ip-state")
-        .and_then(|v| v.to_str().ok());
-    let limit = headers
-        .get("x-rate-limit-ip")
-        .and_then(|v| v.to_str().ok());
-    if let (Some(st), Some(lim)) = (state, limit) {
-        for (s_part, l_part) in st.split(',').zip(lim.split(',')) {
-            let s_nums: Vec<u64> = s_part.split(':').filter_map(|x| x.parse().ok()).collect();
-            let l_nums: Vec<u64> = l_part.split(':').filter_map(|x| x.parse().ok()).collect();
-            if s_nums.len() >= 2 && l_nums.len() >= 2 && l_nums[0] > 0 {
-                let used = s_nums[0];
-                let max_hits = l_nums[0];
-                let window_s = l_nums[1];
-                if used + 1 >= max_hits {
-                    pace_ms = pace_ms.max(window_s.min(10) * 1000);
-                } else if used * 4 >= max_hits * 3 {
-                    pace_ms = pace_ms.max(1500);
-                }
-            }
-        }
-    }
-    (retry_after, pace_ms)
-}
-
-/// Apply cross-process pacing before an HTTP call.
-/// Returns `Ok(Some(stale_hit))` if we are in a `>5s` 429 cooldown and a stale cached comp exists;
-/// returns `Err(...)` if we are in a `>5s` 429 cooldown with no stale fallback.
+/// Apply unified cross-process search pacing (`trade2_rate_limit.json` + lockfile + sliding
+/// windows) before a Trade2 `/api/trade2/search` call.
+/// Returns `Ok(Some(stale_hit))` if we are in a `>5s` cooldown and a stale cached comp exists;
+/// returns `Err(...)` if we are in a `>5s` cooldown with no stale fallback.
 fn check_cross_process_rate_limit(
     rl_path: &Path,
     cache_path: &Path,
     query_hash: &str,
 ) -> Result<Option<LiveCompsResult>> {
-    let rl = {
-        let _lock = crate::live_surface::rate_limit::Trade2RateLimitLock::acquire(rl_path);
-        load_trade2_rate_limit(rl_path)
-    };
-    let now_ms = now_epoch_millis();
-    if rl.retry_after_epoch_ms > now_ms {
-        let rem_ms = rl.retry_after_epoch_ms - now_ms;
-        if rem_ms > 5_000 {
+    match crate::live_surface::rate_limit::wait_for_search_rate_limit_with_max(rl_path, 5_000) {
+        Ok(_) => Ok(None),
+        Err(err) => {
             if let Some(stale) = lookup_stale_cached_live_comps(cache_path, query_hash) {
                 return Ok(Some(stale));
             }
-            let rem_s = rem_ms.div_ceil(1000);
-            bail!("HTTP 429 cooldown ({rem_s}s remaining)");
+            Err(err)
         }
-        std::thread::sleep(Duration::from_millis(rem_ms));
-    } else if rl.next_allowed_epoch_ms > now_ms {
-        let wait_ms = (rl.next_allowed_epoch_ms - now_ms).min(5_000);
-        std::thread::sleep(Duration::from_millis(wait_ms));
     }
-    Ok(None)
-}
-
-pub(crate) fn record_rate_limit_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
-    crate::live_surface::rate_limit::record_pace(rl_path, pace_ms, retry_after_secs);
 }
 
 enum Trade2JsonOutcome {
@@ -1376,8 +1332,9 @@ enum Trade2JsonOutcome {
     Stale(Box<LiveCompsResult>),
 }
 
-/// Execute a Trade2 JSON request with 1 short HTTP 429 retry, cross-process rate-limit pacing,
-/// stale-cache fallback on prolonged 429, and HTTP >= 400 error reporting.
+/// Execute a Trade2 JSON request with unified cross-process header recording (persisting `+5s`
+/// safety margin on any HTTP 429), 1 short `<= 5s` 429 retry, stale-cache fallback on prolonged
+/// 429, and HTTP >= 400 error reporting.
 fn trade2_json_with_retry<F>(
     label: &str,
     rl_path: &Path,
@@ -1392,21 +1349,24 @@ where
     for attempt in 0..2u8 {
         let resp = send()?;
         let status = resp.status().as_u16();
-        let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+        let (ra_opt, _pace_ms) = crate::live_surface::rate_limit::record_response_headers(
+            rl_path,
+            resp.headers(),
+            status == 429,
+        );
         if status == 429 {
-            let ra_secs = ra_opt.unwrap_or(10).max(1);
+            let ra_secs = ra_opt.unwrap_or(60).max(1);
             if ra_secs <= 5 && attempt == 0 {
-                record_rate_limit_pace(rl_path, ra_secs * 1000, None);
-                std::thread::sleep(Duration::from_secs(ra_secs));
+                std::thread::sleep(Duration::from_secs(
+                    ra_secs + crate::live_surface::rate_limit::RETRY_AFTER_SAFETY_MARGIN_SECS,
+                ));
                 continue;
             }
-            record_rate_limit_pace(rl_path, pace_ms, Some(ra_secs));
             if let Some(stale) = lookup_stale_cached_live_comps(cache_path, query_hash) {
                 return Ok(Trade2JsonOutcome::Stale(Box::new(stale)));
             }
             bail!("HTTP 429 cooldown ({ra_secs}s remaining)");
         }
-        record_rate_limit_pace(rl_path, pace_ms, None);
         resp_opt = Some(resp);
         break;
     }
@@ -1520,12 +1480,17 @@ pub fn fetch_live_comps(
     let now_utc = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
     if !ids.is_empty() && !search_id.is_empty() {
-        // Record / pace against rolling 300s unauth /fetch budget before calling Trade2 /fetch
-        let _ = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_max(
+        // Strictly enforce rolling 305s unauth /fetch budget & >= 2.5s pacing before calling Trade2 /fetch
+        if let Err(err) = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_max(
             &rl_path,
-            350,
+            crate::live_surface::rate_limit::FETCH_MIN_PACE_MS,
             5_000,
-        );
+        ) {
+            if let Some(stale) = lookup_stale_cached_live_comps(&cache_path, &built.query_hash) {
+                return Ok(stale);
+            }
+            return Err(err);
+        }
         let fetch_url = format!(
             "https://www.pathofexile.com/api/trade2/fetch/{}?query={search_id}&realm=poe2",
             ids.join(",")
@@ -2031,7 +1996,7 @@ mod tests {
             &Trade2RateLimitState {
                 next_allowed_epoch_ms: future_ms,
                 retry_after_epoch_ms: future_ms,
-                recent_fetch_epochs_ms: Vec::new(),
+                ..Default::default()
             },
         );
         let fallback = check_cross_process_rate_limit(&rl_path, &cache_path, "0123456789abcdef")

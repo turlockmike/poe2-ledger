@@ -1164,11 +1164,25 @@ fn render_craft_stash_empty(cx: &mut Context<LedgerApp>) -> Div {
         .child(
             poe_primary_btn("cs-empty-scan", "Scan my tabs").on_click(cx.listener(
                 |this, _, _, cx| {
-                    if !this.snap.craft_stash_scanning {
+                    let cd = this.snap.trade2_cooldown_secs;
+                    if cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                        this.show_toast(
+                            format!(
+                                "Trade2 cooling down ({}) — retry after cooldown",
+                                poe2_merchant::format_cooldown_duration(cd)
+                            ),
+                            AMBER,
+                        );
+                    } else if this.snap.craft_stash_scanning
+                        || this.snap.merchant_refreshing
+                        || this.snap.surface_warming_slot.is_some()
+                    {
+                        this.show_toast("Another Trade2 sync is already in progress", AMBER);
+                    } else {
                         let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
                         this.show_toast("Scanning Craft Stash tabs…", GOLD);
-                        cx.notify();
                     }
+                    cx.notify();
                 },
             )),
         )

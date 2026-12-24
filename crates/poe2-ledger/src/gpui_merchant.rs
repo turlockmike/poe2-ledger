@@ -522,10 +522,14 @@ pub(crate) fn render_merchant_tab(
     let playbook_count = app.merchant_ui.strategies().len();
     let overflow_open = app.merchant_ui.overflow_open;
 
+    let is_any_trade2_busy = app.snap.merchant_refreshing
+        || app.snap.craft_stash_scanning
+        || app.snap.surface_warming_slot.is_some();
     let is_busy = match sub_tab {
         MerchantSubTab::CraftStash => app.snap.craft_stash_scanning,
         _ => app.snap.merchant_refreshing,
     };
+    let cooldown_secs = app.snap.trade2_cooldown_secs;
 
     // Concise relative check time + HUD hint
     let checked_str = match sub_tab {
@@ -548,10 +552,30 @@ pub(crate) fn render_merchant_tab(
         MerchantSubTab::CraftStash => app.snap.craft_stash_status.clone(),
         _ => app.snap.merchant_status.clone(),
     };
-    let status_is_err = active_status.as_deref().is_some_and(|st| {
-        let low = st.to_ascii_lowercase();
-        low.contains("failed") || low.contains("error") || low.contains("not configured")
-    });
+    let status_is_cooldown = cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS
+        || active_status
+            .as_deref()
+            .is_some_and(|st| st.to_ascii_lowercase().contains("cooling down"));
+    let cooldown_notice = if cooldown_secs > 0 {
+        format!(
+            "Trade2 cooling down ({}) — showing cached sheet",
+            poe2_merchant::format_cooldown_duration(cooldown_secs)
+        )
+    } else {
+        active_status
+            .clone()
+            .unwrap_or_else(|| "Trade2 cooling down — showing cached sheet".to_string())
+    };
+    let status_is_waiting = !status_is_cooldown
+        && active_status
+            .as_deref()
+            .is_some_and(|st| st.to_ascii_lowercase().contains("waiting"));
+    let status_is_err = !status_is_cooldown
+        && !status_is_waiting
+        && active_status.as_deref().is_some_and(|st| {
+            let low = st.to_ascii_lowercase();
+            low.contains("failed") || low.contains("error") || low.contains("not configured")
+        });
 
     let mut mode_seg = poe_seg()
         .child(
@@ -647,12 +671,24 @@ pub(crate) fn render_merchant_tab(
                     .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.merchant_ui.overflow_open = false;
-                        if this.merchant_ui.sub_tab == MerchantSubTab::CraftStash {
-                            if !this.snap.craft_stash_scanning {
-                                let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: true });
-                                this.show_toast("Running full Craft Stash rescan…", AMBER);
-                            }
-                        } else if !this.snap.merchant_refreshing {
+                        let cd = this.snap.trade2_cooldown_secs;
+                        if cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                            this.show_toast(
+                                format!(
+                                    "Trade2 cooling down ({}) — showing cached sheet",
+                                    poe2_merchant::format_cooldown_duration(cd)
+                                ),
+                                AMBER,
+                            );
+                        } else if this.snap.merchant_refreshing
+                            || this.snap.craft_stash_scanning
+                            || this.snap.surface_warming_slot.is_some()
+                        {
+                            this.show_toast("Another Trade2 sync is already in progress", AMBER);
+                        } else if this.merchant_ui.sub_tab == MerchantSubTab::CraftStash {
+                            let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: true });
+                            this.show_toast("Running full Craft Stash rescan…", AMBER);
+                        } else {
                             let _ = this
                                 .cmd_tx
                                 .send(WebCmd::RefreshMerchantSheet { force: true });
@@ -674,7 +710,21 @@ pub(crate) fn render_merchant_tab(
                     .hover(|s| s.bg(rgb(CARD_2)).text_color(rgb(GOLD_HI)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.merchant_ui.overflow_open = false;
-                        if !this.snap.merchant_refreshing {
+                        let cd = this.snap.trade2_cooldown_secs;
+                        if cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                            this.show_toast(
+                                format!(
+                                    "Trade2 cooling down ({}) — showing cached sheet",
+                                    poe2_merchant::format_cooldown_duration(cd)
+                                ),
+                                AMBER,
+                            );
+                        } else if this.snap.merchant_refreshing
+                            || this.snap.craft_stash_scanning
+                            || this.snap.surface_warming_slot.is_some()
+                        {
+                            this.show_toast("Another Trade2 sync is already in progress", AMBER);
+                        } else {
                             let _ = this.cmd_tx.send(WebCmd::RefreshLiveMerchantTabs);
                             this.show_toast("Syncing live Merchant tabs…", GOLD);
                         }
@@ -738,6 +788,15 @@ pub(crate) fn render_merchant_tab(
     }
 
     // ONE clean 44px top bar
+    let sync_btn_label = if is_busy {
+        "↻ Syncing…".to_string()
+    } else if cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+        format!("⏳ {}", poe2_merchant::format_cooldown_duration(cooldown_secs))
+    } else if is_any_trade2_busy {
+        "↻ Busy…".to_string()
+    } else {
+        "↻ Sync".to_string()
+    };
     let top_bar = div()
         .w_full()
         .h(px(44.0))
@@ -756,6 +815,26 @@ pub(crate) fn render_merchant_tab(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
+                .when(status_is_cooldown, |d| {
+                    d.child(status_pill(
+                        &cooldown_notice,
+                        None,
+                        AMBER,
+                        0x231d12,
+                        0x5e4a23,
+                    ))
+                })
+                .when(status_is_waiting, |d| {
+                    d.child(status_pill(
+                        active_status
+                            .as_deref()
+                            .unwrap_or("Waiting — Trade2 sync in progress"),
+                        None,
+                        AMBER,
+                        0x231d12,
+                        0x5e4a23,
+                    ))
+                })
                 .when(status_is_err, |d| {
                     d.child(status_pill(
                         active_status.as_deref().unwrap_or("Sync error"),
@@ -765,7 +844,7 @@ pub(crate) fn render_merchant_tab(
                         0x6e2a28,
                     ))
                 })
-                .when(!status_is_err, |d| {
+                .when(!status_is_cooldown && !status_is_waiting && !status_is_err, |d| {
                     d.child(
                         div()
                             .text_size(px(12.0))
@@ -778,25 +857,37 @@ pub(crate) fn render_merchant_tab(
                     )
                 })
                 .child(
-                    poe_primary_btn(
-                        "merch-sync-btn",
-                        if is_busy { "↻ Syncing…" } else { "↻ Sync" },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.merchant_ui.overflow_open = false;
-                        if this.merchant_ui.sub_tab == MerchantSubTab::CraftStash {
-                            if !this.snap.craft_stash_scanning {
+                    poe_primary_btn("merch-sync-btn", &sync_btn_label)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.merchant_ui.overflow_open = false;
+                            let cd = this.snap.trade2_cooldown_secs;
+                            if cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                                this.show_toast(
+                                    format!(
+                                        "Trade2 cooling down ({}) — showing cached sheet",
+                                        poe2_merchant::format_cooldown_duration(cd)
+                                    ),
+                                    AMBER,
+                                );
+                            } else if this.snap.merchant_refreshing
+                                || this.snap.craft_stash_scanning
+                                || this.snap.surface_warming_slot.is_some()
+                            {
+                                this.show_toast(
+                                    "Another Trade2 sync is already in progress",
+                                    AMBER,
+                                );
+                            } else if this.merchant_ui.sub_tab == MerchantSubTab::CraftStash {
                                 let _ = this.cmd_tx.send(WebCmd::ScanCraftStash { force: false });
                                 this.show_toast("Syncing Craft Stash tabs…", GOLD);
+                            } else {
+                                let _ = this
+                                    .cmd_tx
+                                    .send(WebCmd::RefreshMerchantSheet { force: false });
+                                this.show_toast("Syncing Merchant tabs…", GOLD);
                             }
-                        } else if !this.snap.merchant_refreshing {
-                            let _ = this
-                                .cmd_tx
-                                .send(WebCmd::RefreshMerchantSheet { force: false });
-                            this.show_toast("Syncing Merchant tabs…", GOLD);
-                        }
-                        cx.notify();
-                    })),
+                            cx.notify();
+                        })),
                 )
                 .child(overflow_wrap),
         );

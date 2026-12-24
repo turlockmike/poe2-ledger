@@ -25,12 +25,16 @@ pub use queries::{
     prune_obsolete_surface_tags,
 };
 pub use rate_limit::{
-    INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_LOCK_STALE_SECS, Trade2RateLimitLock,
+    FETCH_MIN_PACE_MS, INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LONG_COOLDOWN_THRESHOLD_SECS,
+    MAX_RETRYABLE_429_SECS, RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS,
+    SEARCH_LONG_MAX_HITS, SEARCH_LONG_WINDOW_MS, SEARCH_MID_MAX_HITS, SEARCH_MID_WINDOW_MS,
+    SEARCH_MIN_PACE_MS, SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS, Trade2RateLimitLock,
     UNAUTH_FETCH_MAX_PER_WINDOW, UNAUTH_FETCH_SOFT_PACE_MS, UNAUTH_FETCH_SOFT_THRESHOLD,
     UNAUTH_FETCH_WINDOW_MS, WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS,
-    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, parse_rate_limit_header_pairs, rate_limit_lock_path,
-    record_pace, wait_for_fetch_rate_limit_with_max, wait_for_rate_limit,
-    wait_for_rate_limit_with_max,
+    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, format_cooldown_duration, parse_rate_limit_header_pairs,
+    parse_rate_limit_headers, plan_search_slot_at, rate_limit_lock_path, record_pace,
+    record_response_headers, remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
+    wait_for_rate_limit, wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
 };
 pub use slot_eval::LiveSurfaceValuator;
 pub use types::{
@@ -48,7 +52,6 @@ use poe2_craft_solver::state::{
     SLOT_BODY, SLOT_BOOTS, SLOT_CROSSBOW, SLOT_GLOVES, SLOT_HELMET, SLOT_SCEPTRE,
 };
 use queries::{query_specs_for_slot, resolve_supported_surface_slot};
-use rate_limit::parse_rate_limit_headers;
 use slot_eval::{robust_weighted_quantiles, round_surface_div};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -524,9 +527,9 @@ pub fn warm_slot_surface(
                 }
             };
             let status = resp.status().as_u16();
-            let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+            let (ra_opt, pace_ms) = record_response_headers(&rl_path, resp.headers(), status == 429);
             if status == 429 {
-                let ra_secs = ra_opt.unwrap_or(10).max(1);
+                let ra_secs = ra_opt.unwrap_or(60).max(1);
                 let rl_rules = resp
                     .headers()
                     .get("x-rate-limit-rules")
@@ -541,12 +544,13 @@ pub fn warm_slot_surface(
                     "[live_surface] 429 on search '{}' (Retry-After={}s, rules={}, ip-state={})",
                     spec.tag, ra_secs, rl_rules, rl_st
                 );
-                if ra_secs <= 65 && attempt == 0 {
-                    record_pace(&rl_path, ra_secs * 1000, None);
-                    std::thread::sleep(Duration::from_secs(ra_secs));
+                // NEVER blindly retry a 429 if Retry-After > 60s!
+                if ra_secs <= MAX_RETRYABLE_429_SECS && attempt == 0 {
+                    std::thread::sleep(Duration::from_secs(
+                        ra_secs.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS),
+                    ));
                     continue;
                 }
-                record_pace(&rl_path, pace_ms.max(ra_secs * 1000), Some(ra_secs));
                 hit_rate_limit = true;
                 break;
             }
@@ -627,9 +631,10 @@ pub fn warm_slot_surface(
                         break;
                     };
                     let f_status = resp.status().as_u16();
-                    let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+                    let (ra_opt, pace_ms) =
+                        record_response_headers(&rl_path, resp.headers(), f_status == 429);
                     if f_status == 429 {
-                        let ra_secs = ra_opt.unwrap_or(10).max(1);
+                        let ra_secs = ra_opt.unwrap_or(60).max(1);
                         let rl_rules = resp
                             .headers()
                             .get("x-rate-limit-rules")
@@ -644,12 +649,13 @@ pub fn warm_slot_surface(
                             "[live_surface] 429 on fetch '{}' (Retry-After={}s, rules={}, ip-state={})",
                             spec.tag, ra_secs, rl_rules, rl_st
                         );
-                        if ra_secs <= 65 && attempt == 0 {
-                            record_pace(&rl_path, ra_secs * 1000, None);
-                            std::thread::sleep(Duration::from_secs(ra_secs));
+                        // NEVER blindly retry a 429 if Retry-After > 60s!
+                        if ra_secs <= MAX_RETRYABLE_429_SECS && attempt == 0 {
+                            std::thread::sleep(Duration::from_secs(
+                                ra_secs.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS),
+                            ));
                             continue;
                         }
-                        record_pace(&rl_path, pace_ms.max(ra_secs * 1000), Some(ra_secs));
                         hit_rate_limit = true;
                         query_interrupted = true;
                         break;

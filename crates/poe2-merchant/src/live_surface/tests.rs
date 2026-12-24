@@ -5136,7 +5136,7 @@ fn wave_b2_rate_limit_lockfile_min_pace_and_65s_max_wait() {
         &Trade2RateLimitState {
             next_allowed_epoch_ms: now_ms + 45_000,
             retry_after_epoch_ms: 0,
-            recent_fetch_epochs_ms: Vec::new(),
+            ..Default::default()
         },
     );
     let interactive_err = wait_for_rate_limit(&rl_path, 1000)
@@ -5148,7 +5148,7 @@ fn wave_b2_rate_limit_lockfile_min_pace_and_65s_max_wait() {
         &Trade2RateLimitState {
             next_allowed_epoch_ms: now_ms + 75_000,
             retry_after_epoch_ms: 0,
-            recent_fetch_epochs_ms: Vec::new(),
+            ..Default::default()
         },
     );
     let warm_err = wait_for_rate_limit_with_max(&rl_path, 1000, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS)
@@ -6759,23 +6759,24 @@ fn wave_g2_breach_ring_q60_amulet_catalyst_str_gloves_and_fetch_budget() {
             next_allowed_epoch_ms: 0,
             retry_after_epoch_ms: 0,
             recent_fetch_epochs_ms: seed,
+            ..Default::default()
         },
     );
     let waited = wait_for_fetch_rate_limit_with_max(&tmp, 100, 5_000)
-        .expect("12 recent fetches with oldest > 12s ago should succeed immediately");
+        .expect("10 recent fetches with oldest > 12s ago should succeed immediately");
     assert_eq!(waited, 0);
     let after = load_trade2_rate_limit(&tmp);
     assert_eq!(
         after.recent_fetch_epochs_ms.len(),
         UNAUTH_FETCH_SOFT_THRESHOLD + 1,
-        "expired >300s entries must be pruned and new fetch recorded"
+        "expired >305s entries must be pruned and new fetch recorded"
     );
     assert!(
         after.next_allowed_epoch_ms >= now_ms + UNAUTH_FETCH_SOFT_PACE_MS - 100,
-        "above soft threshold (>=12), next_allowed_epoch_ms must gently space by >= 12s"
+        "above soft threshold (>=10), next_allowed_epoch_ms must gently space by >= 12s"
     );
 
-    // Now fill to hard cap (18 recent fetches within last 60s) -> must reject when max_wait < remaining
+    // Now fill to hard cap (14 recent fetches within last 60s) -> must reject when max_wait < remaining
     let full_seed: Vec<u64> = (0..UNAUTH_FETCH_MAX_PER_WINDOW)
         .map(|i| now_ms.saturating_sub(60_000 - (i as u64) * 2_000))
         .collect();
@@ -6785,12 +6786,13 @@ fn wave_g2_breach_ring_q60_amulet_catalyst_str_gloves_and_fetch_budget() {
             next_allowed_epoch_ms: 0,
             retry_after_epoch_ms: 0,
             recent_fetch_epochs_ms: full_seed,
+            ..Default::default()
         },
     );
     let err = wait_for_fetch_rate_limit_with_max(&tmp, 100, 5_000)
-        .expect_err("18 fetches within 60s must reject when max_wait=5s");
+        .expect_err("14 fetches within 60s must reject when max_wait=5s");
     assert!(
-        err.to_string().contains("rolling 300s unauth fetch budget full"),
+        err.to_string().contains("unauth fetch budget full"),
         "unexpected err: {err}"
     );
     let _ = std::fs::remove_file(&tmp);
@@ -7425,4 +7427,150 @@ fn astrids_creativity_drops_2s_tempest_nails_from_2s_horror_to_1s_stratum() {
             .map(|c| (c.sockets, c.price_div))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn unified_search_sliding_windows_min_spacing_429_persistence_and_multi_rule_fallback() {
+    use crate::live_comps::load_trade2_rate_limit;
+
+    // 1. Backwards-compatible deserialization of legacy trade2_rate_limit.json (missing recent_search_epochs_ms)
+    let legacy: Trade2RateLimitState = serde_json::from_str(
+        r#"{"next_allowed_epoch_ms":1234,"retry_after_epoch_ms":5678,"recent_fetch_epochs_ms":[100]}"#,
+    )
+    .expect("legacy trade2_rate_limit.json must deserialize cleanly");
+    assert_eq!(legacy.next_allowed_epoch_ms, 1234);
+    assert_eq!(legacy.retry_after_epoch_ms, 5678);
+    assert!(legacy.recent_search_epochs_ms.is_empty());
+    assert_eq!(legacy.recent_fetch_epochs_ms, vec![100]);
+
+    // 2. Pure search sliding-window planner enforces >= 4.5s spacing, <= 3/12s, <= 9/65s, <= 30/310s
+    let base_now = 1_800_000_000_000u64;
+
+    // 2a. Minimum 4.5s spacing after a single recent search
+    let mut rl_space = Trade2RateLimitState {
+        recent_search_epochs_ms: vec![base_now - 1_000],
+        ..Default::default()
+    };
+    let (w_space, _) = plan_search_slot_at(&mut rl_space, base_now, SEARCH_MIN_PACE_MS);
+    assert_eq!(
+        w_space,
+        SEARCH_MIN_PACE_MS - 1_000,
+        "must enforce >= 4,500ms spacing between any two Trade2 searches"
+    );
+
+    // 2b. Short window: 3 searches within last 12s -> 4th must wait until oldest expires (>12s)
+    let mut rl_short = Trade2RateLimitState {
+        recent_search_epochs_ms: vec![base_now - 10_000, base_now - 6_000, base_now - 2_000],
+        ..Default::default()
+    };
+    let (w_short, _) = plan_search_slot_at(&mut rl_short, base_now, 0);
+    assert!(
+        w_short >= 2_250,
+        "4th search in 12s must wait for oldest (now-10s) to exit 12s window, got {w_short}ms"
+    );
+
+    // 2c. Medium window: 9 searches within last 65s -> 10th must wait for oldest to exit 65s window
+    let mut rl_mid = Trade2RateLimitState {
+        recent_search_epochs_ms: (0..SEARCH_MID_MAX_HITS)
+            .map(|i| base_now - 60_000 + (i as u64) * 5_000)
+            .collect(),
+        ..Default::default()
+    };
+    let (w_mid, _) = plan_search_slot_at(&mut rl_mid, base_now, SEARCH_MIN_PACE_MS);
+    assert!(
+        w_mid >= 5_250,
+        "10th search in 65s must wait for oldest (now-60s) to exit 65s window, got {w_mid}ms"
+    );
+
+    // 2d. Long window: 30 searches within last 310s -> 31st must wait for oldest to exit 310s window
+    let mut rl_long = Trade2RateLimitState {
+        recent_search_epochs_ms: (0..SEARCH_LONG_MAX_HITS)
+            .map(|i| base_now - 290_000 + (i as u64) * 8_000)
+            .collect(),
+        ..Default::default()
+    };
+    let (w_long, _) = plan_search_slot_at(&mut rl_long, base_now, SEARCH_MIN_PACE_MS);
+    assert!(
+        w_long >= 20_250,
+        "31st search in 310s must wait for oldest (now-290s) to exit 310s window, got {w_long}ms"
+    );
+
+    // 3. Multi-rule header parsing (`x-rate-limit-rules: ip,account`) AND fallback when omitted!
+    let mut hdrs_both = HashMap::new();
+    hdrs_both.insert("x-rate-limit-ip", "5:10:60,15:60:120");
+    hdrs_both.insert("x-rate-limit-ip-state", "1:10:0,2:60:0");
+    hdrs_both.insert("x-rate-limit-account", "10:60:120");
+    hdrs_both.insert("x-rate-limit-account-state", "9:60:0");
+    let (_, pace_explicit) =
+        parse_rate_limit_header_pairs(Some("ip,account"), None, |k| hdrs_both.get(k).copied());
+    assert!(
+        pace_explicit >= 60_000,
+        "explicit ip,account must honor saturated account 60s window, got {pace_explicit}ms"
+    );
+    let (_, pace_omitted) =
+        parse_rate_limit_header_pairs(None, None, |k| hdrs_both.get(k).copied());
+    assert!(
+        pace_omitted >= 60_000,
+        "missing x-rate-limit-rules must fall back to BOTH ip and account rules, got {pace_omitted}ms"
+    );
+
+    // 4. `record_response_headers` on 429 persists `retry_after_epoch_ms` with +5s safety margin
+    //    and blocks subsequent search & fetch callers immediately without issuing HTTP!
+    let dir = wave_b2_temp_dir("unified_429");
+    let rl_path = dir.join("trade2_rate_limit.json");
+    let mut hmap = ureq::http::HeaderMap::new();
+    hmap.insert("retry-after", "600".parse().unwrap());
+    hmap.insert("x-rate-limit-rules", "ip,account".parse().unwrap());
+    hmap.insert("x-rate-limit-ip", "5:10:60,15:60:120,60:300:600".parse().unwrap());
+    hmap.insert("x-rate-limit-ip-state", "5:10:600,15:60:600,60:300:600".parse().unwrap());
+
+    let (ra, _) = record_response_headers(&rl_path, &hmap, true);
+    assert_eq!(ra, Some(600));
+
+    let rem = remaining_cooldown_secs(&rl_path);
+    assert!(
+        (603..=606).contains(&rem),
+        "429 Retry-After: 600 must persist with +5s safety margin (~605s), got {rem}s"
+    );
+    assert_eq!(format_cooldown_duration(605), "10m 5s");
+    assert_eq!(format_cooldown_duration(42), "42s");
+
+    let t0 = Instant::now();
+    let search_err = wait_for_search_rate_limit_with_max(&rl_path, 30_000)
+        .expect_err("active 605s 429 cooldown must immediately reject search caller");
+    assert!(
+        search_err.to_string().contains("429 cooldown"),
+        "unexpected search err: {search_err}"
+    );
+    let fetch_err = wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 30_000)
+        .expect_err("active 605s 429 cooldown must immediately reject fetch caller");
+    assert!(
+        fetch_err.to_string().contains("429 cooldown"),
+        "unexpected fetch err: {fetch_err}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "429 cooldown rejection must be immediate (zero sleep), took {:?}",
+        t0.elapsed()
+    );
+
+    // Verify search call records its slot into `recent_search_epochs_ms` on clean state
+    let clean_path = dir.join("clean_rl.json");
+    let w = wait_for_search_rate_limit_with_max(&clean_path, 1_000)
+        .expect("first clean search succeeds immediately");
+    assert_eq!(w, 0);
+    let st_after = load_trade2_rate_limit(&clean_path);
+    assert_eq!(st_after.recent_search_epochs_ms.len(), 1);
+    assert!(
+        st_after.next_allowed_epoch_ms >= st_after.recent_search_epochs_ms[0] + SEARCH_MIN_PACE_MS,
+        "first search must reserve >= 4,500ms next_allowed spacing for cross-process callers"
+    );
+    let second_err = wait_for_search_rate_limit_with_max(&clean_path, 1_000)
+        .expect_err("immediate second search with max_wait=1s must fail because >= 4.5s spacing is reserved");
+    assert!(
+        second_err.to_string().contains("cooldown"),
+        "unexpected second err: {second_err}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

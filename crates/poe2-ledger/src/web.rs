@@ -175,6 +175,7 @@ pub struct CompanionSnapshot {
     pub merchant_refreshing: bool,
     pub merchant_status: Option<String>,
     pub merchant_seq: u64,
+    pub trade2_cooldown_secs: u64,
     pub ange_connected: bool,
     pub ange_logging_in: bool,
     pub ange_refreshing: bool,

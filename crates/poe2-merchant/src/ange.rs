@@ -8,9 +8,10 @@
 #![forbid(unsafe_code)]
 
 use crate::live_comps::{
-    convert_price_to_div, format_price_label, load_trade2_rate_limit, parse_rate_limit_headers,
-    record_rate_limit_pace, strip_poe2_markup, url_encode_segment,
+    convert_price_to_div, format_price_label, load_trade2_rate_limit, strip_poe2_markup,
+    url_encode_segment,
 };
+use crate::live_surface::rate_limit::record_response_headers;
 use crate::paths::{ange_sales_path_under, trade2_rate_limit_path};
 use crate::sheet::atomic_write_bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -653,13 +654,11 @@ pub fn fetch_ange_sales_with_options(
         .map_err(|e| AngeError::Network(e.to_string()))?;
 
     let status = resp.status().as_u16();
-    let (ra_opt, pace_ms) = parse_rate_limit_headers(resp.headers());
+    let (ra_opt, _pace_ms) = record_response_headers(&rl_path, resp.headers(), status == 429);
     if status == 429 {
-        let ra_secs = ra_opt.unwrap_or(15).max(1);
-        record_rate_limit_pace(&rl_path, pace_ms, Some(ra_secs));
+        let ra_secs = ra_opt.unwrap_or(60).max(1);
         return Err(AngeError::RateLimited(ra_secs));
     }
-    record_rate_limit_pace(&rl_path, pace_ms, None);
 
     if status == 401 || status == 403 {
         return Err(AngeError::AuthExpired(status));
