@@ -41,6 +41,38 @@ pub(crate) fn parse_added_range_mid(low: &str) -> f64 {
     }
 }
 
+/// Extract exact `f64` value (or midpoint of `a-b` / `a to b`) preserving decimals such as
+/// local weapon `+4.52% to Critical Hit Chance`.
+#[inline]
+pub(crate) fn parse_first_f64(low: &str) -> f64 {
+    let mut nums: Vec<f64> = Vec::new();
+    let mut cur = String::new();
+    for ch in low.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<f64>() {
+                nums.push(v);
+                if nums.len() >= 2 {
+                    break;
+                }
+            }
+            cur.clear();
+        }
+    }
+    if nums.len() < 2
+        && !cur.is_empty()
+        && let Ok(v) = cur.parse::<f64>()
+    {
+        nums.push(v);
+    }
+    match nums.as_slice() {
+        [a, b, ..] if low.contains(" to ") || low.contains('-') => 0.5 * (a + b),
+        [a, ..] => *a,
+        _ => 0.0,
+    }
+}
+
 /// Extract normalized [`SurfaceListing`] from one GGG Trade2 `/fetch` result JSON object.
 pub fn parse_trade2_surface_entry(
     entry: &serde_json::Value,
@@ -169,6 +201,12 @@ pub fn parse_trade2_surface_entry(
         .and_then(|e| e.get("pdps"))
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
+    let listed_edps = item
+        .get("extended")
+        .and_then(|e| e.get("edps"))
+        .and_then(|v| v.as_f64())
+        .filter(|&v| v > 0.0)
+        .unwrap_or_else(|| (listed_dps - listed_pdps).max(0.0));
     let subcat_low = item
         .get("extended")
         .and_then(|e| e.get("subcategories"))
@@ -185,7 +223,8 @@ pub fn parse_trade2_surface_entry(
     let is_str_gloves_query = source_query.starts_with("gstr_");
     let is_pure_es_query = !is_hybrid_gloves_query
         && !is_str_gloves_query
-        && (source_query.starts_with("s2_")
+        && (source_query.starts_with("s1_")
+            || source_query.starts_with("s2_")
             || source_query.starts_with("g1_")
             || source_query.starts_with("g2_")
             || source_query.starts_with("h_")
@@ -263,6 +302,7 @@ pub fn parse_trade2_surface_entry(
     let mut flat_ar = 0i32;
     let mut inc_ar = 0i32;
     let mut pct_max_es = 0.0f64;
+    let mut global_def = 0.0f64;
     let mut phys_pct = 0i32;
     let mut flat_phys = 0.0f64;
     let mut flat_ele = 0.0f64;
@@ -285,6 +325,7 @@ pub fn parse_trade2_surface_entry(
     let mut has_life_as_es = false;
     let mut has_eldra_cull = false;
     let mut has_eldra_focus = false;
+    let mut has_eldra_totem = false;
     let mut has_sevira = false;
     let mut has_max_quality_20 = false;
     let mut rithva_reseff = 0.0f64;
@@ -293,19 +334,31 @@ pub fn parse_trade2_surface_entry(
     let mut ele_res = 0.0f64;
     let mut chaos_res = 0.0f64;
     let mut int_attr = 0.0f64;
+    let mut str_attr = 0.0f64;
+    let mut dex_attr = 0.0f64;
     let mut rarity = 0.0f64;
     let mut minion_skills = 0u8;
     let mut spell_skills = 0u8;
     let mut melee_skills = 0u8;
     let mut proj_skills = 0u8;
+    let mut all_skills = 0u8;
     let mut cast_speed = 0.0f64;
     let mut atk_speed = 0.0f64;
     let mut es_recharge = 0.0f64;
     let mut crit_score = 0.0f64;
     let mut crit_multi = 0.0f64;
+    let mut base_crit_chance = 0.0f64;
     let mut spell_crit_chance = 0.0f64;
     let mut spell_crit_damage = 0.0f64;
     let mut more_spell_dmg = 0.0f64;
+    let mut spell_dmg_inc = 0.0f64;
+    let mut ele_dmg_inc = 0.0f64;
+    let mut extra_ele_dmg = 0.0f64;
+    let mut add_proj_chance = 0.0f64;
+    let mut cooldown_recovery = 0.0f64;
+    let mut ally_dmg = 0.0f64;
+    let mut ally_speed = 0.0f64;
+    let mut ally_crit = 0.0f64;
     let mut flat_atk_dmg = 0.0f64;
     let mut proj_speed = 0.0f64;
     let mut bow_dmg = 0.0f64;
@@ -389,12 +442,24 @@ pub fn parse_trade2_surface_entry(
                     has_eldra_cull = true;
                     continue;
                 }
+                if low.contains("increased cooldown recovery rate") {
+                    cooldown_recovery += v;
+                    if is_focus {
+                        has_eldra_focus = true;
+                    }
+                    continue;
+                }
+                if is_focus && low.contains("reduced critical damage bonus") {
+                    has_eldra_focus = true;
+                    continue;
+                }
                 if is_focus
-                    && (low.contains("reduced critical damage bonus")
-                        || low.contains("increased cooldown recovery rate")
-                        || low.contains("maximum number of summoned totems"))
+                    && low.contains("maximum number of summoned totems")
+                    && !low.contains("which cast")
+                    && !low.contains("which use")
                 {
                     has_eldra_focus = true;
+                    has_eldra_totem = true;
                     continue;
                 }
                 if is_belt
@@ -404,6 +469,10 @@ pub fn parse_trade2_surface_entry(
                         || low.contains("grants skill: purity of"))
                 {
                     has_sevira = true;
+                    continue;
+                }
+                if low.contains("to level of all skills") {
+                    all_skills = all_skills.max((v.round() as u8).clamp(1, 5));
                     continue;
                 }
                 if low.contains("to level of all minion skills") {
@@ -555,6 +624,31 @@ pub fn parse_trade2_surface_entry(
                         flask_score += compute_belt_flask_score(&low, v as f32) as f64;
                     }
                 }
+                if low.contains("allies in your presence") {
+                    if low.contains("increased attack speed")
+                        || low.contains("increased cast speed")
+                    {
+                        ally_speed += v;
+                        if is_sceptre {
+                            atk_speed += v;
+                        }
+                        continue;
+                    }
+                    if low.contains("critical") {
+                        ally_crit += v;
+                        if is_sceptre || is_jewel {
+                            crit_score += v;
+                        }
+                        continue;
+                    }
+                    if low.contains("increased damage") {
+                        ally_dmg += v;
+                        if is_sceptre || is_jewel {
+                            crit_score += v;
+                        }
+                        continue;
+                    }
+                }
                 if is_sceptre || is_jewel {
                     if low.contains("minions deal") && low.contains("increased damage") {
                         more_spell_dmg += v;
@@ -564,15 +658,30 @@ pub fn parse_trade2_surface_entry(
                         cast_speed += v * 2.0;
                         continue;
                     }
-                    if low.contains("allies in your presence")
-                        && (low.contains("critical") || low.contains("increased damage"))
-                    {
-                        crit_score += v;
-                        continue;
-                    }
                 }
-                if is_wand && low.contains("increased spell damage") {
-                    more_spell_dmg += v * 0.7;
+                if low.contains("increased global armour, evasion and energy shield")
+                    || low.contains("increased global defences")
+                {
+                    global_def += v;
+                    continue;
+                }
+                if low.contains("increased spell damage") && !low.contains("per ") {
+                    spell_dmg_inc += v;
+                    if is_wand {
+                        more_spell_dmg += v * 0.7;
+                    }
+                    continue;
+                }
+                if !low.contains("minion")
+                    && !low.contains("allies")
+                    && !low.contains("with ")
+                    && (low.contains("increased fire damage")
+                        || low.contains("increased cold damage")
+                        || low.contains("increased lightning damage")
+                        || low.contains("increased chaos damage")
+                        || low.contains("increased elemental damage"))
+                {
+                    ele_dmg_inc += v;
                     continue;
                 }
                 if is_quiver {
@@ -591,12 +700,23 @@ pub fn parse_trade2_surface_entry(
                         continue;
                     }
                 }
-                if (is_2h_sword || is_crossbow || is_bow || is_quarterstaff)
-                    && low.contains("gain ")
+                if (is_bow || is_quiver) && low.contains("additional projectile") {
+                    if low.contains("chance") {
+                        add_proj_chance += v;
+                    } else if low.contains("fires an additional") {
+                        add_proj_chance += 100.0;
+                    }
+                    continue;
+                }
+                if low.contains("gain ")
                     && low.contains("damage as extra")
                     && !low.contains("runic ward")
+                    && !low.contains("maximum life as extra")
                 {
-                    more_spell_dmg += v;
+                    extra_ele_dmg += v;
+                    if is_atk_weapon || is_wand {
+                        more_spell_dmg += v;
+                    }
                     continue;
                 }
                 if low.contains("increased movement speed") && !low.contains("minion") {
@@ -656,6 +776,17 @@ pub fn parse_trade2_surface_entry(
                     continue;
                 }
                 if !low.contains("minion") && !low.contains("against you") {
+                    if is_atk_weapon
+                        && low.contains("to critical hit chance")
+                        && !low.contains("spell")
+                        && !low.contains("allies")
+                        && !low.contains("thorns")
+                    {
+                        let bc = parse_first_f64(&low);
+                        base_crit_chance += bc;
+                        crit_score += bc;
+                        continue;
+                    }
                     if low.contains("critical hit chance for spells")
                         || low.contains("spell critical hit chance")
                         || low.contains("critical strike chance for spells")
@@ -690,15 +821,24 @@ pub fn parse_trade2_surface_entry(
                     && (low.contains("physical")
                         || low.contains("fire")
                         || low.contains("cold")
-                        || low.contains("lightning"))
+                        || low.contains("lightning")
+                        || low.contains("chaos"))
                 {
                     flat_atk_dmg += v;
                     continue;
                 }
-                if !low.contains("minion") && !low.contains("enemies") && !low.contains("penetrates")
+                if !low.contains("minion")
+                    && !low.contains("allies")
+                    && !low.contains("enemies")
+                    && !low.contains("penetrates")
                 {
                     if low.contains("to all elemental resistances") {
                         ele_res += 3.0 * v;
+                    } else if low.contains("to fire and cold resistances")
+                        || low.contains("to fire and lightning resistances")
+                        || low.contains("to cold and lightning resistances")
+                    {
+                        ele_res += 2.0 * v;
                     } else if low.contains("and chaos resistance") {
                         ele_res += v;
                         chaos_res += v;
@@ -713,10 +853,15 @@ pub fn parse_trade2_surface_entry(
                 }
                 if low.contains("to all attributes") {
                     int_attr += 2.5 * v;
-                } else if low.contains("to intelligence")
-                    || low.contains("to strength")
-                    || low.contains("to dexterity")
-                {
+                    str_attr += v;
+                    dex_attr += v;
+                } else if low.contains("to intelligence") {
+                    int_attr += v;
+                } else if low.contains("to strength") {
+                    str_attr += v;
+                    int_attr += v;
+                } else if low.contains("to dexterity") {
+                    dex_attr += v;
                     int_attr += v;
                 }
                 if low.contains("increased rarity of items found") {
@@ -769,21 +914,41 @@ pub fn parse_trade2_surface_entry(
                     && !low.contains("minion")
                 {
                     flat_es += v.round() as i32;
-                } else if low.contains("to all elemental resistances") {
+                } else if !low.contains("allies")
+                    && !low.contains("minion")
+                    && low.contains("to all elemental resistances")
+                {
                     ele_res += 3.0 * v;
-                } else if low.contains("to fire resistance")
-                    || low.contains("to cold resistance")
-                    || low.contains("to lightning resistance")
+                } else if !low.contains("allies")
+                    && !low.contains("minion")
+                    && (low.contains("to fire and cold resistances")
+                        || low.contains("to fire and lightning resistances")
+                        || low.contains("to cold and lightning resistances"))
+                {
+                    ele_res += 2.0 * v;
+                } else if !low.contains("allies")
+                    && !low.contains("minion")
+                    && (low.contains("to fire resistance")
+                        || low.contains("to cold resistance")
+                        || low.contains("to lightning resistance"))
                 {
                     ele_res += v;
-                } else if low.contains("to chaos resistance") {
+                } else if !low.contains("allies")
+                    && !low.contains("minion")
+                    && low.contains("to chaos resistance")
+                {
                     chaos_res += v;
                 } else if low.contains("to all attributes") {
                     int_attr += 2.5 * v;
-                } else if low.contains("to intelligence")
-                    || low.contains("to strength")
-                    || low.contains("to dexterity")
-                {
+                    str_attr += v;
+                    dex_attr += v;
+                } else if low.contains("to intelligence") {
+                    int_attr += v;
+                } else if low.contains("to strength") {
+                    str_attr += v;
+                    int_attr += v;
+                } else if low.contains("to dexterity") {
+                    dex_attr += v;
                     int_attr += v;
                 } else if low.contains("increased rarity of items found") {
                     rarity += v;
@@ -866,9 +1031,20 @@ pub fn parse_trade2_surface_entry(
     let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
     let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
     let (listed_stat_out, proj_es) = if is_atk_weapon {
-        let want_pdps = is_2h_sword || is_quarterstaff;
+        let want_pdps = is_2h_sword;
+        let qs_use_tot = is_quarterstaff && source_query.starts_with("qs_2s_dps");
         let listed_v = if want_pdps {
             if listed_pdps > 0.0 {
+                listed_pdps
+            } else {
+                listed_dps
+            }
+        } else if is_quarterstaff {
+            if qs_use_tot {
+                listed_dps.max(listed_pdps)
+            } else if listed_edps > listed_pdps {
+                listed_pdps.max(listed_dps * 0.88)
+            } else if listed_pdps > 0.0 {
                 listed_pdps
             } else {
                 listed_dps
@@ -888,8 +1064,8 @@ pub fn parse_trade2_surface_entry(
                 * q_mult;
             let eff_aps = spec.aps * (1.0 + atk_speed * 0.01);
             let calc_pdps = proj_phys_avg * eff_aps;
-            let calc_edps = if listed_dps > listed_pdps && listed_pdps > 0.0 {
-                (listed_dps - listed_pdps).max(flat_ele * eff_aps)
+            let calc_edps = if listed_edps > 0.0 {
+                listed_edps.max(flat_ele * eff_aps)
             } else {
                 flat_ele * eff_aps
             };
@@ -907,7 +1083,19 @@ pub fn parse_trade2_surface_entry(
             };
             let eff_pdps = calc_pdps.max(listed_pdps_norm);
             let eff_tot = eff_pdps + calc_edps;
-            let computed = if want_pdps { eff_pdps } else { eff_tot };
+            let computed = if want_pdps {
+                eff_pdps
+            } else if is_quarterstaff {
+                if qs_use_tot {
+                    eff_tot
+                } else if calc_edps > eff_pdps {
+                    eff_pdps.max(eff_tot * 0.88)
+                } else {
+                    eff_pdps
+                }
+            } else {
+                eff_tot
+            };
             if computed > 0.0 {
                 computed
             } else if listed_v > 0.0 {
@@ -1007,12 +1195,12 @@ pub fn parse_trade2_surface_entry(
 
     if is_belt {
         if has_melee_splash || minion_score >= 25.0 || source_query.starts_with("bl_minion_") {
-            minion_skills = 1;
+            minion_skills = minion_skills.max(1);
         }
         more_spell_dmg = more_spell_dmg.max(minion_score);
     } else if is_ring {
         if minion_score >= 25.0 || quality_is_minion || source_query.starts_with("rg_minion_") {
-            minion_skills = 1;
+            minion_skills = minion_skills.max(1);
         }
         more_spell_dmg = more_spell_dmg.max(minion_score);
     }
@@ -1166,7 +1354,7 @@ pub fn parse_trade2_surface_entry(
         sockets,
         ms,
         has_horror,
-        has_cbf: has_cbf || (is_body && has_life_as_es),
+        has_cbf,
         has_chill_imm,
         has_cb_imm,
         has_grenade,
@@ -1224,6 +1412,28 @@ pub fn parse_trade2_surface_entry(
         crit_multi,
         has_ulaman_proj_to_bow,
         affix_count,
+        listed_ev,
+        listed_dps,
+        listed_pdps,
+        listed_edps,
+        pct_max_es,
+        global_def,
+        max_mana,
+        str_attr,
+        dex_attr,
+        base_crit_chance,
+        spell_dmg_inc,
+        ele_dmg_inc,
+        extra_ele_dmg,
+        add_proj_chance,
+        cooldown_recovery,
+        all_skills,
+        has_life_as_es,
+        has_melee_splash,
+        has_eldra_totem,
+        ally_dmg,
+        ally_speed,
+        ally_crit,
     })
 }
 
@@ -1532,4 +1742,220 @@ pub(crate) fn compute_quiver_scores(
         + max_life * 0.35
         + int_attr * 0.40;
     (primary, secondary)
+}
+
+#[cfg(test)]
+mod parse_unit_tests {
+    use super::*;
+
+    #[test]
+    fn parse_regression_p0_bugs_and_1_0_1_enriched_fields() {
+        // 1. Elemental Quarterstaff (750 eDPS / 180 pDPS = 930 tot DPS) must NOT drop below 300!
+        let qs_json = serde_json::json!({
+            "id": "qs_ele_1",
+            "item": {
+                "name": "Storm Pole",
+                "baseType": "Sinister Quarterstaff",
+                "ilvl": 82,
+                "sockets": [{}, {}],
+                "corrupted": false,
+                "extended": { "dps": 930.0, "pdps": 180.0, "edps": 750.0, "subcategories": ["warstaff"] },
+                "explicitMods": [
+                    "Adds 120 to 260 Lightning Damage",
+                    "+4.52% to Critical Hit Chance",
+                    "22% increased Attack Speed"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 8.0, "currency": "divine" } }
+        });
+        let qs_tot = parse_trade2_surface_entry(&qs_json, 25.0, 250.0, "qs_2s_dps650").unwrap();
+        assert!(qs_tot.proj_es >= 900.0, "qs_2s_dps must keep tot_dps, got {}", qs_tot.proj_es);
+        assert_eq!(qs_tot.listed_dps, 930.0);
+        assert_eq!(qs_tot.listed_pdps, 180.0);
+        assert_eq!(qs_tot.listed_edps, 750.0);
+        assert!((qs_tot.base_crit_chance - 4.52).abs() < 1e-6);
+
+        let qs_gen = parse_trade2_surface_entry(&qs_json, 25.0, 250.0, "qs_2s_pdps500").unwrap();
+        assert!(qs_gen.proj_es >= 800.0, "ele QS must use max(pdps, tot*0.88), got {}", qs_gen.proj_es);
+
+        // 2. Belt +2 Minion Skills + Melee Splash must NOT clobber minion_skills down to 1!
+        let belt_json = serde_json::json!({
+            "id": "bl_m2",
+            "item": {
+                "name": "Brood Clasp",
+                "baseType": "Double Belt",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "subcategories": ["belt"] },
+                "explicitMods": [
+                    "+2 to Level of all Minion Skills",
+                    "Minions' Strikes have Melee Splash",
+                    "+15% to Fire and Cold Resistances"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 12.0, "currency": "divine" } }
+        });
+        let bl = parse_trade2_surface_entry(&belt_json, 25.0, 250.0, "bl_minion_splash").unwrap();
+        assert_eq!(bl.minion_skills, 2, "must not clobber +2 Minion Skills to 1");
+        assert!(bl.has_melee_splash);
+        assert_eq!(bl.ele_res, 30.0, "dual ele res must add 2x");
+
+        // 3. s1_ms30_es170 rejects hybrid AR/EV boots!
+        let hyb_boot_json = serde_json::json!({
+            "id": "b_hyb",
+            "item": {
+                "name": "Hybrid Boots",
+                "baseType": "Fugitive Boots",
+                "ilvl": 82,
+                "sockets": [{}],
+                "corrupted": false,
+                "extended": { "es": 180.0, "ev": 220.0 }
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 2.0, "currency": "divine" } }
+        });
+        assert!(
+            parse_trade2_surface_entry(&hyb_boot_json, 25.0, 250.0, "s1_ms30_es170").is_none(),
+            "s1_ms30_es170 must reject hybrid EV/ES boots"
+        );
+
+        // 4. Focus Eldra totem vs Desecrated Spell Totem + Cooldown Recovery
+        let foc_desec_totem = serde_json::json!({
+            "id": "f_desec_tot",
+            "item": {
+                "name": "Desec Focus",
+                "baseType": "Sacred Focus",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "es": 350.0 },
+                "desecratedMods": ["+1 to maximum number of Summoned Totems which cast Spells"]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 1.0, "currency": "divine" } }
+        });
+        let fd = parse_trade2_surface_entry(&foc_desec_totem, 25.0, 250.0, "f_s1_es340").unwrap();
+        assert!(!fd.has_eldra_focus, "Desecrated 'which cast Spells' totem must NOT set has_eldra_focus");
+        assert!(!fd.has_eldra_totem);
+
+        let foc_eldra = serde_json::json!({
+            "id": "f_eldra_tot",
+            "item": {
+                "name": "Eldra Focus",
+                "baseType": "Sacred Focus",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "es": 350.0 },
+                "fracturedMods": [
+                    "+1 to maximum number of Summoned Totems",
+                    "25% increased Cooldown Recovery Rate"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+        });
+        let fe = parse_trade2_surface_entry(&foc_eldra, 25.0, 250.0, "f_eldra_es300").unwrap();
+        assert!(fe.has_eldra_focus);
+        assert!(fe.has_eldra_totem);
+        assert_eq!(fe.cooldown_recovery, 25.0);
+
+        // 5. Sceptre Ally resists must NOT leak into player ele_res; Ally dmg/speed/crit populated
+        let sc_json = serde_json::json!({
+            "id": "sc_ally",
+            "item": {
+                "name": "Leader Baton",
+                "baseType": "Rattling Sceptre",
+                "ilvl": 80,
+                "corrupted": false,
+                "extended": { "subcategories": ["sceptre"] },
+                "explicitMods": [
+                    "Allies in your Presence have +32% to all Elemental Resistances",
+                    "Allies in your Presence deal 45% increased Damage",
+                    "Allies in your Presence have 18% increased Attack Speed",
+                    "Allies in your Presence have 30% increased Critical Hit Chance"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 6.0, "currency": "divine" } }
+        });
+        let sc = parse_trade2_surface_entry(&sc_json, 25.0, 250.0, "sc_m4_spirit").unwrap();
+        assert_eq!(sc.ele_res, 0.0, "Ally resist line must NOT leak into player ele_res");
+        assert_eq!(sc.ally_dmg, 45.0);
+        assert_eq!(sc.ally_speed, 18.0);
+        assert_eq!(sc.ally_crit, 30.0);
+
+        // 6. Body Armour Life-as-ES populates has_life_as_es WITHOUT overloading has_cbf
+        let body_json = serde_json::json!({
+            "id": "b_eldra",
+            "item": {
+                "name": "Eldra Robe",
+                "baseType": "Vile Robe",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "es": 950.0 },
+                "fracturedMods": ["Gain 8% of maximum Life as Extra maximum Energy Shield"]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 15.0, "currency": "divine" } }
+        });
+        let bd = parse_trade2_surface_entry(&body_json, 25.0, 250.0, "b_es920").unwrap();
+        assert!(bd.has_life_as_es);
+        assert!(!bd.has_cbf, "Body Armour Life-as-ES must NOT overload has_cbf");
+
+        // 7. Amulet/Ring/Wand/Bow 1.0.1 mods: global_def, all_skills, spell_dmg_inc, ele_dmg_inc, extra_ele_dmg, flat chaos, add_proj_chance
+        let amu_json = serde_json::json!({
+            "id": "a_101",
+            "item": {
+                "name": "Omni Amulet",
+                "baseType": "Solar Amulet",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "subcategories": ["amulet"] },
+                "explicitMods": [
+                    "+3 to Level of all Skills",
+                    "24% increased Global Armour, Evasion and Energy Shield",
+                    "44% increased Spell Damage",
+                    "Gain 20% of Damage as Extra Lightning Damage",
+                    "+35 to Strength",
+                    "+28 to Dexterity"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 25.0, "currency": "divine" } }
+        });
+        let amu = parse_trade2_surface_entry(&amu_json, 25.0, 250.0, "a_spirit45").unwrap();
+        assert_eq!(amu.all_skills, 3);
+        assert_eq!(amu.global_def, 24.0);
+        assert_eq!(amu.spell_dmg_inc, 44.0);
+        assert_eq!(amu.extra_ele_dmg, 20.0);
+        assert_eq!(amu.str_attr, 35.0);
+        assert_eq!(amu.dex_attr, 28.0);
+
+        let ring_json = serde_json::json!({
+            "id": "rg_101",
+            "item": {
+                "name": "Ele Ring",
+                "baseType": "Breach Ring",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "subcategories": ["ring"] },
+                "explicitMods": [
+                    "26% increased Cold Damage",
+                    "Adds 10 to 20 Chaos Damage to Attacks"
+                ]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 4.0, "currency": "divine" } }
+        });
+        let rg = parse_trade2_surface_entry(&ring_json, 25.0, 250.0, "rg_ele_dmg_cast").unwrap();
+        assert_eq!(rg.ele_dmg_inc, 26.0);
+        assert_eq!(rg.flat_atk_dmg, 15.0);
+
+        let bow_json = serde_json::json!({
+            "id": "bw_proj",
+            "item": {
+                "name": "Split Bow",
+                "baseType": "Warmonger Bow",
+                "ilvl": 82,
+                "corrupted": false,
+                "extended": { "dps": 600.0, "pdps": 500.0, "subcategories": ["bow"] },
+                "explicitMods": ["18% Surpassing Chance to fire an Additional Projectile"]
+            },
+            "listing": { "indexed": "2026-12-23T10:00:00Z", "price": { "amount": 10.0, "currency": "divine" } }
+        });
+        let bw = parse_trade2_surface_entry(&bow_json, 25.0, 250.0, "bw_2s_dps550_proj4").unwrap();
+        assert_eq!(bw.add_proj_chance, 18.0);
+    }
 }

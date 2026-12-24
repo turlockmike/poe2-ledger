@@ -308,9 +308,21 @@ pub(crate) fn generate_legal_actions_resolved(
                     out.truncate(w);
                 }
             }
-            emit_rare_essences(st, meta, rpr, caps, open_p, open_s, filter, cpd, out);
+            emit_rare_essences(
+                st,
+                meta,
+                rpr,
+                caps,
+                open_p,
+                open_s,
+                fractured,
+                has_fm_veiled,
+                filter,
+                cpd,
+                out,
+            );
             if !has_fm_veiled {
-                emit_socket_astrid(st, meta, rpr, caps, open_p, open_s, cpd, out);
+                emit_socket_astrid(st, meta, rpr, caps, open_p, open_s, fractured, cpd, out);
             }
             if !fractured {
                 emit_forgemarks(st, meta, rpr, pools, caps, filter, cpd, out);
@@ -515,7 +527,11 @@ fn emit_exalt_side(
         && !has_fm_veiled
         && let (Some(co), Some(p)) = (rpr.catalyse_omen, pools)
     {
-        let blk = if side == 0 { st.prefix_blocked_mask() } else { st.suffix_blocked_mask() };
+        let blk = if side == 0 {
+            st.prefix_blocked_mask_for(meta.slot_id)
+        } else {
+            st.suffix_blocked_mask()
+        };
         for (ci, &(bit, _)) in CATALYST_SPECS.iter().enumerate() {
             let Some(cat_unit) = rpr.catalysts.get(ci).copied().flatten() else {
                 continue;
@@ -553,6 +569,8 @@ fn emit_rare_essences(
     caps: &SlotCapabilities,
     open_p: u8,
     open_s: u8,
+    fractured: bool,
+    has_fm_veiled: bool,
     filter: ActionEmitFilter,
     cpd: f64,
     out: &mut Vec<Action>,
@@ -571,6 +589,11 @@ fn emit_rare_essences(
 
     for (idx, ess) in caps.essences.iter().enumerate() {
         if !ess.is_perfect || idx > i8::MAX as usize {
+            continue;
+        }
+        // Essence of the Breach fractures its own modifier (`Fractured Item`) and CANNOT be
+        // applied to an already-fractured item or an item holding a pending Forgemark veil.
+        if ess.name.eq_ignore_ascii_case("Essence of the Breach") && (fractured || has_fm_veiled) {
             continue;
         }
         if filter.inner_ply
@@ -649,11 +672,12 @@ fn emit_socket_astrid(
     caps: &SlotCapabilities,
     open_p: u8,
     open_s: u8,
+    fractured: bool,
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
     if meta.corrupted
-        || meta.sockets < 1
+        || meta.sockets < 2
         || st.eff_astrids_rune_sockets(meta) > 0
         || st.eff_crafted_mod_cap(meta) != 1
         || caps.essences.is_empty()
@@ -669,11 +693,25 @@ fn emit_socket_astrid(
     let Some(astrid_c) = rpr.astrid else {
         return;
     };
-    let (_, unfrac_p, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Prefix));
-    let (_, unfrac_s, _) = select_remove_indices(st, RemoveSelector::AnyUnfrac(SideFilter::Suffix));
-    // Only emit when a legal, priced 2nd Perfect Essence / Alloy exists for this slot.
+    let mut unfrac_non_crafted_p = 0u8;
+    let mut unfrac_non_crafted_s = 0u8;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        if (mod_flags(m) & (FLG_FRAC | FLG_CRAFTED)) == 0 {
+            if mod_side(m) == 0 {
+                unfrac_non_crafted_p += 1;
+            } else {
+                unfrac_non_crafted_s += 1;
+            }
+        }
+    }
+    // Only emit when at least one legal, priced, non-colliding 2nd Perfect Essence / Alloy can
+    // be applied WITHOUT deleting the existing Crafted mod.
     let has_second_essence = caps.essences.iter().enumerate().any(|(idx, ess)| {
         if !ess.is_perfect || rpr.essences.get(idx).copied().flatten().is_none() {
+            return false;
+        }
+        if ess.name.eq_ignore_ascii_case("Essence of the Breach") && fractured {
             return false;
         }
         let already_has = (0..(st.len as usize)).any(|i| {
@@ -682,12 +720,12 @@ fn emit_socket_astrid(
         if already_has {
             return false;
         }
-        let (unfrac_same, unfrac_other, open_same) = if ess.side == 0 {
-            (unfrac_p, unfrac_s, open_p)
+        let (unfrac_non_crafted_same, unfrac_non_crafted_other, open_same) = if ess.side == 0 {
+            (unfrac_non_crafted_p, unfrac_non_crafted_s, open_p)
         } else {
-            (unfrac_s, unfrac_p, open_s)
+            (unfrac_non_crafted_s, unfrac_non_crafted_p, open_s)
         };
-        unfrac_same > 0 || (open_same > 0 && unfrac_other > 0)
+        unfrac_non_crafted_same > 0 || (open_same > 0 && unfrac_non_crafted_other > 0)
     });
     if has_second_essence {
         out.push(Action {

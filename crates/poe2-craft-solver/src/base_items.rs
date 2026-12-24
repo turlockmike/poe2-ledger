@@ -339,11 +339,20 @@ pub fn item_class_for_meta(meta: &crate::state::ItemMeta) -> Option<&'static str
         if low == "quarterstaff" {
             return Some("Quarterstaves");
         }
+        if low == "talisman" {
+            return Some("Talismans");
+        }
         if low == "spear" {
             return Some("Spears");
         }
         if low == "dagger" {
             return Some("Daggers");
+        }
+        if low == "claw" {
+            return Some("Claws");
+        }
+        if low == "flail" {
+            return Some("Flails");
         }
         if low == "trap" || low == "traps" {
             return Some("Traps");

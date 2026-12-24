@@ -74,13 +74,14 @@ pub use unveil::{
     rank_unveil_choices, rank_unveil_choices_with_valuator, strip_veiled_placeholder,
 };
 
-/// Major PoE2 1.0 Trade2 Energy Shield filter cliffs where safe over-quality (`Q21–Q22%`)
-/// or `Perfect Iron Runes` unlock a higher search tier without risking `Q29 -> Q30%`.
+/// Major PoE2 1.0 Trade2 Energy Shield filter cliffs where legal `Q0..19 -> Q20%`
+/// (`Armourer's Scrap`, which caps at `Q20%`) or `Perfect Iron Runes` unlock a higher search tier.
 pub const ES_CLIFFS: &[i32] = &[200, 250, 300, 350, 400, 450, 500, 1000, 1100, 1200];
 
-/// Compute an exact `ES CLIFF TIP` warning when an uncorrupted ES armour item (`quality < 22`)
-/// sits just below a major Trade2 filter cliff and bumping to `Q21–Q22%` (or `Q22% + Perfect Iron`
-/// on `>= 25d` items) crosses that cliff. Never recommends pushing `Q29% -> Q30%`.
+/// Compute an exact `ES CLIFF TIP` warning when an uncorrupted ES armour item sits below a major
+/// Trade2 filter cliff and either legal `Q0..19 -> Q20%` (`Armourer's Scrap` caps at `Q20%` in
+/// PoE2 1.0 — NEVER suggests impossible `Q21%` / `Q22%` Scrap upgrades!) or upgrading Greater
+/// Iron -> Perfect Iron Runes (on `>= 25d` items) crosses that cliff.
 pub fn es_cliff_breakpoint_tip(
     slot_key: &str,
     root: &CraftState,
@@ -88,7 +89,7 @@ pub fn es_cliff_breakpoint_tip(
     es_g: i32,
     sell_d: f64,
 ) -> Option<String> {
-    if meta.corrupted || es_g <= 0 || meta.actual_quality >= 22 || meta.quality >= 22 {
+    if meta.corrupted || es_g <= 0 {
         return None;
     }
     if !matches!(
@@ -98,54 +99,46 @@ pub fn es_cliff_breakpoint_tip(
         return None;
     }
 
-    let mut meta_q21 = *meta;
-    meta_q21.quality = 21;
-    let es_q21_g = projected_es(root, &meta_q21, false);
-
-    let mut meta_q22 = *meta;
-    meta_q22.quality = 22;
-    let es_q22_g = projected_es(root, &meta_q22, false);
-    let es_q22_p = projected_es(root, &meta_q22, true);
-
-    // 1. Safe Q21-Q22% with Greater Iron crosses a major Trade2 ES cliff
-    if let Some(&cliff) = ES_CLIFFS
-        .iter()
-        .rev()
-        .find(|&&c| es_g < c && es_q22_g >= c)
-    {
-        let tip = if meta.quality < 21 && es_q21_g >= cliff {
-            format!(
-                "ES CLIFF TIP: Quality to Q21% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q21_g} ES; Q22% -> {es_q22_g} ES)."
-            )
-        } else {
-            format!(
-                "ES CLIFF TIP: Quality to Q22% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_g} ES)."
-            )
-        };
-        return Some(tip);
+    // 1. Legal Q0..19 -> Q20% Armourer's Scrap cliff cross (Armourer's Scrap caps at Q20% in PoE2 1.0!)
+    if meta.actual_quality < 20 && meta.slot_id != state::SLOT_FOCUS {
+        let obs_q_scale = (1.0 + (meta.actual_quality as f64) * 0.01) / 1.20;
+        let es_obs = ((es_g as f64) * obs_q_scale).round() as i32;
+        if let Some(&cliff) = ES_CLIFFS
+            .iter()
+            .rev()
+            .find(|&&c| es_obs < c && es_g >= c)
+        {
+            return Some(format!(
+                "ES CLIFF TIP: Quality to Q20% crosses the {cliff}+ ES Trade2 cliff ({es_obs} -> {es_g} ES)."
+            ));
+        }
     }
 
-    // 2. High-value item (>= 25d): Q22% + Perfect Iron crosses a major Trade2 ES cliff
+    // 2. High-value item (>= 25d): Greater -> Perfect Iron Runes at legal quality crosses a major Trade2 ES cliff
+    let eff_iron_socks = meta
+        .sockets
+        .saturating_sub(root.eff_astrids_rune_sockets(meta));
+    let es_p = projected_es(root, meta, true);
     if sell_d >= 25.0
-        && meta.sockets >= 1
-        && es_q22_p > es_q22_g
+        && eff_iron_socks >= 1
+        && es_p > es_g
         && let Some(&cliff) = ES_CLIFFS
             .iter()
             .rev()
-            .find(|&&c| es_g < c && es_q22_p >= c)
+            .find(|&&c| es_g < c && es_p >= c)
     {
         return Some(format!(
-            "ES CLIFF TIP: Quality to Q22% + {}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_p} ES on {sell_d:.1}d item).",
-            meta.sockets
+            "ES CLIFF TIP: {eff_iron_socks}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_p} ES on {sell_d:.1}d item)."
         ));
     }
 
     None
 }
 
-/// Valuator-backed finishing optimizer (`Q21/Q22` ES cliff, `Perfect Iron Runes`, and
+/// Valuator-backed finishing optimizer (legal `Q0..19 -> Q20%` ES cliff, `Perfect Iron Runes`, and
 /// `Masterwork Rune Arbitrage`): evaluates actual `ΔV_finish = eval_q50(upgraded) - eval_q50(base) - extra_cost_d`
-/// using the active [`LeafValuator`] and live [`SolverPrices`] — zero fake static claims.
+/// using the active [`LeafValuator`] and live [`SolverPrices`] — zero illegal `Q21% / Q22%` Scrap
+/// tips and zero fake static claims.
 #[allow(clippy::too_many_arguments)]
 pub fn finishing_tips_with_valuator(
     slot_key: &str,
@@ -168,83 +161,28 @@ pub fn finishing_tips_with_valuator(
     let is_iron_armour = cat == CAT_ARMOUR
         && meta.slot_id != state::SLOT_FOCUS
         && (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0);
-    let eff_iron_socks = meta.sockets.saturating_sub(meta.astrids_rune_sockets);
+    let eff_iron_socks = meta
+        .sockets
+        .saturating_sub(root.eff_astrids_rune_sockets(meta));
 
-    // 1. Safe Q21/Q22% ES cliff check — gated on valuator delta (or non-negative cliff cross
-    //    when Q21/Q22 quality cost is sub-1c so coarse GBDT splits stay safe).
+    // 1. Legal Q0..19 -> Q20% Armourer's Scrap cliff tip (`Armourer's Scrap` caps at Q20% in PoE2 1.0!)
     if es_g > 0
-        && meta.actual_quality < 22
-        && meta.quality < 22
+        && meta.actual_quality < 20
         && matches!(
             slot_key,
-            "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
+            "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)"
         )
     {
-        let mut meta_q21 = *meta;
-        meta_q21.quality = 21;
-        let es_q21_g = projected_es(root, &meta_q21, false);
-        let mut meta_q22 = *meta;
-        meta_q22.quality = 22;
-        let es_q22_g = projected_es(root, &meta_q22, false);
-        let es_q22_p = projected_es(root, &meta_q22, true);
-
-        let q_unit_c = quality_currency_for_slot(meta.slot_id)
-            .and_then(|nm| prices.price_chaos(nm))
-            .unwrap_or(0.0);
-        let extra_q_steps = 22u8.saturating_sub(meta.actual_quality.max(20)) as f64;
-        let q_extra_d = (extra_q_steps * q_unit_c) / cpd;
-        let v_q22_g = valuator.eval_state(root, &meta_q22).1;
-        let dv_q22_g = v_q22_g - v_base - q_extra_d;
-
+        let obs_q_scale = (1.0 + (meta.actual_quality as f64) * 0.01) / 1.20;
+        let es_obs = ((es_g as f64) * obs_q_scale).round() as i32;
         if let Some(&cliff) = ES_CLIFFS
             .iter()
             .rev()
-            .find(|&&c| es_g < c && es_q22_g >= c)
+            .find(|&&c| es_obs < c && es_g >= c)
         {
-            if dv_q22_g > 0.0 || (q_extra_d <= 0.05 && v_q22_g >= v_base - 1e-6) {
-                let gain_suffix = if dv_q22_g >= 0.05 {
-                    format!(" [+{dv_q22_g:.2}d net]")
-                } else {
-                    String::new()
-                };
-                let tip = if meta.quality < 21 && es_q21_g >= cliff {
-                    format!(
-                        "ES CLIFF TIP: Quality to Q21% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q21_g} ES; Q22% -> {es_q22_g} ES{gain_suffix})."
-                    )
-                } else {
-                    format!(
-                        "ES CLIFF TIP: Quality to Q22% crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_g} ES{gain_suffix})."
-                    )
-                };
-                tips.push(tip);
-            }
-        } else if eff_iron_socks >= 1
-            && es_q22_p > es_q22_g
-            && let Some(&cliff) = ES_CLIFFS
-                .iter()
-                .rev()
-                .find(|&&c| es_g < c && es_q22_p >= c)
-        {
-            let perf_pct = iron_rune_pct_per_socket(false, root.has_horror(), true);
-            let mut meta_q22_p = meta_q22;
-            meta_q22_p.actual_rune_es_inc = (eff_iron_socks as i32) * perf_pct;
-            let v_q22_p = valuator.eval_state(root, &meta_q22_p).1;
-            let gir_c = prices.price_chaos("Greater Iron Rune").unwrap_or(0.0);
-            let pir_c = prices.price_chaos("Perfect Iron Rune").unwrap_or(0.0);
-            let mw_c = prices.price_chaos("Masterwork Rune").map(|m| gir_c + m);
-            let unit_perf_c = match mw_c {
-                Some(mc) if pir_c > 0.0 => pir_c.min(mc),
-                Some(mc) => mc,
-                None => pir_c,
-            };
-            let extra_rune_d = ((unit_perf_c - gir_c).max(0.0) * (eff_iron_socks as f64)) / cpd;
-            let dv_q22_p = v_q22_p - v_base - q_extra_d - extra_rune_d;
-            if dv_q22_p > 0.05 {
-                tips.push(format!(
-                    "ES CLIFF TIP: Quality to Q22% + {}x Perfect Iron crosses the {cliff}+ ES Trade2 cliff ({es_g} -> {es_q22_p} ES, +{dv_q22_p:.2}d net).",
-                    eff_iron_socks
-                ));
-            }
+            tips.push(format!(
+                "ES CLIFF TIP: Quality to Q20% crosses the {cliff}+ ES Trade2 cliff ({es_obs} -> {es_g} ES)."
+            ));
         }
     }
 
@@ -1220,11 +1158,12 @@ fn has_submax_skill_mod(st: &CraftState, meta: &ItemMeta) -> bool {
         state::SLOT_HELMET => max_m == 1,
         state::SLOT_AMULET => matches!(max_m.max(max_sp).max(max_me).max(max_pr), 1 | 2),
         state::SLOT_CROSSBOW | state::SLOT_BOW => matches!(max_pr, 1..=4),
-        state::SLOT_SWORD | state::SLOT_MACE | state::SLOT_QUARTERSTAFF => {
+        state::SLOT_SWORD | state::SLOT_MACE | state::SLOT_QUARTERSTAFF | state::SLOT_SPEAR => {
             matches!(max_me, 1..=3)
         }
-        state::SLOT_SCEPTRE => matches!(max_m, 1..=2),
+        state::SLOT_SCEPTRE => matches!(max_m, 1..=3),
         state::SLOT_WAND => matches!(max_sp, 1..=3),
+        state::SLOT_STAFF => matches!(max_sp, 1..=4),
         _ => false,
     }
 }
@@ -1539,6 +1478,17 @@ mod fallback_handoff_tests {
             v_child_rich > g_child * 2.0,
             "rich on-surface root stepping OOD must anchor upward instead of cliffing to raw GBDT: got {v_child_rich} vs raw {g_child}"
         );
+
+        // P1-5: has_submax_skill_mod covers Staff (1..=4), Spear (1..=3), and Sceptre (1..=3)
+        let staff_m = ItemMeta { slot_id: state::SLOT_STAFF, ..ItemMeta::default() };
+        assert!(has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(0, state::FAM_SPELL_LVL, 2, 70, 4, 0)]), &staff_m));
+        assert!(!has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(0, state::FAM_SPELL_LVL, 1, 80, 5, 0)]), &staff_m));
+        let spear_m = ItemMeta { slot_id: state::SLOT_SPEAR, ..ItemMeta::default() };
+        assert!(has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(1, state::FAM_MELEE_LVL, 2, 70, 3, 0)]), &spear_m));
+        assert!(!has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(1, state::FAM_MELEE_LVL, 1, 80, 4, 0)]), &spear_m));
+        let sceptre_m = ItemMeta { slot_id: state::SLOT_SCEPTRE, ..ItemMeta::default() };
+        assert!(has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(0, state::FAM_MINION, 2, 70, 3, 0)]), &sceptre_m));
+        assert!(!has_submax_skill_mod(&CraftState::from_slice(&[state::pack_mod(0, state::FAM_MINION, 1, 78, 4, 0)]), &sceptre_m));
 
         // Case 4: Root already OOD (`None` at root) locks ALL rollouts to consistent GBDT (`lock_to_fallback = true`)
         let ood_surface = BoundaryRingSurface {

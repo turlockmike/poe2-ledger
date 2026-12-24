@@ -287,30 +287,38 @@ pub fn parse_clipboard_item(raw: &str) -> Option<ClipboardItem> {
 /// Build a Trade2 `status: securable` comparable search for a rare or unique item.
 pub fn build_rare_trade_query(item: &ClipboardItem, tolerance_pct: i32, in_person: bool) -> serde_json::Value {
     let status = if in_person { "available" } else { "securable" };
+    let is_unique = item.rarity.eq_ignore_ascii_case("Unique");
     let mut query = json!({
         "status": { "option": status },
     });
-    if item.rarity.eq_ignore_ascii_case("Unique") && !item.name.is_empty() {
+    if is_unique && !item.name.is_empty() {
         query["name"] = json!(item.name);
         query["type"] = json!(item.base_type);
     } else if !item.base_type.is_empty() {
         query["type"] = json!(item.base_type);
     }
+    let mut misc_filters = serde_json::Map::new();
+    misc_filters.insert(
+        "corrupted".into(),
+        json!({ "option": if item.corrupted { "true" } else { "false" } }),
+    );
     if let Some(ilvl) = item.item_level {
         let min_ilvl = lower_with_tolerance(ilvl, tolerance_pct.min(5));
-        query["filters"] = json!({
-            "type_filters": {
-                "filters": {
-                    "ilvl": { "min": min_ilvl }
-                }
-            },
-            "misc_filters": {
-                "filters": {
-                    "corrupted": { "option": if item.corrupted { "true" } else { "false" } }
-                }
-            }
-        });
+        misc_filters.insert("ilvl".into(), json!({ "min": min_ilvl }));
     }
+    let mut filters = serde_json::Map::new();
+    if !is_unique {
+        filters.insert(
+            "type_filters".into(),
+            json!({
+                "filters": {
+                    "rarity": { "option": "nonunique" }
+                }
+            }),
+        );
+    }
+    filters.insert("misc_filters".into(), json!({ "filters": misc_filters }));
+    query["filters"] = serde_json::Value::Object(filters);
     json!({ "query": query, "sort": { "price": "asc" } })
 }
 
@@ -397,6 +405,18 @@ pub struct ItemFeatures {
     pub minion_ring_score: i32,
     #[serde(default)]
     pub charm_slots: i32,
+    #[serde(default)]
+    pub flat_atk_dmg: i32,
+    #[serde(default)]
+    pub bow_dmg: i32,
+    #[serde(default)]
+    pub proj_speed: i32,
+    #[serde(default)]
+    pub atk_speed: i32,
+    #[serde(default)]
+    pub crit_score: i32,
+    #[serde(default)]
+    pub proj_lvl: i32,
     pub mod_count: i32,
     pub has_crafted: bool,
     /// Explicit (non-implicit) Chaos Resistance; Void Flux requires 0 explicit Chaos Res
@@ -582,6 +602,18 @@ pub struct MarketCompListing {
     pub minion_ring_score: i32,
     #[serde(default)]
     pub charm_slots: i32,
+    #[serde(default)]
+    pub flat_atk_dmg: i32,
+    #[serde(default)]
+    pub bow_dmg: i32,
+    #[serde(default)]
+    pub proj_speed: i32,
+    #[serde(default)]
+    pub atk_speed: i32,
+    #[serde(default)]
+    pub crit_score: i32,
+    #[serde(default)]
+    pub proj_lvl: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -647,6 +679,31 @@ fn first_signed_int(s: &str) -> Option<i32> {
 
 fn first_int(s: &str) -> Option<i32> {
     first_signed_int(s).map(|v| v.abs())
+}
+
+fn range_midpoint_int(s: &str) -> Option<i32> {
+    let mut nums: Vec<i32> = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && nums.len() < 2 {
+        while i < bytes.len() && !bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i > start
+            && let Ok(v) = s[start..i].parse::<i32>()
+        {
+            nums.push(v);
+        }
+    }
+    match nums.as_slice() {
+        [a, b, ..] => Some((a + b) / 2),
+        [a] => Some(*a),
+        _ => None,
+    }
 }
 
 fn strip_mod_tags(line: &str) -> &str {
@@ -908,6 +965,30 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
             f.spirit += v;
         } else if sl.contains("to level of all spell skills") {
             f.spell_lvl += v;
+        } else if sl.contains("to level of all projectile skills") {
+            f.proj_lvl += v;
+        } else if sl.contains("increased damage with bow") {
+            f.bow_dmg += v;
+        } else if sl.contains("increased projectile speed") || sl.contains("increased arrow speed") {
+            f.proj_speed += v;
+        } else if sl.contains("increased attack speed") && !sl.contains("companion") {
+            f.atk_speed += v;
+        } else if sl.contains("adds ")
+            && sl.contains("damage to attacks")
+            && (sl.contains("physical")
+                || sl.contains("fire")
+                || sl.contains("cold")
+                || sl.contains("lightning")
+                || sl.contains("chaos"))
+        {
+            f.flat_atk_dmg += range_midpoint_int(s).unwrap_or(v);
+        } else if !sl.contains("against you")
+            && (sl.contains("critical damage bonus")
+                || sl.contains("critical strike multiplier")
+                || sl.contains("critical hit chance")
+                || sl.contains("critical strike chance"))
+        {
+            f.crit_score += v;
         } else if sl.contains("increased global armour, evasion and energy shield")
             || sl.contains("increased global defences")
         {
@@ -929,6 +1010,18 @@ pub fn parse_item_features(item: &ClipboardItem) -> ItemFeatures {
             f.has_crafted = true;
         }
         parse_line(l, true);
+    }
+
+    // Seed Sceptre property header `Spirit: N (augmented)` when present in raw text
+    if f.slot == "Sceptre" {
+        for raw_line in item.raw_text.lines() {
+            if let Some(rest) = raw_line.trim().strip_prefix("Spirit:")
+                && let Some(sp) = first_int(rest)
+            {
+                f.spirit = f.spirit.max(sp);
+                break;
+            }
+        }
     }
 
     f.tot_res = f.ele_res + f.chaos_res;
@@ -1077,11 +1170,22 @@ fn comp_distance(slot: &str, base_lc: &str, ilvl: i32, f: &ItemFeatures, c: &Mar
             add(f.life, c.life, 60.0, 1.4);
             add(f.mana, c.mana, 60.0, 0.6);
         }
+        "sceptre" => {
+            add(f.minion_lvl, c.minion_lvl, 1.0, 5.5);
+            add(f.spirit, c.spirit, 25.0, 4.2);
+            add(f.minion_ring_score, c.minion_ring_score, 30.0, 2.2);
+            add(f.ele_res, c.ele_res, 35.0, 0.8);
+            add(ilvl, c.ilvl, 5.0, 0.5);
+        }
         "quiver" => {
-            add(f.life, c.life, 60.0, 1.5);
-            add(f.ele_res, c.ele_res, 35.0, 1.2);
-            add(f.chaos_res, c.chaos_res, 18.0, 1.6);
-            add(ilvl, c.ilvl, 5.0, 0.8);
+            add(f.proj_lvl, c.proj_lvl, 1.0, 4.5);
+            add(f.flat_atk_dmg, c.flat_atk_dmg, 25.0, 3.2);
+            add(f.bow_dmg, c.bow_dmg, 20.0, 3.0);
+            add(f.proj_speed, c.proj_speed, 18.0, 2.5);
+            add(f.atk_speed, c.atk_speed, 6.0, 2.8);
+            add(f.crit_score, c.crit_score, 20.0, 2.6);
+            add(f.life, c.life, 60.0, 1.2);
+            add(ilvl, c.ilvl, 5.0, 0.5);
         }
         _ => {
             add(f.ele_res, c.ele_res, 35.0, 2.2);
@@ -1109,7 +1213,7 @@ fn passes_void_flux_quality_gate(slot: &str, f: &ItemFeatures) -> bool {
         "helmet" => f.es_q20 >= 280 || f.minion_lvl >= 2 || f.life >= 120,
         "boots" => f.move_speed >= 30,
         "belt" => f.charm_slots >= 2 || f.life >= 110,
-        "focus" => f.es_q20 >= 300 || f.spell_lvl >= 2,
+        "focus" => f.es_q20 >= 300 || f.spell_lvl >= 1 || f.minion_lvl >= 1,
         "gloves" => f.es_q20 >= 180 || f.life >= 90,
         "amulet" => {
             f.minion_lvl >= 2
@@ -1970,5 +2074,110 @@ Mirrored
         assert_eq!(jw.base_type, "Time-Lost Sapphire");
         assert!(jw.corrupted, "Mirrored must set corrupted=true");
         assert_eq!(jw.explicits.len(), 1, "Radius:/Limited to: must be skipped: {:?}", jw.explicits);
+    }
+
+    #[test]
+    fn rare_trade_query_schema_sceptre_quiver_distance_and_focus_void_flux_gate() {
+        // 1. build_rare_trade_query sets rarity=nonunique in type_filters and places ilvl in misc_filters
+        let raw_boot = "Item Class: Boots\nRarity: Rare\nWind Tread\nSekhema Sandals\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n";
+        let boot = parse_clipboard_item(raw_boot).unwrap();
+        let q = build_rare_trade_query(&boot, 5, false);
+        assert_eq!(
+            q["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "nonunique"
+        );
+        assert!(
+            q["query"]["filters"]["type_filters"]["filters"]["ilvl"].is_null(),
+            "ilvl must NOT be inside type_filters.filters"
+        );
+        assert!(
+            q["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"]
+                .as_i64()
+                .is_some_and(|v| v > 0),
+            "ilvl.min must live under misc_filters.filters"
+        );
+        assert_eq!(
+            q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"],
+            "false"
+        );
+
+        // 2. Sceptre comp_distance matches minion_lvl + spirit (NOT Ring fallback)
+        let scep_raw = "Item Class: Sceptres\nRarity: Rare\nBone Baton\nRattling Sceptre\n--------\nSpirit: 185 (augmented)\n--------\nItem Level: 80\n--------\n+4 to Level of all Minion Skills\nMinions deal 40% increased Damage\n";
+        let scep = parse_clipboard_item(scep_raw).unwrap();
+        let sf = parse_item_features(&scep);
+        assert_eq!(sf.slot, "Sceptre");
+        assert_eq!(sf.minion_lvl, 4);
+        assert_eq!(sf.spirit, 185);
+        let good_scep = MarketCompListing {
+            slot: "sceptre".into(),
+            base_type: "Rattling Sceptre".into(),
+            ilvl: 80,
+            minion_lvl: 4,
+            spirit: 180,
+            minion_ring_score: 40,
+            price_ex: 1200.0,
+            ..Default::default()
+        };
+        let junk_scep = MarketCompListing {
+            slot: "sceptre".into(),
+            base_type: "Rattling Sceptre".into(),
+            ilvl: 80,
+            minion_lvl: 0,
+            spirit: 100,
+            price_ex: 10.0,
+            ..Default::default()
+        };
+        assert!(
+            comp_distance("sceptre", "rattling sceptre", 80, &sf, &good_scep)
+                < comp_distance("sceptre", "rattling sceptre", 80, &sf, &junk_scep) * 0.25,
+            "Sceptre distance must strongly prefer matching +4 Minion & 180 Spirit over junk"
+        );
+
+        // 3. Quiver comp_distance matches flat_atk_dmg / bow_dmg / proj_speed / atk_speed / crit / proj_lvl
+        let qv_raw = "Item Class: Quivers\nRarity: Rare\nGale Spine\nVisceral Quiver\n--------\nItem Level: 82\n--------\n25% increased Critical Hit Chance for Attacks (implicit)\n--------\n+1 to Level of all Projectile Skills\nAdds 18 to 32 Physical Damage to Attacks\n38% increased Damage with Bow Skills\n34% increased Projectile Speed\n12% increased Attack Speed\n30% increased Critical Damage Bonus\n";
+        let qv = parse_clipboard_item(qv_raw).unwrap();
+        let qf = parse_item_features(&qv);
+        assert_eq!(qf.proj_lvl, 1);
+        assert_eq!(qf.flat_atk_dmg, 25);
+        assert_eq!(qf.bow_dmg, 38);
+        assert_eq!(qf.proj_speed, 34);
+        assert_eq!(qf.atk_speed, 12);
+        assert!(qf.crit_score >= 55);
+        let good_qv = MarketCompListing {
+            slot: "quiver".into(),
+            base_type: "Visceral Quiver".into(),
+            ilvl: 82,
+            proj_lvl: 1,
+            flat_atk_dmg: 24,
+            bow_dmg: 36,
+            proj_speed: 32,
+            atk_speed: 11,
+            crit_score: 52,
+            price_ex: 1800.0,
+            ..Default::default()
+        };
+        let junk_qv = MarketCompListing {
+            slot: "quiver".into(),
+            base_type: "Visceral Quiver".into(),
+            ilvl: 82,
+            life: 60,
+            price_ex: 10.0,
+            ..Default::default()
+        };
+        assert!(
+            comp_distance("quiver", "visceral quiver", 82, &qf, &good_qv)
+                < comp_distance("quiver", "visceral quiver", 82, &qf, &junk_qv) * 0.25,
+            "Quiver distance must strongly match DPS/skill/crit affixes"
+        );
+
+        // 4. Focus Void Flux quality gate accepts +1 Spell Skills (PoE2 1.0 max on Focus)
+        let foc_raw = "Item Class: Foci\nRarity: Rare\nSpell Ward\nSacred Focus\n--------\nEnergy Shield: 220\n--------\nItem Level: 80\n--------\n+1 to Level of all Spell Skills\n+40% to Fire Resistance\n";
+        let foc = parse_clipboard_item(foc_raw).unwrap();
+        let ff = parse_item_features(&foc);
+        assert_eq!(ff.spell_lvl, 1);
+        assert!(
+            passes_void_flux_quality_gate("focus", &ff),
+            "Focus with +1 Spell Skills must pass Void Flux quality gate"
+        );
     }
 }

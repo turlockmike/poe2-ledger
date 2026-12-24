@@ -338,15 +338,23 @@ fn test_3_high_dps_bow_723_dps_parsing_and_passthrough() {
     let (st, meta) = state_from_parsed(&parsed);
     assert_eq!(meta.slot_id, SLOT_BOW);
     assert_eq!(meta.sockets, 2);
-    // Direct DPS passthrough into es_q20 / ev_q20 / ar_q20!
-    assert_eq!(projected_es(&st, &meta, true), parsed.total_dps.round() as i32);
-    let x = build_feature_vec(&st, &meta);
-    assert_eq!(x[0] as i32, 722);
-    assert_eq!(x[1] as i32, 571);
-    assert_eq!(x[2] as i32, 151);
-    assert_eq!(x[16] as i32, 4); // +4 Proj Skills
-    assert_eq!(x[8] as i32, 22); // 22% Attack Speed
-    assert_eq!(x[19] as i32, 210); // 210% Phys Dmg
+    // Actual mode passes through observed Q20 DPS verbatim (722 / 571 / 151);
+    // Projected mode projects 2 Greater/Perfect Iron Runes onto the 2 empty sockets!
+    let x_actual = build_feature_vec_with_mode(&st, &meta, FeaturizeMode::Actual);
+    assert_eq!(x_actual[0] as i32, 722);
+    assert_eq!(x_actual[1] as i32, 571);
+    assert_eq!(x_actual[2] as i32, 151);
+    assert_eq!(x_actual[16] as i32, 4); // +4 Proj Skills
+    assert_eq!(x_actual[8] as i32, 22); // 22% Attack Speed
+    assert_eq!(x_actual[19] as i32, 210); // 210% Phys Dmg
+    let x_proj = build_feature_vec(&st, &meta);
+    assert!(
+        x_proj[0] > x_actual[0] && projected_es(&st, &meta, true) > x_proj[0] as i32,
+        "Projected mode must project Iron Runes onto 2 empty Bow sockets (actual={}, proj_g={}, proj_p={})",
+        x_actual[0],
+        x_proj[0],
+        projected_es(&st, &meta, true)
+    );
 }
 
 #[test]

@@ -1243,7 +1243,12 @@ impl Poe2Db {
                 kept.push(tiered[0]); // PoE2 family retention: highest rollable tier stays!
             }
             let cat_mask = tags_to_catalyst_mask(&fam.tags);
+            let is_jewellery_slot = matches!(slot_key, "Ring" | "Amulet");
             for (ti, t) in kept {
+                let mut tier_cat_mask = cat_mask;
+                if is_jewellery_slot && t.text.to_ascii_lowercase().contains("minion") {
+                    tier_cat_mask |= CAT_TAG_MINION;
+                }
                 if !t.weight_known {
                     unk += 1;
                     unk_tiers.push(PooledTier {
@@ -1253,7 +1258,7 @@ impl Poe2Db {
                         weight: 0,
                         text: t.text.clone(),
                         name: t.name.clone(),
-                        catalyst_mask: cat_mask,
+                        catalyst_mask: tier_cat_mask,
                     });
                     continue;
                 }
@@ -1265,7 +1270,7 @@ impl Poe2Db {
                         weight: t.weight,
                         text: t.text.clone(),
                         name: t.name.clone(),
-                        catalyst_mask: cat_mask,
+                        catalyst_mask: tier_cat_mask,
                     });
                 }
             }
@@ -1415,7 +1420,7 @@ impl Poe2Db {
                     0
                 };
                 (FAM_DESEC_CB, 1, v)
-            } else if low.contains("corrupted blood")
+            } else if low.contains("corrupted blood cannot be inflicted")
                 || low.contains("spirit reservation efficiency")
                 || low.contains("onslaught")
                 || low.contains("unholy might")
@@ -1589,13 +1594,15 @@ impl Poe2Db {
 
         // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0.1 slot pools:
         //    Eldra = Armour (Helmet/Body/Gloves/Boots) + Focus / Shield (Tower/Crest/Targe) / Buckler;
-        //    Komaki = Weapons excl. Sceptre/Quiver/Axe/Claw/Flail/Trap;
+        //    Komaki = Weapons including Sceptre (1.0.1 Reforging fix) excl. Quiver/Crossbow/Quarterstaff/Spear/Talisman/Axe/Claw/Flail/Trap;
         //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
-        let bloodmark_allowed = !matches!(slot_id, SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL)
-            && !matches!(
-                slot_key,
-                "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap"
-            );
+        let bloodmark_allowed = !matches!(
+            slot_id,
+            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
+        ) && !matches!(
+            slot_key,
+            "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap" | "Talisman"
+        );
         if bloodmark_allowed && !slot.bloodmark.is_empty() {
             let build_bm_outcomes = |entries: &[&BloodmarkMod], min_floor: u8| -> (u8, u8, Vec<(f64, u64)>) {
                 if entries.is_empty() {
@@ -1630,13 +1637,15 @@ impl Poe2Db {
                         || low.contains("strikes deal splash damage")
                         || low.contains("sand disks are vampiric")
                         || low.contains("maximum life as extra maximum energy shield")
-                        || (slot_id == SLOT_FOCUS
+                        || (matches!(slot_id, SLOT_FOCUS | SLOT_SHIELD)
                             && (low.contains("reduced critical damage bonus")
                                 || low.contains("increased cooldown recovery rate")
-                                || low.contains("maximum number of summoned totems")))
+                                || (low.contains("maximum number of summoned totems")
+                                    && !low.contains("which cast"))
+                                || low.contains("maximum block chance")))
                     {
                         pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
-                    } else if low.contains("corrupted blood") {
+                    } else if low.contains("corrupted blood cannot be inflicted") {
                         pack_mod(1, FAM_DESEC_CB, 1, 65, 0, FLG_FRAC)
                     } else if low.contains("grants skill:") {
                         // On Body Armour, niche `Grants Skill: Withering Presence` / `Heart of Ice`
@@ -1700,6 +1709,23 @@ impl Poe2Db {
                 caps.sevira_bloodmark_count = sc;
                 caps.sevira_bloodmark_min_ilvl = sm;
                 caps.sevira_bloodmark_outcomes = so;
+            } else if slot_key == "Buckler" {
+                // Buckler uses Bloodvial of Eldra (`conquerors_ezomyte_mod`, 4 mods),
+                // filtering out `conquerors_karui_mod` (Komaki) entries.
+                let eldra_entries: Vec<&BloodmarkMod> = slot
+                    .bloodmark
+                    .iter()
+                    .filter(|b| {
+                        b.tags.is_empty()
+                            || b.tags
+                                .iter()
+                                .any(|t| t.eq_ignore_ascii_case("conquerors_ezomyte_mod"))
+                    })
+                    .collect();
+                let (c, m, o) = build_bm_outcomes(&eldra_entries, 65);
+                caps.bloodmark_count = c;
+                caps.bloodmark_min_ilvl = m;
+                caps.bloodmark_outcomes = o;
             } else {
                 let all_entries: Vec<&BloodmarkMod> = slot.bloodmark.iter().collect();
                 // PoE2 1.0: Bloodvial of Sevira (Belts & Amulets), Eldra, Rithva, Komaki all have mod ilvl 65+
@@ -1743,6 +1769,7 @@ impl Poe2Db {
             slot_key,
             "Boots (INT)" | "Gloves (INT)" | "Helmet (INT)" | "Body Armour (INT)" | "Focus"
         );
+        let is_armour_slot = slot_category(slot_key_to_id(slot_key)) == CAT_ARMOUR;
         let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
         let mut tot: u64 = 0;
 
@@ -1779,14 +1806,14 @@ impl Poe2Db {
                     )
                 } else if is_es_armour && m.family == "DefencesPercent" {
                     (("DefencesPercent", t.min(4), gid), "DefencesPercent", mid_val)
-                } else if is_es_armour && m.family == "BaseLocalDefencesAndDefencePercent" {
+                } else if is_armour_slot && m.family == "BaseLocalDefencesAndDefencePercent" {
                     let pct_mid = extract_pct_before_increased(&m.text).unwrap_or(mid_val);
                     (
                         ("BaseLocalDefencesAndDefencePercent", t.min(3), gid),
                         "BaseLocalDefencesAndDefencePercent",
                         pct_mid,
                     )
-                } else if is_es_armour
+                } else if is_armour_slot
                     && matches!(
                         m.family.as_str(),
                         "DefencesPercentAndStunThreshold"
@@ -2446,8 +2473,8 @@ mod wave4a_poe2db_tests {
         assert_eq!(crest_caps.bloodmark_count, 0);
         assert!(crest_caps.bloodmark_outcomes.is_empty());
 
-        // Sceptre & Quiver remain blocked from Bloodvials
-        assert_eq!(db.build_slot_capabilities("Sceptre").bloodmark_count, 0);
+        // 1.0.1 unlocked Bloodvial of Komaki on Sceptre; Quiver remains blocked from Bloodvials
+        assert_eq!(db.build_slot_capabilities("Sceptre").bloodmark_count, 1);
         assert_eq!(db.build_slot_capabilities("Quiver").bloodmark_count, 0);
     }
 }

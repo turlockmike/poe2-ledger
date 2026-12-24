@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ExtractedStateStats, LiveSurfaceValuator, StratumKey, TopK64, cap_single_outlier_weights,
-    ring_base_tier_from_meta, robust_weighted_quantiles_cfg, round_surface_div,
-    slot_fair_quantile,
+    ExtractedStateStats, LiveSurfaceValuator, StratumKey, SurfaceSlot, TopK64,
+    cap_single_outlier_weights, extract_state_mf, ring_base_tier_from_meta,
+    robust_weighted_quantiles_cfg, round_surface_div, slot_fair_quantile,
 };
 use poe2_craft_solver::state::{ItemMeta, SLOT_BELT, SLOT_RING};
 
@@ -354,11 +354,13 @@ impl LiveSurfaceValuator {
     }
 
     pub(super) fn eval_amulet_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
+        let q_mf = extract_state_mf(&s, SurfaceSlot::Amulet);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
-            minion_skills: m,
-            spell_skills: sp,
-            melee_skills: me,
-            proj_skills: pr,
+            minion_skills: m.min(4),
+            spell_skills: sp.min(4),
+            melee_skills: me.min(4),
+            proj_skills: pr.min(4),
             ..Default::default()
         };
         let mk0_rarity = StratumKey {
@@ -383,7 +385,7 @@ impl LiveSurfaceValuator {
             for (active, k3) in candidates {
                 if active
                     && self.strata.get(&k3).is_some_and(|v| v.len() >= 3)
-                    && let Some(v) = self.eval_in_stratum(k3, s.proj_es, s.eff_res)
+                    && let Some(v) = eval_k(k3)
                 {
                     best = Some(match best {
                         Some((bf, bm)) if bm >= v.1 => (bf, bm),
@@ -406,7 +408,7 @@ impl LiveSurfaceValuator {
             if s.eff_res > max_res + 40.0 {
                 return None;
             }
-            self.eval_in_stratum(mk0_rarity, s.proj_es, s.eff_res)?
+            eval_k(mk0_rarity)?
         } else if max_skill == 0 {
             let k0 = mk(0, 0, 0, 0);
             if !self.strata.get(&k0).is_some_and(|v| v.len() >= 3) {
@@ -420,15 +422,14 @@ impl LiveSurfaceValuator {
             if s.eff_res > max_res + 35.0 {
                 return None;
             }
-            self.eval_in_stratum(k0, s.proj_es, s.eff_res)?
+            eval_k(k0)?
         } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)?
+            eval_k(direct)?
         } else if max_skill >= 3 {
             eval_matching_plus3()?
         } else {
             let ratio = self.empirical_stratum_ratio(direct, mk(0, 0, 0, 0))?;
-            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
-                .map(|(f, m)| (f * ratio, m * ratio))?
+            eval_k(mk(0, 0, 0, 0)).map(|(f, m)| (f * ratio, m * ratio))?
         };
 
         if max_skill >= 1
@@ -436,7 +437,7 @@ impl LiveSurfaceValuator {
                 .strata
                 .get(&mk(0, 0, 0, 0))
                 .is_some_and(|v| v.len() >= 3)
-            && let Some((f0, m0)) = self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)
+            && let Some((f0, m0)) = eval_k(mk(0, 0, 0, 0))
             && q_fair < m0
         {
             q_fair = m0;

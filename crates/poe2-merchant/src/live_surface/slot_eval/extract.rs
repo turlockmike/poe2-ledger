@@ -16,11 +16,13 @@ use poe2_craft_solver::state::{
     FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FAM_DEAD_P, FAM_DEAD_S, FAM_DESEC_CB,
     FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_ATK, FAM_FLAT_ELE,
     FAM_FLAT_ES, FAM_GOOD_CHAOS_RES, FAM_GOOD_INT, FAM_GOOD_LIFE, FAM_GOOD_MANA, FAM_GOOD_RARITY,
-    FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS, FAM_PCT_ES,
-    FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL, FLG_CRAFTED, FLG_DESEC,
+    FAM_GOOD_RES, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_MELEE_LVL, FAM_MINION, FAM_MS,
+    FAM_PCT_AR_EV_ES, FAM_PCT_ES, FAM_PHYS_PCT, FAM_PROJ_LVL, FAM_SPELL_DMG, FAM_SPELL_LVL,
+    FLG_CRAFTED, FLG_DESEC,
     FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, MINION_KIND_CRIT_CHANCE,
     MINION_KIND_CRIT_DAMAGE, MINION_KIND_DMG, MINION_KIND_LIFE, MINION_KIND_NONE,
-    MINION_KIND_SPEED, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS,
+    MINION_KIND_SPEED, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW,
+    SLOT_FOCUS,
     SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
     SLOT_WAND, mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, projected_defences,
     projected_es,
@@ -57,11 +59,17 @@ impl LiveSurfaceValuator {
         let mut spell_crit_damage = 0.0f64;
         let mut crit_score = 0.0f64;
         let mut crit_multi = 0.0f64;
+        let mut base_crit_chance = 0.0f64;
         let mut more_spell_dmg = 0.0f64;
+        let mut spell_dmg_inc = 0.0f64;
+        let mut ele_dmg_inc = 0.0f64;
+        let mut extra_ele_dmg = 0.0f64;
         let mut flat_atk_dmg = 0.0f64;
         let mut bow_proj_dmg = 0.0f64;
         let mut proj_speed = 0.0f64;
         let mut weapon_extra_dmg = 0.0f64;
+        let mut global_def = 0.0f64;
+        let mut cooldown_recovery = 0.0f64;
         let mut spirit = 0.0f64;
         let mut max_life = 0.0f64;
         let mut max_mana = 0.0f64;
@@ -195,6 +203,11 @@ impl LiveSurfaceValuator {
                 FAM_MELEE_LVL => melee_skills = melee_skills.max((mod_val(m).min(5) as u8).max(1)),
                 FAM_PROJ_LVL => proj_skills = proj_skills.max((mod_val(m).min(5) as u8).max(1)),
                 FAM_PCT_ES => pct_max_es += v,
+                FAM_PCT_AR_EV_ES => {
+                    if meta.slot_id == SLOT_AMULET {
+                        global_def += v;
+                    }
+                }
                 FAM_FLAT_ES => flat_es += v,
                 FAM_GOOD_LIFE => max_life += v,
                 FAM_GOOD_MANA => max_mana += v,
@@ -242,6 +255,8 @@ impl LiveSurfaceValuator {
                     } else {
                         if meta.slot_id == SLOT_FOCUS {
                             spell_crit_chance += v;
+                        } else if is_weapon_surface && v <= 6.0 {
+                            base_crit_chance += v;
                         }
                         crit_score += v;
                     }
@@ -267,11 +282,27 @@ impl LiveSurfaceValuator {
                 }
                 FAM_SPELL_DMG if s == 0 || meta.slot_id == SLOT_JEWEL => {
                     more_spell_dmg += v;
+                    if meta.slot_id == SLOT_WAND && v <= 30.0 {
+                        extra_ele_dmg += v;
+                    } else if matches!(
+                        meta.slot_id,
+                        SLOT_WAND | SLOT_AMULET | SLOT_FOCUS | SLOT_JEWEL
+                    ) {
+                        spell_dmg_inc += v;
+                    }
                     if is_weapon_surface {
                         weapon_extra_dmg += v;
+                        extra_ele_dmg += v;
                     }
                 }
-                FAM_FLAT_ATK | FAM_FLAT_ELE => flat_atk_dmg += v,
+                FAM_FLAT_ATK => flat_atk_dmg += v,
+                FAM_FLAT_ELE => {
+                    if meta.slot_id == SLOT_WAND {
+                        extra_ele_dmg += v;
+                    } else {
+                        flat_atk_dmg += v;
+                    }
+                }
                 FAM_BOW_PROJ_DMG => {
                     bow_proj_dmg += v;
                     // On Ring, native Breach `Minions deal X% increased Damage` (unconditional,
@@ -310,6 +341,13 @@ impl LiveSurfaceValuator {
                     }
                 }
                 FAM_ELDRA_S => match meta.slot_id {
+                    SLOT_BOOTS => {
+                        if mod_val(m) == 1 {
+                            ele_res += 12.0;
+                        } else {
+                            has_cbf = true;
+                        }
+                    }
                     SLOT_RING => {
                         if mod_val(m) == 2 {
                             // `Bloodvial of Rithva` (`(5-10)% increased Reservation Efficiency of Skills`)
@@ -331,6 +369,7 @@ impl LiveSurfaceValuator {
                         // PoE2 1.0.1 `Bloodvial of Eldra` on Focus (`20–30% CDR`,
                         // `75–100% reduced Critical Damage Bonus`, or `+1 Summoned Totems`).
                         has_eldra_focus = true;
+                        cooldown_recovery = cooldown_recovery.max(20.0);
                     }
                     SLOT_BODY => {
                         // `Bloodvial of Eldra` (`Gain (5-10)% of maximum Life as Extra maximum ES`)
@@ -346,13 +385,18 @@ impl LiveSurfaceValuator {
                         // `Grants Skill: Unleash / Impurity / Spellslinger / Sigil of Power` &
                         // Warcry mods). Do NOT award phantom Reservation Efficiency bonus on Amulets!
                     }
-                    _ => {
-                        if mod_val(m) == 1 {
-                            ele_res += 12.0;
-                        } else {
-                            has_cbf = true;
-                        }
+                    SLOT_HELMET
+                    | SLOT_SCEPTRE
+                    | SLOT_WAND
+                    | SLOT_TWO_HAND_SWORD
+                    | SLOT_CROSSBOW
+                    | SLOT_QUARTERSTAFF
+                    | SLOT_BOW
+                    | SLOT_QUIVER
+                    | SLOT_JEWEL => {
+                        // Explicit no-op: never misclassify non-Boots Bloodmarks as `has_cbf`!
                     }
+                    _ => {}
                 },
                 FAM_DESEC_CB => has_cb = true,
                 _ => {}
@@ -427,6 +471,9 @@ impl LiveSurfaceValuator {
             if melee_skills == 3 {
                 melee_skills = 4;
             }
+            if proj_skills == 3 {
+                proj_skills = 4;
+            }
         }
         if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
             && !meta.corrupted
@@ -489,15 +536,19 @@ impl LiveSurfaceValuator {
             meta.slot_id == SLOT_QUIVER && (has_cb || meta.extra_bonus[27] > 0.0);
 
         let proj_es = match meta.slot_id {
+            SLOT_BOOTS | SLOT_HELMET | SLOT_FOCUS | SLOT_BODY => {
+                projected_es(st, meta, false) as f64
+            }
+            SLOT_GLOVES if is_str_gloves => {
+                let (_, _, proj_ar) = projected_defences(st, meta, false);
+                proj_ar as f64
+            }
+            SLOT_GLOVES => projected_es(st, meta, false) as f64,
             SLOT_AMULET => spirit,
             SLOT_SCEPTRE => {
                 let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
                 let from_pct = 100.0 * q_mult * (1.0 + spirit.max(0.0) * 0.01);
                 from_pct.max(meta.actual_es).max(100.0)
-            }
-            SLOT_GLOVES if is_str_gloves => {
-                let (_, _, proj_ar) = projected_defences(st, meta, false);
-                proj_ar as f64
             }
             SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => {
                 let (tot_dps, phys_dps, _) = projected_defences(st, meta, false);
@@ -543,10 +594,13 @@ impl LiveSurfaceValuator {
                     + crit_score * 2.0
                     + (ms as f64) * 15.0
             }
-            _ => projected_es(st, meta, false) as f64,
+            _ => 0.0,
         };
 
         let eff_res = match meta.slot_id {
+            SLOT_BOOTS => {
+                compute_boots_suffix_score(ele_res, chaos_res, int_attr, rarity, has_cbf, has_cb)
+            }
             SLOT_FOCUS => compute_focus_suffix_score_detailed(
                 minion_skills,
                 ele_res,
@@ -682,37 +736,45 @@ impl LiveSurfaceValuator {
                     + atk_speed * 4.0
                     + crit_score * 1.5
             }
-            _ => compute_boots_suffix_score(ele_res, chaos_res, int_attr, rarity, has_cbf, has_cb),
+            _ => 0.0,
         };
 
-        let skill_cap = match meta.slot_id {
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_WAND | SLOT_BOW | SLOT_QUARTERSTAFF => 5,
-            SLOT_SCEPTRE | SLOT_AMULET => 4,
-            _ => 2,
-        };
         let has_grenade = meta.slot_id == SLOT_CROSSBOW && bow_proj_dmg >= 45.0;
         let (max_p, max_s) = meta.max_ps();
         let total_cap = max_p.saturating_add(max_s);
         let open_affixes = total_cap.saturating_sub(st.len);
         let eff_sockets = meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta));
+        let (ally_dmg, ally_speed, ally_crit) = if meta.slot_id == SLOT_SCEPTRE {
+            (more_spell_dmg, atk_speed.max(cast_speed), crit_score)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let _ = &mut ele_dmg_inc;
 
         ExtractedStateStats {
             eff_sockets,
             proj_es,
             ms_tier: bucket_ms(ms),
             has_horror,
-            minion_skills: minion_skills.min(skill_cap),
-            spell_skills: spell_skills.min(skill_cap),
-            melee_skills: melee_skills.min(skill_cap),
-            proj_skills: proj_skills.min(skill_cap),
+            minion_skills,
+            spell_skills,
+            melee_skills,
+            proj_skills,
+            all_skills: 0,
             spirit_tier: bucket_spirit(spirit),
             has_grenade,
             eff_res,
             ele_res,
             rarity,
             chaos_res,
+            int_attr,
             max_life,
+            max_mana,
             flat_es,
+            pct_max_es,
+            global_def,
+            es_recharge,
+            cooldown_recovery,
             charm_slots: (charm_slots.round() as u8).min(6),
             cast_speed,
             atk_speed,
@@ -720,6 +782,12 @@ impl LiveSurfaceValuator {
             spell_crit_damage,
             crit_score,
             crit_multi,
+            base_crit_chance,
+            more_spell_dmg,
+            spell_dmg_inc,
+            ele_dmg_inc,
+            extra_ele_dmg,
+            flat_atk_dmg,
             proj_speed,
             bow_dmg: bow_proj_dmg,
             has_ulaman_proj_to_bow,
@@ -730,11 +798,17 @@ impl LiveSurfaceValuator {
             minion_speed,
             minion_life,
             minion_mod_count,
+            ally_dmg,
+            ally_speed,
+            ally_crit,
             has_melee_splash,
             has_max_quality_20,
             eff_quality,
             rithva_reseff,
             has_sevira,
+            has_life_as_es,
+            has_cbf,
+            has_cb,
             has_eldra_cull,
             has_eldra_focus,
             open_affixes,

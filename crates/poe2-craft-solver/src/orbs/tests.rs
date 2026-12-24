@@ -397,3 +397,288 @@ fn amulet_breach_34q_finishing_cost_and_focus_eldra_deterministic_pool() {
         "Focus Bloodvial of Eldra 3-mod pool must map cleanly to FAM_ELDRA_S"
     );
 }
+
+#[test]
+fn p0_1_astrid_sockets_feature_weapon_iron_penalty_and_spirit_pile_3p3s_gate() {
+    use crate::solver::EssenceEntry;
+    use crate::state::{
+        FAM_ATK_SPEED, FAM_MELEE_LVL, FAM_PHYS_PCT, FeaturizeMode, SLOT_QUARTERSTAFF,
+        build_feature_vec_with_mode, projected_defences,
+    };
+
+    let pr = SolverPrices::test_fixture();
+
+    // 1. P0-1.1: `out[24]` deducts `eff_astrids_rune_sockets` in BOTH Projected and Actual modes
+    let meta_2s = ItemMeta {
+        slot_id: SLOT_QUARTERSTAFF,
+        ilvl: 82,
+        sockets: 2,
+        actual_sockets: 2,
+        actual_quality: 20,
+        quality: 20,
+        base_aps: 1.4,
+        base_phys_avg_dmg: 180.0,
+        filled_rune_sockets: 0,
+        weapon_rune_phys_inc: 0,
+        ..ItemMeta::default()
+    };
+    let st_base = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0)]);
+    let st_astrid = st_base.with_astrid_socketed();
+    assert_eq!(
+        build_feature_vec_with_mode(&st_base, &meta_2s, FeaturizeMode::Projected)[24],
+        2.0
+    );
+    assert_eq!(
+        build_feature_vec_with_mode(&st_astrid, &meta_2s, FeaturizeMode::Projected)[24],
+        1.0,
+        "Projected mode out[24] must subtract dynamic astrid_socketed"
+    );
+    assert_eq!(
+        build_feature_vec_with_mode(&st_astrid, &meta_2s, FeaturizeMode::Actual)[24],
+        1.0,
+        "Actual mode out[24] must subtract dynamic astrid_socketed"
+    );
+
+    // 2. P0-1.2: Unsocketed Q20 2S weapon projects 2 -> 1 Iron Runes, penalizing DPS when Astrid is socketed
+    let (dps_before, _, _) = projected_defences(&st_base, &meta_2s, false);
+    let (dps_after, _, _) = projected_defences(&st_astrid, &meta_2s, false);
+    assert!(
+        dps_after < dps_before,
+        "Unsocketed Q20 2S weapon must incur lost Iron Rune DPS penalty on Astrid ({dps_after} < {dps_before})"
+    );
+
+    // 3. P0-1.3a: 1S item NEVER emits ACT_SOCKET_ASTRID and apply_orb_op rejects it
+    let mut pools = ModPools::default();
+    pools.caps.initialized = true;
+    pools.caps.essences.push(EssenceEntry {
+        name: "Perfect Essence of Battle".into(),
+        side: 1,
+        fam: FAM_MELEE_LVL,
+        tier: 1,
+        ilvl: 72,
+        val: 3,
+        is_greater: false,
+        is_perfect: true,
+        is_alloy: false,
+        mod_text: "+3 to Level of all Attack Skills".into(),
+    });
+    pools.caps.essences.push(EssenceEntry {
+        name: "Sovereign Alloy".into(),
+        side: 1,
+        fam: FAM_HORROR,
+        tier: 1,
+        ilvl: 65,
+        val: 25,
+        is_greater: false,
+        is_perfect: true,
+        is_alloy: true,
+        mod_text: "25% increased effect of Socketed Augment Items".into(),
+    });
+    let st_1crafted_1unfrac = CraftState::from_slice(&[
+        pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 72, 3, FLG_CRAFTED),
+        pack_mod(1, FAM_DEAD_S, 5, 20, 0, 0),
+    ]);
+    let meta_1s = ItemMeta { sockets: 1, actual_sockets: 1, ..meta_2s };
+    let mut acts = Vec::new();
+    generate_legal_actions(&st_1crafted_1unfrac, &meta_1s, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_SOCKET_ASTRID),
+        "1S item must NEVER emit ACT_SOCKET_ASTRID (never consume sole rune socket)"
+    );
+    let mut pbuf = Vec::new();
+    let mut pbuf2 = Vec::new();
+    let mut trans = Vec::new();
+    apply_orb_op(
+        &st_1crafted_1unfrac,
+        &Action { kind: ACT_SOCKET_ASTRID, grade_perfect: false, target_idx: -1, cost_d: 1.0 },
+        &meta_1s,
+        &pools,
+        &mut pbuf,
+        &mut pbuf2,
+        &mut trans,
+    );
+    assert!(trans.is_empty(), "apply_orb_op must reject SocketAstrid on 1S item");
+
+    // 4. P0-1.3b: Spirit Pile 3P/3S Quarterstaff — 2 Fractured suffixes + 1 Crafted suffix (`unfrac_non_crafted_s == 0`, `open_s == 0`)
+    //    No 2nd suffix essence can land without deleting the existing Crafted mod -> MUST NOT emit ACT_SOCKET_ASTRID!
+    let spirit_pile = CraftState::from_slice(&[
+        pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0),
+        pack_mod(0, FAM_DEAD_P, 2, 60, 0, 0),
+        pack_mod(0, FAM_DEAD_P, 3, 50, 0, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 77, 25, FLG_FRAC),
+        pack_mod(1, FAM_DEAD_S, 4, 40, 0, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 72, 3, FLG_CRAFTED),
+    ]);
+    generate_legal_actions(&spirit_pile, &meta_2s, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_SOCKET_ASTRID),
+        "3P/3S Spirit Pile with 2 Frac + 1 Crafted Suffix must NEVER emit ACT_SOCKET_ASTRID"
+    );
+
+    // Contrast: 2S with 1 Crafted suffix + 1 unfractured non-crafted suffix DOES emit ACT_SOCKET_ASTRID!
+    generate_legal_actions(&st_1crafted_1unfrac, &meta_2s, &pr, Some(&pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_SOCKET_ASTRID),
+        "2S weapon with legal non-colliding 2nd essence and unfrac non-crafted target must emit ACT_SOCKET_ASTRID"
+    );
+}
+
+#[test]
+fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
+    use crate::solver::EssenceEntry;
+    use crate::state::{
+        FAM_CRAFTED_CHASE, FAM_PROJ_LVL, compute_finishing_cost_for_state,
+    };
+
+    let mut pr = SolverPrices::test_fixture();
+    pr.cpd = 25.0;
+    pr.prices_chaos.insert("sibilant catalyst".into(), 5.0);
+    let mut pools = ModPools::default();
+    pools.caps.initialized = true;
+    pools.caps.essences.push(EssenceEntry {
+        name: "Essence of the Breach".into(),
+        side: 0,
+        fam: FAM_CRAFTED_CHASE,
+        tier: 1,
+        ilvl: 1,
+        val: 20,
+        is_greater: false,
+        is_perfect: true,
+        is_alloy: false,
+        mod_text: "+20% to Maximum Quality".into(),
+    });
+    let meta_am = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        actual_quality: 0,
+        ..ItemMeta::default()
+    };
+
+    // 1. Fractured item MUST block Essence of the Breach in BOTH legal_actions and apply_orb_op
+    let st_frac = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
+    ]);
+    let mut acts = Vec::new();
+    generate_legal_actions(&st_frac, &meta_am, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
+        "Essence of the Breach MUST be blocked on an already-fractured item"
+    );
+    let breach_act = Action { kind: ACT_ESSENCE_RARE, grade_perfect: false, target_idx: 0, cost_d: 0.2 };
+    let (mut pbuf, mut pbuf2, mut trans) = (Vec::new(), Vec::new(), Vec::new());
+    apply_orb_op(&st_frac, &breach_act, &meta_am, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+    assert!(trans.is_empty(), "apply_orb_op must reject Essence of the Breach on fractured item");
+
+    // 2. Pending Forgemark veil (FLG_FM_VEILED) MUST also block Essence of the Breach
+    let st_fm = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        pack_mod(1, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED),
+    ]);
+    generate_legal_actions(&st_fm, &meta_am, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
+        "Essence of the Breach MUST be blocked while holding an unrevealed Forgemark veil"
+    );
+    apply_orb_op(&st_fm, &breach_act, &meta_am, &pools, &mut pbuf, &mut pbuf2, &mut trans);
+    assert!(trans.is_empty(), "apply_orb_op must reject Essence of the Breach while FLG_FM_VEILED");
+
+    // 3. P0-2.3: Amulet +3 Projectile Skills + Essence of the Breach charges 34x Sibilant Catalyst
+    let st_proj_breach = CraftState::from_slice(&[
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC),
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+    ]);
+    let fc = compute_finishing_cost_for_state(&st_proj_breach, &meta_am, &pr);
+    assert_eq!(fc.quality_currency.as_deref(), Some("Sibilant Catalyst"));
+    assert_eq!(fc.missing_quality, 34);
+    assert!((fc.quality_cost_div - (34.0 * 5.0 / 25.0)).abs() < 1e-6);
+}
+
+#[test]
+fn p0_4_p1_3_p1_4_bloodvial_slots_trap_non_attack_and_stop_labels() {
+    use crate::state::{
+        FAM_DESEC_CB, FAM_ELDRA_S, compute_finishing_cost_for_state, is_attack_weapon_slot,
+        quality_currency_for_slot, slot_key_to_canonical_idx, slot_key_to_id,
+    };
+
+    let pr = SolverPrices::test_fixture();
+    let st = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 40, 0, 0),
+    ]);
+
+    // P0-4.1: Sceptre unlocks Bloodvial of Komaki
+    let sc_meta = ItemMeta {
+        slot_id: SLOT_SCEPTRE,
+        slot_key_idx: slot_key_to_canonical_idx("Sceptre"),
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    assert_eq!(slot_forgemark_names_for_meta(&sc_meta).2, "Bloodvial of Komaki");
+    let mut acts = Vec::new();
+    generate_legal_actions(&st, &sc_meta, &pr, None, &mut acts);
+    assert!(acts.iter().any(|a| a.kind == ACT_ELDRA), "Sceptre ilvl 82 must emit Bloodvial of Komaki");
+
+    // P0-4.3: Crossbow / Quarterstaff / Spear / Talisman have 0 bloodmarks
+    for sk in ["Crossbow", "Quarterstaff", "Spear", "Talisman"] {
+        let m = ItemMeta {
+            slot_id: slot_key_to_id(sk),
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ilvl: 82,
+            ..ItemMeta::default()
+        };
+        assert!(slot_forgemark_names_for_meta(&m).2.is_empty(), "{sk} must have empty bloodvial name");
+        assert_eq!(SlotCapabilities::fallback(m.slot_id, Some(sk)).bloodmark_count, 0);
+        generate_legal_actions(&st, &m, &pr, None, &mut acts);
+        assert!(!acts.iter().any(|a| a.kind == ACT_ELDRA), "{sk} must NOT emit ACT_ELDRA");
+    }
+
+    // P0-4.4: SLOT_BODY fallback has exact 1/5 CB, 1/5 Life-as-ES, 3/5 Decomp
+    let body_caps = SlotCapabilities::fallback(SLOT_BODY, Some("Body Armour (INT)"));
+    assert_eq!(body_caps.bloodmark_count, 5);
+    let p_cb: f64 = body_caps.bloodmark_outcomes.iter().filter(|&&(_, t)| mod_fam(t) == FAM_DESEC_CB).map(|&(p, _)| p).sum();
+    let p_es: f64 = body_caps.bloodmark_outcomes.iter().filter(|&&(_, t)| mod_fam(t) == FAM_ELDRA_S).map(|&(p, _)| p).sum();
+    let p_dc: f64 = body_caps.bloodmark_outcomes.iter().filter(|&&(_, t)| mod_fam(t) == FAM_ELDRA_DECOMP).map(|&(p, _)| p).sum();
+    assert!((p_cb - 0.2).abs() < 1e-6 && (p_es - 0.2).abs() < 1e-6 && (p_dc - 0.6).abs() < 1e-6);
+
+    // P1-3: Trap is NOT an attack weapon (no Whetstones, no Iron Runes), while remaining CAT_WEAPON
+    let trap_id = slot_key_to_id("Trap");
+    assert!(!is_attack_weapon_slot(trap_id), "Trap must NOT be an attack weapon slot");
+    assert_eq!(slot_category(trap_id), CAT_WEAPON);
+    assert!(quality_currency_for_slot(trap_id).is_none());
+    let trap_meta = ItemMeta {
+        slot_id: trap_id,
+        slot_key_idx: slot_key_to_canonical_idx("Trap"),
+        ilvl: 82,
+        sockets: 1,
+        actual_quality: 0,
+        ..ItemMeta::default()
+    };
+    let fc_trap = compute_finishing_cost_for_state(&st, &trap_meta, &pr);
+    assert_eq!(fc_trap.missing_quality, 0);
+    assert_eq!(fc_trap.missing_iron_runes, 0);
+
+    // P1-4: Wand/Staff/Sceptre STOP message excludes Iron Runes; ACT_CHAOS_LOOP says (Regular Chaos, ilvl>=0)
+    for sid in [SLOT_WAND, SLOT_STAFF, SLOT_SCEPTRE] {
+        let m = ItemMeta { slot_id: sid, ilvl: 82, ..ItemMeta::default() };
+        let desc = describe_orb_move(&st, &Action::stop(), &m, &pr, None);
+        assert!(
+            desc.label.contains("no Q20/Iron Runes"),
+            "Caster/Sceptre STOP label must NOT mention Greater Iron Runes: {}",
+            desc.label
+        );
+    }
+    let loop_desc = describe_orb_move(
+        &st,
+        &Action { kind: ACT_CHAOS_LOOP, grade_perfect: false, target_idx: -1, cost_d: 0.05 },
+        &sc_meta,
+        &pr,
+        None,
+    );
+    assert!(
+        loop_desc.outcome_summary.contains("Regular Chaos, ilvl>=0"),
+        "ACT_CHAOS_LOOP summary mismatch: {}",
+        loop_desc.outcome_summary
+    );
+}

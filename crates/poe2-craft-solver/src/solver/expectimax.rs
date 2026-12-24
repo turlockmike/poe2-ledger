@@ -23,6 +23,7 @@ use crate::state::*;
 fn prune_dynamic_actions_with_valuator(
     st: &CraftState,
     meta: &ItemMeta,
+    pr: &SolverPrices,
     chaos_c: f64,
     cpd: f64,
     pools: &ModPools,
@@ -76,15 +77,25 @@ fn prune_dynamic_actions_with_valuator(
             } else {
                 let raw_q50 = valuator.eval_q50_with_features(s, meta, feat_buf, len);
                 let floor = effective_base_floor_d_fast(s, meta, valuator, chaos_c, cpd);
+                let eff_fin = if s.astrid_socketed || s.has_crafted_chase() {
+                    compute_finishing_cost_for_state(s, meta, pr).total_div
+                } else {
+                    finishing_cost_div
+                };
                 let net_q50 =
-                    ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01;
+                    ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01;
                 cache.insert(fh, fh.0, net_q50, |k| k.0);
                 net_q50
             }
         } else {
             let (_, raw_q50) = valuator.eval_state(s, meta);
             let floor = effective_base_floor_d_fast(s, meta, valuator, chaos_c, cpd);
-            ((raw_q50 - finishing_cost_div).max(floor).max(0.0) * 100.0).round() * 0.01
+            let eff_fin = if s.astrid_socketed || s.has_crafted_chase() {
+                compute_finishing_cost_for_state(s, meta, pr).total_div
+            } else {
+                finishing_cost_div
+            };
+            ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01
         };
         if let Some(scache) = state_eval_cache.as_deref_mut() {
             scache.insert(*s, s.fx_hash(), q50, |k| k.fx_hash());
@@ -111,7 +122,11 @@ fn prune_dynamic_actions_with_valuator(
             continue;
         }
         let (src, dead_fam, blk) = if side == 0 {
-            (pools.prefix_slice(35), FAM_DEAD_P, st.prefix_blocked_mask())
+            (
+                pools.prefix_slice(35),
+                FAM_DEAD_P,
+                st.prefix_blocked_mask_for(meta.slot_id),
+            )
         } else {
             (pools.suffix_slice(35), FAM_DEAD_S, st.suffix_blocked_mask())
         };
@@ -265,6 +280,7 @@ fn prune_dynamic_actions_with_valuator(
 }
 
 struct MdpActionCtx<'a> {
+    pr: &'a SolverPrices,
     rpr: crate::orbs::ResolvedPrices,
     caps: std::borrow::Cow<'a, SlotCapabilities>,
     finishing_cost_div: f64,
@@ -278,12 +294,13 @@ struct MdpActionCtx<'a> {
 }
 
 impl<'a> MdpActionCtx<'a> {
-    fn new(meta: &ItemMeta, pr: &SolverPrices, pools: &'a ModPools) -> Self {
+    fn new(meta: &ItemMeta, pr: &'a SolverPrices, pools: &'a ModPools) -> Self {
         let caps = resolve_caps(meta, Some(pools));
         let rpr = crate::orbs::ResolvedPrices::resolve(meta, pr, &caps);
         let finishing_cost_div = compute_finishing_cost(meta, pr).total_div;
         let chaos_c = rpr.chaos.unwrap_or(1.0);
         Self {
+            pr,
             rpr,
             caps,
             finishing_cost_div,
@@ -315,6 +332,7 @@ fn prune_dynamic_actions_by_gbdt_cached(
     prune_dynamic_actions_with_valuator(
         st,
         meta,
+        ctx.pr,
         ctx.chaos_c,
         ctx.rpr.cpd,
         pools,
@@ -604,12 +622,15 @@ pub(crate) fn eval_feature_hash_and_vec(
     }
     let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, x);
     let raw_flg = st.flags_union();
-    let flg = if include_flags || st.is_normal() || st.is_magic() || st.astrid_socketed {
+    let has_chase = st.has_crafted_chase();
+    let flg = if include_flags || st.is_normal() || st.is_magic() || st.astrid_socketed || has_chase
+    {
         ((raw_flg & (FLG_FRAC | FLG_CRAFTED | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) as u64)
             | ((st.rarity as u64) << 8)
             | (if st.is_magic() { 1u64 << 12 } else { 0 })
             | ((st.len as u64) << 13)
             | (if st.astrid_socketed { 1u64 << 18 } else { 0 })
+            | (if has_chase { 1u64 << 19 } else { 0 })
     } else {
         0u64
     };
@@ -739,7 +760,7 @@ impl ExpKey {
     }
 }
 
-type UnveilCacheKey = (u64, u64, u8, bool, u8, Option<usize>);
+type UnveilCacheKey = (u64, u64, u64, u8, bool, u8, Option<usize>);
 type UnveilCache = HashMap<UnveilCacheKey, Vec<(f64, u64)>>;
 
 struct ExpectimaxEngine<'a> {
@@ -751,8 +772,6 @@ struct ExpectimaxEngine<'a> {
     valuator: &'a dyn LeafValuator,
     risk: SolverRiskConfig,
     finishing_cost_div: f64,
-    finishing_cost_astrid_div: f64,
-    finishing_cost_breach_div: f64,
     chaos_c_floor: f64,
     /// True when the search root is a Normal (`0`-mod) base so nested Magic->Regal subtrees
     /// don't expand all 40 Regal outcomes at `d=1` on top of Transmute fanout.
@@ -807,10 +826,8 @@ impl<'a> ExpectimaxEngine<'a> {
                 self.chaos_c_floor,
                 self.rpr.cpd,
             );
-            let eff_fin = if st.astrid_socketed {
-                self.finishing_cost_astrid_div
-            } else if self.meta.slot_id == SLOT_RING && st.has_crafted_chase() {
-                self.finishing_cost_breach_div
+            let eff_fin = if st.astrid_socketed || st.has_crafted_chase() {
+                compute_finishing_cost_for_state(st, &self.meta, self.pr).total_div
             } else {
                 self.finishing_cost_div
             };
@@ -822,13 +839,12 @@ impl<'a> ExpectimaxEngine<'a> {
         p50
     }
 
-    /// Ensure `(blk, other_archetype_mask, side, echo, min_ilvl, lord_idx)` is populated in
+    /// Ensure `(blk, bg_key, other_archetype_mask, side, echo, min_ilvl, lord_idx)` is populated in
     /// `self.unveil_cache` using exact valuator-backed Well of Souls ranking (`eval_q50(&base.with_added(tok))`).
     ///
-    /// Keeping the active side's full `blk` PLUS the opposite side's build-archetype bits
-    /// (`Minion`/`Spell`/`Melee`/`Proj`/`Horror`/`MS`) preserves full build-context sensitivity
-    /// (e.g. Minion Focus vs Spell Focus vs Horror Boots) while cutting redundant inner-tree
-    /// GBDT unveil rescorings by ~10x.
+    /// Keeping the active side's full `blk` + exact `poe2db` `blocked_group_ids` PLUS the opposite
+    /// side's build-archetype bits (`Minion`/`Spell`/`Melee`/`Proj`/`Horror`/`MS`) preserves full
+    /// build-context sensitivity while cutting redundant inner-tree GBDT unveil rescorings by ~10x.
     fn ensure_unveil_cached(
         &mut self,
         base: &CraftState,
@@ -844,14 +860,20 @@ impl<'a> ExpectimaxEngine<'a> {
             | (1u64 << FAM_HORROR)
             | (1u64 << FAM_CRAFTED_CHASE)
             | (1u64 << FAM_MS);
-        let p_blk = base.prefix_blocked_mask();
+        let p_blk = base.prefix_blocked_mask_for(self.meta.slot_id);
         let s_blk = base.suffix_blocked_mask();
         let (blk, other_arch) = if side == 0 {
             (p_blk, s_blk & ARCHETYPE_MASK)
         } else {
             (s_blk, p_blk & ARCHETYPE_MASK)
         };
-        let key = (blk, other_arch, side, echo, min_ilvl, lord_idx);
+        let (mut bg, bgn) = self.pools.blocked_group_ids(base, &self.meta, side);
+        bg[..bgn].sort_unstable();
+        let mut bg_key = 0u64;
+        for (i, &gid) in bg[..bgn.min(4)].iter().enumerate() {
+            bg_key |= (gid as u64) << (i * 16);
+        }
+        let key = (blk, bg_key, other_arch, side, echo, min_ilvl, lord_idx);
         if !self.unveil_cache.contains_key(&key) {
             let pools = self.pools;
             let meta = self.meta;
@@ -859,6 +881,7 @@ impl<'a> ExpectimaxEngine<'a> {
             pools.unveil_outcomes_with_scorer(
                 side,
                 blk,
+                &bg[..bgn],
                 &meta,
                 echo,
                 min_ilvl,
@@ -1405,6 +1428,7 @@ impl<'a> ExpectimaxEngine<'a> {
         prune_dynamic_actions_with_valuator(
             &st,
             &self.meta,
+            self.pr,
             self.chaos_c_floor,
             self.rpr.cpd,
             self.pools,
@@ -1764,26 +1788,6 @@ pub fn run_expectimax_with_valuator(
     let min_gain_d = risk.min_actionable_gain_div(eff_cpd);
     let click_friction_d = risk.click_friction_div(eff_cpd);
     let finishing_cost_div = compute_finishing_cost_for_state(&root, &meta, pr).total_div;
-    let mut astrid_probe = root;
-    astrid_probe.astrid_socketed = true;
-    let finishing_cost_astrid_div = compute_finishing_cost_for_state(&astrid_probe, &meta, pr).total_div;
-    let finishing_cost_breach_div = if meta.slot_id == SLOT_RING {
-        let breach_probe = if root.has_crafted_chase() {
-            root
-        } else {
-            root.with_added(pack_mod(
-                0,
-                FAM_CRAFTED_CHASE,
-                1,
-                1,
-                20,
-                FLG_CRAFTED | FLG_FRAC,
-            ))
-        };
-        compute_finishing_cost_for_state(&breach_probe, &meta, pr).total_div
-    } else {
-        finishing_cost_div
-    };
     let (root_p_cnt_init, root_s_cnt_init) = root.count_ps();
     let (root_max_p_init, root_max_s_init) = meta.max_ps();
     let root_caps_init = resolve_caps(&meta, Some(pools));
@@ -1820,8 +1824,6 @@ pub fn run_expectimax_with_valuator(
         valuator,
         risk,
         finishing_cost_div,
-        finishing_cost_astrid_div,
-        finishing_cost_breach_div,
         chaos_c_floor,
         root_is_normal: root.is_normal(),
         allow_inner_hide_2x_side,
@@ -1879,6 +1881,7 @@ pub fn run_expectimax_with_valuator(
     prune_dynamic_actions_with_valuator(
         &root,
         &meta,
+        pr,
         eng.chaos_c_floor,
         eng.rpr.cpd,
         pools,

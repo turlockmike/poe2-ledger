@@ -59,13 +59,30 @@ pub(crate) const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
 pub(crate) const STAT_SPIRIT_DES: &str = "desecrated.stat_3981240776";
 pub(crate) const STAT_SPIRIT_FRAC: &str = "fractured.stat_3981240776";
 pub(crate) const STAT_LIGHTNING_SPELL_LVL_EXP: &str = "explicit.stat_1545858329";
+pub(crate) const STAT_LIGHTNING_SPELL_LVL_FRAC: &str = "fractured.stat_1545858329";
 pub(crate) const STAT_FIRE_SPELL_LVL_EXP: &str = "explicit.stat_591105508";
+pub(crate) const STAT_FIRE_SPELL_LVL_FRAC: &str = "fractured.stat_591105508";
 pub(crate) const STAT_COLD_SPELL_LVL_EXP: &str = "explicit.stat_2254480358";
 pub(crate) const STAT_PHYS_SPELL_LVL_EXP: &str = "explicit.stat_1600707273";
 pub(crate) const STAT_CAST_SPEED_EXP: &str = "explicit.stat_2891184298";
 pub(crate) const STAT_ATK_SPEED_EXP: &str = "explicit.stat_681332047";
 pub(crate) const STAT_SPELL_CRIT_CHANCE_EXP: &str = "explicit.stat_737908626";
 pub(crate) const STAT_SPELL_CRIT_DMG_EXP: &str = "explicit.stat_274716455";
+pub(crate) const STAT_CRIT_CHANCE_EXP: &str = "explicit.stat_587431675";
+pub(crate) const STAT_CRIT_DMG_EXP: &str = "explicit.stat_3556824919";
+pub(crate) const STAT_PCT_MAX_ES_EXP: &str = "explicit.stat_2482852589";
+pub(crate) const STAT_MELEE_DMG_EXP: &str = "explicit.stat_1002362373";
+pub(crate) const STAT_BOW_DMG_EXP: &str = "explicit.stat_4188894176";
+pub(crate) const STAT_CHARM_SLOTS_IMP: &str = "implicit.stat_1416292992";
+pub(crate) const STAT_CHARM_SLOTS_EXP: &str = "explicit.stat_554899692";
+pub(crate) const STAT_CHARM_SLOTS_FRAC: &str = "fractured.stat_554899692";
+pub(crate) const STAT_FLAT_PHYS_ATK_EXP: &str = "explicit.stat_3032590688";
+pub(crate) const STAT_FLAT_LIGHT_ATK_EXP: &str = "explicit.stat_1754445556";
+pub(crate) const STAT_FLAT_FIRE_ATK_EXP: &str = "explicit.stat_1573130764";
+pub(crate) const STAT_FLAT_COLD_ATK_EXP: &str = "explicit.stat_4067062424";
+pub(crate) const STAT_FIRE_DMG_INC_EXP: &str = "explicit.stat_3962278098";
+pub(crate) const STAT_COLD_DMG_INC_EXP: &str = "explicit.stat_3291658075";
+pub(crate) const STAT_LIGHT_DMG_INC_EXP: &str = "explicit.stat_2231156303";
 pub(crate) const STAT_MINION_SPEED_EXP: &str = "explicit.stat_3091578504";
 pub(crate) const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
 pub(crate) const STAT_ALLY_ATK_SPEED_EXP: &str = "explicit.stat_1998951374";
@@ -527,7 +544,17 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
             "type": "count", "value": { "min": 1 },
             "filters": [
                 { "id": STAT_MINION_LVL_DES, "value": { "min": 1 } },
-                { "id": STAT_MINION_LVL_EXP, "value": { "min": 1 } }
+                { "id": STAT_MINION_LVL_EXP, "value": { "min": 1 } },
+                { "id": STAT_MINION_LVL_FRAC, "value": { "min": 1 } }
+            ]
+        })
+    };
+    let spell1 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPELL_LVL_EXP, "value": { "min": 1, "max": 1 } },
+                { "id": STAT_SPELL_LVL_FRAC, "value": { "min": 1, "max": 1 } }
             ]
         })
     };
@@ -537,7 +564,8 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
             "filters": [
                 { "id": STAT_MINION_LVL_DES },
                 { "id": STAT_MINION_LVL_EXP },
-                { "id": STAT_SPELL_LVL_EXP }
+                { "id": STAT_SPELL_LVL_EXP },
+                { "id": STAT_SPELL_LVL_FRAC }
             ]
         })
     };
@@ -572,12 +600,8 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
     vec![
         f().min_es(200).group(minion()).build("f_m1_es200", 30),
         f().min_es(360).group(minion()).build("f_m1_es360", 30),
-        f().min_es(200)
-            .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
-            .build("f_s1_es200", 20),
-        f().min_es(340)
-            .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
-            .build("f_s1_es340", 20),
+        f().min_es(200).group(spell1()).build("f_s1_es200", 20),
+        f().min_es(340).group(spell1()).build("f_s1_es340", 20),
         f().min_es(280)
             .stat_range(STAT_SPELL_LVL_EXP, Some(1), Some(1))
             .group(cast_or_crit())
@@ -586,7 +610,7 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
             .stat_range(STAT_CAST_SPEED_EXP, Some(16), None)
             .group(spell_crit_any())
             .build("f_es360_cast_crit", 25),
-        f().min_es(300).group(eldra_focus()).build("f_eldra_es300", 25),
+        f().min_es(260).group(eldra_focus()).build("f_eldra_es300", 25),
         f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
         f().min_es(490).group(noskill()).build("f_es490_noskill", 20),
     ]
@@ -724,6 +748,9 @@ pub(crate) fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
             .build("a_spell3_spirit", 25),
         a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
             .build("a_spell3", 20),
+        a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 4))
+            .group(spirit_pair(35))
+            .build("a_melee4_spirit", 25),
         a().group(skill_count(STAT_MELEE_LVL_EXP, STAT_MELEE_LVL_FRAC, 3))
             .group(spirit_pair(35))
             .build("a_melee3_spirit", 25),
@@ -734,6 +761,9 @@ pub(crate) fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
             .build("a_minion3_spirit", 25),
         a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
             .build("a_minion3", 20),
+        a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
+            .group(spirit_pair(35))
+            .build("a_proj3_spirit", 25),
         a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
             .build("a_proj3", 20),
         a().base_type("Gold Amulet")
@@ -803,7 +833,6 @@ pub(crate) fn two_hand_sword_query_specs() -> Vec<SurfaceQuerySpec> {
             .group(no_skill_2h())
             .build("tws_2s_pdps550_noskill", 20),
         sw().sockets(2, None)
-            .min_pdps(700)
             .min_ilvl(82)
             .unfractured()
             .build("tws_2s_pdps700_base", 20),
@@ -948,6 +977,34 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let flat_atk_primary = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_FLAT_PHYS_ATK_EXP, "value": { "min": 10 } },
+                { "id": STAT_FLAT_LIGHT_ATK_EXP, "value": { "min": 25 } }
+            ]
+        })
+    };
+    let flat_atk_secondary = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_FLAT_FIRE_ATK_EXP, "value": { "min": 20 } },
+                { "id": STAT_FLAT_COLD_ATK_EXP, "value": { "min": 20 } }
+            ]
+        })
+    };
+    let ele_dmg_1_0_1 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_FIRE_DMG_INC_EXP, "value": { "min": 19 } },
+                { "id": STAT_COLD_DMG_INC_EXP, "value": { "min": 19 } },
+                { "id": STAT_LIGHT_DMG_INC_EXP, "value": { "min": 19 } }
+            ]
+        })
+    };
     vec![
         rg().base_type("Breach Ring")
             .stat_range(STAT_ELE_RES, Some(80), None)
@@ -1002,6 +1059,12 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().group(minion_crit_any())
             .stat_range(STAT_MINION_ALL_RES_EXP, Some(18), None)
             .build("rg_minion_crit_res", 20),
+        rg().group(flat_atk_primary())
+            .group(flat_atk_secondary())
+            .build("rg_flat_atk_crit", 25),
+        rg().group(ele_dmg_1_0_1())
+            .stat_range(STAT_CAST_SPEED_EXP, Some(12), None)
+            .build("rg_ele_dmg_cast", 25),
         rg().group(rithva_any()).build("rg_rithva_reseff", 25),
     ]
 }
@@ -1037,6 +1100,16 @@ pub(crate) fn belt_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let charm_slots_any = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_CHARM_SLOTS_IMP, "value": { "min": 2 } },
+                { "id": STAT_CHARM_SLOTS_EXP, "value": { "min": 1 } },
+                { "id": STAT_CHARM_SLOTS_FRAC, "value": { "min": 1 } }
+            ]
+        })
+    };
     vec![
         bl().stat_range(STAT_LIFE, Some(100), None)
             .stat_range(STAT_ELE_RES, Some(70), None)
@@ -1048,6 +1121,9 @@ pub(crate) fn belt_query_specs() -> Vec<SurfaceQuerySpec> {
         bl().stat_range(STAT_ELE_RES, Some(60), None)
             .stat_range(STAT_CHAOS_RES, Some(20), None)
             .build("bl_res_chaos", 20),
+        bl().group(charm_slots_any())
+            .stat_range(STAT_LIFE, Some(80), None)
+            .build("bl_charm_slots", 25),
         bl().group(melee_splash_any()).build("bl_minion_splash", 25),
         bl().stat_range(STAT_MINION_LIFE_EXP, Some(18), None)
             .group(minion_belt_sec())
@@ -1076,23 +1152,46 @@ pub(crate) fn wand_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
-    let spell4_ele3 = || {
+    let spell4_cast_grp = || {
         serde_json::json!({
             "type": "count", "value": { "min": 1 },
             "filters": [
+                { "id": STAT_SPELL_LVL_EXP, "value": { "min": 4 } },
                 { "id": STAT_LIGHTNING_SPELL_LVL_EXP, "value": { "min": 4 } },
-                { "id": STAT_FIRE_SPELL_LVL_EXP, "value": { "min": 4 } },
-                { "id": STAT_COLD_SPELL_LVL_EXP, "value": { "min": 4 } }
+                { "id": STAT_FIRE_SPELL_LVL_EXP, "value": { "min": 4 } }
+            ]
+        })
+    };
+    let allspell_and_frac4 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPELL_LVL_EXP, "value": { "min": 4 } },
+                { "id": STAT_SPELL_LVL_FRAC, "value": { "min": 4 } },
+                { "id": STAT_LIGHTNING_SPELL_LVL_FRAC, "value": { "min": 4 } },
+                { "id": STAT_FIRE_SPELL_LVL_FRAC, "value": { "min": 4 } }
+            ]
+        })
+    };
+    let spell3_all_or_ele = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPELL_LVL_EXP, "value": { "min": 3, "max": 3 } },
+                { "id": STAT_LIGHTNING_SPELL_LVL_EXP, "value": { "min": 3, "max": 3 } },
+                { "id": STAT_FIRE_SPELL_LVL_EXP, "value": { "min": 3, "max": 3 } },
+                { "id": STAT_COLD_SPELL_LVL_EXP, "value": { "min": 3, "max": 3 } }
             ]
         })
     };
     vec![
-        wd().group(spell4_ele3())
+        wd().group(spell4_cast_grp())
             .stat_range(STAT_CAST_SPEED_EXP, Some(20), None)
             .build("wd_spell4_cast", 25),
         wd().group(spell_min(5, None)).build("wd_spell5", 25),
+        wd().group(allspell_and_frac4()).build("wd_allspell4", 25),
         wd().group(spell_min(4, Some(4))).build("wd_spell4", 25),
-        wd().group(spell_min(3, Some(3))).build("wd_spell3", 20),
+        wd().group(spell3_all_or_ele()).build("wd_spell3", 20),
         wd().min_ilvl(81).unfractured().build("wd_i81_base", 20),
     ]
 }
@@ -1192,8 +1291,21 @@ pub(crate) fn quiver_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let as_or_proj_spd = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_ATK_SPEED_EXP, "value": { "min": 10 } },
+                { "id": STAT_PROJ_SPEED_EXP, "value": { "min": 25 } }
+            ]
+        })
+    };
     vec![
         qv().group(ulaman_bow()).build("qv_ulaman_bow", 25),
+        qv().stat_range(STAT_BOW_SKILL_DMG_EXP, Some(25), None)
+            .stat_range(STAT_ATK_CRIT_DMG_EXP, Some(20), None)
+            .group(as_or_proj_spd())
+            .build("qv_flat_bow_crit", 25),
         qv().stat_range(STAT_PROJ_SPEED_EXP, Some(30), None)
             .stat_range(STAT_ATK_CRIT_DMG_EXP, Some(25), None)
             .build("qv_proj_spd_crit", 25),
@@ -1219,8 +1331,43 @@ pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let sapphire_crit = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_SPELL_CRIT_CHANCE_EXP, "value": { "min": 10 } },
+                { "id": STAT_SPELL_CRIT_DMG_EXP, "value": { "min": 10 } },
+                { "id": STAT_CRIT_CHANCE_EXP, "value": { "min": 10 } },
+                { "id": STAT_CRIT_DMG_EXP, "value": { "min": 10 } }
+            ]
+        })
+    };
+    let ruby_melee_crit = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_DMG_EXP, "value": { "min": 10 } },
+                { "id": STAT_CRIT_DMG_EXP, "value": { "min": 10 } },
+                { "id": STAT_CRIT_CHANCE_EXP, "value": { "min": 10 } }
+            ]
+        })
+    };
+    let emerald_bow_crit = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_BOW_DMG_EXP, "value": { "min": 10 } },
+                { "id": STAT_ATK_CRIT_DMG_EXP, "value": { "min": 10 } },
+                { "id": STAT_PROJ_SPEED_EXP, "value": { "min": 10 } },
+                { "id": STAT_ATK_SPEED_EXP, "value": { "min": 3 } }
+            ]
+        })
+    };
     match canon_key {
         "Ruby Jewel" => vec![
+            jw().base_type("Ruby Jewel")
+                .group(ruby_melee_crit())
+                .build("jw_ruby_melee_crit", 25),
             jw().base_type("Ruby Jewel")
                 .min_ilvl(75)
                 .build("jw_ruby_all", 25),
@@ -1231,6 +1378,9 @@ pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
         ],
         "Emerald Jewel" => vec![
             jw().base_type("Emerald Jewel")
+                .group(emerald_bow_crit())
+                .build("jw_emerald_bow_crit", 25),
+            jw().base_type("Emerald Jewel")
                 .min_ilvl(75)
                 .build("jw_emerald_all", 25),
             jw().base_type("Emerald Jewel")
@@ -1240,20 +1390,20 @@ pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
         ],
         _ => vec![
             jw().base_type("Sapphire Jewel")
+                .stat_range(STAT_PCT_MAX_ES_EXP, Some(10), None)
+                .build("jw_sapphire_es", 25),
+            jw().base_type("Sapphire Jewel")
                 .stat_range(STAT_CAST_SPEED_EXP, Some(3), None)
                 .build("jw_sapphire_cast", 25),
             jw().base_type("Sapphire Jewel")
                 .group(minion_jw())
                 .build("jw_sapphire_minion", 25),
             jw().base_type("Sapphire Jewel")
+                .group(sapphire_crit())
+                .build("jw_sapphire_crit", 25),
+            jw().base_type("Sapphire Jewel")
                 .min_ilvl(75)
                 .build("jw_sapphire_all", 25),
-            jw().base_type("Ruby Jewel")
-                .min_ilvl(75)
-                .build("jw_ruby_all", 20),
-            jw().base_type("Emerald Jewel")
-                .min_ilvl(75)
-                .build("jw_emerald_all", 20),
         ],
     }
 }
@@ -1310,4 +1460,85 @@ pub fn prune_obsolete_surface_tags(
     listings.retain(|l| allowed.contains(l.source_query.as_str()));
     queries.retain(|q| allowed.contains(q.tag.as_str()));
     (before_l - listings.len(), before_q - queries.len())
+}
+
+#[cfg(test)]
+mod query_unit_tests {
+    use super::*;
+
+    fn count_stat_filters(body: &serde_json::Value) -> usize {
+        body["query"]["stats"]
+            .as_array()
+            .map(|groups| {
+                groups
+                    .iter()
+                    .map(|g| g["filters"].as_array().map_or(0, Vec::len))
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn all_slot_query_specs_obey_4_filter_cap_and_cover_1_0_1_strata() {
+        let mut all_slots: Vec<&str> = SUPPORTED_SURFACE_SLOTS.to_vec();
+        all_slots.extend(["Ruby Jewel", "Emerald Jewel"]);
+        for slot in all_slots {
+            let (canon, sid) = resolve_supported_surface_slot(slot).unwrap();
+            let specs = query_specs_for_slot(canon, sid);
+            assert!(!specs.is_empty(), "slot {canon} must have specs");
+            for s in &specs {
+                let n = count_stat_filters(&s.body);
+                assert!(
+                    n <= 4,
+                    "slot {canon} query '{}' exceeded 4 unauth stat filters (got {n})",
+                    s.tag
+                );
+                assert_eq!(s.body["query"]["status"]["option"], "securable");
+                let r = s.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"]
+                    .as_str()
+                    .unwrap_or("");
+                assert!(
+                    matches!(r, "nonunique" | "rare" | "magic" | "normal"),
+                    "slot {canon} query '{}' missing nonunique rarity gate (got '{r}')",
+                    s.tag
+                );
+            }
+        }
+
+        // 2H Sword base query has NO min_pdps
+        let tws_base = two_hand_sword_query_specs()
+            .into_iter()
+            .find(|s| s.tag == "tws_2s_pdps700_base")
+            .unwrap();
+        assert!(tws_base.body["query"]["filters"]["equipment_filters"]["filters"]["pdps"].is_null());
+
+        // Focus: fractured minion/spell IDs + Eldra min_es == 260
+        let foc = focus_query_specs();
+        let foc_dump: String = foc.iter().map(|s| s.body.to_string()).collect();
+        assert!(foc_dump.contains(STAT_MINION_LVL_FRAC));
+        assert!(foc_dump.contains(STAT_SPELL_LVL_FRAC));
+        let eldra = foc.iter().find(|s| s.tag == "f_eldra_es300").unwrap();
+        assert_eq!(eldra.body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"], 260);
+
+        // Wand: explicit + fractured all Spell Skills
+        let wd_dump: String = wand_query_specs().iter().map(|s| s.body.to_string()).collect();
+        assert!(wd_dump.contains(STAT_SPELL_LVL_EXP));
+        assert!(wd_dump.contains(STAT_SPELL_LVL_FRAC));
+
+        // Quiver, Belt, Ring, Amulet new tags
+        assert!(quiver_query_specs().iter().any(|s| s.tag == "qv_flat_bow_crit"));
+        let bl_charm = belt_query_specs().into_iter().find(|s| s.tag == "bl_charm_slots").unwrap();
+        assert!(bl_charm.body.to_string().contains(STAT_CHARM_SLOTS_IMP));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_flat_atk_crit"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_ele_dmg_cast"));
+        assert!(amulet_query_specs().iter().any(|s| s.tag == "a_melee4_spirit"));
+        assert!(amulet_query_specs().iter().any(|s| s.tag == "a_proj3_spirit"));
+
+        // Sapphire Jewel queries ONLY Sapphire Jewel (zero Ruby/Emerald contamination!)
+        let sap = jewel_query_specs("Sapphire Jewel");
+        assert!(sap.iter().any(|s| s.tag == "jw_sapphire_es"));
+        for s in &sap {
+            assert_eq!(s.body["query"]["type"], "Sapphire Jewel");
+        }
+    }
 }

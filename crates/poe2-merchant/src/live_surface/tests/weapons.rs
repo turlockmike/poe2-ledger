@@ -72,11 +72,18 @@ fn two_hand_sword_surface_queries_parsing_covers_and_monotonic_valuation() {
             spec.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
             "nonunique"
         );
-        assert!(
-            spec.body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
-                .as_u64()
-                .is_some_and(|v| v >= 550)
-        );
+        if spec.tag == "tws_2s_pdps700_base" {
+            assert!(
+                spec.body["query"]["filters"]["equipment_filters"]["filters"]["pdps"].is_null(),
+                "clean base spec tws_2s_pdps700_base must omit min_pdps so clean i82 bases populate clean_base_floor_div"
+            );
+        } else {
+            assert!(
+                spec.body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"]
+                    .as_u64()
+                    .is_some_and(|v| v >= 550)
+            );
+        }
         let mut n_stat_filters = 0usize;
         if let Some(groups) = spec.body["query"]["stats"].as_array() {
             for g in groups {
@@ -1453,6 +1460,11 @@ Adds 2(1-3) to 55(48-59) Lightning damage to Attacks
             "prefix": [
                 {"family": "PhysicalDamage", "tags": ["damage", "physical", "attack"], "tiers": [{"ilvl": 75, "weight": 400, "str": "Adds (12-19) to (22-32) Physical Damage to Attacks", "name": "Flaring"}]},
                 {"family": "LightningDamage", "tags": ["damage", "elemental", "lightning", "attack"], "tiers": [{"ilvl": 65, "weight": 300, "str": "Adds (1-3) to (48-59) Lightning damage to Attacks", "name": "Discharging"}]},
+                {"family": "FireDamage", "tags": ["damage", "elemental", "fire", "attack"], "tiers": [{"ilvl": 65, "weight": 500, "str": "Adds (20-28) to (35-48) Fire Damage to Attacks", "name": "Incinerating"}]},
+                {"family": "ColdDamage", "tags": ["damage", "elemental", "cold", "attack"], "tiers": [{"ilvl": 65, "weight": 500, "str": "Adds (18-24) to (32-44) Cold Damage to Attacks", "name": "Frigid"}]},
+                {"family": "IncreasedLife", "tags": ["life"], "tiers": [{"ilvl": 60, "weight": 800, "str": "+(60-79) to maximum Life", "name": "Vigorous"}]},
+                {"family": "IncreasedMana", "tags": ["mana"], "tiers": [{"ilvl": 60, "weight": 800, "str": "+(50-69) to maximum Mana", "name": "Zaffre"}]},
+                {"family": "AccuracyRating", "tags": ["attack"], "tiers": [{"ilvl": 60, "weight": 800, "str": "+(150-220) to Accuracy Rating", "name": "Eagle's"}]},
                 {"family": "DamageWithWeaponTypeSkill", "tags": ["damage"], "tiers": [{"ilvl": 81, "weight": 500, "str": "(41-45)% increased Damage with Bow Skills", "name": "Fletcher's"}]}
             ],
             "suffix": [

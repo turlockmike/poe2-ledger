@@ -171,6 +171,72 @@ pub struct SurfaceListing {
     /// Total explicit + crafted + desecrated + fractured affix count when known (`0` = unknown).
     #[serde(default)]
     pub affix_count: u8,
+    /// Parsed listed Evasion Rating (`extended.ev`) for hybrid/EV armour pieces.
+    #[serde(default)]
+    pub listed_ev: f64,
+    /// Parsed listed total weapon DPS (`extended.dps`).
+    #[serde(default)]
+    pub listed_dps: f64,
+    /// Parsed listed physical weapon DPS (`extended.pdps`).
+    #[serde(default)]
+    pub listed_pdps: f64,
+    /// Parsed listed elemental weapon DPS (`extended.edps` or `(dps - pdps).max(0.0)`).
+    #[serde(default)]
+    pub listed_edps: f64,
+    /// Parsed `#% increased maximum Energy Shield` (Amulet / Jewel / etc.).
+    #[serde(default)]
+    pub pct_max_es: f64,
+    /// Parsed `#% increased Global Armour, Evasion and Energy Shield` / `Global Defences` (Amulet).
+    #[serde(default)]
+    pub global_def: f64,
+    /// Parsed flat/weighted Maximum Mana (Ring / Amulet / Belt / etc.).
+    #[serde(default)]
+    pub max_mana: f64,
+    /// Parsed Strength attribute (explicit + implicit; All Attributes adds 1x).
+    #[serde(default)]
+    pub str_attr: f64,
+    /// Parsed Dexterity attribute (explicit + implicit; All Attributes adds 1x).
+    #[serde(default)]
+    pub dex_attr: f64,
+    /// Exact `f64` local weapon `+#% to Critical Hit Chance` (never truncated to `u16`).
+    #[serde(default)]
+    pub base_crit_chance: f64,
+    /// Parsed `#% increased Spell Damage` (Wand / Amulet / Focus / Jewel, incl. 1.0.1 Amulet tiers).
+    #[serde(default)]
+    pub spell_dmg_inc: f64,
+    /// Parsed `#% increased Fire/Cold/Lightning/Chaos Damage` (Ring / Wand / etc., incl. 1.0.1 Ring tiers).
+    #[serde(default)]
+    pub ele_dmg_inc: f64,
+    /// Parsed `Gain #% of Damage as Extra Fire/Cold/Lightning/Chaos Damage`.
+    #[serde(default)]
+    pub extra_ele_dmg: f64,
+    /// Parsed `Surpassing Chance to fire an Additional Projectile` / additional projectile chance (Bow / Quiver).
+    #[serde(default)]
+    pub add_proj_chance: f64,
+    /// Parsed `#% increased Cooldown Recovery Rate` (Focus Eldra / Boots / Belt).
+    #[serde(default)]
+    pub cooldown_recovery: f64,
+    /// Parsed `+# to Level of all Skills` (Amulet chase mod).
+    #[serde(default)]
+    pub all_skills: u8,
+    /// True when Body Armour carries `Gain #% of maximum Life as Extra maximum Energy Shield` (Eldra).
+    #[serde(default)]
+    pub has_life_as_es: bool,
+    /// True when Belt carries `Minions' Strikes have Melee Splash`.
+    #[serde(default)]
+    pub has_melee_splash: bool,
+    /// True when Focus carries Eldra `+# to maximum number of Summoned Totems` (excluding `which cast` / `which use`).
+    #[serde(default)]
+    pub has_eldra_totem: bool,
+    /// Parsed `Allies in your Presence deal #% increased Damage` (Sceptre).
+    #[serde(default)]
+    pub ally_dmg: f64,
+    /// Parsed `Allies in your Presence have #% increased Attack/Cast Speed` (Sceptre).
+    #[serde(default)]
+    pub ally_speed: f64,
+    /// Parsed `Allies in your Presence have #% increased Critical Hit Chance / Critical Damage Bonus` (Sceptre).
+    #[serde(default)]
+    pub ally_crit: f64,
 }
 
 impl SurfaceListing {

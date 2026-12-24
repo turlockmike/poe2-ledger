@@ -4,8 +4,9 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ExtractedStateStats, LiveSurfaceValuator, StratumKey, body_base_tier_from_meta,
-    is_upper_ood_stats, robust_weighted_quantiles_cfg, round_surface_div, slot_fair_quantile,
+    ExtractedStateStats, LiveSurfaceValuator, StratumKey, SurfaceSlot, body_base_tier_from_meta,
+    extract_state_mf, is_upper_ood_stats, robust_weighted_quantiles_cfg, round_surface_div,
+    slot_fair_quantile,
 };
 use poe2_craft_solver::state::{CraftState, ItemMeta, SLOT_FOCUS};
 
@@ -16,6 +17,8 @@ impl LiveSurfaceValuator {
         st: &CraftState,
         meta: &ItemMeta,
     ) -> (f64, f64) {
+        let q_mf = extract_state_mf(&s, SurfaceSlot::BootsInt);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(1, 2);
         let is_clean_base = !s.fractured
             && !s.crafted
@@ -48,8 +51,7 @@ impl LiveSurfaceValuator {
         };
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
         {
-            self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
+            eval_k(direct_key).unwrap_or((0.0, 0.0))
         } else if socks < 2 {
             let s1_key = [s.ms_tier, 30u8, 35, 25]
                 .into_iter()
@@ -61,9 +63,7 @@ impl LiveSurfaceValuator {
                 })
                 .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 2));
             if let Some(fk) = s1_key {
-                let (bf, bm) = self
-                    .eval_in_stratum(fk, s.proj_es, s.eff_res)
-                    .unwrap_or((0.0, 0.0));
+                let (bf, bm) = eval_k(fk).unwrap_or((0.0, 0.0));
                 let ms_scale = match (s.ms_tier, fk.ms_tier) {
                     (a, b) if a == b => 1.0,
                     (35, 30) => 1.60,
@@ -86,16 +86,14 @@ impl LiveSurfaceValuator {
                     has_horror: true,
                     ..Default::default()
                 };
-                let (bf, bm) = self
-                    .eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
+                let (bf, bm) = eval_k(k2_nh)
                     .or_else(|| {
-                        self.eval_in_stratum(k2_h, s.proj_es, s.eff_res)
-                            .map(|(f, m)| {
-                                (
-                                    f * self.horror_discount_ratio,
-                                    m * self.horror_discount_ratio,
-                                )
-                            })
+                        eval_k(k2_h).map(|(f, m)| {
+                            (
+                                f * self.horror_discount_ratio,
+                                m * self.horror_discount_ratio,
+                            )
+                        })
                     })
                     .unwrap_or((0.0, 0.0));
                 (bf * 0.06, bm * 0.06)
@@ -105,9 +103,7 @@ impl LiveSurfaceValuator {
                 has_horror: true,
                 ..direct_key
             };
-            let (hf, hm) = self
-                .eval_in_stratum(horror_key, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0));
+            let (hf, hm) = eval_k(horror_key).unwrap_or((0.0, 0.0));
             (
                 hf * self.horror_discount_ratio,
                 hm * self.horror_discount_ratio,
@@ -123,9 +119,7 @@ impl LiveSurfaceValuator {
                 })
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
             match fallback_key {
-                Some(fk) => self
-                    .eval_in_stratum(fk, s.proj_es, s.eff_res)
-                    .unwrap_or((0.0, 0.0)),
+                Some(fk) => eval_k(fk).unwrap_or((0.0, 0.0)),
                 None => (0.0, 0.0),
             }
         };
@@ -140,7 +134,7 @@ impl LiveSurfaceValuator {
                 has_horror: true,
                 ..direct_key
             };
-            if let Some((_, hm)) = self.eval_in_stratum(horror_key, s.proj_es, s.eff_res) {
+            if let Some((_, hm)) = eval_k(horror_key) {
                 let max_no_horror = hm * (self.horror_discount_ratio + 0.12).min(0.75);
                 if q_fair > max_no_horror {
                     let scale = max_no_horror / q_fair.max(1e-6);
@@ -155,28 +149,22 @@ impl LiveSurfaceValuator {
                 ms_tier: 35,
                 ..direct_key
             };
-            let ref_35 = self
-                .eval_in_stratum(top_key, s.proj_es, s.eff_res)
-                .or_else(|| {
-                    if !s.has_horror {
-                        self.eval_in_stratum(
-                            StratumKey {
-                                has_horror: true,
-                                ..top_key
-                            },
-                            s.proj_es,
-                            s.eff_res,
+            let ref_35 = eval_k(top_key).or_else(|| {
+                if !s.has_horror {
+                    eval_k(StratumKey {
+                        has_horror: true,
+                        ..top_key
+                    })
+                    .map(|(f, m)| {
+                        (
+                            f * self.horror_discount_ratio,
+                            m * self.horror_discount_ratio,
                         )
-                        .map(|(f, m)| {
-                            (
-                                f * self.horror_discount_ratio,
-                                m * self.horror_discount_ratio,
-                            )
-                        })
-                    } else {
-                        None
-                    }
-                });
+                    })
+                } else {
+                    None
+                }
+            });
             if let Some((_, m35)) = ref_35 {
                 let cap_frac = if s.ms_tier >= 30 { 0.62 } else { 0.40 };
                 let max_lower_ms = m35 * cap_frac;
@@ -200,7 +188,7 @@ impl LiveSurfaceValuator {
                     has_horror: false,
                     ..direct_key
                 };
-                if let Some((_, nh_fair)) = self.eval_in_stratum(nh_key, s.proj_es, s.eff_res) {
+                if let Some((_, nh_fair)) = eval_k(nh_key) {
                     let cap = nh_fair * 1.05;
                     if q_fair > cap {
                         let scale = cap / q_fair.max(1e-6);
@@ -493,6 +481,9 @@ impl LiveSurfaceValuator {
         if self.is_str_gloves() {
             return self.eval_str_gloves_state_opt(s, meta);
         }
+        let slot = self.surface_slot.unwrap_or(SurfaceSlot::GlovesInt);
+        let q_mf = extract_state_mf(&s, slot);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(1, 2);
         let is_clean_2s_base = !s.fractured
             && !s.crafted
@@ -528,7 +519,7 @@ impl LiveSurfaceValuator {
                     let ood_1s = s.proj_es > st1.max_proj + 20.0
                         || (s.proj_es >= 200.0 && s.eff_res > st1.max_res + 45.0);
                     if !ood_1s {
-                        return self.eval_in_stratum(k1_nh, s.proj_es, s.eff_res);
+                        return eval_k(k1_nh);
                     }
                     if self.strata.get(&k2_nh).is_some_and(|v| v.len() >= 4) {
                         let max_es_2s = self
@@ -537,15 +528,14 @@ impl LiveSurfaceValuator {
                             .map(|st| st.max_proj)
                             .unwrap_or(0.0);
                         if s.proj_es <= max_es_2s + 25.0
-                            && let Some((f2, m2)) =
-                                self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
+                            && let Some((f2, m2)) = eval_k(k2_nh)
                         {
                             return Some((f2 * self.one_socket_ratio, m2 * self.one_socket_ratio));
                         }
                     }
                     return None;
                 }
-                if let Some((f2, m2)) = self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res) {
+                if let Some((f2, m2)) = eval_k(k2_nh) {
                     Some((f2 * self.one_socket_ratio, m2 * self.one_socket_ratio))
                 } else {
                     None
@@ -555,7 +545,7 @@ impl LiveSurfaceValuator {
             let (mut q_fast, mut q_fair) = if s.has_horror
                 && self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
             {
-                let (mut hf, mut hm) = self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)?;
+                let (mut hf, mut hm) = eval_k(direct_key)?;
                 if let Some((_, nh_fair)) = eval_1s_nh() {
                     let cap = nh_fair * 1.05;
                     if hm > cap {
@@ -589,19 +579,15 @@ impl LiveSurfaceValuator {
 
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
         {
-            self.eval_in_stratum(direct_key, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
+            eval_k(direct_key).unwrap_or((0.0, 0.0))
         } else if !s.has_horror {
-            let (hf, hm) = self
-                .eval_in_stratum(k2_h, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0));
+            let (hf, hm) = eval_k(k2_h).unwrap_or((0.0, 0.0));
             (
                 hf * self.horror_discount_ratio,
                 hm * self.horror_discount_ratio,
             )
         } else {
-            self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
-                .unwrap_or((0.0, 0.0))
+            eval_k(k2_nh).unwrap_or((0.0, 0.0))
         };
 
         if s.has_horror {
@@ -626,7 +612,7 @@ impl LiveSurfaceValuator {
         }
 
         if !s.has_horror
-            && let Some((_, hm)) = self.eval_in_stratum(k2_h, s.proj_es, s.eff_res)
+            && let Some((_, hm)) = eval_k(k2_h)
         {
             let max_no_horror = hm * (self.horror_discount_ratio + 0.12).min(0.70);
             if q_fair > max_no_horror {
@@ -645,6 +631,8 @@ impl LiveSurfaceValuator {
     }
 
     pub(super) fn eval_helmet_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
+        let q_mf = extract_state_mf(&s, SurfaceSlot::HelmetInt);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let is_clean_2s_base = !s.fractured
             && !s.crafted
             && !s.desecrated
@@ -662,14 +650,14 @@ impl LiveSurfaceValuator {
         let eval_for_m = |min_lvl: u8| -> Option<(f64, f64)> {
             let direct = mk(socks, min_lvl);
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-                return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
+                return eval_k(direct);
             }
             let alt = mk(alt_sk, min_lvl);
             if self.strata.get(&alt).is_some_and(|v| v.len() >= 3)
                 && let Some(ratio) = self
                     .empirical_stratum_ratio(mk(socks, 0), mk(alt_sk, 0))
                     .or_else(|| self.empirical_stratum_ratio(mk(socks, 2), mk(alt_sk, 2)))
-                && let Some((f, v)) = self.eval_in_stratum(alt, s.proj_es, s.eff_res)
+                && let Some((f, v)) = eval_k(alt)
             {
                 return Some((f * ratio, v * ratio));
             }
@@ -708,9 +696,11 @@ impl LiveSurfaceValuator {
     }
 
     pub(super) fn eval_focus_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
+        let q_mf = extract_state_mf(&s, SurfaceSlot::Focus);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let mk_e = |m: u8, sp: u8, eldra: bool| StratumKey {
-            minion_skills: m,
-            spell_skills: sp,
+            minion_skills: m.min(2),
+            spell_skills: sp.min(2),
             has_eldra: eldra,
             ..Default::default()
         };
@@ -735,10 +725,10 @@ impl LiveSurfaceValuator {
                 None
             };
             if let Some(ek) = eldra_k
-                && let Some((ef, em)) = self.eval_in_stratum(ek, s.proj_es, s.eff_res)
+                && let Some((ef, em)) = eval_k(ek)
             {
                 let base_opt = if s.minion_skills > 0 || s.spell_skills > 0 {
-                    self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                    eval_k(direct)
                 } else {
                     None
                 };
@@ -819,7 +809,7 @@ impl LiveSurfaceValuator {
         }
 
         let res = if self.strata.get(&direct).is_some_and(|v| v.len() >= 4) {
-            self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+            eval_k(direct)
         } else if s.minion_skills >= 2 {
             let ref_k = if self
                 .strata
@@ -831,8 +821,7 @@ impl LiveSurfaceValuator {
                 mk(1, 0)
             };
             let ratio = self.empirical_stratum_ratio(direct, ref_k)?;
-            self.eval_in_stratum(ref_k, s.proj_es, s.eff_res)
-                .map(|(f, m)| (f * ratio, m * ratio))
+            eval_k(ref_k).map(|(f, m)| (f * ratio, m * ratio))
         } else if s.spell_skills >= 2 {
             let ref_k = if self
                 .strata
@@ -844,28 +833,26 @@ impl LiveSurfaceValuator {
                 mk(0, 1)
             };
             let ratio = self.empirical_stratum_ratio(direct, ref_k)?;
-            self.eval_in_stratum(ref_k, s.proj_es, s.eff_res)
-                .map(|(f, m)| (f * ratio, m * ratio))
+            eval_k(ref_k).map(|(f, m)| (f * ratio, m * ratio))
         } else if s.minion_skills >= 1 && s.spell_skills >= 1 {
-            match (
-                self.eval_in_stratum(mk(1, 0), s.proj_es, s.eff_res),
-                self.eval_in_stratum(mk(0, 1), s.proj_es, s.eff_res),
-            ) {
+            match (eval_k(mk(1, 0)), eval_k(mk(0, 1))) {
                 (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.max(b.1))),
                 (Some(a), None) => Some(a),
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             }
-        } else if let Some(v) = self.eval_in_stratum(direct, s.proj_es, s.eff_res) {
+        } else if let Some(v) = eval_k(direct) {
             Some(v)
         } else {
-            self.eval_in_stratum(mk(0, 0), s.proj_es, s.eff_res)
+            eval_k(mk(0, 0))
         };
 
         res.map(|(q_fast, q_fair)| (round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
     pub(super) fn eval_body_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
+        let q_mf = extract_state_mf(&s, SurfaceSlot::BodyArmourInt);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(2, 3);
         let b_tier = body_base_tier_from_meta(meta);
         let alt_bt = if b_tier >= 2 { 1 } else { 2 };
@@ -887,7 +874,7 @@ impl LiveSurfaceValuator {
         let eval_for_sp = |st_tier: u8| -> Option<(f64, f64)> {
             let direct = mk(socks, b_tier, st_tier);
             if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-                return self.eval_in_stratum(direct, s.proj_es, s.eff_res);
+                return eval_k(direct);
             }
             let alt_bt_k = mk(socks, alt_bt, st_tier);
             if self.strata.get(&alt_bt_k).is_some_and(|v| v.len() >= 3)
@@ -899,7 +886,7 @@ impl LiveSurfaceValuator {
                     .or_else(|| {
                         self.empirical_stratum_ratio(mk(alt_sk, b_tier, 0), mk(alt_sk, alt_bt, 0))
                     })
-                && let Some((f, m)) = self.eval_in_stratum(alt_bt_k, s.proj_es, s.eff_res)
+                && let Some((f, m)) = eval_k(alt_bt_k)
             {
                 return Some((f * ratio, m * ratio));
             }
@@ -913,7 +900,7 @@ impl LiveSurfaceValuator {
                     .or_else(|| {
                         self.empirical_stratum_ratio(mk(socks, b_tier, 0), mk(alt_sk, b_tier, 0))
                     })
-                && let Some((f, m)) = self.eval_in_stratum(alt_sk_k, s.proj_es, s.eff_res)
+                && let Some((f, m)) = eval_k(alt_sk_k)
             {
                 return Some((f * ratio, m * ratio));
             }

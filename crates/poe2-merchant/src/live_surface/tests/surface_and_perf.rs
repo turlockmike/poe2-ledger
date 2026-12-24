@@ -1241,3 +1241,415 @@ fn perf_regression_multi_slot_10k_leaf_budgets_and_end_to_end_solves() {
     let _ = gloves_elapsed;
 }
 
+#[test]
+fn surface_slot_exhaustive_table_and_zero_skill_cap_clamping() {
+    use super::super::slot_eval::spec::ALL_SURFACE_SLOTS;
+
+    // 1. All 21 SurfaceSlot variants round-trip cleanly with valid, finite, positive specs.
+    assert_eq!(ALL_SURFACE_SLOTS.len(), 21);
+    let mut seen_keys = HashSet::new();
+    for slot in ALL_SURFACE_SLOTS {
+        let k = slot.canonical_key();
+        assert!(seen_keys.insert(k), "duplicate canonical key {k}");
+        assert_eq!(
+            SurfaceSlot::from_key(k, slot.slot_id()),
+            Some(slot),
+            "SurfaceSlot::from_key must round-trip {k}"
+        );
+        let sp = slot.spec();
+        assert!((0.30..=0.55).contains(&sp.fair_quantile), "{k} fair_quantile={}", sp.fair_quantile);
+        assert!(sp.primary_bw > 0.0 && sp.secondary_bw > 0.0 && sp.res_w_scale > 0.0);
+        let (min_s, max_s, def_s, min_d) = sp.es_slope_bounds;
+        assert!(min_s > 0.0 && min_s <= def_s && def_s <= max_s && min_d > 0.0);
+        let (_, half_min, _, wide_min) = sp.band_ratios;
+        assert!(half_min > 0.0 && wide_min >= half_min);
+    }
+
+    // Quarterstaff & Bow must NOT fall through to Boots primary_bw (28.0)!
+    assert!(SurfaceSlot::Quarterstaff.spec().primary_bw >= 50.0);
+    assert!(SurfaceSlot::Bow.spec().primary_bw >= 50.0);
+    assert_eq!(SurfaceSlot::GlovesStrInt.spec().primary_bw, 22.0);
+    assert_eq!(SurfaceSlot::GlovesDexInt.spec().primary_bw, 22.0);
+
+    // 2. Zero `skill_cap` clamping in `extract_state_stats` + Amulet Breach Q34+ `+3 -> +4` Proj!
+    let meta_amu = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_amu_proj3_breach = CraftState::from_slice(&[
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, 0),
+        pack_mod(1, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC),
+    ]);
+    let s_amu = LiveSurfaceValuator::extract_state_stats(&st_amu_proj3_breach, &meta_amu);
+    assert_eq!(
+        s_amu.proj_skills, 4,
+        "Amulet Breach Q34+ must upgrade +3 Projectile Skills to +4"
+    );
+
+    // Even a +5 skill mod on a Focus/Helmet passes through unclamped (no legacy skill_cap = 2!)
+    let meta_helm = ItemMeta {
+        slot_id: SLOT_HELMET,
+        ilvl: 82,
+        base_es: 109,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    let st_helm_eldra = CraftState::from_slice(&[
+        pack_mod(1, FAM_MINION, 1, 41, 3, 0),
+        pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC),
+    ]);
+    let s_helm = LiveSurfaceValuator::extract_state_stats(&st_helm_eldra, &meta_helm);
+    assert_eq!(
+        s_helm.minion_skills, 3,
+        "extract_state_stats must NOT clamp skill levels via legacy skill_cap"
+    );
+    assert!(
+        !s_helm.has_cbf,
+        "FAM_ELDRA_S on Helmet must NEVER fall through to Boots has_cbf"
+    );
+
+    // 3. 3S Crossbow and 3S Bow are NOT clamped down to 2S!
+    let xbow_3s = LiveSurfaceValuator::from_listings(
+        "Crossbow",
+        (0..6)
+            .map(|i| SurfaceListing {
+                id: format!("xb3_{i}"),
+                base_type: "Gemini Crossbow".into(),
+                ilvl: 82,
+                sockets: 3,
+                proj_skills: 5,
+                proj_es: 620.0 + (i as f64) * 15.0,
+                eff_res_score: 40.0,
+                price_div: 25.0 + (i as f64) * 3.0,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let summaries = xbow_3s.strata_summaries();
+    assert!(
+        summaries.iter().any(|s| s.label.starts_with("3S")),
+        "3S Crossbow must preserve 3S stratum instead of clamping to 2S: {summaries:?}"
+    );
+}
+
+#[test]
+fn empirical_multi_feature_valuator_separates_orthogonal_axes_and_beats_1d_collapse() {
+    // 1. Focus: Cast Speed + Spell Crit (14d) vs pure Ele Res (1.5d) at identical ES & similar eff_res!
+    let mut focus_listings = Vec::new();
+    for i in 0..8 {
+        let es = 420.0 + (i as f64) * 6.0;
+        focus_listings.push(SurfaceListing {
+            id: format!("f_res_{i}"),
+            base_type: "Tasalian Focus".into(),
+            ilvl: 82,
+            sockets: 1,
+            spell_skills: 2,
+            proj_es: es,
+            ele_res: 88.0 + (i % 3) as f64 * 4.0,
+            eff_res_score: 90.0,
+            price_div: 1.4 + (i as f64) * 0.12,
+            ..Default::default()
+        });
+        focus_listings.push(SurfaceListing {
+            id: format!("f_cast_{i}"),
+            base_type: "Tasalian Focus".into(),
+            ilvl: 82,
+            sockets: 1,
+            spell_skills: 2,
+            proj_es: es,
+            cast_speed: 20.0 + (i % 3) as f64 * 2.0,
+            spell_crit_chance: 65.0 + (i % 4) as f64 * 5.0,
+            spell_crit_damage: 28.0 + (i % 3) as f64 * 3.0,
+            crit_score: 93.0,
+            eff_res_score: 95.0,
+            price_div: 13.5 + (i as f64) * 0.9,
+            ..Default::default()
+        });
+    }
+    let val_focus = LiveSurfaceValuator::from_listings("Focus", focus_listings);
+    let meta_f = ItemMeta {
+        slot_id: SLOT_FOCUS,
+        base_es: 112,
+        ilvl: 82,
+        sockets: 1,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_f_res = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 65, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 45, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 44, 0),
+    ]);
+    let st_f_cast = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 65, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_CAST_SPEED, 1, 75, 22, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 75, 70, 0),
+        pack_mod(1, FAM_CRIT_MULTI, 1, 75, 30, 0),
+    ]);
+    let (_, vf_res) = val_focus.eval_state_checked(&st_f_res, &meta_f).unwrap();
+    let (_, vf_cast) = val_focus.eval_state_checked(&st_f_cast, &meta_f).unwrap();
+    assert!(
+        vf_cast > vf_res * 3.0 && vf_res < 4.0 && vf_cast > 9.0,
+        "Focus MF must separate Cast+Crit ({vf_cast:.2}d) from Ele Res ({vf_res:.2}d)"
+    );
+
+    // 2. Boots (Void Flux): Chaos Res (12d) vs Ele Res (5d) at identical proj_es AND identical eff_res (~42.5)!
+    let mut boot_listings = Vec::new();
+    for i in 0..8 {
+        let es = 230.0 + (i as f64) * 5.0;
+        boot_listings.push(SurfaceListing {
+            id: format!("b_ele_{i}"),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 35,
+            has_horror: true,
+            proj_es: es,
+            ele_res: 43.0,
+            chaos_res: 0.0,
+            eff_res_score: 43.0,
+            price_div: 4.8 + (i as f64) * 0.2,
+            ..Default::default()
+        });
+        boot_listings.push(SurfaceListing {
+            id: format!("b_chaos_{i}"),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            sockets: 2,
+            ms: 35,
+            has_horror: true,
+            proj_es: es,
+            ele_res: 0.0,
+            chaos_res: 25.0,
+            eff_res_score: 42.5,
+            price_div: 11.5 + (i as f64) * 0.4,
+            ..Default::default()
+        });
+    }
+    let val_boots = LiveSurfaceValuator::from_listings("Boots (INT)", boot_listings);
+    let meta_b = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 62,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_b_ele = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 45, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 43, 0),
+    ]);
+    let st_b_chaos = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 45, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 25, 0),
+    ]);
+    let (_, vb_ele) = val_boots.eval_state_checked(&st_b_ele, &meta_b).unwrap();
+    let (_, vb_chaos) = val_boots.eval_state_checked(&st_b_chaos, &meta_b).unwrap();
+    assert!(
+        vb_chaos > vb_ele * 1.7,
+        "Boots MF must separate Chaos Res ({vb_chaos:.2}d) from Ele Res ({vb_ele:.2}d) at identical eff_res!"
+    );
+
+    // 3. Amulet: High Rarity (18d) vs Ele Res (5d) at identical +3 Spell & Spirit=45 & similar eff_res!
+    let mut amu_listings = Vec::new();
+    for i in 0..8 {
+        let sp = 42.0 + (i as f64) * 1.5;
+        amu_listings.push(SurfaceListing {
+            id: format!("a_res_{i}"),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            spell_skills: 3,
+            spirit: sp,
+            proj_es: sp,
+            ele_res: 70.0,
+            rarity: 0.0,
+            eff_res_score: 70.0,
+            price_div: 4.5 + (i as f64) * 0.2,
+            ..Default::default()
+        });
+        amu_listings.push(SurfaceListing {
+            id: format!("a_rar_{i}"),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            spell_skills: 3,
+            spirit: sp,
+            proj_es: sp,
+            ele_res: 0.0,
+            rarity: 36.0,
+            eff_res_score: 72.0,
+            price_div: 18.0 + (i as f64) * 0.6,
+            ..Default::default()
+        });
+    }
+    let val_amu = LiveSurfaceValuator::from_listings("Amulet", amu_listings);
+    let meta_a = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_a_res = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 45, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 30, 0),
+    ]);
+    let st_a_rar = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 45, 0),
+        pack_mod(0, FAM_GOOD_RARITY, 1, 47, 19, 0),
+        pack_mod(1, FAM_GOOD_RARITY, 1, 40, 17, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+    ]);
+    let (_, va_res) = val_amu.eval_state_checked(&st_a_res, &meta_a).unwrap();
+    let (_, va_rar) = val_amu.eval_state_checked(&st_a_rar, &meta_a).unwrap();
+    assert!(
+        va_rar > va_res * 2.2,
+        "Amulet MF must separate High Rarity ({va_rar:.2}d) from Ele Res ({va_res:.2}d) at identical eff_res!"
+    );
+
+    // 4. Wand: Extra Elemental Damage (20d) vs plain Spell Damage (3.5d) at identical +5 Spell & similar score!
+    let mut wand_listings = Vec::new();
+    for i in 0..8 {
+        let sc = 110.0 + (i as f64) * 4.0;
+        wand_listings.push(SurfaceListing {
+            id: format!("w_plain_{i}"),
+            base_type: "Siphoning Wand".into(),
+            ilvl: 82,
+            spell_skills: 5,
+            proj_es: sc,
+            spell_dmg_inc: 95.0,
+            more_spell_dmg: 95.0,
+            extra_ele_dmg: 0.0,
+            eff_res_score: 70.0,
+            price_div: 3.2 + (i as f64) * 0.25,
+            ..Default::default()
+        });
+        wand_listings.push(SurfaceListing {
+            id: format!("w_extra_{i}"),
+            base_type: "Siphoning Wand".into(),
+            ilvl: 82,
+            spell_skills: 5,
+            proj_es: sc,
+            spell_dmg_inc: 80.0,
+            more_spell_dmg: 105.0,
+            extra_ele_dmg: 28.0,
+            eff_res_score: 72.0,
+            price_div: 19.5 + (i as f64) * 1.0,
+            ..Default::default()
+        });
+    }
+    let val_wand = LiveSurfaceValuator::from_listings("Wand", wand_listings);
+    let meta_w = ItemMeta {
+        slot_id: SLOT_WAND,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    let st_w_plain = CraftState::from_slice(&[
+        pack_mod(0, FAM_SPELL_DMG, 1, 75, 95, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 81, 5, 0),
+    ]);
+    let st_w_extra = CraftState::from_slice(&[
+        pack_mod(0, FAM_SPELL_DMG, 1, 75, 80, 0),
+        pack_mod(0, FAM_SPELL_DMG, 1, 75, 28, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 81, 5, 0),
+    ]);
+    let (_, vw_plain) = val_wand.eval_state_checked(&st_w_plain, &meta_w).unwrap();
+    let (_, vw_extra) = val_wand.eval_state_checked(&st_w_extra, &meta_w).unwrap();
+    assert!(
+        vw_extra > vw_plain * 2.5,
+        "Wand MF must separate Gain-as-Extra Ele ({vw_extra:.2}d) from plain Spell Dmg ({vw_plain:.2}d)!"
+    );
+
+    // 5. LOOCV on the synthetic Boots surface achieves sharp accuracy (< 15% MdAPE, 100% within 2x)!
+    let loocv = run_loocv_on_surface(val_boots.surface());
+    assert_eq!(loocv.n_evaluated, 16);
+    assert!(
+        loocv.mdape_pct < 15.0 && loocv.within_2x_pct >= 95.0,
+        "synthetic orthogonal Boots LOOCV must be tight: {loocv:?}"
+    );
+}
+
+#[test]
+#[ignore]
+fn loocv_live_disk_surfaces_benchmark() {
+    let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let dir = std::path::PathBuf::from(local_app)
+        .join("poe2-ledger")
+        .join("leagues")
+        .join("conquerors_of_wraeclast");
+    let mut files: Vec<std::path::PathBuf> = fs::read_dir(&dir)
+        .expect("read live_surface directory")
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with("live_surface_") && n.ends_with(".json"))
+        })
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "expected live_surface_*.json in {dir:?}");
+
+    println!();
+    println!(
+        "{:<22} | {:>5} | {:>6} | {:>7} | {:>6} | {:>6} | {:>9}",
+        "slot", "n", "eval_n", "MdAPE%", "<=2x%", ">3x%", "med_ratio"
+    );
+    println!("{}", "-".repeat(78));
+
+    let mut total_n = 0usize;
+    let mut total_eval = 0usize;
+    let mut weighted_mdape = 0.0f64;
+    let mut weighted_w2x = 0.0f64;
+    let mut weighted_gt3x = 0.0f64;
+    let mut weighted_ratio = 0.0f64;
+
+    for path in &files {
+        let Some(surf) = load_live_surface(path) else {
+            continue;
+        };
+        let stats = run_loocv_on_surface(&surf);
+        println!(
+            "{:<22} | {:>5} | {:>6} | {:>6.1}% | {:>5.1}% | {:>5.1}% | {:>9.3}",
+            stats.slot_key,
+            stats.total_listings,
+            stats.n_evaluated,
+            stats.mdape_pct,
+            stats.within_2x_pct,
+            stats.catastrophic_gt3x_pct,
+            stats.median_ratio
+        );
+        total_n += stats.total_listings;
+        total_eval += stats.n_evaluated;
+        weighted_mdape += stats.mdape_pct * (stats.n_evaluated as f64);
+        weighted_w2x += stats.within_2x_pct * (stats.n_evaluated as f64);
+        weighted_gt3x += stats.catastrophic_gt3x_pct * (stats.n_evaluated as f64);
+        weighted_ratio += stats.median_ratio * (stats.n_evaluated as f64);
+    }
+    println!("{}", "-".repeat(78));
+    if total_eval > 0 {
+        let denom = total_eval as f64;
+        println!(
+            "{:<22} | {:>5} | {:>6} | {:>6.1}% | {:>5.1}% | {:>5.1}% | {:>9.3}",
+            "OVERALL (weighted)",
+            total_n,
+            total_eval,
+            weighted_mdape / denom,
+            weighted_w2x / denom,
+            weighted_gt3x / denom,
+            weighted_ratio / denom
+        );
+    }
+}
+

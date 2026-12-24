@@ -43,8 +43,9 @@ use crate::state::{
     FAM_DESEC_VEIL_P, FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
     FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL,
     FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
-    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_RING,
-    SLOT_SCEPTRE, is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
+    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_CROSSBOW,
+    SLOT_QUARTERSTAFF, SLOT_RING, SLOT_SCEPTRE, SLOT_SPEAR, SLOT_STAFF, SLOT_WAND,
+    is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide,
     mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod,
     slot_category,
 };
@@ -512,7 +513,17 @@ pub(crate) fn slot_forgemark_names_for_meta(
     let (fm35, fm50, mut bv, bone) = slot_forgemark_names(meta.slot_id);
     if matches!(
         meta.canonical_slot_key(),
-        Some("One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail" | "Trap")
+        Some(
+            "One-Hand Axe"
+                | "Two-Hand Axe"
+                | "Claw"
+                | "Flail"
+                | "Trap"
+                | "Crossbow"
+                | "Quarterstaff"
+                | "Spear"
+                | "Talisman"
+        )
     ) {
         bv = "";
     }
@@ -530,7 +541,7 @@ pub(crate) fn slot_forgemark_names(
             "Preserved Collarbone",
         );
     }
-    if slot_id == SLOT_SCEPTRE {
+    if matches!(slot_id, SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR) {
         return ("Sanguine Iron", "Sovereign Iron", "", "Preserved Jawbone");
     }
     match slot_category(slot_id) {
@@ -631,7 +642,7 @@ pub fn describe_orb_move(
     let (p_cnt, s_cnt) = st.count_ps();
     let (max_p, max_s) = meta.max_ps();
     let (open_p, open_s) = st.open_ps_for(meta);
-    let (fm35, fm50, bv_nm, bone_nm) = slot_forgemark_names(meta.slot_id);
+    let (fm35, fm50, bv_nm, bone_nm) = slot_forgemark_names_for_meta(meta);
     let cat = slot_category(meta.slot_id);
     let caps = resolve_caps(meta, pools);
 
@@ -645,7 +656,7 @@ pub fn describe_orb_move(
             "NONE",
             label,
             "Chaos Orb",
-            "Remove 1 mod & roll replacement (ilvl>=35)",
+            "Remove 1 mod & roll replacement (Regular Chaos, ilvl>=0)",
         );
     }
 
@@ -663,7 +674,9 @@ pub fn describe_orb_move(
         OrbOp::Stop => {
             let label = if meta.corrupted {
                 "STOP & SELL AS-IS (Corrupted — list directly)"
-            } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL) {
+            } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
+                || matches!(meta.slot_id, SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE)
+            {
                 "STOP & SELL AS-IS (list directly — no Q20/Iron Runes)"
             } else {
                 "STOP & SELL AS-IS (Q20 + cheap Greater Iron Runes <1c; skip Perfect Iron unless warned)"
@@ -1128,7 +1141,11 @@ pub fn describe_orb_move(
                 BoneGrade::Gnawed => ("i<=64 ", ", ilvl<=64"),
             };
             let (norm_fams, abyss_cnt) = pools.map_or((0, 0), |p| {
-                let blk = if side == 0 { st.prefix_blocked_mask() } else { st.suffix_blocked_mask() };
+                let blk = if side == 0 {
+                    st.prefix_blocked_mask_for(meta.slot_id)
+                } else {
+                    st.suffix_blocked_mask()
+                };
                 p.unveil_pool_counts(side, blk, meta.ilvl)
             });
             OrbMoveDesc::new(

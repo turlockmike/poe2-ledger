@@ -93,6 +93,7 @@ impl SlotCapabilities {
     /// (e.g. synthetic unit tests with `Poe2Db::empty()`).
     pub fn fallback(slot_id: u8, slot_key: Option<&str>) -> Self {
         let is_claw = slot_key == Some("Claw");
+        let is_trap = slot_key == Some("Trap");
         let is_axe_or_flail = matches!(
             slot_key,
             Some("One-Hand Axe" | "Two-Hand Axe" | "Flail" | "Trap")
@@ -127,7 +128,7 @@ impl SlotCapabilities {
                     is_alloy: false,
                     mod_text: "(16—18)% increased Rarity of Items found".into(),
                 });
-            } else if matches!(slot_id, SLOT_WAND | SLOT_FOCUS) {
+            } else if matches!(slot_id, SLOT_WAND | SLOT_FOCUS) && !is_trap {
                 essences.push(EssenceEntry {
                     name: "Greater Essence of Alacrity".into(),
                     side: 1,
@@ -227,7 +228,7 @@ impl SlotCapabilities {
                 mod_text: "(20—30)% increased effect of Socketed Augment Items".into(),
             });
         }
-        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) {
+        if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && !is_trap {
             let lvl = if slot_id == SLOT_STAFF { 3 } else { 2 };
             essences.push(EssenceEntry {
                 name: "Perfect Essence of Sorcery".into(),
@@ -263,11 +264,36 @@ impl SlotCapabilities {
                     (4.0 / 8.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
                 ],
             )
-        } else if matches!(slot_id, SLOT_SCEPTRE | SLOT_QUIVER | SLOT_JEWEL)
-            || is_claw
+        } else if matches!(
+            slot_id,
+            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
+        ) || is_claw
             || is_axe_or_flail
         {
             (0, 0, Vec::new())
+        } else if slot_id == SLOT_SCEPTRE {
+            // PoE2 1.0.1 fixed Sceptre Komaki Reforging; exact 2-mod Karui Sceptre pool
+            // ((20-30)% Effect of Puppet Master + Allies Regenerate 3 Rage/s).
+            (
+                2,
+                65,
+                vec![
+                    (0.5, pack_mod(1, FAM_BOW_PROJ_DMG, 1, 65, 25, FLG_FRAC)),
+                    (0.5, pack_mod(1, FAM_BOW_PROJ_DMG, 1, 65, 36, FLG_FRAC)),
+                ],
+            )
+        } else if slot_id == SLOT_BODY {
+            // Exact 5-mod PoE2 1.0 Body Armour Bloodvial of Eldra pool:
+            // 1/5 Corrupted Blood Immunity, 1/5 Life as Extra ES, 3/5 Off-stat (Withering/Heart/Recoup).
+            (
+                5,
+                65,
+                vec![
+                    (1.0 / 5.0, pack_mod(1, FAM_DESEC_CB, 1, 65, 0, FLG_FRAC)),
+                    (1.0 / 5.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)),
+                    (3.0 / 5.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
+                ],
+            )
         } else if slot_id == SLOT_FOCUS {
             // PoE2 1.0.1 unlocked Bloodvial of Eldra on Focus with an exact 3-mod pool
             // (+1 Summoned Totems, 20-30% CDR, 75-100% Crit Damage Reduction) -> 100% 3-choice pick!
@@ -961,7 +987,7 @@ impl ModPools {
         is_echo: bool,
         out: &mut Vec<(f64, u64)>,
     ) {
-        self.unveil_outcomes_with_opts(side, blocked_mask, meta, is_echo, 0, None, out);
+        self.unveil_outcomes_with_opts(side, blocked_mask, &[], meta, is_echo, 0, None, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -969,6 +995,7 @@ impl ModPools {
         &self,
         side: u8,
         blocked_mask: u64,
+        blocked_groups: &[u16],
         meta: &ItemMeta,
         is_echo: bool,
         min_ilvl: u8,
@@ -978,6 +1005,7 @@ impl ModPools {
         self.unveil_outcomes_with_scorer(
             side,
             blocked_mask,
+            blocked_groups,
             meta,
             is_echo,
             min_ilvl,
@@ -1004,13 +1032,15 @@ impl ModPools {
         out: &mut Vec<(f64, u64)>,
     ) {
         let blk = if side == 0 {
-            base.prefix_blocked_mask()
+            base.prefix_blocked_mask_for(meta.slot_id)
         } else {
             base.suffix_blocked_mask()
         };
+        let (bg, bgn) = self.blocked_group_ids(base, meta, side);
         self.unveil_outcomes_with_scorer(
             side,
             blk,
+            &bg[..bgn],
             meta,
             is_echo,
             min_ilvl,
@@ -1031,6 +1061,7 @@ impl ModPools {
         &self,
         side: u8,
         blocked_mask: u64,
+        blocked_groups: &[u16],
         meta: &ItemMeta,
         is_echo: bool,
         min_ilvl: u8,
@@ -1083,9 +1114,8 @@ impl ModPools {
 
         let mut desec_raw_tot = 0.0f64;
         for e in desec_src {
-            let fam = mod_fam(e.mod_u64);
             if mod_ilvl(e.mod_u64) <= meta.ilvl
-                && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
+                && !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups)
             {
                 desec_raw_tot += e.weight;
             }
@@ -1098,7 +1128,7 @@ impl ModPools {
         if lord_idx.is_none() {
             for e in reg_src {
                 let fam = mod_fam(e.mod_u64);
-                if fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0 {
+                if !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups) {
                     let tok = e.mod_u64 | (FLG_DESEC as u64);
                     let gkey = if e.group_id > 0 {
                         e.group_id
@@ -1122,9 +1152,8 @@ impl ModPools {
                 1.0
             };
             for (di, e) in desec_src.iter().enumerate() {
-                let fam = mod_fam(e.mod_u64);
                 if mod_ilvl(e.mod_u64) <= meta.ilvl
-                    && (fam == dead_fam || (blocked_mask & (1u64 << fam)) == 0)
+                    && !Self::is_entry_blocked(e, dead_fam, blocked_mask, blocked_groups)
                 {
                     let tok = e.mod_u64 | (FLG_DESEC as u64);
                     let gkey = if e.group_id > 0 {
@@ -1341,8 +1370,9 @@ impl ModPools {
             return;
         }
 
-        // Exact 2-draw distribution over `D_3` sorted by descending valuator score (tie-broken by
-        // desirability): guaranteed to first-order stochastically dominate `D_3` across ALL pool sizes `M`!
+        // Exact 1-reroll optimal stopping distribution over `D_3` (`E[max(V1, E[V2])]`, matching
+        // `expectimax.rs`): keep any Roll 1 outcome with `score >= ev_d3`, otherwise commit blindly
+        // to Roll 2 (`p_echo(keep) = p1 * (1 + p_reroll)`, `p_echo(reroll) = p1 * p_reroll`).
         let mut ranked_d3: Vec<(f64, u64, i64, u32)> = d3
             .into_iter()
             .map(|(p, tok)| {
@@ -1350,22 +1380,32 @@ impl ModPools {
                 (p, tok, qv, tie)
             })
             .collect();
+        let sum_p: f64 = ranked_d3.iter().map(|x| x.0).sum();
+        let inv = if sum_p > 0.0 { 1.0 / sum_p } else { 1.0 };
+        let ev_d3: f64 = ranked_d3
+            .iter()
+            .map(|&(p_raw, _, qv, _)| (p_raw * inv) * (qv as f64))
+            .sum();
+        let p_reroll: f64 = ranked_d3
+            .iter()
+            .filter(|&&(_, _, qv, _)| (qv as f64) < ev_d3 - 1e-6)
+            .map(|&(p_raw, _, _, _)| p_raw * inv)
+            .sum();
         ranked_d3.sort_by(|a, b| {
             b.2.cmp(&a.2)
                 .then_with(|| b.3.cmp(&a.3))
                 .then_with(|| a.1.cmp(&b.1))
         });
-        let sum_p: f64 = ranked_d3.iter().map(|x| x.0).sum();
-        let inv = if sum_p > 0.0 { 1.0 / sum_p } else { 1.0 };
-        let mut c_prev = 0.0f64;
-        for &(p_raw, tok, _, _) in &ranked_d3 {
+        for &(p_raw, tok, qv, _) in &ranked_d3 {
             let p1 = p_raw * inv;
-            let c_curr = (c_prev + p1).min(1.0);
-            let p_echo = (1.0 - c_prev).powi(2) - (1.0 - c_curr).powi(2);
+            let p_echo = if (qv as f64) >= ev_d3 - 1e-6 {
+                p1 * (1.0 + p_reroll)
+            } else {
+                p1 * p_reroll
+            };
             if p_echo > 1e-9 {
                 out.push((p_echo, tok));
             }
-            c_prev = c_curr;
         }
         out.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal));
     }

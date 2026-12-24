@@ -202,7 +202,8 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "Bow" => "bow",
         "Crossbow" => "crossbow",
         "One-Hand Sword" | "Two-Hand Sword" | "One-Hand Axe" | "Two-Hand Axe" | "Dagger"
-        | "Claw" | "Trap" | "Traps" => "sword",
+        | "Claw" => "sword",
+        "Trap" | "Traps" => "wand",
         "Spear" => "spear",
         "Quarterstaff" | "Talisman" => "quarterstaff",
         "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
@@ -239,7 +240,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 "staff"
             } else if low.contains("sceptre") {
                 "sceptre"
-            } else if low.contains("wand") {
+            } else if low.contains("wand") || low.contains("trap") {
                 "wand"
             } else if low.contains("spear") {
                 "spear"
@@ -249,7 +250,6 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 || low.contains("axe")
                 || low.contains("dagger")
                 || low.contains("claw")
-                || low.contains("trap")
             {
                 "sword"
             } else if low.contains("jewel") {
@@ -1113,7 +1113,19 @@ impl CraftState {
 
     #[inline]
     pub fn prefix_blocked_mask(&self) -> u64 {
+        self.prefix_blocked_mask_for(u8::MAX)
+    }
+
+    /// Slot-aware prefix blocked-family bitmask.
+    /// Attack weapons have two distinct `% Phys` prefix families (`LocalPhysicalDamagePercent` &
+    /// `LocalIncreasedPhysicalDamagePercentAndAccuracyRating`), and Sceptres have two distinct
+    /// Spirit prefix families (`LocalIncreasedSpiritPercent` & `LocalIncreasedSpiritAndMana`):
+    /// exclude those coarse families here so `ModPools::blocked_group_ids` governs exact
+    /// same-family collision without blocking the hybrid twin.
+    #[inline]
+    pub fn prefix_blocked_mask_for(&self, slot_id: u8) -> u64 {
         let mut mask = 0u64;
+        let is_atk_wep = is_attack_weapon_slot(slot_id);
         for i in 0..(self.len as usize) {
             let m = self.mods[i];
             if mod_side(m) == 0 {
@@ -1124,6 +1136,8 @@ impl CraftState {
                     && fam != FAM_FLAT_ELE
                     && fam != FAM_SPELL_DMG
                     && fam != FAM_BOW_PROJ_DMG
+                    && !(is_atk_wep && fam == FAM_PHYS_PCT)
+                    && !(slot_id == SLOT_SCEPTRE && fam == FAM_GOOD_SPIRIT)
                 {
                     mask |= 1u64 << fam;
                 }
@@ -1627,7 +1641,7 @@ pub fn compute_finishing_cost_for_state(
                         cat_name = Some("Necrotic Catalyst");
                         break;
                     }
-                    FAM_SPELL_LVL => {
+                    FAM_SPELL_LVL | FAM_PROJ_LVL => {
                         cat_name = Some("Sibilant Catalyst");
                     }
                     FAM_MELEE_LVL if cat_name.is_none() => {
@@ -1718,6 +1732,7 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             let mut flat_phys = 0i32;
             let mut flat_ele = 0i32;
             let mut atk_speed = 0i32;
+            let mut horror_pct = 0i32;
             for i in 0..n {
                 let m = st.mods[i];
                 let f = mod_fam(m);
@@ -1727,12 +1742,25 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
                     FAM_FLAT_ATK => flat_phys += v,
                     FAM_FLAT_ELE => flat_ele += v,
                     FAM_ATK_SPEED => atk_speed += v,
+                    FAM_HORROR => {
+                        let hv = if v > 0 { v } else { 25 };
+                        if hv > horror_pct {
+                            horror_pct = hv;
+                        }
+                    }
                     _ => {}
                 }
             }
-            let per_rune = iron_rune_pct_per_socket(meta.corrupted, false, perfect_runes);
+            let base_per_rune = iron_rune_pct_per_socket(meta.corrupted, false, perfect_runes);
+            let per_rune = if horror_pct > 0 && base_per_rune > 0 {
+                (base_per_rune * (100 + horror_pct)) / 100
+            } else {
+                base_per_rune
+            };
             let project_iron_runes = !meta.corrupted
-                && (meta.weapon_rune_phys_inc > 0 || meta.actual_quality < 20);
+                && (meta.weapon_rune_phys_inc > 0
+                    || meta.actual_quality < 20
+                    || meta.filled_rune_sockets < meta.sockets);
             let eff_iron_sockets =
                 (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
             let rune_phys_inc = if project_iron_runes {
@@ -1779,10 +1807,55 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
         if mod_side(m) == 0 || meta.slot_id == SLOT_JEWEL {
             match f {
                 FAM_FLAT_ES => flat_es += v,
-                FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => inc_es += v,
+                FAM_PCT_ES => inc_es += v,
+                FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
+                    if meta.base_es == 0 && meta.base_ev == 0 && meta.base_ar == 0 {
+                        inc_es += v;
+                    } else {
+                        if meta.base_es > 0 {
+                            inc_es += v;
+                        }
+                        if meta.base_ev > 0 {
+                            inc_ev += v;
+                        }
+                        if meta.base_ar > 0 {
+                            inc_ar += v;
+                        }
+                    }
+                }
                 FAM_HYB_ES_FLAT => {
-                    inc_es += v;
-                    flat_es += hybrid_es_flat_from_pct(v as u16);
+                    if meta.base_es == 0 && meta.base_ev == 0 && meta.base_ar == 0 {
+                        inc_es += v;
+                        flat_es += hybrid_es_flat_from_pct(v as u16);
+                    } else {
+                        if meta.base_es > 0 {
+                            inc_es += v;
+                            let est_es = if meta.base_ev > 0 || meta.base_ar > 0 {
+                                (((v as u32) * 35 + 50) / 100) as i32
+                            } else {
+                                hybrid_es_flat_from_pct(v as u16)
+                            };
+                            flat_es += est_es;
+                        }
+                        if meta.base_ev > 0 {
+                            inc_ev += v;
+                            let est_ev = if meta.base_es > 0 || meta.base_ar > 0 {
+                                (((v as u32) * 110 + 50) / 100) as i32
+                            } else {
+                                (((v as u32) * 195 + 50) / 100) as i32
+                            };
+                            flat_ev += est_ev;
+                        }
+                        if meta.base_ar > 0 {
+                            inc_ar += v;
+                            let est_ar = if meta.base_es > 0 || meta.base_ev > 0 {
+                                (((v as u32) * 115 + 50) / 100) as i32
+                            } else {
+                                (((v as u32) * 210 + 50) / 100) as i32
+                            };
+                            flat_ar += est_ar;
+                        }
+                    }
                 }
                 FAM_FLAT_EV => flat_ev += v,
                 FAM_PCT_EV => inc_ev += v,
@@ -1895,7 +1968,9 @@ pub fn build_feature_vec_into(
                 out[1] = ev as f64;
                 out[2] = ar as f64;
             }
-            out[24] = meta.actual_sockets as f64;
+            out[24] = meta
+                .actual_sockets
+                .saturating_sub(st.eff_astrids_rune_sockets(meta)) as f64;
         }
         FeaturizeMode::Projected => {
             // Q20 + sockets * Greater Iron Rune (+18% per socket; +28% = floor(18*1.60) per socket with FAM_HORROR -> +56% on 2S)
@@ -1903,7 +1978,9 @@ pub fn build_feature_vec_into(
             out[0] = es as f64;
             out[1] = ev as f64;
             out[2] = ar as f64;
-            out[24] = meta.sockets as f64;
+            out[24] = meta
+                .sockets
+                .saturating_sub(st.eff_astrids_rune_sockets(meta)) as f64;
         }
     }
     out[13] = meta.charm_slots as f64;
@@ -1921,7 +1998,8 @@ pub fn build_feature_vec_into(
             meta.actual_sockets
         } else {
             meta.sockets
-        };
+        }
+        .saturating_sub(st.eff_astrids_rune_sockets(meta));
         let min_def = if matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
             150.0
         } else {

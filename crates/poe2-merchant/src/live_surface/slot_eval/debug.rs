@@ -5,17 +5,13 @@
 
 use super::build::listing_eff_score_for_slot;
 use super::{
-    LiveSurfaceValuator, StratumKey, body_base_tier_from_meta, bucket_sword_skill,
+    LiveSurfaceValuator, StratumKey, SurfaceSlot, body_base_tier_from_meta, bucket_sword_skill,
     bucket_xbow_proj, jewel_base_tier_from_meta, ring_base_tier_from_meta,
     robust_weighted_quantiles,
 };
-use crate::live_surface::types::{
-    SLOT_TWO_HAND_SWORD, StratumSummary, SurfaceCompMatch, SurfaceListing,
-};
+use crate::live_surface::types::{StratumSummary, SurfaceCompMatch, SurfaceListing};
 use poe2_craft_solver::state::{
-    CraftState, ItemMeta, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET, SLOT_BELT,
-    SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET,
-    SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_WAND,
+    CraftState, ItemMeta, SCEPTRE_TIER_META, SCEPTRE_TIER_RATTLING, SLOT_AMULET, SLOT_BOOTS,
 };
 
 fn listing_to_comp_match(l: &SurfaceListing, slot_id: u8, slot_key: &str) -> SurfaceCompMatch {
@@ -68,12 +64,12 @@ impl LiveSurfaceValuator {
             }
             let pw: Vec<(f64, f64)> = pts.iter().map(|p| (p.price_div, p.age_weight)).collect();
             let (q25, med) = robust_weighted_quantiles(&pw);
-            let label = match self.slot_id {
-                SLOT_BOOTS => {
+            let label = match self.surface_slot {
+                Some(SurfaceSlot::BootsInt) => {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}% MS · {}", k.sockets, k.ms_tier, h_tag)
                 }
-                SLOT_GLOVES if self.is_str_gloves() => {
+                Some(SurfaceSlot::GlovesStr) => {
                     let h_tag = if k.has_horror { " · Horror" } else { "" };
                     let m_tag = if k.melee_skills > 0 {
                         format!(" · +{} Melee", k.melee_skills)
@@ -82,15 +78,17 @@ impl LiveSurfaceValuator {
                     };
                     format!("{}S STR{m_tag}{h_tag}", k.sockets)
                 }
-                SLOT_GLOVES => {
+                Some(
+                    SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt | SurfaceSlot::GlovesDexInt,
+                ) => {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}", k.sockets, h_tag)
                 }
-                SLOT_HELMET => match k.minion_skills {
+                Some(SurfaceSlot::HelmetInt) => match k.minion_skills {
                     m if m > 0 => format!("{}S · +{m} Minion", k.sockets),
                     _ => format!("{}S · Pure ES (0 Minion)", k.sockets),
                 },
-                SLOT_FOCUS => {
+                Some(SurfaceSlot::Focus) => {
                     let base = match (k.minion_skills, k.spell_skills) {
                         (m, s) if m > 0 && s > 0 => format!("+{m} Minion · +{s} Spell"),
                         (m, 0) if m > 0 => format!("+{m} Minion"),
@@ -103,7 +101,7 @@ impl LiveSurfaceValuator {
                         base
                     }
                 }
-                SLOT_BODY => {
+                Some(SurfaceSlot::BodyArmourInt) => {
                     let b_tag = if k.base_tier >= 2 {
                         "Top Base"
                     } else {
@@ -116,7 +114,7 @@ impl LiveSurfaceValuator {
                     };
                     format!("{}S · {b_tag} · {sp_tag}", k.sockets.max(2))
                 }
-                SLOT_AMULET => {
+                Some(SurfaceSlot::Amulet) => {
                     let mut parts: Vec<String> = Vec::new();
                     if k.minion_skills > 0 {
                         parts.push(format!("+{} Minion", k.minion_skills));
@@ -140,12 +138,12 @@ impl LiveSurfaceValuator {
                         parts.join(" · ")
                     }
                 }
-                SLOT_TWO_HAND_SWORD => match k.melee_skills {
+                Some(SurfaceSlot::TwoHandSword) => match k.melee_skills {
                     4.. => format!("{}S · +4-5 Melee", k.sockets),
                     3 => format!("{}S · +3 Attack/Melee", k.sockets),
                     _ => format!("{}S · Pure pDPS", k.sockets),
                 },
-                SLOT_CROSSBOW => {
+                Some(SurfaceSlot::Crossbow) => {
                     let g_tag = if k.has_grenade { " · Grenade" } else { "" };
                     match k.proj_skills {
                         5.. => format!("{}S · +5 Proj{g_tag}", k.sockets),
@@ -153,7 +151,7 @@ impl LiveSurfaceValuator {
                         _ => format!("{}S · Pure DPS{g_tag}", k.sockets),
                     }
                 }
-                SLOT_SCEPTRE => {
+                Some(SurfaceSlot::Sceptre) => {
                     let b_tag = match k.base_tier {
                         SCEPTRE_TIER_RATTLING => "Rattling",
                         SCEPTRE_TIER_META => "Omen/Stoic/Clasped",
@@ -164,7 +162,7 @@ impl LiveSurfaceValuator {
                         _ => format!("{b_tag} · 0 Minion · Spirit"),
                     }
                 }
-                SLOT_RING => {
+                Some(SurfaceSlot::Ring) => {
                     let base = match k.base_tier {
                         2 => "Breach Ring",
                         1 => "Mnemonic/Unset Ring",
@@ -177,37 +175,39 @@ impl LiveSurfaceValuator {
                         (false, false) => base.into(),
                     }
                 }
-                SLOT_BELT => match (k.minion_skills > 0, k.spirit_tier > 0) {
+                Some(SurfaceSlot::Belt) => match (k.minion_skills > 0, k.spirit_tier > 0) {
                     (true, true) => "Belt (Minion + Sevira)".into(),
                     (true, false) => "Belt (Minion)".into(),
                     (false, true) => "Belt (Sevira)".into(),
                     (false, false) => "Belt (Life + Res)".into(),
                 },
-                SLOT_WAND => match k.spell_skills {
+                Some(SurfaceSlot::Wand) => match k.spell_skills {
                     sp if sp > 0 => format!("+{sp} Spell Wand"),
                     _ => "0 Spell Wand".into(),
                 },
-                SLOT_QUARTERSTAFF => match k.melee_skills {
+                Some(SurfaceSlot::Quarterstaff) => match k.melee_skills {
                     4.. => format!("{}S Quarterstaff · +4-5 Melee", k.sockets.max(1)),
                     3 => format!("{}S Quarterstaff · +3 Attack/Melee", k.sockets.max(1)),
                     _ => format!("{}S Quarterstaff", k.sockets.max(1)),
                 },
-                SLOT_BOW => match k.proj_skills {
+                Some(SurfaceSlot::Bow) => match k.proj_skills {
                     4.. => format!("{}S · +4+ Proj Bow", k.sockets.max(1)),
                     _ => format!("{}S · Pure DPS Bow", k.sockets.max(1)),
                 },
-                SLOT_QUIVER => match (k.has_grenade, k.proj_skills) {
+                Some(SurfaceSlot::Quiver) => match (k.has_grenade, k.proj_skills) {
                     (true, p) if p > 0 => format!("Ulaman +{p} Proj Quiver"),
                     (true, _) => "Ulaman Quiver".into(),
                     (false, p) if p > 0 => format!("+{p} Proj Quiver"),
                     _ => "0 Proj Quiver".into(),
                 },
-                SLOT_JEWEL => match k.base_tier {
+                Some(
+                    SurfaceSlot::SapphireJewel | SurfaceSlot::RubyJewel | SurfaceSlot::EmeraldJewel,
+                ) => match k.base_tier {
                     1 => "Ruby Jewel".into(),
                     2 => "Emerald Jewel".into(),
                     _ => "Sapphire Jewel".into(),
                 },
-                _ => format!("{}S", k.sockets),
+                None => format!("{}S", k.sockets),
             };
             out.push(StratumSummary {
                 label,
@@ -231,10 +231,13 @@ impl LiveSurfaceValuator {
         if limit == 0 || !self.covers_item(meta) {
             return Vec::new();
         }
+        let Some(slot) = self.surface_slot else {
+            return Vec::new();
+        };
         let s = Self::extract_state_stats(st, meta);
 
-        let key = match self.slot_id {
-            SLOT_BOOTS => {
+        let key = match slot {
+            SurfaceSlot::BootsInt => {
                 let socks = s.eff_sockets.min(2);
                 if s.ms_tier == 0 {
                     let mut bases: Vec<&SurfaceListing> = self
@@ -271,7 +274,7 @@ impl LiveSurfaceValuator {
                     }
                 }
             }
-            SLOT_GLOVES if self.is_str_gloves() => {
+            SurfaceSlot::GlovesStr => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let m = s.melee_skills.min(2);
                 let mk = |sk: u8, ml: u8, hor: bool| StratumKey {
@@ -292,7 +295,7 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                 .unwrap_or_default()
             }
-            SLOT_GLOVES => {
+            SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt | SurfaceSlot::GlovesDexInt => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let direct = StratumKey {
                     sockets: socks,
@@ -324,12 +327,12 @@ impl LiveSurfaceValuator {
                     }
                 }
             }
-            SLOT_HELMET => {
+            SurfaceSlot::HelmetInt => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let alt_sk = if socks >= 2 { 1 } else { 2 };
                 let mk = |sk: u8, m: u8| StratumKey {
                     sockets: sk,
-                    minion_skills: m,
+                    minion_skills: m.min(2),
                     ..Default::default()
                 };
                 let direct = mk(socks, s.minion_skills);
@@ -351,10 +354,10 @@ impl LiveSurfaceValuator {
                     mk(alt_sk, 0)
                 }
             }
-            SLOT_FOCUS => {
+            SurfaceSlot::Focus => {
                 let mk_e = |m: u8, sp: u8, eldra: bool| StratumKey {
-                    minion_skills: m,
-                    spell_skills: sp,
+                    minion_skills: m.min(2),
+                    spell_skills: sp.min(2),
                     has_eldra: eldra,
                     ..Default::default()
                 };
@@ -384,7 +387,7 @@ impl LiveSurfaceValuator {
                     mk(0, 0)
                 }
             }
-            SLOT_BODY => {
+            SurfaceSlot::BodyArmourInt => {
                 let socks = s.eff_sockets.clamp(2, 3);
                 let bt = body_base_tier_from_meta(meta);
                 let alt_bt = if bt >= 2 { 1 } else { 2 };
@@ -406,12 +409,12 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                 .unwrap_or_default()
             }
-            SLOT_AMULET => {
+            SurfaceSlot::Amulet => {
                 let mk = |m: u8, sp: u8, me: u8, pr: u8, bt: u8| StratumKey {
-                    minion_skills: m,
-                    spell_skills: sp,
-                    melee_skills: me,
-                    proj_skills: pr,
+                    minion_skills: m.min(4),
+                    spell_skills: sp.min(4),
+                    melee_skills: me.min(4),
+                    proj_skills: pr.min(4),
                     base_tier: bt,
                     ..Default::default()
                 };
@@ -464,7 +467,7 @@ impl LiveSurfaceValuator {
                     mk(0, 0, 0, 0, 0)
                 }
             }
-            SLOT_TWO_HAND_SWORD => {
+            SurfaceSlot::TwoHandSword => {
                 let socks = s.eff_sockets.clamp(2, 3);
                 let sb = bucket_sword_skill(s.melee_skills);
                 let mk = |sk: u8, b: u8| StratumKey {
@@ -485,8 +488,8 @@ impl LiveSurfaceValuator {
                     mk(2, 0)
                 }
             }
-            SLOT_CROSSBOW => {
-                let socks = s.eff_sockets.clamp(1, 2);
+            SurfaceSlot::Crossbow => {
+                let socks = s.eff_sockets.clamp(1, 3);
                 let pb = bucket_xbow_proj(s.proj_skills);
                 let mk = |sk: u8, b: u8, gr: bool| StratumKey {
                     sockets: sk,
@@ -513,7 +516,7 @@ impl LiveSurfaceValuator {
                     mk(2, 0, false)
                 }
             }
-            SLOT_SCEPTRE => {
+            SurfaceSlot::Sceptre => {
                 let bt = meta.sceptre_base_tier;
                 let mk = |t: u8, m: u8| StratumKey {
                     minion_skills: m,
@@ -526,7 +529,7 @@ impl LiveSurfaceValuator {
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_else(|| mk(bt, m))
             }
-            SLOT_RING => {
+            SurfaceSlot::Ring => {
                 let bt = ring_base_tier_from_meta(meta);
                 let is_m = u8::from(s.minion_score >= 25.0);
                 let is_r = u8::from(s.rithva_reseff > 0.0);
@@ -583,7 +586,7 @@ impl LiveSurfaceValuator {
                         .unwrap_or_default()
                 }
             }
-            SLOT_BELT => {
+            SurfaceSlot::Belt => {
                 let is_m = u8::from(s.has_melee_splash || s.minion_score >= 25.0);
                 let is_sev = u8::from(s.has_sevira);
                 let k = StratumKey {
@@ -598,7 +601,7 @@ impl LiveSurfaceValuator {
                 }
                 k
             }
-            SLOT_WAND => {
+            SurfaceSlot::Wand => {
                 let mk = |sp: u8| StratumKey {
                     spell_skills: sp,
                     ..Default::default()
@@ -608,7 +611,7 @@ impl LiveSurfaceValuator {
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()
             }
-            SLOT_QUARTERSTAFF => {
+            SurfaceSlot::Quarterstaff => {
                 let sb = bucket_sword_skill(s.melee_skills);
                 let mk = |sk: u8, m: u8| StratumKey {
                     sockets: sk,
@@ -621,20 +624,20 @@ impl LiveSurfaceValuator {
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()
             }
-            SLOT_BOW => {
-                let sk = s.eff_sockets.clamp(1, 2);
+            SurfaceSlot::Bow => {
+                let sk = s.eff_sockets.clamp(1, 3);
                 let pb = if s.proj_skills >= 4 { 4 } else { 0 };
                 let mk = |k: u8, p: u8| StratumKey {
                     sockets: k,
                     proj_skills: p,
                     ..Default::default()
                 };
-                [mk(sk, pb), mk(2, pb), mk(2, 0)]
+                [mk(sk, pb), mk(2, pb), mk(sk, 0), mk(2, 0)]
                     .into_iter()
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()
             }
-            SLOT_QUIVER => {
+            SurfaceSlot::Quiver => {
                 let p = s.proj_skills.min(1);
                 let ul = s.has_ulaman_proj_to_bow;
                 let mk = |pr: u8, u: bool| StratumKey {
@@ -657,7 +660,7 @@ impl LiveSurfaceValuator {
                         .unwrap_or_default()
                 }
             }
-            SLOT_JEWEL => {
+            SurfaceSlot::SapphireJewel | SurfaceSlot::RubyJewel | SurfaceSlot::EmeraldJewel => {
                 let bt = jewel_base_tier_from_meta(meta);
                 let mk = |t: u8| StratumKey {
                     base_tier: t,
@@ -668,23 +671,15 @@ impl LiveSurfaceValuator {
                     .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                     .unwrap_or_default()
             }
-            _ => return Vec::new(),
         };
 
         let Some(pts) = self.strata.get(&key) else {
             return Vec::new();
         };
 
-        let (es_bw, res_bw, res_w) = match self.slot_id {
-            SLOT_FOCUS => (26.0, 24.0, 0.90),
-            SLOT_HELMET => (28.0, 30.0, 0.65),
-            SLOT_AMULET => (10.0, 34.0, 0.60),
-            SLOT_SCEPTRE => (12.0, 26.0, 0.80),
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.50),
-            _ => (25.0, 45.0, 0.35),
-        };
+        let (es_bw, res_bw, res_w) = slot.debug_comp_bw();
 
-        let is_caster_focus_q = self.slot_id == SLOT_FOCUS
+        let is_caster_focus_q = slot == SurfaceSlot::Focus
             && s.minion_skills == 0
             && (s.cast_speed >= 12.0
                 || s.spell_crit_chance >= 35.0
@@ -724,10 +719,10 @@ impl LiveSurfaceValuator {
                     let s_crit = s.spell_crit_chance.max(s.crit_score);
                     let d_crit = (l_crit - s_crit) / 28.0;
                     dist += 0.95 * d_cast * d_cast + 0.75 * d_crit * d_crit;
-                } else if self.slot_id == SLOT_BELT {
+                } else if slot == SurfaceSlot::Belt {
                     let d_ch = (l.chaos_res - s.chaos_res) / 7.5;
                     dist += 1.2 * d_ch * d_ch;
-                } else if self.slot_id == SLOT_RING {
+                } else if slot == SurfaceSlot::Ring {
                     let d_ch = (l.chaos_res - s.chaos_res) / 12.0;
                     let d_life = (l.max_life - s.max_life) / 45.0;
                     let d_flat_es = (l.flat_es - s.flat_es) / 28.0;
@@ -747,10 +742,10 @@ impl LiveSurfaceValuator {
                             + 0.75 * d_mlife * d_mlife
                             + 1.30 * d_mcnt * d_mcnt;
                     }
-                } else if self.is_str_gloves() {
+                } else if slot == SurfaceSlot::GlovesStr {
                     let d_as = (l.atk_speed - s.atk_speed) / 6.0;
                     dist += 0.90 * d_as * d_as;
-                } else if self.slot_id == SLOT_QUIVER {
+                } else if slot == SurfaceSlot::Quiver {
                     let d_ps = (l.proj_speed - s.proj_speed) / 15.0;
                     let d_as = (l.atk_speed - s.atk_speed) / 5.0;
                     let d_cm = (l.crit_multi - s.crit_multi) / 12.0;

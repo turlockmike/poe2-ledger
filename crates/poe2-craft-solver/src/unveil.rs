@@ -993,10 +993,11 @@ pub fn rank_unveil_choices_with_valuator(
             }
         };
         let blocked_mask = if pool_side == 0 {
-            base_st.prefix_blocked_mask()
+            base_st.prefix_blocked_mask_for(base_meta.slot_id)
         } else {
             base_st.suffix_blocked_mask()
         };
+        let (bg, bgn) = pools.blocked_group_ids(&base_st, &base_meta, pool_side);
         let eval_tok = |tok: u64| -> f64 {
             let ns = base_st.with_added(tok);
             crate::eval_terminal_net_with_valuator(&ns, &base_meta, val, prices).1
@@ -1005,6 +1006,7 @@ pub fn rank_unveil_choices_with_valuator(
         pools.unveil_outcomes_with_scorer(
             pool_side,
             blocked_mask,
+            &bg[..bgn],
             &base_meta,
             false,
             veil_info.min_ilvl,

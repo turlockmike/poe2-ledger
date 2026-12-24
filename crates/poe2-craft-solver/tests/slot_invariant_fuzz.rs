@@ -262,10 +262,13 @@ fn assert_legal_actions_invariants(
             );
         }
 
-        if matches!(meta.slot_id, SLOT_QUIVER | SLOT_SCEPTRE | SLOT_JEWEL) {
+        if matches!(
+            meta.slot_id,
+            SLOT_QUIVER | SLOT_JEWEL | SLOT_CROSSBOW | SLOT_QUARTERSTAFF | SLOT_SPEAR
+        ) {
             assert_ne!(
                 act.kind, ACT_ELDRA,
-                "[{label}] Bloodvial MUST NOT be legal on Quiver/Sceptre/Jewel ({act_lbl})"
+                "[{label}] Bloodvial MUST NOT be legal on Quiver/Jewel/Crossbow/Quarterstaff/Spear ({act_lbl})"
             );
         }
 
@@ -923,8 +926,10 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
         "Breach Ring Chaos Res feature must uplift by 1.60/1.40"
     );
 
-    // Fix 4: `ACT_SOCKET_ASTRID` on Q20 unsocketed/non-Iron weapon must NEVER subtract negative phys% (-18%)
-    let meta_wep_non_iron = ItemMeta {
+    // Fix 4: `ACT_SOCKET_ASTRID` on a Q20 2S unsocketed weapon properly projects 2 -> 1 Iron Rune
+    // (incurring the lost Iron Rune DPS penalty), while a Q20 weapon already filled with non-Iron
+    // runes (`filled_rune_sockets == sockets`, `weapon_rune_phys_inc == 0`) clamps at 0 (no -18% bug!).
+    let meta_wep_empty_q20 = ItemMeta {
         slot_id: SLOT_SWORD,
         ilvl: 82,
         sockets: 2,
@@ -938,18 +943,30 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
     };
     let st_wep_plain = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 75, 100, 0)]);
     let st_wep_astrid = st_wep_plain.with_astrid_socketed();
-    let (_, pdps_plain, _) = projected_defences(&st_wep_plain, &meta_wep_non_iron, false);
-    let (_, pdps_astrid, _) = projected_defences(&st_wep_astrid, &meta_wep_non_iron, false);
+    let (_, pdps_empty_plain, _) = projected_defences(&st_wep_plain, &meta_wep_empty_q20, false);
+    let (_, pdps_empty_astrid, _) = projected_defences(&st_wep_astrid, &meta_wep_empty_q20, false);
+    assert!(
+        pdps_empty_astrid < pdps_empty_plain,
+        "Unsocketed Q20 2S weapon with Astrid socketed MUST incur lost Iron Rune DPS penalty ({pdps_empty_astrid} < {pdps_empty_plain})"
+    );
+
+    let meta_wep_non_iron_filled = ItemMeta {
+        filled_rune_sockets: 2,
+        ..meta_wep_empty_q20
+    };
+    let (_, pdps_plain, _) = projected_defences(&st_wep_plain, &meta_wep_non_iron_filled, false);
+    let (_, pdps_astrid, _) = projected_defences(&st_wep_astrid, &meta_wep_non_iron_filled, false);
     assert_eq!(
         pdps_astrid, pdps_plain,
-        "Unsocketed Q20 weapon with Astrid socketed must clamp rune phys inc at 0 (no -18% bug!)"
+        "Q20 weapon with all sockets filled by non-Iron runes must clamp rune phys inc at 0 (no -18% bug!)"
     );
     // And on a Q0 phys weapon with 1 socket, Astrid drops projected rune phys from 18% -> 0% (never -18%)
     let meta_wep_1s_q0 = ItemMeta {
         sockets: 1,
+        filled_rune_sockets: 0,
         actual_quality: 0,
         quality: 0,
-        ..meta_wep_non_iron
+        ..meta_wep_empty_q20
     };
     let (_, pdps_1s_before, _) = projected_defences(&st_wep_plain, &meta_wep_1s_q0, false);
     let (_, pdps_1s_after, _) = projected_defences(&st_wep_astrid, &meta_wep_1s_q0, false);

@@ -446,9 +446,23 @@ fn wave2a_p0_5_and_p0_6_hybrid_normalization_body_es_pct_and_4mod_plain_merge() 
         "41% increased Armour and Energy Shield\n",
     );
     let pb3 = parse_poe2_item(body_3line, &pdb).expect("parse 3-line body hybrid");
-    let (_, meta3) = state_from_parsed(&pb3);
-    assert_eq!(meta3.extra_inc_ar, 41);
-    assert_eq!(meta3.extra_inc_es, 41);
+    let (st3, meta3) = state_from_parsed(&pb3);
+    assert_eq!(
+        poe2_craft_solver::state::mod_fam(st3.mods[0]),
+        FAM_HYB_ES_FLAT,
+        "3-line AR/ES Body Armour hybrid must classify as FAM_HYB_ES_FLAT"
+    );
+    assert_eq!(
+        poe2_craft_solver::state::mod_val(st3.mods[0]),
+        41,
+        "3-line AR/ES Body Armour hybrid must carry 41% increased value dynamically in token"
+    );
+    let (es_with, _, ar_with) = projected_defences(&st3, &meta3, false);
+    let (es_without, _, ar_without) = projected_defences(&CraftState::empty(), &meta3, false);
+    assert!(
+        es_with > es_without && ar_with > ar_without,
+        "FAM_HYB_ES_FLAT must scale BOTH ES ({es_with} > {es_without}) and AR ({ar_with} > {ar_without}) dynamically"
+    );
 
     // Plain Ctrl+C 4-mod Rare merges adjacent 2-line hybrid even when mods.len() <= 6 (P0-6)
     let plain_4mod = concat!(

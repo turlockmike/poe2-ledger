@@ -424,6 +424,48 @@ fn extract_skill_level_val(low: &str, fallback_val: u16) -> u16 {
     fallback_val.max(1)
 }
 
+/// Extract the rolled value or `(lo—hi)` midpoint immediately preceding `needle` in `low`
+/// (handling multi-line / zero-separator PoE2 1.0 Alloys like
+/// `"+(327—427) to accuracy rating(5—8)% increased critical hit chance"` and
+/// `"gain (7—11)% of elemental damage as extra cold damage(26—31)% increased cast speed"`).
+fn extract_number_before(low: &str, needle: &str, fallback: u16) -> u16 {
+    let Some(pos) = low.find(needle) else {
+        return fallback;
+    };
+    let mut before = low[..pos].trim_end();
+    if let Some(stripped) = before.strip_suffix("to")
+        && (stripped.is_empty()
+            || stripped
+                .as_bytes()
+                .last()
+                .is_some_and(|&b| b.is_ascii_whitespace() || b == b'%'))
+    {
+        before = stripped.trim_end();
+    }
+    before = before.trim_end_matches('%').trim_end();
+    let bytes = before.as_bytes();
+    let mut start = bytes.len();
+    if start > 0
+        && bytes[start - 1] == b')'
+        && let Some(open) = before[..start].rfind('(')
+    {
+        start = open;
+    }
+    while start > 0 && bytes[start - 1].is_ascii_whitespace() {
+        start -= 1;
+    }
+    let num_end = start;
+    while start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b'.') {
+        start -= 1;
+    }
+    let slice = before[start..].trim();
+    if slice.is_empty() || (start == num_end && !slice.starts_with('(')) {
+        return fallback;
+    }
+    let v = extract_midpoint_int(slice);
+    if v > 0 { v } else { fallback }
+}
+
 fn classify_skill_level_mod(low: &str, val: u16, slot_id: u8) -> Option<(&'static str, u16)> {
     let lvl = extract_skill_level_val(low, val);
     if low.contains("to level of all minion skills")
@@ -431,7 +473,7 @@ fn classify_skill_level_mod(low: &str, val: u16, slot_id: u8) -> Option<(&'stati
     {
         return Some(("MinionSkills", lvl));
     }
-    if is_spell_skills_line(low) {
+    if is_spell_skills_line(low) || low.contains("to level of all trap skills") {
         return Some(("SpellSkills", lvl));
     }
     if low.contains("to level of all projectile skills") {
@@ -605,6 +647,63 @@ pub fn classify_universal_mod(
         {
             return ("PctAREVES", val);
         }
+        // Route hybrid local-defence prefixes across ALL CAT_ARMOUR slots (INT, DEX, STR,
+        // EV/ES, AR/ES, AR/EV) so they never collapse onto `DefencesPercent` or `FlatEV`/`FlatAR`.
+        if cat == CAT_ARMOUR
+            && !contains_any(
+                primary,
+                &[
+                    "recharge",
+                    "spell damage",
+                    "damage while",
+                    "armour break",
+                    "applies to",
+                    "from equipped",
+                ],
+            )
+        {
+            if raw_fam == "BaseLocalDefencesAndDefencePercent"
+                || ((low.contains("to maximum energy shield")
+                    || low.contains("to evasion")
+                    || low.contains("to armour"))
+                    && (low.contains("increased energy shield")
+                        || low.contains("increased evasion")
+                        || low.contains("increased armour")))
+            {
+                let pct_val = crate::poe2db::extract_pct_before_increased(low)
+                    .or_else(|| {
+                        low.split(" + ")
+                            .find(|s| {
+                                s.contains("increased energy shield")
+                                    || s.contains("increased evasion")
+                                    || s.contains("increased armour")
+                            })
+                            .map(extract_midpoint_int)
+                            .filter(|&v| v > 0)
+                    })
+                    .unwrap_or(val);
+                return ("BaseLocalDefencesAndDefencePercent", pct_val);
+            }
+            let has_def_inc = primary.contains("increased")
+                && (primary.contains("energy shield")
+                    || primary.contains("evasion")
+                    || primary.contains("armour"));
+            if raw_fam == "DefencesPercentAndStunThreshold"
+                || (has_def_inc && low.contains("stun threshold"))
+            {
+                return ("DefencesPercentAndStunThreshold", val);
+            }
+            if raw_fam == "BaseLocalDefencesAndLife"
+                || (has_def_inc && low.contains("maximum life"))
+            {
+                return ("BaseLocalDefencesAndLife", val);
+            }
+            if raw_fam == "BaseLocalDefencesAndMana"
+                || (has_def_inc && low.contains("maximum mana"))
+            {
+                return ("BaseLocalDefencesAndMana", val);
+            }
+        }
         if cat == CAT_ARMOUR
             && primary.contains("increased")
             && !contains_any(
@@ -713,7 +812,24 @@ pub fn classify_universal_mod(
             );
         }
         if low.contains("increased physical damage") {
-            return ("PhysPct", val);
+            return (
+                "PhysPct",
+                extract_number_before(low, "increased physical damage", val),
+            );
+        }
+        if !low.contains("minion") && !contains_any(low, &["against you", "reduced critical"]) {
+            if low.contains("critical hit chance") {
+                return (
+                    "CritChance",
+                    extract_number_before(low, "increased critical hit chance", extract_number_before(low, "critical hit chance", val)),
+                );
+            }
+            if low.contains("critical strike chance") {
+                return (
+                    "CritChance",
+                    extract_number_before(low, "increased critical strike chance", extract_number_before(low, "critical strike chance", val)),
+                );
+            }
         }
         if (low.contains("adds ")
             && low.contains("damage")
@@ -813,6 +929,28 @@ pub fn classify_universal_mod(
     if let Some(res) = classify_skill_level_mod(low, val, slot_id) {
         return res;
     }
+    // 1.0.1 Sceptre Puppet Master & Komaki bloodmark/alloy modifiers
+    if low.contains("effect of puppet master") {
+        let v = extract_number_before(low, "increased effect of puppet master", val);
+        return ("BowProjDmg", v.max(1));
+    }
+    if low.contains("maximum stacks of puppet master") {
+        let v = extract_number_before(low, "maximum stacks of puppet master", val);
+        return ("BowProjDmg", v.max(1).saturating_mul(10));
+    }
+    if low.contains("regenerate ") && low.contains("rage per second") {
+        let v = extract_number_before(low, "rage per second", val);
+        return ("BowProjDmg", v.max(1).saturating_mul(12));
+    }
+    if !low.contains("reservation") {
+        if low.contains("increased spirit") {
+            let v = extract_number_before(low, "increased spirit", val);
+            return ("Good_Spirit", ((v as f64) * 1.2).round() as u16);
+        }
+        if low.contains("to spirit") {
+            return ("Good_Spirit", extract_number_before(low, "to spirit", val));
+        }
+    }
     if low.contains("minions have ") {
         let is_ring = slot_id == SLOT_RING;
         if low.contains("increased attack and cast speed") {
@@ -854,7 +992,10 @@ pub fn classify_universal_mod(
         return ("CharmSlots", val.max(1));
     }
     if low.contains("increased cast speed") {
-        return ("CastSpeed", val);
+        return (
+            "CastSpeed",
+            extract_number_before(low, "increased cast speed", val),
+        );
     }
     let first_part = low.split(" + ").next().unwrap_or(low);
     if first_part.contains("increased attack speed")
@@ -863,12 +1004,38 @@ pub fn classify_universal_mod(
         return ("AttackSpeed", val);
     }
     if !low.contains("minion") && !contains_any(low, &["against you", "reduced critical"]) {
-        if low.contains("critical hit chance") || low.contains("critical strike chance") {
-            return ("CritChance", val);
+        if low.contains("critical hit chance") {
+            return (
+                "CritChance",
+                extract_number_before(
+                    low,
+                    "increased critical hit chance",
+                    extract_number_before(low, "critical hit chance", val),
+                ),
+            );
+        }
+        if low.contains("critical strike chance") {
+            return (
+                "CritChance",
+                extract_number_before(
+                    low,
+                    "increased critical strike chance",
+                    extract_number_before(low, "critical strike chance", val),
+                ),
+            );
         }
         if contains_any(low, CRIT_MULTI_NEEDLES) {
             return ("CritMulti", val);
         }
+    }
+    if low.contains("increased physical damage")
+        && !low.contains("take ")
+        && !low.contains("taken")
+    {
+        return (
+            "PhysPct",
+            extract_number_before(low, "increased physical damage", val),
+        );
     }
     if !contains_any(low, &["minion", "enemies", "penetrates"]) {
         if contains_any(
@@ -1095,6 +1262,12 @@ pub fn parsed_mod_to_token(
         || low.contains("strikes deal splash damage")
         || low.contains("sand disks are vampiric")
         || low.contains("maximum life as extra maximum energy shield")
+        || (matches!(slot_key_to_id(slot_key), SLOT_FOCUS | SLOT_SHIELD)
+            && (low.contains("reduced critical damage bonus")
+                || low.contains("increased cooldown recovery rate")
+                || (low.contains("maximum number of summoned totems")
+                    && !low.contains("which cast"))
+                || low.contains("maximum block chance")))
     {
         val = 2;
         ("Eldra_S".to_string(), 65)
@@ -1127,7 +1300,7 @@ pub fn parsed_mod_to_token(
     } else if contains_any(
         &low,
         &[
-            "corrupted blood",
+            "corrupted blood cannot be inflicted",
             "spirit reservation efficiency",
             "onslaught",
             "unholy might",
@@ -1273,9 +1446,14 @@ fn accumulate_extra_line(
             "sand disks are vampiric",
             "maximum life as extra maximum energy shield",
         ],
-    ) || (slot_id != SLOT_BODY
-        && low.contains("grants skill:")
-        && !low.starts_with("grants skill: level ")))
+    ) || (matches!(slot_id, SLOT_FOCUS | SLOT_SHIELD)
+        && (low.contains("reduced critical damage bonus")
+            || low.contains("increased cooldown recovery rate")
+            || (low.contains("maximum number of summoned totems") && !low.contains("which cast"))
+            || low.contains("maximum block chance")))
+        || (slot_id != SLOT_BODY
+            && low.contains("grants skill:")
+            && !low.starts_with("grants skill: level ")))
         && !low.contains("decompose")
     {
         extra[26] = 1.0;
@@ -1290,7 +1468,7 @@ fn accumulate_extra_line(
     if contains_any(
         &low,
         &[
-            "corrupted blood",
+            "corrupted blood cannot be inflicted",
             "spirit reservation efficiency",
             "onslaught",
             "unholy might",
@@ -1337,7 +1515,7 @@ fn accumulate_extra_line(
         if contains_any(&low, SINGLE_ATTR_NEEDLES) {
             extra[11] += v;
         }
-        if is_spell_skills_line(&low) {
+        if is_spell_skills_line(&low) || low.contains("to level of all trap skills") {
             let mut lv = v;
             if matches!(slot_id, SLOT_WAND | SLOT_STAFF) && is_rune {
                 lv *= 0.5;
@@ -1562,24 +1740,88 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         if tok.side == 0 {
             match tok.fam {
                 FAM_FLAT_ES => parsed_es_flat += tok.val as i32,
-                FAM_PCT_ES | FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
-                    parsed_es_inc += tok.val as i32
+                FAM_PCT_ES => parsed_es_inc += tok.val as i32,
+                FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
+                    let ml = m.text.to_ascii_lowercase();
+                    let has_es = ml.contains("energy shield");
+                    let has_ev = ml.contains("evasion");
+                    let has_ar = ml.contains("armour");
+                    if !has_es && !has_ev && !has_ar {
+                        parsed_es_inc += tok.val as i32;
+                    } else {
+                        if has_es {
+                            parsed_es_inc += tok.val as i32;
+                        }
+                        if has_ev {
+                            parsed_ev_inc += tok.val as i32;
+                        }
+                        if has_ar {
+                            parsed_ar_inc += tok.val as i32;
+                        }
+                    }
                 }
                 FAM_HYB_ES_FLAT => {
-                    let obs_flat = m
-                        .text
-                        .split(" + ")
-                        .find(|s| {
-                            let sl = s.to_ascii_lowercase();
-                            sl.contains("to maximum energy shield") && !sl.contains("increased")
-                        })
-                        .map(extract_midpoint_int)
-                        .unwrap_or(0) as i32;
-                    let est_flat = hybrid_es_flat_from_pct(tok.val);
-                    parsed_es_inc += tok.val as i32;
-                    parsed_es_flat += obs_flat;
-                    // Keep observed flat ES exact while Expectimax adds/removes est_flat cleanly.
-                    extra_flat_es += obs_flat - est_flat;
+                    let ml = m.text.to_ascii_lowercase();
+                    let has_es = ml.contains("energy shield") || it.energy_shield > 0;
+                    let has_ev = ml.contains("evasion") || it.evasion > 0;
+                    let has_ar = ml.contains("armour") || it.armour > 0;
+                    if has_es {
+                        let obs_flat = m
+                            .text
+                            .split(" + ")
+                            .find(|s| {
+                                let sl = s.to_ascii_lowercase();
+                                sl.contains("to maximum energy shield") && !sl.contains("increased")
+                            })
+                            .map(extract_midpoint_int)
+                            .unwrap_or(0) as i32;
+                        let est_flat = if has_ev || has_ar {
+                            (((tok.val as u32) * 35 + 50) / 100) as i32
+                        } else {
+                            hybrid_es_flat_from_pct(tok.val)
+                        };
+                        parsed_es_inc += tok.val as i32;
+                        parsed_es_flat += obs_flat;
+                        extra_flat_es += obs_flat - est_flat;
+                    }
+                    if has_ev {
+                        let obs_flat = m
+                            .text
+                            .split(" + ")
+                            .find(|s| {
+                                let sl = s.to_ascii_lowercase();
+                                sl.contains("to evasion") && !sl.contains("increased")
+                            })
+                            .map(extract_midpoint_int)
+                            .unwrap_or(0) as i32;
+                        let est_flat = if has_es || has_ar {
+                            (((tok.val as u32) * 110 + 50) / 100) as i32
+                        } else {
+                            (((tok.val as u32) * 195 + 50) / 100) as i32
+                        };
+                        parsed_ev_inc += tok.val as i32;
+                        parsed_ev_flat += obs_flat;
+                        extra_flat_ev += obs_flat - est_flat;
+                    }
+                    if has_ar {
+                        let obs_flat = m
+                            .text
+                            .split(" + ")
+                            .find(|s| {
+                                let sl = s.to_ascii_lowercase();
+                                sl.contains("to armour") && !sl.contains("increased")
+                            })
+                            .map(extract_midpoint_int)
+                            .unwrap_or(0) as i32;
+                        let est_flat = if has_es || has_ev {
+                            (((tok.val as u32) * 115 + 50) / 100) as i32
+                        } else {
+                            (((tok.val as u32) * 210 + 50) / 100) as i32
+                        };
+                        parsed_ar_inc += tok.val as i32;
+                        parsed_ar_flat += obs_flat;
+                        extra_flat_ar += obs_flat - est_flat;
+                    }
                 }
                 FAM_FLAT_EV => parsed_ev_flat += tok.val as i32,
                 FAM_PCT_EV => parsed_ev_inc += tok.val as i32,
@@ -1686,11 +1928,11 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                                 let sv = extract_midpoint_int(sub) as i32;
                                 extra_flat_es += sv;
                                 parsed_es_flat += sv;
-                            } else if sl.contains("to evasion") {
+                            } else if sl.contains("to evasion") && tok.fam != FAM_HYB_ES_FLAT {
                                 let sv = extract_midpoint_int(sub) as i32;
                                 extra_flat_ev += sv;
                                 parsed_ev_flat += sv;
-                            } else if sl.contains("to armour") {
+                            } else if sl.contains("to armour") && tok.fam != FAM_HYB_ES_FLAT {
                                 let sv = extract_midpoint_int(sub) as i32;
                                 extra_flat_ar += sv;
                                 parsed_ar_flat += sv;

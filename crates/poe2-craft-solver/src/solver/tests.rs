@@ -1731,7 +1731,7 @@ fn test_wave2_ilvl_hard_gates_and_bones() {
         ..ModPools::default()
     };
     let mut pbuf = Vec::new();
-    pools.unveil_outcomes_with_opts(0, 0, &boots_i82_meta(), false, 40, None, &mut pbuf);
+    pools.unveil_outcomes_with_opts(0, 0, &[], &boots_i82_meta(), false, 40, None, &mut pbuf);
     assert!(
         pbuf.iter().all(|&(_, tok)| mod_ilvl(tok) >= 40),
         "Ancient Rib unveil must only roll p40 (min_ilvl=40) tiers!"
@@ -1872,8 +1872,15 @@ fn test_wave2_abyssal_lord_omens_and_bloodvials_and_core_rules() {
 
     // 2. Bloodvial slot accuracy (PoE2 1.0.1):
     //    Eldra = Armour + Focus/Shield/Buckler (ilvl >= 65, NOT Belt/Ring/Amulet/Weapon/Quiver);
-    //    Komaki NOT Quiver/Sceptre; Amulet supports BOTH Rithva (!grade_perfect) AND Sevira (grade_perfect = true).
-    for &no_bm_slot in &[SLOT_QUIVER, SLOT_SCEPTRE, SLOT_JEWEL] {
+    //    Komaki = Weapons incl. Sceptre (1.0.1 Reforging fix) excl. Quiver/Crossbow/Quarterstaff/Spear/Talisman/Axe/Claw/Flail/Trap;
+    //    Amulet supports BOTH Rithva (!grade_perfect) AND Sevira (grade_perfect = true).
+    for &no_bm_slot in &[
+        SLOT_QUIVER,
+        SLOT_JEWEL,
+        SLOT_CROSSBOW,
+        SLOT_QUARTERSTAFF,
+        SLOT_SPEAR,
+    ] {
         let meta = ItemMeta { slot_id: no_bm_slot, ilvl: 82, ..boots_i82_meta() };
         legal_actions(&base_rare, &meta, &pr, &mut acts);
         assert!(
@@ -1881,6 +1888,12 @@ fn test_wave2_abyssal_lord_omens_and_bloodvials_and_core_rules() {
             "Bloodvials must be blocked on slot_id={no_bm_slot}"
         );
     }
+    let sc_meta82 = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..boots_i82_meta() };
+    legal_actions(&base_rare, &sc_meta82, &pr, &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_ELDRA && !a.grade_perfect),
+        "PoE2 1.0.1 unlocked Bloodvial of Komaki on Sceptre at ilvl 65+"
+    );
     for &offhand_eldra_slot in &[SLOT_FOCUS, SLOT_SHIELD] {
         let meta64 = ItemMeta { slot_id: offhand_eldra_slot, ilvl: 64, ..boots_i82_meta() };
         legal_actions(&base_rare, &meta64, &pr, &mut acts);
@@ -2876,12 +2889,22 @@ Adds 44(34-51) to 75(58-86) Physical Damage\n\
     assert_eq!(ns.eff_crafted_mod_cap(&meta), 2);
     assert_eq!(ns.eff_astrids_rune_sockets(&meta), 1);
 
-    // Unsocketed Q20 sword (`weapon_rune_phys_inc == 0`) must clamp at 0% (never -18% phys!)
+    // Unsocketed Q20 2S sword (`filled_rune_sockets = 0 < sockets = 2`) projects 2 -> 1 Iron Runes,
+    // properly pricing in the 1-socket Iron Rune DPS penalty (`dps_unsock_after < dps_unsock_before`)!
     let (dps_unsock_before, _, _) = projected_defences(&st, &meta, false);
     let (dps_unsock_after, _, _) = projected_defences(&ns, &meta, false);
+    assert!(
+        dps_unsock_after < dps_unsock_before,
+        "Unsocketed Q20 2S sword with Astrid socketed must incur lost Iron Rune DPS penalty ({dps_unsock_after} < {dps_unsock_before})"
+    );
+    // While a Q20 sword whose sockets are already filled by non-Iron runes clamps at 0% (never -18% phys!)
+    let mut meta_non_iron_full = meta;
+    meta_non_iron_full.filled_rune_sockets = meta.sockets;
+    let (dps_non_iron_before, _, _) = projected_defences(&st, &meta_non_iron_full, false);
+    let (dps_non_iron_after, _, _) = projected_defences(&ns, &meta_non_iron_full, false);
     assert_eq!(
-        dps_unsock_after, dps_unsock_before,
-        "Unsocketed Q20 sword must clamp rune phys inc at 0 (never -18%)"
+        dps_non_iron_after, dps_non_iron_before,
+        "Fully non-Iron-socketed Q20 sword must clamp rune phys inc at 0 (never -18%)"
     );
     // Socketed 2x Iron Rune sword (`weapon_rune_phys_inc == 36`) prices in the 1-socket penalty (36% -> 18%)!
     let mut meta_iron = meta;
@@ -3130,5 +3153,192 @@ fn wave_g2_fix2_eval_feature_hash_avoids_all_three_silent_collisions() {
     assert_ne!(
         h_dec1, h_dec2,
         "1.25 vs 1.75 feature values must NOT collide under (val * 100.0).round() quantization"
+    );
+}
+
+#[test]
+fn p0_2_expectimax_charges_amulet_34x_breach_catalyst_cost() {
+    struct AmuletBreachValuator;
+    impl LeafValuator for AmuletBreachValuator {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let has_spell3 = (0..(st.len as usize))
+                .any(|i| mod_fam(st.mods[i]) == FAM_SPELL_LVL && mod_val(st.mods[i]) >= 3);
+            if has_spell3 && st.has_crafted_chase() {
+                (20.0, 20.0)
+            } else if has_spell3 {
+                (10.0, 10.0)
+            } else {
+                (0.0, 0.0)
+            }
+        }
+    }
+
+    let mut pr = SolverPrices::test_fixture();
+    pr.cpd = 25.0;
+    pr.prices_chaos.insert("essence of the breach".into(), 25.0); // 1.0d
+    pr.prices_chaos.insert("sibilant catalyst".into(), 100.0); // 4.0d each -> 34x = 136.0d!
+
+    let mut pools = ModPools::default();
+    pools.caps.initialized = true;
+    pools.caps.essences.push(EssenceEntry {
+        name: "Essence of the Breach".into(),
+        side: 0,
+        fam: FAM_CRAFTED_CHASE,
+        tier: 1,
+        ilvl: 1,
+        val: 20,
+        is_greater: false,
+        is_perfect: true,
+        is_alloy: false,
+        mod_text: "+20% to Maximum Quality".into(),
+    });
+    let meta = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        actual_quality: 0,
+        ..ItemMeta::default()
+    };
+    let root = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 30, 0, 0),
+        pack_mod(0, FAM_DEAD_P, 6, 20, 0, 0),
+        pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0),
+    ]);
+    let out = run_expectimax_with_valuator(root, meta, &pr, &pools, &AmuletBreachValuator, 2);
+    // Gross uplift is +10d (10d -> 20d), Breach costs 1.0d, but 34x Sibilant Catalyst costs 136.0d ->
+    // net EV MUST be strictly negative (STOP wins!), proving Expectimax charges Amulet 34x Catalyst cost!
+    assert_eq!(
+        out.ranked_lines[0].kind, "STOP",
+        "Amulet Breach with 136d Sibilant finishing cost must lose to STOP, got: {:?}",
+        out.ranked_lines[0]
+    );
+    if let Some(breach_line) = out
+        .ranked_lines
+        .iter()
+        .find(|l| l.action.contains("Essence of the Breach"))
+    {
+        assert!(
+            breach_line.ev_d < 1.0,
+            "Breach EV must deduct 34x Sibilant Catalyst cost (net ~ -1.0d), got {}",
+            breach_line.ev_d
+        );
+    }
+}
+
+#[test]
+fn p0_3_double_phys_weapon_double_spirit_sceptre_and_hybrid_armour_pools() {
+    let json = r#"{
+        "Bow": {
+            "prefix": [
+                {"family": "LocalPhysicalDamagePercent", "tiers": [{"ilvl": 78, "weight": 1000, "weight_known": true, "str": "(170—179)% increased Physical Damage", "name": "Merciless"}]},
+                {"family": "LocalIncreasedPhysicalDamagePercentAndAccuracyRating", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(75—79)% increased Physical Damage+(175—200) to Accuracy Rating", "name": "Dictator's"}]}
+            ],
+            "suffix": []
+        },
+        "Sceptre": {
+            "prefix": [
+                {"family": "LocalIncreasedSpiritPercent", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(61—65)% increased Spirit", "name": "Spiritual"}]},
+                {"family": "LocalIncreasedSpiritAndMana", "tiers": [{"ilvl": 72, "weight": 1000, "weight_known": true, "str": "(35—38)% increased Spirit+(42—45) to maximum Mana", "name": "Aetherial"}]}
+            ],
+            "suffix": []
+        },
+        "Body Armour (DEX/INT)": {
+            "prefix": [
+                {"family": "DefencesPercent", "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "(101—110)% increased Evasion and Energy Shield", "name": "Incorporeal"}]},
+                {"family": "BaseLocalDefencesAndLife", "tiers": [{"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Evasion and Energy Shield+(42—49) to maximum Life", "name": "Acrobat's"}]},
+                {"family": "BaseLocalDefencesAndDefencePercent", "tiers": [{"ilvl": 78, "weight": 1000, "weight_known": true, "str": "+(40—50) to Evasion Rating+(13—15) to maximum Energy Shield(39—42)% increased Evasion and Energy Shield", "name": "Stalker's"}]}
+            ],
+            "suffix": []
+        }
+    }"#;
+    let db = crate::poe2db::Poe2Db::load_from_str(json).expect("load p0_3 db");
+
+    // 1. Bow with Merciless (`LocalPhysicalDamagePercent`) blocks Merciless via group_id while keeping Dictator's open!
+    let (bow_pools, _) = db.build_mod_pools("Bow", 82);
+    let merc_tok = pack_mod(0, FAM_PHYS_PCT, 1, 78, 175, 0);
+    let mut bow_meta = ItemMeta { slot_id: SLOT_BOW, ilvl: 82, ..ItemMeta::default() };
+    bow_meta.root_mod_fam_hashes[0] = (merc_tok, fnv1a_lower_hash("LocalPhysicalDamagePercent"));
+    let st_bow = CraftState::from_slice(&[merc_tok]);
+    let (bg, bgn) = bow_pools.blocked_group_ids(&st_bow, &bow_meta, 0);
+    let mut out = Vec::new();
+    bow_pools.prefix_outcomes_with_groups(0, st_bow.prefix_blocked_mask_for(SLOT_BOW), &bg[..bgn], false, &mut out);
+    assert_eq!(out.len(), 1, "Hybrid %Phys+Acc twin must remain rollable alongside %Phys");
+    assert_eq!(mod_val(out[0].1), 77, "Remaining rollable prefix must be Dictator's (77%), not Merciless (175%)");
+
+    // 2. Sceptre with LocalIncreasedSpiritPercent blocks pure Spirit while keeping Spirit+Mana twin open!
+    let (sc_pools, _) = db.build_mod_pools("Sceptre", 82);
+    let sp_tok = pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 76, 0);
+    let mut sc_meta = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..ItemMeta::default() };
+    sc_meta.root_mod_fam_hashes[0] = (sp_tok, fnv1a_lower_hash("LocalIncreasedSpiritPercent"));
+    let st_sc = CraftState::from_slice(&[sp_tok]);
+    let (sbg, sbgn) = sc_pools.blocked_group_ids(&st_sc, &sc_meta, 0);
+    sc_pools.prefix_outcomes_with_groups(0, st_sc.prefix_blocked_mask_for(SLOT_SCEPTRE), &sbg[..sbgn], false, &mut out);
+    assert_eq!(out.len(), 1, "Hybrid Spirit+Mana twin must remain rollable alongside %Spirit on Sceptre");
+    assert!(mod_val(out[0].1) < 55, "Remaining rollable Sceptre prefix must be Spirit+Mana hybrid (~44), got {}", mod_val(out[0].1));
+
+    // 3. Hybrid Armour (DEX/INT): DefencesPercent (FAM_PCT_EV_ES), BaseLocalDefencesAndLife (FAM_HYB_LIFE),
+    //    and BaseLocalDefencesAndDefencePercent (FAM_HYB_ES_FLAT) have 3 distinct families!
+    let (hyb_pools, _) = db.build_mod_pools("Body Armour (DEX/INT)", 82);
+    let fams: std::collections::HashSet<u8> = hyb_pools.p0.iter().map(|e| mod_fam(e.mod_u64)).collect();
+    assert!(fams.contains(&FAM_PCT_EV_ES) && fams.contains(&FAM_HYB_LIFE) && fams.contains(&FAM_HYB_ES_FLAT));
+}
+
+#[test]
+fn p1_1_unveil_echo_exact_optimal_stopping_and_blocked_group_ids() {
+    let mut pools = ModPools::default();
+    let t_hi = pack_mod(0, FAM_FLAT_ES, 1, 75, 70, 0);
+    let t_mid = pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0);
+    let t_lo1 = pack_mod(0, FAM_GOOD_MANA, 3, 50, 60, 0);
+    let t_lo2 = pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0);
+    // 4 equal-weight distinct groups (M=4 <= 10 exact without-replacement C(4,3)=4 triples):
+    // Choosing best of 3 out of {hi(10), mid(6), lo1(1), lo2(0)}:
+    //   {hi, mid, lo1} -> hi (p=0.25)
+    //   {hi, mid, lo2} -> hi (p=0.25)
+    //   {hi, lo1, lo2} -> hi (p=0.25)
+    //   {mid, lo1, lo2} -> mid (p=0.25)
+    // Wait: make M=5 with 3 low groups so D_3 has 3 distinct outcomes:
+    //   hi(10): 3/5 = 0.60, mid(4): C(3,2)/C(5,3)=3/10 = 0.30, lo(0): C(3,3)/C(5,3)=1/10 = 0.10
+    //   E[D_3] = 0.6*10 + 0.3*4 + 0.1*0 = 7.2
+    //   1-reroll optimal stopping E[max(V1, E[V2])]:
+    //     keep hi(10) (p=0.60), reroll mid(4) & lo(0) (p_reroll = 0.40) ->
+    //     E[echo_opt] = 0.60*10 + 0.40*7.2 = 8.88
+    //   (Contrast broken max(V1, V2): 0.84*10 + 0.15*4 + 0.01*0 = 9.00 > 8.88!)
+    let t_lo3 = pack_mod(0, FAM_DEAD_P, 5, 30, 0, 0);
+    pools.p0 = vec![
+        PoolEntry { weight: 100.0, mod_u64: t_hi, catalyst_mask: 0, group_id: 1 },
+        PoolEntry { weight: 100.0, mod_u64: t_mid, catalyst_mask: 0, group_id: 2 },
+        PoolEntry { weight: 100.0, mod_u64: t_lo1, catalyst_mask: 0, group_id: 3 },
+        PoolEntry { weight: 100.0, mod_u64: t_lo2, catalyst_mask: 0, group_id: 4 },
+        PoolEntry { weight: 100.0, mod_u64: t_lo3, catalyst_mask: 0, group_id: 5 },
+    ];
+    let meta = boots_i82_meta();
+    let scorer = |tok: u64| -> f64 {
+        match mod_fam(tok) {
+            FAM_FLAT_ES => 10.0,
+            FAM_PCT_ES => 4.0,
+            _ => 0.0,
+        }
+    };
+    let mut d3 = Vec::new();
+    pools.unveil_outcomes_with_scorer(0, 0, &[], &meta, false, 0, None, scorer, &mut d3);
+    let ev_d3: f64 = d3.iter().map(|&(p, t)| p * scorer(t)).sum();
+    assert!((ev_d3 - 7.2).abs() < 1e-6, "Expected E[D_3] = 7.2, got {ev_d3}");
+
+    let mut echo_outs = Vec::new();
+    pools.unveil_outcomes_with_scorer(0, 0, &[], &meta, true, 0, None, scorer, &mut echo_outs);
+    let sum_p: f64 = echo_outs.iter().map(|&(p, _)| p).sum();
+    let ev_echo: f64 = echo_outs.iter().map(|&(p, t)| p * scorer(t)).sum();
+    assert!((sum_p - 1.0).abs() < 1e-6, "Echo probabilities must sum to 1.0, got {sum_p}");
+    assert!(
+        (ev_echo - 8.88).abs() < 1e-6,
+        "Echo must equal exact 1-reroll optimal stopping E[max(V1, E[V2])] = 8.88 (NOT max(V1,V2)=9.00), got {ev_echo}"
+    );
+
+    // Passing `blocked_groups: &[1]` MUST exclude group_id=1 (t_hi) from unveil!
+    let mut blk_outs = Vec::new();
+    pools.unveil_outcomes_with_scorer(0, 0, &[1], &meta, false, 0, None, scorer, &mut blk_outs);
+    assert!(
+        blk_outs.iter().all(|&(_, t)| mod_fam(t) != FAM_FLAT_ES),
+        "blocked_groups &[1] must exclude group_id=1 from unveil outcomes: {blk_outs:?}"
     );
 }

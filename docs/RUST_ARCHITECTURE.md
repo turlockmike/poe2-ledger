@@ -101,10 +101,12 @@ poe2-merchant/src/
     ├── types.rs           Schema-versioned surface structs, listing age decay, and slot aliases
     ├── slot_eval/
     │   ├── mod.rs         LiveSurfaceValuator core, robust weighted quantiles, LeafValuator impl
-    │   ├── build.rs       Stratum index construction from parsed Trade2 SurfaceListings
-    │   ├── extract.rs     Fast CraftState -> ExtractedStateStats projection for < 5 us leaf lookups
+    │   ├── spec.rs        Exhaustive SurfaceSlot enum (21 profiles) & central SurfaceSlotSpec table (zero _ => fallbacks)
+    │   ├── empirical.rs   Zero-alloc 16D empirical multi-feature Ridge/kNN model & LOOCV benchmark harness
+    │   ├── build.rs       Stratum index & empirical model construction from parsed Trade2 SurfaceListings
+    │   ├── extract.rs     Fast CraftState -> ExtractedStateStats projection for < 5 us leaf lookups (no skill_cap clamp)
     │   ├── armour.rs      Armour & offhand evaluators (Boots, Gloves INT/STR/Hybrids, Helmet, Body, Focus)
-    │   ├── jewellery.rs   Jewellery & jewel evaluators (Amulet, Ring, Belt, Sapphire Jewel)
+    │   ├── jewellery.rs   Jewellery & jewel evaluators (Amulet, Ring, Belt, Sapphire/Ruby/Emerald Jewels)
     │   ├── weapons.rs     Weapon & quiver evaluators (Two-Hand Sword, Crossbow, Sceptre, Wand, Qstaff, Bow, Quiver)
     │   └── debug.rs       Diagnostic breakdown & stratum inspection helpers
     └── tests/

@@ -108,7 +108,7 @@ fn roll_one_mod_raw_into(
     }
     match side {
         SideFilter::Prefix => {
-            let blk = base.prefix_blocked_mask();
+            let blk = base.prefix_blocked_mask_for(meta.slot_id);
             let (bg, bgn) = pools.blocked_group_ids(base, meta, 0);
             if catalyst_bit != 0 {
                 pools.prefix_outcomes_catalysed_with_groups(min_ilvl, blk, &bg[..bgn], catalyst_bit, pbuf);
@@ -135,7 +135,7 @@ fn roll_one_mod_raw_into(
             let (op, os) = base.open_ps_for(meta);
             let p_open = op > 0;
             let s_open = os > 0;
-            let blk = base.prefix_blocked_mask();
+            let blk = base.prefix_blocked_mask_for(meta.slot_id);
             let sblk = base.suffix_blocked_mask();
             let (pbg, pbgn) = pools.blocked_group_ids(base, meta, 0);
             let (sbg, sbgn) = pools.blocked_group_ids(base, meta, 1);
@@ -395,7 +395,14 @@ pub fn apply_orb_op(
             // (`{ Fractured Crafted Prefix Modifier "Breachlord's" }`), making the item a
             // `Fractured Item` so NO Forgemark / Hide / Bloodvial / Fracturing Orb can be used
             // afterwards, and protecting `+20% Max Quality` from Annul/Chaos/Whittling!
-            let flg = if ess.name.eq_ignore_ascii_case("Essence of the Breach") {
+            let is_breach = ess.name.eq_ignore_ascii_case("Essence of the Breach");
+            if is_breach
+                && (meta.fractured_item
+                    || (st.flags_union() & (FLG_FRAC | FLG_FM_VEILED)) != 0)
+            {
+                return;
+            }
+            let flg = if is_breach {
                 FLG_CRAFTED | FLG_FRAC
             } else {
                 FLG_CRAFTED
@@ -432,7 +439,7 @@ pub fn apply_orb_op(
         OrbOp::SocketAstrid => {
             if !meta.corrupted
                 && st.is_rare()
-                && meta.sockets >= 1
+                && meta.sockets >= 2
                 && st.eff_astrids_rune_sockets(meta) == 0
                 && st.eff_crafted_mod_cap(meta) == 1
             {
@@ -584,11 +591,12 @@ pub fn apply_orb_op(
                 _ => (0u8, None),
             };
             let blk = if side == 0 {
-                base.prefix_blocked_mask()
+                base.prefix_blocked_mask_for(meta.slot_id)
             } else {
                 base.suffix_blocked_mask()
             };
-            pools.unveil_outcomes_with_opts(side, blk, meta, echo, min_ilvl, lord_idx, pbuf);
+            let (bg, bgn) = pools.blocked_group_ids(&base, meta, side);
+            pools.unveil_outcomes_with_opts(side, blk, &bg[..bgn], meta, echo, min_ilvl, lord_idx, pbuf);
             for &(pr, tok) in pbuf.iter() {
                 add_trans(out, pr, base.with_added(tok));
             }
@@ -663,11 +671,12 @@ pub fn apply_orb_op(
             }
             let base = st.with_removed(target_idx as usize);
             let blk = if side == 0 {
-                base.prefix_blocked_mask()
+                base.prefix_blocked_mask_for(meta.slot_id)
             } else {
                 base.suffix_blocked_mask()
             };
-            pools.unveil_outcomes_with_opts(side, blk, meta, false, min_ilvl, lord_idx, pbuf);
+            let (bg, bgn) = pools.blocked_group_ids(&base, meta, side);
+            pools.unveil_outcomes_with_opts(side, blk, &bg[..bgn], meta, false, min_ilvl, lord_idx, pbuf);
             for &(pr, tok) in pbuf.iter() {
                 add_trans(out, pr, base.with_added(tok));
             }
@@ -726,7 +735,7 @@ fn apply_alchemy(
         for _ in 0..np {
             nxt.clear();
             for &(p0, s0) in &cur {
-                pools.prefix_outcomes(0, s0.prefix_blocked_mask(), false, pbuf);
+                pools.prefix_outcomes(0, s0.prefix_blocked_mask_for(meta.slot_id), false, pbuf);
                 for &(dp, tok) in pbuf.iter() {
                     add_trans(&mut nxt, p0 * dp, s0.with_added(tok));
                 }
@@ -810,7 +819,7 @@ fn apply_forgemark_reveal(
                 pools.suffix_outcomes_with_groups(mi, base.suffix_blocked_mask(), &sbg[..sbgn], true, pbuf);
             } else {
                 let (pbg, pbgn) = pools.blocked_group_ids(&base, meta, 0);
-                pools.prefix_outcomes_with_groups(mi, base.prefix_blocked_mask(), &pbg[..pbgn], true, pbuf);
+                pools.prefix_outcomes_with_groups(mi, base.prefix_blocked_mask_for(meta.slot_id), &pbg[..pbgn], true, pbuf);
             }
             for &(dp, tok) in pbuf.iter() {
                 add_trans(out, dp, base.with_added(tok));
@@ -857,7 +866,7 @@ fn apply_forgemark_reveal(
                     pools.suffix_outcomes_with_groups(mi, s0.suffix_blocked_mask(), &sbg[..sbgn], true, pbuf);
                 } else {
                     let (pbg, pbgn) = pools.blocked_group_ids(&s0, meta, 0);
-                    pools.prefix_outcomes_with_groups(mi, s0.prefix_blocked_mask(), &pbg[..pbgn], true, pbuf);
+                    pools.prefix_outcomes_with_groups(mi, s0.prefix_blocked_mask_for(meta.slot_id), &pbg[..pbgn], true, pbuf);
                 }
                 for &(dp, tok) in pbuf.iter() {
                     add_trans(&mut nxt, p0 * dp, s0.with_added(tok));

@@ -171,6 +171,8 @@ pub struct WarmSurfaceReport {
     pub league: String,
     pub slot_key: String,
     pub fetched_at_utc: String,
+    pub complete: bool,
+    pub missing_tags_count: usize,
     pub total_listings: usize,
     pub clean_base_floor_div: f64,
     pub horror_discount_ratio: f64,
@@ -459,6 +461,8 @@ pub fn run_warm_surface(
         league: surface.league.clone(),
         slot_key: surface.slot_key.clone(),
         fetched_at_utc: surface.fetched_at_utc.clone(),
+        complete: surface.complete,
+        missing_tags_count: surface.missing_tags_count,
         total_listings: surface.listings.len(),
         clean_base_floor_div: (valuator.clean_base_floor_div() * 100.0).round() * 0.01,
         horror_discount_ratio: (valuator.horror_discount_ratio() * 1000.0).round() * 0.001,
@@ -473,6 +477,11 @@ pub fn run_warm_surface(
     }
 
     let mut out = String::new();
+    let status_lbl = if report.complete {
+        "COMPLETE (0 missing tags)".to_string()
+    } else {
+        format!("PARTIAL ({} missing tag(s))", report.missing_tags_count)
+    };
     let _ = writeln!(
         out,
         "=== Warm Live Trade2 Surface: {} ({}) [{:.0}ms] ===",
@@ -480,7 +489,8 @@ pub fn run_warm_surface(
     );
     let _ = writeln!(
         out,
-        "Listings: {} unique | Base Floor: {:.2}d | NO-Horror/Horror Ratio: {:.2}x | Fetched: {}",
+        "Status:   {} | Listings: {} unique | Base Floor: {:.2}d | NO-Horror/Horror Ratio: {:.2}x | Fetched: {}",
+        status_lbl,
         report.total_listings,
         report.clean_base_floor_div,
         report.horror_discount_ratio,
@@ -2855,5 +2865,25 @@ Fractured Item";
             );
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn warm_surface_report_serializes_completeness_fields() {
+        let rep = WarmSurfaceReport {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            fetched_at_utc: "2026-12-24T00:00:00Z".into(),
+            complete: false,
+            missing_tags_count: 3,
+            total_listings: 45,
+            clean_base_floor_div: 0.5,
+            horror_discount_ratio: 0.72,
+            strata: Vec::new(),
+            path: "live_surface_boots_int.json".into(),
+            elapsed_ms: 120.5,
+        };
+        let v: serde_json::Value = serde_json::to_value(&rep).unwrap();
+        assert_eq!(v["complete"], false);
+        assert_eq!(v["missing_tags_count"], 3);
     }
 }

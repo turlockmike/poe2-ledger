@@ -326,3 +326,183 @@ fn behemoth_grip_3_fractured_suffixes_blocks_horror_and_suppresses_bogus_warning
         "3/3 fractured prefixes must emit explicit fractured-prefix warning, got: {warns_p:?}"
     );
 }
+
+#[test]
+fn p0_4_focus_and_shield_eldra_bloodmark_parse_vs_sim_parity_and_buckler_filter() {
+    let mut extra = HashMap::new();
+    for (slot_key, text) in [
+        ("Focus", "Hits against you have 85% reduced Critical Damage Bonus"),
+        ("Focus", "25% increased Cooldown Recovery Rate"),
+        ("Focus", "+1 to maximum number of Summoned Totems"),
+        ("Tower Shield", "+4% to maximum Block chance"),
+        ("Tower Shield", "Hits against you have 90% reduced Critical Damage Bonus"),
+        ("Buckler", "28% increased Cooldown Recovery Rate"),
+        ("Buckler", "+1 to maximum number of Summoned Totems"),
+    ] {
+        let pm = ParsedMod {
+            side: "suffix".into(),
+            text: text.into(),
+            tier: 1,
+            ilvl: 65,
+            fractured: true,
+            ..Default::default()
+        };
+        let tok = parsed_mod_to_token(&pm, slot_key, &mut extra);
+        assert_eq!(
+            tok.fam, FAM_ELDRA_S,
+            "Eldra mod `{text}` on `{slot_key}` must parse to FAM_ELDRA_S"
+        );
+    }
+
+    // Focus Desecrated Prefix "+1 to maximum number of Summoned Totems which cast Spells" must NOT spoof Eldra_S
+    let desec_totem = ParsedMod {
+        side: "prefix".into(),
+        text: "+1 to maximum number of Summoned Totems which cast Spells".into(),
+        tier: 1,
+        ilvl: 65,
+        desecrated: true,
+        ..Default::default()
+    };
+    let tok_desec = parsed_mod_to_token(&desec_totem, "Focus", &mut extra);
+    assert_ne!(
+        tok_desec.fam, FAM_ELDRA_S,
+        "Desecrated Spell Totem prefix must NOT spoof Bloodvial of Eldra FAM_ELDRA_S"
+    );
+
+    // Buckler filters out Komaki (`conquerors_karui_mod`) and keeps only Eldra (`conquerors_ezomyte_mod`)
+    let json = r#"{
+        "Buckler": {
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "Impale", "tags": ["conquerors_karui_mod"], "str": "(25—40)% Surpassing chance to extract an additional Impale"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "AdditionalTotems", "tags": ["conquerors_ezomyte_mod"], "str": "+1 to maximum number of Summoned Totems"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "CooldownRecovery", "tags": ["conquerors_ezomyte_mod"], "str": "(20—30)% increased Cooldown Recovery Rate"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "MaximumBlockChance", "tags": ["conquerors_ezomyte_mod"], "str": "+(2—4)% to maximum Block chance"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "EnemyCriticalMultiplier", "tags": ["conquerors_ezomyte_mod"], "str": "Hits against you have (75—100)% reduced Critical Damage Bonus"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "Freeze", "tags": ["conquerors_karui_mod"], "str": "Freeze you inflict can be Consumed +1 times before being removed"}
+            ]
+        }
+    }"#;
+    let db = crate::poe2db::Poe2Db::load_from_str(json).expect("load buckler db");
+    let caps = db.build_slot_capabilities("Buckler");
+    assert_eq!(caps.bloodmark_count, 4, "Buckler must retain only the 4 conquerors_ezomyte_mod Eldra entries");
+    assert!(
+        caps.bloodmark_outcomes.iter().all(|&(_, t)| mod_fam(t) == FAM_ELDRA_S),
+        "All 4 Buckler Eldra entries must map to FAM_ELDRA_S (parse-vs-sim parity)"
+    );
+}
+
+#[test]
+fn p0_6_and_p1_2_p1_6_corrupted_blood_on_hit_alloys_puppet_master_base_classes_and_minion_tag() {
+    let mut extra = HashMap::new();
+
+    // P0-6.1: Bloodbound Essence & Essence of the Sanguar must NOT spoof Corrupted Blood Immunity (FAM_DESEC_CB)
+    for (sk, text) in [
+        ("Bow", "Critical Hits with this weapon inflicts Corrupted Blood onHit equal to 25% of Damage Dealt"),
+        ("Wand", "Empowered Spells inflict Corrupted Blood onHit equal to 25% of Damage Dealt"),
+    ] {
+        let pm = ParsedMod { side: "suffix".into(), text: text.into(), tier: 1, ilvl: 1, crafted: true, ..Default::default() };
+        let tok = parsed_mod_to_token(&pm, sk, &mut extra);
+        assert_ne!(tok.fam, FAM_DESEC_CB, "`{text}` must NEVER spoof Corrupted Blood Immunity");
+    }
+    let cb_imm = ParsedMod {
+        side: "suffix".into(),
+        text: "Corrupted Blood cannot be inflicted on you".into(),
+        tier: 1,
+        ilvl: 65,
+        desecrated: true,
+        ..Default::default()
+    };
+    assert_eq!(parsed_mod_to_token(&cb_imm, "Boots (INT)", &mut extra).fam, FAM_DESEC_CB);
+
+    // P0-6.2: Attack weapon Sovereign Alloy (`FAM_HORROR`, 25%) scales weapon Iron Runes in projected_defences
+    let meta_wep = ItemMeta {
+        slot_id: SLOT_BOW,
+        ilvl: 82,
+        sockets: 2,
+        actual_quality: 20,
+        quality: 20,
+        base_aps: 1.4,
+        base_phys_avg_dmg: 200.0,
+        filled_rune_sockets: 0,
+        ..ItemMeta::default()
+    };
+    let st_plain = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0)]);
+    let st_sov = st_plain.with_added(pack_mod(1, FAM_HORROR, 1, 65, 25, FLG_CRAFTED));
+    let (dps_plain, _, _) = projected_defences(&st_plain, &meta_wep, false);
+    let (dps_sov, _, _) = projected_defences(&st_sov, &meta_wep, false);
+    assert!(
+        dps_sov > dps_plain,
+        "Sovereign Alloy (25% Augment Effect) must increase projected weapon Iron Rune DPS ({dps_sov} > {dps_plain})"
+    );
+
+    // P0-6.3: Trap skills, suffix Spirit, multi-line Alloys (extract_number_before), Sceptre Puppet Master / Komaki
+    assert_eq!(
+        classify_universal_mod(1, "+5 to level of all trap skills", "IncreaseSocketedGemLevel", 1, 5, "Buckler"),
+        ("SpellSkills", 5)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "+(10—15) to spirit", "BaseSpirit", 1, 13, "Boots (DEX)"),
+        ("Good_Spirit", 13)
+    );
+    assert_eq!(
+        classify_universal_mod(0, "+(327—427) to accuracy rating(5—8)% increased critical hit chance", "CelestialAlloy", 1, 377, "Bow"),
+        ("CritChance", 7)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "(15—20)% increased physical damage+(7—10) to all attributes", "TranscendentAlloy", 1, 18, "Bow"),
+        ("PhysPct", 18)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "gain (7—11)% of elemental damage as extra cold damage(26—31)% increased cast speed", "TranscendentAlloy", 1, 9, "Focus"),
+        ("CastSpeed", 29)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "(20—30)% increased effect of puppet master", "PuppeteerEffect", 1, 25, "Sceptre"),
+        ("BowProjDmg", 25)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "+(3—4) maximum stacks of puppet master", "MaximumPuppeteerStacks", 1, 4, "Sceptre"),
+        ("BowProjDmg", 40)
+    );
+    assert_eq!(
+        classify_universal_mod(1, "allies in your presence regenerate 3 rage per second if you have gained rage recently", "RageOnHit", 1, 3, "Sceptre"),
+        ("BowProjDmg", 36)
+    );
+
+    // P1-2: base_items::item_class_for_meta handles Talisman, Claw, Flail
+    for (sk, expected_ic) in [
+        ("Talisman", "Talismans"),
+        ("Claw", "Claws"),
+        ("Flail", "Flails"),
+    ] {
+        let m = ItemMeta {
+            slot_id: slot_key_to_id(sk),
+            slot_key_idx: slot_key_to_canonical_idx(sk),
+            ..ItemMeta::default()
+        };
+        assert_eq!(crate::base_items::item_class_for_meta(&m), Some(expected_ic));
+    }
+
+    // P1-6: poe2db synthesizes CAT_TAG_MINION on Ring/Amulet mods whose text contains "minion"
+    let amu_json = r#"{
+        "Amulet": {
+            "prefix": [],
+            "suffix": [
+                {
+                    "family": "IncreaseSocketedGemLevel",
+                    "tags": ["caster", "gem"],
+                    "tiers": [
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Shepherd"},
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Sorcerer"}
+                    ]
+                }
+            ]
+        }
+    }"#;
+    let amu_db = crate::poe2db::Poe2Db::load_from_str(amu_json).expect("load amu minion tag db");
+    let (amu_pools, _) = amu_db.build_mod_pools("Amulet", 82);
+    let min_e = amu_pools.s0.iter().find(|e| mod_fam(e.mod_u64) == FAM_MINION).expect("minion suffix entry");
+    let spl_e = amu_pools.s0.iter().find(|e| mod_fam(e.mod_u64) == FAM_SPELL_LVL).expect("spell suffix entry");
+    assert_ne!(min_e.catalyst_mask & crate::solver::CAT_TAG_MINION, 0, "+3 Minion must get synthesized CAT_TAG_MINION");
+    assert_eq!(spl_e.catalyst_mask & crate::solver::CAT_TAG_MINION, 0, "+3 Spell must NOT get CAT_TAG_MINION");
+}

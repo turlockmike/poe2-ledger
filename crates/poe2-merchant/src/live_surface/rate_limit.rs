@@ -7,13 +7,71 @@
 
 #![forbid(unsafe_code)]
 
-use crate::live_comps::{Trade2RateLimitState, load_trade2_rate_limit, save_trade2_rate_limit};
+use crate::live_comps::Trade2RateLimitState;
 use crate::live_surface::types::now_epoch_millis;
+use crate::sheet::atomic_write_bytes;
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Cross-process Trade2 rate-limit state with independent `/search` and `/fetch` pacing windows
+/// (`next_search_allowed_epoch_ms` and `next_fetch_allowed_epoch_ms`) plus backwards-compatible
+/// fallback to legacy `next_allowed_epoch_ms`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SplitTrade2RateLimitState {
+    #[serde(default)]
+    next_allowed_epoch_ms: u64,
+    #[serde(default)]
+    next_search_allowed_epoch_ms: u64,
+    #[serde(default)]
+    next_fetch_allowed_epoch_ms: u64,
+    #[serde(default)]
+    retry_after_epoch_ms: u64,
+    #[serde(default)]
+    recent_search_epochs_ms: Vec<u64>,
+    #[serde(default)]
+    recent_fetch_epochs_ms: Vec<u64>,
+}
+
+impl SplitTrade2RateLimitState {
+    #[inline]
+    fn effective_search_allowed_ms(&self) -> u64 {
+        if self.next_search_allowed_epoch_ms > 0 {
+            self.next_search_allowed_epoch_ms
+        } else if self.next_fetch_allowed_epoch_ms == 0 {
+            self.next_allowed_epoch_ms
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    fn effective_fetch_allowed_ms(&self) -> u64 {
+        if self.next_fetch_allowed_epoch_ms > 0 {
+            self.next_fetch_allowed_epoch_ms
+        } else if self.next_search_allowed_epoch_ms == 0 {
+            self.next_allowed_epoch_ms
+        } else {
+            0
+        }
+    }
+}
+
+fn load_split_rate_limit(path: &Path) -> SplitTrade2RateLimitState {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_split_rate_limit(path: &Path, state: &SplitTrade2RateLimitState) {
+    if let Ok(bytes) = serde_json::to_vec(state) {
+        let _ = atomic_write_bytes(path, &bytes);
+    }
+}
 
 /// Default max wait (30s) for interactive single Trade2 lookups.
 pub const INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS: u64 = 30_000;
@@ -342,9 +400,10 @@ pub fn plan_search_slot_at(
 }
 
 /// Atomically inspect `trade2_rate_limit.json` under `trade2_rate_limit.lock`, enforce
-/// `retry_after_epoch_ms`, `next_allowed_epoch_ms`, `min_pace_ms`, AND the cross-process search
-/// sliding windows (`<= 3/12s`, `<= 9/65s`, `<= 30/310s`), reserve the next search slot, release
-/// the lock, and sleep if a wait `<= max_wait_ms` is required.
+/// `retry_after_epoch_ms`, `next_search_allowed_epoch_ms` (with legacy `next_allowed_epoch_ms`
+/// fallback), `min_pace_ms`, AND the cross-process search sliding windows (`<= 3/12s`,
+/// `<= 9/65s`, `<= 30/310s`), reserve the next search slot, release the lock, and sleep if a wait
+/// `<= max_wait_ms` is required.
 pub fn wait_for_rate_limit_with_max(
     rl_path: &Path,
     min_pace_ms: u64,
@@ -352,31 +411,42 @@ pub fn wait_for_rate_limit_with_max(
 ) -> Result<u64> {
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
-        let mut rl = load_trade2_rate_limit(rl_path);
+        let mut s = load_split_rate_limit(rl_path);
         let now_ms = now_epoch_millis();
 
-        if rl.retry_after_epoch_ms > now_ms {
-            let rem_ms = rl.retry_after_epoch_ms - now_ms;
+        if s.retry_after_epoch_ms > now_ms {
+            let rem_ms = s.retry_after_epoch_ms - now_ms;
             if rem_ms > max_wait_ms {
                 bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
             }
         }
 
-        let (wait_ms, reason) = plan_search_slot_at(&mut rl, now_ms, min_pace_ms);
+        let mut view = Trade2RateLimitState {
+            next_allowed_epoch_ms: s.effective_search_allowed_ms(),
+            retry_after_epoch_ms: s.retry_after_epoch_ms,
+            recent_search_epochs_ms: std::mem::take(&mut s.recent_search_epochs_ms),
+            recent_fetch_epochs_ms: Vec::new(),
+        };
+        let (wait_ms, reason) = plan_search_slot_at(&mut view, now_ms, min_pace_ms);
+        s.recent_search_epochs_ms = view.recent_search_epochs_ms;
         if wait_ms > max_wait_ms {
             bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
         }
 
         // Reserve our slot under the lock so back-to-back calls (and concurrent processes)
         // ALWAYS honor `min_pace_ms` and all 3 sliding windows before the HTTP response returns!
+        // Only updates `next_search_allowed_epoch_ms` (+ legacy `next_allowed_epoch_ms` mirror)
+        // so `/search` pacing NEVER stalls `/fetch`.
         let ready_at_ms = now_ms.saturating_add(wait_ms);
-        rl.recent_search_epochs_ms.push(ready_at_ms);
+        s.recent_search_epochs_ms.push(ready_at_ms);
         if min_pace_ms > 0 {
-            rl.next_allowed_epoch_ms = rl
-                .next_allowed_epoch_ms
+            let next_search = s
+                .effective_search_allowed_ms()
                 .max(ready_at_ms.saturating_add(min_pace_ms));
+            s.next_search_allowed_epoch_ms = next_search;
+            s.next_allowed_epoch_ms = next_search;
         }
-        save_trade2_rate_limit(rl_path, &rl);
+        save_split_rate_limit(rl_path, &s);
         wait_ms
     };
 
@@ -399,9 +469,108 @@ pub fn wait_for_rate_limit(rl_path: &Path, min_pace_ms: u64) -> Result<()> {
     Ok(())
 }
 
-/// Atomically enforce BOTH `retry_after`/`next_allowed`, `>= 2,500 ms` minimum fetch spacing, AND
-/// the rolling 305s unauthenticated `/fetch` budget (`<= 14` fetches per `305s`, gentle 12s
-/// spacing above `10`, waiting cleanly up to `max_wait_ms` when full) under `Trade2RateLimitLock`.
+/// Pure fetch-budget wait calculation shared by [`fetch_budget_wait_ms`],
+/// [`preflight_fetch_budget_with_max`], and [`wait_for_fetch_rate_limit_with_max`].
+fn compute_fetch_wait_ms(
+    recent_fetches: &[u64],
+    retry_after_epoch_ms: u64,
+    fetch_allowed_epoch_ms: u64,
+    min_pace_ms: u64,
+    now_ms: u64,
+) -> (u64, &'static str) {
+    let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
+    let mut active: Vec<u64> = recent_fetches
+        .iter()
+        .copied()
+        .filter(|&ts| {
+            now_ms.saturating_sub(ts) < UNAUTH_FETCH_WINDOW_MS
+                && ts <= now_ms.saturating_add(UNAUTH_FETCH_WINDOW_MS)
+        })
+        .collect();
+    active.sort_unstable();
+
+    let base_target_ms = retry_after_epoch_ms.max(fetch_allowed_epoch_ms);
+    let spacing_target_ms = active
+        .last()
+        .copied()
+        .map(|last_ts| last_ts.saturating_add(eff_min_pace_ms))
+        .unwrap_or(0);
+    let budget_target_ms = if active.len() >= UNAUTH_FETCH_MAX_PER_WINDOW {
+        let expire_idx = active.len() - UNAUTH_FETCH_MAX_PER_WINDOW;
+        active[expire_idx]
+            .saturating_add(UNAUTH_FETCH_WINDOW_MS)
+            .saturating_add(WINDOW_RELEASE_BUFFER_MS)
+    } else if active.len() >= UNAUTH_FETCH_SOFT_THRESHOLD {
+        active
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(UNAUTH_FETCH_SOFT_PACE_MS)
+    } else {
+        0
+    };
+
+    let target_ms = base_target_ms.max(spacing_target_ms).max(budget_target_ms);
+    let wait_ms = target_ms.saturating_sub(now_ms);
+    let reason = if budget_target_ms > base_target_ms.max(spacing_target_ms) {
+        "Trade2 rolling 305s unauth fetch budget full"
+    } else if retry_after_epoch_ms >= fetch_allowed_epoch_ms && retry_after_epoch_ms > now_ms {
+        "HTTP 429 cooldown"
+    } else {
+        "Trade2 fetch rate-limit window cooldown"
+    };
+    (wait_ms, reason)
+}
+
+/// Pure pre-flight check of the rolling 305s unauthenticated `/fetch` budget & cooldown.
+/// Returns `Ok(())` when a `/fetch` can proceed within `max_wait_ms`, or `Err(wait_ms)` when the
+/// required wait exceeds `max_wait_ms` — letting `warm_slot_surface` abort BEFORE burning a
+/// `/search` POST!
+pub fn fetch_budget_wait_ms(
+    state: &Trade2RateLimitState,
+    now_ms: u64,
+    max_wait_ms: u64,
+) -> std::result::Result<(), u64> {
+    let (wait_ms, _) = compute_fetch_wait_ms(
+        &state.recent_fetch_epochs_ms,
+        state.retry_after_epoch_ms,
+        state.next_allowed_epoch_ms,
+        FETCH_MIN_PACE_MS,
+        now_ms,
+    );
+    if wait_ms > max_wait_ms {
+        Err(wait_ms)
+    } else {
+        Ok(())
+    }
+}
+
+/// Pre-flight check of `trade2_rate_limit.json` `/fetch` budget before issuing a `/search` POST,
+/// honoring independent `next_fetch_allowed_epoch_ms` (never falsely tripped by `/search` spacing).
+pub fn preflight_fetch_budget_with_max(
+    rl_path: &Path,
+    min_pace_ms: u64,
+    max_wait_ms: u64,
+) -> Result<()> {
+    let s = load_split_rate_limit(rl_path);
+    let now_ms = now_epoch_millis();
+    let (wait_ms, reason) = compute_fetch_wait_ms(
+        &s.recent_fetch_epochs_ms,
+        s.retry_after_epoch_ms,
+        s.effective_fetch_allowed_ms(),
+        min_pace_ms,
+        now_ms,
+    );
+    if wait_ms > max_wait_ms {
+        bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
+    }
+    Ok(())
+}
+
+/// Atomically enforce BOTH `retry_after`/`next_fetch_allowed_epoch_ms`, `>= 2,500 ms` minimum
+/// fetch spacing, AND the rolling 305s unauthenticated `/fetch` budget (`<= 14` fetches per
+/// `305s`, gentle 12s spacing above `10`, waiting cleanly up to `max_wait_ms` when full) under
+/// `Trade2RateLimitLock`. Never stalls `/search` pacing!
 pub fn wait_for_fetch_rate_limit_with_max(
     rl_path: &Path,
     min_pace_ms: u64,
@@ -410,76 +579,47 @@ pub fn wait_for_fetch_rate_limit_with_max(
     let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
-        let mut rl = load_trade2_rate_limit(rl_path);
+        let mut s = load_split_rate_limit(rl_path);
         let now_ms = now_epoch_millis();
 
         // Prune expired timestamps older than 305s (and guard against future clock skew > 305s).
-        rl.recent_fetch_epochs_ms.retain(|&ts| {
+        s.recent_fetch_epochs_ms.retain(|&ts| {
             now_ms.saturating_sub(ts) < UNAUTH_FETCH_WINDOW_MS
                 && ts <= now_ms.saturating_add(UNAUTH_FETCH_WINDOW_MS)
         });
-        rl.recent_fetch_epochs_ms.sort_unstable();
+        s.recent_fetch_epochs_ms.sort_unstable();
 
-        if rl.retry_after_epoch_ms > now_ms {
-            let rem_ms = rl.retry_after_epoch_ms - now_ms;
+        if s.retry_after_epoch_ms > now_ms {
+            let rem_ms = s.retry_after_epoch_ms - now_ms;
             if rem_ms > max_wait_ms {
                 bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
             }
         }
 
-        let base_target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
-        let spacing_target_ms = rl
-            .recent_fetch_epochs_ms
-            .last()
-            .copied()
-            .map(|last_ts| last_ts.saturating_add(eff_min_pace_ms))
-            .unwrap_or(0);
-        let budget_target_ms = if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_MAX_PER_WINDOW {
-            let expire_idx = rl.recent_fetch_epochs_ms.len() - UNAUTH_FETCH_MAX_PER_WINDOW;
-            rl.recent_fetch_epochs_ms[expire_idx]
-                .saturating_add(UNAUTH_FETCH_WINDOW_MS)
-                .saturating_add(WINDOW_RELEASE_BUFFER_MS)
-        } else if rl.recent_fetch_epochs_ms.len() >= UNAUTH_FETCH_SOFT_THRESHOLD {
-            rl.recent_fetch_epochs_ms
-                .last()
-                .copied()
-                .unwrap_or(0)
-                .saturating_add(UNAUTH_FETCH_SOFT_PACE_MS)
-        } else {
-            0
-        };
-
-        let target_ms = base_target_ms.max(spacing_target_ms).max(budget_target_ms);
-        let wait_ms = target_ms.saturating_sub(now_ms);
+        let eff_fetch_allowed = s.effective_fetch_allowed_ms();
+        let (wait_ms, reason) = compute_fetch_wait_ms(
+            &s.recent_fetch_epochs_ms,
+            s.retry_after_epoch_ms,
+            eff_fetch_allowed,
+            eff_min_pace_ms,
+            now_ms,
+        );
         if wait_ms > max_wait_ms {
-            if budget_target_ms > base_target_ms.max(spacing_target_ms) {
-                bail!(
-                    "Trade2 rolling 305s unauth fetch budget full ({}s remaining)",
-                    wait_ms.div_ceil(1000)
-                );
-            }
-            if rl.retry_after_epoch_ms >= rl.next_allowed_epoch_ms
-                && rl.retry_after_epoch_ms > now_ms
-            {
-                bail!("HTTP 429 cooldown ({}s remaining)", wait_ms.div_ceil(1000));
-            }
-            bail!(
-                "Trade2 rate-limit window cooldown ({}s remaining)",
-                wait_ms.div_ceil(1000)
-            );
+            bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
         }
 
         let ready_at_ms = now_ms.saturating_add(wait_ms);
-        rl.recent_fetch_epochs_ms.push(ready_at_ms);
-        let eff_pace = if rl.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
+        s.recent_fetch_epochs_ms.push(ready_at_ms);
+        let eff_pace = if s.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
             eff_min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
         } else {
             eff_min_pace_ms
         };
-        rl.next_allowed_epoch_ms = rl
-            .next_allowed_epoch_ms
-            .max(ready_at_ms.saturating_add(eff_pace));
-        save_trade2_rate_limit(rl_path, &rl);
+        s.next_fetch_allowed_epoch_ms = eff_fetch_allowed.max(ready_at_ms.saturating_add(eff_pace));
+        s.next_allowed_epoch_ms = s
+            .next_search_allowed_epoch_ms
+            .max(s.next_fetch_allowed_epoch_ms);
+        save_split_rate_limit(rl_path, &s);
         wait_ms
     };
 
@@ -489,19 +629,99 @@ pub fn wait_for_fetch_rate_limit_with_max(
     Ok(wait_ms)
 }
 
-/// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` after receiving
-/// GGG Trade2 response headers.
-pub fn record_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
+fn record_endpoint_pace(
+    rl_path: &Path,
+    pace_ms: u64,
+    retry_after_secs: Option<u64>,
+    update_search: bool,
+    update_fetch: bool,
+) {
     let _lock = Trade2RateLimitLock::acquire(rl_path);
     let now_ms = now_epoch_millis();
-    let mut rl = load_trade2_rate_limit(rl_path);
-    rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(now_ms.saturating_add(pace_ms));
+    let mut s = load_split_rate_limit(rl_path);
+    let pace_target = now_ms.saturating_add(pace_ms);
+    if update_search {
+        let next_s = s.effective_search_allowed_ms().max(pace_target);
+        s.next_search_allowed_epoch_ms = next_s;
+    }
+    if update_fetch {
+        let next_f = s.effective_fetch_allowed_ms().max(pace_target);
+        s.next_fetch_allowed_epoch_ms = next_f;
+    }
+    s.next_allowed_epoch_ms = s
+        .next_search_allowed_epoch_ms
+        .max(s.next_fetch_allowed_epoch_ms);
     if let Some(secs) = retry_after_secs {
         let ra_ms = now_ms.saturating_add(secs.saturating_mul(1000));
-        rl.retry_after_epoch_ms = rl.retry_after_epoch_ms.max(ra_ms);
-        rl.next_allowed_epoch_ms = rl.next_allowed_epoch_ms.max(ra_ms);
+        s.retry_after_epoch_ms = s.retry_after_epoch_ms.max(ra_ms);
+        s.next_search_allowed_epoch_ms = s.next_search_allowed_epoch_ms.max(ra_ms);
+        s.next_fetch_allowed_epoch_ms = s.next_fetch_allowed_epoch_ms.max(ra_ms);
+        s.next_allowed_epoch_ms = s.next_allowed_epoch_ms.max(ra_ms);
     }
-    save_trade2_rate_limit(rl_path, &rl);
+    save_split_rate_limit(rl_path, &s);
+}
+
+/// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` for `/search` pacing
+/// only (never stalling `/fetch` unless `retry_after_secs` is present).
+pub fn record_search_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
+    record_endpoint_pace(rl_path, pace_ms, retry_after_secs, true, false);
+}
+
+/// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` for `/fetch` pacing
+/// only (never stalling `/search` unless `retry_after_secs` is present).
+pub fn record_fetch_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
+    record_endpoint_pace(rl_path, pace_ms, retry_after_secs, false, true);
+}
+
+/// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` after receiving
+/// GGG Trade2 response headers (updates both search & fetch for backwards-compatible callers).
+pub fn record_pace(rl_path: &Path, pace_ms: u64, retry_after_secs: Option<u64>) {
+    record_endpoint_pace(rl_path, pace_ms, retry_after_secs, true, true);
+}
+
+fn record_endpoint_response_headers(
+    rl_path: &Path,
+    headers: &ureq::http::HeaderMap,
+    is_429: bool,
+    update_search: bool,
+    update_fetch: bool,
+) -> (Option<u64>, u64) {
+    let (ra_opt, pace_ms) = parse_rate_limit_headers(headers);
+    if is_429 {
+        let raw_retry_s = ra_opt.unwrap_or(60).max(1);
+        let padded_retry_s = raw_retry_s.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS);
+        record_endpoint_pace(
+            rl_path,
+            pace_ms.max(padded_retry_s.saturating_mul(1000)),
+            Some(padded_retry_s),
+            true,
+            true,
+        );
+        (Some(raw_retry_s), pace_ms)
+    } else {
+        record_endpoint_pace(rl_path, pace_ms, ra_opt, update_search, update_fetch);
+        (ra_opt, pace_ms)
+    }
+}
+
+/// Parse GGG rate-limit headers from a `/search` response and persist `/search` pacing only
+/// (or global cooldown on 429).
+pub fn record_search_response_headers(
+    rl_path: &Path,
+    headers: &ureq::http::HeaderMap,
+    is_429: bool,
+) -> (Option<u64>, u64) {
+    record_endpoint_response_headers(rl_path, headers, is_429, true, false)
+}
+
+/// Parse GGG rate-limit headers from a `/fetch` response and persist `/fetch` pacing only
+/// (or global cooldown on 429).
+pub fn record_fetch_response_headers(
+    rl_path: &Path,
+    headers: &ureq::http::HeaderMap,
+    is_429: bool,
+) -> (Option<u64>, u64) {
+    record_endpoint_response_headers(rl_path, headers, is_429, false, true)
 }
 
 /// Parse ALL GGG rate-limit headers (`x-rate-limit-rules` + `ip`/`account` fallback +
@@ -515,28 +735,19 @@ pub fn record_response_headers(
     headers: &ureq::http::HeaderMap,
     is_429: bool,
 ) -> (Option<u64>, u64) {
-    let (ra_opt, pace_ms) = parse_rate_limit_headers(headers);
-    if is_429 {
-        let raw_retry_s = ra_opt.unwrap_or(60).max(1);
-        let padded_retry_s = raw_retry_s.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS);
-        record_pace(
-            rl_path,
-            pace_ms.max(padded_retry_s.saturating_mul(1000)),
-            Some(padded_retry_s),
-        );
-        (Some(raw_retry_s), pace_ms)
-    } else {
-        record_pace(rl_path, pace_ms, ra_opt);
-        (ra_opt, pace_ms)
-    }
+    record_endpoint_response_headers(rl_path, headers, is_429, true, true)
 }
 
 /// Lock-free atomic read of remaining Trade2 cooldown seconds from `trade2_rate_limit.json`.
 /// Safe for UI / worker pre-flight checks before issuing any Trade2 sync call.
 pub fn remaining_cooldown_secs(rl_path: &Path) -> u64 {
-    let rl = load_trade2_rate_limit(rl_path);
+    let s = load_split_rate_limit(rl_path);
     let now_ms = now_epoch_millis();
-    let target_ms = rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms);
+    let target_ms = s
+        .retry_after_epoch_ms
+        .max(s.next_search_allowed_epoch_ms)
+        .max(s.next_fetch_allowed_epoch_ms)
+        .max(s.next_allowed_epoch_ms);
     target_ms.saturating_sub(now_ms).div_ceil(1000)
 }
 
@@ -546,5 +757,73 @@ pub fn format_cooldown_duration(secs: u64) -> String {
         format!("{}m {}s", secs / 60, secs % 60)
     } else {
         format!("{secs}s")
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn split_search_and_fetch_pacing_do_not_cross_stall_and_legacy_falls_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_split_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = dir.join("trade2_rate_limit.json");
+
+        // 1. Search pace must NOT stall /fetch!
+        record_search_pace(&rl_path, 45_000, None);
+        preflight_fetch_budget_with_max(&rl_path, FETCH_MIN_PACE_MS, 1_000)
+            .expect("/search pace must NOT stall /fetch preflight");
+        let w_fetch = wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 1_000)
+            .expect("/search pace must NOT stall /fetch wait");
+        assert_eq!(w_fetch, 0);
+
+        // 2. Fetch pace must NOT stall /search!
+        let rl_path2 = dir.join("trade2_rate_limit_2.json");
+        record_fetch_pace(&rl_path2, 45_000, None);
+        let w_search = wait_for_search_rate_limit_with_max(&rl_path2, 1_000)
+            .expect("/fetch pace must NOT stall /search wait");
+        assert_eq!(w_search, 0);
+
+        // 3. Legacy file with ONLY `next_allowed_epoch_ms` still enforces fallback for both!
+        let rl_legacy = dir.join("trade2_rate_limit_legacy.json");
+        let now_ms = now_epoch_millis();
+        fs::write(
+            &rl_legacy,
+            format!(r#"{{"next_allowed_epoch_ms":{},"retry_after_epoch_ms":0}}"#, now_ms + 45_000),
+        )
+        .unwrap();
+        assert!(wait_for_search_rate_limit_with_max(&rl_legacy, 1_000).is_err());
+        assert!(preflight_fetch_budget_with_max(&rl_legacy, FETCH_MIN_PACE_MS, 1_000).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_budget_wait_ms_preflight_detects_exhausted_305s_window() {
+        let now_ms = 1_800_000_000_000u64;
+        let ok_state = Trade2RateLimitState {
+            recent_fetch_epochs_ms: vec![now_ms - 10_000, now_ms - 5_000],
+            ..Default::default()
+        };
+        assert_eq!(fetch_budget_wait_ms(&ok_state, now_ms, 5_000), Ok(()));
+
+        // 14 fetches in last 60s -> oldest expires in ~245s (> 65s max_wait_ms)
+        let full_state = Trade2RateLimitState {
+            recent_fetch_epochs_ms: (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+                .map(|i| now_ms - 60_000 + (i as u64) * 3_000)
+                .collect(),
+            ..Default::default()
+        };
+        let wait = fetch_budget_wait_ms(&full_state, now_ms, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS)
+            .expect_err("14 fetches in last 60s must fail 65s preflight");
+        assert!(
+            wait >= 245_000,
+            "expected wait >= 245,000ms for oldest fetch to expire, got {wait}ms"
+        );
     }
 }

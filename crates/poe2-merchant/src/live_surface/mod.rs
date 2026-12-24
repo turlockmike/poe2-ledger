@@ -31,9 +31,11 @@ pub use rate_limit::{
     SEARCH_MIN_PACE_MS, SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS, Trade2RateLimitLock,
     UNAUTH_FETCH_MAX_PER_WINDOW, UNAUTH_FETCH_SOFT_PACE_MS, UNAUTH_FETCH_SOFT_THRESHOLD,
     UNAUTH_FETCH_WINDOW_MS, WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS,
-    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, format_cooldown_duration, parse_rate_limit_header_pairs,
-    parse_rate_limit_headers, plan_search_slot_at, rate_limit_lock_path, record_pace,
-    record_response_headers, remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
+    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, fetch_budget_wait_ms, format_cooldown_duration,
+    parse_rate_limit_header_pairs, parse_rate_limit_headers, plan_search_slot_at,
+    preflight_fetch_budget_with_max, rate_limit_lock_path, record_fetch_pace,
+    record_fetch_response_headers, record_pace, record_response_headers, record_search_pace,
+    record_search_response_headers, remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
     wait_for_rate_limit, wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
 };
 pub use slot_eval::LiveSurfaceValuator;
@@ -119,12 +121,11 @@ pub fn select_resumable_tags(
         if q.fetched_count == 0 || !active_set.contains(q.tag.as_str()) {
             continue;
         }
-        let q_ts = if q.fetched_at_epoch_s > 0 {
-            q.fetched_at_epoch_s
-        } else {
-            old.fetched_at_epoch_s
-        };
-        if q_ts > 0 && now_epoch_s.saturating_sub(q_ts) <= resume_window_secs {
+        // Treat legacy/missing per-query timestamp (`fetched_at_epoch_s == 0`) as STALE;
+        // never inherit `old.fetched_at_epoch_s` (which rejuvenated 0-timestamp queries forever).
+        if q.fetched_at_epoch_s > 0
+            && now_epoch_s.saturating_sub(q.fetched_at_epoch_s) <= resume_window_secs
+        {
             skip.insert(q.tag.clone());
         }
     }
@@ -489,26 +490,35 @@ pub fn warm_slot_surface(
     let mut listings: Vec<SurfaceListing> = Vec::new();
     let mut queries_meta: Vec<SurfaceQueryMeta> = Vec::new();
     let mut completed_tags: HashSet<String> = HashSet::new();
+    let mut fetched_tags: usize = 0;
     let mut hit_rate_limit = false;
-    let mut first_rate_limit_err: Option<anyhow::Error> = None;
+    let mut first_abort_err: Option<anyhow::Error> = None;
 
     for spec in &specs {
         if skip_tags.contains(spec.tag) {
             continue;
+        }
+        // Pre-flight check `/fetch` budget BEFORE burning a `/search` POST so an exhausted
+        // rolling 305s fetch budget never wastes search quota!
+        if let Err(e) = preflight_fetch_budget_with_max(
+            &rl_path,
+            WARM_FETCH_MIN_PACE_MS,
+            WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+        ) {
+            if first_abort_err.is_none() {
+                first_abort_err = Some(e);
+            }
+            break;
         }
         if let Err(e) = wait_for_rate_limit_with_max(
             &rl_path,
             WARM_SEARCH_MIN_PACE_MS,
             WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
         ) {
-            if !listings.is_empty() {
-                break;
+            if first_abort_err.is_none() {
+                first_abort_err = Some(e);
             }
-            if prev_surface.is_some() {
-                first_rate_limit_err = Some(e);
-                break;
-            }
-            return Err(e);
+            break;
         }
 
         let mut search_resp = None;
@@ -521,18 +531,19 @@ pub fn warm_slot_surface(
             {
                 Ok(r) => r,
                 Err(err) => {
-                    if !listings.is_empty() {
-                        hit_rate_limit = true;
-                        break;
+                    if first_abort_err.is_none() {
+                        first_abort_err = Some(anyhow::anyhow!(
+                            "Trade2 surface search '{}' failed: {err}",
+                            spec.tag
+                        ));
                     }
-                    if let Some(stale) = prev_surface {
-                        return Ok(stale);
-                    }
-                    return Err(err).context("Trade2 surface search POST failed");
+                    hit_rate_limit = true;
+                    break;
                 }
             };
             let status = resp.status().as_u16();
-            let (ra_opt, pace_ms) = record_response_headers(&rl_path, resp.headers(), status == 429);
+            let (ra_opt, pace_ms) =
+                record_search_response_headers(&rl_path, resp.headers(), status == 429);
             if status == 429 {
                 let ra_secs = ra_opt.unwrap_or(60).max(1);
                 let rl_rules = resp
@@ -556,10 +567,17 @@ pub fn warm_slot_surface(
                     ));
                     continue;
                 }
+                if first_abort_err.is_none() {
+                    first_abort_err = Some(anyhow::anyhow!(
+                        "HTTP 429 on search '{}' (Retry-After={}s)",
+                        spec.tag,
+                        ra_secs
+                    ));
+                }
                 hit_rate_limit = true;
                 break;
             }
-            record_pace(&rl_path, pace_ms.max(WARM_SEARCH_MIN_PACE_MS), None);
+            record_search_pace(&rl_path, pace_ms.max(WARM_SEARCH_MIN_PACE_MS), None);
             search_resp = Some(resp);
             break;
         }
@@ -580,9 +598,21 @@ pub fn warm_slot_surface(
                 "[live_surface] HTTP {search_status} on search '{}': {snip}",
                 spec.tag
             );
+            if first_abort_err.is_none() {
+                first_abort_err = Some(anyhow::anyhow!(
+                    "HTTP {search_status} on search '{}': {snip}",
+                    spec.tag
+                ));
+            }
             continue;
         }
         let Ok(search_json) = search_resp.body_mut().read_json::<serde_json::Value>() else {
+            if first_abort_err.is_none() {
+                first_abort_err = Some(anyhow::anyhow!(
+                    "Invalid JSON body on search '{}'",
+                    spec.tag
+                ));
+            }
             continue;
         };
 
@@ -610,13 +640,14 @@ pub fn warm_slot_surface(
         let mut query_interrupted = false;
         if !search_id.is_empty() && !ids.is_empty() {
             for chunk in ids.chunks(10) {
-                if wait_for_fetch_rate_limit_with_max(
+                if let Err(e) = wait_for_fetch_rate_limit_with_max(
                     &rl_path,
                     WARM_FETCH_MIN_PACE_MS,
                     WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
-                )
-                .is_err()
-                {
+                ) {
+                    if first_abort_err.is_none() {
+                        first_abort_err = Some(e);
+                    }
                     hit_rate_limit = true;
                     query_interrupted = true;
                     break;
@@ -627,17 +658,27 @@ pub fn warm_slot_surface(
                 );
                 let mut fetch_resp = None;
                 for attempt in 0..2u8 {
-                    let Ok(resp) = agent
+                    let resp = match agent
                         .get(&fetch_url)
                         .header("User-Agent", SURFACE_USER_AGENT)
                         .header("Accept", "application/json")
                         .call()
-                    else {
-                        break;
+                    {
+                        Ok(r) => r,
+                        Err(err) => {
+                            if first_abort_err.is_none() {
+                                first_abort_err = Some(anyhow::anyhow!(
+                                    "Trade2 surface fetch '{}' failed: {err}",
+                                    spec.tag
+                                ));
+                            }
+                            query_interrupted = true;
+                            break;
+                        }
                     };
                     let f_status = resp.status().as_u16();
                     let (ra_opt, pace_ms) =
-                        record_response_headers(&rl_path, resp.headers(), f_status == 429);
+                        record_fetch_response_headers(&rl_path, resp.headers(), f_status == 429);
                     if f_status == 429 {
                         let ra_secs = ra_opt.unwrap_or(60).max(1);
                         let rl_rules = resp
@@ -661,11 +702,18 @@ pub fn warm_slot_surface(
                             ));
                             continue;
                         }
+                        if first_abort_err.is_none() {
+                            first_abort_err = Some(anyhow::anyhow!(
+                                "HTTP 429 on fetch '{}' (Retry-After={}s)",
+                                spec.tag,
+                                ra_secs
+                            ));
+                        }
                         hit_rate_limit = true;
                         query_interrupted = true;
                         break;
                     }
-                    record_pace(&rl_path, pace_ms.max(WARM_FETCH_MIN_PACE_MS), None);
+                    record_fetch_pace(&rl_path, pace_ms.max(WARM_FETCH_MIN_PACE_MS), None);
                     fetch_resp = Some(resp);
                     break;
                 }
@@ -683,9 +731,23 @@ pub fn warm_slot_surface(
                         "[live_surface] HTTP {f_status} on fetch '{}': {snip}",
                         spec.tag
                     );
+                    if first_abort_err.is_none() {
+                        first_abort_err = Some(anyhow::anyhow!(
+                            "HTTP {f_status} on fetch '{}': {snip}",
+                            spec.tag
+                        ));
+                    }
+                    query_interrupted = true;
                     continue;
                 }
                 let Ok(fetch_json) = fetch_resp.body_mut().read_json::<serde_json::Value>() else {
+                    if first_abort_err.is_none() {
+                        first_abort_err = Some(anyhow::anyhow!(
+                            "Invalid JSON body on fetch '{}'",
+                            spec.tag
+                        ));
+                    }
+                    query_interrupted = true;
                     continue;
                 };
                 if let Some(arr) = fetch_json.get("result").and_then(|v| v.as_array()) {
@@ -708,6 +770,7 @@ pub fn warm_slot_surface(
 
         if !query_interrupted {
             completed_tags.insert(spec.tag.to_string());
+            fetched_tags += 1;
         }
         let q_now = now_epoch_secs();
         let prev_had_populated_meta = prev_surface.as_ref().is_some_and(|p| {
@@ -760,13 +823,11 @@ pub fn warm_slot_surface(
         }
     }
 
-    // If zero new queries succeeded because Trade2 rate-limit cooldown rejected the very first
-    // search, NEVER overwrite `fetched_at_utc = NOW` with a fake brand-new timestamp — surface the
-    // cooldown error directly so callers know nothing was refreshed!
-    if completed_tags.is_empty()
-        && listings.is_empty()
-        && queries_meta.is_empty()
-        && let Some(err) = first_rate_limit_err
+    // If zero new tags succeeded and ANY query aborted/failed (search RL, fetch preflight/RL,
+    // HTTP 429, HTTP >= 400, network/JSON error), NEVER overwrite `fetched_at_utc` /
+    // `fetched_at_epoch_s = NOW` on disk — surface the abort error directly!
+    if fetched_tags == 0
+        && let Some(err) = first_abort_err
     {
         return Err(err);
     }
@@ -787,14 +848,25 @@ pub fn warm_slot_surface(
         bail!("Live Trade2 surface warming returned 0 listings for {canon_key}");
     }
 
+    let (final_utc, final_epoch_s) = if fetched_tags == 0
+        && let Some(ref prev) = prev_surface
+    {
+        (prev.fetched_at_utc.clone(), prev.fetched_at_epoch_s)
+    } else {
+        (
+            Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            now_epoch_secs(),
+        )
+    };
+
     let by_base = compute_clean_base_floors_by_base(slot_id, canon_key, &final_listings);
     let mut surface = LiveSlotSurface {
         schema_version: LIVE_SURFACE_SCHEMA_VERSION,
         league: eff_league.to_string(),
         slot_key: canon_key.to_string(),
         slot_id,
-        fetched_at_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        fetched_at_epoch_s: now_epoch_secs(),
+        fetched_at_utc: final_utc,
+        fetched_at_epoch_s: final_epoch_s,
         chaos_per_div,
         ex_per_div,
         queries: final_queries,
@@ -806,4 +878,116 @@ pub fn warm_slot_surface(
     surface.refresh_completeness();
     save_live_surface_atomic(&surf_path, &surface)?;
     Ok(surface)
+}
+
+#[cfg(test)]
+mod warm_unit_tests {
+    use super::*;
+    use crate::live_comps::{Trade2RateLimitState, save_trade2_rate_limit};
+    use crate::live_surface::types::now_epoch_millis;
+
+    #[test]
+    fn select_resumable_tags_treats_zero_query_timestamp_as_stale() {
+        let now_s = 1_800_000_000u64;
+        let active = active_spec_tags("Boots (INT)").unwrap();
+        let prev = LiveSlotSurface {
+            slot_key: "Boots (INT)".into(),
+            slot_id: SLOT_BOOTS,
+            fetched_at_epoch_s: now_s - 60, // surface-level timestamp is very fresh
+            queries: vec![
+                SurfaceQueryMeta {
+                    tag: active[0].into(),
+                    total_matches: 40,
+                    fetched_count: 20,
+                    search_id: "s0".into(),
+                    fetched_at_epoch_s: 0, // legacy 0-timestamp MUST be treated as STALE!
+                },
+                SurfaceQueryMeta {
+                    tag: active[1].into(),
+                    total_matches: 40,
+                    fetched_count: 20,
+                    search_id: "s1".into(),
+                    fetched_at_epoch_s: now_s - 60,
+                },
+            ],
+            ..Default::default()
+        };
+        let skip = select_resumable_tags(
+            Some(&prev),
+            &active,
+            now_s,
+            LIVE_SURFACE_STALE_WARN_SECS,
+            false,
+        );
+        assert!(
+            !skip.contains(active[0]),
+            "legacy fetched_at_epoch_s == 0 must NOT inherit surface timestamp"
+        );
+        assert!(skip.contains(active[1]));
+    }
+
+    #[test]
+    fn warm_slot_surface_preflights_fetch_budget_and_never_clobbers_timestamp_on_zero_fetched() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_warm_preflight_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let surf_path = live_surface_path(&dir, "Boots (INT)");
+        let rl_path = trade2_rate_limit_path(&dir);
+
+        // Seed an old partial surface with an old timestamp
+        let old_ts = 1_700_000_000u64;
+        let old_utc = "2023-11-14T22:13:20Z".to_string();
+        let prev = LiveSlotSurface {
+            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: SLOT_BOOTS,
+            fetched_at_utc: old_utc.clone(),
+            fetched_at_epoch_s: old_ts,
+            chaos_per_div: 25.0,
+            ex_per_div: 250.0,
+            listings: vec![SurfaceListing {
+                id: "old1".into(),
+                source_query: "s2_ms35_horror_es175".into(),
+                price_div: 5.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        save_live_surface_atomic(&surf_path, &prev).unwrap();
+
+        // Exhaust the 305s /fetch budget so preflight MUST fail BEFORE any /search POST!
+        let now_ms = now_epoch_millis();
+        save_trade2_rate_limit(
+            &rl_path,
+            &Trade2RateLimitState {
+                recent_fetch_epochs_ms: (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+                    .map(|i| now_ms - 30_000 + (i as u64) * 1_500)
+                    .collect(),
+                ..Default::default()
+            },
+        );
+
+        let err = warm_slot_surface("Boots (INT)", "Conquerors of Wraeclast", &dir, 25.0, 250.0, true)
+            .expect_err("exhausted /fetch budget must abort warm_slot_surface with Err");
+        assert!(
+            err.to_string().contains("fetch budget"),
+            "unexpected preflight error: {err}"
+        );
+
+        // Verify zero /search slots were burned and on-disk timestamp was NOT clobbered!
+        let rl_after = crate::live_comps::load_trade2_rate_limit(&rl_path);
+        assert!(
+            rl_after.recent_search_epochs_ms.is_empty(),
+            "preflight must abort BEFORE burning a /search POST"
+        );
+        let surf_after = load_live_surface(&surf_path).unwrap();
+        assert_eq!(surf_after.fetched_at_epoch_s, old_ts);
+        assert_eq!(surf_after.fetched_at_utc, old_utc);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

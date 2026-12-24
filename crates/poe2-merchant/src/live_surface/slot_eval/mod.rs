@@ -3,6 +3,10 @@
 //! weighting, per-slot multi-dimensional kernels, and symmetric OOD guards.
 //!
 //! ## Submodule Map
+//! - [`spec`]: Exhaustive [`SurfaceSlot`] enum and central [`SurfaceSlotSpec`] table covering all
+//!   21 supported Live Trade2 Slot Surface profiles with zero wildcard fallbacks.
+//! - [`empirical`]: Zero-allocation data-driven empirical multi-feature valuator
+//!   (`StratumEmpiricalModel`, `MultiFeaturePoint`) and Leave-One-Out Cross-Validation (`LOOCV`).
 //! - [`build`]: `from_surface` / `from_listings` stratum bucketing, slope fitting, and per-slot
 //!   suffix/secondary scoring (`listing_eff_score_for_slot`).
 //! - [`extract`]: `extract_state_stats` translating a solver `CraftState` + `ItemMeta` into
@@ -21,18 +25,21 @@
 mod armour;
 mod build;
 mod debug;
+mod empirical;
 mod extract;
 mod jewellery;
+pub(crate) mod spec;
 mod weapons;
 
-use crate::live_surface::types::{
-    LiveSlotSurface, SLOT_TWO_HAND_SWORD, is_hybrid_gloves_slot, is_str_gloves_slot,
+pub use empirical::{LoocvStats, run_loocv_on_surface};
+pub(crate) use empirical::{
+    MF_DIM, MultiFeaturePoint, StratumEmpiricalModel, extract_listing_mf, extract_state_mf,
 };
+pub(crate) use spec::SurfaceSlot;
+
+use crate::live_surface::types::LiveSlotSurface;
 use poe2_craft_solver::state::{
-    CraftState, ItemMeta, LeafValuator, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW,
-    SLOT_CROSSBOW, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF,
-    SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE, SLOT_WAND, crafting_base_floor_d,
-    sceptre_base_tier_from_name,
+    CraftState, ItemMeta, LeafValuator, crafting_base_floor_d, sceptre_base_tier_from_name,
 };
 use poe2_craft_solver::{is_top_tier_base, is_top_tier_base_name};
 use std::collections::HashMap;
@@ -129,14 +136,21 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) spell_skills: u8,
     pub(crate) melee_skills: u8,
     pub(crate) proj_skills: u8,
+    pub(crate) all_skills: u8,
     pub(crate) spirit_tier: u8,
     pub(crate) has_grenade: bool,
     pub(crate) eff_res: f64,
     pub(crate) ele_res: f64,
     pub(crate) rarity: f64,
     pub(crate) chaos_res: f64,
+    pub(crate) int_attr: f64,
     pub(crate) max_life: f64,
+    pub(crate) max_mana: f64,
     pub(crate) flat_es: f64,
+    pub(crate) pct_max_es: f64,
+    pub(crate) global_def: f64,
+    pub(crate) es_recharge: f64,
+    pub(crate) cooldown_recovery: f64,
     pub(crate) charm_slots: u8,
     pub(crate) cast_speed: f64,
     pub(crate) atk_speed: f64,
@@ -144,6 +158,12 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) spell_crit_damage: f64,
     pub(crate) crit_score: f64,
     pub(crate) crit_multi: f64,
+    pub(crate) base_crit_chance: f64,
+    pub(crate) more_spell_dmg: f64,
+    pub(crate) spell_dmg_inc: f64,
+    pub(crate) ele_dmg_inc: f64,
+    pub(crate) extra_ele_dmg: f64,
+    pub(crate) flat_atk_dmg: f64,
     pub(crate) proj_speed: f64,
     pub(crate) bow_dmg: f64,
     pub(crate) has_ulaman_proj_to_bow: bool,
@@ -154,11 +174,17 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) minion_speed: f64,
     pub(crate) minion_life: f64,
     pub(crate) minion_mod_count: u8,
+    pub(crate) ally_dmg: f64,
+    pub(crate) ally_speed: f64,
+    pub(crate) ally_crit: f64,
     pub(crate) has_melee_splash: bool,
     pub(crate) has_max_quality_20: bool,
     pub(crate) eff_quality: u8,
     pub(crate) rithva_reseff: f64,
     pub(crate) has_sevira: bool,
+    pub(crate) has_life_as_es: bool,
+    pub(crate) has_cbf: bool,
+    pub(crate) has_cb: bool,
     #[allow(dead_code)]
     pub(crate) has_eldra_cull: bool,
     pub(crate) has_eldra_focus: bool,
@@ -219,12 +245,9 @@ fn bucket_ms(ms: u8) -> u8 {
 /// Bow / Quarterstaff so unsold stale listings do not inflate fair sell-through estimates).
 #[inline]
 pub(crate) fn slot_fair_quantile(slot_id: u8) -> f64 {
-    match slot_id {
-        SLOT_FOCUS => 0.46,
-        SLOT_AMULET => 0.42,
-        SLOT_BOOTS | SLOT_CROSSBOW | SLOT_TWO_HAND_SWORD | SLOT_BOW | SLOT_QUARTERSTAFF => 0.38,
-        _ => 0.42,
-    }
+    SurfaceSlot::from_key("", slot_id)
+        .map(|s| s.spec().fair_quantile)
+        .unwrap_or(0.42)
 }
 
 /// Zero-allocation stack-resident top-64 lowest-`dist2` selector for multi-dimensional Ring/Belt
@@ -539,9 +562,12 @@ struct StratumStats {
 /// Fast, zero-hardcoded-price Trade2 Slot Surface valuator implementing [`LeafValuator`].
 pub struct LiveSurfaceValuator {
     slot_id: u8,
+    pub(crate) surface_slot: Option<SurfaceSlot>,
     surface: LiveSlotSurface,
     strata: HashMap<StratumKey, Vec<CompactPoint>>,
     stratum_stats: HashMap<StratumKey, StratumStats>,
+    stratum_mf: HashMap<StratumKey, Vec<MultiFeaturePoint>>,
+    stratum_mf_model: HashMap<StratumKey, StratumEmpiricalModel>,
     ring_strata: HashMap<StratumKey, Vec<RingPointFast>>,
     belt_strata: HashMap<StratumKey, Vec<BeltPointFast>>,
     ring_q60_comps_all: usize,
@@ -559,13 +585,13 @@ pub struct LiveSurfaceValuator {
 
 impl LiveSurfaceValuator {
     #[inline]
-    fn is_hybrid_gloves(&self) -> bool {
-        is_hybrid_gloves_slot(self.slot_id, &self.surface.slot_key)
+    pub(super) fn is_hybrid_gloves(&self) -> bool {
+        self.surface_slot.is_some_and(SurfaceSlot::is_hybrid_gloves)
     }
 
     #[inline]
-    fn is_str_gloves(&self) -> bool {
-        is_str_gloves_slot(self.slot_id, &self.surface.slot_key)
+    pub(super) fn is_str_gloves(&self) -> bool {
+        self.surface_slot.is_some_and(SurfaceSlot::is_str_gloves)
     }
 
 
@@ -684,97 +710,100 @@ impl LiveSurfaceValuator {
         if meta.slot_id != self.slot_id || self.strata.is_empty() {
             return false;
         }
-        match self.slot_id {
-            SLOT_BOOTS => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
-            SLOT_GLOVES => {
-                if self.is_str_gloves() {
-                    meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es == 0
-                } else if self.surface.slot_key.eq_ignore_ascii_case("Gloves (STR/INT)") {
-                    meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es > 0 && meta.sockets >= 1
-                } else if self.surface.slot_key.eq_ignore_ascii_case("Gloves (DEX/INT)") {
-                    meta.base_ev > 0 && meta.base_ar == 0 && meta.base_es > 0 && meta.sockets >= 1
-                } else {
-                    meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1
-                }
+        let Some(slot) = self.surface_slot else {
+            return false;
+        };
+        match slot {
+            SurfaceSlot::BootsInt => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
+            SurfaceSlot::GlovesStr => meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es == 0,
+            SurfaceSlot::GlovesStrInt => {
+                meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es > 0 && meta.sockets >= 1
             }
-            SLOT_HELMET => meta.base_ar == 0 && meta.base_ev == 0,
-            SLOT_FOCUS => true,
-            SLOT_BODY => meta.base_ar == 0 && meta.base_ev == 0,
-            SLOT_AMULET
-            | SLOT_TWO_HAND_SWORD
-            | SLOT_CROSSBOW
-            | SLOT_SCEPTRE
-            | SLOT_RING
-            | SLOT_BELT
-            | SLOT_WAND
-            | SLOT_QUARTERSTAFF
-            | SLOT_BOW
-            | SLOT_QUIVER
-            | SLOT_JEWEL => true,
-            _ => false,
+            SurfaceSlot::GlovesDexInt => {
+                meta.base_ev > 0 && meta.base_ar == 0 && meta.base_es > 0 && meta.sockets >= 1
+            }
+            SurfaceSlot::GlovesInt => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
+            SurfaceSlot::HelmetInt | SurfaceSlot::BodyArmourInt => {
+                meta.base_ar == 0 && meta.base_ev == 0
+            }
+            SurfaceSlot::Focus
+            | SurfaceSlot::Amulet
+            | SurfaceSlot::TwoHandSword
+            | SurfaceSlot::Crossbow
+            | SurfaceSlot::Sceptre
+            | SurfaceSlot::Ring
+            | SurfaceSlot::Belt
+            | SurfaceSlot::Wand
+            | SurfaceSlot::Quarterstaff
+            | SurfaceSlot::Bow
+            | SurfaceSlot::Quiver
+            | SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => true,
         }
     }
 
     /// Evaluate `(fast_q25_d, fair_q_d)` within one populated stratum using local ES+Res kernel
     /// weighting, listing age decay, outlier trimming, and smooth ES-slope / Res interpolation.
+    #[allow(dead_code)]
     fn eval_in_stratum(&self, key: StratumKey, proj_es: f64, eff_res: f64) -> Option<(f64, f64)> {
+        self.eval_in_stratum_mf(key, proj_es, eff_res, None)
+    }
+
+    /// Zero-allocation empirical multi-feature local kernel + ridge residual evaluator within one
+    /// populated stratum (`< 8 µs/leaf`). Uses [`SurfaceSlotSpec`] parameters (zero wildcard
+    /// fallbacks) and, when `query_mf` is provided alongside a fitted [`StratumEmpiricalModel`]
+    /// (`n >= 8`), blends orthogonal multi-feature kernel distances and bounded log-price
+    /// elasticities directly learned from live Trade2 comps.
+    fn eval_in_stratum_mf(
+        &self,
+        key: StratumKey,
+        proj_es: f64,
+        eff_res: f64,
+        query_mf: Option<&[f32; MF_DIM]>,
+    ) -> Option<(f64, f64)> {
+        let slot = self.surface_slot?;
+        let spec = slot.spec();
         let pts = self.strata.get(&key)?;
         if pts.is_empty() {
             return None;
         }
-        let default_anchor = match self.slot_id {
-            SLOT_GLOVES => {
-                if self.is_str_gloves() {
-                    150.0
-                } else if self.is_hybrid_gloves() {
-                    55.0
-                } else {
-                    90.0
-                }
-            }
-            SLOT_FOCUS => 180.0,
-            SLOT_HELMET => 260.0,
-            SLOT_BODY => 650.0,
-            SLOT_AMULET | SLOT_RING | SLOT_BELT | SLOT_WAND | SLOT_QUIVER | SLOT_JEWEL => 0.0,
-            SLOT_SCEPTRE => 100.0,
-            SLOT_TWO_HAND_SWORD => 450.0,
-            SLOT_QUARTERSTAFF => 400.0,
-            SLOT_CROSSBOW | SLOT_BOW => 350.0,
-            _ => 170.0,
-        };
+        let default_anchor = spec.floor_anchor;
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&default_anchor);
-        let ood_floor_ratio = if matches!(self.slot_id, SLOT_BOOTS | SLOT_GLOVES) {
-            0.72
-        } else {
-            0.85
-        };
         if default_anchor >= 100.0
             && min_es_anchor > 100.0
-            && proj_es < min_es_anchor * ood_floor_ratio
+            && proj_es < min_es_anchor * spec.ood_floor_ratio
         {
             return None;
         }
-        let query_es = if matches!(self.slot_id, SLOT_RING | SLOT_BELT | SLOT_JEWEL) {
-            proj_es
-        } else {
-            proj_es.max(min_es_anchor)
+        let query_es = match slot {
+            SurfaceSlot::Ring
+            | SurfaceSlot::Belt
+            | SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => proj_es,
+            SurfaceSlot::BootsInt
+            | SurfaceSlot::GlovesInt
+            | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrInt
+            | SurfaceSlot::GlovesDexInt
+            | SurfaceSlot::HelmetInt
+            | SurfaceSlot::Focus
+            | SurfaceSlot::BodyArmourInt
+            | SurfaceSlot::Amulet
+            | SurfaceSlot::TwoHandSword
+            | SurfaceSlot::Crossbow
+            | SurfaceSlot::Sceptre
+            | SurfaceSlot::Wand
+            | SurfaceSlot::Quarterstaff
+            | SurfaceSlot::Bow
+            | SurfaceSlot::Quiver => proj_es.max(min_es_anchor),
         };
 
         let pos = pts.partition_point(|p| p.proj_es < query_es);
-        let (half_band, wide_band) = match self.slot_id {
-            SLOT_FOCUS => ((query_es * 0.09).max(26.0), (query_es * 0.18).max(52.0)),
-            SLOT_HELMET => ((query_es * 0.08).max(32.0), (query_es * 0.16).max(65.0)),
-            SLOT_BODY => ((query_es * 0.06).max(50.0), (query_es * 0.14).max(120.0)),
-            SLOT_AMULET => (14.0, 28.0),
-            SLOT_SCEPTRE => (14.0, 26.0),
-            SLOT_GLOVES if self.is_str_gloves() => {
-                ((query_es * 0.15).max(55.0), (query_es * 0.30).max(110.0))
-            }
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => {
-                ((query_es * 0.10).max(55.0), (query_es * 0.22).max(120.0))
-            }
-            _ => ((query_es * 0.14).max(32.0), (query_es * 0.25).max(65.0)),
-        };
+        let (half_frac, half_min, wide_frac, wide_min) = spec.band_ratios;
+        let half_band = (query_es * half_frac).max(half_min);
+        let wide_band = (query_es * wide_frac).max(wide_min);
 
         let mut lo = pos;
         while lo > 0 && query_es - pts[lo - 1].proj_es <= half_band {
@@ -800,21 +829,9 @@ impl LiveSurfaceValuator {
             }
         }
 
-        let (es_bw, res_bw, res_w_scale) = match self.slot_id {
-            SLOT_FOCUS => (22.0, 18.0, 1.45),
-            SLOT_HELMET => (26.0, 28.0, 0.95),
-            SLOT_BODY => (32.0, 32.0, 0.90),
-            SLOT_GLOVES if self.is_str_gloves() => (65.0, 34.0, 1.05),
-            SLOT_GLOVES => (
-                if self.is_hybrid_gloves() { 22.0 } else { 34.0 },
-                44.0,
-                0.50,
-            ),
-            SLOT_AMULET => (10.0, 34.0, 0.75),
-            SLOT_SCEPTRE => (12.0, 26.0, 0.85),
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW => (55.0, 45.0, 0.55),
-            _ => (28.0, 48.0, 0.45),
-        };
+        let es_bw = spec.primary_bw;
+        let res_bw = spec.secondary_bw;
+        let res_w_scale = spec.res_w_scale;
 
         let (win_lo, win_hi) = if hi - lo > 64 {
             let rel_pos = pos.clamp(lo, hi);
@@ -830,35 +847,102 @@ impl LiveSurfaceValuator {
         let slice = &pts[win_lo..win_hi];
         let slice_min_es = slice.first().map(|p| p.proj_es).unwrap_or(query_es);
         let slice_max_es = slice.last().map(|p| p.proj_es).unwrap_or(query_es);
+
+        // Empirical multi-feature lookup (stack-only, O(1) slice, zero heap allocs).
+        let mf_ctx = if spec.uses_multi_feature {
+            if let (Some(q), Some(model), Some(mf_all)) = (
+                query_mf,
+                self.stratum_mf_model.get(&key),
+                self.stratum_mf.get(&key),
+            ) {
+                if model.n_samples >= 8
+                    && (model.active_mask & !1u16) != 0
+                    && mf_all.len() == pts.len()
+                    && (model.weight_sum_orth > 0.12 || model.beta_sum_orth > 0.03)
+                {
+                    Some((q, model, &mf_all[win_lo..win_hi]))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut weighted = [(0.0f64, 0.0f64); 64];
         let mut pts_es = [0.0f64; 64];
         let mut pts_res = [0.0f64; 64];
         let mut wn = 0usize;
         let mut max_w = 0.0f64;
-        for p in slice.iter().take(64) {
-            let d_es = (p.proj_es - query_es) / es_bw;
-            let d_res = if self.slot_id == SLOT_FOCUS && p.eff_res > eff_res {
-                (p.eff_res - eff_res) / (res_bw * 1.8)
+
+        if let Some((q, model, mf_slice)) = mf_ctx {
+            let orth_mask = model.active_mask & !1u16;
+            let eff_res_w = if model.weight_sum_orth > 0.25 {
+                res_w_scale * 0.35
             } else {
-                (p.eff_res - eff_res) / res_bw
+                res_w_scale
             };
-            let kernel_w = (-0.5 * (d_es * d_es + res_w_scale * d_res * d_res))
-                .exp()
-                .max(1e-4);
-            let w = kernel_w * p.age_weight;
-            weighted[wn] = (p.price_div, w);
-            pts_es[wn] = p.proj_es;
-            pts_res[wn] = p.eff_res;
-            if w > max_w {
-                max_w = w;
+            for (idx, p) in slice.iter().take(64).enumerate() {
+                let d_es = (p.proj_es - query_es) / es_bw;
+                let d_res = if slot == SurfaceSlot::Focus && p.eff_res > eff_res {
+                    (p.eff_res - eff_res) / (res_bw * 1.8)
+                } else {
+                    (p.eff_res - eff_res) / res_bw
+                };
+                let mp = &mf_slice[idx];
+                let mut mf_dist2 = 0.0f64;
+                let mut m = orth_mask;
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let wj = model.weights[j] as f64;
+                    if wj > 0.0 {
+                        let dz = ((mp.feats[j] - q[j]) / model.scales[j]) as f64;
+                        let dz_c = dz.clamp(-3.5, 3.5);
+                        mf_dist2 += wj * dz_c * dz_c;
+                    }
+                }
+                let kernel_w = (-0.5 * (d_es * d_es + eff_res_w * d_res * d_res + mf_dist2))
+                    .exp()
+                    .max(1e-4);
+                let w = kernel_w * p.age_weight;
+                weighted[wn] = (p.price_div, w);
+                pts_es[wn] = p.proj_es;
+                pts_res[wn] = p.eff_res;
+                if w > max_w {
+                    max_w = w;
+                }
+                wn += 1;
             }
-            wn += 1;
+        } else {
+            for p in slice.iter().take(64) {
+                let d_es = (p.proj_es - query_es) / es_bw;
+                let d_res = if slot == SurfaceSlot::Focus && p.eff_res > eff_res {
+                    (p.eff_res - eff_res) / (res_bw * 1.8)
+                } else {
+                    (p.eff_res - eff_res) / res_bw
+                };
+                let kernel_w = (-0.5 * (d_es * d_es + res_w_scale * d_res * d_res))
+                    .exp()
+                    .max(1e-4);
+                let w = kernel_w * p.age_weight;
+                weighted[wn] = (p.price_div, w);
+                pts_es[wn] = p.proj_es;
+                pts_res[wn] = p.eff_res;
+                if w > max_w {
+                    max_w = w;
+                }
+                wn += 1;
+            }
         }
 
         let w_floor = max_w * 0.05;
         let mut sum_w = 0.0f64;
         let mut mean_es = 0.0f64;
         let mut mean_res = 0.0f64;
+        let mut mean_mf = [0.0f64; MF_DIM];
         let mut active = [(0.0f64, 0.0f64); 64];
         let mut an = 0usize;
         for i in 0..wn {
@@ -867,6 +951,17 @@ impl LiveSurfaceValuator {
                 sum_w += w;
                 mean_es += w * pts_es[i];
                 mean_res += w * pts_res[i];
+                if let Some((_, model, mf_slice)) = mf_ctx {
+                    let mp = &mf_slice[i];
+                    let mut m = model.active_mask & !1u16;
+                    while m != 0 {
+                        let j = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        if model.betas[j] > 0.0 {
+                            mean_mf[j] += w * (mp.feats[j] as f64);
+                        }
+                    }
+                }
                 if an < active.len() {
                     active[an] = weighted[i];
                     an += 1;
@@ -876,114 +971,240 @@ impl LiveSurfaceValuator {
         if sum_w > 0.0 {
             mean_es /= sum_w;
             mean_res /= sum_w;
+            if let Some((_, model, _)) = mf_ctx {
+                let mut m = model.active_mask & !1u16;
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if model.betas[j] > 0.0 {
+                        mean_mf[j] /= sum_w;
+                    }
+                }
+            }
         }
 
-        let fair_q = slot_fair_quantile(self.slot_id);
-        let (mut q_fast, mut q_fair) = if an >= 2 || (self.slot_id == SLOT_AMULET && an >= 1) {
+        let fair_q = spec.fair_quantile;
+        let (mut q_fast, mut q_fair) = if an >= 2 || (slot == SurfaceSlot::Amulet && an >= 1) {
             robust_weighted_quantiles_cfg(&active[..an], false, fair_q)
         } else {
             robust_weighted_quantiles_cfg(&weighted[..wn], true, fair_q)
         };
 
-        let default_slope = match self.slot_id {
-            SLOT_AMULET => 0.028,
-            SLOT_SCEPTRE => 0.022,
-            SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => 0.007,
-            SLOT_CROSSBOW | SLOT_BOW => 0.008,
-            _ => 0.006,
-        };
+        let default_slope = spec.es_slope_bounds.2;
         let slope = *self.stratum_es_slope.get(&key).unwrap_or(&default_slope);
-        let (_es_delta, es_mult) = if self.slot_id == SLOT_AMULET {
-            let d = (query_es - mean_es).clamp(-45.0, 45.0);
-            (d, (slope * d).exp().clamp(0.35, 2.50))
-        } else if matches!(
-            self.slot_id,
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_BOW | SLOT_QUARTERSTAFF
-        ) {
-            let d = (query_es - mean_es).clamp(-180.0, 220.0);
-            let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
-            let eff_slope = if inside_slice && d < 0.0 {
-                slope * 0.40
-            } else {
-                slope
-            };
-            (d, (eff_slope * d).exp().clamp(0.35, 3.00))
-        } else if self.slot_id == SLOT_FOCUS && query_es > slice_max_es + 30.0 {
-            let d = (query_es - mean_es).clamp(-80.0, 220.0);
-            (d, (slope.max(0.007) * d).exp().clamp(0.55, 4.50))
-        } else {
-            let d = (query_es - mean_es).clamp(-80.0, 90.0);
-            let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
-            let eff_slope = if inside_slice && d < 0.0 {
-                slope * 0.35
-            } else {
-                slope
-            };
-            (d, (eff_slope * d).exp().clamp(0.55, 1.85))
-        };
-
-        let res_mult = if self.slot_id == SLOT_BODY {
-            let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.006)).min(0.0065);
-            let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
-            (r_slope * res_delta).exp().clamp(0.65, 1.38)
-        } else if self.is_str_gloves() {
-            let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0055)).min(0.0055);
-            let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
-            (r_slope * res_delta).exp().clamp(0.70, 1.25)
-        } else if matches!(
-            self.slot_id,
-            SLOT_FOCUS
-                | SLOT_HELMET
-                | SLOT_AMULET
-                | SLOT_TWO_HAND_SWORD
-                | SLOT_CROSSBOW
-                | SLOT_SCEPTRE
-        ) {
-            let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
-            let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
-            (r_slope * res_delta).exp().clamp(0.45, 2.20)
-        } else {
-            let res_delta = (eff_res - mean_res).clamp(-55.0, 75.0);
-            (1.0 + 0.0040 * res_delta).clamp(0.75, 1.35)
-        };
-
-        let low_es_mult = if matches!(self.slot_id, SLOT_RING | SLOT_BELT | SLOT_JEWEL) {
-            1.0
-        } else if proj_es < min_es_anchor && min_es_anchor > 1.0 {
-            if self.slot_id == SLOT_AMULET {
-                let has_skill = key.minion_skills > 0
-                    || key.spell_skills > 0
-                    || key.melee_skills > 0
-                    || key.proj_skills > 0;
-                if has_skill {
-                    (proj_es / min_es_anchor).clamp(0.30, 1.0).powf(1.2)
-                } else {
-                    (proj_es / min_es_anchor).clamp(0.10, 1.0).powf(2.2)
-                }
-            } else if matches!(self.slot_id, SLOT_CROSSBOW | SLOT_TWO_HAND_SWORD) {
-                let exp = if key.has_grenade || key.proj_skills >= 5 || key.melee_skills >= 4 {
-                    1.75
-                } else {
-                    2.20
-                };
-                (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
-            } else {
-                let exp = if self.slot_id == SLOT_GLOVES { 2.0 } else { 2.5 };
-                let pow_decay = (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(exp);
-                let slope_decay = (slope.max(default_slope) * (proj_es - min_es_anchor))
-                    .exp()
-                    .clamp(0.15, 1.0);
-                pow_decay.min(slope_decay)
+        let (_es_delta, es_mult) = match slot {
+            SurfaceSlot::Amulet => {
+                let d = (query_es - mean_es).clamp(-45.0, 45.0);
+                (d, (slope * d).exp().clamp(0.35, 2.50))
             }
-        } else {
-            1.0
+            SurfaceSlot::TwoHandSword
+            | SurfaceSlot::Crossbow
+            | SurfaceSlot::Bow
+            | SurfaceSlot::Quarterstaff => {
+                let d = (query_es - mean_es).clamp(-180.0, 220.0);
+                let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+                let eff_slope = if inside_slice && d < 0.0 {
+                    slope * 0.40
+                } else {
+                    slope
+                };
+                (d, (eff_slope * d).exp().clamp(0.35, 3.00))
+            }
+            SurfaceSlot::Focus if query_es > slice_max_es + 30.0 => {
+                let d = (query_es - mean_es).clamp(-80.0, 220.0);
+                (d, (slope.max(0.007) * d).exp().clamp(0.55, 4.50))
+            }
+            SurfaceSlot::BootsInt
+            | SurfaceSlot::GlovesInt
+            | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrInt
+            | SurfaceSlot::GlovesDexInt
+            | SurfaceSlot::HelmetInt
+            | SurfaceSlot::Focus
+            | SurfaceSlot::BodyArmourInt
+            | SurfaceSlot::Sceptre
+            | SurfaceSlot::Ring
+            | SurfaceSlot::Belt
+            | SurfaceSlot::Wand
+            | SurfaceSlot::Quiver
+            | SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => {
+                let d = (query_es - mean_es).clamp(-80.0, 90.0);
+                let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+                let eff_slope = if inside_slice && d < 0.0 {
+                    slope * 0.35
+                } else {
+                    slope
+                };
+                (d, (eff_slope * d).exp().clamp(0.55, 1.85))
+            }
         };
 
-        let mult = es_mult * res_mult * low_es_mult;
+        let raw_res_mult = match slot {
+            SurfaceSlot::BodyArmourInt => {
+                let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.006)).min(0.0065);
+                let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
+                (r_slope * res_delta).exp().clamp(0.65, 1.38)
+            }
+            SurfaceSlot::GlovesStr => {
+                let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0055)).min(0.0055);
+                let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
+                (r_slope * res_delta).exp().clamp(0.70, 1.25)
+            }
+            SurfaceSlot::Focus
+            | SurfaceSlot::HelmetInt
+            | SurfaceSlot::Amulet
+            | SurfaceSlot::TwoHandSword
+            | SurfaceSlot::Crossbow
+            | SurfaceSlot::Sceptre
+            | SurfaceSlot::Wand
+            | SurfaceSlot::Quarterstaff
+            | SurfaceSlot::Bow
+            | SurfaceSlot::Quiver
+            | SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => {
+                let r_slope = *self.stratum_res_slope.get(&key).unwrap_or(&0.009);
+                let res_delta = (eff_res - mean_res).clamp(-75.0, 85.0);
+                (r_slope * res_delta).exp().clamp(0.45, 2.20)
+            }
+            SurfaceSlot::BootsInt
+            | SurfaceSlot::GlovesInt
+            | SurfaceSlot::GlovesStrInt
+            | SurfaceSlot::GlovesDexInt
+            | SurfaceSlot::Ring
+            | SurfaceSlot::Belt => {
+                let res_delta = (eff_res - mean_res).clamp(-55.0, 75.0);
+                (1.0 + 0.0040 * res_delta).clamp(0.75, 1.35)
+            }
+        };
+
+        // Bounded empirical multi-feature log-price residual adjustment (`exp(clamp(sum beta_j * dz_j, -0.45, 0.45))`).
+        // Dampen scalar `raw_res_mult` when multi-feature elasticities are active to avoid double-counting.
+        let (res_mult, mf_mult) = if let Some((q, model, _)) = mf_ctx
+            && sum_w > 0.0
+            && model.beta_sum_orth > 0.03
+        {
+            let mut mf_log_delta = 0.0f64;
+            let mut m = model.active_mask & !1u16;
+            while m != 0 {
+                let j = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let bj = model.betas[j] as f64;
+                if bj > 0.0 {
+                    let z_diff =
+                        ((q[j] as f64 - mean_mf[j]) / (model.scales[j] as f64)).clamp(-2.5, 2.5);
+                    mf_log_delta += bj * z_diff;
+                }
+            }
+            let mf_m = mf_log_delta.clamp(-0.45, 0.45).exp();
+            let damp_res = raw_res_mult.powf(0.45);
+            (damp_res, mf_m)
+        } else {
+            (raw_res_mult, 1.0)
+        };
+
+        let low_es_mult = match slot {
+            SurfaceSlot::Ring
+            | SurfaceSlot::Belt
+            | SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => 1.0,
+            _ if proj_es < min_es_anchor && min_es_anchor > 1.0 => match slot {
+                SurfaceSlot::Amulet => {
+                    let has_skill = key.minion_skills > 0
+                        || key.spell_skills > 0
+                        || key.melee_skills > 0
+                        || key.proj_skills > 0;
+                    if has_skill {
+                        (proj_es / min_es_anchor).clamp(0.30, 1.0).powf(1.2)
+                    } else {
+                        (proj_es / min_es_anchor).clamp(0.10, 1.0).powf(2.2)
+                    }
+                }
+                SurfaceSlot::Crossbow
+                | SurfaceSlot::TwoHandSword
+                | SurfaceSlot::Quarterstaff
+                | SurfaceSlot::Bow => {
+                    let exp = if key.has_grenade || key.proj_skills >= 5 || key.melee_skills >= 4 {
+                        1.75
+                    } else {
+                        2.20
+                    };
+                    (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
+                }
+                SurfaceSlot::GlovesInt
+                | SurfaceSlot::GlovesStr
+                | SurfaceSlot::GlovesStrInt
+                | SurfaceSlot::GlovesDexInt => {
+                    let pow_decay = (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(2.0);
+                    let slope_decay = (slope.max(default_slope) * (proj_es - min_es_anchor))
+                        .exp()
+                        .clamp(0.15, 1.0);
+                    pow_decay.min(slope_decay)
+                }
+                SurfaceSlot::BootsInt
+                | SurfaceSlot::HelmetInt
+                | SurfaceSlot::Focus
+                | SurfaceSlot::BodyArmourInt
+                | SurfaceSlot::Sceptre
+                | SurfaceSlot::Wand
+                | SurfaceSlot::Quiver => {
+                    let pow_decay = (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(2.5);
+                    let slope_decay = (slope.max(default_slope) * (proj_es - min_es_anchor))
+                        .exp()
+                        .clamp(0.15, 1.0);
+                    pow_decay.min(slope_decay)
+                }
+                SurfaceSlot::Ring
+                | SurfaceSlot::Belt
+                | SurfaceSlot::SapphireJewel
+                | SurfaceSlot::RubyJewel
+                | SurfaceSlot::EmeraldJewel => 1.0,
+            },
+            _ => 1.0,
+        };
+
+        let mult = es_mult * res_mult * mf_mult * low_es_mult;
         q_fast *= mult;
         q_fair *= mult;
 
         Some((round_surface_div(q_fast), round_surface_div(q_fair)))
+    }
+
+    /// Exhaustive per-slot dispatch from [`ExtractedStateStats`] (shared by [`LeafValuator`] and
+    /// offline [`run_loocv_on_surface`]). Zero `_ =>` wildcards!
+    pub(crate) fn eval_extracted_state_opt(
+        &self,
+        slot: SurfaceSlot,
+        s: ExtractedStateStats,
+        st: &CraftState,
+        meta: &ItemMeta,
+    ) -> Option<(f64, f64)> {
+        match slot {
+            SurfaceSlot::BootsInt => Some(self.eval_boots_state(s, st, meta)),
+            SurfaceSlot::GlovesInt
+            | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrInt
+            | SurfaceSlot::GlovesDexInt => self.eval_gloves_state_opt(s, meta),
+            SurfaceSlot::HelmetInt => self.eval_helmet_state_opt(s, meta),
+            SurfaceSlot::Focus => self.eval_focus_state_opt(s),
+            SurfaceSlot::BodyArmourInt => self.eval_body_state_opt(s, meta),
+            SurfaceSlot::Amulet => self.eval_amulet_state_opt(s),
+            SurfaceSlot::TwoHandSword => self.eval_two_hand_sword_state_opt(s, meta),
+            SurfaceSlot::Crossbow => self.eval_crossbow_state_opt(s, meta),
+            SurfaceSlot::Sceptre => self.eval_sceptre_state_opt(s, meta),
+            SurfaceSlot::Ring => self.eval_ring_state_opt(s, meta),
+            SurfaceSlot::Belt => self.eval_belt_state_opt(s),
+            SurfaceSlot::Wand => self.eval_wand_state_opt(s),
+            SurfaceSlot::Quarterstaff => self.eval_quarterstaff_state_opt(s, meta),
+            SurfaceSlot::Bow => self.eval_bow_state_opt(s, meta),
+            SurfaceSlot::Quiver => self.eval_quiver_state_opt(s),
+            SurfaceSlot::SapphireJewel
+            | SurfaceSlot::RubyJewel
+            | SurfaceSlot::EmeraldJewel => self.eval_jewel_state_opt(s, meta),
+        }
     }
 }
 
@@ -992,26 +1213,9 @@ impl LeafValuator for LiveSurfaceValuator {
         if st.is_chaos_cont() || meta.slot_id != self.slot_id {
             return Some((0.0, 0.0));
         }
+        let slot = self.surface_slot?;
         let s = Self::extract_state_stats(st, meta);
-        match self.slot_id {
-            SLOT_BOOTS => Some(self.eval_boots_state(s, st, meta)),
-            SLOT_GLOVES => self.eval_gloves_state_opt(s, meta),
-            SLOT_HELMET => self.eval_helmet_state_opt(s, meta),
-            SLOT_FOCUS => self.eval_focus_state_opt(s),
-            SLOT_BODY => self.eval_body_state_opt(s, meta),
-            SLOT_AMULET => self.eval_amulet_state_opt(s),
-            SLOT_TWO_HAND_SWORD => self.eval_two_hand_sword_state_opt(s, meta),
-            SLOT_CROSSBOW => self.eval_crossbow_state_opt(s, meta),
-            SLOT_SCEPTRE => self.eval_sceptre_state_opt(s, meta),
-            SLOT_RING => self.eval_ring_state_opt(s, meta),
-            SLOT_BELT => self.eval_belt_state_opt(s),
-            SLOT_WAND => self.eval_wand_state_opt(s),
-            SLOT_QUARTERSTAFF => self.eval_quarterstaff_state_opt(s, meta),
-            SLOT_BOW => self.eval_bow_state_opt(s, meta),
-            SLOT_QUIVER => self.eval_quiver_state_opt(s),
-            SLOT_JEWEL => self.eval_jewel_state_opt(s, meta),
-            _ => None,
-        }
+        self.eval_extracted_state_opt(slot, s, st, meta)
     }
 
     fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
@@ -1033,64 +1237,82 @@ impl LeafValuator for LiveSurfaceValuator {
             .max(meta.actual_sockets)
             .saturating_sub(st.eff_astrids_rune_sockets(meta));
         let q = meta.actual_quality.max(meta.quality);
-        let live_floor = match meta.slot_id {
-            SLOT_BODY => {
+        let live_floor = match self.surface_slot {
+            Some(SurfaceSlot::BodyArmourInt) => {
                 if is_top_tier_base(meta) && socks >= 3 && q >= 25 && meta.ilvl >= 79 {
                     self.top_tier_clean_base_floor()
                 } else {
                     0.0
                 }
             }
-            SLOT_BOOTS => {
+            Some(SurfaceSlot::BootsInt) => {
                 if socks >= 2 && meta.ilvl >= 82 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_GLOVES | SLOT_HELMET => {
+            Some(
+                SurfaceSlot::GlovesInt
+                | SurfaceSlot::GlovesStr
+                | SurfaceSlot::GlovesStrInt
+                | SurfaceSlot::GlovesDexInt
+                | SurfaceSlot::HelmetInt,
+            ) => {
                 if socks >= 2 && meta.ilvl >= 80 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_BOW | SLOT_QUARTERSTAFF => {
+            Some(
+                SurfaceSlot::TwoHandSword
+                | SurfaceSlot::Crossbow
+                | SurfaceSlot::Bow
+                | SurfaceSlot::Quarterstaff,
+            ) => {
                 if socks >= 2 && meta.ilvl >= 81 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_RING => {
+            Some(SurfaceSlot::Ring) => {
                 if meta.is_breach_ring && meta.ilvl >= 82 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_BELT | SLOT_QUIVER => {
+            Some(SurfaceSlot::Belt | SurfaceSlot::Quiver) => {
                 if meta.ilvl >= 82 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_WAND => {
+            Some(SurfaceSlot::Wand) => {
                 if meta.ilvl >= 81 {
                     self.clean_base_floor_div
                 } else {
                     0.0
                 }
             }
-            SLOT_SCEPTRE => {
+            Some(SurfaceSlot::Sceptre) => {
                 if meta.ilvl >= 78 {
                     self.sceptre_clean_base_floor(meta.sceptre_base_tier)
                 } else {
                     0.0
                 }
             }
-            _ => self.clean_base_floor_div,
+            Some(
+                SurfaceSlot::Focus
+                | SurfaceSlot::Amulet
+                | SurfaceSlot::SapphireJewel
+                | SurfaceSlot::RubyJewel
+                | SurfaceSlot::EmeraldJewel,
+            ) => self.clean_base_floor_div,
+            None => 0.0,
         };
         crafting_base_floor_d(st, meta, live_floor)
     }
