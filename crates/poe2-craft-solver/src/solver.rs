@@ -568,8 +568,15 @@ impl SlotCapabilities {
             || is_axe_or_flail
         {
             (0, 0, Vec::new())
-        } else if matches!(slot_id, SLOT_HELMET | SLOT_GLOVES | SLOT_FOCUS | SLOT_SHIELD) {
-            // PoE2 1.0.1 unlocked Bloodvial of Eldra on Focus, Shield, and Buckler (ilvl >= 65).
+        } else if slot_id == SLOT_FOCUS {
+            // PoE2 1.0.1 unlocked Bloodvial of Eldra on Focus with an exact 3-mod pool
+            // (+1 Summoned Totems, 20-30% CDR, 75-100% Crit Damage Reduction) -> 100% 3-choice pick!
+            (
+                3,
+                65,
+                vec![(1.0, pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC))],
+            )
+        } else if matches!(slot_id, SLOT_HELMET | SLOT_GLOVES | SLOT_SHIELD) {
             // Conservative FAM_ELDRA_DECOMP fallback avoids phantom EV spikes until synced poe2db tables load.
             (
                 3,

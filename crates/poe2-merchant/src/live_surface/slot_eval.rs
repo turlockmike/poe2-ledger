@@ -59,6 +59,7 @@ pub(crate) struct StratumKey {
     pub(crate) proj_skills: u8,
     pub(crate) spirit_tier: u8,
     pub(crate) has_grenade: bool,
+    pub(crate) has_eldra: bool,
     pub(crate) base_tier: u8,
 }
 
@@ -158,6 +159,7 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) has_sevira: bool,
     #[allow(dead_code)]
     pub(crate) has_eldra_cull: bool,
+    pub(crate) has_eldra_focus: bool,
     pub(crate) open_affixes: u8,
     pub(crate) fractured: bool,
     pub(crate) crafted: bool,
@@ -899,6 +901,7 @@ impl LiveSurfaceValuator {
                     let key = StratumKey {
                         minion_skills: l.minion_skills.min(2),
                         spell_skills: l.spell_skills.min(2),
+                        has_eldra: l.has_eldra_focus,
                         ..Default::default()
                     };
                     strata.entry(key).or_default().push(CompactPoint {
@@ -955,10 +958,10 @@ impl LiveSurfaceValuator {
                         0
                     };
                     let key = StratumKey {
-                        minion_skills: l.minion_skills.min(3),
-                        spell_skills: l.spell_skills.min(3),
-                        melee_skills: l.melee_skills.min(3),
-                        proj_skills: l.proj_skills.min(3),
+                        minion_skills: l.minion_skills.min(4),
+                        spell_skills: l.spell_skills.min(4),
+                        melee_skills: l.melee_skills.min(4),
+                        proj_skills: l.proj_skills.min(4),
                         base_tier: rarity_tier,
                         ..Default::default()
                     };
@@ -1887,12 +1890,19 @@ impl LiveSurfaceValuator {
                     m if m > 0 => format!("{}S · +{m} Minion", k.sockets),
                     _ => format!("{}S · Pure ES (0 Minion)", k.sockets),
                 },
-                SLOT_FOCUS => match (k.minion_skills, k.spell_skills) {
-                    (m, s) if m > 0 && s > 0 => format!("+{m} Minion · +{s} Spell"),
-                    (m, 0) if m > 0 => format!("+{m} Minion"),
-                    (0, s) if s > 0 => format!("+{s} Spell"),
-                    _ => "Pure ES (0 Skill)".into(),
-                },
+                SLOT_FOCUS => {
+                    let base = match (k.minion_skills, k.spell_skills) {
+                        (m, s) if m > 0 && s > 0 => format!("+{m} Minion · +{s} Spell"),
+                        (m, 0) if m > 0 => format!("+{m} Minion"),
+                        (0, s) if s > 0 => format!("+{s} Spell"),
+                        _ => "Pure ES (0 Skill)".into(),
+                    };
+                    if k.has_eldra {
+                        format!("{base} · Eldra")
+                    } else {
+                        base
+                    }
+                }
                 SLOT_BODY => {
                     let b_tag = if k.base_tier >= 2 {
                         "Top Base"
@@ -2050,6 +2060,7 @@ impl LiveSurfaceValuator {
         let mut has_cb = false;
         let mut has_life_as_es = false;
         let mut has_eldra_cull = false;
+        let mut has_eldra_focus = false;
         let mut has_sevira = false;
         let mut has_max_quality_20 = false;
         let mut rithva_reseff = 0.0f64;
@@ -2306,6 +2317,11 @@ impl LiveSurfaceValuator {
                         // `Bloodvial of Eldra` (`Critical Strikes have Culling Strike`)
                         has_eldra_cull = true;
                     }
+                    SLOT_FOCUS => {
+                        // PoE2 1.0.1 `Bloodvial of Eldra` on Focus (`20–30% CDR`,
+                        // `75–100% reduced Critical Damage Bonus`, or `+1 Summoned Totems`).
+                        has_eldra_focus = true;
+                    }
                     SLOT_BODY => {
                         // `Bloodvial of Eldra` (`Gain (5-10)% of maximum Life as Extra maximum ES`)
                         // Note: `Withering Presence` / `Heart of Ice` / `Recoup` are `FAM_ELDRA_DECOMP`
@@ -2384,6 +2400,22 @@ impl LiveSurfaceValuator {
                 + minion_speed * 8.5
                 + minion_life * 1.6
                 + minion_extra_score;
+        }
+        // On uncorrupted Amulets carrying `Essence of the Breach` (`+20% to Maximum Quality`),
+        // Q34%+ Catalyst quality upgrades `+3` Skill levels to `floor(3 * 1.34) = +4`
+        // (`34x Necrotic` for Minion, `34x Sibilant` for Spell, `34x Reaver` for Melee — exact
+        // Catalyst cost is deducted in `compute_finishing_cost_for_state`).
+        if meta.slot_id == SLOT_AMULET && !meta.corrupted && has_max_quality_20 && eff_quality >= 34
+        {
+            if minion_skills == 3 {
+                minion_skills = 4;
+            }
+            if spell_skills == 3 {
+                spell_skills = 4;
+            }
+            if melee_skills == 3 {
+                melee_skills = 4;
+            }
         }
         if matches!(meta.slot_id, SLOT_RING | SLOT_AMULET)
             && !meta.corrupted
@@ -2644,8 +2676,7 @@ impl LiveSurfaceValuator {
 
         let skill_cap = match meta.slot_id {
             SLOT_TWO_HAND_SWORD | SLOT_CROSSBOW | SLOT_WAND | SLOT_BOW => 5,
-            SLOT_SCEPTRE => 4,
-            SLOT_AMULET => 3,
+            SLOT_SCEPTRE | SLOT_AMULET => 4,
             _ => 2,
         };
         let has_grenade = meta.slot_id == SLOT_CROSSBOW && bow_proj_dmg >= 45.0;
@@ -2694,6 +2725,7 @@ impl LiveSurfaceValuator {
             rithva_reseff,
             has_sevira,
             has_eldra_cull,
+            has_eldra_focus,
             open_affixes,
             fractured,
             crafted,
@@ -3671,17 +3703,47 @@ impl LiveSurfaceValuator {
     }
 
     fn eval_focus_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
-        let mk = |m: u8, sp: u8| StratumKey {
+        let mk_e = |m: u8, sp: u8, eldra: bool| StratumKey {
             minion_skills: m,
             spell_skills: sp,
+            has_eldra: eldra,
             ..Default::default()
         };
+        let mk = |m: u8, sp: u8| mk_e(m, sp, false);
         let direct = mk(s.minion_skills, s.spell_skills);
+        let direct_eldra = mk_e(s.minion_skills, s.spell_skills, true);
         let is_caster_focus = s.minion_skills == 0
             && (s.cast_speed >= 16.0
                 || s.spell_crit_chance >= 50.0
                 || s.spell_crit_damage >= 25.0
                 || s.crit_score >= 55.0);
+
+        if s.has_eldra_focus {
+            // Check exact Eldra stratum first (e.g. `f_eldra_es300` -> `mk_e(0, 0, true)`),
+            // and floor against the non-Eldra skill stratum so `+1 Minion + Eldra` never
+            // undervalues relative to `+1 Minion`!
+            let eldra_k = if self.strata.get(&direct_eldra).is_some_and(|v| v.len() >= 3) {
+                Some(direct_eldra)
+            } else if self.strata.get(&mk_e(0, 0, true)).is_some_and(|v| v.len() >= 3) {
+                Some(mk_e(0, 0, true))
+            } else {
+                None
+            };
+            if let Some(ek) = eldra_k
+                && let Some((ef, em)) = self.eval_in_stratum(ek, s.proj_es, s.eff_res)
+            {
+                let base_opt = if s.minion_skills > 0 || s.spell_skills > 0 {
+                    self.eval_in_stratum(direct, s.proj_es, s.eff_res)
+                } else {
+                    None
+                };
+                let (qf, qm) = match base_opt {
+                    Some((bf, bm)) => (ef.max(bf), em.max(bm)),
+                    None => (ef, em),
+                };
+                return Some((round_surface_div(qf), round_surface_div(qm)));
+            }
+        }
 
         if s.minion_skills == 0
             && s.spell_skills == 0
@@ -4827,13 +4889,25 @@ impl LiveSurfaceValuator {
                 }
             }
             SLOT_FOCUS => {
-                let mk = |m: u8, sp: u8| StratumKey {
+                let mk_e = |m: u8, sp: u8, eldra: bool| StratumKey {
                     minion_skills: m,
                     spell_skills: sp,
+                    has_eldra: eldra,
                     ..Default::default()
                 };
+                let mk = |m: u8, sp: u8| mk_e(m, sp, false);
                 let direct = mk(s.minion_skills, s.spell_skills);
-                if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
+                let direct_eldra = mk_e(s.minion_skills, s.spell_skills, true);
+                if s.has_eldra_focus && self.strata.get(&direct_eldra).is_some_and(|v| v.len() >= 2)
+                {
+                    direct_eldra
+                } else if s.has_eldra_focus
+                    && s.minion_skills == 0
+                    && s.spell_skills == 0
+                    && self.strata.get(&mk_e(0, 0, true)).is_some_and(|v| !v.is_empty())
+                {
+                    mk_e(0, 0, true)
+                } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 2) {
                     direct
                 } else if s.minion_skills >= 1
                     && self.strata.get(&mk(1, 0)).is_some_and(|v| !v.is_empty())

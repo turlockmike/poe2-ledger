@@ -284,6 +284,7 @@ pub fn parse_trade2_surface_entry(
     let mut has_cb_imm = false;
     let mut has_life_as_es = false;
     let mut has_eldra_cull = false;
+    let mut has_eldra_focus = false;
     let mut has_sevira = false;
     let mut has_max_quality_20 = false;
     let mut rithva_reseff = 0.0f64;
@@ -386,6 +387,14 @@ pub fn parse_trade2_surface_entry(
                 }
                 if low.contains("critical strikes have culling strike") {
                     has_eldra_cull = true;
+                    continue;
+                }
+                if is_focus
+                    && (low.contains("reduced critical damage bonus")
+                        || low.contains("increased cooldown recovery rate")
+                        || low.contains("maximum number of summoned totems"))
+                {
+                    has_eldra_focus = true;
                     continue;
                 }
                 if is_belt
@@ -1207,6 +1216,7 @@ pub fn parse_trade2_surface_entry(
         has_sevira,
         listed_ar,
         has_eldra_cull,
+        has_eldra_focus,
         spell_crit_chance,
         spell_crit_damage,
         proj_speed,

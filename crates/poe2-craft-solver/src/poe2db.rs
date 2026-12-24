@@ -1630,6 +1630,10 @@ impl Poe2Db {
                         || low.contains("strikes deal splash damage")
                         || low.contains("sand disks are vampiric")
                         || low.contains("maximum life as extra maximum energy shield")
+                        || (slot_id == SLOT_FOCUS
+                            && (low.contains("reduced critical damage bonus")
+                                || low.contains("increased cooldown recovery rate")
+                                || low.contains("maximum number of summoned totems")))
                     {
                         pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC)
                     } else if low.contains("corrupted blood") {

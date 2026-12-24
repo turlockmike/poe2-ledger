@@ -145,6 +145,10 @@ pub struct SurfaceListing {
     /// True when Gloves carry `Critical Strikes have Culling Strike` (`Bloodvial of Eldra`).
     #[serde(default)]
     pub has_eldra_cull: bool,
+    /// True when a Focus carries a PoE2 1.0.1 `Bloodvial of Eldra` fractured suffix
+    /// (`20–30% CDR`, `75–100% reduced Critical Damage Bonus`, or `+1 Summoned Totems`).
+    #[serde(default)]
+    pub has_eldra_focus: bool,
     /// Parsed Spell Critical Hit Chance (distinct from Spell Critical Damage Bonus on Focus).
     #[serde(default)]
     pub spell_crit_chance: f64,

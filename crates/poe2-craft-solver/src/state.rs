@@ -1610,6 +1610,43 @@ pub fn compute_finishing_cost_for_state(
                 fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
             }
         }
+    } else if meta.slot_id == SLOT_AMULET && st.has_crafted_chase() {
+        // 1c. Missing Catalyst quality for the `+3 -> +4` Skill Amulet breakpoint
+        //     (`Essence of the Breach` +20% max quality -> Q34% turns +3 into floor(3 * 1.34) = +4).
+        //     Deduct the exact matching Catalyst (`Necrotic` Minion / `Sibilant` Spell / `Reaver`
+        //     Melee) so cheap Necrotic (+4 Minion) and expensive Sibilant/Reaver (+4 Spell/Melee)
+        //     are priced accurately inside Expectimax & live valuation.
+        let mut cat_name: Option<&'static str> = None;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            let f = mod_fam(m);
+            let v = mod_val(m);
+            if v >= 3 {
+                match f {
+                    FAM_MINION => {
+                        cat_name = Some("Necrotic Catalyst");
+                        break;
+                    }
+                    FAM_SPELL_LVL => {
+                        cat_name = Some("Sibilant Catalyst");
+                    }
+                    FAM_MELEE_LVL if cat_name.is_none() => {
+                        cat_name = Some("Reaver Catalyst");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(cn) = cat_name {
+            let missing_q = 34u8.saturating_sub(meta.actual_quality);
+            if missing_q > 0
+                && let Some(unit_c) = pr.price_chaos(cn)
+            {
+                fc.quality_currency = Some(cn.to_string());
+                fc.missing_quality = missing_q;
+                fc.quality_cost_div = (missing_q as f64) * unit_c / cpd;
+            }
+        }
     }
 
     // 2. Missing Greater Iron Runes (subtracting static + dynamically socketed Astrid's Creativity,

@@ -84,6 +84,8 @@ pub(crate) const STAT_SKILL_RES_EFF_FRAC: &str = "fractured.stat_2587176568";
 pub(crate) const STAT_SKILL_RES_EFF_EXP: &str = "explicit.stat_2587176568";
 pub(crate) const STAT_RING_BONUS_LEFT_FRAC: &str = "fractured.stat_513747733";
 pub(crate) const STAT_RING_BONUS_RIGHT_FRAC: &str = "fractured.stat_3885501357";
+pub(crate) const STAT_CDR_FRAC: &str = "fractured.stat_1004011302";
+pub(crate) const STAT_CRIT_DMG_RED_FRAC: &str = "fractured.stat_3855016469";
 pub(crate) const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
 pub(crate) const STAT_ELE_RES: &str = "pseudo.pseudo_total_elemental_resistance";
 pub(crate) const STAT_CHAOS_RES: &str = "pseudo.pseudo_total_chaos_resistance";
@@ -558,6 +560,15 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
             ]
         })
     };
+    let eldra_focus = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_CDR_FRAC, "value": { "min": 20 } },
+                { "id": STAT_CRIT_DMG_RED_FRAC, "value": { "min": 75 } }
+            ]
+        })
+    };
     vec![
         f().min_es(200).group(minion()).build("f_m1_es200", 30),
         f().min_es(360).group(minion()).build("f_m1_es360", 30),
@@ -575,6 +586,7 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
             .stat_range(STAT_CAST_SPEED_EXP, Some(16), None)
             .group(spell_crit_any())
             .build("f_es360_cast_crit", 25),
+        f().min_es(300).group(eldra_focus()).build("f_eldra_es300", 25),
         f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
         f().min_es(490).group(noskill()).build("f_es490_noskill", 20),
     ]
@@ -697,6 +709,16 @@ pub(crate) fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
         })
     };
     vec![
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 4))
+            .group(spirit_pair(35))
+            .build("a_minion4_spirit", 25),
+        a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 4))
+            .build("a_minion4", 20),
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 4))
+            .group(spirit_pair(35))
+            .build("a_spell4_spirit", 25),
+        a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 4))
+            .build("a_spell4", 20),
         a().group(skill_count(STAT_SPELL_LVL_EXP, STAT_SPELL_LVL_FRAC, 3))
             .group(spirit_pair(35))
             .build("a_spell3_spirit", 25),

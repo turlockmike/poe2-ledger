@@ -4120,5 +4120,65 @@ Fractured Item";
         // 5. Necrotic Catalyst maps cleanly from `minion` tag for Catalysing Exalt on Amulets/Rings.
         assert_eq!(tags_to_catalyst_mask(&["minion".into()]), CAT_TAG_MINION);
     }
+
+    #[test]
+    fn amulet_breach_34q_finishing_cost_and_focus_eldra_deterministic_pool() {
+        use crate::state::{
+            FAM_CRAFTED_CHASE, FAM_ELDRA_S, FAM_MINION, FAM_SPELL_LVL, SLOT_FOCUS,
+            compute_finishing_cost_for_state,
+        };
+
+        let mut pr = SolverPrices::test_fixture();
+        pr.cpd = 23.35;
+        pr.prices_chaos.insert("necrotic catalyst".into(), 0.90);
+        pr.prices_chaos.insert("sibilant catalyst".into(), 4.00);
+        pr.prices_chaos.insert("reaver catalyst".into(), 8.10);
+
+        let meta_am = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            actual_quality: 0,
+            ..Default::default()
+        };
+
+        // +3 Minion + Essence of the Breach -> 34x Necrotic Catalyst (~1.31d)
+        let st_minion = CraftState::empty()
+            .with_added(pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC))
+            .with_added(pack_mod(1, FAM_MINION, 1, 75, 3, 0));
+        let fc_m = compute_finishing_cost_for_state(&st_minion, &meta_am, &pr);
+        assert_eq!(fc_m.quality_currency.as_deref(), Some("Necrotic Catalyst"));
+        assert_eq!(fc_m.missing_quality, 34);
+        assert!((fc_m.quality_cost_div - (34.0 * 0.90 / 23.35)).abs() < 1e-6);
+
+        // +3 Spell + Essence of the Breach -> 34x Sibilant Catalyst (~5.82d)
+        let st_spell = CraftState::empty()
+            .with_added(pack_mod(0, FAM_CRAFTED_CHASE, 1, 1, 20, FLG_CRAFTED | FLG_FRAC))
+            .with_added(pack_mod(1, FAM_SPELL_LVL, 1, 75, 3, 0));
+        let fc_s = compute_finishing_cost_for_state(&st_spell, &meta_am, &pr);
+        assert_eq!(fc_s.quality_currency.as_deref(), Some("Sibilant Catalyst"));
+        assert_eq!(fc_s.missing_quality, 34);
+        assert!((fc_s.quality_cost_div - (34.0 * 4.00 / 23.35)).abs() < 1e-6);
+
+        // Already Q34 -> 0 missing quality
+        let meta_am_q34 = ItemMeta {
+            actual_quality: 34,
+            ..meta_am
+        };
+        assert_eq!(
+            compute_finishing_cost_for_state(&st_minion, &meta_am_q34, &pr).missing_quality,
+            0
+        );
+
+        // PoE2 1.0.1 Focus Bloodvial of Eldra fallback: 3-mod pool resolves to 100% FAM_ELDRA_S
+        let focus_caps = crate::solver::SlotCapabilities::fallback(SLOT_FOCUS, Some("Focus"));
+        assert_eq!(focus_caps.bloodmark_count, 3);
+        assert!(
+            focus_caps
+                .bloodmark_outcomes
+                .iter()
+                .all(|&(_, tok)| mod_fam(tok) == FAM_ELDRA_S),
+            "Focus Bloodvial of Eldra 3-mod pool must map cleanly to FAM_ELDRA_S"
+        );
+    }
 }
 

@@ -1052,13 +1052,17 @@ fn amulet_surface_stratifies_plus3_skills_and_spirit_monotonically() {
     assert!(is_live_surface_supported("amulet"));
     assert!(is_live_surface_supported("amulets"));
 
-    // 1. Verify query specs: 10 Amulet queries, accessory.amulet, securable, price asc, <= 4 stat filters
+    // 1. Verify query specs: 14 Amulet queries (incl. +4 Breach strata), accessory.amulet, securable, price asc, <= 4 stat filters
     let specs = amulet_query_specs();
-    assert_eq!(specs.len(), 10);
+    assert_eq!(specs.len(), 14);
     let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
     assert_eq!(
         tags,
         vec![
+            "a_minion4_spirit",
+            "a_minion4",
+            "a_spell4_spirit",
+            "a_spell4",
             "a_spell3_spirit",
             "a_spell3",
             "a_melee3_spirit",
@@ -8704,4 +8708,160 @@ fn carrion_band_minion_ring_no_life_outlier_cliff_and_breach_line() {
         #[cfg(debug_assertions)]
         let _ = elapsed;
     }
+}
+
+#[test]
+fn amulet_plus4_breach_breakpoint_and_focus_1_0_1_eldra_surface() {
+    use poe2_craft_solver::state::{
+        CraftState, FAM_CRAFTED_CHASE, FAM_DEAD_P, FAM_ELDRA_S, FAM_FLAT_ES, FAM_GOOD_SPIRIT,
+        FAM_MINION, FAM_PCT_ES, FLG_CRAFTED, FLG_FRAC, ItemMeta, SLOT_AMULET, SLOT_FOCUS, pack_mod,
+    };
+
+    // 1. Query specs include the new +4 Amulet strata and 1.0.1 Eldra Focus stratum
+    let am_tags: Vec<&str> = crate::live_surface::queries::amulet_query_specs()
+        .iter()
+        .map(|s| s.tag)
+        .collect();
+    for req in ["a_minion4_spirit", "a_minion4", "a_spell4_spirit", "a_spell4"] {
+        assert!(am_tags.contains(&req), "Amulet queries missing {req}");
+    }
+    let f_tags: Vec<&str> = crate::live_surface::queries::focus_query_specs()
+        .iter()
+        .map(|s| s.tag)
+        .collect();
+    assert!(
+        f_tags.contains(&"f_eldra_es300"),
+        "Focus queries missing f_eldra_es300"
+    );
+
+    // 2. Amulet +3 Minion + 38 Spirit + Essence of the Breach (+20% Max Quality) projects to +4 Minion
+    //    and prices against the +4 Minion + Spirit stratum (17d..20d), NOT the +3 stratum (5d..7d)!
+    let mut am_listings = Vec::new();
+    for i in 0..5 {
+        am_listings.push(SurfaceListing {
+            id: format!("m3_{i}"),
+            base_type: "Stellar Amulet".into(),
+            ilvl: 81,
+            minion_skills: 3,
+            spirit: 38.0 + (i as f64),
+            proj_es: 38.0 + (i as f64),
+            eff_res_score: 20.0,
+            price_div: 5.0 + (i as f64) * 0.5,
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        });
+        am_listings.push(SurfaceListing {
+            id: format!("m4_{i}"),
+            base_type: "Bloodstone Amulet".into(),
+            ilvl: 81,
+            quality: 34,
+            minion_skills: 4,
+            has_max_quality_20: true,
+            spirit: 38.0 + (i as f64),
+            proj_es: 38.0 + (i as f64),
+            eff_res_score: 20.0,
+            price_div: 17.0 + (i as f64) * 0.75,
+            source_query: "a_minion4_spirit".into(),
+            ..Default::default()
+        });
+    }
+    let am_val = LiveSurfaceValuator::from_listings("Amulet", am_listings);
+    let am_meta = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 81,
+        actual_quality: 0,
+        ..Default::default()
+    };
+    let st_m3 = CraftState::empty()
+        .with_added(pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 38, 0))
+        .with_added(pack_mod(0, FAM_DEAD_P, 5, 40, 0, 0))
+        .with_added(pack_mod(1, FAM_MINION, 1, 75, 3, 0));
+    let st_m3_breach = st_m3.with_added(pack_mod(
+        0,
+        FAM_CRAFTED_CHASE,
+        1,
+        1,
+        20,
+        FLG_CRAFTED | FLG_FRAC,
+    ));
+
+    let (_, fair_m3) = am_val.eval_state_checked(&st_m3, &am_meta).expect("+3 eval");
+    let (_, fair_m4) = am_val
+        .eval_state_checked(&st_m3_breach, &am_meta)
+        .expect("+3 + Breach -> +4 eval");
+    assert!(
+        fair_m3 <= 7.5 && fair_m4 >= 13.0 && fair_m4 >= fair_m3 * 2.5,
+        "Amulet +3 Minion + Breach must jump from +3 (~4-7d, got {fair_m3:.2}d) to +4 (~14-20d fair, got {fair_m4:.2}d)"
+    );
+
+    // 3. Focus 1.0.1 Bloodvial of Eldra parser + stratum elevation (`f_eldra_es300` -> 2.5d..4d vs 1c plain!)
+    let eldra_json = serde_json::json!({
+        "id": "f_eldra_1",
+        "listing": { "price": { "amount": 3.0, "currency": "divine" } },
+        "item": {
+            "baseType": "Tasalian Focus",
+            "ilvl": 82,
+            "fractured": true,
+            "extended": { "es": 380 },
+            "fracturedMods": ["Hits against you have 88% reduced Critical Damage Bonus"],
+            "explicitMods": ["+88 to maximum Energy Shield", "95% increased Energy Shield"]
+        }
+    });
+    let parsed_f = crate::live_surface::parse::parse_trade2_surface_entry(
+        &eldra_json,
+        23.35,
+        292.4,
+        "f_eldra_es300",
+    )
+    .expect("parse Eldra Focus");
+    assert!(parsed_f.has_eldra_focus, "Focus parser must set has_eldra_focus");
+
+    let mut f_listings = Vec::new();
+    for i in 0..5 {
+        f_listings.push(SurfaceListing {
+            id: format!("plain_{i}"),
+            base_type: "Tasalian Focus".into(),
+            ilvl: 81,
+            proj_es: 390.0 + (i as f64) * 5.0,
+            eff_res_score: 25.0,
+            price_div: 0.04,
+            source_query: "f_es400_noskill".into(),
+            ..Default::default()
+        });
+        f_listings.push(SurfaceListing {
+            id: format!("eldra_{i}"),
+            base_type: "Tasalian Focus".into(),
+            ilvl: 82,
+            proj_es: 360.0 + (i as f64) * 15.0,
+            eff_res_score: 25.0,
+            has_eldra_focus: true,
+            price_div: 2.5 + (i as f64) * 0.4,
+            source_query: "f_eldra_es300".into(),
+            ..Default::default()
+        });
+    }
+    let f_val = LiveSurfaceValuator::from_listings("Focus", f_listings);
+    let f_meta = ItemMeta {
+        slot_id: SLOT_FOCUS,
+        ilvl: 82,
+        base_es: 112,
+        actual_quality: 20,
+        quality: 20,
+        ..Default::default()
+    };
+    let st_f_plain = CraftState::empty()
+        .with_added(pack_mod(0, FAM_FLAT_ES, 2, 65, 65, 0))
+        .with_added(pack_mod(0, FAM_PCT_ES, 2, 65, 70, 0));
+    let st_f_eldra = st_f_plain.with_added(pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC));
+
+    let (_, fair_plain) = f_val
+        .eval_state_checked(&st_f_plain, &f_meta)
+        .expect("plain focus eval");
+    let (_, fair_eldra) = f_val
+        .eval_state_checked(&st_f_eldra, &f_meta)
+        .expect("eldra focus eval");
+    assert!(
+        fair_plain < 0.25 && fair_eldra >= 2.2,
+        "1.0.1 Eldra Focus must elevate from plain 1c ({fair_plain:.2}d) to Eldra stratum (>=2.2d, got {fair_eldra:.2}d)"
+    );
 }
