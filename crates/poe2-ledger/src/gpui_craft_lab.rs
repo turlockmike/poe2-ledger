@@ -674,6 +674,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 )),
         );
 
+        // Live Well of Souls / Reforging Bench 3-Choice Ranking panel (when an unveil scan ran)
+        if let Some(ref unveil) = craft_snap.last_unveil_card {
+            root = root.child(render_unveil_ranking_panel(unveil, cpd));
+        }
+
         // Collapsible `▸ Details (D)` bar (default collapsed)
         let brief_text = format_craft_brief_clipboard(report, cpd);
         let has_live_comps = craft_snap.live_comps_loading
@@ -776,6 +781,7 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     // 4. Sleek Discoverable Shortcut Strip
     root = root.child(shortcut_hint_strip(&[
         ("Ctrl+V", "Paste & Solve"),
+        ("F8", "Unveil Scan"),
         ("[ / ]", "Moves"),
         ("C", "Copy Price"),
         ("W", "Warm Slot"),
@@ -2517,6 +2523,237 @@ fn render_empty_state(
     }
 
     card
+}
+
+/// Live Well of Souls / Reforging Bench 3-Choice Ranking panel rendered right below the Hero Card.
+fn render_unveil_ranking_panel(
+    unveil: &poe2_core::models::HudUnveilCard,
+    cpd: f64,
+) -> Div {
+    let modal_title = if unveil.modal_title.is_empty() {
+        "WELL OF SOULS"
+    } else {
+        unveil.modal_title.as_str()
+    };
+    let item_label = if unveil.item_name.is_empty() {
+        unveil.base_type.clone()
+    } else if unveil.base_type.is_empty() {
+        unveil.item_name.clone()
+    } else {
+        format!("{} ({})", unveil.item_name, unveil.base_type)
+    };
+    let panel_border = if unveil.recommend_reroll { AMBER } else { GREEN };
+
+    let mut panel = div()
+        .w_full()
+        .rounded(px(6.0))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgb(STONE_TOP), 0.0),
+            linear_color_stop(rgb(STONE_BOT), 1.0),
+        ))
+        .border_1()
+        .border_color(rgb(panel_border))
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+
+    // Header row
+    panel = panel.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(glow_dot(panel_border))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(GOLD_HI))
+                            .child(format!("{modal_title} — Live 3-Choice Ranking")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(MUTED))
+                            .child(format!("{item_label} · {} i{}", unveil.slot_key, unveil.ilvl)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(badge_chip("Ctrl+C Auto · F8 Rescan", GOLD, RECESS_BG, BORDER))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(DIM))
+                            .child(format!("{}ms", unveil.elapsed_ms)),
+                    ),
+            ),
+    );
+
+    // Emerald PICK #N or Amber REROLL w/ ECHOES verdict banner
+    if !unveil.verdict_banner.is_empty() {
+        let (bg, brd, fg) = if unveil.recommend_reroll {
+            (0x281d0b, AMBER, 0xffd97d)
+        } else {
+            (0x0d281e, GREEN, 0x6ef2ba)
+        };
+        let mut banner = div()
+            .w_full()
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(5.0))
+            .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(brd))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(fg))
+                    .child(unveil.verdict_banner.clone()),
+            );
+        if unveil.reroll_ev_div > 0.0 {
+            banner = banner.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(TEXT_SOFT))
+                    .child(format!(
+                        "Echoes Reroll Avg: {}",
+                        fmt_craft_value(unveil.reroll_ev_div, cpd)
+                    )),
+            );
+        }
+        panel = panel.child(banner);
+    }
+
+    // 3 Choice rows in exact top-to-bottom on-screen order (#1, #2, #3)
+    for (idx, c) in unveil.choices.iter().take(3).enumerate() {
+        let box_num = if c.box_index > 0 { c.box_index } else { idx + 1 };
+        let (row_bg, row_brd) = if c.is_best {
+            if unveil.recommend_reroll {
+                (0x1f1a10, GOLD)
+            } else {
+                (0x10261d, GREEN)
+            }
+        } else {
+            (RECESS_BG, BORDER)
+        };
+        let (tier_fg, tier_bg, tier_bdr) = match c.tier_label.as_str() {
+            "T1" => (0x6ef2ba, 0x153324, GREEN),
+            "T2" | "T3" => (0x93c5fd, 0x132638, BLUE),
+            "D" => (POE_MOD_DESEC, 0x122e24, GREEN),
+            "F" => (RED, 0x301818, RED),
+            _ => (MUTED, 0x1e1c22, BORDER),
+        };
+        let has_mdp_upside = c.mdp_ev_div > c.sell_div + 0.05;
+        let mod_disp = c.mod_text.replace('\n', " / ");
+
+        let mut left_group = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .w(px(24.0))
+                    .flex_shrink_0()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if c.is_best { GOLD_HI } else { MUTED }))
+                    .child(format!("#{box_num}")),
+            );
+
+        if !c.tier_label.is_empty() {
+            left_group = left_group.child(badge_chip(&c.tier_label, tier_fg, tier_bg, tier_bdr));
+        }
+
+        left_group = left_group.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(px(13.0))
+                .font_weight(if c.is_best {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if c.is_best { TEXT } else { TEXT_SOFT }))
+                .child(mod_disp),
+        );
+
+        let mut right_group = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.0));
+        if has_mdp_upside {
+            right_group = right_group.child(badge_chip(
+                &format!("MDP {}", fmt_craft_value(c.mdp_ev_div, cpd)),
+                CYAN,
+                0x112430,
+                CYAN,
+            ));
+        }
+        right_group = right_group
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if c.is_best {
+                        if unveil.recommend_reroll { GOLD_HI } else { GREEN }
+                    } else {
+                        TEXT_SOFT
+                    }))
+                    .child(if c.is_best {
+                        format!("★ {}", c.list_price)
+                    } else {
+                        c.list_price.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(62.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(if c.is_best { GREEN } else { MUTED }))
+                    .child(c.delta_label.clone()),
+            );
+
+        panel = panel.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(5.0))
+                .bg(rgb(row_bg))
+                .border_1()
+                .border_color(rgb(row_brd))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(left_group)
+                .child(right_group),
+        );
+    }
+
+    panel
 }
 
 /// Compact horizontal Recent Strip: last 5 solved items + `[All (N) ▾]` toggle.

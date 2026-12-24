@@ -68,7 +68,9 @@ pub use train::{
     slot_monotonic_cst, train_bank, train_bank_with_db, verify_bank_monotonicity,
 };
 pub use unveil::{
-    UnveilChoiceRank, UnveilReport, format_listable_price_div, parse_well_of_souls_ocr,
+    OcrTextLine, RevealModalKind, UnveilChoiceRank, UnveilReport, detect_reveal_modal_kind,
+    format_listable_price_div, format_unveil_value_div, has_unrevealed_veil,
+    normalize_ocr_mod_display, parse_well_of_souls_ocr, parse_well_of_souls_ocr_positioned,
     rank_unveil_choices, rank_unveil_choices_with_valuator, strip_veiled_placeholder,
 };
 

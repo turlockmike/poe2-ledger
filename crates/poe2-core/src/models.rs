@@ -603,23 +603,57 @@ pub struct HudCraftCard {
     pub min_net_note: Option<String>,
 }
 
-/// One ranked Well of Souls unveil choice rendered on the passive Direct2D HUD.
+/// One ranked Well of Souls / Reforging Bench unveil choice rendered on the passive Direct2D HUD
+/// and GPUI Craft Lab panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudUnveilChoice {
+    /// 1-based top-to-bottom box number on screen (`1`, `2`, `3` matching in-game boxes).
+    #[serde(default)]
+    pub box_index: usize,
+    /// 1-based value rank (`1` = best choice).
     pub rank: usize,
     pub is_best: bool,
+    /// Exact mod tier badge (`"T1"`..`"T9"`, `"D"` for Desecrated-exclusive, `"F"` for Bloodmark, or `""`).
+    #[serde(default)]
+    pub tier_label: String,
+    /// `"P"` (Prefix), `"S"` (Suffix), or `""`.
+    #[serde(default)]
+    pub mod_side: String,
     pub mod_text: String,
+    /// Formatted immediate sell value (e.g. `"1.03d"`, `"28d"`, `"14c"`).
     pub list_price: String,
+    /// Post-pick immediate sell value in Divines (`q50_net`).
+    #[serde(default)]
+    pub sell_div: f64,
+    /// Post-pick EV including 1-step follow-up crafting (`>= sell_div`).
+    #[serde(default)]
+    pub mdp_ev_div: f64,
     pub delta_label: String,
     pub ev_div: f64,
 }
 
-/// Passive Well of Souls Unveil Advisor overlay card rendered by Direct2D.
+/// Passive Well of Souls / Reforging Bench Unveil Advisor overlay card rendered by Direct2D & GPUI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudUnveilCard {
+    /// Modal header label (`"WELL OF SOULS"` or `"REFORGING BENCH"`).
+    #[serde(default)]
+    pub modal_title: String,
     pub item_name: String,
     pub base_type: String,
     pub slot_key: String,
+    #[serde(default)]
+    pub ilvl: u8,
+    /// Expected best-of-3 value of rerolling via `Omen of Abyssal Echoes` (`0.0` if N/A).
+    #[serde(default)]
+    pub reroll_ev_div: f64,
+    /// `true` iff `best_choice_ev < reroll_ev_div` and Echoes reroll applies.
+    #[serde(default)]
+    pub recommend_reroll: bool,
+    /// Crisp verdict headline (`PICK #2 · T1 Fire Dmg (1.03d) — Beats Reroll (~0.40d)` or
+    /// `REROLL w/ ECHOES (Avg 14.2d) — Best here #1 only 1.8d!`).
+    #[serde(default)]
+    pub verdict_banner: String,
+    /// Choices ordered top-to-bottom (`#1`, `#2`, `#3`) matching the in-game modal boxes.
     pub choices: Vec<HudUnveilChoice>,
     pub elapsed_ms: u64,
 }

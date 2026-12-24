@@ -57,6 +57,7 @@ pub enum CraftLabReq {
     SetLeague(String),
     SetPriceBook(Box<PriceBook>),
     SetMinCraftNet(f64),
+    SetUnveilCard(Option<poe2_core::models::HudUnveilCard>),
     ReloadSurface(String),
     SolveText {
         req_id: u64,
@@ -138,6 +139,8 @@ pub struct CraftLabSnapshot {
     pub live_comps: Option<LiveCompsResult>,
     #[serde(default)]
     pub min_craft_net_div: f64,
+    #[serde(default)]
+    pub last_unveil_card: Option<poe2_core::models::HudUnveilCard>,
     pub history: Vec<CraftHistoryEntry>,
 }
 
@@ -750,6 +753,10 @@ fn run_craft_lab_worker(
                 );
                 push_snapshot(&mut snap, &evt_tx);
             }
+            CraftLabReq::SetUnveilCard(card) => {
+                snap.last_unveil_card = card;
+                push_snapshot(&mut snap, &evt_tx);
+            }
             CraftLabReq::ReloadSurface(slot_key) => {
                 let league_dir = league_state_dir(&state_dir, &league);
                 let path = live_surface_path(&league_dir, &slot_key);
@@ -937,6 +944,11 @@ fn run_craft_lab_worker(
                             &league, &report, trimmed, &telem,
                         ));
                         snap.last_req_id = req_id;
+                        if snap.last_raw_text.as_deref() != Some(trimmed)
+                            && !poe2_craft_solver::has_unrevealed_veil(trimmed)
+                        {
+                            snap.last_unveil_card = None;
+                        }
                         snap.last_raw_text = Some(trimmed.to_string());
                         snap.last_error = None;
                         snap.valuation_source = if telem.surface_used {

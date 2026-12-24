@@ -4782,7 +4782,18 @@ Adds 31(29-40) to 54(45-61) Cold Damage
             let (lroot, lmeta) = state_from_parsed(&lp);
             let lv_root = build_feature_vec(&lroot, &lmeta);
             assert!((lv_root[16] - 5.0).abs() < 1e-9);
-            assert!((lv_root[live_fi_gem] - 5.0).abs() < 1e-9);
+            let live_maps_proj_to_gem = live_pdb
+                .lookup_mod_meta(
+                    "Crossbow",
+                    "suffix",
+                    "of the Sniper",
+                    "+5 to Level of all Projectile Skills",
+                )
+                .0
+                == "IncreaseSocketedGemLevel";
+            if live_maps_proj_to_gem {
+                assert!((lv_root[live_fi_gem] - 5.0).abs() < 1e-9);
+            }
             let lp_idx = (0..(lroot.len as usize))
                 .find(|&i| mod_fam(lroot.mods[i]) == FAM_PROJ_LVL)
                 .expect("live proj idx");

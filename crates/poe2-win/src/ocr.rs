@@ -5,6 +5,16 @@ use poe2_core::engine::OcrProvider;
 use poe2_cv::ImageBgr;
 use std::sync::Mutex;
 
+/// Single recognized OCR line with pixel bounding box `(x, y, w, h)` relative to the input image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrLineBox {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 pub struct WinRtOcr {
     lock: Mutex<()>,
     language: Mutex<String>,
@@ -30,11 +40,10 @@ impl WinRtOcr {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-}
 
-#[cfg(windows)]
-impl OcrProvider for WinRtOcr {
-    fn recognize_lines(&self, bgr: &ImageBgr) -> anyhow::Result<Vec<String>> {
+    /// Recognize all OCR lines together with their union word bounding boxes `(x, y, w, h)`.
+    #[cfg(windows)]
+    pub fn recognize_positioned_lines(&self, bgr: &ImageBgr) -> anyhow::Result<Vec<OcrLineBox>> {
         use windows::Globalization::Language;
         use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
         use windows::Media::Ocr::OcrEngine;
@@ -77,9 +86,44 @@ impl OcrProvider for WinRtOcr {
         let mut out = Vec::with_capacity(lines_vec.Size()? as usize);
         for i in 0..lines_vec.Size()? {
             let line = lines_vec.GetAt(i)?;
-            out.push(line.Text()?.to_string());
+            let text = line.Text()?.to_string();
+            let words = line.Words()?;
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = 0.0f32;
+            let mut max_y = 0.0f32;
+            for w_idx in 0..words.Size()? {
+                let word = words.GetAt(w_idx)?;
+                let r = word.BoundingRect()?;
+                min_x = min_x.min(r.X);
+                min_y = min_y.min(r.Y);
+                max_x = max_x.max(r.X + r.Width);
+                max_y = max_y.max(r.Y + r.Height);
+            }
+            let (x, y, w, h) = if min_x.is_finite() && min_y.is_finite() {
+                (min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0))
+            } else {
+                (0.0, 0.0, 0.0, 0.0)
+            };
+            out.push(OcrLineBox { text, x, y, w, h });
         }
         Ok(out)
+    }
+
+    #[cfg(not(windows))]
+    pub fn recognize_positioned_lines(&self, _bgr: &ImageBgr) -> anyhow::Result<Vec<OcrLineBox>> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(windows)]
+impl OcrProvider for WinRtOcr {
+    fn recognize_lines(&self, bgr: &ImageBgr) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .recognize_positioned_lines(bgr)?
+            .into_iter()
+            .map(|l| l.text)
+            .collect())
     }
 }
 

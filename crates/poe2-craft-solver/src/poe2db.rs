@@ -2008,7 +2008,7 @@ impl Poe2Db {
     }
 }
 
-fn reverse_two_part_hybrid(text: &str) -> Option<String> {
+pub(crate) fn reverse_two_part_hybrid(text: &str) -> Option<String> {
     let mut parts = text.split(" + ");
     let a = parts.next()?;
     let b = parts.next()?;
@@ -2144,7 +2144,7 @@ fn parse_tier_first_range(text: &str) -> Option<(f64, f64)> {
 /// Match a normalized modifier template + rolled `f64` value against a list of `poe2db` [`ModFamily`]
 /// entries, returning `(family, ilvl, tier, distance)` for the tier whose range contains `rolled_val`
 /// (or closest tier).
-fn match_template_in_families_with_tier(
+pub(crate) fn match_template_in_families_with_tier(
     fams: &[ModFamily],
     target_tmpl: &str,
     rev_tmpl: Option<&str>,

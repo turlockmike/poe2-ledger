@@ -2295,6 +2295,7 @@ fn run_hud_worker(
                     // 0) Pre-filter non-craftable clipboard items (currency, gems, maps, tablets, omens)
                     //    BEFORE queuing SolveText or pending_craft_hud (prevents 500 Hz spin & ghost cards!).
                     if is_craftable {
+                        let is_veiled_item = poe2_craft_solver::has_unrevealed_veil(&trimmed_txt);
                         next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
                         let req_id = next_craft_req_id;
                         let _ = craft_req_tx.send(craft_lab_worker::CraftLabReq::SolveText {
@@ -2305,7 +2306,86 @@ fn run_hud_worker(
                             auto_triggered: true,
                         });
 
-                        if !hud_pob2_upgrade_enabled && enabled {
+                        // Auto-detect open Well of Souls / Reforging Bench modal on veiled or
+                        // pending Forgemark/Bloodmark items (zero capture on non-veiled items and
+                        // strictly zero capture in-map!). Falls back silently to normal Craft HUD
+                        // card if the modal is not currently open on screen.
+                        let mut auto_unveil_drawn = false;
+                        if is_veiled_item
+                            && enabled
+                            && !engine.is_in_map()
+                            && let Some(ref win) = current_win
+                            && win.visible_unobstructed
+                        {
+                            let t0 = Instant::now();
+                            if let Some(ucard) = capture_and_build_unveil_card(
+                                win.client_box,
+                                &trimmed_txt,
+                                &mut capturer,
+                                &ocr,
+                                hud.as_ref(),
+                                hud_visible,
+                                &state_dir,
+                                &data_dir,
+                                &league,
+                                &engine.price_book,
+                                &mut gbdt_bank_cache,
+                                &mut poe2db_cache,
+                                &mut unveil_surface_cache,
+                                t0,
+                            ) {
+                                let view = poe2_core::models::GameView::new(
+                                    win.client_box.width,
+                                    win.client_box.height,
+                                );
+                                let uscene = poe2_core::models::HudScene {
+                                    screen: win.client_box,
+                                    scale: view.scale,
+                                    crop_left: view.crop_left,
+                                    labels: Vec::new(),
+                                    summary_lines: Vec::new(),
+                                    summary_anchor: None,
+                                    cutouts: Vec::new(),
+                                    upgrade_card: None,
+                                    unveil_card: Some(ucard.clone()),
+                                    theme: engine.settings.theme.clone(),
+                                };
+                                if hud.is_none()
+                                    && hud_retry_after
+                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                    && let Ok(created) = CompositionHud::create(
+                                        win.client_box,
+                                        div_icon_path.as_deref(),
+                                    )
+                                {
+                                    hud = Some(created);
+                                    hud_retry_after = None;
+                                }
+                                if let Some(h) = &mut hud
+                                    && h.draw(&uscene).is_ok()
+                                {
+                                    hud_visible = true;
+                                    auto_unveil_drawn = true;
+                                    let _ = craft_req_tx.send(
+                                        craft_lab_worker::CraftLabReq::SetUnveilCard(Some(
+                                            ucard.clone(),
+                                        )),
+                                    );
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = true;
+                                        if let Some(ref mut cl) = snap.craft_lab {
+                                            cl.last_unveil_card = Some(ucard);
+                                        }
+                                    }
+                                    tracing::info!(
+                                        ms = t0.elapsed().as_millis() as u64,
+                                        "auto-drew Well of Souls / Reforging unveil advisor HUD on Ctrl+C"
+                                    );
+                                }
+                            }
+                        }
+
+                        if !auto_unveil_drawn && !hud_pob2_upgrade_enabled && enabled {
                             // Default mode: Live Craft Solver Direct2D HUD card (pops when matching req_id returns)
                             pending_craft_hud = Some((req_id, trimmed_txt.clone(), cx, cy, started));
                         }
@@ -2851,10 +2931,90 @@ fn run_hud_worker(
             }
         }
 
+        // Manual Well of Souls / Reforging Bench Unveil rescan (`F8`): captures ONLY the fast
+        // center modal crop (<= 960x960) and re-ranks choices after clicking Echoes Reroll (`⟳`).
+        if trigger_unveil
+            && enabled
+            && let Some(ref win) = current_win
+            && win.visible_unobstructed
+        {
+            let t0 = Instant::now();
+            let item_text_opt = web_snap
+                .lock()
+                .ok()
+                .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()))
+                .or_else(|| read_clipboard_text().filter(|t| is_poe2_clipboard_item(t)));
+            if let Some(item_text) = item_text_opt
+                && let Some(ucard) = capture_and_build_unveil_card(
+                    win.client_box,
+                    &item_text,
+                    &mut capturer,
+                    &ocr,
+                    hud.as_ref(),
+                    hud_visible,
+                    &state_dir,
+                    &data_dir,
+                    &league,
+                    &engine.price_book,
+                    &mut gbdt_bank_cache,
+                    &mut poe2db_cache,
+                    &mut unveil_surface_cache,
+                    t0,
+                )
+            {
+                let view = poe2_core::models::GameView::new(
+                    win.client_box.width,
+                    win.client_box.height,
+                );
+                let uscene = poe2_core::models::HudScene {
+                    screen: win.client_box,
+                    scale: view.scale,
+                    crop_left: view.crop_left,
+                    labels: Vec::new(),
+                    summary_lines: Vec::new(),
+                    summary_anchor: None,
+                    cutouts: Vec::new(),
+                    upgrade_card: None,
+                    unveil_card: Some(ucard.clone()),
+                    theme: engine.settings.theme.clone(),
+                };
+                if hud.is_none()
+                    && hud_retry_after
+                        .is_none_or(|retry_at| Instant::now() >= retry_at)
+                    && let Ok(created) = CompositionHud::create(
+                        win.client_box,
+                        div_icon_path.as_deref(),
+                    )
+                {
+                    hud = Some(created);
+                    hud_retry_after = None;
+                }
+                if let Some(h) = &mut hud
+                    && h.draw(&uscene).is_ok()
+                {
+                    hud_visible = true;
+                    let _ = craft_req_tx.send(
+                        craft_lab_worker::CraftLabReq::SetUnveilCard(Some(
+                            ucard.clone(),
+                        )),
+                    );
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.hud_visible = true;
+                        if let Some(ref mut cl) = snap.craft_lab {
+                            cl.last_unveil_card = Some(ucard);
+                        }
+                    }
+                    tracing::info!(
+                        ms = t0.elapsed().as_millis() as u64,
+                        "drew Well of Souls / Reforging unveil advisor HUD via F8"
+                    );
+                }
+            }
+        }
+
         // Strictly manual screen scan: runs ONLY once per physical rising-edge press of the
-        // configured scan hotkey (default `~`) or Well of Souls Unveil hotkey (`F8`),
-        // in full compliance with GGG Developer Policy.
-        if (trigger_scan || trigger_unveil)
+        // configured scan hotkey (default `~`), in full compliance with GGG Developer Policy.
+        if trigger_scan
             && enabled
             && let Some(ref win) = current_win
             && win.visible_unobstructed
@@ -2874,135 +3034,7 @@ fn run_hud_worker(
             }
             match captured {
                 Ok(frame) => {
-                    let mut unveil_drawn = false;
-                    if trigger_unveil {
-                        let last_item_text = web_snap
-                            .lock()
-                            .ok()
-                            .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()));
-                        if let Some(item_text) = last_item_text {
-                            use poe2_core::engine::OcrProvider;
-                            if let Ok(lines) = ocr.recognize_lines(frame)
-                                && let Some(choices) = poe2_craft_solver::parse_well_of_souls_ocr(&lines)
-                            {
-                                let gbdt = load_gbdt_bank_cached(
-                                    &state_dir,
-                                    &data_dir,
-                                    &league,
-                                    &mut gbdt_bank_cache,
-                                );
-                                let poe2db = load_poe2db_cached(
-                                    &state_dir,
-                                    &data_dir,
-                                    &league,
-                                    &mut poe2db_cache,
-                                );
-                                let empty_db = Poe2Db::empty();
-                                let db_ref = poe2db.unwrap_or(&empty_db);
-                                let sprices =
-                                    craft_lab_worker::solver_prices_from_book(&engine.price_book);
-                                let cpd = sprices.cpd.max(1.0);
-                                let league_dir = league_state_dir(&state_dir, &league);
-                                let surface_val: Option<&dyn poe2_craft_solver::LeafValuator> =
-                                    poe2_craft_solver::parse_poe2_item(&item_text, db_ref)
-                                        .ok()
-                                        .and_then(|parsed| {
-                                            let (_, meta) =
-                                                poe2_craft_solver::state_from_parsed(&parsed);
-                                            let sp = poe2_merchant::live_surface_path(
-                                                &league_dir,
-                                                &parsed.slot_key,
-                                            );
-                                            let val = craft_lab_worker::load_live_surface_valuator_cached(
-                                                &sp,
-                                                &mut unveil_surface_cache,
-                                            )?;
-                                            if val.covers_item(&meta) {
-                                                Some(val as &dyn poe2_craft_solver::LeafValuator)
-                                            } else {
-                                                None
-                                            }
-                                        });
-                                if let Ok(urep) =
-                                    poe2_craft_solver::rank_unveil_choices_with_valuator(
-                                        &item_text,
-                                        &choices,
-                                        gbdt,
-                                        surface_val,
-                                        db_ref,
-                                        &sprices,
-                                    )
-                                {
-                                    let ucard = poe2_core::models::HudUnveilCard {
-                                        item_name: urep.item_name,
-                                        base_type: urep.base_type,
-                                        slot_key: urep.slot_key,
-                                        choices: urep
-                                            .choices
-                                            .into_iter()
-                                            .map(|c| {
-                                                let delta_label = if c.delta_vs_second_div >= 0.0 {
-                                                    format!("+{}", fmt_hud_craft_val(c.delta_vs_second_div, cpd))
-                                                } else {
-                                                    format!("-{}", fmt_hud_craft_val(c.delta_vs_second_div.abs(), cpd))
-                                                };
-                                                poe2_core::models::HudUnveilChoice {
-                                                    rank: c.rank,
-                                                    is_best: c.is_best,
-                                                    mod_text: c.mod_text,
-                                                    list_price: c.list_price,
-                                                    delta_label,
-                                                    ev_div: c.ev_div,
-                                                }
-                                            })
-                                            .collect(),
-                                        elapsed_ms: t0.elapsed().as_millis() as u64,
-                                    };
-                                    let view = poe2_core::models::GameView::new(
-                                        win.client_box.width,
-                                        win.client_box.height,
-                                    );
-                                    let uscene = poe2_core::models::HudScene {
-                                        screen: win.client_box,
-                                        scale: view.scale,
-                                        crop_left: view.crop_left,
-                                        labels: Vec::new(),
-                                        summary_lines: Vec::new(),
-                                        summary_anchor: None,
-                                        cutouts: Vec::new(),
-                                        upgrade_card: None,
-                                        unveil_card: Some(ucard),
-                                        theme: engine.settings.theme.clone(),
-                                    };
-                                    if hud.is_none()
-                                        && hud_retry_after
-                                            .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                        && let Ok(created) = CompositionHud::create(
-                                            win.client_box,
-                                            div_icon_path.as_deref(),
-                                        )
-                                    {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    if let Some(h) = &mut hud
-                                        && h.draw(&uscene).is_ok()
-                                    {
-                                        hud_visible = true;
-                                        unveil_drawn = true;
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            ms = t0.elapsed().as_millis() as u64,
-                                            "drew Well of Souls unveil advisor HUD"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !unveil_drawn && trigger_scan {
+                    if trigger_scan {
                     let scan_outcome = engine.process_manual_scan(frame, win.client_box, &ocr);
                     // Persist rolling per-tab PNG + per-slot JSON under diag/stash_scans/ on a
                     // background thread (zero HUD latency, overwrites per tab -> max 13 files)
@@ -3948,6 +3980,219 @@ fn build_craft_solver_hud_card_with_meta(
     }
 }
 
+/// Compute the fast center modal crop rectangle where PoE2 renders the Well of Souls / Reforging
+/// Bench reveal modal (`<= 960x960`, strictly under the 980x980 vision budget).
+fn center_unveil_crop_box(client: poe2_core::models::PixelBox) -> poe2_core::models::PixelBox {
+    let min_w = 480.min(client.width).max(1);
+    let min_h = 480.min(client.height).max(1);
+    let max_w = 960.min(client.width).max(min_w);
+    let max_h = 960.min(client.height).max(min_h);
+    let crop_w = ((client.width as f64 * 0.48).round() as i32).clamp(min_w, max_w);
+    let crop_h = ((client.height as f64 * 0.75).round() as i32).clamp(min_h, max_h);
+    let x = client.x + (client.width - crop_w) / 2;
+    let y = client.y + (((client.height - crop_h) as f64) * 0.48).round() as i32;
+    poe2_core::models::PixelBox {
+        x,
+        y,
+        width: crop_w,
+        height: crop_h,
+    }
+}
+
+/// Capture ONLY the fast center modal crop (`<= 960x960`), run positioned WinRT OCR, and build a
+/// top-to-bottom ordered [`HudUnveilCard`]. Invoked strictly on manual `Ctrl+C` (veiled items) or `F8`.
+#[allow(clippy::too_many_arguments)]
+fn capture_and_build_unveil_card(
+    client_box: poe2_core::models::PixelBox,
+    item_text: &str,
+    capturer: &mut poe2_win::capture::win::GdiCapturer,
+    ocr: &WinRtOcr,
+    hud: Option<&poe2_win::overlay::win::CompositionHud>,
+    hud_visible: bool,
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    price_book: &poe2_core::market::PriceBook,
+    gbdt_bank_cache: &mut Option<(PathBuf, std::time::SystemTime, GbdtBank)>,
+    poe2db_cache: &mut Option<(PathBuf, std::time::SystemTime, Poe2Db)>,
+    unveil_surface_cache: &mut std::collections::HashMap<
+        PathBuf,
+        (
+            std::time::SystemTime,
+            poe2_merchant::live_surface::LiveSurfaceValuator,
+        ),
+    >,
+    t0: Instant,
+) -> Option<poe2_core::models::HudUnveilCard> {
+    let crop_box = center_unveil_crop_box(client_box);
+    if hud_visible
+        && let Some(h) = hud
+    {
+        h.set_capture_visible(false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let captured = capturer.capture(crop_box);
+    if hud_visible
+        && let Some(h) = hud
+    {
+        h.set_capture_visible(true);
+    }
+    let frame = match captured {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, "unveil center-crop capture failed");
+            return None;
+        }
+    };
+    scan_frame_and_build_unveil_card(
+        frame,
+        item_text,
+        ocr,
+        state_dir,
+        data_dir,
+        league,
+        price_book,
+        gbdt_bank_cache,
+        poe2db_cache,
+        unveil_surface_cache,
+        t0,
+    )
+}
+
+/// Run positioned WinRT OCR on a captured center modal frame, extract the 2–3 unveil/forgemark
+/// choices, evaluate them through the active valuator (LiveSurface / GBDT) + `poe2db` tier lookup +
+/// exact best-of-3 Echoes reroll EV, and build a top-to-bottom ordered [`HudUnveilCard`].
+#[allow(clippy::too_many_arguments)]
+fn scan_frame_and_build_unveil_card(
+    frame: &poe2_cv::ImageBgr,
+    item_text: &str,
+    ocr: &WinRtOcr,
+    state_dir: &Path,
+    data_dir: &Path,
+    league: &str,
+    price_book: &poe2_core::market::PriceBook,
+    gbdt_bank_cache: &mut Option<(PathBuf, std::time::SystemTime, GbdtBank)>,
+    poe2db_cache: &mut Option<(PathBuf, std::time::SystemTime, Poe2Db)>,
+    unveil_surface_cache: &mut std::collections::HashMap<
+        PathBuf,
+        (
+            std::time::SystemTime,
+            poe2_merchant::live_surface::LiveSurfaceValuator,
+        ),
+    >,
+    t0: Instant,
+) -> Option<poe2_core::models::HudUnveilCard> {
+    let raw_lines = ocr.recognize_positioned_lines(frame).ok()?;
+    let positioned: Vec<poe2_craft_solver::OcrTextLine> = raw_lines
+        .iter()
+        .map(|l| poe2_craft_solver::OcrTextLine {
+            text: l.text.clone(),
+            x: l.x,
+            y: l.y,
+            w: l.w,
+            h: l.h,
+        })
+        .collect();
+    let plain: Vec<String> = raw_lines.into_iter().map(|l| l.text).collect();
+
+    let choices = poe2_craft_solver::parse_well_of_souls_ocr_positioned(
+        &positioned,
+        frame.width as f32,
+        frame.height as f32,
+    )
+    .or_else(|| poe2_craft_solver::parse_well_of_souls_ocr(&plain))?;
+
+    let detected_modal = poe2_craft_solver::detect_reveal_modal_kind(&plain);
+    let gbdt = load_gbdt_bank_cached(state_dir, data_dir, league, gbdt_bank_cache);
+    let poe2db = load_poe2db_cached(state_dir, data_dir, league, poe2db_cache);
+    let empty_db = Poe2Db::empty();
+    let db_ref = poe2db.unwrap_or(&empty_db);
+    let sprices = craft_lab_worker::solver_prices_from_book(price_book);
+    let cpd = sprices.cpd.max(1.0);
+    let league_dir = league_state_dir(state_dir, league);
+
+    let surface_val: Option<&dyn poe2_craft_solver::LeafValuator> =
+        poe2_craft_solver::parse_poe2_item(item_text, db_ref)
+            .ok()
+            .and_then(|parsed| {
+                let (_, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+                let sp = poe2_merchant::live_surface_path(&league_dir, &parsed.slot_key);
+                let val = craft_lab_worker::load_live_surface_valuator_cached(
+                    &sp,
+                    unveil_surface_cache,
+                )?;
+                if val.covers_item(&meta) {
+                    Some(val as &dyn poe2_craft_solver::LeafValuator)
+                } else {
+                    None
+                }
+            });
+
+    let mut urep = poe2_craft_solver::rank_unveil_choices_with_valuator(
+        item_text,
+        &choices,
+        gbdt,
+        surface_val,
+        db_ref,
+        &sprices,
+    )
+    .ok()?;
+
+    // Keep HUD rows in exact top-to-bottom on-screen box order (#1, #2, #3 matching in-game boxes!)
+    urep.choices.sort_by_key(|c| c.index);
+
+    let modal_title = match detected_modal {
+        poe2_craft_solver::RevealModalKind::ReforgingBench => "REFORGING BENCH",
+        poe2_craft_solver::RevealModalKind::WellOfSouls => "WELL OF SOULS",
+        poe2_craft_solver::RevealModalKind::Unknown => {
+            if urep.is_forgemark_reveal {
+                "REFORGING BENCH"
+            } else {
+                "WELL OF SOULS"
+            }
+        }
+    }
+    .to_string();
+
+    let hud_choices: Vec<poe2_core::models::HudUnveilChoice> = urep
+        .choices
+        .into_iter()
+        .map(|c| {
+            let delta_label = if c.delta_vs_second_div >= 0.0 {
+                format!("+{}", fmt_hud_craft_val(c.delta_vs_second_div, cpd))
+            } else {
+                format!("-{}", fmt_hud_craft_val(c.delta_vs_second_div.abs(), cpd))
+            };
+            poe2_core::models::HudUnveilChoice {
+                box_index: c.index + 1,
+                rank: c.rank,
+                is_best: c.is_best,
+                tier_label: c.tier_label,
+                mod_side: c.mod_side,
+                mod_text: c.mod_text,
+                list_price: poe2_craft_solver::format_unveil_value_div(c.sell_div, cpd),
+                sell_div: c.sell_div,
+                mdp_ev_div: c.mdp_ev_div,
+                delta_label,
+                ev_div: c.ev_div,
+            }
+        })
+        .collect();
+
+    Some(poe2_core::models::HudUnveilCard {
+        modal_title,
+        item_name: urep.item_name,
+        base_type: urep.base_type,
+        slot_key: urep.slot_key,
+        ilvl: urep.ilvl,
+        reroll_ev_div: urep.reroll_ev_div,
+        recommend_reroll: urep.recommend_reroll,
+        verdict_banner: urep.verdict_banner,
+        choices: hud_choices,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
 fn load_gbdt_bank_cached<'a>(
     state_dir: &Path,
     data_dir: &Path,
@@ -4821,15 +5066,15 @@ mod tests {
         // Structural safeguard: ensure no background polling / watchdog screen captures are
         // reintroduced into the worker loop (GGG policy: once per manual key press).
         let src = include_str!("main.rs");
-        let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let code_before_tests = src.split("mod tests {").next().unwrap_or(src);
         assert!(
             !code_before_tests.contains("watchdog_capturer"),
             "background watchdog screen capture violates GGG policy"
         );
         let capture_sites = code_before_tests.matches(".capture(").count();
         assert_eq!(
-            capture_sites, 2,
-            "expected strictly 2 manual capture sites (ScanScreen and Diagnose), found {capture_sites}"
+            capture_sites, 3,
+            "expected strictly 3 manual capture sites (ScanScreen, Diagnose, and manual Ctrl+C/F8 Unveil), found {capture_sites}"
         );
     }
 }
