@@ -11,7 +11,7 @@ use poe2_core::market::{NinjaClient, trade2_entry_to_item_text};
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::state::{FAM_HORROR, FLG_CRAFTED, FLG_FRAC, SLOT_BOOTS, mod_flags, mod_side, pack_mod};
 use poe2_craft_solver::{
-    CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, RankedMove, SolveReport,
+    CraftSolverEngine, DEFAULT_SOLVE_DEPTH, ParsedItem, Poe2Db, RankedMove, SolveReport,
     is_attack_weapon_slot, projected_defences, projected_es, state_from_parsed,
 };
 use poe2_merchant::{
@@ -540,6 +540,37 @@ fn read_trade2_json_item_text(path: &Path) -> Result<String> {
     trade2_entry_to_item_text(&val)
 }
 
+const POE2DB_FILENAME: &str = "poe2db_1_0.json";
+
+/// Load the solver, refusing to continue without a usable `poe2db_1_0.json`.
+///
+/// `CraftSolverEngine::load_optional` treats a missing or damaged file as an empty mod database.
+/// Every craft then has no possible outcomes, and `advise` would report a confident `+0.00d`.
+fn load_advise_engine(state_dir: &Path, data_dir: &Path, league: &str) -> Result<CraftSolverEngine> {
+    let Some(poe2db_path) = resolve_solver_artifact(state_dir, data_dir, league, POE2DB_FILENAME) else {
+        anyhow::bail!(
+            "Cannot advise: {POE2DB_FILENAME} is missing, so no craft outcomes can be worked out.\n\
+             Searched:\n  1. {}\n  2. {}\n\
+             Copy {POE2DB_FILENAME} into the league folder and run this again.",
+            league_state_dir(state_dir, league).join(POE2DB_FILENAME).display(),
+            data_dir.join(POE2DB_FILENAME).display(),
+        );
+    };
+    let gbdt_path = resolve_solver_artifact(state_dir, data_dir, league, "eval_trees_1_0.bin");
+    let engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), Some(&poe2db_path));
+    if !engine.has_poe2db() {
+        let reason = match Poe2Db::load_from_file(&poe2db_path) {
+            Err(e) => e,
+            Ok(_) => "it contains no item slots".to_owned(),
+        };
+        anyhow::bail!(
+            "Cannot advise: {} could not be used ({reason}).\nReplace it with a good copy and run this again.",
+            poe2db_path.display(),
+        );
+    }
+    Ok(engine)
+}
+
 /// Execute `pcb advise` (`< 150ms` cached with Live Trade2 Slot Surface + Depth-3/4 Expectimax).
 pub fn run_advise(
     args: &AdviseArgs,
@@ -566,9 +597,7 @@ pub fn run_advise(
         anyhow::bail!("{reason}");
     }
 
-    let gbdt_path = resolve_solver_artifact(state_dir, data_dir, league, "eval_trees_1_0.bin");
-    let poe2db_path = resolve_solver_artifact(state_dir, data_dir, league, "poe2db_1_0.json");
-    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+    let mut engine = load_advise_engine(state_dir, data_dir, league)?;
 
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = if args.no_warm {
@@ -1920,7 +1949,79 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_craft_solver::{Poe2Db, parse_poe2_item};
+    use poe2_craft_solver::parse_poe2_item;
+
+    /// Smallest mod database `advise` accepts for INT boots and gloves.
+    fn write_sample_poe2db(dir: &Path) {
+        let slot = serde_json::json!({
+            "prefix": [{
+                "family": "BaseLocalDefences",
+                "tiers": [
+                    {"ilvl": 65, "weight": 1000, "str": "+(50-65) to maximum Energy Shield"},
+                    {"ilvl": 35, "weight": 1000, "str": "+(25-35) to maximum Energy Shield"}
+                ]
+            }],
+            "suffix": [{
+                "family": "FireResistance",
+                "tiers": [
+                    {"ilvl": 65, "weight": 1000, "str": "+(36-40)% to Fire Resistance"},
+                    {"ilvl": 35, "weight": 1000, "str": "+(26-30)% to Fire Resistance"}
+                ]
+            }]
+        });
+        let db = serde_json::json!({ "Boots (INT)": slot, "Gloves (INT)": slot });
+        std::fs::write(dir.join(POE2DB_FILENAME), db.to_string()).expect("write sample poe2db");
+    }
+
+    #[test]
+    fn advise_refuses_to_run_without_a_usable_mod_database() {
+        const LEAGUE: &str = "Standard";
+        let tmp_dir = std::env::temp_dir().join(format!("pcb-advise-no-poe2db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let (state_dir, data_dir) = (tmp_dir.join("state"), tmp_dir.join("data"));
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let item_path = tmp_dir.join("boot.txt");
+        std::fs::write(
+            &item_path,
+            "Item Class: Boots\nRarity: Rare\nGrim Tread\nSekhema Sandals\n--------\nEnergy Shield: 242 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+48 to maximum Energy Shield\n",
+        )
+        .unwrap();
+        let args = AdviseArgs {
+            file: Some(item_path),
+            trade2_json: None,
+            stdin: false,
+            clipboard: false,
+            league: Some(LEAGUE.into()),
+            depth: 2,
+            warm: false,
+            no_warm: true,
+            no_log: true,
+            min_net: 0.0,
+            json: false,
+        };
+        let run = || run_advise(&args, LEAGUE, &state_dir, &data_dir);
+
+        // Missing: names the file and both places searched.
+        let missing = run().expect_err("a missing mod database must stop advise").to_string();
+        let league_file = league_state_dir(&state_dir, LEAGUE).join(POE2DB_FILENAME);
+        let data_file = data_dir.join(POE2DB_FILENAME);
+        for path in [&league_file, &data_file] {
+            assert!(missing.contains(&path.display().to_string()), "got:\n{missing}");
+        }
+
+        // Damaged or empty: also an error, naming the bad file.
+        for bad in ["{ not json", "{}"] {
+            std::fs::write(&data_file, bad).unwrap();
+            let msg = run().expect_err("an unusable mod database must stop advise").to_string();
+            assert!(msg.contains(&data_file.display().to_string()), "got:\n{msg}");
+        }
+
+        // Usable: runs.
+        write_sample_poe2db(&data_dir);
+        run().expect("advise runs with a usable mod database");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 
     fn dummy_report() -> AdviseReport {
         AdviseReport {
@@ -2725,6 +2826,7 @@ Fractured Item";
         std::fs::write(&json_path, serde_json::to_string_pretty(&entry).unwrap())
             .expect("write Behemoth Grip JSON");
 
+        write_sample_poe2db(&data_dir);
         let args = AdviseArgs {
             file: None,
             trade2_json: Some(json_path.clone()),
@@ -2833,6 +2935,7 @@ Fractured Item";
         let data_dir = tmp_dir.join("data");
         std::fs::create_dir_all(&state_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
+        write_sample_poe2db(&data_dir);
         std::fs::write(
             &item_path,
             "Item Class: Boots\nRarity: Rare\nGrim Tread\nSekhema Sandals\n--------\nQuality: +20% (augmented)\nEnergy Shield: 242 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+48 to maximum Energy Shield\n88% increased Energy Shield\n+38% to Fire Resistance\n+14 to Stun Threshold\n",
