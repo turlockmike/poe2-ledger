@@ -3374,7 +3374,7 @@ fn run_hud_worker(
         let pending_fast = pending_ctrl_c.is_some()
             || pending_craft_hud
                 .as_ref()
-                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(120));
+                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(250));
         let sleep_ms = if pending_fast {
             2
         } else if poe_in_front || pending_craft_hud.is_some() {
@@ -3836,6 +3836,12 @@ fn build_craft_solver_hud_card_with_meta(
                     return Some(format!("{slots_1b} · Locks Fractured"));
                 }
             }
+            if matches!(m.kind.as_str(), "CATALYSE_P" | "CATALYSE_S")
+                && let Some(cat_full) =
+                    poe2_craft_solver::parser::extract_catalyst_name_from_action(&m.action)
+            {
+                return Some(format!("Apply 20× {cat_full} -> Omen + Exalt"));
+            }
             None
         })
     };
@@ -4033,7 +4039,7 @@ fn build_craft_solver_hud_card_with_meta(
                 "Open Suffix".to_string()
             }
         } else {
-            slot.text.chars().take(28).collect()
+            abbreviate_hud_mod_text(&slot.text)
         };
         poe2_core::models::HudCraftModRow {
             slot_tag,
@@ -4191,6 +4197,77 @@ fn build_craft_solver_hud_card_with_meta(
         price_detail: Some(detail),
         craft_hud: Some(craft_hud),
     }
+}
+
+/// Abbreviate verbose PoE2 modifier lines cleanly so the 28-char Direct2D HUD affix column
+/// never clips distinct mods ambiguously (e.g. Minion Crit Chance vs Minion Crit Damage Bonus).
+pub(crate) fn abbreviate_hud_mod_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("minions ") {
+        let num = trimmed
+            .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '+')
+            .find(|tok| tok.chars().any(|c| c.is_ascii_digit()))
+            .unwrap_or("")
+            .trim_start_matches('+');
+        if !num.is_empty() {
+            if low.contains("critical hit chance") || low.contains("critical strike chance") {
+                return format!("Minions +{num}% Crit Chance");
+            }
+            if low.contains("critical damage bonus") || low.contains("critical strike multiplier") {
+                return format!("Minions +{num}% Crit Dmg");
+            }
+            if low.contains("attack and cast speed") {
+                return format!("Minions +{num}% Atk/Cast Spd");
+            }
+            if low.contains("maximum life") && low.contains("energy shield") {
+                return format!("Minions +{num}% Life as ES");
+            }
+            if low.contains("maximum life") {
+                return format!("Minions +{num}% Max Life");
+            }
+            if low.contains("all elemental resistances") {
+                return format!("Minions +{num}% All Ele Res");
+            }
+            if low.contains("increased damage") && low.contains("recently") {
+                return format!("Minions +{num}% Dmg (Hit)");
+            }
+            if low.contains("increased damage") {
+                return format!("Minions +{num}% Damage");
+            }
+        }
+    }
+    let mut s = trimmed.to_string();
+    for (from, to) in [
+        ("increased Rarity of Items found", "Rarity"),
+        ("increased Movement Speed", "Move Speed"),
+        ("increased effect of Socketed Augment Items", "Augment Eff"),
+        ("increased effect of Socketed Augments", "Augment Eff"),
+        ("increased Reservation Efficiency of Skills", "Res Efficiency"),
+        ("to Maximum Quality", "Max Quality"),
+        ("to Level of all Minion Skills", "Minion Skills"),
+        ("to Level of all Spell Skills", "Spell Skills"),
+        ("to Level of all Melee Skills", "Melee Skills"),
+        ("to Level of all Projectile Skills", "Proj Skills"),
+        ("to Level of all Attack Skills", "Attack Skills"),
+        ("to maximum Energy Shield", "Max ES"),
+        ("increased Energy Shield", "Inc ES"),
+        ("to maximum Life", "Max Life"),
+        ("to maximum Mana", "Max Mana"),
+        ("to Fire Resistance", "Fire Res"),
+        ("to Cold Resistance", "Cold Res"),
+        ("to Lightning Resistance", "Light Res"),
+        ("to Chaos Resistance", "Chaos Res"),
+        ("to all Elemental Resistances", "All Ele Res"),
+        ("to Evasion Rating", "Evasion"),
+        ("increased Cast Speed", "Cast Speed"),
+        ("increased Attack Speed", "Attack Speed"),
+    ] {
+        if s.contains(from) {
+            s = s.replace(from, to);
+        }
+    }
+    s.chars().take(28).collect()
 }
 
 /// Compute the fast center modal crop rectangle where PoE2 renders the Well of Souls / Reforging
@@ -5325,6 +5402,170 @@ mod tests {
         assert!(
             src.contains("PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 15_000"),
             "Ctrl+C Craft HUD timeout must be >= 15000ms so deep Ring/Amulet solves never drop"
+        );
+    }
+
+    #[test]
+    fn hud_catalysing_exalt_surfaces_catalyst_name_and_minion_mods_abbreviate_uniquely() {
+        // 1. short_action_name must surface exact Catalyst name for CATALYSE_P / CATALYSE_S
+        let (short_flesh, _) = poe2_craft_solver::parser::short_action_name(
+            "CATALYSE_P",
+            "[NO Omen] Omen of Catalysing Exaltation + 20x Flesh Catalyst + Greater Exalted Orb (Prefix)",
+        );
+        assert_eq!(short_flesh, "Flesh Catalysing Exalt");
+        let (short_chayula, _) = poe2_craft_solver::parser::short_action_name(
+            "CATALYSE_S",
+            "Dextral + Omen of Catalysing Exaltation + 20x Chayula's Catalyst + Perfect Exalted Orb (Suffix)",
+        );
+        assert_eq!(short_chayula, "Chayula's Catalysing Perf Exalt");
+
+        // 2. HUD Craft Card builds move_name + move_subline with exact Catalyst instructions
+        let mk_slot = |id: &str, side: &str, num: u8, text: &str, tier: &str, empty: bool| {
+            poe2_craft_solver::VisualModSlot {
+                id: id.into(),
+                side: side.into(),
+                slot_num: num,
+                empty,
+                text: text.into(),
+                full_text: text.into(),
+                tier: tier.into(),
+                ilvl: 66,
+                val: 0,
+                status: if empty { "open" } else { "keep" }.into(),
+                keep: !empty,
+                fractured: false,
+                crafted: false,
+                desecrated: false,
+                veiled: false,
+            }
+        };
+        let rep = SolveReport {
+            engine: "Live Trade2 Surface".into(),
+            item: "Carrion Band (Ruby Ring i66)".into(),
+            item_name: "Carrion Band".into(),
+            base_type: "Ruby Ring".into(),
+            item_class: "Rings".into(),
+            rarity: "Rare".into(),
+            slot_key: "Ring".into(),
+            slot_id: 6,
+            ilvl: 66,
+            quality: 0,
+            sockets: 0,
+            corrupted: false,
+            lock_reason: None,
+            slots: "P=2/3 (open=1) | S=3/3 (open=0)".into(),
+            visual_slots: poe2_craft_solver::VisualSlots {
+                prefixes: vec![
+                    mk_slot("P0", "P", 1, "+74 to Evasion Rating", "T6", false),
+                    mk_slot("P1", "P", 2, "25% increased Cold Damage", "T3", false),
+                    mk_slot("P2", "P", 3, "Open Prefix", "", true),
+                ],
+                suffixes: vec![
+                    mk_slot(
+                        "S0",
+                        "S",
+                        1,
+                        "Minions have 34% increased Critical Hit Chance",
+                        "T1",
+                        false,
+                    ),
+                    mk_slot(
+                        "S1",
+                        "S",
+                        2,
+                        "Minions have 24% increased Critical Damage Bonus",
+                        "T1",
+                        false,
+                    ),
+                    mk_slot("S2", "S", 3, "+28% to Fire Resistance", "T4", false),
+                ],
+                max_p: 3,
+                max_s: 3,
+            },
+            chaos_per_div: 28.0,
+            vendor_for_gold: false,
+            projected_es_greater: 0,
+            projected_es_perfect: 0,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: 0.04,
+            current_floor_q30_d: 0.03,
+            current_median_q50_d: 0.04,
+            comp_confidence: poe2_craft_solver::CompConfidence::High,
+            local_k_comps: 10,
+            knn_median_div: Some(0.04),
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 100,
+            elapsed_ms: 25.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![poe2_craft_solver::RankedMove {
+                kind: "CATALYSE_P".into(),
+                action: "[NO Omen] Omen of Catalysing Exaltation + 20x Flesh Catalyst + Greater Exalted Orb (Prefix)".into(),
+                short_name: short_flesh,
+                badge: "NO SIDE OMEN".into(),
+                cost_d: 0.60,
+                ev_d: 2.10,
+                floor_ev_d: None,
+                gain_d: 2.06,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "P2".into(),
+                target_mod_text: "Open Prefix Slot".into(),
+                target_mode: "fill".into(),
+                next_step_short: "Sell As-Is".into(),
+                outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
+            }],
+            mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
+            min_net_skipped: None,
+        };
+
+        let card = build_craft_solver_hud_card_with_meta(&rep, None, 28.0, 100, 100);
+        let ch = card.craft_hud.expect("craft_hud present");
+        assert!(
+            ch.move_name.contains("Flesh"),
+            "HUD move_name must include Catalyst name, got: {}",
+            ch.move_name
+        );
+        assert_eq!(
+            ch.move_subline.as_deref(),
+            Some("Apply 20× Flesh Catalyst -> Omen + Exalt"),
+            "HUD move_subline must tell user exact Catalyst to apply"
+        );
+
+        // 3. Minion mod abbreviations must NEVER clip ambiguously on the HUD
+        let s1 = ch.mod_rows.iter().find(|r| r.slot_tag == "S1").expect("S1");
+        let s2 = ch.mod_rows.iter().find(|r| r.slot_tag == "S2").expect("S2");
+        assert_eq!(s1.text, "Minions +34% Crit Chance");
+        assert_eq!(s2.text, "Minions +24% Crit Dmg");
+        assert_ne!(s1.text, s2.text);
+        assert!(s1.text.chars().count() <= 28 && s2.text.chars().count() <= 28);
+
+        assert_eq!(
+            abbreviate_hud_mod_text("Minions have 8% increased Attack and Cast Speed"),
+            "Minions +8% Atk/Cast Spd"
+        );
+        assert_eq!(
+            abbreviate_hud_mod_text("Minions have 18% increased maximum Life"),
+            "Minions +18% Max Life"
+        );
+        assert_eq!(
+            abbreviate_hud_mod_text("Minions deal 24% increased Damage"),
+            "Minions +24% Damage"
+        );
+        assert_eq!(
+            abbreviate_hud_mod_text("Minions deal 16% increased Damage if you've Hit Recently"),
+            "Minions +16% Dmg (Hit)"
+        );
+        assert_eq!(
+            abbreviate_hud_mod_text("Minions have +19% to all Elemental Resistances"),
+            "Minions +19% All Ele Res"
         );
     }
 }

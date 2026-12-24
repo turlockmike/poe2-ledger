@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -445,32 +445,12 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
 }
 
 /// In-memory `poe2db_1_0.json` modifier database across all 54 equipable PoE2 1.0 slots.
-#[derive(Debug, Default)]
+/// Backed by immutable `Arc` storage so cloning into worker engines / parallel tests is O(1).
+#[derive(Clone, Debug, Default)]
 pub struct Poe2Db {
-    slots: HashMap<String, SlotModDb>,
+    slots: Arc<HashMap<String, SlotModDb>>,
     has_capability_tables: bool,
-    feature_schemas: Vec<OnceLock<SlotFeatureSchema>>,
-}
-
-impl Clone for Poe2Db {
-    fn clone(&self) -> Self {
-        let feature_schemas = self
-            .feature_schemas
-            .iter()
-            .map(|cell| {
-                let c = OnceLock::new();
-                if let Some(s) = cell.get() {
-                    let _ = c.set(s.clone());
-                }
-                c
-            })
-            .collect();
-        Self {
-            slots: self.slots.clone(),
-            has_capability_tables: self.has_capability_tables,
-            feature_schemas,
-        }
-    }
+    feature_schemas: Arc<Vec<OnceLock<SlotFeatureSchema>>>,
 }
 
 struct Poe2DbTop(HashMap<String, SlotModDb>, bool);
@@ -518,9 +498,9 @@ impl<'de> Deserialize<'de> for Poe2DbTop {
 impl Poe2Db {
     pub fn empty() -> Self {
         Self {
-            slots: HashMap::new(),
+            slots: Arc::new(HashMap::new()),
             has_capability_tables: false,
-            feature_schemas: Vec::new(),
+            feature_schemas: Arc::new(Vec::new()),
         }
     }
 
@@ -535,9 +515,9 @@ impl Poe2Db {
             serde_json::from_str(json_str).map_err(|e| format!("parse poe2db json: {e}"))?;
         let feature_schemas = (0..NUM_CANONICAL_SLOTS).map(|_| OnceLock::new()).collect();
         Ok(Self {
-            slots,
+            slots: Arc::new(slots),
             has_capability_tables,
-            feature_schemas,
+            feature_schemas: Arc::new(feature_schemas),
         })
     }
 

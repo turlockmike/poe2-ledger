@@ -1611,7 +1611,7 @@ pub mod win {
                 .iter()
                 .map(|n| unsafe { self.resolve_icon_bitmap(n) })
                 .collect();
-            let omen_badge_txt = format_hud_omen_short_badge(&omen_names);
+            let omen_badge_txt = format_hud_omen_short_badge_for_card(ch, &omen_names);
             let unveil_pick_banner = ch
                 .unveil_pick_hint
                 .as_deref()
@@ -3826,6 +3826,66 @@ pub mod win {
         }
     }
 
+    /// Card-aware Omen short badge: enriches `Omen of Catalysing Exaltation` with the exact
+    /// Catalyst short name from `ch.move_subline` or `ch.move_name` (e.g. `+ CATALYSING · 20× FLESH`).
+    pub fn format_hud_omen_short_badge_for_card(
+        ch: &poe2_core::models::HudCraftCard,
+        omen_names: &[&str],
+    ) -> Option<String> {
+        let base = format_hud_omen_short_badge(omen_names)?;
+        let has_catalysing = omen_names
+            .iter()
+            .any(|n| n.trim().eq_ignore_ascii_case("omen of catalysing exaltation"));
+        if !has_catalysing {
+            return Some(base);
+        }
+        let cat_short = extract_hud_catalyst_short_name(ch)?;
+        Some(base.replace(
+            "CATALYSING",
+            &format!("CATALYSING · 20× {}", cat_short.to_ascii_uppercase()),
+        ))
+    }
+
+    fn extract_hud_catalyst_short_name(ch: &poe2_core::models::HudCraftCard) -> Option<String> {
+        if let Some(sub) = ch.move_subline.as_deref() {
+            for marker in ["20× ", "20x ", "20X "] {
+                if let Some((_, rest)) = sub.split_once(marker) {
+                    let head = rest.split("->").next().unwrap_or(rest).trim();
+                    let short = head
+                        .strip_suffix(" Catalyst")
+                        .or_else(|| head.strip_suffix(" catalyst"))
+                        .unwrap_or(head)
+                        .trim();
+                    if !short.is_empty() {
+                        return Some(short.to_string());
+                    }
+                }
+            }
+        }
+        let mv = ch.move_name.trim();
+        let low = mv.to_ascii_lowercase();
+        if let Some(pos) = low.find(" catalysing") {
+            let prefix = mv[..pos].trim();
+            if !prefix.is_empty() {
+                return Some(prefix.to_string());
+            }
+        }
+        if let Some((_, after)) = mv.split_once('(')
+            && let Some((inside, _)) = after.split_once(')')
+        {
+            let short = inside
+                .trim()
+                .strip_suffix(" Catalyst")
+                .or_else(|| inside.trim().strip_suffix(" catalyst"))
+                .unwrap_or(inside.trim())
+                .trim();
+            if !short.is_empty() {
+                return Some(short.to_string());
+            }
+        }
+        None
+    }
+
     /// Compute the left-column hero pedestal geometry for 0, 1, or 2 stacked Omens paired with
     /// a primary currency/bone/essence icon:
     /// - `0` Omens: single `64px` socket (`50px` icon) centered.
@@ -4265,6 +4325,42 @@ pub mod win {
                 Some("+ WHITTLING + SINISTRAL ERASURE")
             );
             assert_eq!(format_hud_omen_short_badge(&[]), None);
+
+            // 4. Card-aware Catalysing Exalt badge includes exact Catalyst name
+            let base_cat: poe2_core::models::HudCraftCard = serde_json::from_str(
+                r#"{
+                "item_name": "Carrion Band",
+                "base_type": "Ruby Ring",
+                "slot_key": "Ring",
+                "p_filled": 2, "p_max": 3, "s_filled": 3, "s_max": 3,
+                "comp_confidence": "HIGH", "local_k_comps": 10,
+                "move_name": "Flesh Catalysing Exalt",
+                "move_subline": "Apply 20× Flesh Catalyst -> Omen + Exalt",
+                "net_str": "+2d", "net_is_div": true, "net_positive": true,
+                "ev_str": "2.1d", "ev_is_div": true, "cost_str": "16c", "cost_is_div": false,
+                "list_price": "1c", "list_is_div": false, "is_stop": false, "vendor_for_gold": false
+            }"#,
+            )
+            .expect("parse catalysing card");
+            assert_eq!(
+                format_hud_omen_short_badge_for_card(
+                    &base_cat,
+                    &["Omen of Catalysing Exaltation"],
+                )
+                .as_deref(),
+                Some("+ CATALYSING · 20× FLESH")
+            );
+            let mut cat_card_stacked = base_cat;
+            cat_card_stacked.move_name = "Neural Catalysing Exalt".into();
+            cat_card_stacked.move_subline = None;
+            assert_eq!(
+                format_hud_omen_short_badge_for_card(
+                    &cat_card_stacked,
+                    &["Omen of Sinistral Exaltation", "Omen of Catalysing Exaltation"],
+                )
+                .as_deref(),
+                Some("+ SINISTRAL EXALT + CATALYSING · 20× NEURAL")
+            );
         }
 
         #[test]

@@ -223,22 +223,112 @@ pub(crate) fn slot_fair_quantile(slot_id: u8) -> f64 {
     }
 }
 
-/// Symmetric upper-bound OOD check: returns `true` when an item's `(proj_es, eff_res)` exceeds
-/// the stratum's top comp cluster by `(proj_margin, res_margin)`, signalling clean GBDT fallback.
+/// Zero-allocation stack-resident top-64 lowest-`dist2` selector for multi-dimensional Ring/Belt
+/// kernel evaluation. Rejects candidates with `dist2 >= worst_dist2` in `O(1)` once filled and
+/// defers `exp()` to the `<= 64` winning points only.
+struct TopK64 {
+    buf: [(f64, f64, f64); 64],
+    len: usize,
+    worst_idx: usize,
+    worst_dist2: f64,
+}
+
+impl TopK64 {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            buf: [(f64::INFINITY, 0.0, 0.0); 64],
+            len: 0,
+            worst_idx: 0,
+            worst_dist2: f64::NEG_INFINITY,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, dist2: f64, price_div: f64, age_weight: f64) {
+        if self.len < 64 {
+            let idx = self.len;
+            self.buf[idx] = (dist2, price_div, age_weight);
+            self.len += 1;
+            if dist2 > self.worst_dist2 {
+                self.worst_dist2 = dist2;
+                self.worst_idx = idx;
+            }
+            return;
+        }
+        if dist2 >= self.worst_dist2 {
+            return;
+        }
+        self.buf[self.worst_idx] = (dist2, price_div, age_weight);
+        let mut wi = 0usize;
+        let mut wd = self.buf[0].0;
+        for i in 1..64 {
+            let d = self.buf[i].0;
+            if d > wd {
+                wd = d;
+                wi = i;
+            }
+        }
+        self.worst_idx = wi;
+        self.worst_dist2 = wd;
+    }
+
+    #[inline]
+    fn to_weighted(&self, out: &mut [(f64, f64); 64]) -> usize {
+        for (dst, &(dist2, price_div, age_weight)) in
+            out.iter_mut().zip(self.buf.iter().take(self.len))
+        {
+            let w = (-0.5 * dist2).exp().max(1e-5) * age_weight;
+            *dst = (price_div, w);
+        }
+        self.len
+    }
+}
+
+/// Cap any single isolated outlier listing's weight at `2.5×` the 3rd-largest weight when `>= 4`
+/// comps exist, preventing a single sparse outlier (e.g. one `10d` Life+Crit ring among 22 `1c`
+/// 0-Life Crit rings) from claiming >80% weight or dropping the real market below `w_floor`.
 #[inline]
-fn is_upper_ood(
-    pts: &[CompactPoint],
+fn cap_single_outlier_weights(weighted: &mut [(f64, f64)]) {
+    if weighted.len() < 4 {
+        return;
+    }
+    let mut w1 = 0.0f64;
+    let mut w2 = 0.0f64;
+    let mut w3 = 0.0f64;
+    for &(_, w) in weighted.iter() {
+        if w > w1 {
+            w3 = w2;
+            w2 = w1;
+            w1 = w;
+        } else if w > w2 {
+            w3 = w2;
+            w2 = w;
+        } else if w > w3 {
+            w3 = w;
+        }
+    }
+    if w3 > 0.0 && w1 > w3 * 2.5 {
+        let cap = w3 * 2.5;
+        for (_, w) in weighted.iter_mut() {
+            if *w > cap {
+                *w = cap;
+            }
+        }
+    }
+}
+
+/// Symmetric upper-bound OOD check using precomputed `(max_proj, max_res)`: returns `true` when
+/// an item's `(proj_es, eff_res)` exceeds the stratum's top comp cluster by `(proj_margin, res_margin)`.
+#[inline]
+fn is_upper_ood_stats(
+    stats: StratumStats,
     proj_es: f64,
     eff_res: f64,
     proj_margin: f64,
     res_margin: f64,
 ) -> bool {
-    if pts.is_empty() {
-        return true;
-    }
-    let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
-    let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-    proj_es > max_proj + proj_margin || eff_res > max_res + res_margin
+    proj_es > stats.max_proj + proj_margin || eff_res > stats.max_res + res_margin
 }
 
 /// Zero-allocation stack-sorted robust quantile on up to 64 `(price_div, weight)` samples
@@ -504,7 +594,58 @@ struct RingListingFast {
     l_q: f64,
     eff_minion_score: f64,
     minion_mod_count: u8,
-    is_breach: bool,
+}
+
+/// Cache-friendly contiguous per-listing snapshot for Ring strata (zero indirect indexing into
+/// `surface.listings` and zero heap allocation during `eval_ring_stratum`).
+#[derive(Copy, Clone, Debug, Default)]
+struct RingPointFast {
+    proj_es: f64,
+    eff_res: f64,
+    price_div: f64,
+    age_weight: f64,
+    l_q: f64,
+    max_life: f64,
+    flat_es: f64,
+    chaos_res: f64,
+    ele_res: f64,
+    rarity: f64,
+    eff_minion_score: f64,
+    minion_crit_chance: f64,
+    minion_crit_damage: f64,
+    minion_dmg: f64,
+    minion_speed: f64,
+    minion_life: f64,
+    minion_mod_count: f64,
+    rithva_reseff: f64,
+}
+
+/// Cache-friendly contiguous per-listing snapshot for Belt strata (zero indirect indexing into
+/// `surface.listings` and zero heap allocation during `eval_belt_state_opt`).
+#[derive(Copy, Clone, Debug, Default)]
+struct BeltPointFast {
+    proj_es: f64,
+    price_div: f64,
+    age_weight: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    charm_slots: f64,
+    eff_minion_score: f64,
+}
+
+/// Precomputed `O(1)` per-stratum bounds & archetype counts (computed once in `from_surface`).
+#[derive(Copy, Clone, Debug, Default)]
+struct StratumStats {
+    max_proj: f64,
+    max_res: f64,
+    breach_speed_comps: usize,
+    dual_t1_comps: usize,
+    dual_t1_chase_comps: usize,
+    dual_chase_comps: usize,
+    hi_rarity_comps: usize,
+    life_es_comps: usize,
+    belt_chaos_comps: usize,
+    focus_caster_comps: usize,
 }
 
 /// Fast, zero-hardcoded-price Trade2 Slot Surface valuator implementing [`LeafValuator`].
@@ -512,7 +653,13 @@ pub struct LiveSurfaceValuator {
     slot_id: u8,
     surface: LiveSlotSurface,
     strata: HashMap<StratumKey, Vec<CompactPoint>>,
-    ring_fast: Vec<RingListingFast>,
+    stratum_stats: HashMap<StratumKey, StratumStats>,
+    ring_strata: HashMap<StratumKey, Vec<RingPointFast>>,
+    belt_strata: HashMap<StratumKey, Vec<BeltPointFast>>,
+    ring_q60_comps_all: usize,
+    ring_q60_comps_minion: usize,
+    ring_q40_comps_all: usize,
+    ring_q40_comps_minion: usize,
     horror_discount_ratio: f64,
     one_socket_ratio: f64,
     clean_base_floor_div: f64,
@@ -1330,6 +1477,11 @@ impl LiveSurfaceValuator {
             }
         }
 
+        let mut ring_q60_comps_all = 0usize;
+        let mut ring_q60_comps_minion = 0usize;
+        let mut ring_q40_comps_all = 0usize;
+        let mut ring_q40_comps_minion = 0usize;
+
         let ring_fast: Vec<RingListingFast> = if slot_id == SLOT_RING {
             surface
                 .listings
@@ -1348,11 +1500,31 @@ impl LiveSurfaceValuator {
                     } else {
                         (l.quality as f64).max(cap_q)
                     };
+                    if !l.corrupted {
+                        let is_q60 = l.quality >= 50 || (is_breach && l.has_max_quality_20);
+                        let is_q40 = l.quality >= 35 || l.has_max_quality_20 || is_breach;
+                        let is_min = if is_q60 || is_q40 {
+                            l.has_minion_ring_mod()
+                        } else {
+                            false
+                        };
+                        if is_q60 {
+                            ring_q60_comps_all += 1;
+                            if is_min {
+                                ring_q60_comps_minion += 1;
+                            }
+                        }
+                        if is_q40 {
+                            ring_q40_comps_all += 1;
+                            if is_min {
+                                ring_q40_comps_minion += 1;
+                            }
+                        }
+                    }
                     RingListingFast {
                         l_q,
                         eff_minion_score: l.effective_minion_score(),
                         minion_mod_count: l.minion_mod_count(),
-                        is_breach,
                     }
                 })
                 .collect()
@@ -1360,11 +1532,136 @@ impl LiveSurfaceValuator {
             Vec::new()
         };
 
+        let mut stratum_stats: HashMap<StratumKey, StratumStats> =
+            HashMap::with_capacity(strata.len());
+        let mut ring_strata: HashMap<StratumKey, Vec<RingPointFast>> = if slot_id == SLOT_RING {
+            HashMap::with_capacity(strata.len())
+        } else {
+            HashMap::new()
+        };
+        let mut belt_strata: HashMap<StratumKey, Vec<BeltPointFast>> = if slot_id == SLOT_BELT {
+            HashMap::with_capacity(strata.len())
+        } else {
+            HashMap::new()
+        };
+
+        for (key, pts) in &strata {
+            let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
+            let mut max_res = 0.0f64;
+            let mut st = StratumStats {
+                max_proj,
+                ..Default::default()
+            };
+            for p in pts {
+                if p.eff_res > max_res {
+                    max_res = p.eff_res;
+                }
+                let l = &surface.listings[p.listing_idx];
+                match slot_id {
+                    SLOT_RING => {
+                        let rf = ring_fast[p.listing_idx];
+                        if l.minion_speed >= 6.0
+                            && rf.minion_mod_count >= 3
+                            && (l.minion_dmg >= 16.0
+                                || l.minion_crit_chance >= 28.0
+                                || l.minion_crit_damage >= 18.0)
+                        {
+                            st.breach_speed_comps += 1;
+                        }
+                        if l.minion_crit_chance >= 34.0 && l.minion_crit_damage >= 23.0 {
+                            st.dual_t1_comps += 1;
+                            if l.rarity >= 12.0 || l.minion_dmg >= 12.0 {
+                                st.dual_t1_chase_comps += 1;
+                            }
+                        }
+                        if l.minion_crit_chance >= 28.0
+                            && l.minion_crit_damage >= 18.0
+                            && (l.rarity >= 12.0 || l.minion_dmg >= 12.0)
+                        {
+                            st.dual_chase_comps += 1;
+                        }
+                        if l.rarity >= 22.0 {
+                            st.hi_rarity_comps += 1;
+                        }
+                        if l.max_life >= 45.0
+                            && (l.flat_es >= 15.0 || l.ele_res + l.chaos_res >= 60.0)
+                        {
+                            st.life_es_comps += 1;
+                        }
+                    }
+                    SLOT_BELT if l.chaos_res >= 12.0 => {
+                        st.belt_chaos_comps += 1;
+                    }
+                    SLOT_FOCUS
+                        if l.cast_speed >= 12.0
+                            || l.spell_crit_chance >= 35.0
+                            || l.spell_crit_damage >= 18.0
+                            || l.crit_score >= 40.0 =>
+                    {
+                        st.focus_caster_comps += 1;
+                    }
+                    _ => {}
+                }
+            }
+            st.max_res = max_res;
+            stratum_stats.insert(*key, st);
+
+            if slot_id == SLOT_RING {
+                let mut rpts = Vec::with_capacity(pts.len());
+                for p in pts {
+                    let l = &surface.listings[p.listing_idx];
+                    let rf = ring_fast[p.listing_idx];
+                    rpts.push(RingPointFast {
+                        proj_es: p.proj_es,
+                        eff_res: p.eff_res,
+                        price_div: p.price_div,
+                        age_weight: p.age_weight,
+                        l_q: rf.l_q,
+                        max_life: l.max_life,
+                        flat_es: l.flat_es,
+                        chaos_res: l.chaos_res,
+                        ele_res: l.ele_res,
+                        rarity: l.rarity,
+                        eff_minion_score: rf.eff_minion_score,
+                        minion_crit_chance: l.minion_crit_chance,
+                        minion_crit_damage: l.minion_crit_damage,
+                        minion_dmg: l.minion_dmg,
+                        minion_speed: l.minion_speed,
+                        minion_life: l.minion_life,
+                        minion_mod_count: rf.minion_mod_count as f64,
+                        rithva_reseff: l.rithva_reseff,
+                    });
+                }
+                ring_strata.insert(*key, rpts);
+            } else if slot_id == SLOT_BELT {
+                let mut bpts = Vec::with_capacity(pts.len());
+                for p in pts {
+                    let l = &surface.listings[p.listing_idx];
+                    bpts.push(BeltPointFast {
+                        proj_es: p.proj_es,
+                        price_div: p.price_div,
+                        age_weight: p.age_weight,
+                        ele_res: l.ele_res,
+                        chaos_res: l.chaos_res,
+                        charm_slots: l.charm_slots as f64,
+                        eff_minion_score: l.effective_minion_score(),
+                    });
+                }
+                belt_strata.insert(*key, bpts);
+            }
+        }
+
         Self {
             slot_id,
             surface,
             strata,
-            ring_fast,
+            stratum_stats,
+            ring_strata,
+            belt_strata,
+            ring_q60_comps_all,
+            ring_q60_comps_minion,
+            ring_q40_comps_all,
+            ring_q40_comps_minion,
             horror_discount_ratio,
             one_socket_ratio,
             clean_base_floor_div,
@@ -3065,8 +3362,10 @@ impl LiveSurfaceValuator {
         };
 
         let direct = mk(socks, m, s.has_horror);
-        let direct_pair = if let Some(pts) = self.strata.get(&direct).filter(|v| v.len() >= 3) {
-            if is_upper_ood(pts, s.proj_es, s.eff_res, 350.0, 90.0) {
+        let direct_pair = if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+            if let Some(&st) = self.stratum_stats.get(&direct)
+                && is_upper_ood_stats(st, s.proj_es, s.eff_res, 350.0, 90.0)
+            {
                 return None;
             }
             self.eval_in_str_gloves_stratum(direct, s.proj_es, s.eff_res, s.atk_speed)
@@ -3079,7 +3378,7 @@ impl LiveSurfaceValuator {
             // Check 2S Horror w/o melee split, or 2S +2 Melee w/o Horror using empirical ratio
             let alt_hor = mk(socks, 0, true);
             let alt_m = mk(socks, m, false);
-            if let Some(pts) = self.strata.get(&alt_hor).filter(|v| v.len() >= 3) {
+            if self.strata.get(&alt_hor).is_some_and(|v| v.len() >= 3) {
                 let mut base =
                     self.eval_in_str_gloves_stratum(alt_hor, s.proj_es, s.eff_res, s.atk_speed)?;
                 if m >= 2
@@ -3094,7 +3393,9 @@ impl LiveSurfaceValuator {
                     base.0 = base.0.max(m2_val.0);
                     base.1 = base.1.max(m2_val.1);
                 }
-                if is_upper_ood(pts, s.proj_es, s.eff_res, 350.0, 90.0) {
+                if let Some(&st) = self.stratum_stats.get(&alt_hor)
+                    && is_upper_ood_stats(st, s.proj_es, s.eff_res, 350.0, 90.0)
+                {
                     return None;
                 }
                 Some(base)
@@ -3185,16 +3486,19 @@ impl LiveSurfaceValuator {
 
         if socks == 1 {
             let eval_1s_nh = || -> Option<(f64, f64)> {
-                if let Some(pts_1s) = self.strata.get(&k1_nh).filter(|v| v.len() >= 4) {
-                    let max_es_1s = pts_1s.last().map(|p| p.proj_es).unwrap_or(0.0);
-                    let max_res_1s = pts_1s.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-                    let ood_1s = s.proj_es > max_es_1s + 20.0
-                        || (s.proj_es >= 200.0 && s.eff_res > max_res_1s + 45.0);
+                if self.strata.get(&k1_nh).is_some_and(|v| v.len() >= 4) {
+                    let st1 = self.stratum_stats.get(&k1_nh).copied().unwrap_or_default();
+                    let ood_1s = s.proj_es > st1.max_proj + 20.0
+                        || (s.proj_es >= 200.0 && s.eff_res > st1.max_res + 45.0);
                     if !ood_1s {
                         return self.eval_in_stratum(k1_nh, s.proj_es, s.eff_res);
                     }
-                    if let Some(pts_2s) = self.strata.get(&k2_nh).filter(|v| v.len() >= 4) {
-                        let max_es_2s = pts_2s.last().map(|p| p.proj_es).unwrap_or(0.0);
+                    if self.strata.get(&k2_nh).is_some_and(|v| v.len() >= 4) {
+                        let max_es_2s = self
+                            .stratum_stats
+                            .get(&k2_nh)
+                            .map(|st| st.max_proj)
+                            .unwrap_or(0.0);
                         if s.proj_es <= max_es_2s + 25.0
                             && let Some((f2, m2)) =
                                 self.eval_in_stratum(k2_nh, s.proj_es, s.eff_res)
@@ -3395,18 +3699,9 @@ impl LiveSurfaceValuator {
         if is_caster_focus
             && let Some(pts) = self.strata.get(&direct)
         {
-            let caster_comps = pts
-                .iter()
-                .filter(|p| {
-                    let l = &self.surface.listings[p.listing_idx];
-                    l.cast_speed >= 12.0
-                        || l.spell_crit_chance >= 35.0
-                        || l.spell_crit_damage >= 18.0
-                        || l.crit_score >= 40.0
-                })
-                .count();
-            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-            if caster_comps < 3 && s.eff_res > max_res + 25.0 {
+            let st_dir = self.stratum_stats.get(&direct).copied().unwrap_or_default();
+            let caster_comps = st_dir.focus_caster_comps;
+            if caster_comps < 3 && s.eff_res > st_dir.max_res + 25.0 {
                 return None;
             }
             if caster_comps >= 3 {
@@ -3665,104 +3960,131 @@ impl LiveSurfaceValuator {
 
     /// Multi-dimensional Ring kernel accounting distinctly for `max_life`, `flat_es`, `chaos_res`,
     /// `ele_res`, `rarity`, `minion_score`, `eff_quality` (`Essence of the Breach`), `rithva_reseff`,
-    /// and open-affix craftability so high-T1 Amethyst Life+ES+Res rings NEVER collapse onto `4ex` Gold Rings.
+    /// and open-affix craftability — strictly zero heap allocation using contiguous `RingPointFast`
+    /// slices and stack-resident [`TopK64`].
     fn eval_ring_stratum(&self, key: StratumKey, s: ExtractedStateStats) -> Option<(f64, f64)> {
-        let pts = self.strata.get(&key)?;
+        let pts = self.ring_strata.get(&key)?;
         if pts.is_empty() {
             return None;
         }
-        let mut weighted = [(0.0f64, 0.0f64); 64];
-        let mut wn = 0usize;
-        let mut scored: Vec<(f64, f64, f64)> = Vec::with_capacity(pts.len());
         let target_is_minion = s.minion_score >= 25.0;
         let target_q = s.eff_quality as f64;
+        let s_mcnt = s.minion_mod_count as f64;
+        let s_proj_eff = if target_is_minion {
+            (s.proj_es - s.max_life * 0.5 - s.flat_es * 1.4).max(0.0)
+        } else {
+            s.proj_es
+        };
+        let s_res_eff = if target_is_minion {
+            (s.eff_res - s.max_life * 0.35).max(0.0)
+        } else {
+            s.eff_res
+        };
 
+        let mut top = TopK64::new();
         for p in pts {
-            let l = &self.surface.listings[p.listing_idx];
-            let rf = self.ring_fast[p.listing_idx];
-            let l_q = rf.l_q;
-            let d_proj = (p.proj_es - s.proj_es) / 36.0;
-            let d_res = (p.eff_res - s.eff_res) / 42.0;
-            let d_life = (l.max_life - s.max_life) / 42.0;
-            let d_es = (l.flat_es - s.flat_es) / 26.0;
-            let d_chaos = (l.chaos_res - s.chaos_res) / 11.0;
-            let d_ele = (l.ele_res - s.ele_res) / 38.0;
-            let d_rar = (l.rarity - s.rarity) / 20.0;
-            let l_mcnt = rf.minion_mod_count as f64;
-            let s_mcnt = s.minion_mod_count as f64;
-            let d_min = if target_is_minion {
-                (rf.eff_minion_score - s.minion_score) / 34.0
+            // On Minion Rings (`target_is_minion`), `rg_minion_*` Trade2 queries filter by Minion
+            // stats rather than Life/ES, so ~98% of real Minion Ring comps have `life=0, es=0`
+            // while an occasional `10d` listing carries Life. Use minion-anchored `proj`/`res` and
+            // gentle secondary Life/ES weights so rolling Life/ES on a cheap Q20 dual-crit ring
+            // NEVER crushes 22 real `0-Life` comps below `w_floor` to hijack the quantile onto one
+            // `10d` outlier!
+            let p_proj_eff = if target_is_minion {
+                (p.proj_es - p.max_life * 0.5 - p.flat_es * 1.4).max(0.0)
+            } else {
+                p.proj_es
+            };
+            let p_res_eff = if target_is_minion {
+                (p.eff_res - p.max_life * 0.35).max(0.0)
+            } else {
+                p.eff_res
+            };
+            let d_proj = (p_proj_eff - s_proj_eff) / 36.0;
+            let d_res = (p_res_eff - s_res_eff) / 42.0;
+            let (d_life, w_life, d_es, w_es) = if target_is_minion {
+                (
+                    (p.max_life - s.max_life) / 90.0,
+                    0.10,
+                    (p.flat_es - s.flat_es) / 55.0,
+                    0.10,
+                )
+            } else {
+                (
+                    (p.max_life - s.max_life) / 42.0,
+                    0.85,
+                    (p.flat_es - s.flat_es) / 26.0,
+                    0.85,
+                )
+            };
+            let d_chaos = (p.chaos_res - s.chaos_res) / 11.0;
+            let d_ele = (p.ele_res - s.ele_res) / 38.0;
+            let d_rar = (p.rarity - s.rarity) / 20.0;
+            let d_rithva = (p.rithva_reseff - s.rithva_reseff) / 4.0;
+            let d_qual = if target_q >= 35.0 || p.l_q >= 35.0 {
+                (p.l_q - target_q) / 14.0
             } else {
                 0.0
             };
-            let d_mcc = if target_is_minion
-                && (s.minion_crit_chance > 0.0 || l.minion_crit_chance > 0.0)
-            {
-                (l.minion_crit_chance - s.minion_crit_chance) / 10.0
-            } else {
-                0.0
-            };
-            let d_mcd = if target_is_minion
-                && (s.minion_crit_damage > 0.0 || l.minion_crit_damage > 0.0)
-            {
-                (l.minion_crit_damage - s.minion_crit_damage) / 7.5
-            } else {
-                0.0
-            };
-            let d_mdmg = if target_is_minion && (s.minion_dmg > 0.0 || l.minion_dmg > 0.0) {
-                (l.minion_dmg - s.minion_dmg) / 9.0
-            } else {
-                0.0
-            };
-            let d_mspd = if target_is_minion && (s.minion_speed > 0.0 || l.minion_speed > 0.0) {
-                (l.minion_speed - s.minion_speed) / 2.5
-            } else {
-                0.0
-            };
-            let d_mlife = if target_is_minion && (s.minion_life > 0.0 || l.minion_life > 0.0) {
-                (l.minion_life - s.minion_life) / 9.0
-            } else {
-                0.0
-            };
-            let d_mcnt = if target_is_minion && (s_mcnt >= 2.0 || l_mcnt >= 2.0) {
-                (l_mcnt - s_mcnt) / 0.75
-            } else {
-                0.0
-            };
-            let d_rithva = (l.rithva_reseff - s.rithva_reseff) / 4.0;
-            let d_qual = if target_q >= 35.0 || l_q >= 35.0 {
-                (l_q - target_q) / 14.0
-            } else {
-                0.0
-            };
-            let dist2 = 0.60 * d_proj * d_proj
+
+            let mut dist2 = 0.60 * d_proj * d_proj
                 + 0.75 * d_res * d_res
-                + 0.85 * d_life * d_life
-                + 0.85 * d_es * d_es
+                + w_life * d_life * d_life
+                + w_es * d_es * d_es
                 + 0.80 * d_chaos * d_chaos
                 + 0.55 * d_ele * d_ele
                 + 0.85 * d_rar * d_rar
-                + 1.15 * d_min * d_min
-                + 1.25 * d_mcc * d_mcc
-                + 1.25 * d_mcd * d_mcd
-                + 1.10 * d_mdmg * d_mdmg
-                + 1.45 * d_mspd * d_mspd
-                + 0.75 * d_mlife * d_mlife
-                + 1.30 * d_mcnt * d_mcnt
                 + 1.25 * d_rithva * d_rithva
                 + 0.90 * d_qual * d_qual;
-            let w = (-0.5 * dist2).exp().max(1e-5) * p.age_weight;
-            scored.push((dist2, p.price_div, w));
+
+            if target_is_minion {
+                let d_min = (p.eff_minion_score - s.minion_score) / 34.0;
+                let d_mcc = if s.minion_crit_chance > 0.0 || p.minion_crit_chance > 0.0 {
+                    (p.minion_crit_chance - s.minion_crit_chance) / 10.0
+                } else {
+                    0.0
+                };
+                let d_mcd = if s.minion_crit_damage > 0.0 || p.minion_crit_damage > 0.0 {
+                    (p.minion_crit_damage - s.minion_crit_damage) / 7.5
+                } else {
+                    0.0
+                };
+                let d_mdmg = if s.minion_dmg > 0.0 || p.minion_dmg > 0.0 {
+                    (p.minion_dmg - s.minion_dmg) / 9.0
+                } else {
+                    0.0
+                };
+                let d_mspd = if s.minion_speed > 0.0 || p.minion_speed > 0.0 {
+                    (p.minion_speed - s.minion_speed) / 2.5
+                } else {
+                    0.0
+                };
+                let d_mlife = if s.minion_life > 0.0 || p.minion_life > 0.0 {
+                    (p.minion_life - s.minion_life) / 9.0
+                } else {
+                    0.0
+                };
+                let d_mcnt = if s_mcnt >= 2.0 || p.minion_mod_count >= 2.0 {
+                    (p.minion_mod_count - s_mcnt) / 0.75
+                } else {
+                    0.0
+                };
+                dist2 += 1.15 * d_min * d_min
+                    + 1.25 * d_mcc * d_mcc
+                    + 1.25 * d_mcd * d_mcd
+                    + 1.10 * d_mdmg * d_mdmg
+                    + 1.45 * d_mspd * d_mspd
+                    + 0.75 * d_mlife * d_mlife
+                    + 1.30 * d_mcnt * d_mcnt;
+            }
+            top.push(dist2, p.price_div, p.age_weight);
         }
 
-        scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(_, price, w) in scored.iter().take(64) {
-            weighted[wn] = (price, w);
-            wn += 1;
-        }
+        let mut weighted = [(0.0f64, 0.0f64); 64];
+        let wn = top.to_weighted(&mut weighted);
         if wn == 0 {
             return None;
         }
+        cap_single_outlier_weights(&mut weighted[..wn]);
 
         let (mut q_fast, mut q_fair) =
             robust_weighted_quantiles_cfg(&weighted[..wn], true, slot_fair_quantile(SLOT_RING));
@@ -3790,7 +4112,7 @@ impl LiveSurfaceValuator {
             ..Default::default()
         };
 
-        // High-Quality / `Essence of the Breach` Q40-Q60% Rings:
+        // High-Quality / `Essence of the Breach` Q40-Q60% Rings (O(1) precomputed surface counts!):
         // - 60%-cap Breach Rings (`eff_quality >= 50` or `is_breach_ring && has_max_quality_20`):
         //   require >= 3 Q50+ or Breach+Essence-of-the-Breach comps (else clean OOD fallback!).
         // - 40%-cap Rings (`eff_quality >= 35`): require >= 3 Q35+ / Breach-Quality comps.
@@ -3798,18 +4120,11 @@ impl LiveSurfaceValuator {
             || s.eff_quality >= 50
             || (meta.is_breach_ring && s.has_max_quality_20);
         if needs_q60 {
-            let q60_comps = self
-                .surface
-                .listings
-                .iter()
-                .enumerate()
-                .filter(|(idx, l)| {
-                    let is_breach_l = self.ring_fast[*idx].is_breach;
-                    !l.corrupted
-                        && (l.quality >= 50 || (is_breach_l && l.has_max_quality_20))
-                        && (is_minion == 0 || l.has_minion_ring_mod())
-                })
-                .count();
+            let q60_comps = if is_minion == 1 {
+                self.ring_q60_comps_minion
+            } else {
+                self.ring_q60_comps_all
+            };
             if q60_comps < 3 {
                 return None;
             }
@@ -3817,18 +4132,11 @@ impl LiveSurfaceValuator {
             let needs_q40 =
                 meta.actual_quality >= 35 || s.eff_quality >= 35 || s.has_max_quality_20;
             if needs_q40 {
-                let q40_comps = self
-                    .surface
-                    .listings
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, l)| {
-                        let is_breach_l = self.ring_fast[*idx].is_breach;
-                        !l.corrupted
-                            && (l.quality >= 35 || l.has_max_quality_20 || is_breach_l)
-                            && (is_minion == 0 || l.has_minion_ring_mod())
-                    })
-                    .count();
+                let q40_comps = if is_minion == 1 {
+                    self.ring_q40_comps_minion
+                } else {
+                    self.ring_q40_comps_all
+                };
                 if q40_comps < 3 {
                     return None;
                 }
@@ -3850,39 +4158,25 @@ impl LiveSurfaceValuator {
                 && (s.minion_dmg >= 18.0
                     || s.minion_crit_chance >= 30.0
                     || s.minion_crit_damage >= 20.0);
-            let count_breach_speed_comps = |pts: &[CompactPoint]| -> usize {
-                pts.iter()
-                    .filter(|p| {
-                        let l = &self.surface.listings[p.listing_idx];
-                        l.minion_speed >= 6.0
-                            && self.ring_fast[p.listing_idx].minion_mod_count >= 3
-                            && (l.minion_dmg >= 16.0
-                                || l.minion_crit_chance >= 28.0
-                                || l.minion_crit_damage >= 18.0)
-                    })
-                    .count()
-            };
             let candidates = [mk(bt, 1, 0), mk(0, 1, 0), mk(2, 1, 0)];
             // Prefer exact base-tier stratum, but for rare 3-4 Minion-mod Breach Speed rings on
             // scarce bases (e.g. Unset/Breach Ring) fall back to `Standard Ring (Minion)` when the
             // base-specific stratum lacks >= 3 matching 3+ mod Breach Speed comps!
             let m_key = if has_breach_speed_combo {
-                candidates
-                    .into_iter()
-                    .find(|k| {
-                        self.strata
+                candidates.into_iter().find(|k| {
+                    self.strata.get(k).is_some_and(|v| v.len() >= 3)
+                        && self
+                            .stratum_stats
                             .get(k)
-                            .is_some_and(|v| v.len() >= 3 && count_breach_speed_comps(v) >= 3)
-                    })?
+                            .is_some_and(|st| st.breach_speed_comps >= 3)
+                })?
             } else {
                 candidates
                     .into_iter()
                     .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
             };
-            if let Some(pts) = self.strata.get(&m_key) {
-                let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
-                let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-                if s.proj_es > max_proj + 70.0 || s.eff_res > max_res + 65.0 {
+            if let Some(&st) = self.stratum_stats.get(&m_key) {
+                if s.proj_es > st.max_proj + 70.0 || s.eff_res > st.max_res + 65.0 {
                     return None;
                 }
                 // Dual-T1 Minion Crit (`>= 35%` Crit Chance AND `>= 24%` Crit Damage Bonus)
@@ -3895,38 +4189,16 @@ impl LiveSurfaceValuator {
                     && s.minion_crit_damage >= 20.0
                     && (s.rarity >= 14.0 || s.minion_dmg >= 14.0);
                 if has_dual_t1_crit {
-                    let dual_t1_comps = pts
-                        .iter()
-                        .filter(|p| {
-                            let l = &self.surface.listings[p.listing_idx];
-                            let dual = l.minion_crit_chance >= 34.0
-                                && l.minion_crit_damage >= 23.0;
-                            if !dual {
-                                return false;
-                            }
-                            if s.rarity >= 14.0 && s.minion_dmg >= 12.0 {
-                                l.rarity >= 12.0 || l.minion_dmg >= 12.0
-                            } else {
-                                true
-                            }
-                        })
-                        .count();
+                    let dual_t1_comps = if s.rarity >= 14.0 && s.minion_dmg >= 12.0 {
+                        st.dual_t1_chase_comps
+                    } else {
+                        st.dual_t1_comps
+                    };
                     if dual_t1_comps < 3 {
                         return None;
                     }
-                } else if has_dual_crit_chase {
-                    let dual_chase_comps = pts
-                        .iter()
-                        .filter(|p| {
-                            let l = &self.surface.listings[p.listing_idx];
-                            l.minion_crit_chance >= 28.0
-                                && l.minion_crit_damage >= 18.0
-                                && (l.rarity >= 12.0 || l.minion_dmg >= 12.0)
-                        })
-                        .count();
-                    if dual_chase_comps < 3 {
-                        return None;
-                    }
+                } else if has_dual_crit_chase && st.dual_chase_comps < 3 {
+                    return None;
                 }
             }
             return self.eval_ring_stratum(m_key, s);
@@ -3935,35 +4207,24 @@ impl LiveSurfaceValuator {
         let target_key = [mk(bt, 0, 0), mk(0, 0, 0), mk(2, 0, 0)]
             .into_iter()
             .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
-        if let Some(pts) = self.strata.get(&target_key) {
-            let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
-            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-            if s.proj_es > max_proj + 35.0 || s.eff_res > max_res + 25.0 {
+        if let Some(&st) = self.stratum_stats.get(&target_key) {
+            if s.proj_es > st.max_proj + 35.0 || s.eff_res > st.max_res + 25.0 {
                 return None;
             }
             // High-Rarity + Chaos Res Gold/Rarity Rings cannot price off 0-rarity resist-only strata.
-            if (s.rarity >= 28.0 && s.chaos_res >= 12.0) || s.rarity >= 34.0 {
-                let hi_rarity_comps = pts
-                    .iter()
-                    .filter(|p| self.surface.listings[p.listing_idx].rarity >= 22.0)
-                    .count();
-                if hi_rarity_comps < 3 {
-                    return None;
-                }
+            if ((s.rarity >= 28.0 && s.chaos_res >= 12.0) || s.rarity >= 34.0)
+                && st.hi_rarity_comps < 3
+            {
+                return None;
             }
             // High-T1 Amethyst / Life + ES + High Res Rings (`05_ring`) MUST NOT collapse onto
             // 4ex Gold Rings (which have high Rarity and ~0 Life/ES)! Require >= 3 Life/ES comps.
-            if s.max_life >= 70.0 && s.flat_es >= 35.0 && s.rarity < 15.0 {
-                let life_es_comps = pts
-                    .iter()
-                    .filter(|p| {
-                        let l = &self.surface.listings[p.listing_idx];
-                        l.max_life >= 45.0 && (l.flat_es >= 15.0 || l.ele_res + l.chaos_res >= 60.0)
-                    })
-                    .count();
-                if life_es_comps < 3 {
-                    return None;
-                }
+            if s.max_life >= 70.0
+                && s.flat_es >= 35.0
+                && s.rarity < 15.0
+                && st.life_es_comps < 3
+            {
+                return None;
             }
         }
         self.eval_ring_stratum(target_key, s)
@@ -3971,7 +4232,7 @@ impl LiveSurfaceValuator {
 
     /// Multi-dimensional Belt evaluation separating `chaos_res` cleanly from `ele_res` (so
     /// `Void Flux` converting Ele Res -> T1 Chaos Res gets true positive EV on Belt!), plus
-    /// `charm_slots`, `Sevira` Bloodmark, and `Minion` Belt coverage.
+    /// `charm_slots`, `Sevira` Bloodmark, and `Minion` Belt coverage — strictly zero heap alloc.
     fn eval_belt_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
         let is_minion = u8::from(s.has_melee_splash || s.minion_score >= 25.0);
         let is_sevira = u8::from(s.has_sevira);
@@ -3980,50 +4241,44 @@ impl LiveSurfaceValuator {
             spirit_tier: is_sevira,
             ..Default::default()
         };
-        let pts = self.strata.get(&key).or_else(|| {
-            if is_sevira == 1 {
-                None
-            } else {
-                self.strata.get(&StratumKey {
-                    minion_skills: is_minion,
-                    spirit_tier: 0,
-                    ..Default::default()
-                })
+        let eff_key = if self.belt_strata.contains_key(&key) {
+            key
+        } else if is_sevira == 1 {
+            return None;
+        } else {
+            StratumKey {
+                minion_skills: is_minion,
+                spirit_tier: 0,
+                ..Default::default()
             }
-        })?;
+        };
+        let pts = self.belt_strata.get(&eff_key)?;
+        let st = self.stratum_stats.get(&eff_key).copied().unwrap_or_default();
 
         if (is_minion == 1 || is_sevira == 1) && pts.len() < 3 {
             return None;
         }
-        let max_proj = pts.last().map(|p| p.proj_es).unwrap_or(0.0);
-        let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
-        if s.proj_es > max_proj + 45.0 || s.eff_res > max_res + 35.0 {
+        if s.proj_es > st.max_proj + 45.0 || s.eff_res > st.max_res + 35.0 {
             return None;
         }
 
         // If item has high explicit Chaos Res (`>= 15%`) and the Belt surface has `< 3` Chaos Res
         // comps (`l.chaos_res >= 12%`), signal None (GBDT fallback) rather than pricing off 0-Chaos belts!
-        if is_minion == 0 && is_sevira == 0 && s.chaos_res >= 15.0 {
-            let chaos_comps = pts
-                .iter()
-                .filter(|p| self.surface.listings[p.listing_idx].chaos_res >= 12.0)
-                .count();
-            if chaos_comps < 3 {
-                return None;
-            }
+        if is_minion == 0 && is_sevira == 0 && s.chaos_res >= 15.0 && st.belt_chaos_comps < 3 {
+            return None;
         }
 
-        let mut scored: Vec<(f64, f64, f64)> = Vec::with_capacity(pts.len());
+        let s_charm = s.charm_slots as f64;
+        let mut top = TopK64::new();
         for p in pts {
-            let l = &self.surface.listings[p.listing_idx];
             let d_proj = (p.proj_es - s.proj_es) / 45.0;
-            let d_ele = (l.ele_res - s.ele_res) / 35.0;
+            let d_ele = (p.ele_res - s.ele_res) / 35.0;
             // Tight Chaos Res bandwidth (`6.5%`) separates `0%` Chaos Res (`bl_life_res`) from
             // `18-27%` Chaos Res (`bl_life_res_chaos`) instead of collapsing them into `eff_res`!
-            let d_chaos = (l.chaos_res - s.chaos_res) / 6.5;
-            let d_charm = ((l.charm_slots as f64) - (s.charm_slots as f64)) / 0.8;
+            let d_chaos = (p.chaos_res - s.chaos_res) / 6.5;
+            let d_charm = (p.charm_slots - s_charm) / 0.8;
             let d_min = if is_minion == 1 {
-                (l.effective_minion_score() - s.minion_score) / 35.0
+                (p.eff_minion_score - s.minion_score) / 35.0
             } else {
                 0.0
             };
@@ -4032,17 +4287,11 @@ impl LiveSurfaceValuator {
                 + 1.40 * d_chaos * d_chaos
                 + 0.45 * d_charm * d_charm
                 + 1.00 * d_min * d_min;
-            let w = (-0.5 * dist2).exp().max(1e-5) * p.age_weight;
-            scored.push((dist2, p.price_div, w));
+            top.push(dist2, p.price_div, p.age_weight);
         }
-        scored.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let mut weighted = [(0.0f64, 0.0f64); 64];
-        let mut wn = 0usize;
-        for &(_, price, w) in scored.iter().take(64) {
-            weighted[wn] = (price, w);
-            wn += 1;
-        }
+        let wn = top.to_weighted(&mut weighted);
         if wn == 0 {
             return None;
         }
@@ -4057,32 +4306,32 @@ impl LiveSurfaceValuator {
             spell_skills: l,
             ..Default::default()
         };
-        if let Some(pts) = self.strata.get(&mk(sp))
-            && is_upper_ood(pts, s.proj_es, s.eff_res, 45.0, 40.0)
+        if let Some(&st) = self.stratum_stats.get(&mk(sp))
+            && is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0)
         {
             return None;
         }
         self.eval_in_stratum(mk(sp), s.proj_es, s.eff_res)
             .or_else(|| {
                 if sp >= 5 {
-                    let pts = self.strata.get(&mk(4))?;
-                    if is_upper_ood(pts, s.proj_es, s.eff_res, 45.0, 40.0) {
+                    let &st = self.stratum_stats.get(&mk(4))?;
+                    if is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0) {
                         return None;
                     }
                     let ratio = self.empirical_stratum_ratio(mk(5), mk(4))?;
                     self.eval_in_stratum(mk(4), s.proj_es, s.eff_res)
                         .map(|(f, v)| (f * ratio, v * ratio))
                 } else if sp == 4 {
-                    let pts = self.strata.get(&mk(3))?;
-                    if is_upper_ood(pts, s.proj_es, s.eff_res, 45.0, 40.0) {
+                    let &st = self.stratum_stats.get(&mk(3))?;
+                    if is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0) {
                         return None;
                     }
                     let ratio = self.empirical_stratum_ratio(mk(4), mk(3))?;
                     self.eval_in_stratum(mk(3), s.proj_es, s.eff_res)
                         .map(|(f, v)| (f * ratio, v * ratio))
                 } else {
-                    let pts = self.strata.get(&mk(0))?;
-                    if is_upper_ood(pts, s.proj_es, s.eff_res, 45.0, 40.0) {
+                    let &st = self.stratum_stats.get(&mk(0))?;
+                    if is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0) {
                         return None;
                     }
                     self.eval_in_stratum(mk(0), s.proj_es, s.eff_res)
@@ -4104,8 +4353,8 @@ impl LiveSurfaceValuator {
         let target_k = [mk(sk), mk(2)]
             .into_iter()
             .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
-        if let Some(pts) = self.strata.get(&target_k)
-            && is_upper_ood(pts, s.proj_es, s.eff_res, 100.0, 50.0)
+        if let Some(&st) = self.stratum_stats.get(&target_k)
+            && is_upper_ood_stats(st, s.proj_es, s.eff_res, 100.0, 50.0)
         {
             return None;
         }
@@ -4124,8 +4373,8 @@ impl LiveSurfaceValuator {
         let target_k = [mk(sk, pb), mk(2, pb), mk(2, 0)]
             .into_iter()
             .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
-        if let Some(pts) = self.strata.get(&target_k)
-            && is_upper_ood(pts, s.proj_es, s.eff_res, 90.0, 50.0)
+        if let Some(&st) = self.stratum_stats.get(&target_k)
+            && is_upper_ood_stats(st, s.proj_es, s.eff_res, 90.0, 50.0)
         {
             return None;
         }
@@ -4152,7 +4401,8 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?
         };
         let pts = self.strata.get(&target_k)?;
-        if is_upper_ood(pts, s.proj_es, s.eff_res, 15.0, 15.0) {
+        let &st = self.stratum_stats.get(&target_k)?;
+        if is_upper_ood_stats(st, s.proj_es, s.eff_res, 15.0, 15.0) {
             return None;
         }
         // High-DPS endgame Deadeye Quiver guard: require >= 3 closely comparable high-DPS listings
@@ -4180,8 +4430,8 @@ impl LiveSurfaceValuator {
         let target_k = [mk(bt), mk(0)]
             .into_iter()
             .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
-        if let Some(pts) = self.strata.get(&target_k)
-            && is_upper_ood(pts, s.proj_es, s.eff_res, 40.0, 35.0)
+        if let Some(&st) = self.stratum_stats.get(&target_k)
+            && is_upper_ood_stats(st, s.proj_es, s.eff_res, 40.0, 35.0)
         {
             return None;
         }
@@ -4231,19 +4481,32 @@ impl LiveSurfaceValuator {
         };
 
         let (mut q_fast, mut q_fair) = if max_skill == 0 && s.rarity >= 30.0 {
-            let pts = self.strata.get(&mk0_rarity).filter(|v| v.len() >= 3)?;
-            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+            if !self.strata.get(&mk0_rarity).is_some_and(|v| v.len() >= 3) {
+                return None;
+            }
+            let max_res = self
+                .stratum_stats
+                .get(&mk0_rarity)
+                .map(|st| st.max_res)
+                .unwrap_or(0.0);
             if s.eff_res > max_res + 40.0 {
                 return None;
             }
             self.eval_in_stratum(mk0_rarity, s.proj_es, s.eff_res)?
         } else if max_skill == 0 {
-            let pts = self.strata.get(&mk(0, 0, 0, 0)).filter(|v| v.len() >= 3)?;
-            let max_res = pts.iter().map(|p| p.eff_res).fold(0.0f64, f64::max);
+            let k0 = mk(0, 0, 0, 0);
+            if !self.strata.get(&k0).is_some_and(|v| v.len() >= 3) {
+                return None;
+            }
+            let max_res = self
+                .stratum_stats
+                .get(&k0)
+                .map(|st| st.max_res)
+                .unwrap_or(0.0);
             if s.eff_res > max_res + 35.0 {
                 return None;
             }
-            self.eval_in_stratum(mk(0, 0, 0, 0), s.proj_es, s.eff_res)?
+            self.eval_in_stratum(k0, s.proj_es, s.eff_res)?
         } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
             self.eval_in_stratum(direct, s.proj_es, s.eff_res)?
         } else if max_skill >= 3 {

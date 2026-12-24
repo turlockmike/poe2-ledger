@@ -4485,6 +4485,35 @@ fn pick_by_keyword<T: Copy>(low: &str, rules: &[(&str, T)], default: T) -> T {
         .map_or(default, |&(_, val)| val)
 }
 
+/// Extract the full PoE2 Catalyst name (e.g. `"Flesh Catalyst"`, `"Chayula's Catalyst"`)
+/// from a solver `CATALYSE_P`/`CATALYSE_S` action label.
+pub fn extract_catalyst_name_from_action(raw_label: &str) -> Option<&str> {
+    for marker in ["20x ", "20× ", "20X "] {
+        if let Some((_, rest)) = raw_label.split_once(marker) {
+            let head = rest
+                .split(" + ")
+                .next()
+                .unwrap_or(rest)
+                .split("->")
+                .next()
+                .unwrap_or(rest)
+                .trim();
+            if !head.is_empty() && head.to_ascii_lowercase().contains("catalyst") {
+                return Some(head);
+            }
+        }
+    }
+    if let Some((_, after)) = raw_label.split_once('(')
+        && let Some((inside, _)) = after.split_once(')')
+    {
+        let trimmed = inside.trim();
+        if trimmed.to_ascii_lowercase().contains("catalyst") {
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
 pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
     let k = kind.to_ascii_uppercase();
     let low = raw_label.to_ascii_lowercase();
@@ -4699,15 +4728,32 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             };
             (nm, badge.into())
         }
-        "CATALYSE_P" | "CATALYSE_S" => (
-            if is_perfect {
-                "Catalysing Perfect Exalt"
+        "CATALYSE_P" | "CATALYSE_S" => {
+            let nm = if let Some(cat_full) = extract_catalyst_name_from_action(raw_label) {
+                let short_cat = cat_full
+                    .strip_suffix(" Catalyst")
+                    .or_else(|| cat_full.strip_suffix(" catalyst"))
+                    .unwrap_or(cat_full)
+                    .trim();
+                if is_perfect {
+                    format!("{short_cat} Catalysing Perf Exalt")
+                } else {
+                    format!("{short_cat} Catalysing Exalt")
+                }
+            } else if is_perfect {
+                "Catalysing Perfect Exalt".to_string()
             } else {
-                "Catalysing Exalt"
-            }
-            .into(),
-            if k.contains('P') { "+PREFIX" } else { "+SUFFIX" }.into(),
-        ),
+                "Catalysing Exalt".to_string()
+            };
+            let badge = if low.contains("no omen") {
+                "NO SIDE OMEN"
+            } else if k.contains('P') {
+                "+PREFIX"
+            } else {
+                "+SUFFIX"
+            };
+            (nm, badge.into())
+        }
         "UNVEIL_FM" => ("Reveal Forgemark".into(), "LOCKS FRAC".into()),
         "UNVEIL_NO_ECHO" => ("Unveil (No Echo)".into(), "CHOOSE 1/3".into()),
         "UNVEIL_ECHO" => ("Abyssal Echoes -> Unveil".into(), "OMEN BEFORE WELL".into()),

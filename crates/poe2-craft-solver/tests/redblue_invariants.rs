@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use poe2_craft_solver::gbdt::N_FEATURES;
 use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
@@ -85,8 +86,12 @@ fn build_synthetic_poe2tr02(slots: &[(u32, f64, f64, &[Stump])]) -> Vec<u8> {
 }
 
 /// Build a comprehensive synthetic `Poe2Db` with capability tables matching PoE2 1.0 truth.
+/// Cached via `OnceLock` (`Arc`-backed `Poe2Db::clone()` is O(1)) so all 53+ tests share 1 parse.
 fn build_redblue_poe2db() -> Poe2Db {
-    let json = r#"{
+    static SYNTH_DB: OnceLock<Poe2Db> = OnceLock::new();
+    SYNTH_DB
+        .get_or_init(|| {
+            let json = r#"{
       "_meta": {"version": "redblue-synthetic-1.0"},
       "Helmet (INT)": {
         "prefix": [
@@ -494,12 +499,18 @@ fn build_redblue_poe2db() -> Poe2Db {
         "bloodmark": []
       }
     }"#;
-    Poe2Db::load_from_str(json).expect("redblue synthetic poe2db parses")
+            Poe2Db::load_from_str(json).expect("redblue synthetic poe2db parses")
+        })
+        .clone()
 }
 
 /// Build a realistic multi-slot synthetic `GbdtBank` covering Helmet, Boots, Gloves, Ring, Wand.
+/// Cached via `OnceLock` so all tests share 1 synthetic buffer build.
 fn build_redblue_gbdt() -> GbdtBank {
-    let helmet_stumps = [
+    static SYNTH_GBDT: OnceLock<GbdtBank> = OnceLock::new();
+    SYNTH_GBDT
+        .get_or_init(|| {
+            let helmet_stumps = [
         // Reward ES (feat 0) strongly so hitting ES prefix on 2S Tiara is hugely profitable
         Stump {
             feat: 0,
@@ -595,6 +606,38 @@ fn build_redblue_gbdt() -> GbdtBank {
         (SLOT_WAND as u32, 0.25, 0.35, &wand_stumps),
     ]);
     GbdtBank::load_from_bytes(&bytes).expect("synthetic POE2TR02 loads")
+        })
+        .clone()
+}
+
+/// Shared process-wide live `(GbdtBank, Poe2Db)` fixture loaded strictly ONCE per test binary run
+/// instead of re-parsing 3 MB `poe2db_1_0.json` + 5.6 MB `eval_trees_1_0.bin` in every test.
+fn shared_live_artifacts() -> Option<&'static (GbdtBank, Poe2Db)> {
+    static LIVE: OnceLock<Option<(GbdtBank, Poe2Db)>> = OnceLock::new();
+    LIVE.get_or_init(|| {
+        let (gp, dp) = find_live_artifacts()?;
+        let bank = GbdtBank::load_from_file(&gp).expect("load live gbdt");
+        let db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+        Some((bank, db))
+    })
+    .as_ref()
+}
+
+fn shared_live_db() -> Option<&'static Poe2Db> {
+    shared_live_artifacts().map(|(_, db)| db)
+}
+
+fn shared_live_gbdt() -> Option<&'static GbdtBank> {
+    shared_live_artifacts().map(|(gbdt, _)| gbdt)
+}
+
+fn shared_live_engine() -> Option<CraftSolverEngine> {
+    let (gbdt, db) = shared_live_artifacts()?;
+    Some(CraftSolverEngine::from_parts(
+        Some(gbdt.clone()),
+        db.clone(),
+        SolverPrices::test_fixture(),
+    ))
 }
 
 /// Locate live `%LOCALAPPDATA%` (or env override) artifacts if installed on this machine.
@@ -940,9 +983,8 @@ fn inv_02_min_ilvl_family_retention_helmet_and_boots_i82() {
     check_db(&synth, "synthetic");
 
     // Optionally verify on live poe2db_1_0.json when installed
-    if let Some((_, dp)) = find_live_artifacts() {
-        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
-        check_db(&live_db, "live");
+    if let Some(live_db) = shared_live_db() {
+        check_db(live_db, "live");
     }
 }
 
@@ -1005,9 +1047,7 @@ fn inv_03a_skycrown_tiara_of_the_skilled_augment_beats_regal_and_highlights_p0()
     );
     check_engine(&mut synth_eng, "synthetic");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live_eng.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live_eng) = shared_live_engine() {
         check_engine(&mut live_eng, "live");
     }
 }
@@ -1360,9 +1400,8 @@ fn inv_04b_slot_exact_opulence_alacrity_claw_and_duplicate_family_guard() {
     };
 
     check_db(&build_redblue_poe2db(), "synthetic");
-    if let Some((_, dp)) = find_live_artifacts() {
-        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
-        check_db(&live_db, "live");
+    if let Some(live_db) = shared_live_db() {
+        check_db(live_db, "live");
     }
 
     // Also verify SlotCapabilities::fallback agrees on Claw & Opulence/Alacrity slots
@@ -1817,9 +1856,7 @@ fn inv_06_dead_6mod_i68_iron_ring_vendor_for_gold_depth_1_2_3() {
     );
     check_engine(&mut synth_eng, "synthetic");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live_eng.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live_eng) = shared_live_engine() {
         check_engine(&mut live_eng, "live");
     }
 }
@@ -1875,9 +1912,7 @@ fn inv_07a_3x_t1_es_2s_gloves_no_1d_clamp_and_no_chaos_loop() {
     );
     check_engine(&mut synth_eng, "synthetic");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live_eng.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live_eng) = shared_live_engine() {
         check_engine(&mut live_eng, "live");
     }
 }
@@ -2486,9 +2521,7 @@ fn inv_10_real_clipboard_replay_tricky_items() {
     );
     replay_all(&mut synth_eng, "synthetic");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live_eng.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live_eng) = shared_live_engine() {
         replay_all(&mut live_eng, "live");
     }
 }
@@ -2755,9 +2788,7 @@ fn inv_11c_p0_3_no_chaos_loop_phantom_ev_normal_and_magic_2s_boots() {
     );
     check(&mut synth, "synthetic");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live) = shared_live_engine() {
         check(&mut live, "live");
     }
 }
@@ -2801,10 +2832,7 @@ fn inv_11d_p0_4_mdp_frontier_no_budget_starvation_normal_and_magic() {
     );
 
     // 2. Live artifact verification on both Ancestral Tiara & +3 Spell Solar Amulet
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live.set_prices(SolverPrices::test_fixture());
-
+    if let Some(mut live) = shared_live_engine() {
         let rep_t = live.solve_item(normal_tiara, 2, true).expect("live normal tiara");
         let d2_t = rep_t.ranked_lines[0].ev_d;
         let mdp_t_obj = rep_t.mdp.as_ref().unwrap();
@@ -2907,10 +2935,9 @@ fn inv_11e_p1_1_attack_weapon_dynamic_dps_projection() {
     assert!(tot_e > tot_as + 70);
 
     // Verify live GBDT valuation increases dynamically on slamming %Phys + Attack Speed!
-    if let Some((gp, _)) = find_live_artifacts() {
-        let bank = GbdtBank::load_from_file(&gp).expect("load live gbdt");
-        let (_, v0) = eval_gbdt(&st0, &meta, Some(&bank));
-        let (_, v_as) = eval_gbdt(&st_as, &meta, Some(&bank));
+    if let Some(bank) = shared_live_gbdt() {
+        let (_, v0) = eval_gbdt(&st0, &meta, Some(bank));
+        let (_, v_as) = eval_gbdt(&st_as, &meta, Some(bank));
         assert!(
             v_as > v0 + 1.0,
             "[live] Dynamic weapon DPS projection must increase GBDT value: base={v0:.2}d -> phys+AS={v_as:.2}d"
@@ -2981,9 +3008,7 @@ fn inv_11f_p1_2_corrupted_2s_boots_gloves_no_craftable_base_floor() {
     assert_eq!(eval_gbdt(&st_b, &m_b, None), (0.0, 0.0), "Corrupted bricked 2S boots without GBDT must be 0.0");
     assert_eq!(eval_gbdt(&st_g, &m_g, None), (0.0, 0.0), "Corrupted bricked 2S gloves without GBDT must be 0.0");
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live) = shared_live_engine() {
         let rb = live.solve_item(corr_boots, 2, false).expect("solve corrupted boots");
         let rg = live.solve_item(corr_gloves, 2, false).expect("solve corrupted gloves");
         assert!(
@@ -3041,9 +3066,7 @@ fn inv_11g_p1_3_junk_1s_0ms_boots_horror_gate_vendor_for_gold() {
         "Data-driven Essence actions should be emitted from poe2db without Boots-only hardcoding"
     );
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live) = shared_live_engine() {
         let (_, v_no_h) = eval_gbdt(&st, &meta, live.gbdt_bank());
         assert!(
             v_no_h <= 0.15,
@@ -3334,9 +3357,7 @@ fn inv_12_plain_ctrl_c_hybrid_ring_minion_and_vendor_mdp() {
         "MDP STOP on <2c item must say Vendor for Gold without Q20/Runes, got: {}",
         mdp_stop.action
     );
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live) = shared_live_engine() {
         let trash_armour = concat!(
             "Item Class: Body Armours\n",
             "Rarity: Magic\n",
@@ -3929,11 +3950,9 @@ fn inv_13_exhaustive_poe2db_mod_classification_audit() {
 
 #[test]
 fn inv_14_bellman_monotonicity_and_forgemark_tier_dominance() {
-    let Some((gp, dp)) = find_live_artifacts() else {
+    let Some(mut eng) = shared_live_engine() else {
         return;
     };
-    let mut eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-    eng.set_prices(SolverPrices::test_fixture());
 
     let sorrow_nails = concat!(
         "Item Class: Gloves\nRarity: Rare\nSorrow Nails\nAdherent Cuffs\n--------\n",
@@ -4177,8 +4196,7 @@ fn inv_16_currency_ilvl_caps_damnation_slicer_and_zero_cost_guard() {
     );
 
     // Also run against live artifacts when installed on disk!
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+    if let Some(mut live_eng) = shared_live_engine() {
         live_eng.set_prices(pr.clone());
         let live_rep = live_eng
             .solve_item(damnation_slicer, 3, true)
@@ -4569,11 +4587,8 @@ Fractured Item";
     // 2. When live artifacts (`eval_trees_1_0.bin` + `poe2db_1_0.json`) are present in release mode,
     //    assert warm Expectimax latency stays well under 100ms across every real worst-case item!
     if !cfg!(debug_assertions)
-        && let Some((gp, dp)) = find_live_artifacts()
+        && let Some(mut eng) = shared_live_engine()
     {
-        let mut eng = CraftSolverEngine::load_optional(Some(&gp), Some(&dp));
-        eng.set_prices(SolverPrices::test_fixture());
-
         let cases: &[(&str, &str, f64)] = &[
             ("Hate Gyre (Ring d3)", HATE_GYRE_RING, 100.0),
             ("Honour Stinger Battle (2H Sword d4)", HONOUR_STINGER_BATTLE, 95.0),
@@ -4770,37 +4785,35 @@ Adds 31(29-40) to 54(45-61) Cold Damage
     );
 
     // 3. Also verify on live poe2db_1_0.json when present on disk
-    if let Some((_gp, dp)) = find_live_artifacts() {
-        let live_pdb = Poe2Db::load_from_file(&dp).expect("load live poe2db");
-        if let Some(live_schema) = live_pdb.slot_feature_schema(SLOT_CROSSBOW)
-            && let Some(live_fi_gem) = live_schema
-                .feature_names
-                .iter()
-                .position(|s| s == "mod:IncreaseSocketedGemLevel")
-        {
-            let lp = parse_poe2_item(item, &live_pdb).expect("live parse");
-            let (lroot, lmeta) = state_from_parsed(&lp);
-            let lv_root = build_feature_vec(&lroot, &lmeta);
-            assert!((lv_root[16] - 5.0).abs() < 1e-9);
-            let live_maps_proj_to_gem = live_pdb
-                .lookup_mod_meta(
-                    "Crossbow",
-                    "suffix",
-                    "of the Sniper",
-                    "+5 to Level of all Projectile Skills",
-                )
-                .0
-                == "IncreaseSocketedGemLevel";
-            if live_maps_proj_to_gem {
-                assert!((lv_root[live_fi_gem] - 5.0).abs() < 1e-9);
-            }
-            let lp_idx = (0..(lroot.len as usize))
-                .find(|&i| mod_fam(lroot.mods[i]) == FAM_PROJ_LVL)
-                .expect("live proj idx");
-            let lv_del = build_feature_vec(&lroot.with_removed(lp_idx), &lmeta);
-            assert_eq!(lv_del[16], 0.0);
-            assert_eq!(lv_del[live_fi_gem], 0.0);
+    if let Some(live_pdb) = shared_live_db()
+        && let Some(live_schema) = live_pdb.slot_feature_schema(SLOT_CROSSBOW)
+        && let Some(live_fi_gem) = live_schema
+            .feature_names
+            .iter()
+            .position(|s| s == "mod:IncreaseSocketedGemLevel")
+    {
+        let lp = parse_poe2_item(item, live_pdb).expect("live parse");
+        let (lroot, lmeta) = state_from_parsed(&lp);
+        let lv_root = build_feature_vec(&lroot, &lmeta);
+        assert!((lv_root[16] - 5.0).abs() < 1e-9);
+        let live_maps_proj_to_gem = live_pdb
+            .lookup_mod_meta(
+                "Crossbow",
+                "suffix",
+                "of the Sniper",
+                "+5 to Level of all Projectile Skills",
+            )
+            .0
+            == "IncreaseSocketedGemLevel";
+        if live_maps_proj_to_gem {
+            assert!((lv_root[live_fi_gem] - 5.0).abs() < 1e-9);
         }
+        let lp_idx = (0..(lroot.len as usize))
+            .find(|&i| mod_fam(lroot.mods[i]) == FAM_PROJ_LVL)
+            .expect("live proj idx");
+        let lv_del = build_feature_vec(&lroot.with_removed(lp_idx), &lmeta);
+        assert_eq!(lv_del[16], 0.0);
+        assert_eq!(lv_del[live_fi_gem], 0.0);
     }
 }
 
@@ -4998,8 +5011,7 @@ Gain 35(28-35) Mana per enemy killed";
 
     // 5. On live artifacts (`eval_trees_1_0.bin` + `poe2db_1_0.json`), verify Honour Core 3P/3S:
     //    `Omen of the Blackblooded` (Kurgal Suffix) MUST NOT outrank Prefix Desecration / Sanguine Iron!
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load_optional(Some(&gp), Some(&dp));
+    if let Some(mut live_eng) = shared_live_engine() {
         live_eng.set_prices(pr);
         let live_rep = live_eng
             .solve_item(honour_core_3p3s, DEFAULT_SOLVE_DEPTH, false)
@@ -5362,9 +5374,7 @@ Item Level: 82
     assert_eq!(sep_empty.prefixes().len(), 2);
     assert_eq!(sep_empty.suffixes().len(), 2);
 
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
-        live_eng.set_prices(SolverPrices::test_fixture());
+    if let Some(mut live_eng) = shared_live_engine() {
         check_parity(&mut live_eng, "live");
     }
 }
@@ -5900,8 +5910,7 @@ Fractured Item";
     );
 
     // 6. Live artifact check across slots if poe2db_1_0.json is present
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let live_db = Poe2Db::load_from_file(&dp).expect("load live poe2db");
+    if let Some(live_db) = shared_live_db() {
         let (live_vr_pools, _) = live_db.build_mod_pools("Body Armour (INT)", 82);
         assert!(
             live_vr_pools
@@ -5955,7 +5964,7 @@ Item Level: 82
 24(22-24)% increased Cast Speed
 { Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
 +44(41-45)% to Fire Resistance";
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+        let mut live_eng = shared_live_engine().expect("shared live engine");
         live_eng.set_prices(pr);
         let tr_rep = live_eng
             .solve_item(TEMPEST_REFUGE, DEFAULT_SOLVE_DEPTH, false)
@@ -6325,8 +6334,7 @@ Grenades have 16(15-25)% chance to activate a second time";
     }
 
     // 3. Live artifact verification (if eval_trees_1_0.bin + poe2db_1_0.json present)
-    if let Some((gp, dp)) = find_live_artifacts() {
-        let mut live_eng = CraftSolverEngine::load(&gp, &dp).expect("load live engine");
+    if let Some(mut live_eng) = shared_live_engine() {
         live_eng.set_prices(pr);
 
         // 3a. Clean Dusk Ward: if HIDE_2X_P is emitted, it MUST target P0+P1 (keeping P2 +12 Mana as blocker), NEVER P1+P2!

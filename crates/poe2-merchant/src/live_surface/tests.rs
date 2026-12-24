@@ -8010,8 +8010,10 @@ fn ring_conditional_amanamu_minion_dmg_never_masquerades_as_native_breach_minion
 #[test]
 fn perf_regression_hot_loop_eval_zero_string_allocs_and_10k_ring_leaves_fast() {
     // 1. Structural static guard: NO `eval_*` hot-loop evaluator in `slot_eval.rs` may allocate
-    //    heap Strings via `.to_ascii_lowercase()`, `.to_lowercase()`, or `.minion_mod_count()`!
-    //    (Previously caused ~3.5M String allocs and 5.38s Ring solves, dropping Ctrl+C popups.)
+    //    heap Strings or per-leaf Vecs via `.to_ascii_lowercase()`, `.to_lowercase()`,
+    //    `.minion_mod_count()`, `.has_minion_ring_mod()`, `.has_minion_belt_mod()`,
+    //    `Vec::with_capacity(`, or `.to_vec(`!
+    //    (Previously caused ~3.5M String allocs + per-leaf Vec allocs and multi-second Ring solves.)
     let src = include_str!("slot_eval.rs");
     let eval_start = src
         .find("fn eval_in_stratum(")
@@ -8020,16 +8022,23 @@ fn perf_regression_hot_loop_eval_zero_string_allocs_and_10k_ring_leaves_fast() {
         .find("pub fn matching_comps(")
         .expect("locate matching_comps boundary in slot_eval.rs");
     let hot_region = &src[eval_start..eval_end];
-    for forbidden in [".to_ascii_lowercase(", ".to_lowercase(", ".minion_mod_count("] {
+    for forbidden in [
+        ".to_ascii_lowercase(",
+        ".to_lowercase(",
+        ".minion_mod_count(",
+        ".has_minion_ring_mod(",
+        ".has_minion_belt_mod(",
+        "Vec::with_capacity(",
+        ".to_vec(",
+    ] {
         assert!(
             !hot_region.contains(forbidden),
-            "PERF REGRESSION: `slot_eval.rs` hot-loop eval_* region must NOT call `{forbidden}` — precompute per-listing metadata in `from_surface`!"
+            "PERF REGRESSION: `slot_eval.rs` hot-loop eval_* region must NOT call `{forbidden}` — precompute per-listing metadata in `from_surface` or use stack TopK64!"
         );
     }
 
     // 2. End-to-end release-mode latency budget: 10,000 Ring leaf evaluations over a 200-listing
-    //    Minion Ring surface MUST stay well under 250ms (< 25 us/leaf, preventing multi-second
-    //    Expectimax solves).
+    //    Minion Ring surface MUST stay strictly under 100ms (< 10 us/leaf, down from ~250us/leaf).
     let listings: Vec<SurfaceListing> = (0..200)
         .map(|i| SurfaceListing {
             id: format!("perf_rg_{i}"),
@@ -8080,8 +8089,8 @@ fn perf_regression_hot_loop_eval_zero_string_allocs_and_10k_ring_leaves_fast() {
     assert!(acc > 0.0, "perf benchmark must produce finite non-zero valuations");
     #[cfg(not(debug_assertions))]
     assert!(
-        elapsed < Duration::from_millis(250),
-        "PERF REGRESSION: 10,000 Ring leaf evals over 200 comps took {:?} (budget < 250ms = 25us/leaf)",
+        elapsed < Duration::from_millis(100),
+        "PERF REGRESSION: 10,000 Ring leaf evals over 200 comps took {:?} (budget < 100ms = 10us/leaf)",
         elapsed
     );
     #[cfg(debug_assertions)]
@@ -8090,4 +8099,609 @@ fn perf_regression_hot_loop_eval_zero_string_allocs_and_10k_ring_leaves_fast() {
         "PERF REGRESSION (debug): 10,000 Ring leaf evals took {:?}",
         elapsed
     );
+}
+
+#[test]
+fn perf_regression_multi_slot_10k_leaf_budgets_and_end_to_end_solves() {
+    use poe2_craft_solver::state::{
+        FAM_FLAT_ES, FAM_GOOD_INT, FAM_GOOD_RES_T1, FAM_GOOD_SPIRIT, FAM_HORROR, FAM_MINION,
+        FAM_MS, FAM_PCT_ES, FAM_SPELL_LVL, FLG_CRAFTED, SCEPTRE_TIER_RATTLING, SLOT_AMULET,
+        SLOT_BODY, SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_SCEPTRE,
+    };
+
+    // 1. Multi-slot 10,000-leaf latency budgets across 8 major slots in release mode.
+    let bench_slot = |label: &str,
+                      val: &LiveSurfaceValuator,
+                      st: &CraftState,
+                      meta: &ItemMeta,
+                      release_budget_ms: u64| {
+        let t0 = Instant::now();
+        let mut acc = 0.0f64;
+        for _ in 0..10_000 {
+            if let Some((f, m)) = val.eval_state_checked(st, meta) {
+                acc += f + m;
+            }
+        }
+        let elapsed = t0.elapsed();
+        assert!(acc > 0.0, "{label} must return finite non-zero valuation");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < Duration::from_millis(release_budget_ms),
+            "PERF REGRESSION [{label}]: 10,000 leaf evals took {:?} (budget < {release_budget_ms}ms)",
+            elapsed
+        );
+        #[cfg(debug_assertions)]
+        let _ = (elapsed, release_budget_ms);
+    };
+
+    // Boots (INT)
+    let val_boots = LiveSurfaceValuator::from_listings(
+        "Boots (INT)",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("pb_{i}"),
+                base_type: "Sekhema Sandals".into(),
+                ilvl: 82,
+                sockets: 2,
+                ms: 35,
+                has_horror: true,
+                proj_es: 180.0 + (i % 100) as f64,
+                eff_res_score: 40.0 + (i % 80) as f64,
+                price_div: 4.0 + (i % 25) as f64 * 0.8,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Boots (INT)",
+        &val_boots,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_MS, 1, 82, 35, 0),
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 45, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_BOOTS,
+            base_es: 62,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Gloves (INT)
+    let val_gloves = LiveSurfaceValuator::from_listings(
+        "Gloves (INT)",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("pg_{i}"),
+                base_type: "Sirenscale Gloves".into(),
+                ilvl: 82,
+                sockets: 2,
+                has_horror: true,
+                proj_es: 220.0 + (i % 120) as f64,
+                eff_res_score: 40.0 + (i % 80) as f64,
+                price_div: 5.0 + (i % 25) as f64 * 0.9,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Gloves (INT)",
+        &val_gloves,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 55, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_GLOVES,
+            base_es: 54,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Body Armour (INT)
+    let val_body = LiveSurfaceValuator::from_listings(
+        "Body Armour (INT)",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("pbd_{i}"),
+                base_type: "Vile Robe".into(),
+                ilvl: 82,
+                sockets: 3,
+                quality: 26,
+                proj_es: 780.0 + (i % 180) as f64,
+                eff_res_score: 40.0 + (i % 80) as f64,
+                price_div: 12.0 + (i % 30) as f64 * 1.2,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Body Armour (INT)",
+        &val_body,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 110, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_BODY,
+            base_es: 221,
+            ilvl: 82,
+            sockets: 3,
+            quality: 26,
+            actual_quality: 26,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Helmet (INT)
+    let val_helm = LiveSurfaceValuator::from_listings(
+        "Helmet (INT)",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("ph_{i}"),
+                base_type: "Ancestral Tiara".into(),
+                ilvl: 82,
+                sockets: 2,
+                minion_skills: 2,
+                proj_es: 340.0 + (i % 140) as f64,
+                eff_res_score: 35.0 + (i % 70) as f64,
+                price_div: 4.0 + (i % 25) as f64 * 0.7,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Helmet (INT)",
+        &val_helm,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 70, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+            pack_mod(1, FAM_MINION, 1, 41, 2, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_HELMET,
+            base_es: 109,
+            ilvl: 82,
+            sockets: 2,
+            quality: 20,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Amulet
+    let val_amulet = LiveSurfaceValuator::from_listings(
+        "Amulet",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("pa_{i}"),
+                base_type: "Solar Amulet".into(),
+                ilvl: 82,
+                minion_skills: 3,
+                spirit: 40.0 + (i % 25) as f64,
+                proj_es: 40.0 + (i % 25) as f64,
+                eff_res_score: 60.0 + (i % 80) as f64,
+                price_div: 8.0 + (i % 25) as f64 * 1.1,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Amulet",
+        &val_amulet,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 48, 0),
+            pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+            pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            quality: 20,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Focus
+    let val_focus = LiveSurfaceValuator::from_listings(
+        "Focus",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("pf_{i}"),
+                base_type: "Tasalian Focus".into(),
+                ilvl: 82,
+                spell_skills: 2,
+                proj_es: 280.0 + (i % 140) as f64,
+                eff_res_score: 50.0 + (i % 80) as f64,
+                price_div: 4.0 + (i % 20) as f64 * 0.8,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Focus",
+        &val_focus,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 70, 0),
+            pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+            pack_mod(1, FAM_SPELL_LVL, 1, 75, 2, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 75, 30, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_FOCUS,
+            base_es: 112,
+            ilvl: 82,
+            sockets: 1,
+            quality: 20,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // Sceptre
+    let val_sceptre = LiveSurfaceValuator::from_listings(
+        "Sceptre",
+        (0..120)
+            .map(|i| SurfaceListing {
+                id: format!("ps_{i}"),
+                base_type: "Rattling Sceptre".into(),
+                ilvl: 82,
+                minion_skills: 4,
+                spirit: 135.0 + (i % 50) as f64,
+                proj_es: 135.0 + (i % 50) as f64,
+                eff_res_score: 30.0 + (i % 60) as f64,
+                price_div: 6.0 + (i % 20) as f64 * 1.0,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    bench_slot(
+        "Sceptre",
+        &val_sceptre,
+        &CraftState::from_slice(&[
+            pack_mod(0, FAM_MINION, 1, 78, 4, 0),
+            pack_mod(0, FAM_GOOD_SPIRIT, 1, 75, 45, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 75, 28, 0),
+        ]),
+        &ItemMeta {
+            slot_id: SLOT_SCEPTRE,
+            ilvl: 82,
+            sockets: 1,
+            quality: 20,
+            sceptre_base_tier: SCEPTRE_TIER_RATTLING,
+            ..ItemMeta::default()
+        },
+        60,
+    );
+
+    // 2. End-to-end depth-3 Expectimax solve latency budget on 2S ES Gloves & 2-open-affix Ring.
+    let gloves_txt = concat!(
+        "Item Class: Gloves\n",
+        "Rarity: Rare\n",
+        "Gloom Grip\n",
+        "Sirenscale Gloves\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Energy Shield: 245 (augmented)\n",
+        "Sockets: S S\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Dazzling\" (Tier: 1) }\n",
+        "+54(49-56) to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n",
+        "96(92-100)% increased Energy Shield\n",
+        "{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n",
+        "+42(41-45)% to Fire Resistance\n",
+    );
+    let mut eng = poe2_craft_solver::CraftSolverEngine::load_optional(None, None);
+    eng.set_prices(poe2_craft_solver::SolverPrices::test_fixture());
+    let t_gloves = Instant::now();
+    let rep_g = eng
+        .solve_item_with_valuator(gloves_txt, 3, &val_gloves)
+        .expect("solve 2S ES gloves");
+    let gloves_elapsed = t_gloves.elapsed();
+    assert!(!rep_g.ranked_lines.is_empty());
+    #[cfg(not(debug_assertions))]
+    assert!(
+        gloves_elapsed < Duration::from_millis(500),
+        "PERF REGRESSION: depth-3 2S ES Gloves solve took {:?} (budget < 500ms)",
+        gloves_elapsed
+    );
+    #[cfg(debug_assertions)]
+    let _ = gloves_elapsed;
+}
+
+#[test]
+fn carrion_band_minion_ring_no_life_outlier_cliff_and_breach_line() {
+    // Regression for live `Carrion Band` (`Ruby Ring i66`, `34% mCC / 24% mCD`, `T6 +74 EV`,
+    // `T4 +28% Fire Res`):
+    // 1. Cheap Q0 dual-crit comps (`5ex..1c`, life=0) anchor `Carrion Band` as-is (`< 0.5d`).
+    // 2. A single `10d` Life+Dual-Crit outlier (`Lazuli Ring`, q=20, life=66, mCC=42, mCD=30) MUST
+    //    NOT hijack `eval_ring_stratum` when `Greater Exalt` rolls `+80 Life` (no `9.35d Sell As-Is`
+    //    cliff, and `Catalysing Exalt (20x Flesh)` must NEVER beat `Greater Exalt` / `Essence of the Breach`!).
+    // 3. Real Q40 `Essence of the Breach` comps (`2d..10d`) keep `Greater Exalt -> Essence of the Breach`
+    //    and `Sinistral Crystallisation + Essence of the Breach` genuinely valuable (`~3d..5d`).
+    let mut listings: Vec<SurfaceListing> = Vec::new();
+    // 16 real cheap Q0 dual-crit comps (life = 0, 0.017d..0.045d)
+    for i in 0..16 {
+        let mcc = 30.0 + (i % 7) as f64;
+        let mcd = 21.0 + (i % 5) as f64;
+        let ms = mcc * 2.2 + mcd * 2.8;
+        listings.push(SurfaceListing {
+            id: format!("cheap_crit_{i}"),
+            name: format!("Cheap Crit {i}"),
+            base_type: if i % 2 == 0 {
+                "Pearl Ring".into()
+            } else {
+                "Emerald Ring".into()
+            },
+            ilvl: 75,
+            quality: 0,
+            minion_crit_chance: mcc,
+            minion_crit_damage: mcd,
+            minion_score: ms,
+            ele_res: 24.0 + (i % 3) as f64 * 10.0,
+            proj_es: ms * 0.9,
+            eff_res_score: ms + 25.0,
+            price_div: 0.017 + (i as f64) * 0.002,
+            source_query: "rg_minion_crit".into(),
+            key_stats: format!(
+                "i75 · Minions have {mcc:.0}% increased Critical Hit Chance · Minions have {mcd:.0}% increased Critical Damage Bonus"
+            ),
+            ..Default::default()
+        });
+    }
+    // 1 isolated 10d outlier with +66 Life at Q20 (exact live Lazuli Ring comp)
+    listings.push(SurfaceListing {
+        id: "lazuli_life_outlier".into(),
+        name: "Outlier Loop".into(),
+        base_type: "Lazuli Ring".into(),
+        ilvl: 80,
+        quality: 20,
+        max_life: 66.0,
+        minion_crit_chance: 42.0,
+        minion_crit_damage: 30.0,
+        minion_score: 42.0 * 2.2 + 30.0 * 2.8,
+        ele_res: 30.0,
+        proj_es: 66.0 * 0.5 + (42.0 * 2.2 + 30.0 * 2.8) * 0.9,
+        eff_res_score: 66.0 * 0.35 + (42.0 * 2.2 + 30.0 * 2.8) + 30.0,
+        price_div: 10.0,
+        source_query: "rg_minion_t1_crit".into(),
+        key_stats: "i80 · +66 to maximum Life · Minions have 42% increased Critical Hit Chance · Minions have 30% increased Critical Damage Bonus".into(),
+        ..Default::default()
+    });
+    // 6 genuine Q40 `Essence of the Breach` comps (2d..10d)
+    for (i, (price, mcc, mcd, life)) in [
+        (2.0, 37.0, 42.0, 0.0),
+        (3.0, 41.0, 29.0, 0.0),
+        (7.0, 42.0, 30.0, 0.0),
+        (8.0, 49.0, 30.0, 0.0),
+        (9.0, 49.0, 40.0, 18.0),
+        (10.0, 50.0, 26.0, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ms = mcc * 2.2 + mcd * 2.8;
+        listings.push(SurfaceListing {
+            id: format!("q40_breach_{i}"),
+            name: format!("Breach Crit {i}"),
+            base_type: "Emerald Ring".into(),
+            ilvl: 80,
+            quality: 40,
+            has_max_quality_20: true,
+            max_life: life,
+            minion_crit_chance: mcc,
+            minion_crit_damage: mcd,
+            minion_score: ms,
+            ele_res: 25.0,
+            proj_es: life * 0.5 + ms * 0.9,
+            eff_res_score: life * 0.35 + ms + 25.0,
+            price_div: price,
+            source_query: "rg_minion_t1_crit".into(),
+            key_stats: format!(
+                "i80 · +20% to Maximum Quality · Minions have {mcc:.0}% increased Critical Hit Chance · Minions have {mcd:.0}% increased Critical Damage Bonus"
+            ),
+            ..Default::default()
+        });
+    }
+
+    let val = LiveSurfaceValuator::from_listings("Ring", listings);
+
+    let ring_db_json = r#"{
+      "_meta": {"version": "carrion-band-test-1.0"},
+      "Ring": {
+        "prefix": [
+          {"family": "IncreasedLife", "tiers": [
+            {"ilvl": 60, "weight": 1000, "weight_known": true, "tags": ["life"], "str": "+(80—89) to maximum Life", "name": "Vigorous"},
+            {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["life"], "str": "+(60—69) to maximum Life", "name": "Stout"}
+          ]},
+          {"family": "IncreasedMana", "tiers": [
+            {"ilvl": 54, "weight": 1000, "weight_known": true, "tags": ["mana"], "str": "+(95—114) to maximum Mana", "name": "Mazarine"}
+          ]},
+          {"family": "BaseEvasion", "tiers": [
+            {"ilvl": 35, "weight": 1000, "weight_known": true, "tags": ["defences"], "str": "+(52—79) to Evasion Rating", "name": "Fleet"}
+          ]},
+          {"family": "ColdDamage", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["damage","elemental","cold"], "str": "(24—28)% increased Cold Damage", "name": "Snowy"}
+          ]},
+          {"family": "ItemFoundRarityIncreasePrefix", "tiers": [
+            {"ilvl": 47, "weight": 500, "weight_known": true, "tags": ["drop"], "str": "(16—19)% increased Rarity of Items found", "name": "Hoarder's"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "MinionCriticalStrikeChance", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (29—36)% increased Critical Hit Chance", "name": "of Puncturing"}
+          ]},
+          {"family": "MinionCriticalStrikeMultiplier", "tiers": [
+            {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (21—25)% increased Critical Damage Bonus", "name": "of Devastation"}
+          ]},
+          {"family": "FireResistance", "tiers": [
+            {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["elemental","fire","resistance"], "str": "+(26—30)% to Fire Resistance", "name": "of the Furnace"}
+          ]}
+        ],
+        "essence": [],
+        "perfect_essence": [
+          {"name": "Essence of the Breach", "side": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
+        ],
+        "desecrated_prefix": [
+          {"family": "AmanamuMinionDamage", "lord": "Amanamu", "tiers": [
+            {"ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently", "name": "Amanamu's"}
+          ]}
+        ],
+        "desecrated_suffix": [],
+        "bloodmark": []
+      }
+    }"#;
+    let pdb = poe2_craft_solver::Poe2Db::load_from_str(ring_db_json).expect("parse ring db");
+    let mut pr = poe2_craft_solver::SolverPrices::test_fixture();
+    pr.insert("Essence of the Breach", 4.1);
+
+    let carrion_p1s3 = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Carrion Band\n",
+        "Ruby Ring\n",
+        "--------\n",
+        "Item Level: 66\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "+25(20-30)% to Fire Resistance\n",
+        "--------\n",
+        "{ Prefix Modifier \"Fleet\" (Tier: 6) }\n",
+        "+74(52-79) to Evasion Rating\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) }\n",
+        "Minions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) }\n",
+        "Minions have 24(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of the Furnace\" (Tier: 4) }\n",
+        "+28(26-30)% to Fire Resistance\n",
+    );
+    let carrion_p2s3 = concat!(
+        "Item Class: Rings\n",
+        "Rarity: Rare\n",
+        "Carrion Band\n",
+        "Ruby Ring\n",
+        "--------\n",
+        "Item Level: 66\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "+25(20-30)% to Fire Resistance\n",
+        "--------\n",
+        "{ Prefix Modifier \"Fleet\" (Tier: 6) }\n",
+        "+74(52-79) to Evasion Rating\n",
+        "{ Prefix Modifier \"Snowy\" (Tier: 3) }\n",
+        "25(24-28)% increased Cold Damage\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) }\n",
+        "Minions have 34(29-36)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) }\n",
+        "Minions have 24(21-25)% increased Critical Damage Bonus\n",
+        "{ Suffix Modifier \"of the Furnace\" (Tier: 4) }\n",
+        "+28(26-30)% to Fire Resistance\n",
+    );
+
+    let parsed_p1 = poe2_craft_solver::parse_poe2_item(carrion_p1s3, &pdb).expect("parse p1s3");
+    let (st_p1, meta_p1) = poe2_craft_solver::state_from_parsed(&parsed_p1);
+
+    // 1. As-is Q0 -> Q20 value stays grounded on cheap 5ex..1c dual-crit comps
+    let (_, v_root) = val
+        .eval_state_checked(&st_p1, &meta_p1)
+        .expect("root Carrion Band evaluates on surface");
+    assert!(
+        v_root < 0.50,
+        "Carrion Band as-is must anchor on cheap dual-crit comps (<0.50d), got {v_root:.3}d"
+    );
+
+    // 2. Adding +85 Life WITHOUT Essence of the Breach must NOT jump to the 10d Lazuli outlier!
+    let st_with_life = st_p1.with_added(pack_mod(
+        0,
+        poe2_craft_solver::state::FAM_GOOD_LIFE,
+        1,
+        60,
+        85,
+        0,
+    ));
+    let (_, v_life) = val
+        .eval_state_checked(&st_with_life, &meta_p1)
+        .expect("Carrion Band +85 Life evaluates on surface");
+    assert!(
+        v_life < 1.50,
+        "Carrion Band +85 Life (NO Essence of the Breach) must NOT spike to 9.35d outlier, got {v_life:.2}d"
+    );
+
+    // 3. Adding Essence of the Breach (+20% Max Quality -> Q40 47/33) retains genuine Q40 value!
+    let st_with_breach = st_p1.with_replaced(
+        0,
+        pack_mod(
+            0,
+            poe2_craft_solver::state::FAM_CRAFTED_CHASE,
+            1,
+            1,
+            20,
+            poe2_craft_solver::state::FLG_CRAFTED,
+        ),
+    );
+    let (_, v_breach) = val
+        .eval_state_checked(&st_with_breach, &meta_p1)
+        .expect("Carrion Band + Essence of the Breach evaluates on Q40 comps");
+    assert!(
+        v_breach >= 3.0,
+        "Carrion Band + Essence of the Breach (Q40 47/33) must retain genuine Q40 value (>=3.0d), got {v_breach:.2}d"
+    );
+
+    // 4. Full depth-3 solve on BOTH P1/S3 and P2/S3:
+    //    - Must emit Sinistral Crystallisation + Essence of the Breach legally
+    //    - Must NEVER rank Catalysing Exalt #1
+    //    - Must stay fast (< 500ms in release) and realistic (EV 2.5d..8.0d)
+    let mut eng = poe2_craft_solver::CraftSolverEngine::from_parts(None, pdb, pr);
+    for (tag, txt) in [("P1/S3", carrion_p1s3), ("P2/S3", carrion_p2s3)] {
+        let t0 = Instant::now();
+        let rep = eng
+            .solve_item_with_valuator(txt, 3, &val)
+            .expect("solve Carrion Band");
+        let elapsed = t0.elapsed();
+        let top = rep.ranked_lines.first().expect("non-empty ranked_lines");
+        assert!(
+            !top.kind.starts_with("CATALYSE"),
+            "[{tag}] Carrion Band MUST NOT rank Catalysing Exalt #1, got {} (EV {:.2}d)",
+            top.short_name,
+            top.ev_d
+        );
+        assert!(
+            (2.5..=8.5).contains(&top.ev_d),
+            "[{tag}] Carrion Band top EV must reflect real Q40 Breach line (2.5d..8.5d), got {:.2}d ({})",
+            top.ev_d,
+            top.short_name
+        );
+        assert!(
+            rep.ranked_lines
+                .iter()
+                .any(|m| m.action.to_ascii_lowercase().contains("essence of the breach")),
+            "[{tag}] Carrion Band must emit legal Sinistral Crystallisation + Essence of the Breach"
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "PERF REGRESSION [{tag}]: depth-3 Carrion Band solve took {:?} (budget < 500ms)",
+            elapsed
+        );
+        #[cfg(debug_assertions)]
+        let _ = elapsed;
+    }
 }

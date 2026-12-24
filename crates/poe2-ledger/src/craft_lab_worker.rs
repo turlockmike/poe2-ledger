@@ -911,17 +911,27 @@ fn run_craft_lab_worker(
                             telem.surface_total_queries = total_q;
                             telem.surface_populated_queries = pop_q;
                             telem.surface_complete = is_complete;
-                            engine.solve_item_with_valuator(trimmed, clamped_depth, valuator)
+                            engine.solve_parsed_with_valuator(
+                                parsed,
+                                clamped_depth,
+                                false,
+                                Some(valuator),
+                            )
                         } else {
                             telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
                             telem.surface_total_queries = total_q;
                             telem.surface_populated_queries = pop_q;
                             telem.surface_complete = is_complete;
-                            engine.solve_item(trimmed, clamped_depth, include_mdp)
+                            engine.solve_parsed_with_valuator(
+                                parsed,
+                                clamped_depth,
+                                include_mdp,
+                                None,
+                            )
                         }
                     } else {
                         telem = build_telemetry_from_parsed(&parsed, false, None, 0, &[]);
-                        engine.solve_item(trimmed, clamped_depth, include_mdp)
+                        engine.solve_parsed_with_valuator(parsed, clamped_depth, include_mdp, None)
                     }
                 } else {
                     engine.solve_item(trimmed, clamped_depth, include_mdp)

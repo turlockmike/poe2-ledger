@@ -812,15 +812,15 @@ impl CraftSolverEngine {
         self.solve_item_with_valuator_and_mdp(item_text, depth, valuator, false)
     }
 
-    /// Solve a pasted PoE2 item using a custom pluggable [`LeafValuator`] with optional MDP rollout.
-    pub fn solve_item_with_valuator_and_mdp(
+    /// Solve a pre-parsed PoE2 item using an optional custom [`LeafValuator`], avoiding redundant
+    /// `parse_poe2_item` calls on interactive `Ctrl+C` paths.
+    pub fn solve_parsed_with_valuator(
         &mut self,
-        item_text: &str,
+        parsed: ParsedItem,
         depth: u8,
-        valuator: &dyn LeafValuator,
         include_mdp: bool,
+        valuator: Option<&dyn LeafValuator>,
     ) -> Result<SolveReport, String> {
-        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
         let (root, meta) = state_from_parsed(&parsed);
 
         let cache_key = (parsed.slot_key.clone(), meta.ilvl);
@@ -837,8 +837,20 @@ impl CraftSolverEngine {
             *unk_weights,
             depth,
             include_mdp,
-            Some(valuator),
+            valuator,
         )
+    }
+
+    /// Solve a pasted PoE2 item using a custom pluggable [`LeafValuator`] with optional MDP rollout.
+    pub fn solve_item_with_valuator_and_mdp(
+        &mut self,
+        item_text: &str,
+        depth: u8,
+        valuator: &dyn LeafValuator,
+        include_mdp: bool,
+    ) -> Result<SolveReport, String> {
+        let parsed = parse_poe2_item(item_text, &self.poe2db)?;
+        self.solve_parsed_with_valuator(parsed, depth, include_mdp, Some(valuator))
     }
 
     #[allow(clippy::too_many_arguments)]

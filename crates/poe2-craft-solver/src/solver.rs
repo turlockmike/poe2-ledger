@@ -3091,8 +3091,13 @@ fn prune_dynamic_actions_with_valuator(
 
     // 1-pass Catalyst scorer: all 12 catalysts on a side roll the EXACT same unblocked pool entries;
     // only the weights change (5× for matching `catalyst_mask`). Evaluate each outcome state ONCE!
-    let mut cat_p_scored: Vec<(usize, f64)> = Vec::new();
-    let mut cat_s_scored: Vec<(usize, f64)> = Vec::new();
+    // Uses fixed-size stack arrays to avoid per-node heap allocations inside Expectimax.
+    let mut cat_p_scored = [(0usize, 0.0f64); 16];
+    let mut cat_p_len = 0usize;
+    let mut cat_s_scored = [(0usize, 0.0f64); 16];
+    let mut cat_s_len = 0usize;
+    let mut items_stack = [(0.0f64, 0u16, 0.0f64); 96];
+    let mut items_overflow: Vec<(f64, u16, f64)> = Vec::new();
     for &(side, act_kind, cnt) in &[
         (0u8, ACT_CATALYSE_P, cat_p_cnt),
         (1u8, ACT_CATALYSE_S, cat_s_cnt),
@@ -3105,7 +3110,8 @@ fn prune_dynamic_actions_with_valuator(
         } else {
             (pools.suffix_slice(35), FAM_DEAD_S, st.suffix_blocked_mask())
         };
-        let mut items: Vec<(f64, u16, f64)> = Vec::with_capacity(src.len());
+        let mut items_len = 0usize;
+        items_overflow.clear();
         let mut base_w_sum = 0.0f64;
         let mut base_wv_sum = 0.0f64;
         for e in src {
@@ -3113,23 +3119,29 @@ fn prune_dynamic_actions_with_valuator(
             if fam == dead_fam || (blk & (1u64 << fam)) == 0 {
                 let ns = st.with_added(e.mod_u64);
                 let v = eval_cached(&ns);
-                items.push((e.weight, e.catalyst_mask, v));
+                if items_len < items_stack.len() {
+                    items_stack[items_len] = (e.weight, e.catalyst_mask, v);
+                    items_len += 1;
+                } else {
+                    items_overflow.push((e.weight, e.catalyst_mask, v));
+                }
                 base_w_sum += e.weight;
                 base_wv_sum += e.weight * v;
             }
         }
-        let dst = if side == 0 {
-            &mut cat_p_scored
+        let (dst, dst_len) = if side == 0 {
+            (&mut cat_p_scored, &mut cat_p_len)
         } else {
-            &mut cat_s_scored
+            (&mut cat_s_scored, &mut cat_s_len)
         };
         let boost_delta = CATALYST_20Q_WEIGHT_MULT - 1.0;
         for (i, a) in acts.iter().enumerate() {
-            if a.kind != act_kind {
+            if a.kind != act_kind || *dst_len >= dst.len() {
                 continue;
             }
-            if items.is_empty() {
-                dst.push((i, f64::NEG_INFINITY));
+            if items_len == 0 {
+                dst[*dst_len] = (i, f64::NEG_INFINITY);
+                *dst_len += 1;
                 continue;
             }
             let cat_bit = CATALYST_SPECS
@@ -3138,7 +3150,14 @@ fn prune_dynamic_actions_with_valuator(
             let mut tot_w = base_w_sum;
             let mut tot_wv = base_wv_sum;
             if cat_bit != 0 {
-                for &(w, mask, v) in &items {
+                for &(w, mask, v) in &items_stack[..items_len] {
+                    if (mask & cat_bit) != 0 {
+                        let dw = w * boost_delta;
+                        tot_w += dw;
+                        tot_wv += dw * v;
+                    }
+                }
+                for &(w, mask, v) in &items_overflow {
                     if (mask & cat_bit) != 0 {
                         let dw = w * boost_delta;
                         tot_w += dw;
@@ -3151,11 +3170,14 @@ fn prune_dynamic_actions_with_valuator(
             } else {
                 f64::NEG_INFINITY
             };
-            dst.push((i, ev));
+            dst[*dst_len] = (i, ev);
+            *dst_len += 1;
         }
     }
 
-    let mut ess_scored: Vec<(usize, f64)> = Vec::new();
+    let mut ess_scored_stack = [(0usize, 0.0f64); 48];
+    let mut ess_scored_len = 0usize;
+    let mut ess_scored_overflow: Vec<(usize, f64)> = Vec::new();
     if ess_cnt > ess_limit {
         for (i, a) in acts.iter().enumerate() {
             if matches!(
@@ -3175,7 +3197,15 @@ fn prune_dynamic_actions_with_valuator(
                     }
                     ev - base_q50
                 };
-                ess_scored.push((i, score));
+                if ess_scored_overflow.is_empty() && ess_scored_len < ess_scored_stack.len() {
+                    ess_scored_stack[ess_scored_len] = (i, score);
+                    ess_scored_len += 1;
+                } else {
+                    if ess_scored_overflow.is_empty() {
+                        ess_scored_overflow.extend_from_slice(&ess_scored_stack[..ess_scored_len]);
+                    }
+                    ess_scored_overflow.push((i, score));
+                }
             }
         }
     }
@@ -3191,10 +3221,15 @@ fn prune_dynamic_actions_with_valuator(
     } else {
         &mut keep_stack[..acts.len()]
     };
+    let ess_slice: &mut [(usize, f64)] = if ess_scored_overflow.is_empty() {
+        &mut ess_scored_stack[..ess_scored_len]
+    } else {
+        &mut ess_scored_overflow[..]
+    };
     for (scored, limit) in [
-        (&mut ess_scored, ess_limit),
-        (&mut cat_p_scored, cat_limit),
-        (&mut cat_s_scored, cat_limit),
+        (ess_slice, ess_limit),
+        (&mut cat_p_scored[..cat_p_len], cat_limit),
+        (&mut cat_s_scored[..cat_s_len], cat_limit),
     ] {
         if scored.len() > limit {
             scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -3224,37 +3259,68 @@ fn prune_dynamic_actions_with_valuator(
     acts.truncate(w);
 }
 
-fn prune_dynamic_actions_by_gbdt(
+struct MdpActionCtx<'a> {
+    rpr: crate::orbs::ResolvedPrices,
+    caps: std::borrow::Cow<'a, SlotCapabilities>,
+    finishing_cost_div: f64,
+    chaos_c: f64,
+    state_eval_cache: FastMap<CraftState, f64>,
+    eval_cache: FastMap<(u64, u64), f64>,
+    feat_buf: [f64; MAX_SLOT_FEATURES],
+    pbuf: Vec<(f64, u64)>,
+    pbuf2: Vec<(f64, u64)>,
+    trans: Vec<(f64, CraftState)>,
+}
+
+impl<'a> MdpActionCtx<'a> {
+    fn new(meta: &ItemMeta, pr: &SolverPrices, pools: &'a ModPools) -> Self {
+        let caps = resolve_caps(meta, Some(pools));
+        let rpr = crate::orbs::ResolvedPrices::resolve(meta, pr, &caps);
+        let finishing_cost_div = compute_finishing_cost(meta, pr).total_div;
+        let chaos_c = rpr.chaos.unwrap_or(1.0);
+        Self {
+            rpr,
+            caps,
+            finishing_cost_div,
+            chaos_c,
+            state_eval_cache: FastMap::with_capacity(
+                8192,
+                CraftState::empty().with_rarity(255),
+                0.0,
+            ),
+            eval_cache: FastMap::with_capacity(8192, (u64::MAX, u64::MAX), 0.0),
+            feat_buf: [0.0f64; MAX_SLOT_FEATURES],
+            pbuf: Vec::with_capacity(28),
+            pbuf2: Vec::with_capacity(28),
+            trans: Vec::with_capacity(16),
+        }
+    }
+}
+
+fn prune_dynamic_actions_by_gbdt_cached(
     st: &CraftState,
     meta: &ItemMeta,
-    pr: &SolverPrices,
     pools: &ModPools,
     bank: Option<&GbdtBank>,
     is_root: bool,
+    ctx: &mut MdpActionCtx<'_>,
     acts: &mut Vec<Action>,
 ) {
     let v = GbdtValuator(bank);
-    let fin = compute_finishing_cost(meta, pr).total_div;
-    let chaos_c = pr.price_chaos("Chaos Orb").unwrap_or(1.0);
-    let cpd = pr.effective_cpd();
-    let mut feat_buf = [0.0f64; MAX_SLOT_FEATURES];
-    let mut pbuf = Vec::with_capacity(28);
-    let mut pbuf2 = Vec::with_capacity(28);
-    let mut trans = Vec::with_capacity(16);
     prune_dynamic_actions_with_valuator(
         st,
         meta,
-        chaos_c,
-        cpd,
+        ctx.chaos_c,
+        ctx.rpr.cpd,
         pools,
         &v,
-        fin,
-        None,
-        None,
-        &mut feat_buf,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
+        ctx.finishing_cost_div,
+        Some(&mut ctx.state_eval_cache),
+        Some(&mut ctx.eval_cache),
+        &mut ctx.feat_buf,
+        &mut ctx.pbuf,
+        &mut ctx.pbuf2,
+        &mut ctx.trans,
         is_root,
         true,
         acts,
@@ -3539,18 +3605,26 @@ pub fn abstract_state(st: &CraftState) -> CraftState {
 fn mdp_legal_actions(
     st: &CraftState,
     meta: &ItemMeta,
-    pr: &SolverPrices,
     pools: &ModPools,
     bank: Option<&GbdtBank>,
     is_root: bool,
+    ctx: &mut MdpActionCtx<'_>,
     out: &mut Vec<Action>,
 ) {
-    legal_actions_with_pools(st, meta, pr, Some(pools), out);
+    crate::orbs::generate_legal_actions_resolved(
+        st,
+        meta,
+        &ctx.rpr,
+        Some(pools),
+        &ctx.caps,
+        crate::orbs::ActionEmitFilter::root(),
+        out,
+    );
     if meta.corrupted || st.is_unique() || st.is_normal() {
         return;
     }
     if st.is_magic() {
-        prune_dynamic_actions_by_gbdt(st, meta, pr, pools, bank, is_root, out);
+        prune_dynamic_actions_by_gbdt_cached(st, meta, pools, bank, is_root, ctx, out);
         return;
     }
     out.retain(|a| {
@@ -3586,7 +3660,7 @@ fn mdp_legal_actions(
         });
     }
 
-    prune_dynamic_actions_by_gbdt(st, meta, pr, pools, bank, is_root, out);
+    prune_dynamic_actions_by_gbdt_cached(st, meta, pools, bank, is_root, ctx, out);
 }
 
 struct MdpScratch {
@@ -4589,7 +4663,9 @@ impl<'a> ExpectimaxEngine<'a> {
                             .then_with(|| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal))
                     });
                 }
-                let mut d3_vals: Vec<(f64, f64)> = Vec::with_capacity(trans.len());
+                let mut d3_stack = [(0.0f64, 0.0f64); 64];
+                let mut d3_len = 0usize;
+                let mut d3_overflow: Vec<(f64, f64)> = Vec::new();
                 let mut ev_no_echo = 0.0f64;
                 for (i, &(pr, ns)) in trans.iter().enumerate() {
                     let sv = if next_d == 0 || i >= echo_max_rec {
@@ -4601,11 +4677,24 @@ impl<'a> ExpectimaxEngine<'a> {
                     } else {
                         self.solve(ns, next_d).0
                     };
-                    d3_vals.push((pr, sv));
+                    if d3_overflow.is_empty() && d3_len < d3_stack.len() {
+                        d3_stack[d3_len] = (pr, sv);
+                        d3_len += 1;
+                    } else {
+                        if d3_overflow.is_empty() {
+                            d3_overflow.extend_from_slice(&d3_stack[..d3_len]);
+                        }
+                        d3_overflow.push((pr, sv));
+                    }
                     ev_no_echo += pr * sv;
                 }
                 let mut ev = -act.cost_d;
-                for &(pr, sv) in &d3_vals {
+                let d3_slice: &[(f64, f64)] = if d3_overflow.is_empty() {
+                    &d3_stack[..d3_len]
+                } else {
+                    &d3_overflow[..]
+                };
+                for &(pr, sv) in d3_slice {
                     ev += pr * sv.max(ev_no_echo);
                 }
                 if ev > best_v + 1e-6 {
@@ -6026,25 +6115,51 @@ impl Xoshiro256 {
 
 struct MdpFrontierExpectimax<'a> {
     meta: ItemMeta,
-    pr: &'a SolverPrices,
     pools: &'a ModPools,
     bank: Option<&'a GbdtBank>,
-    eval_cache: FastMap<(u64, u64), (f64, f64)>,
+    act_ctx: MdpActionCtx<'a>,
     memo: FastMap<ExpKey, f64>,
     scratch: MdpScratch,
+    scratch_acts: Vec<Vec<Action>>,
+    scratch_trans: Vec<Vec<(f64, CraftState)>>,
     nodes_left: usize,
 }
 
 impl<'a> MdpFrontierExpectimax<'a> {
     #[inline]
     fn eval_q50(&mut self, st: &CraftState) -> f64 {
-        let fh = eval_feature_hash(st, &self.meta);
-        if let Some(&(_, p50)) = self.eval_cache.get(fh, fh.0) {
-            return p50;
+        let sh = st.fx_hash();
+        if let Some(&v) = self.act_ctx.state_eval_cache.get(*st, sh) {
+            return v;
         }
-        let v = eval_terminal_net(st, &self.meta, self.bank, self.pr);
-        self.eval_cache.insert(fh, fh.0, v, |k| k.0);
-        v.1
+        let (fh, len) =
+            eval_feature_hash_and_vec(st, &self.meta, false, &mut self.act_ctx.feat_buf);
+        let p50 = if let Some(&v) = self.act_ctx.eval_cache.get(fh, fh.0) {
+            v
+        } else {
+            let val = GbdtValuator(self.bank);
+            let raw_q50 =
+                val.eval_q50_with_features(st, &self.meta, &self.act_ctx.feat_buf, len);
+            let floor = effective_base_floor_d_fast(
+                st,
+                &self.meta,
+                &val,
+                self.act_ctx.chaos_c,
+                self.act_ctx.rpr.cpd,
+            );
+            let net = ((raw_q50 - self.act_ctx.finishing_cost_div)
+                .max(floor)
+                .max(0.0)
+                * 100.0)
+                .round()
+                * 0.01;
+            self.act_ctx.eval_cache.insert(fh, fh.0, net, |k| k.0);
+            net
+        };
+        self.act_ctx
+            .state_eval_cache
+            .insert(*st, sh, p50, |k| k.fx_hash());
+        p50
     }
 
     fn solve(&mut self, st: CraftState, d: u8) -> f64 {
@@ -6058,19 +6173,25 @@ impl<'a> MdpFrontierExpectimax<'a> {
         }
         self.nodes_left -= 1;
         let mut best_v = self.eval_q50(&st);
-        let mut acts = Vec::with_capacity(20);
+        let mut acts = self
+            .scratch_acts
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(20));
         mdp_legal_actions(
             &st,
             &self.meta,
-            self.pr,
             self.pools,
             self.bank,
             false,
+            &mut self.act_ctx,
             &mut acts,
         );
-        let mut trans = Vec::with_capacity(32);
+        let mut trans = self
+            .scratch_trans
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(32));
 
-        for act in acts {
+        for &act in &acts {
             if act.kind == ACT_STOP {
                 continue;
             }
@@ -6097,6 +6218,8 @@ impl<'a> MdpFrontierExpectimax<'a> {
                 best_v = ev;
             }
         }
+        self.scratch_acts.push(acts);
+        self.scratch_trans.push(trans);
         self.memo.insert(ek, eh, best_v, |k| k.hash());
         best_v
     }
@@ -6135,6 +6258,7 @@ pub fn run_mdp(
     heap.push((u8::MAX, 1_000_000_000u64, 0usize));
 
     let mut acts = Vec::with_capacity(24);
+    let mut act_ctx = MdpActionCtx::new(&meta, pr, pools);
     let mut scratch = MdpScratch {
         pbuf: Vec::with_capacity(28),
         pbuf2: Vec::with_capacity(28),
@@ -6152,7 +6276,7 @@ pub fn run_mdp(
             continue;
         }
         let st = states[sid];
-        mdp_legal_actions(&st, &meta, pr, pools, bank, sid == 0, &mut acts);
+        mdp_legal_actions(&st, &meta, pools, bank, sid == 0, &mut act_ctx, &mut acts);
         acts.sort_by_key(|a| match a.kind {
             ACT_STOP
             | ACT_TRANSMUTE
@@ -6267,10 +6391,9 @@ pub fn run_mdp(
     if any_truncated {
         let mut f_eng = MdpFrontierExpectimax {
             meta,
-            pr,
             pools,
             bank,
-            eval_cache,
+            act_ctx,
             memo: FastMap::with_capacity(
                 16384,
                 ExpKey {
@@ -6280,6 +6403,8 @@ pub fn run_mdp(
                 0.0,
             ),
             scratch,
+            scratch_acts: Vec::with_capacity(4),
+            scratch_trans: Vec::with_capacity(4),
             nodes_left: 20_000,
         };
         let mut frontier: Vec<usize> = (1..n).filter(|&s| truncated[s]).collect();
