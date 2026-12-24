@@ -2830,9 +2830,9 @@ fn run_hud_worker(
             }
         }
 
-        // Expire stale pending_craft_hud only after 4s so deep depth-3/4 Ring/Amulet solves
-        // (~400-900ms) never silently drop their Ctrl+C Direct2D HUD popup.
-        const PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 4_000;
+        // Expire stale pending_craft_hud only after 15s so even deep 2-open-affix Ring/Amulet
+        // solves never silently drop their Ctrl+C Direct2D HUD popup.
+        const PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 15_000;
         if let Some((_, _, _, _, started)) = pending_craft_hud
             && started.elapsed() >= Duration::from_millis(PENDING_CRAFT_HUD_TIMEOUT_MS)
         {
@@ -5323,8 +5323,8 @@ mod tests {
     fn pending_craft_hud_timeout_covers_deep_ring_solves() {
         let src = include_str!("main.rs");
         assert!(
-            src.contains("PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 4_000"),
-            "Ctrl+C Craft HUD timeout must be >= 4000ms so ~800ms depth-4 Ring solves never drop"
+            src.contains("PENDING_CRAFT_HUD_TIMEOUT_MS: u64 = 15_000"),
+            "Ctrl+C Craft HUD timeout must be >= 15000ms so deep Ring/Amulet solves never drop"
         );
     }
 }

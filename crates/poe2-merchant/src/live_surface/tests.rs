@@ -8006,3 +8006,88 @@ fn ring_conditional_amanamu_minion_dmg_never_masquerades_as_native_breach_minion
         "Desecrated Amanamu rollout must NOT inflate `minion_mod_count` to 3"
     );
 }
+
+#[test]
+fn perf_regression_hot_loop_eval_zero_string_allocs_and_10k_ring_leaves_fast() {
+    // 1. Structural static guard: NO `eval_*` hot-loop evaluator in `slot_eval.rs` may allocate
+    //    heap Strings via `.to_ascii_lowercase()`, `.to_lowercase()`, or `.minion_mod_count()`!
+    //    (Previously caused ~3.5M String allocs and 5.38s Ring solves, dropping Ctrl+C popups.)
+    let src = include_str!("slot_eval.rs");
+    let eval_start = src
+        .find("fn eval_in_stratum(")
+        .expect("locate first eval_*_stratum in slot_eval.rs");
+    let eval_end = src
+        .find("pub fn matching_comps(")
+        .expect("locate matching_comps boundary in slot_eval.rs");
+    let hot_region = &src[eval_start..eval_end];
+    for forbidden in [".to_ascii_lowercase(", ".to_lowercase(", ".minion_mod_count("] {
+        assert!(
+            !hot_region.contains(forbidden),
+            "PERF REGRESSION: `slot_eval.rs` hot-loop eval_* region must NOT call `{forbidden}` — precompute per-listing metadata in `from_surface`!"
+        );
+    }
+
+    // 2. End-to-end release-mode latency budget: 10,000 Ring leaf evaluations over a 200-listing
+    //    Minion Ring surface MUST stay well under 250ms (< 25 us/leaf, preventing multi-second
+    //    Expectimax solves).
+    let listings: Vec<SurfaceListing> = (0..200)
+        .map(|i| SurfaceListing {
+            id: format!("perf_rg_{i}"),
+            name: format!("Perf Ring {i}"),
+            base_type: if i % 5 == 0 {
+                "Gold Ring".into()
+            } else {
+                "Ruby Ring".into()
+            },
+            ilvl: 80,
+            minion_score: 120.0 + (i % 100) as f64,
+            minion_crit_chance: 25.0 + (i % 20) as f64,
+            minion_crit_damage: 18.0 + (i % 12) as f64,
+            minion_dmg: if i % 3 == 0 { 22.0 + (i % 6) as f64 } else { 0.0 },
+            minion_speed: if i % 4 == 0 { 7.0 + (i % 4) as f64 } else { 0.0 },
+            minion_life: if i % 3 == 1 { 18.0 + (i % 8) as f64 } else { 0.0 },
+            ele_res: 20.0 + (i % 40) as f64,
+            rarity: (i % 20) as f64,
+            proj_es: 130.0 + (i % 120) as f64,
+            eff_res_score: 150.0 + (i % 120) as f64,
+            price_div: 0.2 + (i % 30) as f64 * 0.5,
+            source_query: "rg_minion_crit".into(),
+            key_stats: "i80 · Minions have 35% increased Critical Hit Chance · Minions have 24% increased Critical Damage Bonus".into(),
+            ..Default::default()
+        })
+        .collect();
+    let val = LiveSurfaceValuator::from_listings("Ring", listings);
+    let st = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_RARITY, 1, 47, 16, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 76, 7, 0),
+        pack_mod(1, FAM_CRIT_MULTI, 1, 78, 5, 0),
+        pack_mod(1, FAM_GOOD_RES, 4, 40, 28, 0),
+    ]);
+    let meta = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 80,
+        ..ItemMeta::default()
+    };
+
+    let t0 = Instant::now();
+    let mut acc = 0.0f64;
+    for _ in 0..10_000 {
+        if let Some((fast, fair)) = val.eval_state_checked(&st, &meta) {
+            acc += fast + fair;
+        }
+    }
+    let elapsed = t0.elapsed();
+    assert!(acc > 0.0, "perf benchmark must produce finite non-zero valuations");
+    #[cfg(not(debug_assertions))]
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "PERF REGRESSION: 10,000 Ring leaf evals over 200 comps took {:?} (budget < 250ms = 25us/leaf)",
+        elapsed
+    );
+    #[cfg(debug_assertions)]
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "PERF REGRESSION (debug): 10,000 Ring leaf evals took {:?}",
+        elapsed
+    );
+}

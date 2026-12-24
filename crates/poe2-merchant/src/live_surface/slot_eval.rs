@@ -499,11 +499,20 @@ fn listing_to_comp_match(l: &SurfaceListing, slot_id: u8, slot_key: &str) -> Sur
     }
 }
 
+#[derive(Copy, Clone, Debug, Default)]
+struct RingListingFast {
+    l_q: f64,
+    eff_minion_score: f64,
+    minion_mod_count: u8,
+    is_breach: bool,
+}
+
 /// Fast, zero-hardcoded-price Trade2 Slot Surface valuator implementing [`LeafValuator`].
 pub struct LiveSurfaceValuator {
     slot_id: u8,
     surface: LiveSlotSurface,
     strata: HashMap<StratumKey, Vec<CompactPoint>>,
+    ring_fast: Vec<RingListingFast>,
     horror_discount_ratio: f64,
     one_socket_ratio: f64,
     clean_base_floor_div: f64,
@@ -1321,10 +1330,41 @@ impl LiveSurfaceValuator {
             }
         }
 
+        let ring_fast: Vec<RingListingFast> = if slot_id == SLOT_RING {
+            surface
+                .listings
+                .iter()
+                .map(|l| {
+                    let is_breach = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    let cap_q = if is_breach && l.has_max_quality_20 {
+                        60.0
+                    } else if is_breach || l.has_max_quality_20 {
+                        40.0
+                    } else {
+                        20.0
+                    };
+                    let l_q = if l.corrupted {
+                        if l.quality > 0 { l.quality as f64 } else { 20.0 }
+                    } else {
+                        (l.quality as f64).max(cap_q)
+                    };
+                    RingListingFast {
+                        l_q,
+                        eff_minion_score: l.effective_minion_score(),
+                        minion_mod_count: l.minion_mod_count(),
+                        is_breach,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         Self {
             slot_id,
             surface,
             strata,
+            ring_fast,
             horror_discount_ratio,
             one_socket_ratio,
             clean_base_floor_div,
@@ -3639,19 +3679,8 @@ impl LiveSurfaceValuator {
 
         for p in pts {
             let l = &self.surface.listings[p.listing_idx];
-            let is_breach_listing = l.base_type.to_ascii_lowercase().contains("breach ring");
-            let cap_q = if is_breach_listing && l.has_max_quality_20 {
-                60.0
-            } else if is_breach_listing || l.has_max_quality_20 {
-                40.0
-            } else {
-                20.0
-            };
-            let l_q = if l.corrupted {
-                if l.quality > 0 { l.quality as f64 } else { 20.0 }
-            } else {
-                (l.quality as f64).max(cap_q)
-            };
+            let rf = self.ring_fast[p.listing_idx];
+            let l_q = rf.l_q;
             let d_proj = (p.proj_es - s.proj_es) / 36.0;
             let d_res = (p.eff_res - s.eff_res) / 42.0;
             let d_life = (l.max_life - s.max_life) / 42.0;
@@ -3659,10 +3688,10 @@ impl LiveSurfaceValuator {
             let d_chaos = (l.chaos_res - s.chaos_res) / 11.0;
             let d_ele = (l.ele_res - s.ele_res) / 38.0;
             let d_rar = (l.rarity - s.rarity) / 20.0;
-            let l_mcnt = l.minion_mod_count() as f64;
+            let l_mcnt = rf.minion_mod_count as f64;
             let s_mcnt = s.minion_mod_count as f64;
             let d_min = if target_is_minion {
-                (l.effective_minion_score() - s.minion_score) / 34.0
+                (rf.eff_minion_score - s.minion_score) / 34.0
             } else {
                 0.0
             };
@@ -3773,8 +3802,9 @@ impl LiveSurfaceValuator {
                 .surface
                 .listings
                 .iter()
-                .filter(|l| {
-                    let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                .enumerate()
+                .filter(|(idx, l)| {
+                    let is_breach_l = self.ring_fast[*idx].is_breach;
                     !l.corrupted
                         && (l.quality >= 50 || (is_breach_l && l.has_max_quality_20))
                         && (is_minion == 0 || l.has_minion_ring_mod())
@@ -3791,8 +3821,9 @@ impl LiveSurfaceValuator {
                     .surface
                     .listings
                     .iter()
-                    .filter(|l| {
-                        let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
+                    .enumerate()
+                    .filter(|(idx, l)| {
+                        let is_breach_l = self.ring_fast[*idx].is_breach;
                         !l.corrupted
                             && (l.quality >= 35 || l.has_max_quality_20 || is_breach_l)
                             && (is_minion == 0 || l.has_minion_ring_mod())
@@ -3824,7 +3855,7 @@ impl LiveSurfaceValuator {
                     .filter(|p| {
                         let l = &self.surface.listings[p.listing_idx];
                         l.minion_speed >= 6.0
-                            && l.minion_mod_count() >= 3
+                            && self.ring_fast[p.listing_idx].minion_mod_count >= 3
                             && (l.minion_dmg >= 16.0
                                 || l.minion_crit_chance >= 28.0
                                 || l.minion_crit_damage >= 18.0)
