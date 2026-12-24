@@ -7887,3 +7887,34 @@ fn ring_minion_onslaught_eye_q20_projection_4mod_breach_surface_and_hate_grasp_i
         "Hate Grasp (dual Minion Crit only, dead prefixes) must stay in 3d-8d band and NOT get inflated by 4-Minion comps, got fast={hg_fast:.2}d fair={hg_fair:.2}d"
     );
 }
+
+#[test]
+fn multi_hour_rate_limit_windows_cap_near_limit_pace_while_honoring_penalties() {
+    // Regression: GGG's `trade-history` (15:10800:3600) and `trade-search` (600:21600:3600) carry
+    // multi-hour windows (3h / 6h). When `used + 1 >= max_hits` WITHOUT an active penalty, capping
+    // near-limit pace to <= 600s avoids falsely locking out for 3-6 hours, while explicit
+    // `active_penalty_s` / `Retry-After` and short/mid 60s/300s windows are still honored in full.
+    let mut hdrs_3h_near = HashMap::new();
+    hdrs_3h_near.insert("x-rate-limit-account", "5:60:60,10:600:120,15:10800:3600");
+    hdrs_3h_near.insert("x-rate-limit-account-state", "1:60:0,2:600:0,14:10800:0");
+    let (_, pace_near) =
+        parse_rate_limit_header_pairs(Some("account"), None, |k| hdrs_3h_near.get(k).copied());
+    assert_eq!(
+        pace_near, 600_000,
+        "14/15 on 10800s window must cap near-limit pace at 600s (not 10800s = 3h), got {pace_near}ms"
+    );
+
+    let mut hdrs_3h_penalty = HashMap::new();
+    hdrs_3h_penalty.insert("x-rate-limit-account", "15:10800:3600");
+    hdrs_3h_penalty.insert("x-rate-limit-account-state", "16:10800:3600");
+    let (ra_pen, pace_pen) = parse_rate_limit_header_pairs(
+        Some("account"),
+        Some("3600"),
+        |k| hdrs_3h_penalty.get(k).copied(),
+    );
+    assert_eq!(ra_pen, Some(3600));
+    assert_eq!(
+        pace_pen, 3_600_000,
+        "explicit active penalty (3600s) must still be honored in full, got {pace_pen}ms"
+    );
+}

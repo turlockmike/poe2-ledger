@@ -12,7 +12,9 @@ use crate::live_comps::{
     url_encode_segment,
 };
 use crate::live_surface::rate_limit::record_response_headers;
-use crate::paths::{ange_sales_path_under, trade2_rate_limit_path};
+use crate::paths::{
+    ANGE_HISTORY_RATE_LIMIT_FILENAME, ange_history_rate_limit_path, ange_sales_path_under,
+};
 use crate::sheet::atomic_write_bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -585,8 +587,11 @@ fn check_rate_limit_before_history(rl_path: &Path) -> Result<(), AngeError> {
         }
         std::thread::sleep(Duration::from_millis(rem_ms));
     } else if rl.next_allowed_epoch_ms > now_ms {
-        let wait_ms = (rl.next_allowed_epoch_ms - now_ms).min(5_000);
-        std::thread::sleep(Duration::from_millis(wait_ms));
+        let rem_ms = rl.next_allowed_epoch_ms - now_ms;
+        if rem_ms > 5_000 {
+            return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
+        }
+        std::thread::sleep(Duration::from_millis(rem_ms));
     }
     Ok(())
 }
@@ -628,10 +633,12 @@ pub fn fetch_ange_sales_with_options(
         return Ok(cached);
     }
 
+    // Isolate GGG's `trade-history` policy (`15:10800:3600`) in its own rate-limit file so a
+    // history cooldown NEVER blocks unrelated `trade-search` / `trade-fetch` calls!
     let rl_path = cache_path
         .parent()
-        .map(trade2_rate_limit_path)
-        .unwrap_or_else(|| PathBuf::from("trade2_rate_limit.json"));
+        .map(ange_history_rate_limit_path)
+        .unwrap_or_else(|| PathBuf::from(ANGE_HISTORY_RATE_LIMIT_FILENAME));
     check_rate_limit_before_history(&rl_path)?;
 
     let league_enc = url_encode_segment(eff_league);
@@ -949,6 +956,48 @@ mod tests {
             now_s + 10,
             ANGE_SALES_CACHE_TTL_SECS
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ange_history_rate_limit_is_isolated_from_trade2_search_and_honors_next_allowed() {
+        use crate::live_comps::{Trade2RateLimitState, save_trade2_rate_limit};
+        use crate::paths::trade2_rate_limit_path;
+
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-ange-rl-iso-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let hist_rl = ange_history_rate_limit_path(&dir);
+        let search_rl = trade2_rate_limit_path(&dir);
+        assert_ne!(
+            hist_rl, search_rl,
+            "Ange trade-history rate-limit file MUST be isolated from trade2_rate_limit.json"
+        );
+
+        let now_ms = now_epoch_millis();
+        save_trade2_rate_limit(
+            &hist_rl,
+            &Trade2RateLimitState {
+                next_allowed_epoch_ms: now_ms + 120_000,
+                retry_after_epoch_ms: 0,
+                ..Default::default()
+            },
+        );
+        let err = check_rate_limit_before_history(&hist_rl)
+            .expect_err("long next_allowed_epoch_ms must immediately return RateLimited");
+        assert!(
+            matches!(err, AngeError::RateLimited(s) if s >= 115),
+            "expected RateLimited(~120s), got {err:?}"
+        );
+        assert!(
+            !search_rl.exists(),
+            "Ange history rate-limit state must never touch trade2_rate_limit.json"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

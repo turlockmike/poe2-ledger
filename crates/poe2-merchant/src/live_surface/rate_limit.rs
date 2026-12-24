@@ -224,20 +224,28 @@ pub fn parse_rate_limit_header_pairs<'a>(
                     pace_ms = pace_ms.max(active_penalty_s.saturating_mul(1000));
                 }
                 if used + 1 >= max_hits {
-                    // Full window cooldown — NO 12s cap!
-                    pace_ms = pace_ms.max(window_s.saturating_mul(1000));
+                    // Honor full short/mid windows (10s/60s/300s/600s — NO 12s cap!), while
+                    // capping multi-hour sliding windows (e.g. 10800s 3h or 21600s 6h) to 600s
+                    // because the oldest hit rolls off far sooner than the full multi-hour span.
+                    // Explicit `active_penalty_s` / `Retry-After` is still honored uncapped above.
+                    let near_limit_s = if window_s > 600 { 600 } else { window_s };
+                    pace_ms = pace_ms.max(near_limit_s.saturating_mul(1000));
                 } else if used.saturating_mul(2) >= max_hits {
-                    // Reserve 50% headroom across short (4-15s) and long (60s/300s) sliding windows.
+                    // Reserve 50% headroom across short (4-15s) and mid (60s/300s) sliding windows;
+                    // cap proactive pacing on multi-hour windows so 50% of a 6h quota doesn't stall
+                    // normal queries for minutes.
                     let remaining = max_hits.saturating_sub(used).max(1);
+                    let cap_ms = if window_s > 600 {
+                        30_000
+                    } else {
+                        window_s.saturating_mul(1000)
+                    };
                     let spread_ms = window_s.saturating_mul(1000) / remaining;
                     let avg_slot_ms = window_s.saturating_mul(1000) / max_hits;
                     let target_ms = if used.saturating_mul(10) >= max_hits.saturating_mul(8) {
-                        spread_ms.max(avg_slot_ms).min(window_s.saturating_mul(1000))
+                        spread_ms.max(avg_slot_ms).min(cap_ms)
                     } else {
-                        avg_slot_ms
-                            .saturating_mul(2)
-                            .max(3000)
-                            .min(window_s.saturating_mul(1000))
+                        avg_slot_ms.saturating_mul(2).max(3000).min(cap_ms)
                     };
                     pace_ms = pace_ms.max(target_ms);
                 }

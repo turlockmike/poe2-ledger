@@ -490,6 +490,7 @@ pub fn warm_slot_surface(
     let mut queries_meta: Vec<SurfaceQueryMeta> = Vec::new();
     let mut completed_tags: HashSet<String> = HashSet::new();
     let mut hit_rate_limit = false;
+    let mut first_rate_limit_err: Option<anyhow::Error> = None;
 
     for spec in &specs {
         if skip_tags.contains(spec.tag) {
@@ -500,7 +501,11 @@ pub fn warm_slot_surface(
             WARM_SEARCH_MIN_PACE_MS,
             WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
         ) {
-            if !listings.is_empty() || prev_surface.is_some() {
+            if !listings.is_empty() {
+                break;
+            }
+            if prev_surface.is_some() {
+                first_rate_limit_err = Some(e);
                 break;
             }
             return Err(e);
@@ -753,6 +758,17 @@ pub fn warm_slot_surface(
         if hit_rate_limit {
             break;
         }
+    }
+
+    // If zero new queries succeeded because Trade2 rate-limit cooldown rejected the very first
+    // search, NEVER overwrite `fetched_at_utc = NOW` with a fake brand-new timestamp — surface the
+    // cooldown error directly so callers know nothing was refreshed!
+    if completed_tags.is_empty()
+        && listings.is_empty()
+        && queries_meta.is_empty()
+        && let Some(err) = first_rate_limit_err
+    {
+        return Err(err);
     }
 
     // Always merge with un-fetched / skipped strata from `prev_surface` and prune obsolete tags!
