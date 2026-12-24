@@ -17,3 +17,6 @@ rayon.workspace = true
 ttf-parser.workspace = true
 ureq.workspace = true
 tracing.workspace = true
+
+[lints]
+workspace = true

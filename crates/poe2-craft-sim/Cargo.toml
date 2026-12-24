@@ -9,3 +9,6 @@ description = "Standalone PoE2 1.0 exact crafting odds, ilvl sweetspot dilution 
 serde.workspace = true
 serde_json.workspace = true
 poe2-craft-solver.workspace = true
+
+[lints]
+workspace = true

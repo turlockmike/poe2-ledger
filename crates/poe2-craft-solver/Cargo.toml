@@ -9,3 +9,6 @@ description = "Standalone PoE2 1.0 crafting Expectimax + Infinite-Horizon MDP so
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

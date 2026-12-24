@@ -2,9 +2,7 @@
 //! and Monotonic Quantile GBDT Item Value Evaluator (`poe2-craft-solver`).
 
 #![forbid(unsafe_code)]
-// Rust 1.101 widened these two style lints. The solver walks fixed `mods` arrays by index on
-// purpose (`0..st.len`, storing the index), so the suggested iterator chains read worse.
-#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
+#![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod base_items;
 pub mod gbdt;

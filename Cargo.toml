@@ -18,6 +18,11 @@ license = "MIT"
 repository = "https://github.com/turlockmike/poe2-ledger"
 authors = ["turlockmike"]
 
+[workspace.lints.clippy]
+# Solver, pricing and chart code walks fixed arrays by index on purpose (often storing the
+# index), so the iterator chains this style lint suggests read worse.
+needless_range_loop = "allow"
+
 [workspace.dependencies]
 poe2-cv = { path = "crates/poe2-cv" }
 poe2-core = { path = "crates/poe2-core" }

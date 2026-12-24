@@ -73,10 +73,7 @@ pub fn is_corrupted_item_text(text: &str) -> bool {
     // Prefix headers while carrying a single combined stat line exceeding any single-mod T1 cap
     // (e.g. `125% increased Energy Shield` on Body Armour > 110%, `108%` on Helm/Gloves/Boots/Focus > 100%,
     // or `+171 to maximum Mana` > single-mod T1 Mana cap). Evict so refresh re-fetches exact 3P/3S.
-    if has_stale_merged_prefix_line(trimmed) {
-        return true;
-    }
-    false
+    has_stale_merged_prefix_line(trimmed)
 }
 
 fn extract_leading_u32(s: &str) -> Option<u32> {
