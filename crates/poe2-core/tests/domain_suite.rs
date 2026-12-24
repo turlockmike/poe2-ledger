@@ -1816,7 +1816,7 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
     // Ensure the scan actually verified all known Trade2 production callers (non-vacuous invariant)
     for expected in [
         "poe2-core/src/market.rs",
-        "poe2-merchant/src/live_comps.rs",
+        "poe2-merchant/src/live_comps/fetch.rs",
         "poe2-merchant/src/sheet.rs",
         "poe2-merchant/src/live_surface/mod.rs",
     ] {

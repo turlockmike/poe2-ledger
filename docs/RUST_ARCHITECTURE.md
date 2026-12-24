@@ -89,8 +89,8 @@ poe2-merchant/src/
 ├── ange.rs                Ange merchant sales history fetcher, caching, and P&L summarization
 ├── trades.rs              Client.txt trade history parser and trades.jsonl journal
 ├── outcomes.rs            Outcome branch builder (HIT/MISS variance & distribution cards)
-├── brief.rs               Structured crafting & merchant brief formatters (shared by CLI + GPUI)
-├── live_comps.rs          Targeted live Trade2 comparable fetcher & cache
+├── brief/                 Structured crafting & merchant brief formatters (shared by CLI + GPUI)
+├── live_comps/            Targeted live Trade2 comparable fetcher & cache
 ├── poe2price.rs           Legacy comp/price bridge utilities
 └── live_surface/          < 5 us outlier-resistant Trade2 Slot Surface valuator (19 PoE2 1.0 slots)
     ├── mod.rs             Surface persistence, 4h freshness/completeness checks, resumable 65s warming
