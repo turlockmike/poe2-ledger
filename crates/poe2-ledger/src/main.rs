@@ -464,6 +464,7 @@ fn run_windows_app(
     );
 
     let ange_connected_init = poe2_win::credential::read_poe_session().is_some();
+    let filter_db_for_ui = Arc::clone(&engine.filter_db);
     let web_snap = Arc::new(Mutex::new(CompanionSnapshot {
         league: league.clone(),
         prices_refreshing: true,
@@ -473,6 +474,7 @@ fn run_windows_app(
         floor_div: engine.settings.floor_value,
         theme: engine.settings.theme.clone(),
         settings: engine.settings.clone(),
+        item_filters: engine.filter_config.clone(),
         state: engine.state.clone(),
         history: engine.stash_history.clone(),
         ange_connected: ange_connected_init,
@@ -547,6 +549,7 @@ fn run_windows_app(
             start_minimized,
             Arc::clone(&web_snap),
             Arc::clone(&item_icons),
+            filter_db_for_ui,
             web_tx,
             shutdown_flag,
             worker_done,

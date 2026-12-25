@@ -6,6 +6,9 @@
 
 #![cfg(windows)]
 
+#[path = "gpui_filter_tab.rs"]
+mod gpui_filter_tab;
+
 use crate::gpui_charts::render_split_compare_canvas;
 use crate::gpui_ledger::{ChartRange, StashSortCol};
 use crate::theme_presets::{
@@ -20,6 +23,7 @@ use gpui::{
     Pixels, SharedString, Stateful, Window, div, img, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative, rgb, rgba,
 };
+use poe2_core::item_filter::{FilterDb, ItemFilterConfig, ParsedTooltipItem};
 use poe2_core::state::{HudTier, MAX_HUD_TIERS, Settings};
 use poe2_win::input::ScanKey;
 use std::cell::Cell;
@@ -63,10 +67,19 @@ pub(crate) enum ActiveTab {
     CraftLab,
     CraftSim,
     Build,
+    ItemFilter,
     Theme,
     Diag,
     Runs,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterTextTarget {
+    RuleName,
+    BadgeLabel,
+    BaseFilter,
+    CustomMod(usize),
 }
 
 impl ActiveTab {
@@ -87,6 +100,7 @@ impl ActiveTab {
             "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
             "sim" | "craftsim" | "craft_sim" => Some(Self::CraftSim),
             "build" => Some(Self::Build),
+            "filter" | "itemfilter" | "item_filter" => Some(Self::ItemFilter),
             "theme" => Some(Self::Theme),
             "diag" | "diagnostics" => Some(Self::Diag),
             "runs" | "maps" => Some(Self::Runs),
@@ -104,6 +118,7 @@ impl ActiveTab {
             Self::CraftLab => "Craft Lab",
             Self::CraftSim => "Craft Sim",
             Self::Build => "Build",
+            Self::ItemFilter => "Item Filter",
             Self::Theme => "HUD Theme",
             Self::Diag => "Diagnostics",
             Self::Runs => "Map Runs",
@@ -120,6 +135,7 @@ impl ActiveTab {
             Self::CraftLab => "Essence of Horror",
             Self::CraftSim => "Omen of Whittling",
             Self::Build => "Astramentis",
+            Self::ItemFilter => "Orb of Alchemy",
             Self::Theme => "Gemcutter's Prism",
             Self::Diag => "Orb of Annulment",
             Self::Runs => "Waystone (Tier 13)",
@@ -259,6 +275,8 @@ struct SnapshotFingerprint {
     hide_muted_stash: bool,
     craft_stash_min_gain_bits: u64,
     min_craft_net_bits: u64,
+    filter_enabled: bool,
+    filter_rules_len: usize,
 }
 
 impl SnapshotFingerprint {
@@ -318,6 +336,8 @@ impl SnapshotFingerprint {
             hide_muted_stash: s.settings.hide_muted_stash,
             craft_stash_min_gain_bits: s.settings.craft_stash_min_gain_div.to_bits(),
             min_craft_net_bits: s.settings.min_craft_net_div.to_bits(),
+            filter_enabled: s.item_filters.enabled,
+            filter_rules_len: s.item_filters.rules.len(),
         }
     }
 }
@@ -325,6 +345,7 @@ impl SnapshotFingerprint {
 pub struct LedgerApp {
     pub(crate) snap_shared: Arc<Mutex<CompanionSnapshot>>,
     item_icons: Arc<HashMap<String, PathBuf>>,
+    filter_db: Arc<FilterDb>,
     item_icons_norm: HashMap<String, PathBuf>,
     pub(crate) state_dir: PathBuf,
     pub(crate) cmd_tx: mpsc::Sender<WebCmd>,
@@ -362,6 +383,13 @@ pub struct LedgerApp {
 
     // Tab: HUD Colors & Thresholds
     expanded_color_tier: Option<usize>,
+
+    // Tab: Item Filter Overlay
+    selected_filter_idx: usize,
+    filter_input_focus: FocusHandle,
+    filter_input_target: Option<FilterTextTarget>,
+    filter_test_raw: String,
+    filter_test_parsed: Option<ParsedTooltipItem>,
 
     // Tab: Screenshots & Diag
     diag_mode: DiagViewMode,
@@ -406,6 +434,7 @@ impl LedgerApp {
     pub fn new(
         snap_shared: Arc<Mutex<CompanionSnapshot>>,
         item_icons: Arc<HashMap<String, PathBuf>>,
+        filter_db: Arc<FilterDb>,
         state_dir: PathBuf,
         cmd_tx: mpsc::Sender<WebCmd>,
         window_visible: Arc<AtomicBool>,
@@ -436,6 +465,7 @@ impl LedgerApp {
         let oauth_port_buf = initial_snap.settings.oauth_redirect_port.to_string();
         let oauth_path_buf = initial_snap.settings.oauth_redirect_path.clone();
         let pob2_exe_buf = initial_snap.settings.pob2_exe.clone().unwrap_or_default();
+        let filter_input_focus = cx.focus_handle();
 
         let poll_vis = window_visible;
         let poll_shared = Arc::clone(&snap_shared);
@@ -503,6 +533,7 @@ impl LedgerApp {
             snap_shared,
             item_icons,
             item_icons_norm,
+            filter_db,
             state_dir,
             cmd_tx,
             snap: initial_snap,
@@ -534,6 +565,11 @@ impl LedgerApp {
             search_focus,
             search_query: String::new(),
             expanded_color_tier: None,
+            selected_filter_idx: 0,
+            filter_input_focus,
+            filter_input_target: None,
+            filter_test_raw: String::new(),
+            filter_test_parsed: None,
             diag_mode: DiagViewMode::Raw,
             diag_loaded_seq: u64::MAX,
             diag_hud_image: None,
@@ -3772,6 +3808,7 @@ impl Render for LedgerApp {
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
+            ActiveTab::ItemFilter => self.render_item_filter_tab(window, cx),
             ActiveTab::Theme => self.render_theme_tab(cx),
             ActiveTab::Diag => self.render_diag_tab(cx),
             ActiveTab::Runs => self.render_runs_tab(cx),

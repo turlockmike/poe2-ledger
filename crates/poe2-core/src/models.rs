@@ -697,6 +697,22 @@ pub struct HudUpgradeCard {
     pub craft_hud: Option<HudCraftCard>,
 }
 
+/// Custom filter overlay badge or pinned slot marker rendered on top of the HUD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudFilterBadge {
+    pub bounds: PixelBox,
+    pub label: String,
+    #[serde(default)]
+    pub subline: Option<String>,
+    #[serde(default)]
+    pub icon: crate::item_filter::FilterIcon,
+    pub color: String,
+    pub bg_color: String,
+    pub font_size: f32,
+    #[serde(default)]
+    pub is_pin: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudScene {
     pub screen: PixelBox,
@@ -718,6 +734,9 @@ pub struct HudScene {
     /// Optional passive Well of Souls Unveil Advisor overlay card.
     #[serde(default)]
     pub unveil_card: Option<HudUnveilCard>,
+    /// Live customizable item-filter banners and persistent slot pins.
+    #[serde(default)]
+    pub filter_badges: Vec<HudFilterBadge>,
     /// Live user-customizable colors, thresholds, and font/icon sizes.
     #[serde(default)]
     pub theme: crate::state::HudTheme,

@@ -647,6 +647,31 @@ impl OccluderDetector {
     }
 }
 
+/// Paint the two end caps of a magic-item tooltip header into `frame`, so tests can exercise
+/// tooltip detection without a captured screenshot.
+#[cfg(test)]
+pub(crate) fn paint_test_magic_tooltip(
+    frame: &mut ImageBgr,
+    ui_dir: &Path,
+    (x, y): (usize, usize),
+    width: usize,
+    popup: f64,
+) {
+    let mut paint = |file: &str, at_x: &dyn Fn(usize) -> usize| {
+        let cap = imread_gray(ui_dir.join(file)).expect(file);
+        let cap = scale_gray(&cap, OccluderDetector::HEADER_SCALE * popup);
+        let x0 = at_x(cap.width);
+        for row in 0..cap.height {
+            for col in 0..cap.width {
+                let i = ((y + row) * frame.width + x0 + col) * 3;
+                frame.data[i..i + 3].fill(cap.data[row * cap.width + col]);
+            }
+        }
+    };
+    paint("tooltip-header-magic-left.png", &|_| x);
+    paint("tooltip-header-magic-right.png", &|w| x + width - w);
+}
+
 fn scale_gray(src: &ImageGray, s: f64) -> ImageGray {
     if (s - 1.0).abs() < 0.005 {
         return src.clone();

@@ -1272,6 +1272,7 @@ pub fn build_craft_stash_overlay_frame_with_min_gain(
         summary_lines: vec![summary_line],
         summary_anchor: Some(summary_anchor),
         cutouts: Vec::new(),
+        filter_badges: Vec::new(),
         upgrade_card: None,
         unveil_card: None,
         theme: theme.clone(),

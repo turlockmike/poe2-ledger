@@ -478,6 +478,7 @@ pub(crate) fn run_hud_worker(
                                         40,
                                     )),
                                     cutouts: Vec::new(),
+                                    filter_badges: Vec::new(),
                                     upgrade_card: None,
                                     unveil_card: None,
                                     theme: engine.settings.theme.clone(),
@@ -832,6 +833,7 @@ pub(crate) fn run_hud_worker(
                                     summary_lines: Vec::new(),
                                     summary_anchor: None,
                                     cutouts: Vec::new(),
+                                    filter_badges: Vec::new(),
                                     upgrade_card: None,
                                     unveil_card: Some(ucard.clone()),
                                     theme: engine.settings.theme.clone(),
@@ -946,6 +948,7 @@ pub(crate) fn run_hud_worker(
                                         summary_lines: Vec::new(),
                                         summary_anchor: None,
                                         cutouts: Vec::new(),
+                                        filter_badges: Vec::new(),
                                         upgrade_card: None,
                                         unveil_card: None,
                                         theme: engine.settings.theme.clone(),
@@ -1106,6 +1109,7 @@ pub(crate) fn run_hud_worker(
                                 summary_lines: Vec::new(),
                                 summary_anchor: None,
                                 cutouts: Vec::new(),
+                                filter_badges: Vec::new(),
                                 upgrade_card: None,
                                 unveil_card: None,
                                 theme: engine.settings.theme.clone(),
@@ -1284,6 +1288,7 @@ pub(crate) fn run_hud_worker(
                         summary_lines: Vec::new(),
                         summary_anchor: None,
                         cutouts: Vec::new(),
+                        filter_badges: Vec::new(),
                         upgrade_card: None,
                         unveil_card: None,
                         theme: engine.settings.theme.clone(),
@@ -1468,6 +1473,7 @@ pub(crate) fn run_hud_worker(
                     summary_lines: Vec::new(),
                     summary_anchor: None,
                     cutouts: Vec::new(),
+                    filter_badges: Vec::new(),
                     upgrade_card: None,
                     unveil_card: Some(ucard.clone()),
                     theme: engine.settings.theme.clone(),
@@ -1529,7 +1535,12 @@ pub(crate) fn run_hud_worker(
             match captured {
                 Ok(frame) => {
                     if trigger_scan {
-                    let scan_outcome = engine.process_manual_scan(frame, win.client_box, &ocr);
+                    let scan_outcome = engine.process_manual_scan_at(
+                        frame,
+                        win.client_box,
+                        &ocr,
+                        poe2_win::capture::win::cursor_position(),
+                    );
                     // Persist rolling per-tab PNG + per-slot JSON under diag/stash_scans/ on a
                     // background thread (zero HUD latency, overwrites per tab -> max 13 files)
                     // so missed slots or new league layouts can always be audited from exact pixels.
@@ -1696,6 +1707,7 @@ pub(crate) fn run_hud_worker(
                 snap.floor_div = engine.settings.floor_value;
                 snap.theme = engine.settings.theme.clone();
                 snap.settings = engine.settings.clone();
+                snap.item_filters = engine.filter_config.clone();
                 snap.diag_seq = diag_seq;
                 snap.session_div_per_hr = engine.run_tracker.session_div_per_hr();
                 snap.state = engine.state.clone();

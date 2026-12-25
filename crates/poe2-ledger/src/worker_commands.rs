@@ -1319,6 +1319,16 @@ pub(crate) fn drain_web_commands(
                     "updated Ctrl+C HUD mode (default: Live Craft Solver)"
                 );
             }
+            WebCmd::UpdateItemFilters(cfg) => {
+                let rules = cfg.rules.len();
+                let active = cfg.rules.iter().filter(|r| r.enabled).count();
+                engine.set_filter_config(cfg);
+                tracing::info!(rules, active, "updated live item filter rules");
+            }
+            WebCmd::ClearFilterPins => {
+                engine.clear_filter_pins();
+                engine.last_scene = None;
+            }
             WebCmd::Quit => {
                 tracing::info!("shutting down PoE2 Crafting Bench worker");
                 let _ = build_req_tx.send(crate::build_worker::BuildReq::Shutdown);

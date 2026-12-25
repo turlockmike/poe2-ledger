@@ -964,6 +964,7 @@ pub fn build_reprice_scene(
         summary_lines: vec![summary_line],
         summary_anchor: Some(summary_anchor),
         cutouts: Vec::new(),
+        filter_badges: Vec::new(),
         upgrade_card: None,
         unveil_card: None,
         theme: theme.clone(),
