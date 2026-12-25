@@ -3338,3 +3338,499 @@ fn p1_1_unveil_echo_exact_optimal_stopping_and_blocked_group_ids() {
         "blocked_groups &[1] must exclude group_id=1 from unveil outcomes: {blk_outs:?}"
     );
 }
+
+#[test]
+fn unrevealed_desecrated_prefix_never_recommends_omen_of_light_before_unveil() {
+    // Regression for Gale Hold (#588): item has an UNREVEALED Desecrated Prefix (`FLG_DESEC | FLG_VEILED`).
+    // Unveiling at the Well of Souls is FREE (0c) and strictly dominates paying ~14.5d for
+    // `Omen of Light + Annul` before seeing the 3 unveil options!
+    let json = r#"{
+        "Gloves (STR/DEX)": {
+            "prefix": [
+                {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(130—150) to maximum Life", "name": "Rapturous"},
+                    {"ilvl": 24, "weight": 1000, "weight_known": true, "str": "+(40—50) to maximum Life", "name": "Hale"}
+                ]},
+                {"family": "LocalAddedPhysicalDamage", "tiers": [
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "Adds (14—18) to (24—30) Physical Damage to Attacks", "name": "Flaring"},
+                    {"ilvl": 15, "weight": 1000, "weight_known": true, "str": "Adds (3—5) to (7—9) Physical Damage to Attacks", "name": "Polished"}
+                ]},
+                {"family": "IncreasedMana", "tiers": [
+                    {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(20—30) to maximum Mana", "name": "Beryl"}
+                ]}
+            ],
+            "suffix": [
+                {"family": "MeleeSkillGemLevel", "tiers": [
+                    {"ilvl": 75, "weight": 200, "weight_known": true, "str": "+2 to Level of all Melee Skills", "name": "of Dueling"}
+                ]},
+                {"family": "Dexterity", "tiers": [
+                    {"ilvl": 15, "weight": 1000, "weight_known": true, "str": "+(13—16) to Dexterity", "name": "of the Fox"}
+                ]}
+            ]
+        }
+    }"#;
+    let db = crate::poe2db::Poe2Db::load_from_str(json).expect("load str/dex gloves test db");
+    let (pools, _) = db.build_mod_pools("Gloves (STR/DEX)", 80);
+    let pr = SolverPrices::test_fixture();
+
+    let meta = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 103,
+        base_ev: 94,
+        base_es: 0,
+        ilvl: 80,
+        sockets: 2,
+        actual_sockets: 2,
+        quality: 20,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    let st_veiled = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 2, 60, 69, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 35, 163, 0),
+        pack_mod(0, FAM_DESEC_VEIL_P, 0, 65, 0, FLG_DESEC | FLG_VEILED),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+
+    let mut acts = Vec::new();
+    legal_actions_with_pools(&st_veiled, &meta, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "Omen of Light + Annul must NEVER be emitted on an unrevealed veiled Desecrated mod: {acts:?}"
+    );
+    assert!(acts.iter().any(|a| a.kind == ACT_UNVEIL_NO_ECHO));
+    assert!(acts.iter().any(|a| a.kind == ACT_UNVEIL_ECHO));
+
+    // Even with a valuator where T1 Life is worth 140d vs 25d baseline (making Ancient Rib
+    // tempting if Omen of Light were allowed), solver MUST pick Unveil / Abyssal Echoes, never Omen of Light!
+    struct HighLifeVal;
+    impl LeafValuator for HighLifeVal {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let has_t1_life = (0..(st.len as usize))
+                .any(|i| mod_fam(st.mods[i]) == FAM_GOOD_LIFE && mod_val(st.mods[i]) >= 120);
+            let v = if has_t1_life { 140.0 } else { 25.0 };
+            (v * 0.9, v)
+        }
+    }
+    let out = run_expectimax_with_valuator(st_veiled, meta, &pr, &pools, &HighLifeVal, 3);
+    let top = out
+        .ranked_lines
+        .first()
+        .expect("ranked lines must be non-empty");
+    assert!(
+        top.action.to_ascii_lowercase().contains("unveil"),
+        "Solver must recommend Unveiling (with or without Echo) on unrevealed Desecrated Prefix, got kind={} action={}",
+        top.kind,
+        top.action
+    );
+    assert!(
+        !out.ranked_lines
+            .iter()
+            .any(|l| l.action.to_ascii_lowercase().contains("omen of light")),
+        "Omen of Light must not appear anywhere in ranked moves for unrevealed veiled mod"
+    );
+
+    // Once revealed (FLG_DESEC without FLG_VEILED), Omen of Light + Annul MUST remain legal!
+    let st_revealed = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 2, 60, 69, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 35, 163, 0),
+        pack_mod(0, FAM_GOOD_MANA, 5, 1, 25, FLG_DESEC),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    legal_actions_with_pools(&st_revealed, &meta, &pr, Some(&pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "Omen of Light + Annul must remain legal once the Desecrated mod is revealed"
+    );
+}
+
+#[test]
+fn p0_2_cycle_finisher_excludes_essence_of_the_breach_on_fractured_ring() {
+    let mut pr = SolverPrices::test_fixture();
+    pr.prices_chaos
+        .insert("essence of the breach".into(), 20.0);
+    pr.prices_chaos
+        .insert("perfect essence of abrasion".into(), 2.0);
+    pr.prices_chaos
+        .insert("omen of sinistral necromancy".into(), 5.0);
+    pr.prices_chaos.insert("preserved collarbone".into(), 2.0);
+
+    let mut pools = ModPools {
+        p0: vec![
+            PoolEntry {
+                weight: 1000.0,
+                mod_u64: pack_mod(0, FAM_GOOD_LIFE, 1, 60, 120, 0),
+                catalyst_mask: 0,
+                group_id: 1,
+            },
+            PoolEntry {
+                weight: 1000.0,
+                mod_u64: pack_mod(0, FAM_FLAT_ELE, 1, 75, 40, 0),
+                catalyst_mask: 0,
+                group_id: 2,
+            },
+        ],
+        caps: SlotCapabilities::fallback(SLOT_RING, Some("Ring")),
+        ..ModPools::default()
+    };
+    pools.caps.from_poe2db = true;
+    pools.caps.has_desecrated_p = true;
+    pools.caps.essences = vec![EssenceEntry {
+        name: "Essence of the Breach".into(),
+        mod_text: "+20% to Maximum Quality".into(),
+        side: 1,
+        fam: FAM_CRAFTED_CHASE,
+        tier: 1,
+        ilvl: 1,
+        val: 20,
+        is_greater: false,
+        is_perfect: true,
+        is_alloy: false,
+    }];
+    pools.caps.cycle_essences[0] = vec![CycleEssenceEntry {
+        name: "Perfect Essence of Abrasion".into(),
+        family_str: "PhysicalDamage".into(),
+        fam_id: FAM_DEAD_P,
+    }];
+
+    let meta = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    // 2 fractured prefixes + 1 unfractured dead prefix + 3 unfractured suffixes
+    let st = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 30, FLG_FRAC),
+        pack_mod(0, FAM_GOOD_MANA, 1, 60, 100, FLG_FRAC),
+        pack_mod(0, FAM_DEAD_P, 4, 30, 0, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 65, 30, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 25, 0, 0),
+    ]);
+
+    struct BreachBonusVal;
+    impl LeafValuator for BreachBonusVal {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let has_breach = (0..(st.len as usize))
+                .any(|i| mod_fam(st.mods[i]) == FAM_CRAFTED_CHASE);
+            let has_life =
+                (0..(st.len as usize)).any(|i| mod_fam(st.mods[i]) == FAM_GOOD_LIFE);
+            let v = 5.0 + if has_life { 4.0 } else { 0.0 } + if has_breach { 50.0 } else { 0.0 };
+            (v * 0.9, v)
+        }
+    }
+
+    let rep = run_expectimax_with_valuator(st, meta, &pr, &pools, &BreachBonusVal, 2);
+    for line in &rep.ranked_lines {
+        assert!(
+            line.ev_d < 15.0,
+            "Cycle / post-cycle finisher MUST NOT illegally value Essence of the Breach on already-fractured Ring: line={} ev={}",
+            line.action,
+            line.ev_d
+        );
+    }
+}
+
+#[test]
+fn p0_3_abstract_state_preserves_hybrid_defence_prefixes_and_all_ele_res() {
+    let st = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_AR_ES, 1, 75, 95, 0),
+        pack_mod(0, FAM_PCT_EV_ES, 1, 75, 95, 0),
+        pack_mod(0, FAM_HYB_ES_FLAT, 1, 75, 45, 0),
+        pack_mod(1, FAM_ALL_RES, 1, 75, 48, 0),
+    ]);
+    let abs = abstract_state(&st);
+    let fams: Vec<u8> = (0..(abs.len as usize))
+        .map(|i| mod_fam(abs.mods[i]))
+        .collect();
+    assert!(fams.contains(&FAM_PCT_AR_ES), "FAM_PCT_AR_ES dropped: {fams:?}");
+    assert!(fams.contains(&FAM_PCT_EV_ES), "FAM_PCT_EV_ES dropped: {fams:?}");
+    assert!(fams.contains(&FAM_HYB_ES_FLAT), "FAM_HYB_ES_FLAT dropped: {fams:?}");
+    assert!(fams.contains(&FAM_ALL_RES), "FAM_ALL_RES dropped: {fams:?}");
+
+    let st2 = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_AR_EV, 1, 75, 95, 0),
+        pack_mod(0, FAM_PCT_AR_EV_ES, 1, 75, 95, 0),
+    ]);
+    let abs2 = abstract_state(&st2);
+    let fams2: Vec<u8> = (0..(abs2.len as usize))
+        .map(|i| mod_fam(abs2.mods[i]))
+        .collect();
+    assert!(fams2.contains(&FAM_PCT_AR_EV), "FAM_PCT_AR_EV dropped: {fams2:?}");
+    assert!(
+        fams2.contains(&FAM_PCT_AR_EV_ES),
+        "FAM_PCT_AR_EV_ES dropped: {fams2:?}"
+    );
+}
+
+#[test]
+fn p1_14_non_chaos_fam_desec_s_does_not_block_void_flux_or_fabricate_res() {
+    let pr = SolverPrices::test_fixture();
+    let meta = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        explicit_ele_mask: (1 << 0) | (1 << 4),
+        ..ItemMeta::default()
+    };
+
+    // Non-Chaos FAM_DESEC_S (val == 0) must NOT block Void Flux and must NOT fabricate +15 Chaos Res.
+    let st_non_chaos = CraftState::from_slice(&[
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        pack_mod(1, FAM_DESEC_S, 1, 65, 0, FLG_DESEC),
+    ]);
+    let mut acts = Vec::new();
+    legal_actions(&st_non_chaos, &meta, &pr, &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_VOID_FLUX),
+        "Non-Chaos FAM_DESEC_S (val == 0) must NOT block Void Flux"
+    );
+    let mut feats = [0.0f64; crate::gbdt::MAX_SLOT_FEATURES];
+    build_feature_vec_into(&st_non_chaos, &meta, FeaturizeMode::Projected, &mut feats);
+    assert_eq!(
+        feats[10], 0.0,
+        "Non-Chaos FAM_DESEC_S (val == 0) must NOT fabricate Chaos Res"
+    );
+
+    // Real Dual Ele+Chaos FAM_DESEC_S (val == 16) MUST still block Void Flux and contribute +16 Chaos Res.
+    let st_dual_chaos = CraftState::from_slice(&[
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        pack_mod(1, FAM_DESEC_S, 1, 65, 16, FLG_DESEC),
+    ]);
+    legal_actions(&st_dual_chaos, &meta, &pr, &mut acts);
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_VOID_FLUX),
+        "Dual Ele+Chaos FAM_DESEC_S (val > 0) MUST still block Void Flux"
+    );
+    build_feature_vec_into(&st_dual_chaos, &meta, FeaturizeMode::Projected, &mut feats);
+    assert_eq!(
+        feats[10], 16.0,
+        "Dual Ele+Chaos FAM_DESEC_S (val == 16) must contribute +16 Chaos Res"
+    );
+}
+
+#[test]
+fn p2_16_essence_desec_cycle_bone_cost_and_decode_pool_parity() {
+    let meta = ItemMeta {
+        slot_id: SLOT_BODY,
+        ilvl: 82,
+        fractured_item: true,
+        ..ItemMeta::default()
+    };
+    let st = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 90, FLG_FRAC),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 95, FLG_FRAC),
+        pack_mod(0, FAM_DEAD_P, 4, 30, 0, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+    ]);
+
+    // Case 1: Only Ancient Rib priced (Preserved Rib absent) -> grade_perfect == true & Ancient pool (min_ilvl 40)
+    let mut pr_anc = SolverPrices::test_fixture();
+    pr_anc.prices_chaos.remove("preserved rib");
+    pr_anc.prices_chaos.insert("ancient rib".into(), 12.0);
+    let mut acts = Vec::new();
+    legal_actions(&st, &meta, &pr_anc, &mut acts);
+    let cyc_anc = acts
+        .iter()
+        .find(|a| a.kind == ACT_ESSENCE_DESEC_CYCLE_P)
+        .copied()
+        .expect("Cycle P must be emitted when Ancient Rib is priced");
+    assert!(
+        cyc_anc.grade_perfect,
+        "Cycle P must set grade_perfect=true when priced with Ancient Rib"
+    );
+    match crate::orbs::decode_orb_op(&cyc_anc, &meta) {
+        crate::orbs::OrbOp::EssenceDesecCycle {
+            bone_name,
+            min_ilvl,
+            ..
+        } => {
+            assert_eq!(bone_name, "Ancient Rib");
+            assert_eq!(min_ilvl, 40);
+        }
+        other => panic!("expected EssenceDesecCycle, got {other:?}"),
+    }
+
+    // Case 2: Preserved Rib cheaper than Ancient Rib -> grade_perfect == false & Preserved pool (min_ilvl 0)
+    let mut pr_pres = SolverPrices::test_fixture();
+    pr_pres.prices_chaos.insert("preserved rib".into(), 2.0);
+    pr_pres.prices_chaos.insert("ancient rib".into(), 12.0);
+    legal_actions(&st, &meta, &pr_pres, &mut acts);
+    let cyc_pres = acts
+        .iter()
+        .find(|a| a.kind == ACT_ESSENCE_DESEC_CYCLE_P)
+        .copied()
+        .expect("Cycle P must be emitted when Preserved Rib is priced");
+    assert!(
+        !cyc_pres.grade_perfect,
+        "Cycle P must set grade_perfect=false when Preserved Rib is cheaper"
+    );
+    match crate::orbs::decode_orb_op(&cyc_pres, &meta) {
+        crate::orbs::OrbOp::EssenceDesecCycle {
+            bone_name,
+            min_ilvl,
+            ..
+        } => {
+            assert_eq!(bone_name, "Preserved Rib");
+            assert_eq!(min_ilvl, 0);
+        }
+        other => panic!("expected EssenceDesecCycle, got {other:?}"),
+    }
+}
+
+#[test]
+fn p2_18_lowest_ilvl_zero_handling_and_no_paid_noop_ele_fluxes_in_search() {
+    let pr = SolverPrices::test_fixture();
+    let meta = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        explicit_ele_mask: (1 << 0) | (1 << 4),
+        ..ItemMeta::default()
+    };
+
+    // 1a. Crafted mod with ilvl == 0 is treated as ilvl 1 Whittle-magnet (NOT silently skipped!)
+    let st_crafted_zero = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 2, 50, 80, 0),
+        pack_mod(1, FAM_HORROR, 1, 0, 60, FLG_CRAFTED),
+    ]);
+    let (idxs, cnt, lo_i) = crate::orbs::select_remove_indices(
+        &st_crafted_zero,
+        crate::orbs::RemoveSelector::LowestIlvl(crate::orbs::SideFilter::Any),
+    );
+    assert_eq!(cnt, 1);
+    assert_eq!(lo_i, 1);
+    assert_eq!(mod_fam(st_crafted_zero.mods[idxs[0]]), FAM_HORROR);
+
+    // 1b. Non-crafted unmapped mod with ilvl == 0 bails conservatively (cnt == 0, lo_i == 0)
+    let st_unmapped_zero = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 2, 50, 80, 0),
+        pack_mod(1, FAM_DEAD_S, 4, 0, 0, 0),
+    ]);
+    let (_, cnt2, lo_i2) = crate::orbs::select_remove_indices(
+        &st_unmapped_zero,
+        crate::orbs::RemoveSelector::LowestIlvl(crate::orbs::SideFilter::Any),
+    );
+    assert_eq!(cnt2, 0);
+    assert_eq!(lo_i2, 0);
+
+    // 2. Non-Void Elemental Fluxes must NEVER appear in Expectimax ranked lines (paid no-op)
+    let st_fire = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 60, 50, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 43, 0),
+    ]);
+    let pools = ModPools::default();
+    let rep = run_expectimax(st_fire, meta, &pr, &pools, None, 1);
+    assert!(
+        !rep.ranked_lines.iter().any(|l| matches!(
+            l.kind.as_str(),
+            "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX"
+        )),
+        "Paid no-op elemental fluxes must not appear in Expectimax ranked lines: {:?}",
+        rep.ranked_lines
+            .iter()
+            .map(|l| &l.kind)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn p2_19_frontier_fm_reveal_cycle_and_mdp_frontier_auto_reveal() {
+    let mut pr = SolverPrices::test_fixture();
+    pr.prices_chaos
+        .insert("omen of sinistral necromancy".into(), 2.0);
+    pr.prices_chaos.insert("preserved rib".into(), 1.0);
+    pr.prices_chaos
+        .insert("perfect essence of the body".into(), 1.0);
+
+    let es_entries = vec![
+        PoolEntry {
+            weight: 1000.0,
+            mod_u64: pack_mod(0, FAM_FLAT_ES, 1, 75, 95, 0),
+            catalyst_mask: 0,
+            group_id: 1,
+        },
+        PoolEntry {
+            weight: 1000.0,
+            mod_u64: pack_mod(0, FAM_PCT_ES, 1, 75, 100, 0),
+            catalyst_mask: 0,
+            group_id: 2,
+        },
+        PoolEntry {
+            weight: 1000.0,
+            mod_u64: pack_mod(0, FAM_HYB_STUN, 1, 75, 45, 0),
+            catalyst_mask: 0,
+            group_id: 3,
+        },
+    ];
+    let mut pools = ModPools {
+        p0: es_entries.clone(),
+        p35: es_entries.clone(),
+        p50: es_entries,
+        caps: SlotCapabilities::fallback(SLOT_BODY, Some("Body Armour (INT)")),
+        ..ModPools::default()
+    };
+    pools.caps.from_poe2db = true;
+    pools.caps.has_desecrated_p = true;
+
+    let meta = ItemMeta {
+        slot_id: SLOT_BODY,
+        base_es: 200,
+        ilvl: 82,
+        sockets: 2,
+        actual_sockets: 2,
+        quality: 20,
+        actual_quality: 20,
+        ..ItemMeta::default()
+    };
+
+    // Pending Forgemark veil state: at depth 0, auto-reveal MUST evaluate through `eval_leaf_with_cycle`
+    // (producing higher EV when double-fracture cycle can finish the 3rd prefix!).
+    let st_fm_veiled = CraftState::from_slice(&[
+        pack_mod(0, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED),
+        pack_mod(0, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED),
+        pack_mod(0, FAM_DEAD_P, 5, 20, 0, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+    ]);
+    struct TripleEsVal;
+    impl LeafValuator for TripleEsVal {
+        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+            let es_cnt = (0..(st.len as usize))
+                .filter(|&i| {
+                    matches!(
+                        mod_fam(st.mods[i]),
+                        FAM_FLAT_ES | FAM_PCT_ES | FAM_HYB_STUN
+                    )
+                })
+                .count();
+            let v = match es_cnt {
+                3 => 30.0,
+                2 => 8.0,
+                1 => 2.0,
+                _ => 1.0,
+            };
+            (v * 0.9, v)
+        }
+    }
+    let exp = run_expectimax_with_valuator(st_fm_veiled, meta, &pr, &pools, &TripleEsVal, 1);
+    let top_ev = exp.ranked_lines.first().map(|l| l.ev_d).unwrap_or(0.0);
+    assert!(
+        top_ev > 12.0,
+        "Forgemark reveal at frontier must capture post-reveal Essence-Desecration Cycle EV (>12d), got {top_ev}"
+    );
+
+    // MdpFrontierExpectimax with tiny max_states forces veiled state onto truncated frontier;
+    // frontier solve(d=0) MUST auto-reveal FLG_VEILED instead of valuing the veiled placeholder as 0!
+    let st_veiled = CraftState::from_slice(&[
+        pack_mod(0, FAM_DESEC_VEIL_P, 0, 65, 0, FLG_DESEC | FLG_VEILED),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+    ]);
+    let mdp = run_mdp(st_veiled, meta, &pr, &pools, None, 2, 10, 0);
+    assert!(
+        mdp.optimal_ev_d >= mdp.current_value_d,
+        "MDP frontier auto-reveal must never degrade below STOP EV"
+    );
+}

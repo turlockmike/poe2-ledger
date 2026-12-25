@@ -725,7 +725,9 @@ pub fn wait_for_rate_limit_with_max(
                 .effective_search_allowed_ms()
                 .max(ready_at_ms.saturating_add(min_pace_ms));
             s.next_search_allowed_epoch_ms = next_search;
-            s.next_allowed_epoch_ms = next_search;
+            s.next_allowed_epoch_ms = s
+                .next_search_allowed_epoch_ms
+                .max(s.next_fetch_allowed_epoch_ms);
         }
         save_split_rate_limit(rl_path, &s);
         wait_ms
@@ -1324,6 +1326,84 @@ mod unit_tests {
         assert!(new_guard.is_acquired());
         drop(new_guard);
         assert!(!lock_path.exists(), "matching nonce lock must be cleaned up on drop");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejected_search_and_fetch_waits_never_persist_phantom_hits() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_no_phantom_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = dir.join("trade2_rate_limit.json");
+
+        // 1. Seed 1 search hit + 1 fetch hit right now so immediate subsequent calls with
+        //    max_wait_ms = 500 exceed SEARCH_MIN_PACE_MS (4500ms) and FETCH_MIN_PACE_MS (2500ms).
+        assert_eq!(wait_for_search_rate_limit_with_max(&rl_path, 1_000).unwrap(), 0);
+        assert_eq!(
+            wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 1_000).unwrap(),
+            0
+        );
+        let baseline = load_split_rate_limit(&rl_path).unwrap();
+        assert_eq!(baseline.recent_search_epochs_ms.len(), 1);
+        assert_eq!(baseline.recent_fetch_epochs_ms.len(), 1);
+
+        // 2. Hammer 5 rejected search calls & 5 rejected fetch calls where local_wait > max_wait_ms.
+        for _ in 0..5 {
+            assert!(wait_for_search_rate_limit_with_max(&rl_path, 500).is_err());
+            assert!(
+                wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 500).is_err()
+            );
+        }
+        let after_spacing_rejects = load_split_rate_limit(&rl_path).unwrap();
+        assert_eq!(
+            after_spacing_rejects.recent_search_epochs_ms,
+            baseline.recent_search_epochs_ms,
+            "rejected search waits must NOT persist phantom search hits"
+        );
+        assert_eq!(
+            after_spacing_rejects.recent_fetch_epochs_ms,
+            baseline.recent_fetch_epochs_ms,
+            "rejected fetch waits must NOT persist phantom fetch hits"
+        );
+        assert_eq!(
+            after_spacing_rejects.next_search_allowed_epoch_ms,
+            baseline.next_search_allowed_epoch_ms
+        );
+        assert_eq!(
+            after_spacing_rejects.next_fetch_allowed_epoch_ms,
+            baseline.next_fetch_allowed_epoch_ms
+        );
+
+        // 3. Window-full & 429 cooldown rejections must also leave hit arrays completely untouched.
+        let now_ms = now_epoch_millis();
+        let full_state = SplitTrade2RateLimitState {
+            retry_after_epoch_ms: now_ms + 30_000,
+            recent_search_epochs_ms: vec![now_ms - 3_000, now_ms - 2_000, now_ms - 1_000],
+            recent_fetch_epochs_ms: (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+                .map(|i| now_ms - 30_000 + (i as u64) * 1_500)
+                .collect(),
+            ..Default::default()
+        };
+        save_split_rate_limit(&rl_path, &full_state);
+        for _ in 0..3 {
+            assert!(wait_for_search_rate_limit_with_max(&rl_path, 5_000).is_err());
+            assert!(
+                wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 5_000).is_err()
+            );
+        }
+        let after_full_rejects = load_split_rate_limit(&rl_path).unwrap();
+        assert_eq!(
+            after_full_rejects.recent_search_epochs_ms,
+            full_state.recent_search_epochs_ms
+        );
+        assert_eq!(
+            after_full_rejects.recent_fetch_epochs_ms,
+            full_state.recent_fetch_epochs_ms
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

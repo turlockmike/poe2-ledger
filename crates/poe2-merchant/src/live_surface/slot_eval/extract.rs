@@ -25,9 +25,86 @@ use poe2_craft_solver::state::{
     MINION_KIND_SPEED, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW,
     SLOT_FOCUS,
     SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_WAND, mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, projected_defences,
-    projected_es,
+    SLOT_WAND, fnv1a_lower_hash, mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val,
+    projected_defences, projected_es,
 };
+
+#[inline]
+fn root_fam_hash_for_mod(m: u64, root_hashes: &[(u64, u64); 6]) -> u64 {
+    for &(rt, h) in root_hashes {
+        if rt == 0 || h == 0 {
+            continue;
+        }
+        if rt == m {
+            return h;
+        }
+    }
+    let side = mod_side(m);
+    let fam = mod_fam(m);
+    let val = mod_val(m);
+    let tier = mod_tier(m);
+    for &(rt, h) in root_hashes {
+        if rt == 0 || h == 0 {
+            continue;
+        }
+        if mod_side(rt) == side
+            && mod_fam(rt) == fam
+            && mod_val(rt) == val
+            && mod_tier(rt) == tier
+        {
+            return h;
+        }
+    }
+    0
+}
+
+#[inline]
+fn is_all_skills_fam_hash(h: u64) -> bool {
+    h != 0
+        && (h == fnv1a_lower_hash("IncreaseSocketedGemLevel")
+            || h == fnv1a_lower_hash("AllSkills")
+            || h == fnv1a_lower_hash("AllSkillGemLevel")
+            || h == fnv1a_lower_hash("GlobalSkillGemLevel"))
+}
+
+#[inline]
+fn is_ele_dmg_fam_hash(h: u64) -> bool {
+    h != 0
+        && (h == fnv1a_lower_hash("FireDamagePercentage")
+            || h == fnv1a_lower_hash("ColdDamagePercentage")
+            || h == fnv1a_lower_hash("LightningDamagePercentage")
+            || h == fnv1a_lower_hash("IncreasedChaosDamage")
+            || h == fnv1a_lower_hash("WeaponDamageTypePrefix")
+            || h == fnv1a_lower_hash("ElementalDamagePercent")
+            || h == fnv1a_lower_hash("IncreasedElementalDamage")
+            || h == fnv1a_lower_hash("IncreasedFireDamage")
+            || h == fnv1a_lower_hash("IncreasedColdDamage")
+            || h == fnv1a_lower_hash("IncreasedLightningDamage"))
+}
+
+#[inline]
+fn is_cdr_fam_hash(h: u64) -> bool {
+    h != 0
+        && (h == fnv1a_lower_hash("CooldownRecovery")
+            || h == fnv1a_lower_hash("CooldownRecoveryRate")
+            || h == fnv1a_lower_hash("SpellCooldownRecovery")
+            || h == fnv1a_lower_hash("SpellCooldownRecoveryRate"))
+}
+
+#[inline]
+fn is_add_proj_fam_hash(h: u64) -> bool {
+    h != 0
+        && (h == fnv1a_lower_hash("AdditionalArrows")
+            || h == fnv1a_lower_hash("AdditionalProjectiles"))
+}
+
+#[inline]
+fn is_ready_stance_fam_hash(h: u64) -> bool {
+    h != 0
+        && (h == fnv1a_lower_hash("ReadyStanceDamage")
+            || h == fnv1a_lower_hash("DamageWhileActiveBuriedBlades")
+            || h == fnv1a_lower_hash("ReadiedSkillEchoChance"))
+}
 
 impl LiveSurfaceValuator {
     /// Extract normalized slot-aware stats from a solver `CraftState` + `ItemMeta`.
@@ -49,6 +126,7 @@ impl LiveSurfaceValuator {
         let mut spell_skills = 0u8;
         let mut melee_skills = 0u8;
         let mut proj_skills = 0u8;
+        let mut all_skills = 0u8;
         let mut pct_max_es = 0.0f64;
         let mut flat_es = 0.0f64;
         let mut ele_res = 0.0f64;
@@ -67,6 +145,8 @@ impl LiveSurfaceValuator {
         let mut spell_dmg_inc = 0.0f64;
         let mut ele_dmg_inc = 0.0f64;
         let mut extra_ele_dmg = 0.0f64;
+        let mut add_proj_chance = 0.0f64;
+        let mut has_ready_stance = false;
         let mut flat_atk_dmg = 0.0f64;
         let mut bow_proj_dmg = 0.0f64;
         let mut proj_speed = 0.0f64;
@@ -186,12 +266,31 @@ impl LiveSurfaceValuator {
             let f = mod_fam(m);
             let s = mod_side(m);
             let v = mod_val(m) as f64;
+            let fam_hash = root_fam_hash_for_mod(m, &meta.root_mod_fam_hashes);
             let is_root_minion = i < root_minion_matched.len() && root_minion_matched[i];
             let rm_kind = if i < root_minion_kind.len() {
                 root_minion_kind[i]
             } else {
                 MINION_KIND_NONE
             };
+            if meta.slot_id == SLOT_AMULET && is_all_skills_fam_hash(fam_hash) {
+                all_skills = all_skills.max((mod_val(m).min(5) as u8).max(1));
+            }
+            if matches!(meta.slot_id, SLOT_BOOTS | SLOT_BELT | SLOT_FOCUS)
+                && is_cdr_fam_hash(fam_hash)
+            {
+                let cdr_v = if v > 2.0 {
+                    v
+                } else if meta.slot_id == SLOT_FOCUS {
+                    25.0
+                } else {
+                    15.0
+                };
+                cooldown_recovery += cdr_v;
+            }
+            if meta.slot_id == SLOT_TWO_HAND_SWORD && is_ready_stance_fam_hash(fam_hash) {
+                has_ready_stance = true;
+            }
             match f {
                 FAM_MS => {
                     if meta.slot_id == SLOT_QUIVER {
@@ -287,17 +386,24 @@ impl LiveSurfaceValuator {
                         crit_score += v;
                     }
                 }
-                FAM_SPELL_DMG if s == 0 || meta.slot_id == SLOT_JEWEL => {
+                FAM_SPELL_DMG => {
                     more_spell_dmg += v;
-                    if meta.slot_id == SLOT_WAND && v <= 30.0 {
+                    if is_ele_dmg_fam_hash(fam_hash) {
+                        ele_dmg_inc += v;
+                    } else if meta.slot_id == SLOT_WAND && v <= 30.0 && s == 0 {
                         extra_ele_dmg += v;
                     } else if matches!(
                         meta.slot_id,
                         SLOT_WAND | SLOT_AMULET | SLOT_FOCUS | SLOT_JEWEL
                     ) {
                         spell_dmg_inc += v;
+                        if meta.slot_id == SLOT_JEWEL && fam_hash == 0 {
+                            ele_dmg_inc += v;
+                        }
+                    } else if matches!(meta.slot_id, SLOT_RING | SLOT_HELMET) {
+                        ele_dmg_inc += v;
                     }
-                    if is_weapon_surface {
+                    if is_weapon_surface && !is_ele_dmg_fam_hash(fam_hash) {
                         weapon_extra_dmg += v;
                         extra_ele_dmg += v;
                     }
@@ -312,6 +418,17 @@ impl LiveSurfaceValuator {
                 }
                 FAM_BOW_PROJ_DMG => {
                     bow_proj_dmg += v;
+                    if meta.slot_id == SLOT_BOW
+                        && (is_add_proj_fam_hash(fam_hash) || (s == 1 && fam_hash == 0))
+                    {
+                        add_proj_chance += v / 3.0;
+                    }
+                    if meta.slot_id == SLOT_TWO_HAND_SWORD
+                        && (is_ready_stance_fam_hash(fam_hash)
+                            || ((mod_flags(m) & FLG_DESEC) != 0 && v >= 40.0))
+                    {
+                        has_ready_stance = true;
+                    }
                     // On Ring, native Breach `Minions deal X% increased Damage` (unconditional,
                     // non-Desecrated) is stored in `FAM_BOW_PROJ_DMG` at `0.35x`. By contrast, the
                     // Amanamu Desecrated Prefix (`Omen of the Liege`, `FLG_DESEC`) is conditional
@@ -351,7 +468,11 @@ impl LiveSurfaceValuator {
                 }
                 FAM_ELDRA_S => match meta.slot_id {
                     SLOT_BOOTS => {
-                        if mod_val(m) == 1 {
+                        if is_cdr_fam_hash(fam_hash) {
+                            // CDR already accumulated above via `is_cdr_fam_hash`.
+                        } else if v > 2.0 {
+                            cooldown_recovery = cooldown_recovery.max(v);
+                        } else if mod_val(m) == 1 {
                             ele_res += 12.0;
                         } else {
                             has_cbf = true;
@@ -367,8 +488,14 @@ impl LiveSurfaceValuator {
                         }
                     }
                     SLOT_BELT => {
-                        // `Bloodvial of Sevira` (`RingBonuses` / `Mage's Legacy` / `Purity of ...`)
-                        has_sevira = true;
+                        if is_cdr_fam_hash(fam_hash) {
+                            // CDR already accumulated above via `is_cdr_fam_hash`.
+                        } else if v > 2.0 {
+                            cooldown_recovery = cooldown_recovery.max(v);
+                        } else {
+                            // `Bloodvial of Sevira` (`RingBonuses` / `Mage's Legacy` / `Purity of ...`)
+                            has_sevira = true;
+                        }
                     }
                     SLOT_GLOVES => {
                         // `Bloodvial of Eldra` (`Critical Strikes have Culling Strike`)
@@ -378,7 +505,10 @@ impl LiveSurfaceValuator {
                         // PoE2 1.0.1 `Bloodvial of Eldra` on Focus (`20–30% CDR`,
                         // `75–100% reduced Critical Damage Bonus`, or `+1 Summoned Totems`).
                         has_eldra_focus = true;
-                        cooldown_recovery = cooldown_recovery.max(20.0);
+                        if fam_hash == 0 || is_cdr_fam_hash(fam_hash) {
+                            cooldown_recovery =
+                                cooldown_recovery.max(if v > 2.0 { v } else { 20.0 });
+                        }
                     }
                     SLOT_BODY => {
                         // `Bloodvial of Eldra` (`Gain (5-10)% of maximum Life as Extra maximum ES`)
@@ -565,10 +695,18 @@ impl LiveSurfaceValuator {
                 let from_pct = 100.0 * q_mult * (1.0 + spirit.max(0.0) * 0.01);
                 from_pct.max(meta.actual_es).max(100.0)
             }
-            SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => {
+            SLOT_TWO_HAND_SWORD => {
                 let (tot_dps, phys_dps, _) = projected_defences(st, meta, false);
                 if phys_dps > 0 {
                     phys_dps as f64
+                } else {
+                    tot_dps as f64
+                }
+            }
+            SLOT_QUARTERSTAFF => {
+                let (tot_dps, phys_dps, _) = projected_defences(st, meta, false);
+                if phys_dps > 0 {
+                    (phys_dps as f64).max((tot_dps as f64) * 0.88)
                 } else {
                     tot_dps as f64
                 }
@@ -682,14 +820,14 @@ impl LiveSurfaceValuator {
             }
             SLOT_TWO_HAND_SWORD | SLOT_QUARTERSTAFF => compute_two_hand_sword_suffix_score(
                 atk_speed,
-                crit_score,
+                crit_score + 9.0 * base_crit_chance,
                 int_attr,
                 bow_proj_dmg,
                 weapon_extra_dmg,
             ),
             SLOT_CROSSBOW | SLOT_BOW => compute_crossbow_suffix_score(
                 atk_speed,
-                crit_score,
+                crit_score + 9.0 * base_crit_chance,
                 int_attr,
                 bow_proj_dmg,
                 weapon_extra_dmg,
@@ -757,6 +895,9 @@ impl LiveSurfaceValuator {
         };
 
         let has_grenade = meta.slot_id == SLOT_CROSSBOW && bow_proj_dmg >= 45.0;
+        if meta.slot_id == SLOT_TWO_HAND_SWORD && bow_proj_dmg >= 40.0 {
+            has_ready_stance = true;
+        }
         let (max_p, max_s) = meta.max_ps();
         let total_cap = max_p.saturating_add(max_s);
         let open_affixes = total_cap.saturating_sub(st.len);
@@ -766,7 +907,6 @@ impl LiveSurfaceValuator {
         } else {
             (0.0, 0.0, 0.0)
         };
-        let _ = &mut ele_dmg_inc;
 
         ExtractedStateStats {
             eff_sockets,
@@ -777,7 +917,7 @@ impl LiveSurfaceValuator {
             spell_skills,
             melee_skills,
             proj_skills,
-            all_skills: 0,
+            all_skills,
             spirit_tier: bucket_spirit(spirit),
             has_grenade,
             eff_res,
@@ -804,6 +944,8 @@ impl LiveSurfaceValuator {
             spell_dmg_inc,
             ele_dmg_inc,
             extra_ele_dmg,
+            add_proj_chance,
+            has_ready_stance,
             flat_atk_dmg,
             proj_speed,
             bow_dmg: bow_proj_dmg,

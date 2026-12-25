@@ -7,9 +7,271 @@ use crate::live_comps::{extract_listing_key_stats, strip_poe2_markup};
 use crate::live_surface::types::{
     SurfaceListing, convert_price_to_div, format_price_label, parse_iso8601_utc_secs,
 };
+use poe2_craft_solver::base_items::BaseItemSpec;
 use poe2_craft_solver::parser::extract_midpoint_int;
-use poe2_craft_solver::state::{GREATER_IRON_RUNE_PCT, iron_rune_pct_per_socket};
+use poe2_craft_solver::state::iron_rune_pct_per_socket;
 use poe2_craft_solver::{compute_belt_flask_score, compute_mod_minion_score, lookup_base};
+
+/// PoE2 1.0 Greater Iron Rune local `% increased Physical Damage` per socket on Martial Weapons
+/// (Armour pieces use `GREATER_IRON_RUNE_PCT = 18` via `iron_rune_pct_per_socket`).
+pub(crate) const WEAPON_GREATER_IRON_RUNE_PCT: i32 = 25;
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+enum ParsedSlotKind {
+    Boots,
+    Gloves,
+    Helmet,
+    Body,
+    Focus,
+    Shield,
+    Amulet,
+    Ring,
+    Belt,
+    Wand,
+    Crossbow,
+    Bow,
+    Quarterstaff,
+    TwoHandSword,
+    Sceptre,
+    Quiver,
+    Jewel,
+    OtherAtkWeapon { two_hand: bool },
+    Other,
+}
+
+#[inline]
+fn has_word(hay: &str, word: &str) -> bool {
+    hay.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == word)
+}
+
+fn classify_slot_from_base_spec(spec: &BaseItemSpec) -> Option<ParsedSlotKind> {
+    let ic = spec.item_class.trim();
+    if ic.eq_ignore_ascii_case("Boots") {
+        Some(ParsedSlotKind::Boots)
+    } else if ic.eq_ignore_ascii_case("Gloves") {
+        Some(ParsedSlotKind::Gloves)
+    } else if ic.eq_ignore_ascii_case("Helmets") {
+        Some(ParsedSlotKind::Helmet)
+    } else if ic.eq_ignore_ascii_case("Body Armours") {
+        Some(ParsedSlotKind::Body)
+    } else if ic.eq_ignore_ascii_case("Foci") {
+        Some(ParsedSlotKind::Focus)
+    } else if ic.eq_ignore_ascii_case("Shields") || ic.eq_ignore_ascii_case("Bucklers") {
+        Some(ParsedSlotKind::Shield)
+    } else if ic.eq_ignore_ascii_case("Amulets") {
+        Some(ParsedSlotKind::Amulet)
+    } else if ic.eq_ignore_ascii_case("Rings") {
+        Some(ParsedSlotKind::Ring)
+    } else if ic.eq_ignore_ascii_case("Belts") {
+        Some(ParsedSlotKind::Belt)
+    } else if ic.eq_ignore_ascii_case("Wands") {
+        Some(ParsedSlotKind::Wand)
+    } else if ic.eq_ignore_ascii_case("Crossbows") {
+        Some(ParsedSlotKind::Crossbow)
+    } else if ic.eq_ignore_ascii_case("Bows") {
+        Some(ParsedSlotKind::Bow)
+    } else if ic.eq_ignore_ascii_case("Quarterstaves") || ic.eq_ignore_ascii_case("Talismans") {
+        Some(ParsedSlotKind::Quarterstaff)
+    } else if ic.eq_ignore_ascii_case("Two Hand Swords") {
+        Some(ParsedSlotKind::TwoHandSword)
+    } else if ic.eq_ignore_ascii_case("Sceptres") {
+        Some(ParsedSlotKind::Sceptre)
+    } else if ic.eq_ignore_ascii_case("Quivers") {
+        Some(ParsedSlotKind::Quiver)
+    } else if ic.eq_ignore_ascii_case("Jewels") {
+        Some(ParsedSlotKind::Jewel)
+    } else if ic.eq_ignore_ascii_case("Two Hand Axes") || ic.eq_ignore_ascii_case("Two Hand Maces")
+    {
+        Some(ParsedSlotKind::OtherAtkWeapon { two_hand: true })
+    } else if ic.eq_ignore_ascii_case("One Hand Swords")
+        || ic.eq_ignore_ascii_case("One Hand Axes")
+        || ic.eq_ignore_ascii_case("One Hand Maces")
+        || ic.eq_ignore_ascii_case("Flails")
+        || ic.eq_ignore_ascii_case("Spears")
+        || ic.eq_ignore_ascii_case("Claws")
+        || ic.eq_ignore_ascii_case("Daggers")
+    {
+        Some(ParsedSlotKind::OtherAtkWeapon { two_hand: false })
+    } else {
+        None
+    }
+}
+
+fn classify_parsed_slot_kind(
+    base_spec: Option<&BaseItemSpec>,
+    source_query: &str,
+    subcat_low: &str,
+    bt_low: &str,
+) -> ParsedSlotKind {
+    // 1. Canonical base-type database lookup ALWAYS takes precedence so base names such as
+    //    `Jewelled Gloves`, `Belted Coat`, `Ring Mail`, `Ring Flail`, `Crown Mace`, `Bastard Sword`,
+    //    `Montante`, `Khanda`, `Fists of Stone`, `Grand Manchettes`, `Tethering Bands`,
+    //    `Runic Fork`, and all 8 Jewels NEVER suffer substring collisions!
+    if let Some(kind) = base_spec.and_then(classify_slot_from_base_spec) {
+        return kind;
+    }
+
+    // 2. Fallback to authoritative Trade2 `source_query` tag prefixes when `lookup_base` misses.
+    if source_query.starts_with("bdi_")
+        || source_query.starts_with("s1_")
+        || source_query.starts_with("s2_")
+    {
+        return ParsedSlotKind::Boots;
+    }
+    if source_query.starts_with("gstr_")
+        || source_query.starts_with("gstrdex_")
+        || source_query.starts_with("g1_")
+        || source_query.starts_with("g2_")
+    {
+        return ParsedSlotKind::Gloves;
+    }
+    if source_query.starts_with("h_") {
+        return ParsedSlotKind::Helmet;
+    }
+    if source_query.starts_with("b_") {
+        return ParsedSlotKind::Body;
+    }
+    if source_query.starts_with("f_") {
+        return ParsedSlotKind::Focus;
+    }
+    if source_query.starts_with("a_") {
+        return ParsedSlotKind::Amulet;
+    }
+    if source_query.starts_with("rg_") {
+        return ParsedSlotKind::Ring;
+    }
+    if source_query.starts_with("bl_") {
+        return ParsedSlotKind::Belt;
+    }
+    if source_query.starts_with("wd_") {
+        return ParsedSlotKind::Wand;
+    }
+    if source_query.starts_with("xb_") {
+        return ParsedSlotKind::Crossbow;
+    }
+    if source_query.starts_with("bw_") {
+        return ParsedSlotKind::Bow;
+    }
+    if source_query.starts_with("qs_") {
+        return ParsedSlotKind::Quarterstaff;
+    }
+    if source_query.starts_with("tws_") {
+        return ParsedSlotKind::TwoHandSword;
+    }
+    if source_query.starts_with("sc_") {
+        return ParsedSlotKind::Sceptre;
+    }
+    if source_query.starts_with("qv_") {
+        return ParsedSlotKind::Quiver;
+    }
+    if source_query.starts_with("jw_") {
+        return ParsedSlotKind::Jewel;
+    }
+
+    // 3. Trade2 `extended.subcategories[0]` fallback.
+    match subcat_low {
+        "boots" => return ParsedSlotKind::Boots,
+        "gloves" => return ParsedSlotKind::Gloves,
+        "helmet" => return ParsedSlotKind::Helmet,
+        "chest" | "body" | "bodyarmour" => return ParsedSlotKind::Body,
+        "focus" | "foci" => return ParsedSlotKind::Focus,
+        "shield" | "buckler" => return ParsedSlotKind::Shield,
+        "amulet" => return ParsedSlotKind::Amulet,
+        "ring" => return ParsedSlotKind::Ring,
+        "belt" => return ParsedSlotKind::Belt,
+        "wand" => return ParsedSlotKind::Wand,
+        "crossbow" => return ParsedSlotKind::Crossbow,
+        "bow" => return ParsedSlotKind::Bow,
+        "warstaff" | "quarterstaff" | "talisman" => return ParsedSlotKind::Quarterstaff,
+        "twosword" => return ParsedSlotKind::TwoHandSword,
+        "sceptre" => return ParsedSlotKind::Sceptre,
+        "quiver" => return ParsedSlotKind::Quiver,
+        "jewel" => return ParsedSlotKind::Jewel,
+        "twoaxe" | "twomace" => return ParsedSlotKind::OtherAtkWeapon { two_hand: true },
+        "onesword" | "oneaxe" | "onemace" | "flail" | "spear" | "claw" | "dagger" => {
+            return ParsedSlotKind::OtherAtkWeapon { two_hand: false };
+        }
+        _ => {}
+    }
+
+    // 4. Whole-word / tail-noun heuristic fallback for unknown synthetic base types.
+    let last_word = bt_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .rfind(|w| !w.is_empty())
+        .unwrap_or("");
+    match last_word {
+        "crossbow" => return ParsedSlotKind::Crossbow,
+        "bow" => return ParsedSlotKind::Bow,
+        "quarterstaff" | "talisman" => return ParsedSlotKind::Quarterstaff,
+        "greatsword" | "claymore" | "flamberge" | "zweihander" | "broadblade" | "longsword"
+        | "montante" | "khanda" => return ParsedSlotKind::TwoHandSword,
+        "sword"
+            if has_word(bt_low, "bastard")
+                || bt_low.contains("two-hand")
+                || bt_low.contains("two hand") =>
+        {
+            return ParsedSlotKind::TwoHandSword;
+        }
+        "sceptre" => return ParsedSlotKind::Sceptre,
+        "wand" => return ParsedSlotKind::Wand,
+        "fork" if has_word(bt_low, "runic") => return ParsedSlotKind::Wand,
+        "quiver" => return ParsedSlotKind::Quiver,
+        "focus" | "foci" => return ParsedSlotKind::Focus,
+        "shield" | "buckler" | "targe" => return ParsedSlotKind::Shield,
+        "amulet" => return ParsedSlotKind::Amulet,
+        "ring" | "rings" | "signet" => return ParsedSlotKind::Ring,
+        "belt" | "sash" => return ParsedSlotKind::Belt,
+        "jewel" | "sapphire" | "ruby" | "emerald" | "diamond" => return ParsedSlotKind::Jewel,
+        "gloves" | "glove" | "gauntlets" | "gauntlet" | "mitts" | "cuffs" | "wraps"
+        | "bracers" | "manchettes" | "bands" => return ParsedSlotKind::Gloves,
+        "boots" | "boot" | "greaves" | "slippers" | "sandals" | "shoes" | "leggings"
+        | "sabaton" | "sabatons" => return ParsedSlotKind::Boots,
+        "tiara" | "circlet" | "crown" | "diadem" | "veil" | "mask" | "helm" | "helmet"
+        | "hood" | "visor" | "cap" => return ParsedSlotKind::Helmet,
+        "robe" | "raiment" | "mantle" | "vestment" | "coat" | "mail" | "armour" | "cuirass"
+        | "plate" | "garb" | "tunic" | "jacket" | "doublet" | "regalia" => {
+            return ParsedSlotKind::Body;
+        }
+        "sledge" | "maul" | "greataxe" | "halberd" | "glaive" => {
+            return ParsedSlotKind::OtherAtkWeapon { two_hand: true };
+        }
+        "mace" | "flail" | "axe" | "dagger" | "claw" | "spear" | "club" | "sword" => {
+            return ParsedSlotKind::OtherAtkWeapon { two_hand: false };
+        }
+        _ => {}
+    }
+
+    if bt_low == "fists of stone" || has_word(bt_low, "gloves") || has_word(bt_low, "gauntlets") {
+        ParsedSlotKind::Gloves
+    } else if has_word(bt_low, "boots") || has_word(bt_low, "greaves") {
+        ParsedSlotKind::Boots
+    } else if has_word(bt_low, "crossbow") {
+        ParsedSlotKind::Crossbow
+    } else if has_word(bt_low, "bow") {
+        ParsedSlotKind::Bow
+    } else if has_word(bt_low, "quarterstaff") {
+        ParsedSlotKind::Quarterstaff
+    } else if has_word(bt_low, "sceptre") {
+        ParsedSlotKind::Sceptre
+    } else if has_word(bt_low, "quiver") {
+        ParsedSlotKind::Quiver
+    } else if has_word(bt_low, "focus") || has_word(bt_low, "foci") {
+        ParsedSlotKind::Focus
+    } else if has_word(bt_low, "amulet") {
+        ParsedSlotKind::Amulet
+    } else if has_word(bt_low, "belt") {
+        ParsedSlotKind::Belt
+    } else if has_word(bt_low, "wand") {
+        ParsedSlotKind::Wand
+    } else if has_word(bt_low, "jewel") {
+        ParsedSlotKind::Jewel
+    } else if has_word(bt_low, "ring") {
+        ParsedSlotKind::Ring
+    } else {
+        ParsedSlotKind::Other
+    }
+}
 
 /// Extract midpoint of `"adds X to Y ..."` attack damage lines for weapon DPS normalization.
 pub(crate) fn parse_added_range_mid(low: &str) -> f64 {
@@ -249,72 +511,49 @@ pub fn parse_trade2_surface_entry(
     }
 
     let bt_low = base_type.to_ascii_lowercase();
-    let is_focus =
-        source_query.starts_with("f_") || bt_low.contains("focus") || bt_low.contains("foci");
-    let is_str_gloves = is_str_gloves_query
-        || bt_low.contains("mitts")
-        || (subcat_low == "gloves" && listed_ar > 0.0 && listed_es == 0.0 && listed_ev == 0.0);
-    let is_str_dex_gloves = is_str_dex_gloves_query
-        || (subcat_low == "gloves" && listed_ar > 0.0 && listed_ev > 0.0 && listed_es == 0.0);
-    let is_gloves = is_str_gloves
-        || is_str_dex_gloves
-        || source_query.starts_with("g1_")
-        || source_query.starts_with("g2_")
-        || bt_low.contains("glove")
-        || bt_low.contains("gauntlet")
-        || bt_low.contains("cuffs")
-        || bt_low.contains("wraps")
-        || bt_low.contains("bracers");
-    let is_helmet = source_query.starts_with("h_")
-        || bt_low.contains("tiara")
-        || bt_low.contains("circlet")
-        || bt_low.contains("crown")
-        || bt_low.contains("diadem")
-        || bt_low.contains("veil")
-        || bt_low.contains("mask");
-    let is_body = source_query.starts_with("b_")
-        || bt_low.contains("robe")
-        || bt_low.contains("raiment")
-        || bt_low.contains("mantle")
-        || bt_low.contains("vestment");
-    let is_amulet = source_query.starts_with("a_") || bt_low.contains("amulet");
-    let is_crossbow =
-        source_query.starts_with("xb_") || subcat_low == "crossbow" || bt_low.contains("crossbow");
-    let is_bow = !is_crossbow
-        && (source_query.starts_with("bw_") || subcat_low == "bow" || bt_low.contains("bow"));
-    let is_quarterstaff = source_query.starts_with("qs_")
-        || subcat_low == "warstaff"
-        || bt_low.contains("quarterstaff");
-    let is_2h_sword = source_query.starts_with("tws_")
-        || subcat_low == "twosword"
-        || bt_low.contains("greatsword")
-        || bt_low.contains("claymore")
-        || bt_low.contains("flamberge")
-        || bt_low.contains("zweihander")
-        || bt_low.contains("broadblade")
-        || bt_low.contains("longsword")
-        || bt_low.contains("two-hand sword")
-        || bt_low.contains("two hand sword");
-    let is_sceptre =
-        source_query.starts_with("sc_") || subcat_low == "sceptre" || bt_low.contains("sceptre");
-    let is_boots_query = is_hybrid_boots_query
-        || source_query.starts_with("s1_")
-        || source_query.starts_with("s2_");
-    let is_ring = !is_boots_query
-        && (source_query.starts_with("rg_")
-            || subcat_low == "ring"
-            || bt_low.split_whitespace().any(|w| w == "ring" || w == "rings"));
-    let is_belt =
-        source_query.starts_with("bl_") || subcat_low == "belt" || bt_low.contains("belt");
-    let is_wand = !is_boots_query
-        && (source_query.starts_with("wd_")
-            || subcat_low == "wand"
-            || bt_low.split_whitespace().any(|w| w == "wand" || w == "wands"));
-    let is_quiver =
-        source_query.starts_with("qv_") || subcat_low == "quiver" || bt_low.contains("quiver");
-    let is_jewel =
-        source_query.starts_with("jw_") || subcat_low == "jewel" || bt_low.contains("jewel");
-    let is_atk_weapon = is_2h_sword || is_crossbow || is_bow || is_quarterstaff;
+    let base_spec = lookup_base(&base_type);
+    let slot_kind = classify_parsed_slot_kind(base_spec, source_query, &subcat_low, &bt_low);
+    let is_focus = slot_kind == ParsedSlotKind::Focus;
+    let is_boots = slot_kind == ParsedSlotKind::Boots;
+    let is_gloves = slot_kind == ParsedSlotKind::Gloves;
+    let is_str_gloves = is_gloves
+        && (is_str_gloves_query
+            || base_spec.is_some_and(|s| s.ar > 0.0 && s.es == 0.0 && s.ev == 0.0)
+            || (base_spec.is_none_or(|s| s.ar == 0.0 && s.es == 0.0 && s.ev == 0.0)
+                && (bt_low.contains("mitts")
+                    || (listed_ar > 0.0 && listed_es == 0.0 && listed_ev == 0.0))));
+    let is_str_dex_gloves = is_gloves
+        && !is_str_gloves
+        && (is_str_dex_gloves_query
+            || base_spec.is_some_and(|s| s.ar > 0.0 && s.ev > 0.0 && s.es == 0.0)
+            || (base_spec.is_none_or(|s| s.ar == 0.0 && s.es == 0.0 && s.ev == 0.0)
+                && listed_ar > 0.0
+                && listed_ev > 0.0
+                && listed_es == 0.0));
+    let is_helmet = slot_kind == ParsedSlotKind::Helmet;
+    let is_body = slot_kind == ParsedSlotKind::Body;
+    let is_shield = slot_kind == ParsedSlotKind::Shield;
+    let is_amulet = slot_kind == ParsedSlotKind::Amulet;
+    let is_crossbow = slot_kind == ParsedSlotKind::Crossbow;
+    let is_bow = slot_kind == ParsedSlotKind::Bow;
+    let is_quarterstaff = slot_kind == ParsedSlotKind::Quarterstaff;
+    let is_2h_sword = slot_kind == ParsedSlotKind::TwoHandSword;
+    let is_sceptre = slot_kind == ParsedSlotKind::Sceptre;
+    let is_ring = slot_kind == ParsedSlotKind::Ring;
+    let is_belt = slot_kind == ParsedSlotKind::Belt;
+    let is_wand = slot_kind == ParsedSlotKind::Wand;
+    let is_quiver = slot_kind == ParsedSlotKind::Quiver;
+    let is_jewel = slot_kind == ParsedSlotKind::Jewel;
+    let is_2h_atk_weapon = matches!(
+        slot_kind,
+        ParsedSlotKind::TwoHandSword
+            | ParsedSlotKind::Crossbow
+            | ParsedSlotKind::Bow
+            | ParsedSlotKind::Quarterstaff
+            | ParsedSlotKind::OtherAtkWeapon { two_hand: true }
+    );
+    let is_atk_weapon = is_2h_atk_weapon
+        || matches!(slot_kind, ParsedSlotKind::OtherAtkWeapon { two_hand: false });
 
     // Collect explicit / desecrated / fractured / crafted mod lines (EXCLUDING runeMods so
     // socketed Resistance Runes do not inflate eff_res_score or distort projected ES/AR!).
@@ -367,6 +606,7 @@ pub fn parse_trade2_surface_entry(
     let mut all_skills = 0u8;
     let mut cast_speed = 0.0f64;
     let mut atk_speed = 0.0f64;
+    let mut local_atk_speed = 0.0f64;
     let mut es_recharge = 0.0f64;
     let mut crit_score = 0.0f64;
     let mut crit_multi = 0.0f64;
@@ -661,6 +901,19 @@ pub fn parse_trade2_surface_entry(
                     }
                 }
                 if low.contains("allies in your presence") {
+                    if (low.contains("additional") || low.contains("added"))
+                        && low.contains("damage")
+                    {
+                        let mid = parse_added_range_mid(&low);
+                        if mid > 0.0 {
+                            flat_atk_dmg += mid;
+                            ally_dmg += mid * 1.5;
+                            if is_sceptre {
+                                more_spell_dmg += mid * 1.5;
+                            }
+                        }
+                        continue;
+                    }
                     if low.contains("increased attack speed")
                         || low.contains("increased cast speed")
                     {
@@ -686,13 +939,59 @@ pub fn parse_trade2_surface_entry(
                     }
                 }
                 if is_sceptre || is_jewel {
-                    if low.contains("minions deal") && low.contains("increased damage") {
+                    if (low.contains("minions deal") && low.contains("increased damage"))
+                        || low.contains("increased minion damage")
+                    {
+                        minion_dmg += v;
                         more_spell_dmg += v;
+                        minion_score += v * 2.4;
                         continue;
                     }
                     if low.contains("minions have") && low.contains("attack and cast speed") {
+                        minion_speed += v;
                         cast_speed += v * 2.0;
+                        minion_score += v * 8.5;
                         continue;
+                    }
+                    if is_jewel && low.contains("minions have") {
+                        if low.contains("maximum life") {
+                            minion_life += v;
+                            minion_score += v * 1.6;
+                            more_spell_dmg += v * 0.6;
+                            continue;
+                        }
+                        if low.contains("critical hit chance")
+                            || low.contains("critical strike chance")
+                        {
+                            minion_crit_chance += v;
+                            crit_score += v;
+                            minion_score += v * 2.2;
+                            continue;
+                        }
+                        if low.contains("critical damage bonus")
+                            || low.contains("critical strike multiplier")
+                        {
+                            minion_crit_damage += v;
+                            crit_multi += v;
+                            crit_score += v;
+                            minion_score += v * 2.8;
+                            continue;
+                        }
+                        if low.contains("movement speed") {
+                            minion_score += v * 2.5;
+                            more_spell_dmg += v * 1.2;
+                            continue;
+                        }
+                        if low.contains("resistance") {
+                            let res_mult = if low.contains("all elemental resistance") {
+                                1.6
+                            } else {
+                                0.8
+                            };
+                            minion_score += v * res_mult;
+                            more_spell_dmg += v * 0.5;
+                            continue;
+                        }
                     }
                 }
                 if low.contains("increased global armour, evasion and energy shield")
@@ -804,7 +1103,18 @@ pub fn parse_trade2_surface_entry(
                     && !low.contains("minion")
                     && !low.contains("companion")
                 {
-                    atk_speed += v;
+                    let is_conditional = low.contains("recently")
+                        || low.contains("if you've")
+                        || low.contains("if you have")
+                        || low.contains("while")
+                        || low.contains("on kill")
+                        || low.contains("after");
+                    if !is_conditional {
+                        local_atk_speed += v;
+                        atk_speed += v;
+                    } else if !is_atk_weapon {
+                        atk_speed += v * 0.5;
+                    }
                     continue;
                 }
                 if low.contains("more spell damage") {
@@ -891,14 +1201,22 @@ pub fn parse_trade2_surface_entry(
                     int_attr += 2.5 * v;
                     str_attr += v;
                     dex_attr += v;
-                } else if low.contains("to intelligence") {
-                    int_attr += v;
-                } else if low.contains("to strength") {
-                    str_attr += v;
-                    int_attr += v;
-                } else if low.contains("to dexterity") {
-                    dex_attr += v;
-                    int_attr += v;
+                } else if !low.contains("requirement") && !low.contains("per ") {
+                    let has_int =
+                        low.contains("to intelligence") || low.contains("and intelligence");
+                    let has_str = low.contains("to strength") || low.contains("and strength");
+                    let has_dex = low.contains("to dexterity") || low.contains("and dexterity");
+                    if has_int {
+                        int_attr += v;
+                    }
+                    if has_str {
+                        str_attr += v;
+                        int_attr += v;
+                    }
+                    if has_dex {
+                        dex_attr += v;
+                        int_attr += v;
+                    }
                 }
                 if low.contains("increased rarity of items found") {
                     rarity += v;
@@ -983,14 +1301,26 @@ pub fn parse_trade2_surface_entry(
                     int_attr += 2.5 * v;
                     str_attr += v;
                     dex_attr += v;
-                } else if low.contains("to intelligence") {
-                    int_attr += v;
-                } else if low.contains("to strength") {
-                    str_attr += v;
-                    int_attr += v;
-                } else if low.contains("to dexterity") {
-                    dex_attr += v;
-                    int_attr += v;
+                } else if !low.contains("requirement")
+                    && !low.contains("per ")
+                    && (low.contains("to intelligence")
+                        || low.contains("and intelligence")
+                        || low.contains("to strength")
+                        || low.contains("and strength")
+                        || low.contains("to dexterity")
+                        || low.contains("and dexterity"))
+                {
+                    if low.contains("to intelligence") || low.contains("and intelligence") {
+                        int_attr += v;
+                    }
+                    if low.contains("to strength") || low.contains("and strength") {
+                        str_attr += v;
+                        int_attr += v;
+                    }
+                    if low.contains("to dexterity") || low.contains("and dexterity") {
+                        dex_attr += v;
+                        int_attr += v;
+                    }
                 } else if low.contains("increased rarity of items found") {
                     rarity += v;
                 } else if is_quiver
@@ -1040,8 +1370,10 @@ pub fn parse_trade2_surface_entry(
         }
     }
 
-    // Exact Q20 + sockets * Greater Iron Rune ES/AR/DPS projection:
-    let eff_sockets = if is_focus || is_gloves || is_helmet {
+    // Exact Q20 + sockets * Greater Iron Rune ES/AR/DPS projection (flooring free Artificer sockets):
+    let eff_sockets = if is_body || is_2h_atk_weapon {
+        sockets.max(2)
+    } else if is_focus || is_gloves || is_helmet || is_boots || is_shield {
         sockets.max(1)
     } else {
         sockets
@@ -1075,6 +1407,11 @@ pub fn parse_trade2_surface_entry(
     let per_rune = iron_rune_pct_per_socket(false, has_horror && !is_focus, false);
     let rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
     let q_mult = 1.0 + (quality.max(20) as f64) * 0.01;
+    let q_fallback_scale = if !corrupted && quality < 20 {
+        1.20 / (1.0 + (quality as f64) * 0.01)
+    } else {
+        1.0
+    };
     let (listed_stat_out, proj_es) = if is_atk_weapon {
         let want_pdps = is_2h_sword;
         let qs_use_tot = is_quarterstaff && source_query.starts_with("qs_2s_dps");
@@ -1100,14 +1437,15 @@ pub fn parse_trade2_surface_entry(
             listed_pdps
         };
         let proj_v = if let Some(spec) =
-            lookup_base(&base_type).filter(|s| s.aps > 0.0 && (s.phys_min + s.phys_max) > 0.0)
+            base_spec.filter(|s| s.aps > 0.0 && (s.phys_min + s.phys_max) > 0.0)
         {
-            let wep_rune_inc = ((sockets as i32) * GREATER_IRON_RUNE_PCT).max(obs_rune_phys);
+            let wep_rune_inc =
+                ((eff_sockets as i32) * WEAPON_GREATER_IRON_RUNE_PCT).max(obs_rune_phys);
             let base_phys_avg = 0.5 * (spec.phys_min + spec.phys_max);
             let proj_phys_avg = (base_phys_avg + flat_phys)
                 * (1.0 + ((phys_pct + wep_rune_inc) as f64) * 0.01)
                 * q_mult;
-            let eff_aps = spec.aps * (1.0 + atk_speed * 0.01);
+            let eff_aps = spec.aps * (1.0 + local_atk_speed * 0.01);
             let calc_pdps = proj_phys_avg * eff_aps;
             let calc_edps = if listed_edps > 0.0 {
                 listed_edps.max(flat_ele * eff_aps)
@@ -1144,17 +1482,33 @@ pub fn parse_trade2_surface_entry(
             if computed > 0.0 {
                 computed
             } else if listed_v > 0.0 {
-                listed_v
+                listed_v * q_fallback_scale
             } else {
                 calc_tot
             }
+        } else if listed_pdps > 0.0 {
+            let scaled_pdps = listed_pdps * q_fallback_scale;
+            let scaled_tot = scaled_pdps + listed_edps;
+            if want_pdps {
+                scaled_pdps
+            } else if is_quarterstaff {
+                if qs_use_tot {
+                    scaled_tot
+                } else if listed_edps > scaled_pdps {
+                    scaled_pdps.max(scaled_tot * 0.88)
+                } else {
+                    scaled_pdps
+                }
+            } else {
+                scaled_tot
+            }
         } else {
-            listed_v
+            listed_v * q_fallback_scale
         };
         (listed_v.round(), proj_v.round())
     } else if is_str_gloves {
         let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
-        let proj_ar = if let Some(spec) = lookup_base(&base_type).filter(|s| s.ar > 0.0) {
+        let proj_ar = if let Some(spec) = base_spec.filter(|s| s.ar > 0.0) {
             let base_ar = spec.ar.round() as i32;
             (((base_ar + flat_ar) as f64)
                 * (1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01)
@@ -1163,11 +1517,12 @@ pub fn parse_trade2_surface_entry(
         } else if listed_ar > 0.0 {
             let denom = 1.0 + ((inc_ar + obs_rune_ar) as f64) * 0.01;
             let numer = 1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01;
-            if denom > 0.1 {
-                (listed_ar * numer / denom).round()
+            let base_p = if denom > 0.1 {
+                listed_ar * numer / denom
             } else {
-                listed_ar.round()
-            }
+                listed_ar
+            };
+            (base_p * q_fallback_scale).round()
         } else {
             0.0
         };
@@ -1176,7 +1531,7 @@ pub fn parse_trade2_surface_entry(
         let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
         let ev_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ev);
         let proj_ar_ev = if let Some(spec) =
-            lookup_base(&base_type).filter(|s| s.ar > 0.0 && s.ev > 0.0)
+            base_spec.filter(|s| s.ar > 0.0 && s.ev > 0.0)
         {
             let base_ar = spec.ar.round() as i32;
             let base_ev = spec.ev.round() as i32;
@@ -1202,7 +1557,7 @@ pub fn parse_trade2_surface_entry(
             } else {
                 listed_ev
             };
-            (p_ar + p_ev).round()
+            ((p_ar + p_ev) * q_fallback_scale).round()
         } else {
             0.0
         };
@@ -1212,8 +1567,7 @@ pub fn parse_trade2_surface_entry(
     } else if is_sceptre {
         let listed_sp = spirit.round();
         let proj_sp = if !corrupted && quality < 20 && spirit > 0.0 {
-            let cur_q = 1.0 + (quality as f64) * 0.01;
-            (spirit * (1.20 / cur_q)).round()
+            (spirit * q_fallback_scale).round()
         } else {
             listed_sp
         };
@@ -1253,7 +1607,7 @@ pub fn parse_trade2_surface_entry(
             + crit_score * 2.0
             + (ms as f64) * 15.0;
         (listed_es.round(), primary.round())
-    } else if let Some(spec) = lookup_base(&base_type).filter(|s| s.es > 0.0) {
+    } else if let Some(spec) = base_spec.filter(|s| s.es > 0.0) {
         let base_es = spec.es.round() as i32;
         (
             listed_es.round(),
@@ -1264,9 +1618,9 @@ pub fn parse_trade2_surface_entry(
         let denom = 1.0 + ((inc_es + obs_rune_es) as f64) * 0.01;
         let numer = 1.0 + ((inc_es + rune_inc) as f64) * 0.01;
         let p = if denom > 0.1 {
-            (listed_es * numer / denom).round()
+            (listed_es * numer / denom * q_fallback_scale).round()
         } else {
-            listed_es.round()
+            (listed_es * q_fallback_scale).round()
         };
         (listed_es.round(), p)
     } else {
@@ -1285,10 +1639,11 @@ pub fn parse_trade2_surface_entry(
         more_spell_dmg = more_spell_dmg.max(minion_score);
     }
 
+    let weapon_crit_eff = crit_score + 9.0 * base_crit_chance;
     let eff_res_score = if is_2h_sword || is_quarterstaff {
         compute_two_hand_sword_suffix_score(
             atk_speed,
-            crit_score,
+            weapon_crit_eff,
             int_attr,
             flat_atk_dmg,
             more_spell_dmg,
@@ -1296,7 +1651,15 @@ pub fn parse_trade2_surface_entry(
     } else if is_crossbow || is_bow {
         compute_crossbow_suffix_score(
             atk_speed,
-            crit_score,
+            weapon_crit_eff,
+            int_attr,
+            flat_atk_dmg,
+            more_spell_dmg,
+        )
+    } else if is_atk_weapon {
+        compute_two_hand_sword_suffix_score(
+            atk_speed,
+            weapon_crit_eff,
             int_attr,
             flat_atk_dmg,
             more_spell_dmg,

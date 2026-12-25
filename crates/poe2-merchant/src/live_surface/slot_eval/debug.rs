@@ -45,6 +45,7 @@ impl LiveSurfaceValuator {
         keys.sort_by_key(|k| {
             (
                 std::cmp::Reverse(k.base_tier),
+                std::cmp::Reverse(k.all_skills),
                 std::cmp::Reverse(k.minion_skills),
                 std::cmp::Reverse(k.spell_skills),
                 std::cmp::Reverse(k.melee_skills),
@@ -91,16 +92,21 @@ impl LiveSurfaceValuator {
                     };
                     format!("{}S AR/EV{m_tag}{h_tag}", k.sockets)
                 }
-                Some(SurfaceSlot::GlovesDexInt) => {
+                Some(SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt) => {
+                    let arch = if self.surface_slot == Some(SurfaceSlot::GlovesStrInt) {
+                        "AR/ES"
+                    } else {
+                        "EV/ES"
+                    };
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     let m_tag = if k.melee_skills > 0 {
                         format!(" · +{} Melee", k.melee_skills)
                     } else {
                         String::new()
                     };
-                    format!("{}S EV/ES{m_tag} · {}", k.sockets, h_tag)
+                    format!("{}S {arch}{m_tag} · {}", k.sockets, h_tag)
                 }
-                Some(SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt) => {
+                Some(SurfaceSlot::GlovesInt) => {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}", k.sockets, h_tag)
                 }
@@ -136,6 +142,9 @@ impl LiveSurfaceValuator {
                 }
                 Some(SurfaceSlot::Amulet) => {
                     let mut parts: Vec<String> = Vec::new();
+                    if k.all_skills > 0 {
+                        parts.push(format!("+{} All", k.all_skills));
+                    }
                     if k.minion_skills > 0 {
                         parts.push(format!("+{} Minion", k.minion_skills));
                     }
@@ -317,7 +326,7 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                 .unwrap_or_default()
             }
-            SurfaceSlot::GlovesDexInt => {
+            SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let m = s.melee_skills.min(2);
                 let mk = |sk: u8, ml: u8, hor: bool| StratumKey {
@@ -338,7 +347,7 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                 .unwrap_or_default()
             }
-            SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt => {
+            SurfaceSlot::GlovesInt => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let direct = StratumKey {
                     sockets: socks,
@@ -453,11 +462,12 @@ impl LiveSurfaceValuator {
                 .unwrap_or_default()
             }
             SurfaceSlot::Amulet => {
-                let mk = |m: u8, sp: u8, me: u8, pr: u8, bt: u8| StratumKey {
+                let mk = |m: u8, sp: u8, me: u8, pr: u8, all: u8, bt: u8| StratumKey {
                     minion_skills: m.min(4),
                     spell_skills: sp.min(4),
                     melee_skills: me.min(4),
                     proj_skills: pr.min(4),
+                    all_skills: all.min(4),
                     base_tier: bt,
                     ..Default::default()
                 };
@@ -465,49 +475,58 @@ impl LiveSurfaceValuator {
                     .minion_skills
                     .max(s.spell_skills)
                     .max(s.melee_skills)
-                    .max(s.proj_skills);
+                    .max(s.proj_skills)
+                    .max(s.all_skills);
                 let bt0 = if max_sk == 0 && s.rarity >= 30.0 { 1 } else { 0 };
                 let direct = mk(
                     s.minion_skills,
                     s.spell_skills,
                     s.melee_skills,
                     s.proj_skills,
+                    s.all_skills,
                     bt0,
                 );
                 if self.strata.get(&direct).is_some_and(|v| !v.is_empty()) {
                     direct
                 } else if max_sk == 0 && bt0 == 1 {
                     return Vec::new();
-                } else if s.minion_skills >= 3
+                } else if s.all_skills >= 3
                     && self
                         .strata
-                        .get(&mk(3, 0, 0, 0, 0))
+                        .get(&mk(0, 0, 0, 0, 3, 0))
                         .is_some_and(|v| !v.is_empty())
                 {
-                    mk(3, 0, 0, 0, 0)
-                } else if s.spell_skills >= 3
+                    mk(0, 0, 0, 0, 3, 0)
+                } else if (s.minion_skills >= 3 || s.all_skills >= 3)
                     && self
                         .strata
-                        .get(&mk(0, 3, 0, 0, 0))
+                        .get(&mk(3, 0, 0, 0, 0, 0))
                         .is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 3, 0, 0, 0)
-                } else if s.melee_skills >= 3
+                    mk(3, 0, 0, 0, 0, 0)
+                } else if (s.spell_skills >= 3 || s.all_skills >= 3)
                     && self
                         .strata
-                        .get(&mk(0, 0, 3, 0, 0))
+                        .get(&mk(0, 3, 0, 0, 0, 0))
                         .is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 0, 3, 0, 0)
-                } else if s.proj_skills >= 3
+                    mk(0, 3, 0, 0, 0, 0)
+                } else if (s.melee_skills >= 3 || s.all_skills >= 3)
                     && self
                         .strata
-                        .get(&mk(0, 0, 0, 3, 0))
+                        .get(&mk(0, 0, 3, 0, 0, 0))
                         .is_some_and(|v| !v.is_empty())
                 {
-                    mk(0, 0, 0, 3, 0)
+                    mk(0, 0, 3, 0, 0, 0)
+                } else if (s.proj_skills >= 3 || s.all_skills >= 3)
+                    && self
+                        .strata
+                        .get(&mk(0, 0, 0, 3, 0, 0))
+                        .is_some_and(|v| !v.is_empty())
+                {
+                    mk(0, 0, 0, 3, 0, 0)
                 } else {
-                    mk(0, 0, 0, 0, 0)
+                    mk(0, 0, 0, 0, 0, 0)
                 }
             }
             SurfaceSlot::TwoHandSword => {
@@ -836,7 +855,18 @@ impl LiveSurfaceValuator {
                     }
                 } else if matches!(slot, SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex) {
                     let d_as = (l.atk_speed - s.atk_speed) / 6.0;
-                    dist += 0.90 * d_as * d_as;
+                    let d_life = (l.max_life - s.max_life) / 55.0;
+                    let d_flat = (l.flat_atk_dmg - s.flat_atk_dmg) / 20.0;
+                    if s.melee_skills >= 2 {
+                        let d_ar = (p.proj_es - s.proj_es) / 160.0;
+                        dist = 0.25 * d_ar * d_ar
+                            + 0.45 * d_res * d_res
+                            + 0.90 * d_as * d_as
+                            + 1.00 * d_life * d_life
+                            + 0.90 * d_flat * d_flat;
+                    } else {
+                        dist += 0.90 * d_as * d_as + 0.50 * d_life * d_life + 0.40 * d_flat * d_flat;
+                    }
                 } else if slot == SurfaceSlot::Quiver {
                     let d_ps = (l.proj_speed - s.proj_speed) / 15.0;
                     let d_as = (l.atk_speed - s.atk_speed) / 5.0;

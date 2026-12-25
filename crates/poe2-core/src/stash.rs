@@ -182,8 +182,23 @@ impl StashTabReader {
         let raw = std::fs::read_to_string(ui_dir.join("stash-tabs.json"))?;
         let layout: Layout = serde_json::from_str(&raw)?;
         let a = &layout.template_area;
+        if a.width <= 0 || a.height <= 0 {
+            anyhow::bail!(
+                "invalid stash-tabs.json template_area dimensions: {}x{}",
+                a.width,
+                a.height
+            );
+        }
         let width = a.width as usize / SHRINK;
         let height = a.height as usize / SHRINK;
+        if width == 0 || height == 0 {
+            anyhow::bail!(
+                "stash-tabs.json template_area {}x{} is smaller than shrink factor {}",
+                a.width,
+                a.height,
+                SHRINK
+            );
+        }
 
         let tabs: Vec<TabModel> = layout
             .tabs
@@ -1217,15 +1232,37 @@ fn norm_mean_colour(bgr: &ImageBgr, mask: &ImageGray) -> [f64; 3] {
 fn slot_signature(frame_bgr: &ImageBgr, kind: &str, slot: &StashSlot) -> String {
     let crop = frame_bgr.crop(slot.bounds.to_rect());
     let small = resize_bgr(&crop, 6, 6, Interpolation::Area);
-    let mut hex = String::with_capacity(small.data.len());
+    let mut hex = String::with_capacity(small.data.len() + 40);
     for &b in &small.data {
         hex.push(char::from_digit((b / 16) as u32, 16).unwrap_or('0'));
     }
+    // Also sample & classify the bottom-right Roman numeral corner (`II`/`III`) so swapping
+    // base / Greater / Perfect currencies in the same free slot invalidates `slot_cache`.
+    let tier = detect_tier_roman_badge(&crop);
+    let w = crop.width;
+    let h = crop.height;
+    if w >= 12 && h >= 12 {
+        let x0 = (w * 58) / 100;
+        let x1 = (w * 97) / 100;
+        let y0 = (h * 65) / 100;
+        let y1 = (h * 95) / 100;
+        let rw = x1.saturating_sub(x0);
+        let rh = y1.saturating_sub(y0);
+        if rw >= 4 && rh >= 4 {
+            let corner = crop.crop(Rect::new(x0 as i32, y0 as i32, rw as i32, rh as i32));
+            let corner_small = resize_bgr(&corner, 4, 3, Interpolation::Area);
+            hex.push(':');
+            for &b in &corner_small.data {
+                hex.push(char::from_digit((b / 16) as u32, 16).unwrap_or('0'));
+            }
+        }
+    }
     format!(
-        "{}/{}/{}/{}",
+        "{}/{}/{}/t{}/{}",
         kind,
         slot.index,
         slot.name.as_deref().unwrap_or(""),
+        tier,
         hex
     )
 }
@@ -1342,15 +1379,159 @@ fn disambiguate_tiered_currency(
     if has_greater || has_perfect {
         let tier = detect_tier_roman_badge(slot_crop);
         let pick = match tier {
-            3 => siblings.iter().find(|s| s.starts_with("Perfect ")),
-            2 => siblings.iter().find(|s| s.starts_with("Greater ")),
+            3 => siblings
+                .iter()
+                .copied()
+                .filter(|s| s.starts_with("Perfect "))
+                .min(),
+            2 => siblings
+                .iter()
+                .copied()
+                .filter(|s| s.starts_with("Greater "))
+                .min(),
             _ => siblings
                 .iter()
-                .find(|s| !s.starts_with("Greater ") && !s.starts_with("Perfect ")),
+                .copied()
+                .filter(|s| {
+                    !s.starts_with("Lesser ")
+                        && !s.starts_with("Greater ")
+                        && !s.starts_with("Perfect ")
+                })
+                .min()
+                .or_else(|| {
+                    siblings
+                        .iter()
+                        .copied()
+                        .filter(|s| !s.starts_with("Greater ") && !s.starts_with("Perfect "))
+                        .min()
+                }),
         };
         if let Some(name) = pick {
-            return (*name).clone();
+            return name.clone();
         }
     }
     best_name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paint_roman_bars(img: &mut ImageBgr, bars: usize) {
+        let w = img.width;
+        let h = img.height;
+        let x0 = (w * 58) / 100;
+        let y0 = (h * 65) / 100;
+        let y1 = (h * 95) / 100;
+        for b in 0..bars {
+            let bx = x0 + 3 + b * 6;
+            for y in (y0 + 1)..(y1.saturating_sub(1)) {
+                for dx in 0..2 {
+                    if bx + dx < w && y < h {
+                        img.set(bx + dx, y, [240, 240, 240]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stash_tab_reader_rejects_non_positive_template_area_without_panic() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_stash_bad_area_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bad_json = r#"{
+            "template_area": { "x": 0, "y": 0, "width": -10, "height": 0 },
+            "tabs": []
+        }"#;
+        std::fs::write(tmp.join("stash-tabs.json"), bad_json).unwrap();
+        let res = StashTabReader::load(&tmp);
+        assert!(res.is_err(), "negative/zero template_area must return Err, not panic");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn slot_signature_distinguishes_base_greater_and_perfect_roman_badges() {
+        let base_img = ImageBgr::new(70, 70, [30, 30, 35]);
+        let mut greater_img = base_img.clone();
+        paint_roman_bars(&mut greater_img, 2);
+        let mut perfect_img = base_img.clone();
+        paint_roman_bars(&mut perfect_img, 3);
+
+        let slot = StashSlot {
+            index: 7,
+            name: None,
+            bounds: PixelBox::new(0, 0, 70, 70),
+            present: true,
+            blue: 0.0,
+            bright: 120,
+            free: true,
+            named_by: None,
+            alternatives: None,
+            covered: false,
+            stack_count: Some(1),
+        };
+
+        let sig_base = slot_signature(&base_img, "Orbs", &slot);
+        let sig_greater = slot_signature(&greater_img, "Orbs", &slot);
+        let sig_perfect = slot_signature(&perfect_img, "Orbs", &slot);
+
+        assert_ne!(sig_base, sig_greater);
+        assert_ne!(sig_greater, sig_perfect);
+        assert_ne!(sig_base, sig_perfect);
+    }
+
+    #[test]
+    fn disambiguate_tiered_currency_is_deterministic_on_tier_1_preferring_base_over_lesser() {
+        let shared = PathBuf::from("chaos.png");
+        let mut image_paths = HashMap::new();
+        for name in [
+            "Lesser Chaos Orb",
+            "Chaos Orb",
+            "Greater Chaos Orb",
+            "Perfect Chaos Orb",
+        ] {
+            image_paths.insert(name.to_string(), shared.clone());
+        }
+        let base_img = ImageBgr::new(70, 70, [20, 20, 24]);
+
+        // Even when "Lesser ..." appears FIRST in candidates, tier 1 must pick bare "Chaos Orb"
+        let order_a: Vec<String> = vec![
+            "Lesser Chaos Orb".into(),
+            "Greater Chaos Orb".into(),
+            "Chaos Orb".into(),
+            "Perfect Chaos Orb".into(),
+        ];
+        let order_b: Vec<String> = vec![
+            "Perfect Chaos Orb".into(),
+            "Chaos Orb".into(),
+            "Lesser Chaos Orb".into(),
+            "Greater Chaos Orb".into(),
+        ];
+        assert_eq!(
+            disambiguate_tiered_currency(&base_img, "Lesser Chaos Orb", Some(&shared), &image_paths, &order_a),
+            "Chaos Orb"
+        );
+        assert_eq!(
+            disambiguate_tiered_currency(&base_img, "Lesser Chaos Orb", Some(&shared), &image_paths, &order_b),
+            "Chaos Orb"
+        );
+
+        let mut greater_img = base_img.clone();
+        paint_roman_bars(&mut greater_img, 2);
+        assert_eq!(
+            disambiguate_tiered_currency(&greater_img, "Chaos Orb", Some(&shared), &image_paths, &order_a),
+            "Greater Chaos Orb"
+        );
+
+        let mut perfect_img = base_img.clone();
+        paint_roman_bars(&mut perfect_img, 3);
+        assert_eq!(
+            disambiguate_tiered_currency(&perfect_img, "Chaos Orb", Some(&shared), &image_paths, &order_a),
+            "Perfect Chaos Orb"
+        );
+    }
 }

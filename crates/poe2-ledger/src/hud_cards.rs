@@ -489,6 +489,14 @@ pub(crate) fn build_craft_solver_hud_card_with_meta(
             {
                 return Some(format!("Apply 20× {cat_full} -> Omen + Exalt"));
             }
+            if !m.kind.eq_ignore_ascii_case("stop")
+                && m.action != "STOP"
+                && (m.action.to_ascii_lowercase().contains("[no omen")
+                    || m.badge.eq_ignore_ascii_case("NO OMEN")
+                    || m.badge.eq_ignore_ascii_case("NO SIDE OMEN"))
+            {
+                return Some("NO OMEN NEEDED".to_string());
+            }
             None
         })
     };
@@ -915,6 +923,79 @@ pub(crate) fn abbreviate_hud_mod_text(raw: &str) -> String {
     s.chars().take(28).collect()
 }
 
+/// Resolve which item text `F8` Unveil rescan should evaluate without ever silently falling
+/// back to a stale item when the clipboard currently holds a different (non-veiled) PoE2 item.
+pub(crate) fn select_f8_unveil_item_text(
+    clipboard_text: Option<&str>,
+    last_craft_lab_text: Option<&str>,
+) -> Option<String> {
+    if let Some(clip) = clipboard_text {
+        let trimmed = clip.trim();
+        if !trimmed.is_empty()
+            && (is_poe2_clipboard_item(trimmed) || trimmed.contains("Rarity:"))
+        {
+            if poe2_craft_solver::has_unrevealed_veil(trimmed) {
+                return Some(trimmed.to_string());
+            }
+            // Clipboard holds a valid PoE2 item with no unrevealed veil (e.g. already unveiled
+            // or a different item) — never silently fall back to stale `last_raw_text`!
+            return None;
+        }
+    }
+    last_craft_lab_text
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && poe2_craft_solver::has_unrevealed_veil(t))
+        .map(str::to_string)
+}
+
+/// Compute screen-space click-exemption rectangles covering BOTH the active Well of Souls /
+/// Reforging Bench modal (choice boxes, CONFIRM, and `⟳ Echoes Reroll` button) AND the rendered
+/// Unveil Advisor HUD card, so clicking inside the modal mid-decision never dismisses the HUD.
+#[cfg(windows)]
+pub(crate) fn compute_unveil_exempt_rects(
+    client_box: poe2_core::models::PixelBox,
+    ucard: &poe2_core::models::HudUnveilCard,
+) -> [poe2_core::models::PixelBox; 2] {
+    let view = poe2_core::models::GameView::new(client_box.width, client_box.height);
+    let s = view.scale;
+
+    let modal_rect = if let Some(rx) = ucard.modal_right_x {
+        let left = (client_box.x + rx - (780.0 * s).round() as i32).max(client_box.x);
+        let right = (client_box.x + rx + (24.0 * s).round() as i32)
+            .min(client_box.x + client_box.width);
+        let (top, bot) = if let (Some(&first_y), Some(&last_y)) =
+            (ucard.choice_y_centers.first(), ucard.choice_y_centers.last())
+        {
+            let t = (client_box.y + first_y - (360.0 * s).round() as i32).max(client_box.y);
+            let b = (client_box.y + last_y + (220.0 * s).round() as i32)
+                .min(client_box.y + client_box.height);
+            (t, b)
+        } else {
+            let t = client_box.y + ((client_box.height as f64) * 0.08).round() as i32;
+            let b = client_box.y + ((client_box.height as f64) * 0.90).round() as i32;
+            (t, b)
+        };
+        poe2_core::models::PixelBox::new(left, top, (right - left).max(1), (bot - top).max(1))
+    } else {
+        center_unveil_crop_box(client_box)
+    };
+
+    let card_local = poe2_win::overlay::win::compute_unveil_card_rect(
+        ucard,
+        client_box.width as f32,
+        client_box.height as f32,
+        s as f32,
+    );
+    let card_rect = poe2_core::models::PixelBox::new(
+        client_box.x + card_local.left.floor() as i32,
+        client_box.y + card_local.top.floor() as i32,
+        card_local.width().ceil().max(1.0) as i32,
+        card_local.height().ceil().max(1.0) as i32,
+    );
+
+    [modal_rect, card_rect]
+}
+
 /// Compute the playfield-aware capture rectangle covering BOTH possible PoE2 Well of Souls /
 /// Reforging Bench modal positions:
 /// - Left-center (`x ≈ 35%` of the 16:9 playfield) when the Inventory panel is open on the right.
@@ -1157,6 +1238,33 @@ pub(crate) fn scan_frame_and_build_unveil_card(
         })
         .collect();
 
+    let top_pick = hud_choices
+        .iter()
+        .find(|c| c.is_best)
+        .map(|c| {
+            format!(
+                "#{} [{}] {} ({})",
+                c.box_index,
+                c.tier_label,
+                c.mod_text.replace('\n', " / "),
+                c.list_price
+            )
+        })
+        .unwrap_or_else(|| "none".to_string());
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    tracing::info!(
+        modal = %modal_title,
+        detected_modal = ?detected_modal,
+        slot = %urep.slot_key,
+        ilvl = urep.ilvl,
+        ocr_choices = ?choices,
+        top_pick = %top_pick,
+        reroll_ev_div = urep.reroll_ev_div,
+        recommend_reroll = urep.recommend_reroll,
+        elapsed_ms,
+        "ranked unveil modal choices"
+    );
+
     Some(poe2_core::models::HudUnveilCard {
         modal_title,
         item_name: urep.item_name,
@@ -1167,7 +1275,7 @@ pub(crate) fn scan_frame_and_build_unveil_card(
         recommend_reroll: urep.recommend_reroll,
         verdict_banner: urep.verdict_banner,
         choices: hud_choices,
-        elapsed_ms: t0.elapsed().as_millis() as u64,
+        elapsed_ms,
         modal_right_x,
         choice_y_centers,
     })
@@ -2129,5 +2237,162 @@ mod tests {
         let buw32 = center_unveil_crop_box(poe2_core::models::PixelBox::new(0, 0, 5120, 1440));
         assert!(buw32.x >= 832 && buw32.x <= 1250, "32:9 pillarbox crop_left respected: {buw32:?}");
         assert!(buw32.x + buw32.width >= 3400 && buw32.x + buw32.width <= 4288);
+    }
+
+    #[test]
+    fn f8_unveil_item_selection_prevents_stale_item_mismatch() {
+        let veiled_a = "Item Class: Boots\nRarity: Rare\nItem A\nSekhema Sandals\n--------\nItem Level: 82\n--------\nDesecrated Prefix";
+        let unveiled_b = "Item Class: Gloves\nRarity: Rare\nItem B\nSirenscale Gloves\n--------\nItem Level: 82\n--------\n+42 to maximum Energy Shield";
+        let veiled_b = "Item Class: Gloves\nRarity: Rare\nItem B\nSirenscale Gloves\n--------\nItem Level: 82\n--------\nDesecrated Suffix";
+
+        // 1. Clipboard holds veiled Item B -> picks Item B over stale Item A
+        assert_eq!(
+            select_f8_unveil_item_text(Some(veiled_b), Some(veiled_a)).as_deref(),
+            Some(veiled_b)
+        );
+        // 2. Clipboard holds non-veiled PoE2 Item B -> MUST NOT silently fall back to stale veiled Item A!
+        assert_eq!(
+            select_f8_unveil_item_text(Some(unveiled_b), Some(veiled_a)),
+            None
+        );
+        // 3. Clipboard holds non-PoE2 text (e.g. trade whisper) + veiled last_raw_text -> uses veiled Item A
+        assert_eq!(
+            select_f8_unveil_item_text(Some("@Player Hi, I would like to buy"), Some(veiled_a))
+                .as_deref(),
+            Some(veiled_a)
+        );
+        // 4. Clipboard holds non-PoE2 text + non-veiled last_raw_text -> returns None
+        assert_eq!(
+            select_f8_unveil_item_text(Some("https://example.com"), Some(unveiled_b)),
+            None
+        );
+    }
+
+    #[test]
+    fn build_craft_solver_hud_card_sets_no_omen_needed_subline_and_explicit_age() {
+        let rep = SolveReport {
+            engine: "Live Trade2 Surface".into(),
+            item: "Dread Stride (Sekhema Sandals)".into(),
+            item_name: "Dread Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            item_class: "Boots".into(),
+            rarity: "Rare".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: 0,
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            corrupted: false,
+            lock_reason: None,
+            slots: "3P / 3S".into(),
+            visual_slots: Default::default(),
+            chaos_per_div: 22.0,
+            vendor_for_gold: false,
+            projected_es_greater: 350,
+            projected_es_perfect: 360,
+            total_dps: 0.0,
+            phys_dps: 0.0,
+            ele_dps: 0.0,
+            current_value_d: 10.0,
+            current_floor_q30_d: 8.0,
+            current_median_q50_d: 10.0,
+            comp_confidence: poe2_craft_solver::CompConfidence::High,
+            local_k_comps: 10,
+            knn_median_div: Some(10.0),
+            unk_poe2db_weights: 0,
+            depth: 3,
+            states_evaluated: 50,
+            elapsed_ms: 4.0,
+            warnings: Vec::new(),
+            eval_attribution: Vec::new(),
+            ranked_lines: vec![poe2_craft_solver::RankedMove {
+                action: "[NO Omen — 3/3 S full] Essence of Horror".into(),
+                short_name: "Essence of Horror".into(),
+                kind: "HORROR".into(),
+                badge: "NO OMEN".into(),
+                cost_d: 0.4,
+                ev_d: 18.0,
+                floor_ev_d: None,
+                gain_d: 7.6,
+                exp_total_spend_d: None,
+                std_d: None,
+                target_slot_id: "S2".into(),
+                target_mod_text: "Dead Suffix".into(),
+                target_mode: "remove".into(),
+                next_step_short: "Sell As-Is".into(),
+                outcomes: Vec::new(),
+                unveil_picks: Vec::new(),
+                unveil_pick_hint: None,
+            }],
+            mdp: None,
+            listed_ask_div: None,
+            listed_ask_label: None,
+            min_net_skipped: None,
+        };
+        let meta = CraftHudMarketMeta {
+            valuation_source: "LiveSurface".into(),
+            surface_age_secs: Some(420),
+            live_comps_count: 8,
+            live_comps_min_d: Some(8.0),
+            live_comps_max_d: Some(20.0),
+        };
+        let ch = build_craft_solver_hud_card_with_meta(&rep, Some(&meta), 22.0, 200, 200)
+            .craft_hud
+            .expect("craft_hud");
+        assert_eq!(ch.move_subline.as_deref(), Some("NO OMEN NEEDED"));
+        assert_eq!(ch.surface_age_secs, Some(420));
+        #[cfg(windows)]
+        assert!(poe2_win::overlay::win::is_hud_market_live_fresh(&ch));
+
+        // Without market_meta, surface_age_secs is None and MUST NOT claim fresh live data
+        let ch_no_meta = build_craft_solver_hud_card_with_meta(&rep, None, 22.0, 200, 200)
+            .craft_hud
+            .expect("craft_hud");
+        assert_eq!(ch_no_meta.surface_age_secs, None);
+        #[cfg(windows)]
+        assert!(!poe2_win::overlay::win::is_hud_market_live_fresh(&ch_no_meta));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unveil_exempt_rects_protect_modal_choices_reroll_and_card_but_dismiss_far_outside() {
+        let client = poe2_core::models::PixelBox::new(1920, 0, 2560, 1440);
+        let ucard = poe2_core::models::HudUnveilCard {
+            modal_title: "WELL OF SOULS".into(),
+            item_name: "Dread Grip".into(),
+            base_type: "Sirenscale Gloves".into(),
+            slot_key: "Gloves (INT)".into(),
+            ilvl: 82,
+            reroll_ev_div: 5.5,
+            recommend_reroll: true,
+            verdict_banner: "REROLL w/ ECHOES".into(),
+            choices: vec![
+                poe2_core::models::HudUnveilChoice {
+                    box_index: 1,
+                    rank: 1,
+                    is_best: true,
+                    tier_label: "T3".into(),
+                    mod_side: "P".into(),
+                    mod_text: "+30 to maximum Energy Shield".into(),
+                    list_price: "1.2d".into(),
+                    sell_div: 1.2,
+                    mdp_ev_div: 1.2,
+                    delta_label: "+0.20d".into(),
+                    ev_div: 1.2,
+                },
+            ],
+            elapsed_ms: 15,
+            modal_right_x: Some(1280),
+            choice_y_centers: vec![560, 670, 780],
+        };
+        let rects = compute_unveil_exempt_rects(client, &ucard);
+        // Click on choice #2 inside modal (screen space: 1920 + 950, 670) -> exempt!
+        assert!(rects.iter().any(|r| r.holds(1920 + 950, 670)));
+        // Click on Echoes Reroll / CONFIRM below choice #3 (screen space: 1920 + 950, 920) -> exempt!
+        assert!(rects.iter().any(|r| r.holds(1920 + 950, 920)));
+        // Click on the Unveil HUD card to the right of modal (screen space: 1920 + 1450, 620) -> exempt!
+        assert!(rects.iter().any(|r| r.holds(1920 + 1450, 620)));
+        // Click far outside on the left edge (screen space: 1920 + 60, 1300) -> NOT exempt (dismisses!)
+        assert!(!rects.iter().any(|r| r.holds(1920 + 60, 1300)));
     }
 }

@@ -1433,7 +1433,7 @@ pub fn compute_legal_moves(
             push_reason(
                 "Abyssal Desecration",
                 if has_veiled {
-                    "Item already has an unveiled Desecrated modifier — unveil or Omen of Light first".into()
+                    "Item already has an unrevealed Desecrated modifier — unveil at the Well of Souls first".into()
                 } else {
                     "Item already has a Desecrated modifier (cap 1/1)".into()
                 },
@@ -1442,7 +1442,8 @@ pub fn compute_legal_moves(
         let has_explicit_chaos = (0..(st.len as usize)).any(|i| {
             let m = st.mods[i];
             let f = mod_fam(m);
-            (mod_flags(m) & FLG_CRAFTED) == 0 && (f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S)
+            (mod_flags(m) & FLG_CRAFTED) == 0
+                && (f == FAM_GOOD_CHAOS_RES || (f == FAM_DESEC_S && mod_val(m) > 0))
         });
         let has_explicit_ele = (0..(st.len as usize)).any(|i| {
             let m = st.mods[i];

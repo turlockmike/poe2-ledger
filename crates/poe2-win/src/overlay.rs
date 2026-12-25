@@ -518,7 +518,7 @@ pub mod win {
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 )?;
                 let fmt_hud_action_sm = mk_serif(
-                    12.5,
+                    11.8,
                     DWRITE_FONT_WEIGHT_BOLD,
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -775,7 +775,7 @@ pub mod win {
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                             ),
                             mk_serif_s(
-                                12.5,
+                                11.8,
                                 DWRITE_FONT_WEIGHT_BOLD,
                                 DWRITE_TEXT_ALIGNMENT_CENTER,
                                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -1762,6 +1762,20 @@ pub mod win {
                 .map(|n| unsafe { self.resolve_icon_bitmap(n) })
                 .collect();
             let omen_badge_txt = format_hud_omen_short_badge_for_card(ch, &omen_names);
+            let no_omen_pill = resolve_hud_no_omen_pill(ch, &omen_names);
+            let (pedestal_badge_lines, pedestal_badge_is_no_omen): (Option<(String, Option<String>)>, bool) =
+                if let Some(ref badge) = omen_badge_txt {
+                    (Some(split_hud_omen_badge_lines(badge, 26)), false)
+                } else if let Some(pill) = no_omen_pill {
+                    (Some((pill.to_string(), None)), true)
+                } else {
+                    (None, false)
+                };
+            let pedestal_badge_line_count = match &pedestal_badge_lines {
+                Some((_, Some(_))) => 2,
+                Some((_, None)) => 1,
+                None => 0,
+            };
             let unveil_pick_banner = ch
                 .unveil_pick_hint
                 .as_deref()
@@ -1789,7 +1803,6 @@ pub mod win {
             } else {
                 ch.move_name.to_ascii_uppercase()
             };
-            let long_action = act_txt.chars().count() > 20;
 
             // Optional concise subline under Action Name (Min-net skipped note, Echo YES/NO, 2x Forgemark target, or Normal/Magic base cue)
             let (subline_txt, subline_col) =
@@ -1822,16 +1835,16 @@ pub mod win {
                 0.0
             };
 
-            let pedestal_h = compute_hud_pedestal_layout(
+            let pedestal_h = compute_hud_pedestal_layout_with_badge_lines(
                 0.0,
                 left_w,
                 0.0,
                 omen_names.len(),
-                omen_badge_txt.is_some(),
+                pedestal_badge_line_count,
                 s,
             )
             .total_height;
-            let act_h = if long_action { 30.0 * s } else { 20.0 * s };
+            let (act_h, act_use_small_font) = compute_hud_action_height(&act_txt, left_w, s);
             let sub_h = if subline_txt.is_some() { 16.0 * s } else { 0.0 };
             let hero_h = 30.0 * s;
             let strip_extra = if ch.is_stop {
@@ -1856,7 +1869,15 @@ pub mod win {
                 + 10.0 * s;
             let body_h = right_content_h.max(left_min_h);
             let odds_h = if show_odds { 24.0 * s } else { 0.0 };
-            let footer_h = if has_footer { 32.0 * s } else { 0.0 };
+            let footer_preview = compute_hud_footer_layout(
+                0.0,
+                card_w,
+                0.0,
+                ch.runner_up_name.is_some(),
+                ch.warning_short.is_some(),
+                s,
+            );
+            let footer_h = footer_preview.footer_height;
             let card_h = hdr_h + snipe_h + pick_h + body_h + odds_h + footer_h;
 
             // Keep exact existing overlay anchor/position logic
@@ -2172,12 +2193,12 @@ pub mod win {
 
                 // LEFT COLUMN: Side-by-side Omen + Primary Hero Pedestal (large unmistakable Omen WebPs!)
                 let ped_top = body_top + 8.0 * s;
-                let pedestal = compute_hud_pedestal_layout(
+                let pedestal = compute_hud_pedestal_layout_with_badge_lines(
                     rect.left,
                     left_w,
                     ped_top,
                     omen_names.len(),
-                    omen_badge_txt.is_some(),
+                    pedestal_badge_line_count,
                     s,
                 );
                 let sock_bdr = resolve_hud_craft_socket_border(ch);
@@ -2273,9 +2294,10 @@ pub mod win {
                     );
                 }
 
-                // Crisp Omen short-name badge pill directly below the pedestal (`+ SINISTRAL NECRO`)
-                if let (Some(badge_r), Some(badge_txt)) =
-                    (pedestal.omen_badge_rect, omen_badge_txt.as_deref())
+                // Crisp Omen short-name badge pill (1 or 2 lines for stacked/catalysing omens)
+                // or subtle `NO OMEN NEEDED` callout directly below the pedestal
+                if let (Some(badge_r), Some((b_line1, b_line2))) =
+                    (pedestal.omen_badge_rect, pedestal_badge_lines.as_ref())
                 {
                     let br = badge_r.to_d2d();
                     let brr = D2D1_ROUNDED_RECT {
@@ -2283,29 +2305,66 @@ pub mod win {
                         radiusX: 4.0 * s,
                         radiusY: 4.0 * s,
                     };
-                    self.dynamic_brush.SetColor(&parse_hex_color("#1d122b", 0.98));
+                    let (b_bg, b_brd, b_fg) = if pedestal_badge_is_no_omen {
+                        ("#111f1b", "#4a7d6c", "#9de6c4")
+                    } else {
+                        ("#1d122b", "#b478f0", "#ecd1ff")
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(b_bg, 0.98));
                     self.d2d_ctx.FillRoundedRectangle(&brr, &self.dynamic_brush);
-                    self.dynamic_brush.SetColor(&parse_hex_color("#b478f0", 0.92));
+                    self.dynamic_brush.SetColor(&parse_hex_color(b_brd, 0.92));
                     self.d2d_ctx
                         .DrawRoundedRectangle(&brr, &self.dynamic_brush, 1.1 * s, None);
-                    let bw: Vec<u16> = badge_txt.encode_utf16().collect();
-                    self.dynamic_brush.SetColor(&parse_hex_color("#ecd1ff", 1.0));
-                    self.d2d_ctx.DrawText(
-                        &bw,
-                        &self.fmt_hud_subline,
-                        &D2D_RECT_F {
-                            left: br.left + 4.0 * s,
-                            top: br.top,
-                            right: br.right - 4.0 * s,
-                            bottom: br.bottom,
-                        },
-                        &self.dynamic_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        Default::default(),
-                    );
+                    self.dynamic_brush.SetColor(&parse_hex_color(b_fg, 1.0));
+                    if let Some(l2) = b_line2 {
+                        let mid_y = (br.top + br.bottom) * 0.5;
+                        let w1: Vec<u16> = b_line1.encode_utf16().collect();
+                        let w2: Vec<u16> = l2.encode_utf16().collect();
+                        self.d2d_ctx.DrawText(
+                            &w1,
+                            &self.fmt_hud_subline,
+                            &D2D_RECT_F {
+                                left: br.left + 4.0 * s,
+                                top: br.top + 1.0 * s,
+                                right: br.right - 4.0 * s,
+                                bottom: mid_y + 1.0 * s,
+                            },
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                        self.d2d_ctx.DrawText(
+                            &w2,
+                            &self.fmt_hud_subline,
+                            &D2D_RECT_F {
+                                left: br.left + 4.0 * s,
+                                top: mid_y - 1.0 * s,
+                                right: br.right - 4.0 * s,
+                                bottom: br.bottom - 1.0 * s,
+                            },
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                    } else {
+                        let bw: Vec<u16> = b_line1.encode_utf16().collect();
+                        self.d2d_ctx.DrawText(
+                            &bw,
+                            &self.fmt_hud_subline,
+                            &D2D_RECT_F {
+                                left: br.left + 4.0 * s,
+                                top: br.top,
+                                right: br.right - 4.0 * s,
+                                bottom: br.bottom,
+                            },
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                    }
                 }
 
-                // Action Name (auto-steps down to 12.5px 2-line wrapped font when > 20 chars; strictly clipped)
+                // Action Name (auto-steps down to 11.8px wrapped font with 2–3 line height budget; never clips top/bottom)
                 let act_y = ped_top + pedestal.total_height + 5.0 * s;
                 let act_w: Vec<u16> = act_txt.encode_utf16().collect();
                 self.dynamic_brush.SetColor(&parse_hex_color(
@@ -2318,7 +2377,7 @@ pub mod win {
                     },
                     1.0,
                 ));
-                let act_fmt = if long_action {
+                let act_fmt = if act_use_small_font {
                     &self.fmt_hud_action_sm
                 } else {
                     &self.fmt_hud_action
@@ -2928,18 +2987,19 @@ pub mod win {
                         &self.dynamic_brush,
                     );
 
-                    let has_warn = ch.warning_short.is_some();
-                    let warn_reserve = if has_warn { 174.0 * s } else { 0.0 };
-                    let chips_left = rect.left + 10.0 * s;
-                    let chips_avail = (card_w - 20.0 * s - warn_reserve).max(120.0 * s);
+                    let footer_lay = compute_hud_footer_layout(
+                        rect.left,
+                        card_w,
+                        f_top,
+                        ch.runner_up_name.is_some(),
+                        ch.warning_short.is_some(),
+                        s,
+                    );
 
-                    if let Some(ref r2_name) = ch.runner_up_name {
-                        let cr = D2D_RECT_F {
-                            left: chips_left,
-                            top: f_top + 4.0 * s,
-                            right: chips_left + chips_avail,
-                            bottom: rect.bottom - 4.0 * s,
-                        };
+                    if let (Some(r2_name), Some(chip_r)) =
+                        (ch.runner_up_name.as_ref(), footer_lay.chips_rect)
+                    {
+                        let cr = chip_r.to_d2d();
                         self.dynamic_brush.SetColor(&parse_hex_color("#15131b", 0.96));
                         self.d2d_ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
@@ -3026,22 +3086,21 @@ pub mod win {
                         );
                     }
 
-                    if let Some(ref warn) = ch.warning_short {
+                    if let (Some(warn), Some(warn_r)) =
+                        (ch.warning_short.as_ref(), footer_lay.warn_rect)
+                    {
                         let ww: Vec<u16> = format!("⚠ {warn}").encode_utf16().collect();
                         self.dynamic_brush.SetColor(&parse_hex_color("#ff9b9b", 0.98));
+                        let wr = warn_r.to_d2d();
+                        let warn_fmt = if footer_lay.stacked || ch.runner_up_name.is_none() {
+                            &self.fmt_hud_subline
+                        } else {
+                            &self.fmt_card_meta
+                        };
                         self.d2d_ctx.DrawText(
                             &ww,
-                            &self.fmt_card_meta,
-                            &D2D_RECT_F {
-                                left: if ch.runner_up_name.is_some() {
-                                    rect.right - warn_reserve - 6.0 * s
-                                } else {
-                                    rect.left + 12.0 * s
-                                },
-                                top: f_top + 2.0 * s,
-                                right: rect.right - 10.0 * s,
-                                bottom: rect.bottom - 2.0 * s,
-                            },
+                            warn_fmt,
+                            &wr,
                             &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
@@ -3060,45 +3119,18 @@ pub mod win {
             unveil: &poe2_core::models::HudUnveilCard,
             s: f32,
         ) {
-            let n = unveil.choices.len().clamp(1, 3);
-            let card_w = 516.0 * s;
             let hdr_h = 40.0 * s;
             let has_banner = !unveil.verdict_banner.is_empty();
             let banner_h = if has_banner { 32.0 * s } else { 0.0 };
             let row_h = 46.0 * s;
+            let reroll_row_h = 36.0 * s;
             let pad = 10.0 * s;
-            let card_h = hdr_h
-                + (if has_banner { banner_h + 8.0 * s } else { 0.0 })
-                + (n as f32) * (row_h + 6.0 * s)
-                + pad * 1.4;
+            let reroll_display = format_unveil_reroll_row(unveil);
+            let show_reroll_row = reroll_display.is_some();
 
-            // Place snugly to the RIGHT of the detected Well of Souls / Reforging Bench modal
-            // (works whether Inventory is open and pushes the modal left, or closed/centered!),
-            // aligning vertically with the 3 in-game choice boxes. Falls back to top-center on
-            // narrow displays.
-            let right_of_modal = unveil
-                .modal_right_x
-                .map(|rx| (rx as f32) + 18.0 * s)
-                .unwrap_or_else(|| (self.width as f32) * 0.5 + 360.0 * s);
-            let desired_top = if let Some(&first_choice_y) = unveil.choice_y_centers.first() {
-                let rows_offset = hdr_h + (if has_banner { banner_h + 14.0 * s } else { 7.0 * s });
-                ((first_choice_y as f32) - rows_offset - row_h * 0.5).max(32.0 * s)
-            } else {
-                ((self.height as f32) * 0.36).max(48.0 * s)
-            };
-            let clamped_top = desired_top.min(((self.height as f32) - card_h - 16.0 * s).max(20.0 * s));
-            let (left, top) = if right_of_modal + card_w + 16.0 * s <= self.width as f32 {
-                (right_of_modal.max(16.0 * s), clamped_top)
-            } else {
-                (((self.width as f32) - card_w) * 0.5, 24.0 * s)
-            };
-
-            let rect = D2D_RECT_F {
-                left,
-                top,
-                right: left + card_w,
-                bottom: top + card_h,
-            };
+            let card_rect =
+                compute_unveil_card_rect(unveil, self.width as f32, self.height as f32, s);
+            let rect = card_rect.to_d2d();
 
             let rib_bmp = unsafe { self.resolve_icon_bitmap("Preserved Rib") };
             let modal_label = if unveil.modal_title.is_empty() {
@@ -3153,7 +3185,7 @@ pub mod win {
                     &self.fmt_card_title,
                     &D2D_RECT_F {
                         left: hx,
-                        top: rect.top + 8.0 * s,
+                        top: rect.top,
                         right: rect.right - 92.0 * s,
                         bottom: rect.top + hdr_h,
                     },
@@ -3162,7 +3194,7 @@ pub mod win {
                     Default::default(),
                 );
 
-                // Subtle F8 Rescan hint pill on top-right
+                // Subtle F8 Rescan hint pill on top-right (centered horizontally & vertically)
                 let hint_rect = D2D_RECT_F {
                     left: rect.right - 88.0 * s,
                     top: rect.top + 9.0 * s,
@@ -3178,13 +3210,8 @@ pub mod win {
                 self.dynamic_brush.SetColor(&parse_hex_color("#b8aa90", 0.95));
                 self.d2d_ctx.DrawText(
                     &hint_w,
-                    &self.fmt_card_meta,
-                    &D2D_RECT_F {
-                        left: hint_rect.left + 6.0 * s,
-                        top: hint_rect.top + 2.0 * s,
-                        right: hint_rect.right - 4.0 * s,
-                        bottom: hint_rect.bottom,
-                    },
+                    &self.fmt_hud_subline,
+                    &hint_rect,
                     &self.dynamic_brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     Default::default(),
@@ -3204,7 +3231,7 @@ pub mod win {
 
                 let mut cur_y = rect.top + hdr_h + 7.0 * s;
 
-                // Prominent PICK #N (emerald) or REROLL w/ ECHOES (amber) verdict banner
+                // Prominent concise PICK #N (emerald) or REROLL w/ ECHOES (amber) verdict banner
                 if has_banner {
                     let brect = D2D_RECT_F {
                         left: rect.left + pad,
@@ -3222,16 +3249,23 @@ pub mod win {
                     self.dynamic_brush.SetColor(&parse_hex_color(b_border, 0.94));
                     self.d2d_ctx
                         .DrawRectangle(&brect, &self.dynamic_brush, 1.3 * s, None);
-                    let bw: Vec<u16> = unveil.verdict_banner.encode_utf16().collect();
+                    let concise_banner =
+                        format_unveil_verdict_banner_concise(unveil, show_reroll_row);
+                    let bw: Vec<u16> = concise_banner.encode_utf16().collect();
+                    let b_fmt = if concise_banner.chars().count() <= 40 {
+                        &self.fmt_card_stat
+                    } else {
+                        &self.fmt_hud_badge
+                    };
                     self.dynamic_brush.SetColor(&parse_hex_color(b_txt, 1.0));
                     self.d2d_ctx.DrawText(
                         &bw,
-                        &self.fmt_card_stat,
+                        b_fmt,
                         &D2D_RECT_F {
-                            left: brect.left + 10.0 * s,
-                            top: brect.top + 5.0 * s,
-                            right: brect.right - 10.0 * s,
-                            bottom: brect.bottom - 3.0 * s,
+                            left: brect.left + 8.0 * s,
+                            top: brect.top,
+                            right: brect.right - 8.0 * s,
+                            bottom: brect.bottom,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3268,7 +3302,7 @@ pub mod win {
                             .DrawRectangle(&rrect, &self.dynamic_brush, 0.9 * s, None);
                     }
 
-                    // Box number `#1` / `#2` / `#3`
+                    // Box number `#1` / `#2` / `#3` (vertically & horizontally centered cleanly)
                     let mut lx = rrect.left + 8.0 * s;
                     let idx_s = format!("#{box_num}");
                     let idx_w: Vec<u16> = idx_s.encode_utf16().collect();
@@ -3279,9 +3313,9 @@ pub mod win {
                         &self.fmt_card_stat,
                         &D2D_RECT_F {
                             left: lx,
-                            top: rrect.top + 11.0 * s,
+                            top: rrect.top,
                             right: lx + 26.0 * s,
-                            bottom: rrect.bottom - 4.0 * s,
+                            bottom: rrect.bottom,
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3289,7 +3323,7 @@ pub mod win {
                     );
                     lx += 26.0 * s;
 
-                    // Tier Pill (`T1`, `T2`, ..., `T9`, `D`, `F`)
+                    // Tier Pill (`T1`, `T2`, ..., `T9`, `D`, `F`) — centered H & V!
                     if !c.tier_label.is_empty() {
                         let pill_w = 28.0 * s;
                         let pill_h = 20.0 * s;
@@ -3316,13 +3350,8 @@ pub mod win {
                         self.dynamic_brush.SetColor(&parse_hex_color(p_fg, 1.0));
                         self.d2d_ctx.DrawText(
                             &tw,
-                            &self.fmt_card_meta,
-                            &D2D_RECT_F {
-                                left: pill_rect.left + 4.0 * s,
-                                top: pill_rect.top + 2.0 * s,
-                                right: pill_rect.right - 2.0 * s,
-                                bottom: pill_rect.bottom,
-                            },
+                            &self.fmt_hud_badge,
+                            &pill_rect,
                             &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             Default::default(),
@@ -3330,19 +3359,11 @@ pub mod win {
                         lx += pill_w + 7.0 * s;
                     }
 
-                    // Clean mod text (renders 2-line hybrids AND long single-line mods across 2
-                    // compact lines so verbose mods like "40% increased Energy Shield from Equipped
-                    // Body Armour" never clip mid-word!)
+                    // Clean mod text (renders 2-line hybrids, joins/ellipsizes 3+ line mods cleanly
+                    // into line 2, and wraps long single-line mods without clipping mid-word)
                     let mod_right = rrect.right - 134.0 * s;
                     let mod_col = if c.is_best { "#f7f3e8" } else { "#a9a091" };
-                    let explicit_lines: Vec<&str> = c.mod_text.lines().collect();
-                    let (line1, line2): (String, Option<String>) = if explicit_lines.len() >= 2 {
-                        (explicit_lines[0].to_string(), Some(explicit_lines[1].to_string()))
-                    } else if c.mod_text.chars().count() > 34 {
-                        split_unveil_mod_two_lines(&c.mod_text, 34)
-                    } else {
-                        (c.mod_text.clone(), None)
-                    };
+                    let (line1, line2) = format_unveil_mod_lines(&c.mod_text, 34);
                     if let Some(l2) = line2 {
                         let l1_w: Vec<u16> = line1.encode_utf16().collect();
                         let l2_w: Vec<u16> = l2.encode_utf16().collect();
@@ -3381,9 +3402,9 @@ pub mod win {
                             &self.fmt_card_note,
                             &D2D_RECT_F {
                                 left: lx,
-                                top: rrect.top + 12.0 * s,
+                                top: rrect.top,
                                 right: mod_right,
-                                bottom: rrect.bottom - 4.0 * s,
+                                bottom: rrect.bottom,
                             },
                             &self.dynamic_brush,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3414,9 +3435,13 @@ pub mod win {
                         &self.fmt_card_meta,
                         &D2D_RECT_F {
                             left: rrect.right - 130.0 * s,
-                            top: rrect.top + (if has_mdp_upside { 6.0 } else { 13.0 }) * s,
+                            top: if has_mdp_upside { rrect.top + 5.0 * s } else { rrect.top },
                             right: rrect.right - 8.0 * s,
-                            bottom: rrect.top + (if has_mdp_upside { 24.0 } else { row_h - 4.0 }) * s,
+                            bottom: if has_mdp_upside {
+                                rrect.top + 23.0 * s
+                            } else {
+                                rrect.bottom
+                            },
                         },
                         &self.dynamic_brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3431,7 +3456,7 @@ pub mod win {
                             &self.fmt_card_meta,
                             &D2D_RECT_F {
                                 left: rrect.right - 130.0 * s,
-                                top: rrect.top + 24.0 * s,
+                                top: rrect.top + 23.0 * s,
                                 right: rrect.right - 8.0 * s,
                                 bottom: rrect.bottom - 3.0 * s,
                             },
@@ -3442,6 +3467,98 @@ pub mod win {
                     }
 
                     cur_y += row_h + 6.0 * s;
+                }
+
+                // Dedicated 4th row: `⟳ Echoes Reroll (3 new options)` comparison row
+                // (rendered whenever !is_forgemark && reroll_ev_div > 0.0)
+                if let Some(reroll_row) = reroll_display {
+                    cur_y += 2.0 * s;
+                    let rrect = D2D_RECT_F {
+                        left: rect.left + pad,
+                        top: cur_y,
+                        right: rect.right - pad,
+                        bottom: cur_y + reroll_row_h,
+                    };
+                    let (rr_bg, rr_brd, badge_bg, badge_brd, badge_fg, lbl_fg, rhs_fg) =
+                        if reroll_row.highlight_amber {
+                            (
+                                "#261b0a", "#f0b94a", "#3d290d", "#f0b94a", "#ffd97d", "#ffe8a3",
+                                "#ffd97d",
+                            )
+                        } else {
+                            (
+                                "#131319", "#4a4030", "#1c1a22", "#594e3c", "#a89878", "#9e9484",
+                                "#8f8576",
+                            )
+                        };
+                    self.dynamic_brush.SetColor(&parse_hex_color(rr_bg, 0.96));
+                    self.d2d_ctx.FillRectangle(&rrect, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color(rr_brd, 0.92));
+                    self.d2d_ctx.DrawRectangle(
+                        &rrect,
+                        &self.dynamic_brush,
+                        if reroll_row.highlight_amber { 1.4 * s } else { 1.0 * s },
+                        None,
+                    );
+
+                    // Left `⟳` badge pill
+                    let badge_w = 24.0 * s;
+                    let badge_h = 22.0 * s;
+                    let badge_rect = D2D_RECT_F {
+                        left: rrect.left + 8.0 * s,
+                        top: rrect.top + (reroll_row_h - badge_h) * 0.5,
+                        right: rrect.left + 8.0 * s + badge_w,
+                        bottom: rrect.top + (reroll_row_h + badge_h) * 0.5,
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(badge_bg, 0.98));
+                    self.d2d_ctx.FillRectangle(&badge_rect, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color(badge_brd, 0.92));
+                    self.d2d_ctx
+                        .DrawRectangle(&badge_rect, &self.dynamic_brush, 1.0 * s, None);
+                    let sym_w: Vec<u16> = "⟳".encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(badge_fg, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &sym_w,
+                        &self.fmt_hud_badge,
+                        &badge_rect,
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+
+                    // Left label: `Echoes Reroll (3 new options)`
+                    let lbl_w: Vec<u16> = reroll_row.left_label.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(lbl_fg, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &lbl_w,
+                        &self.fmt_card_note,
+                        &D2D_RECT_F {
+                            left: badge_rect.right + 8.0 * s,
+                            top: rrect.top,
+                            right: rrect.right - 166.0 * s,
+                            bottom: rrect.bottom,
+                        },
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+
+                    // Right value: `Avg <reroll_ev> (+Xd)` / `Avg <reroll_ev> (-Xd)`
+                    let rhs_w: Vec<u16> = reroll_row.right_value.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(rhs_fg, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &rhs_w,
+                        &self.fmt_card_meta,
+                        &D2D_RECT_F {
+                            left: rrect.right - 164.0 * s,
+                            top: rrect.top,
+                            right: rrect.right - 8.0 * s,
+                            bottom: rrect.bottom,
+                        },
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
                 }
             }
         }
@@ -3624,8 +3741,33 @@ pub mod win {
             } else {
                 "#f0b94a"
             };
-            (Some(echo.clone()), col)
-        } else if let Some(ref sub) = ch.move_subline
+            return (Some(echo.clone()), col);
+        }
+        let omen_names: Vec<&str> = if !ch.omen_icon_names.is_empty() {
+            ch.omen_icon_names.iter().map(String::as_str).take(2).collect()
+        } else if let Some(ref o) = ch.omen_icon_name {
+            vec![o.as_str()]
+        } else {
+            Vec::new()
+        };
+        // Avoid duplicating `"NO OMEN NEEDED"` when already shown in the pedestal badge pill.
+        if resolve_hud_no_omen_pill(ch, &omen_names).is_some() {
+            return (None, "#c9bea9");
+        }
+        // Catalysing Exalt without a Sinistral/Dextral side omen when one side is already full:
+        // pedestal badge already displays `+ CATALYSING · 20× <CAT>`, so surface `"NO SIDE OMEN NEEDED"`!
+        if !ch.is_stop
+            && ch.lock_reason.is_none()
+            && omen_names.len() == 1
+            && omen_names[0]
+                .trim()
+                .eq_ignore_ascii_case("omen of catalysing exaltation")
+            && ((ch.p_filled >= ch.p_max && ch.s_filled < ch.s_max)
+                || (ch.s_filled >= ch.s_max && ch.p_filled < ch.p_max))
+        {
+            return (Some("NO SIDE OMEN NEEDED".to_string()), "#8ee6c2");
+        }
+        if let Some(ref sub) = ch.move_subline
             && !sub.trim().is_empty()
         {
             (Some(sub.clone()), "#f0c76e")
@@ -3635,6 +3777,27 @@ pub mod win {
             (Some("MAGIC · AUG / REGAL / G.ESS".to_string()), "#88b8ff")
         } else {
             (None, "#c9bea9")
+        }
+    }
+
+    /// Resolve a crisp `"NO OMEN NEEDED"` pedestal badge callout when the recommended move has
+    /// zero active omens and explicitly marks `[NO Omen]` / `"NO OMEN NEEDED"` (e.g. `3/3` side full).
+    pub fn resolve_hud_no_omen_pill(
+        ch: &poe2_core::models::HudCraftCard,
+        omen_names: &[&str],
+    ) -> Option<&'static str> {
+        if ch.is_stop || ch.lock_reason.is_some() || !omen_names.is_empty() {
+            return None;
+        }
+        let sub_upper = ch
+            .move_subline
+            .as_deref()
+            .map(str::to_ascii_uppercase)
+            .unwrap_or_default();
+        if sub_upper.contains("NO OMEN") || sub_upper.contains("NO SIDE OMEN") {
+            Some("NO OMEN NEEDED")
+        } else {
+            None
         }
     }
 
@@ -3661,23 +3824,24 @@ pub mod win {
     }
 
     /// Returns `true` only when the HUD valuation is backed by a fresh (`<= 6h`) Live Trade2
-    /// surface with at least 1 matched comparable.
+    /// surface with explicit age metadata and at least 1 matched comparable.
     pub fn is_hud_market_live_fresh(ch: &poe2_core::models::HudCraftCard) -> bool {
         ch.valuation_source == "LiveSurface"
             && ch.live_comps_count > 0
             && ch
                 .surface_age_secs
-                .is_none_or(|age| age <= HUD_SURFACE_STALE_SECS)
+                .is_some_and(|age| age <= HUD_SURFACE_STALE_SECS)
     }
 
     /// Format an honest, compact market confidence badge `(label, hex_color)` for the HUD header.
     /// NEVER says `5c` for comparables (avoids confusion with 5 Chaos) and NEVER renders green on
-    /// stale (`>6h`) or estimate-only (`GbdtFallback` / 0 live comps) valuations.
+    /// stale (`>6h`), missing-age, or estimate-only (`GbdtFallback` / 0 live comps) valuations.
     pub fn format_hud_market_badge(ch: &poe2_core::models::HudCraftCard) -> (String, &'static str) {
         if ch.valuation_source == "LiveSurface" {
-            if let Some(age) = ch.surface_age_secs
-                && age > HUD_SURFACE_STALE_SECS
-            {
+            let Some(age) = ch.surface_age_secs else {
+                return ("Est. only".to_string(), "#f0b94a");
+            };
+            if age > HUD_SURFACE_STALE_SECS {
                 let hrs = (age as f64 / 3600.0).round().max(6.0) as u64;
                 return (format!("{hrs}h old"), "#ff7b7b");
             }
@@ -4054,9 +4218,181 @@ pub mod win {
         None
     }
 
+    /// Split long 2-Omen or Catalysing pedestal badges cleanly across at most 2 compact lines
+    /// so the second Omen or Catalyst name (`20× NEURAL`, `SINISTRAL ERASURE`, etc.) is never truncated.
+    pub fn split_hud_omen_badge_lines(
+        badge: &str,
+        max_chars_per_line: usize,
+    ) -> (String, Option<String>) {
+        let trimmed = sanitize_hud_single_line(badge);
+        if trimmed.chars().count() <= max_chars_per_line {
+            return (trimmed, None);
+        }
+        // Prefer splitting a 2-omen badge on the second `" + "` (keeping the leading `"+ "`).
+        if let Some(rest) = trimmed.strip_prefix("+ ")
+            && let Some((first, second)) = rest.split_once(" + ")
+        {
+            return (format!("+ {}", first.trim()), Some(format!("+ {}", second.trim())));
+        }
+        // Otherwise split a long single Catalysing badge on `" · "` (`+ CATALYSING` / `20× CHAYULA'S`).
+        if let Some((first, second)) = trimmed.split_once(" · ") {
+            return (first.trim().to_string(), Some(second.trim().to_string()));
+        }
+        split_unveil_mod_two_lines(&trimmed, max_chars_per_line)
+    }
+
+    /// Estimate wrapped line count (`1..=3`) and exact height budget `(act_h, use_small_font)`
+    /// for the HUD action title so 2–3 line uppercase titles like `"CHAYULA'S CATALYSING PERF EXALT"`
+    /// never clip top or bottom.
+    pub fn compute_hud_action_height(act_txt: &str, left_w: f32, s: f32) -> (f32, bool) {
+        let trimmed = act_txt.trim();
+        let char_count = trimmed.chars().count();
+        let avail_unscaled = ((left_w / s.max(0.01)) - 16.0).max(120.0);
+        // 15px uppercase bold serif fits ~18 chars in 208px; 11.8px bold serif fits ~19 chars/line.
+        let max_large_chars = ((avail_unscaled / 11.4).floor() as usize).max(14);
+        if char_count <= max_large_chars {
+            return (22.0 * s, false);
+        }
+        let max_sm_chars_per_line = ((avail_unscaled / 10.6).floor() as usize).max(14);
+        let mut lines = 1usize;
+        let mut cur = 0usize;
+        for word in trimmed.split_whitespace() {
+            let wlen = word.chars().count();
+            if cur == 0 {
+                cur = wlen;
+            } else if cur + 1 + wlen <= max_sm_chars_per_line {
+                cur += 1 + wlen;
+            } else {
+                lines += 1;
+                cur = wlen;
+            }
+        }
+        let h = match lines {
+            0 | 1 => 24.0 * s,
+            2 => 36.0 * s,
+            _ => 50.0 * s,
+        };
+        (h, true)
+    }
+
+    /// Resolved non-overlapping footer geometry for `#2` runner-up chip and `⚠ warning_short`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct HudFooterLayout {
+        pub footer_height: f32,
+        pub chips_rect: Option<HudRect>,
+        pub warn_rect: Option<HudRect>,
+        pub stacked: bool,
+    }
+
+    /// Compute guaranteed non-overlapping footer geometry for wide (`528*s`) and narrow
+    /// single-column (`260*s`) cards. Wide cards place `#2` and `⚠` side-by-side with an explicit
+    /// horizontal gap (`chips.right <= warn.left`); narrow cards stack `⚠` cleanly onto its own
+    /// compact second row (`chips.bottom <= warn.top`).
+    pub fn compute_hud_footer_layout(
+        rect_left: f32,
+        card_w: f32,
+        f_top: f32,
+        has_runner: bool,
+        has_warn: bool,
+        s: f32,
+    ) -> HudFooterLayout {
+        if !has_runner && !has_warn {
+            return HudFooterLayout {
+                footer_height: 0.0,
+                chips_rect: None,
+                warn_rect: None,
+                stacked: false,
+            };
+        }
+        let pad = 10.0 * s;
+        let inner_left = rect_left + pad;
+        let inner_right = rect_left + card_w - pad;
+        match (has_runner, has_warn) {
+            (true, false) => {
+                let h = 32.0 * s;
+                HudFooterLayout {
+                    footer_height: h,
+                    chips_rect: Some(HudRect {
+                        left: inner_left,
+                        top: f_top + 4.0 * s,
+                        right: inner_right,
+                        bottom: f_top + h - 4.0 * s,
+                    }),
+                    warn_rect: None,
+                    stacked: false,
+                }
+            }
+            (false, true) => {
+                let h = 32.0 * s;
+                HudFooterLayout {
+                    footer_height: h,
+                    chips_rect: None,
+                    warn_rect: Some(HudRect {
+                        left: inner_left,
+                        top: f_top + 3.0 * s,
+                        right: inner_right,
+                        bottom: f_top + h - 3.0 * s,
+                    }),
+                    stacked: false,
+                }
+            }
+            (true, true) => {
+                // Wide 2-column cards (>= 380*s) place #2 chip and warning side-by-side with a hard gap.
+                // Narrow single-column cards (< 380*s) stack warning onto its own clean second row.
+                let warn_w = 174.0 * s;
+                let gap = 8.0 * s;
+                let min_chip_w = 136.0 * s;
+                if card_w >= 2.0 * pad + min_chip_w + gap + warn_w {
+                    let h = 32.0 * s;
+                    let warn_left = inner_right - warn_w;
+                    let chips_right = (warn_left - gap).max(inner_left);
+                    HudFooterLayout {
+                        footer_height: h,
+                        chips_rect: Some(HudRect {
+                            left: inner_left,
+                            top: f_top + 4.0 * s,
+                            right: chips_right,
+                            bottom: f_top + h - 4.0 * s,
+                        }),
+                        warn_rect: Some(HudRect {
+                            left: warn_left,
+                            top: f_top + 2.0 * s,
+                            right: inner_right,
+                            bottom: f_top + h - 2.0 * s,
+                        }),
+                        stacked: false,
+                    }
+                } else {
+                    let row1_top = f_top + 4.0 * s;
+                    let row1_bot = f_top + 28.0 * s;
+                    let row2_top = f_top + 30.0 * s;
+                    let row2_bot = f_top + 50.0 * s;
+                    let h = 54.0 * s;
+                    HudFooterLayout {
+                        footer_height: h,
+                        chips_rect: Some(HudRect {
+                            left: inner_left,
+                            top: row1_top,
+                            right: inner_right,
+                            bottom: row1_bot,
+                        }),
+                        warn_rect: Some(HudRect {
+                            left: inner_left,
+                            top: row2_top,
+                            right: inner_right,
+                            bottom: row2_bot,
+                        }),
+                        stacked: true,
+                    }
+                }
+            }
+            (false, false) => unreachable!(),
+        }
+    }
+
     /// Compute the left-column hero pedestal geometry for 0, 1, or 2 stacked Omens paired with
     /// a primary currency/bone/essence icon:
-    /// - `0` Omens: single `64px` socket (`50px` icon) centered.
+    /// - `0` Omens: single `64px` socket (`50px` icon) centered (plus optional `NO OMEN NEEDED` pill).
     /// - `1` Omen: side-by-side dual pedestal — `54px` Omen socket (`42px` icon, `>= 34px`) + `+`
     ///   + `60px` primary socket (`48px` icon), plus optional `+ OMEN` pill underneath.
     /// - `2` Omens: side-by-side triple pedestal — two `46px` Omen sockets (`36px` icons, `>= 30px`)
@@ -4067,6 +4403,26 @@ pub mod win {
         top_y: f32,
         omen_count: usize,
         has_omen_badge: bool,
+        s: f32,
+    ) -> HudPedestalLayout {
+        compute_hud_pedestal_layout_with_badge_lines(
+            col_left,
+            col_w,
+            top_y,
+            omen_count,
+            if has_omen_badge && omen_count > 0 { 1 } else { 0 },
+            s,
+        )
+    }
+
+    /// Extended pedestal layout supporting both single-line (`17px*s`) and two-line (`29px*s`)
+    /// pedestal badges as well as `0`-omen `"NO OMEN NEEDED"` callout pills.
+    pub fn compute_hud_pedestal_layout_with_badge_lines(
+        col_left: f32,
+        col_w: f32,
+        top_y: f32,
+        omen_count: usize,
+        badge_lines: usize,
         s: f32,
     ) -> HudPedestalLayout {
         let clamped_omens = omen_count.min(2);
@@ -4172,8 +4528,8 @@ pub mod win {
             }
         };
 
-        let (omen_badge_rect, total_height) = if clamped_omens > 0 && has_omen_badge {
-            let badge_h = 17.0 * s;
+        let (omen_badge_rect, total_height) = if badge_lines > 0 {
+            let badge_h = if badge_lines >= 2 { 29.0 * s } else { 17.0 * s };
             let badge_top = top_y + row_h + 4.0 * s;
             (
                 Some(HudRect {
@@ -4196,6 +4552,177 @@ pub mod win {
             primary_icon,
             omen_badge_rect,
             total_height,
+        }
+    }
+
+    /// Formatted 4th `⟳ Echoes Reroll` comparison row for the Direct2D Unveil HUD card.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UnveilRerollRowDisplay {
+        pub left_label: String,
+        pub right_value: String,
+        pub highlight_amber: bool,
+    }
+
+    /// Returns `true` iff the dedicated `⟳ Echoes Reroll` row should be shown on the Unveil HUD.
+    pub fn should_show_unveil_reroll_row(unveil: &poe2_core::models::HudUnveilCard) -> bool {
+        unveil.reroll_ev_div.is_finite()
+            && unveil.reroll_ev_div > 0.0
+            && !unveil.modal_title.eq_ignore_ascii_case("REFORGING BENCH")
+    }
+
+    fn fmt_unveil_div_compact(val_d: f64) -> String {
+        let abs = val_d.abs();
+        if abs >= 10.0 {
+            format!("{abs:.1}d")
+        } else {
+            format!("{abs:.2}d")
+        }
+    }
+
+    /// Format the dedicated `⟳ Echoes Reroll (3 new options)` comparison row with `Avg <ev>` and
+    /// signed delta vs the best current unveil choice (`+Xd` when recommended, `-Xd` otherwise).
+    pub fn format_unveil_reroll_row(
+        unveil: &poe2_core::models::HudUnveilCard,
+    ) -> Option<UnveilRerollRowDisplay> {
+        if !should_show_unveil_reroll_row(unveil) {
+            return None;
+        }
+        let best_ev = unveil
+            .choices
+            .iter()
+            .find(|c| c.is_best)
+            .map(|c| c.ev_div)
+            .unwrap_or_else(|| {
+                unveil
+                    .choices
+                    .iter()
+                    .map(|c| c.ev_div)
+                    .fold(0.0_f64, f64::max)
+            });
+        let delta = unveil.reroll_ev_div - best_ev;
+        let sign = if unveil.recommend_reroll || delta > 1e-4 {
+            "+"
+        } else {
+            "-"
+        };
+        let avg_s = fmt_unveil_div_compact(unveil.reroll_ev_div);
+        let delta_s = format!("{sign}{}", fmt_unveil_div_compact(delta));
+        Some(UnveilRerollRowDisplay {
+            left_label: "Echoes Reroll (3 new options)".to_string(),
+            right_value: format!("Avg {avg_s} ({delta_s})"),
+            highlight_amber: unveil.recommend_reroll,
+        })
+    }
+
+    /// Keep the top Unveil verdict banner concise so it never clips horizontally, especially when
+    /// the dedicated `⟳ Echoes Reroll` row below already displays the exact reroll EV.
+    pub fn format_unveil_verdict_banner_concise(
+        unveil: &poe2_core::models::HudUnveilCard,
+        has_reroll_row: bool,
+    ) -> String {
+        let cleaned = sanitize_hud_single_line(&unveil.verdict_banner);
+        if !has_reroll_row {
+            return cleaned;
+        }
+        if let Some((lhs, _)) = cleaned.split_once(" — Beats Reroll") {
+            return format!("{} · Beats Reroll", lhs.trim());
+        }
+        if let Some((lhs, rhs)) = cleaned.split_once(" — Best here ") {
+            return format!("{} · Best {}", lhs.trim(), rhs.trim());
+        }
+        cleaned
+    }
+
+    /// Compute the client-space Direct2D rectangle of the Unveil Advisor HUD card (shared between
+    /// Direct2D rendering and `hud_worker` click-outside exemption).
+    pub fn compute_unveil_card_rect(
+        unveil: &poe2_core::models::HudUnveilCard,
+        screen_w: f32,
+        screen_h: f32,
+        s: f32,
+    ) -> HudRect {
+        let n = unveil.choices.len().clamp(1, 3);
+        let card_w = 516.0 * s;
+        let hdr_h = 40.0 * s;
+        let has_banner = !unveil.verdict_banner.is_empty();
+        let banner_h = if has_banner { 32.0 * s } else { 0.0 };
+        let row_h = 46.0 * s;
+        let reroll_extra = if should_show_unveil_reroll_row(unveil) {
+            36.0 * s + 8.0 * s
+        } else {
+            0.0
+        };
+        let pad = 10.0 * s;
+        let card_h = hdr_h
+            + (if has_banner { banner_h + 8.0 * s } else { 0.0 })
+            + (n as f32) * (row_h + 6.0 * s)
+            + reroll_extra
+            + pad * 1.4;
+
+        let right_of_modal = unveil
+            .modal_right_x
+            .map(|rx| (rx as f32) + 18.0 * s)
+            .unwrap_or_else(|| screen_w * 0.5 + 360.0 * s);
+        let desired_top = if let Some(&first_choice_y) = unveil.choice_y_centers.first() {
+            let rows_offset = hdr_h + (if has_banner { banner_h + 14.0 * s } else { 7.0 * s });
+            ((first_choice_y as f32) - rows_offset - row_h * 0.5).max(32.0 * s)
+        } else {
+            (screen_h * 0.36).max(48.0 * s)
+        };
+        let clamped_top = desired_top.min((screen_h - card_h - 16.0 * s).max(20.0 * s));
+        let (left, top) = if right_of_modal + card_w + 16.0 * s <= screen_w {
+            (right_of_modal.max(16.0 * s), clamped_top)
+        } else {
+            ((screen_w - card_w) * 0.5, 24.0 * s)
+        };
+
+        HudRect {
+            left,
+            top,
+            right: left + card_w,
+            bottom: top + card_h,
+        }
+    }
+
+    /// Format unveiled mod text into at most 2 clean lines:
+    /// - 2+ explicit lines: line 1 stays intact, lines 2+ are joined with `" · "` and ellipsized
+    ///   cleanly instead of silently dropping line 3+.
+    /// - Long single line (`> max_first_line` chars): wrapped at a clean word boundary into 2 lines.
+    pub fn format_unveil_mod_lines(
+        mod_text: &str,
+        max_first_line: usize,
+    ) -> (String, Option<String>) {
+        let explicit_lines: Vec<&str> = mod_text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if explicit_lines.is_empty() {
+            return (String::new(), None);
+        }
+        let ellipsize = |s: String, max_chars: usize| -> String {
+            if s.chars().count() <= max_chars {
+                s
+            } else {
+                let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+                while out.ends_with(' ') || out.ends_with('·') {
+                    out.pop();
+                }
+                out.push('…');
+                out
+            }
+        };
+        if explicit_lines.len() >= 2 {
+            let l1 = explicit_lines[0].to_string();
+            let rest = explicit_lines[1..].join(" · ");
+            return (l1, Some(ellipsize(rest, 44)));
+        }
+        let single = explicit_lines[0];
+        if single.chars().count() > max_first_line {
+            let (l1, l2) = split_unveil_mod_two_lines(single, max_first_line);
+            (l1, l2.map(|s| ellipsize(s, 44)))
+        } else {
+            (single.to_string(), None)
         }
     }
 
@@ -4322,6 +4849,14 @@ pub mod win {
             assert!(!lbl.contains("5c"));
             assert_ne!(col, "#34d399");
             assert!(!is_hud_market_live_fresh(&stale));
+
+            // Missing surface_age_secs -> NEVER claims fresh live data!
+            let mut missing_age = fresh.clone();
+            missing_age.surface_age_secs = None;
+            let (lbl, col) = format_hud_market_badge(&missing_age);
+            assert_eq!(lbl, "Est. only");
+            assert_ne!(col, "#34d399");
+            assert!(!is_hud_market_live_fresh(&missing_age));
 
             // GBDT fallback -> AMBER `Est. only` (never green)
             let mut gbdt = base;
@@ -4572,6 +5107,183 @@ pub mod win {
             let (s1, s2) = split_unveil_mod_two_lines("+131 to maximum Life", 34);
             assert_eq!(s1, "+131 to maximum Life");
             assert!(s2.is_none());
+
+            // 3+ explicit lines must NOT silently drop line 3+ (join/ellipsize cleanly into line 2)
+            let (m1, m2) = format_unveil_mod_lines(
+                "+45 to maximum Energy Shield\n+24% to Chaos Resistance\n+18% to Fire Resistance",
+                34,
+            );
+            assert_eq!(m1, "+45 to maximum Energy Shield");
+            let line2 = m2.expect("line 2 present");
+            assert!(line2.contains("Chaos Resistance"), "line2={line2}");
+            assert!(
+                line2.contains("Fire") || line2.ends_with('…'),
+                "line 3 must be joined or ellipsized, never silently dropped: {line2}"
+            );
+            assert!(line2.chars().count() <= 44, "line2 too long: {line2}");
+        }
+
+        #[test]
+        fn unveil_reroll_row_and_card_height_behaves_correctly() {
+            let mk_choice = |idx: usize, is_best: bool, ev: f64| poe2_core::models::HudUnveilChoice {
+                box_index: idx,
+                rank: if is_best { 1 } else { 2 },
+                is_best,
+                tier_label: "T1".into(),
+                mod_side: "P".into(),
+                mod_text: "Adds 26 to 44 Fire damage to Attacks".into(),
+                list_price: format!("{ev:.2}d"),
+                sell_div: ev,
+                mdp_ev_div: ev,
+                delta_label: "+0.50d".into(),
+                ev_div: ev,
+            };
+            let well_reroll = poe2_core::models::HudUnveilCard {
+                modal_title: "WELL OF SOULS".into(),
+                item_name: "Dread Grip".into(),
+                base_type: "Sirenscale Gloves".into(),
+                slot_key: "Gloves (INT)".into(),
+                ilvl: 82,
+                reroll_ev_div: 14.2,
+                recommend_reroll: true,
+                verdict_banner: "REROLL w/ ECHOES (Avg 14.2d) — Best here #1 only 1.8d!".into(),
+                choices: vec![
+                    mk_choice(1, true, 1.8),
+                    mk_choice(2, false, 0.9),
+                    mk_choice(3, false, 0.5),
+                ],
+                elapsed_ms: 12,
+                modal_right_x: Some(1300),
+                choice_y_centers: vec![500, 610, 720],
+            };
+            let row = format_unveil_reroll_row(&well_reroll).expect("reroll row shown");
+            assert_eq!(row.left_label, "Echoes Reroll (3 new options)");
+            assert_eq!(row.right_value, "Avg 14.2d (+12.4d)");
+            assert!(row.highlight_amber);
+            let concise = format_unveil_verdict_banner_concise(&well_reroll, true);
+            assert!(
+                concise.len() < well_reroll.verdict_banner.len(),
+                "concise banner should tighten verbose text: {concise}"
+            );
+
+            // Keep best -> muted reroll row with negative delta
+            let mut well_keep = well_reroll.clone();
+            well_keep.reroll_ev_div = 0.40;
+            well_keep.recommend_reroll = false;
+            well_keep.verdict_banner =
+                "PICK #1 · T1 Fire Dmg (1.80d) — Beats Reroll (~0.40d)".into();
+            let row_keep = format_unveil_reroll_row(&well_keep).expect("reroll row shown when keep");
+            assert_eq!(row_keep.right_value, "Avg 0.40d (-1.40d)");
+            assert!(!row_keep.highlight_amber);
+            assert_eq!(
+                format_unveil_verdict_banner_concise(&well_keep, true),
+                "PICK #1 · T1 Fire Dmg (1.80d) · Beats Reroll"
+            );
+
+            // Reforging Bench -> NO reroll row & shorter card height
+            let mut forgemark = well_reroll.clone();
+            forgemark.modal_title = "REFORGING BENCH".into();
+            assert!(format_unveil_reroll_row(&forgemark).is_none());
+            let rect_well = compute_unveil_card_rect(&well_reroll, 2560.0, 1440.0, 1.0);
+            let rect_fm = compute_unveil_card_rect(&forgemark, 2560.0, 1440.0, 1.0);
+            assert!(
+                rect_well.height() > rect_fm.height() + 30.0,
+                "reroll row must increase card height: well={} fm={}",
+                rect_well.height(),
+                rect_fm.height()
+            );
+        }
+
+        #[test]
+        fn hud_footer_layout_never_overlaps_on_narrow_or_wide_cards() {
+            let rects_overlap = |a: HudRect, b: HudRect| -> bool {
+                a.left < b.right - 1e-3
+                    && a.right > b.left + 1e-3
+                    && a.top < b.bottom - 1e-3
+                    && a.bottom > b.top + 1e-3
+            };
+            for s in [0.75f32, 1.0, 1.5] {
+                // Wide 2-column card (528*s): side-by-side with explicit gap chips_right <= warn_left
+                let wide = compute_hud_footer_layout(100.0, 528.0 * s, 300.0, true, true, s);
+                let chips = wide.chips_rect.expect("wide chips");
+                let warn = wide.warn_rect.expect("wide warn");
+                assert!(!wide.stacked);
+                assert!(
+                    chips.right <= warn.left + 1e-3,
+                    "wide footer overlap: chips.right={} warn.left={}",
+                    chips.right,
+                    warn.left
+                );
+                assert!(!rects_overlap(chips, warn));
+
+                // Narrow single-column card (260*s): stacked cleanly onto 2 rows, zero overlap!
+                let narrow = compute_hud_footer_layout(100.0, 260.0 * s, 300.0, true, true, s);
+                let n_chips = narrow.chips_rect.expect("narrow chips");
+                let n_warn = narrow.warn_rect.expect("narrow warn");
+                assert!(narrow.stacked);
+                assert!(
+                    n_chips.bottom <= n_warn.top + 1e-3,
+                    "narrow footer overlap: chips.bottom={} warn.top={}",
+                    n_chips.bottom,
+                    n_warn.top
+                );
+                assert!(!rects_overlap(n_chips, n_warn));
+                assert!(n_chips.left >= 100.0 + 10.0 * s - 1e-3);
+                assert!(n_chips.right <= 100.0 + 260.0 * s - 10.0 * s + 1e-3);
+                assert!(n_warn.left >= 100.0 + 10.0 * s - 1e-3);
+                assert!(n_warn.right <= 100.0 + 260.0 * s - 10.0 * s + 1e-3);
+            }
+        }
+
+        #[test]
+        fn hud_no_omen_pill_and_multiline_badges_and_long_action_height() {
+            // 1. 0-omen [NO Omen] move renders NO OMEN NEEDED pill in pedestal slot and suppresses duplicate subline
+            let no_omen_card: poe2_core::models::HudCraftCard = serde_json::from_value(serde_json::json!({
+                "item_name": "Horror Boots",
+                "base_type": "Sekhema Sandals",
+                "slot_key": "Boots (INT)",
+                "p_filled": 3, "p_max": 3, "s_filled": 3, "s_max": 3,
+                "comp_confidence": "HIGH", "local_k_comps": 10,
+                "move_name": "Essence of Horror",
+                "move_subline": "NO OMEN NEEDED",
+                "net_str": "+8.0d", "net_is_div": true, "net_positive": true,
+                "ev_str": "18.0d", "ev_is_div": true, "cost_str": "0.4d", "cost_is_div": true,
+                "list_price": "10d", "list_is_div": true, "is_stop": false, "vendor_for_gold": false
+            }))
+            .unwrap();
+            assert_eq!(resolve_hud_no_omen_pill(&no_omen_card, &[]), Some("NO OMEN NEEDED"));
+            let (sub, _) = resolve_hud_craft_subline(&no_omen_card, false, false, true);
+            assert_eq!(sub, None, "must not duplicate NO OMEN NEEDED in subline when in pedestal pill");
+            let ped = compute_hud_pedestal_layout_with_badge_lines(100.0, 224.0, 60.0, 0, 1, 1.0);
+            assert!(ped.omen_badge_rect.is_some(), "0-omen pedestal must allocate badge rect for NO OMEN NEEDED");
+
+            // 2. Catalysing Exalt on 2P/3S with NO side omen surfaces NO SIDE OMEN NEEDED in subline
+            let mut cat_card = no_omen_card.clone();
+            cat_card.p_filled = 2;
+            cat_card.s_filled = 3;
+            cat_card.omen_icon_names = vec!["Omen of Catalysing Exaltation".into()];
+            cat_card.move_name = "Flesh Catalysing Exalt".into();
+            cat_card.move_subline = Some("Apply 20× Flesh Catalyst -> Omen + Exalt".into());
+            let (cat_sub, _) = resolve_hud_craft_subline(&cat_card, false, false, true);
+            assert_eq!(cat_sub.as_deref(), Some("NO SIDE OMEN NEEDED"));
+
+            // 3. Long 2-omen Catalysing badge splits cleanly across 2 lines without truncating Catalyst name
+            let (b1, b2) = split_hud_omen_badge_lines(
+                "+ SINISTRAL EXALT + CATALYSING · 20× NEURAL",
+                26,
+            );
+            assert_eq!(b1, "+ SINISTRAL EXALT");
+            assert_eq!(b2.as_deref(), Some("+ CATALYSING · 20× NEURAL"));
+            let ped2 = compute_hud_pedestal_layout_with_badge_lines(100.0, 224.0, 60.0, 2, 2, 1.0);
+            assert!(ped2.omen_badge_rect.unwrap().height() >= 28.0);
+
+            // 4. Long uppercase action name gets >= 36px height budget so 2-3 lines never clip
+            let (short_h, short_sm) = compute_hud_action_height("EXALT", 224.0, 1.0);
+            assert!(!short_sm && short_h >= 20.0);
+            let (long_h, long_sm) =
+                compute_hud_action_height("CHAYULA'S CATALYSING PERF EXALT", 224.0, 1.0);
+            assert!(long_sm);
+            assert!(long_h >= 36.0, "long action height must accommodate wrapped lines: {long_h}");
         }
 
         #[test]

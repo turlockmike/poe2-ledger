@@ -251,3 +251,55 @@ fn reads_narrow_descender_five_in_70px_currency_slots() {
         );
     }
 }
+
+#[test]
+fn decodes_leading_digits_even_when_trailing_specular_art_exceeds_six_components() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    // 92px cell with real leading digits "42" followed by 6 trailing specular non-digit
+    // art blobs at the exact same capline/baseline so `run.len() == 8 > 6`.
+    let mut cell = ImageBgr::new(92, 92, [14, 14, 20]);
+    paint_digit_into(&mut cell, '4', 6, 6, 10, 18, [242, 242, 242]);
+    paint_digit_into(&mut cell, '2', 18, 6, 10, 18, [242, 242, 242]);
+
+    // Paint 6 tight non-digit checker/sliver blobs to the right within `max_gap` (7px)
+    // and matching capline/baseline (`y = 6..24`).
+    for idx in 0..6 {
+        let bx = 31 + idx * 7;
+        for y in 6..24 {
+            for dx in 0..4 {
+                if bx + dx < 76 && ((bx + dx + y) % 2 == 0 || y == 6 || y == 23) {
+                    cell.set(bx + dx, y, [242, 242, 242]);
+                }
+            }
+        }
+    }
+
+    let got = reader.read_slot(&cell, Rect::new(0, 0, 92, 92));
+    assert_eq!(
+        got,
+        Some(42),
+        "trailing specular artwork pushing run.len() > 6 must not discard valid leading digits 42, got {got:?}"
+    );
+}
+
+#[test]
+fn rejects_implausible_seven_consecutive_valid_digits() {
+    let reader = StackDigitReader::load(repo_data_dir().join("ui").join("stack-digits"))
+        .expect("load stack-digit templates");
+
+    // 7 consecutive real '1' digits in a wider synthetic region (>6 digits is impossible in PoE2)
+    let mut region = ImageBgr::new(110, 40, [14, 14, 20]);
+    let mut cur_x = 4usize;
+    for _ in 0..7 {
+        paint_digit_into(&mut region, '1', cur_x, 4, 8, 19, [242, 242, 242]);
+        cur_x += 10;
+    }
+
+    let got = reader.read_region(&region, 1.0);
+    assert_eq!(
+        got, None,
+        "implausible 7-digit consecutive run must be rejected, got {got:?}"
+    );
+}

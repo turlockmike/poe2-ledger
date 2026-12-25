@@ -25,16 +25,29 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
         RemoveSelector::LowestIlvl(side_f) => {
             // Unrevealed Forgemark/Bloodmark veils (`FLG_FM_VEILED`) are NOT fractured yet and do NOT
             // shield or shift `Omen of Whittling` targeting.
+            // If an unfractured candidate has `mod_ilvl == 0`:
+            // - With `FLG_CRAFTED`, treat its effective ilvl as `1` (Essence/Crafted Whittle-magnet).
+            // - Without `FLG_CRAFTED`, its true ilvl is unknown — bail conservatively (`cnt = 0, lo_i = 0`)
+            //   so Whittling never claims deterministic targeting by silently skipping an unmapped mod.
             let skip_mask = FLG_FRAC | FLG_VEILED;
             let mut lo_i = 255u8;
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & skip_mask) == 0
-                    && side_f.matches(mod_side(m))
-                    && mod_ilvl(m) > 0
-                    && mod_ilvl(m) < lo_i
-                {
-                    lo_i = mod_ilvl(m);
+                if (mod_flags(m) & skip_mask) != 0 || !side_f.matches(mod_side(m)) {
+                    continue;
+                }
+                let raw_il = mod_ilvl(m);
+                let eff_il = if raw_il == 0 {
+                    if (mod_flags(m) & FLG_CRAFTED) != 0 {
+                        1u8
+                    } else {
+                        return (idxs, 0, 0);
+                    }
+                } else {
+                    raw_il
+                };
+                if eff_il < lo_i {
+                    lo_i = eff_il;
                 }
             }
             if lo_i == 255 {
@@ -42,10 +55,12 @@ pub fn select_remove_indices(st: &CraftState, sel: RemoveSelector) -> ([usize; 6
             }
             for i in 0..(st.len as usize) {
                 let m = st.mods[i];
-                if (mod_flags(m) & skip_mask) == 0
-                    && side_f.matches(mod_side(m))
-                    && mod_ilvl(m) == lo_i
-                {
+                if (mod_flags(m) & skip_mask) != 0 || !side_f.matches(mod_side(m)) {
+                    continue;
+                }
+                let raw_il = mod_ilvl(m);
+                let eff_il = if raw_il == 0 { 1u8 } else { raw_il };
+                if eff_il == lo_i {
                     idxs[cnt] = i;
                     cnt += 1;
                 }

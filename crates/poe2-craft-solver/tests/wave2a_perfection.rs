@@ -962,9 +962,18 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         "3× T3 Res Boots must fall back to allow Bloodvial of Eldra"
     );
 
-    // Omen of Light emitted when veiled mod exists; Fracturing Orb uses fracturable_cnt
+    // Strict dominance: Omen of Light MUST NOT be emitted while an unrevealed veiled Desecrated
+    // mod is present (unveiling at the Well of Souls is free 0c first); once revealed (FLG_DESEC
+    // without FLG_VEILED), Omen of Light IS legal!
     legal_actions_with_pools(&st_veiled, &helm_meta, &pr, Some(&helm_pools), &mut acts);
-    assert!(acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT), "Omen of Light must be legal on veiled item");
+    assert!(
+        !acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "Omen of Light must NOT be emitted on unrevealed veiled item (unveil is free 0c first)"
+    );
+    assert!(
+        acts.iter().any(|a| a.kind == poe2_craft_solver::solver::ACT_UNVEIL_NO_ECHO),
+        "Unveil (No Echo) must be legal on veiled item"
+    );
 
     let frac_st = CraftState::from_slice(&[
         pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
@@ -976,6 +985,10 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
     let eng = CraftSolverEngine::from_parts(None, pdb, pr.clone());
     let _ = eng.prices();
     legal_actions_with_pools(&frac_st, &helm_meta, &pr, Some(&helm_pools), &mut acts);
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
+        "Omen of Light must remain legal on a revealed Desecrated modifier"
+    );
     let frac_act = acts.iter().find(|a| a.kind == ACT_FRACTURE).expect("4 fracturable mods allow Fracture");
     let frac_lbl = action_label_with_pools(&frac_st, frac_act, &helm_meta, &pr, Some(&helm_pools));
     assert!(frac_lbl.contains("Fracturing Orb"));

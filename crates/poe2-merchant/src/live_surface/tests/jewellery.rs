@@ -3341,4 +3341,216 @@ fn empyrean_grip_and_apocalypse_whorl_q40_q60_catalyst_no_crash_and_breach_amana
     );
 }
 
+#[test]
+fn p1_7_p1_9_p1_13_p1_15_jewellery_amulet_dual_attr_all_skills_and_thin_stratum_regressions() {
+    // 1. P1 #7 — Pure-Minion Amulet MUST NOT double-subtract cast_speed & crit_score!
+    let minion_amu_json = serde_json::json!({
+        "id": "amu_min_nodbl",
+        "item": {
+            "name": "Brood Locket",
+            "baseType": "Solar Amulet",
+            "ilvl": 82,
+            "corrupted": false,
+            "implicitMods": ["+15 to Spirit"],
+            "explicitMods": [
+                "+3 to Level of all Minion Skills",
+                "50% increased maximum Energy Shield",
+                "+40% to Fire Resistance",
+                "20% increased Cast Speed",
+                "40% increased Critical Hit Chance"
+            ]
+        },
+        "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 18.0, "currency": "divine" } }
+    });
+    let parsed_min = parse_trade2_surface_entry(&minion_amu_json, 25.0, 250.0, "a_minion3_spirit")
+        .expect("parse pure-minion amulet");
+    // 50 * 1.45 + 40 = 112.5 (cast_speed & crit_score already zeroed in parse.rs!)
+    assert!(
+        (parsed_min.eff_res_score - 112.5).abs() < 0.2,
+        "parse.rs should score 112.5, got {}",
+        parsed_min.eff_res_score
+    );
+    let val_min = LiveSurfaceValuator::from_listings("Amulet", vec![parsed_min.clone()]);
+    let comps = val_min.matching_comps(
+        &CraftState::from_slice(&[pack_mod(1, FAM_MINION, 1, 75, 3, 0)]),
+        &ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 82,
+            ..ItemMeta::default()
+        },
+        1,
+    );
+    assert_eq!(comps.len(), 1);
+    assert!(
+        (comps[0].eff_res_score - 112.5).abs() < 0.2,
+        "listing_eff_score_for_slot must NOT double-subtract cast_speed/crit_score (expected 112.5, got {})",
+        comps[0].eff_res_score
+    );
+
+    // 2. P1 #13 — Dual-attribute lines (explicit AND implicit) must credit BOTH attributes!
+    let dual_attr_json = serde_json::json!({
+        "id": "amu_dual_attr",
+        "item": {
+            "name": "Agate Charm",
+            "baseType": "Agate Amulet",
+            "ilvl": 82,
+            "corrupted": false,
+            "implicitMods": ["+20 to Strength and Intelligence"],
+            "explicitMods": [
+                "+18 to Strength and Dexterity",
+                "+22 to Dexterity and Intelligence"
+            ]
+        },
+        "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 2.0, "currency": "divine" } }
+    });
+    let parsed_da = parse_trade2_surface_entry(&dual_attr_json, 25.0, 250.0, "a_spirit45")
+        .expect("parse dual-attribute amulet");
+    assert_eq!(parsed_da.str_attr, 38.0, "20 (imp) + 18 (exp) = 38 STR");
+    assert_eq!(parsed_da.dex_attr, 40.0, "18 (exp) + 22 (exp) = 40 DEX");
+    // Combined attr score in int_attr: imp(20+20) + exp1(18+18) + exp2(22+22) = 120
+    assert_eq!(parsed_da.int_attr, 120.0, "all 6 halves of dual-attr mods must credit int_attr");
+
+    // 3. P1 #9 — `+3 to Level of all Skills` Amulet must extract `all_skills`, populate f15,
+    //    stratify separately from `+0 Skill`, and evaluate against `+3` skill strata (NOT +0 junk)!
+    let mut amu_listings = Vec::new();
+    for i in 0..4 {
+        amu_listings.push(SurfaceListing {
+            id: format!("junk0_{i}"),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            spirit: 40.0 + (i as f64) * 2.0,
+            proj_es: 40.0 + (i as f64) * 2.0,
+            ele_res: 40.0,
+            eff_res_score: 40.0,
+            price_div: 0.5,
+            source_query: "a_spirit45".into(),
+            ..Default::default()
+        });
+        amu_listings.push(SurfaceListing {
+            id: format!("sp3_{i}"),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            spell_skills: 3,
+            spirit: 40.0 + (i as f64) * 2.0,
+            proj_es: 40.0 + (i as f64) * 2.0,
+            ele_res: 40.0,
+            eff_res_score: 40.0,
+            price_div: 25.0 + (i as f64) * 2.0,
+            source_query: "a_spell3_spirit".into(),
+            ..Default::default()
+        });
+    }
+    let val_amu = LiveSurfaceValuator::from_listings("Amulet", amu_listings);
+    let all_sk_tok = pack_mod(1, FAM_DEAD_S, 1, 82, 3, 0);
+    let mut meta_all_sk = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    meta_all_sk.root_mod_fam_hashes[0] = (all_sk_tok, fnv1a_lower_hash("IncreaseSocketedGemLevel"));
+    let st_all_sk = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 44, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        all_sk_tok,
+    ]);
+    let (_, all_sk_fair) = val_amu
+        .eval_state_checked(&st_all_sk, &meta_all_sk)
+        .expect("+3 All Skills Amulet must evaluate against +3 skill strata");
+    assert!(
+        all_sk_fair >= 20.0,
+        "+3 All Skills Amulet must NOT fall into +0 Skill 0.5d junk stratum (got {all_sk_fair:.2}d)"
+    );
+
+    // 4. P1 #9 — `ele_dmg_inc` & `cooldown_recovery` extraction in `extract.rs`!
+    let ring_ele_tok = pack_mod(0, FAM_SPELL_DMG, 1, 75, 38, 0);
+    let mut meta_ring_ele = ItemMeta {
+        slot_id: SLOT_RING,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    meta_ring_ele.root_mod_fam_hashes[0] = (ring_ele_tok, fnv1a_lower_hash("ColdDamagePercentage"));
+    let st_ring_ele = CraftState::from_slice(&[ring_ele_tok]);
+    let stats_ring = LiveSurfaceValuator::extract_state_stats(&st_ring_ele, &meta_ring_ele);
+    assert_eq!(stats_ring.ele_dmg_inc, 38.0, "Ring ColdDamagePercentage must populate ele_dmg_inc");
+
+    let belt_cdr_tok = pack_mod(0, FAM_DEAD_P, 1, 75, 22, 0);
+    let mut meta_belt_cdr = ItemMeta {
+        slot_id: SLOT_BELT,
+        ilvl: 82,
+        ..ItemMeta::default()
+    };
+    meta_belt_cdr.root_mod_fam_hashes[0] = (belt_cdr_tok, fnv1a_lower_hash("CooldownRecovery"));
+    let stats_belt = LiveSurfaceValuator::extract_state_stats(
+        &CraftState::from_slice(&[belt_cdr_tok]),
+        &meta_belt_cdr,
+    );
+    assert_eq!(stats_belt.cooldown_recovery, 22.0, "Belt CDR must populate cooldown_recovery");
+
+    // 5. P1 #15b — 3-listing Amulet stratum: 1 overpriced outlier right on the query must NOT
+    //    monopolize 100% weight (`an == 1`)!
+    let thin_amu = vec![
+        SurfaceListing {
+            id: "a1".into(),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            minion_skills: 3,
+            spirit: 30.0,
+            proj_es: 30.0,
+            ele_res: 20.0,
+            eff_res_score: 20.0,
+            price_div: 6.0,
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        },
+        SurfaceListing {
+            id: "a2".into(),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            minion_skills: 3,
+            spirit: 32.0,
+            proj_es: 32.0,
+            ele_res: 22.0,
+            eff_res_score: 22.0,
+            price_div: 7.0,
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        },
+        SurfaceListing {
+            id: "a3_overpriced".into(),
+            base_type: "Solar Amulet".into(),
+            ilvl: 82,
+            minion_skills: 3,
+            spirit: 55.0,
+            proj_es: 55.0,
+            ele_res: 90.0,
+            eff_res_score: 90.0,
+            price_div: 180.0, // lone 180d listing right on the query!
+            source_query: "a_minion3_spirit".into(),
+            ..Default::default()
+        },
+    ];
+    let val_thin_amu = LiveSurfaceValuator::from_listings("Amulet", thin_amu);
+    let st_amu_q = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 1, 80, 55, 0),
+        pack_mod(1, FAM_MINION, 1, 75, 3, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 45, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 45, 0),
+    ]);
+    let (_, thin_amu_fair) = val_thin_amu
+        .eval_state_checked(
+            &st_amu_q,
+            &ItemMeta {
+                slot_id: SLOT_AMULET,
+                ilvl: 82,
+                ..ItemMeta::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        thin_amu_fair < 90.0,
+        "Single 180d listing in a 3-listing Amulet stratum must NOT monopolize 100% weight, got {thin_amu_fair:.2}d"
+    );
+}
+
+
 

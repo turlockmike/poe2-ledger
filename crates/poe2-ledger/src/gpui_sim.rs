@@ -33,15 +33,47 @@ use std::time::{Duration, Instant, SystemTime};
 const MTIME_POLL_COOLDOWN: Duration = Duration::from_secs(2);
 
 const CURATED_SLOTS: &[&str] = &[
+    // Boots (6)
     "Boots (INT)",
+    "Boots (DEX/INT)",
+    "Boots (STR/INT)",
+    "Boots (DEX)",
+    "Boots (STR)",
+    "Boots (STR/DEX)",
+    // Helmets (6)
     "Helmet (INT)",
+    "Helmet (DEX/INT)",
+    "Helmet (STR/INT)",
+    "Helmet (DEX)",
+    "Helmet (STR)",
+    "Helmet (STR/DEX)",
+    // Gloves (6)
     "Gloves (INT)",
+    "Gloves (DEX/INT)",
+    "Gloves (STR/INT)",
+    "Gloves (DEX)",
+    "Gloves (STR)",
+    "Gloves (STR/DEX)",
+    // Body Armour (7)
     "Body Armour (INT)",
+    "Body Armour (DEX/INT)",
+    "Body Armour (STR/INT)",
+    "Body Armour (DEX)",
+    "Body Armour (STR)",
+    "Body Armour (STR/DEX)",
+    "Body Armour (STR/DEX/INT)",
+    // Off-hands (6)
     "Focus",
+    "Quiver",
+    "Buckler",
+    "Tower Shield",
+    "Crest Shield",
+    "Targe",
+    // Jewellery (3)
     "Ring",
     "Amulet",
     "Belt",
-    "Quiver",
+    // Weapons (17)
     "Wand",
     "Sceptre",
     "Staff",
@@ -49,8 +81,20 @@ const CURATED_SLOTS: &[&str] = &[
     "Crossbow",
     "Quarterstaff",
     "Spear",
-    "Tower Shield",
+    "One-Hand Sword",
+    "Two-Hand Sword",
+    "One-Hand Mace",
+    "Two-Hand Mace",
+    "One-Hand Axe",
+    "Two-Hand Axe",
+    "Dagger",
+    "Claw",
+    "Flail",
+    "Talisman",
+    // Jewels (3)
     "Sapphire Jewel",
+    "Ruby Jewel",
+    "Emerald Jewel",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,12 +210,15 @@ impl Default for CraftSimUiState {
 }
 
 impl CraftSimUiState {
-    fn resolve_poe2db_path(state_dir: &Path, league: &str) -> PathBuf {
-        let candidates = [
+    fn resolve_poe2db_path(state_dir: &Path, data_dir: Option<&Path>, league: &str) -> PathBuf {
+        let mut candidates = vec![
             league_dir_under(state_dir, league).join("poe2db_1_0.json"),
             state_dir.join("poe2db_1_0.json"),
-            resolve_league_dir(league).join("poe2db_1_0.json"),
         ];
+        if let Some(dd) = data_dir {
+            candidates.push(dd.join("poe2db_1_0.json"));
+        }
+        candidates.push(resolve_league_dir(league).join("poe2db_1_0.json"));
         for p in &candidates {
             if p.is_file() {
                 return p.clone();
@@ -181,7 +228,13 @@ impl CraftSimUiState {
     }
 
     /// Lazy mtime-cached loader for `poe2db_1_0.json` — zero startup cost and zero idle disk I/O.
-    pub fn ensure_loaded(&mut self, state_dir: &Path, league: &str, force: bool) {
+    pub fn ensure_loaded(
+        &mut self,
+        state_dir: &Path,
+        data_dir: Option<&Path>,
+        league: &str,
+        force: bool,
+    ) {
         let league_changed = self.cached_league != league;
         if !force
             && !league_changed
@@ -194,7 +247,7 @@ impl CraftSimUiState {
         self.cached_league = league.to_string();
         self.last_stat_check = Some(Instant::now());
 
-        let path = Self::resolve_poe2db_path(state_dir, league);
+        let path = Self::resolve_poe2db_path(state_dir, data_dir, league);
         let mtime = std::fs::metadata(&path)
             .ok()
             .and_then(|m| m.modified().ok());
@@ -440,6 +493,7 @@ impl CraftSimUiState {
 
 pub(crate) fn render_craft_sim_tab(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
     let state_dir = app.state_dir.clone();
+    let data_dir = app.data_dir.clone();
     let league = app.snap.league.clone();
     let cpd = if app.snap.chaos_per_div > 0.0 {
         app.snap.chaos_per_div
@@ -452,7 +506,8 @@ pub(crate) fn render_craft_sim_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
         150.0
     };
 
-    app.sim_ui.ensure_loaded(&state_dir, &league, false);
+    app.sim_ui
+        .ensure_loaded(&state_dir, data_dir.as_deref(), &league, false);
     app.sim_ui.ensure_prices_loaded(
         &state_dir,
         &league,
@@ -506,12 +561,13 @@ pub(crate) fn render_craft_sim_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .child("Reload poe2db")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let sd = this.state_dir.clone();
+                    let dd = this.data_dir.clone();
                     let lg = this.snap.league.clone();
                     let cpd_now = this.snap.chaos_per_div;
                     let epd_now = this.snap.ex_per_div;
                     let upd = this.snap.prices_updated_at;
                     let n_items = this.snap.price_items;
-                    this.sim_ui.ensure_loaded(&sd, &lg, true);
+                    this.sim_ui.ensure_loaded(&sd, dd.as_deref(), &lg, true);
                     this.sim_ui
                         .ensure_prices_loaded(&sd, &lg, upd, n_items, cpd_now, epd_now, true);
                     this.show_toast("Reloaded poe2db_1_0.json & live prices", GOLD);
@@ -1526,4 +1582,61 @@ fn render_funnel_card(
         )
         .child(param_strip)
         .child(kpis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curated_slots_cover_poe2_1_0_hybrids_swords_and_jewels_without_duplicates() {
+        let mut seen = HashSet::new();
+        for &slot in CURATED_SLOTS {
+            assert!(seen.insert(slot), "duplicate slot in CURATED_SLOTS: {slot}");
+        }
+        for required in [
+            "Boots (DEX/INT)",
+            "Gloves (STR)",
+            "Gloves (STR/DEX)",
+            "Gloves (STR/INT)",
+            "Gloves (DEX/INT)",
+            "Two-Hand Sword",
+            "Ruby Jewel",
+            "Emerald Jewel",
+            "Sapphire Jewel",
+            "Buckler",
+            "Crest Shield",
+            "Targe",
+            "Talisman",
+        ] {
+            assert!(
+                seen.contains(required),
+                "CURATED_SLOTS missing PoE2 1.0 slot: {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_poe2db_path_falls_back_to_data_dir() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_sim_resolve_db_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let state_dir = tmp.join("state");
+        let data_dir = tmp.join("data");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let expected = data_dir.join("poe2db_1_0.json");
+        std::fs::write(&expected, "{}").unwrap();
+
+        let got = CraftSimUiState::resolve_poe2db_path(
+            &state_dir,
+            Some(&data_dir),
+            "IsolatedSimTestLeague",
+        );
+        assert_eq!(got, expected);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

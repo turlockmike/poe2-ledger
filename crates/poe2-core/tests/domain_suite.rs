@@ -1805,8 +1805,9 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
                 "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without routing through `poe2_merchant` unified cross-process search rate-limit guard!"
             );
             assert!(
-                prod.contains("record_response_headers"),
-                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without recording GGG rate-limit headers via `record_response_headers`!"
+                prod.contains("record_search_response_headers")
+                    || prod.contains("record_response_headers"),
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without recording GGG rate-limit headers via `record_search_response_headers` / `record_response_headers`!"
             );
             checked_search_files.push(norm.clone());
         }
@@ -1816,8 +1817,9 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
                 "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without routing through `poe2_merchant` unified cross-process fetch rate-limit guard!"
             );
             assert!(
-                prod.contains("record_response_headers"),
-                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without recording GGG rate-limit headers via `record_response_headers`!"
+                prod.contains("record_fetch_response_headers")
+                    || prod.contains("record_response_headers"),
+                "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without recording GGG rate-limit headers via `record_fetch_response_headers` / `record_response_headers`!"
             );
             checked_fetch_files.push(norm);
         }

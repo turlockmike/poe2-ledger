@@ -378,8 +378,9 @@ fn word_with_poe2_case(low: &str, is_first: bool) -> String {
 /// Detect whether raw PoE2 clipboard text contains an unrevealed Desecrated modifier OR a pending
 /// Forgemark / Bloodmark veil. Ultra-fast (`<5µs`, zero allocation) pre-filter for auto-OCR on `Ctrl+C`.
 pub fn has_unrevealed_veil(item_text: &str) -> bool {
+    let lines: Vec<&str> = item_text.lines().collect();
     let mut after_ilvl = false;
-    for raw in item_text.lines() {
+    for (i, raw) in lines.iter().enumerate() {
         let t = raw.trim();
         if t.is_empty() {
             continue;
@@ -391,7 +392,11 @@ pub fn has_unrevealed_veil(item_text: &str) -> bool {
         if !after_ilvl {
             continue;
         }
-        if is_veiled_placeholder_line(t) || is_unrevealed_veil_header(t) {
+        let next_nonempty = lines[i + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty());
+        if is_veiled_placeholder_line(t) || is_unrevealed_veil_header(t, next_nonempty) {
             return true;
         }
     }
@@ -399,21 +404,28 @@ pub fn has_unrevealed_veil(item_text: &str) -> bool {
 }
 
 /// Returns `true` for an advanced `{ ... }` header that marks an unrevealed Desecrated, Veiled,
-/// Forgemarked, or Bloodmarked modifier (i.e. has no revealed mod name in quotes).
-fn is_unrevealed_veil_header(line: &str) -> bool {
+/// Forgemarked, or Bloodmarked modifier (requires an explicit veil/forgemark/bloodmark marker OR
+/// an immediately following veiled placeholder line — never false-triggers on a revealed
+/// `{ Desecrated Prefix Modifier }` without quotes).
+fn is_unrevealed_veil_header(line: &str, next_line: Option<&str>) -> bool {
     let t = line.trim();
     if !(t.starts_with('{') && t.ends_with('}')) {
         return false;
     }
     let low = t.to_ascii_lowercase();
     if low.contains('"') {
-        // Revealed modifiers carry a quoted mod name like `{ Desecrated Prefix Modifier "Shining" ... }`
-        return false;
+        // Revealed modifiers carry a quoted mod name like `{ Desecrated Prefix Modifier "Shining" ... }`;
+        // only explicit `"Veiled"` / `"Unrevealed"` quoted placeholders are unrevealed.
+        return low.contains("\"veiled\"") || low.contains("\"unrevealed\"");
     }
-    low.contains("desecrated")
-        || low.contains("veiled")
+    if low.contains("veiled")
+        || low.contains("unrevealed")
         || low.contains("forgemark")
         || low.contains("bloodmark")
+    {
+        return true;
+    }
+    low.contains("desecrated") && next_line.is_some_and(is_veiled_placeholder_line)
 }
 
 /// Returns `true` if a line is an unrevealed veiled / desecrated / pending Forgemark / Bloodmark
@@ -499,9 +511,28 @@ fn strip_veiled_placeholder_detailed(item_text: &str) -> StrippedVeilInfo {
     let mut min_ilvl = 0u8;
     let mut lord_idx: Option<usize> = None;
 
+    // Match `has_unrevealed_veil`: when `Item Level:` is present, only scan modifier lines after
+    // `Item Level:` so rare item names / base types containing `"Veiled"` / `"Hide"` / `"Gold"`
+    // / `"Iron"` can never false-trigger placeholder stripping!
+    let has_ilvl_hdr = raw_lines
+        .iter()
+        .any(|l| l.trim().starts_with("Item Level:"));
+    let mut after_ilvl = !has_ilvl_hdr;
+
     for (i, ln) in raw_lines.iter().enumerate() {
+        let trimmed = ln.trim();
+        if !after_ilvl {
+            if trimmed.starts_with("Item Level:") {
+                after_ilvl = true;
+            }
+            continue;
+        }
+        let next_nonempty = raw_lines[i + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .find(|l| !l.is_empty());
         let is_placeholder = is_veiled_placeholder_line(ln);
-        let is_unrev_hdr = is_unrevealed_veil_header(ln);
+        let is_unrev_hdr = is_unrevealed_veil_header(ln, next_nonempty);
         if is_placeholder || is_unrev_hdr {
             skip[i] = true;
             let low = ln.to_ascii_lowercase();
@@ -621,61 +652,90 @@ fn append_unveil_choice(
     } else {
         None
     };
+    let plain_tag = if !uses_adv_headers {
+        if is_forgemark {
+            Some(" (fractured)")
+        } else {
+            Some(" (desecrated)")
+        }
+    } else {
+        None
+    };
+    let append_line_with_tag = |dst: &mut String, cl: &str| {
+        if !dst.ends_with('\n') && !dst.is_empty() {
+            dst.push('\n');
+        }
+        dst.push_str(cl);
+        if let Some(tag) = plain_tag {
+            let low = cl.to_ascii_lowercase();
+            if !low.contains(tag.trim()) {
+                dst.push_str(tag);
+            }
+        }
+    };
 
     let sections: Vec<&str> = stripped_item.split("\n--------\n").collect();
-    if sections.len() <= 1 {
+    let mut out = if sections.len() <= 1 {
         let mut s = stripped_item.trim_end().to_string();
         if let Some(ref hdr) = synthetic_hdr {
             s.push('\n');
             s.push_str(hdr);
         }
         for cl in choice_lines {
-            s.push('\n');
-            s.push_str(cl);
+            append_line_with_tag(&mut s, cl);
         }
-        return s;
-    }
+        s
+    } else {
+        // Find the last section that is NOT a trailing footer (`Note:`, `Corrupted`, `Mirrored`,
+        // `Split`, `Unmodifiable`, `Price:`, `Fractured Item`, `Forgemarked`).
+        let mut target_idx = sections.len() - 1;
+        while target_idx > 0 {
+            let first_line = sections[target_idx]
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_footer = first_line.starts_with("note:")
+                || first_line == "corrupted"
+                || first_line == "sanctified"
+                || first_line == "mirrored"
+                || first_line == "split"
+                || first_line == "unmodifiable"
+                || first_line == "fractured item"
+                || first_line == "forgemarked"
+                || first_line.starts_with("price:");
+            if is_footer {
+                target_idx -= 1;
+            } else {
+                break;
+            }
+        }
 
-    // Find the last section that is NOT a trailing footer (`Note:`, `Corrupted`, `Mirrored`,
-    // `Split`, `Unmodifiable`, `Price:`, `Fractured Item`, `Forgemarked`).
-    let mut target_idx = sections.len() - 1;
-    while target_idx > 0 {
-        let first_line = sections[target_idx]
+        let mut rebuilt: Vec<String> = sections.into_iter().map(str::to_string).collect();
+        if let Some(ref hdr) = synthetic_hdr {
+            if !rebuilt[target_idx].ends_with('\n') && !rebuilt[target_idx].is_empty() {
+                rebuilt[target_idx].push('\n');
+            }
+            rebuilt[target_idx].push_str(hdr);
+        }
+        for cl in choice_lines {
+            append_line_with_tag(&mut rebuilt[target_idx], cl);
+        }
+        rebuilt.join("\n--------\n")
+    };
+
+    if is_forgemark
+        && !out
             .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let is_footer = first_line.starts_with("note:")
-            || first_line == "corrupted"
-            || first_line == "sanctified"
-            || first_line == "mirrored"
-            || first_line == "split"
-            || first_line == "unmodifiable"
-            || first_line == "fractured item"
-            || first_line == "forgemarked"
-            || first_line.starts_with("price:");
-        if is_footer {
-            target_idx -= 1;
-        } else {
-            break;
+            .any(|l| l.trim().eq_ignore_ascii_case("Fractured Item"))
+    {
+        if !out.ends_with('\n') {
+            out.push('\n');
         }
+        out.push_str("--------\nFractured Item");
     }
-
-    let mut rebuilt: Vec<String> = sections.into_iter().map(str::to_string).collect();
-    if let Some(ref hdr) = synthetic_hdr {
-        if !rebuilt[target_idx].ends_with('\n') && !rebuilt[target_idx].is_empty() {
-            rebuilt[target_idx].push('\n');
-        }
-        rebuilt[target_idx].push_str(hdr);
-    }
-    for cl in choice_lines {
-        if !rebuilt[target_idx].ends_with('\n') && !rebuilt[target_idx].is_empty() {
-            rebuilt[target_idx].push('\n');
-        }
-        rebuilt[target_idx].push_str(cl);
-    }
-    rebuilt.join("\n--------\n")
+    out
 }
 
 /// Resolve exact `(mod_side, tier, tier_label, is_desecrated_exclusive)` for a candidate choice
@@ -685,6 +745,7 @@ fn resolve_choice_tier_and_side(
     slot_key: &str,
     choice_text: &str,
     preferred_side: Option<&str>,
+    is_forgemark: bool,
 ) -> (String, u8, String, bool) {
     let lookup_text = choice_text.replace('\n', " + ");
     let target_tmpl = normalize_mod_template(&lookup_text);
@@ -705,7 +766,20 @@ fn resolve_choice_tier_and_side(
             [("prefix", "P"), ("suffix", "S")]
         };
 
-        // 1) Primary prefix/suffix pools FIRST -> exact `T1`..`T9` badge!
+        // 0) On Forgemark / Bloodmark reveals, check Bloodmark pool FIRST so Bloodmark choices
+        //    always receive the `"F"` badge instead of mislabeling as `"T1"` / `"D"`!
+        if is_forgemark
+            && let Some(bm) = slot.bloodmark.iter().find(|b| matches_tmpl(&b.text))
+        {
+            let side_short = if bm.side.eq_ignore_ascii_case("suffix") {
+                "S"
+            } else {
+                "P"
+            };
+            return (side_short.to_string(), 1, "F".to_string(), false);
+        }
+
+        // 1) Primary prefix/suffix pools -> exact `T1`..`T9` badge!
         for &(side_name, side_short) in &side_order {
             let fams = if side_name == "prefix" {
                 &slot.prefix
@@ -723,20 +797,24 @@ fn resolve_choice_tier_and_side(
             }
         }
 
-        // 2) Desecrated-exclusive pools -> `"D"` badge!
-        for &(side_name, side_short) in &side_order {
-            let pool = if side_name == "prefix" {
-                &slot.desecrated_prefix
-            } else {
-                &slot.desecrated_suffix
-            };
-            if pool.iter().any(|d| matches_tmpl(&d.text)) {
-                return (side_short.to_string(), 1, "D".to_string(), true);
+        // 2) Desecrated-exclusive pools -> `"D"` badge (Well of Souls reveals)!
+        if !is_forgemark {
+            for &(side_name, side_short) in &side_order {
+                let pool = if side_name == "prefix" {
+                    &slot.desecrated_prefix
+                } else {
+                    &slot.desecrated_suffix
+                };
+                if pool.iter().any(|d| matches_tmpl(&d.text)) {
+                    return (side_short.to_string(), 1, "D".to_string(), true);
+                }
             }
         }
 
-        // 3) Bloodmark pool -> `"F"` badge!
-        if let Some(bm) = slot.bloodmark.iter().find(|b| matches_tmpl(&b.text)) {
+        // 3) Bloodmark pool fallback -> `"F"` badge!
+        if !is_forgemark
+            && let Some(bm) = slot.bloodmark.iter().find(|b| matches_tmpl(&b.text))
+        {
             let side_short = if bm.side.eq_ignore_ascii_case("suffix") {
                 "S"
             } else {
@@ -921,6 +999,7 @@ pub fn rank_unveil_choices_with_valuator(
             &base_parsed.slot_key,
             &display_choice,
             veil_info.side,
+            veil_info.is_forgemark,
         );
         let side_for_append = if mod_side == "S" {
             "suffix"
@@ -1015,9 +1094,25 @@ pub fn rank_unveil_choices_with_valuator(
             base_st.suffix_blocked_mask()
         };
         let (bg, bgn) = pools.blocked_group_ids(&base_st, &base_meta, pool_side);
-        let eval_tok = |tok: u64| -> f64 {
+        // Apples-to-apples optimal stopping: score every candidate pool outcome with the EXACT
+        // same post-pick EV (`mdp_ev_div.max(sell_div)`) used for the 3 visible choices, cached
+        // per unique token so each distinct outcome is evaluated once.
+        let mut mdp_tok_cache: std::collections::HashMap<u64, f64> =
+            std::collections::HashMap::with_capacity(48);
+        let mut eval_tok_mdp = |tok: u64| -> f64 {
+            if let Some(&v) = mdp_tok_cache.get(&tok) {
+                return v;
+            }
             let ns = base_st.with_added(tok);
-            crate::eval_terminal_net_with_valuator(&ns, &base_meta, val, prices).1
+            let sell = crate::eval_terminal_net_with_valuator(&ns, &base_meta, val, prices).1;
+            let mdp = run_expectimax_with_valuator(ns, base_meta, prices, pools, val, 1)
+                .ranked_lines
+                .first()
+                .map(|m| m.ev_d)
+                .unwrap_or(sell)
+                .max(sell);
+            mdp_tok_cache.insert(tok, mdp);
+            mdp
         };
         let mut outcomes: Vec<(f64, u64)> = Vec::with_capacity(28);
         pools.unveil_outcomes_with_scorer(
@@ -1028,10 +1123,13 @@ pub fn rank_unveil_choices_with_valuator(
             false,
             veil_info.min_ilvl,
             veil_info.lord_idx,
-            eval_tok,
+            &mut eval_tok_mdp,
             &mut outcomes,
         );
-        let exp_val: f64 = outcomes.iter().map(|&(p, tok)| p * eval_tok(tok)).sum();
+        let exp_val: f64 = outcomes
+            .iter()
+            .map(|&(p, tok)| p * eval_tok_mdp(tok))
+            .sum();
         if exp_val.is_finite() && exp_val > 0.0 {
             (exp_val * 100.0).round() * 0.01
         } else {
@@ -1068,12 +1166,13 @@ pub fn rank_unveil_choices_with_valuator(
         .iter()
         .map(|c| c.sell_div)
         .fold(0.0_f64, f64::max);
-    // Apples-to-apples optimal stopping comparison: both `best_immediate_sell` (max immediate
-    // post-pick sell value across the 3 visible options) and `reroll_ev_div` (expected best-of-3
-    // immediate sell value) evaluate `eval_terminal_net`.
+    // Consistent optimal stopping check: only recommend rerolling when BOTH the best immediate
+    // post-pick sell value AND the best overall EV (including 1-step follow-up MDP craft) fall
+    // below `reroll_ev_div`. Never advise discarding a choice whose MDP craft EV beats reroll!
     let recommend_reroll = !veil_info.is_forgemark
         && reroll_ev_div > 0.0
-        && best_immediate_sell + 0.02 < reroll_ev_div;
+        && best_immediate_sell + 0.02 < reroll_ev_div
+        && best_ev + 0.02 < reroll_ev_div;
     let verdict_banner = if let Some(best) = ranked.first() {
         let box_num = best.index + 1;
         let short_mod = summarize_choice_short(&best.mod_text);
@@ -1083,11 +1182,13 @@ pub fn rank_unveil_choices_with_valuator(
             format!("{} ", best.tier_label)
         };
         let best_sell_s = format_unveil_value_div(best.sell_div, cpd);
-        let best_val_s = if !recommend_reroll && best.mdp_ev_div > best.sell_div + 0.05 {
+        let best_val_s = if best.mdp_ev_div > best.sell_div + 0.05 {
             format!(
                 "{best_sell_s} · MDP {}",
                 format_unveil_value_div(best.mdp_ev_div, cpd)
             )
+        } else if recommend_reroll && best.ev_div > best.sell_div + 0.005 {
+            format_unveil_value_div(best.ev_div, cpd)
         } else {
             best_sell_s
         };
@@ -1516,12 +1617,12 @@ fn is_new_hybrid_clause(prev: &str, next: &str) -> bool {
     if nt.is_empty() {
         return false;
     }
+    if prev_ends_incomplete_sentence(prev) {
+        return false;
+    }
     let first = nt.chars().next().unwrap_or(' ');
     if first == '+' || first == '-' || first.is_ascii_digit() {
         return true;
-    }
-    if prev_ends_incomplete_sentence(prev) {
-        return false;
     }
     let nl = nt.to_ascii_lowercase();
     nl.starts_with("adds ")
@@ -1855,7 +1956,14 @@ fn is_hybrid_companion_line(prev: &str, next: &str) -> bool {
     let phys_acc = p.contains("increased physical damage") && n.contains("to accuracy rating");
     let spell_mana = p.contains("increased spell damage") && n.contains("to maximum mana");
     let light_acc = p.contains("light radius") && n.contains("to accuracy rating");
-    let ele_mana = p.contains("increased") && n.contains("mana regeneration");
+    let ele_mana = (p.contains("spell damage")
+        || p.contains("fire damage")
+        || p.contains("cold damage")
+        || p.contains("lightning damage")
+        || p.contains("chaos damage")
+        || p.contains("elemental damage")
+        || p.contains("maximum mana"))
+        && n.contains("mana regeneration");
 
     flat_ev_es || flat_ar_ev || flat_ar_es || pct_def_hybrid || phys_acc || spell_mana || light_acc || ele_mana
 }
@@ -2597,6 +2705,304 @@ Fractured Item";
         assert!(
             pct_es_val >= 20,
             "40% increased Energy Shield from Equipped Body Armour MUST classify as FAM_PCT_ES (got {pct_es_val}, NOT FAM_DEAD_P)"
+        );
+    }
+
+    #[test]
+    fn p0_6_plain_ctrl_c_append_preserves_desecrated_and_fractured_tags() {
+        let db = load_test_poe2db();
+        let prices = SolverPrices::test_fixture();
+
+        // 1. Plain Ctrl+C Well of Souls reveal -> must tag `(desecrated)` so solver blocks a 2nd Desecration!
+        let plain_desec_item = "\
+Item Class: Gloves
+Rarity: Rare
+Doom Grasp
+Intricate Gloves
+--------
+Energy Shield: 82 (augmented)
+--------
+Item Level: 81
+--------
++38 to maximum Energy Shield
++31% to Cold Resistance
++29% to Lightning Resistance
+Desecrated Prefix
+";
+        let info_d = strip_veiled_placeholder_detailed(plain_desec_item);
+        assert!(!info_d.is_forgemark);
+        let cand_d = append_unveil_choice(&info_d.stripped, "+111 to maximum Mana", "prefix", false);
+        assert!(
+            cand_d.contains("+111 to maximum Mana (desecrated)"),
+            "plain Ctrl+C Well of Souls reveal must append (desecrated): {cand_d}"
+        );
+        let parsed_d = parse_poe2_item(&cand_d, &db).expect("parse plain desecrated candidate");
+        let (st_d, meta_d) = state_from_parsed(&parsed_d);
+        assert_ne!(
+            st_d.flags_union() & crate::state::FLG_DESEC,
+            0,
+            "FLG_DESEC must be set on plain Ctrl+C Well of Souls candidate"
+        );
+        let mut acts = Vec::new();
+        crate::solver::legal_actions(&st_d, &meta_d, &prices, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(
+                a.kind,
+                crate::solver::ACT_RIB_P
+                    | crate::solver::ACT_RIB_S
+                    | crate::solver::ACT_ANCIENT_RIB_P
+                    | crate::solver::ACT_ANCIENT_RIB_S
+            )),
+            "Already-desecrated plain Ctrl+C candidate must NOT allow Desecrating a 2nd time"
+        );
+
+        // 2. Plain Ctrl+C Forgemark reveal -> must tag `(fractured)` + `Fractured Item` footer
+        //    so solver blocks Forgemarking / Bloodvialing / Fracturing an already-fractured item!
+        let plain_fm_item = "\
+Item Class: Boots
+Rarity: Rare
+Storm Stride
+Satin Slippers
+--------
+Item Level: 82
+--------
+35% increased Movement Speed
++44 to maximum Energy Shield
++32% to Fire Resistance
++30% to Cold Resistance
+Undying Hide Forgemarked Prefix
+";
+        let info_f = strip_veiled_placeholder_detailed(plain_fm_item);
+        assert!(info_f.is_forgemark);
+        let cand_f = append_unveil_choice(
+            &info_f.stripped,
+            "85% increased Energy Shield",
+            "prefix",
+            true,
+        );
+        assert!(
+            cand_f.contains("85% increased Energy Shield (fractured)"),
+            "plain Ctrl+C Forgemark reveal must append (fractured): {cand_f}"
+        );
+        assert!(
+            cand_f.contains("Fractured Item"),
+            "Forgemark reveal must include Fractured Item footer: {cand_f}"
+        );
+        let parsed_f = parse_poe2_item(&cand_f, &db).expect("parse plain fractured candidate");
+        let (st_f, meta_f) = state_from_parsed(&parsed_f);
+        assert_ne!(
+            st_f.flags_union() & crate::state::FLG_FRAC,
+            0,
+            "FLG_FRAC must be set on plain Ctrl+C Forgemark candidate"
+        );
+        assert!(meta_f.fractured_item, "meta.fractured_item must be true");
+        crate::solver::legal_actions(&st_f, &meta_f, &prices, &mut acts);
+        assert!(
+            !acts.iter().any(|a| matches!(
+                a.kind,
+                crate::solver::ACT_HIDE_35
+                    | crate::solver::ACT_HIDE_50
+                    | crate::solver::ACT_ELDRA
+                    | crate::solver::ACT_FRACTURE
+            )),
+            "Already-fractured Forgemark candidate must NOT allow Forgemark/Bloodvial/Fracture"
+        );
+    }
+
+    #[test]
+    fn p1_10_unveil_never_recommends_reroll_when_choice_mdp_ev_beats_reroll() {
+        let db = load_test_poe2db();
+        let prices = SolverPrices::test_fixture();
+
+        // Valuator where Horror (60% Augment Effect) + T1 Mana is worth 12d, Fire Dmg is 3d,
+        // and everything else is 1d. With Mana offered in box #1, 1-step Essence of Horror
+        // unlocks 12d MDP EV while immediate sell is only 1d and reroll avg is much lower!
+        struct ManaHorrorSynergyVal;
+        impl LeafValuator for ManaHorrorSynergyVal {
+            fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
+                let has_mana = (0..(st.len as usize))
+                    .any(|i| crate::state::mod_fam(st.mods[i]) == crate::state::FAM_GOOD_MANA);
+                let has_horror = (0..(st.len as usize))
+                    .any(|i| crate::state::mod_fam(st.mods[i]) == crate::state::FAM_HORROR);
+                let has_fire = (0..(st.len as usize))
+                    .any(|i| crate::state::mod_fam(st.mods[i]) == crate::state::FAM_FLAT_ELE);
+                let v = if has_mana && has_horror {
+                    12.0
+                } else if has_fire {
+                    3.0
+                } else {
+                    1.0
+                };
+                (v * 0.9, v)
+            }
+        }
+
+        let choices = vec![
+            "+111 to maximum Mana".to_string(),
+            "+13 to maximum Life".to_string(),
+            "Adds 26 to 44 Fire damage to Attacks".to_string(),
+        ];
+        let rep = rank_unveil_choices_with_valuator(
+            INT_GLOVES_DESECRATED,
+            &choices,
+            None,
+            Some(&ManaHorrorSynergyVal),
+            &db,
+            &prices,
+        )
+        .expect("rank synergy choices");
+        let best = rep.choices.first().expect("must have ranked choices");
+        assert_eq!(best.index, 0, "Mana (#1) unlocks Horror MDP synergy and must rank #1");
+        assert!(
+            best.mdp_ev_div > rep.reroll_ev_div + 0.5,
+            "Mana MDP EV ({}) should clearly beat reroll EV ({})",
+            best.mdp_ev_div,
+            rep.reroll_ev_div
+        );
+        assert!(
+            !rep.recommend_reroll,
+            "MUST NOT recommend rerolling away a choice whose MDP EV beats reroll! banner={}",
+            rep.verdict_banner
+        );
+        assert!(
+            rep.verdict_banner.starts_with("PICK #1"),
+            "expected PICK #1 banner, got: {}",
+            rep.verdict_banner
+        );
+    }
+
+    #[test]
+    fn p1_11_ocr_does_not_merge_ms_with_mana_regen_and_joins_wrapped_adds_to() {
+        // 1. Movement Speed + Mana Regeneration Rate are distinct choices, NEVER a hybrid!
+        assert!(
+            !is_hybrid_companion_line(
+                "35% INCREASED MOVEMENT SPEED",
+                "50% INCREASED MANA REGENERATION RATE"
+            ),
+            "Movement Speed must NEVER merge with Mana Regeneration Rate"
+        );
+        // Real Spell Damage + Mana Regen hybrid MUST still merge!
+        assert!(
+            is_hybrid_companion_line(
+                "45% INCREASED SPELL DAMAGE",
+                "25% INCREASED MANA REGENERATION RATE"
+            ),
+            "Spell Damage + Mana Regeneration hybrid must still merge"
+        );
+
+        let lines: Vec<String> = vec![
+            "THE WELL OF SOULS".into(),
+            "35% INCREASED MOVEMENT SPEED".into(),
+            "50% INCREASED MANA REGENERATION RATE".into(),
+            "+30% TO FIRE RESISTANCE".into(),
+            "CONFIRM".into(),
+        ];
+        let parsed = parse_well_of_souls_ocr(&lines).expect("must parse 3 distinct choices");
+        assert_eq!(parsed.len(), 3, "got: {parsed:?}");
+        assert_eq!(parsed[0], "35% INCREASED MOVEMENT SPEED");
+        assert_eq!(parsed[1], "50% INCREASED MANA REGENERATION RATE");
+        assert_eq!(parsed[2], "+30% TO FIRE RESISTANCE");
+
+        // 2. Wrapped "ADDS 20 TO" + "40 FIRE DAMAGE TO ATTACKS" must join with space, NOT '\n'!
+        assert!(
+            !is_new_hybrid_clause("ADDS 20 TO", "40 FIRE DAMAGE TO ATTACKS"),
+            "incomplete sentence ending in 'TO' must not split before digit"
+        );
+        let joined = join_cluster_lines(&["ADDS 20 TO", "40 FIRE DAMAGE TO ATTACKS"]);
+        assert_eq!(joined, "ADDS 20 TO 40 FIRE DAMAGE TO ATTACKS");
+    }
+
+    #[test]
+    fn p2_20_strip_ignores_pre_ilvl_names_unquoted_revealed_desec_and_bloodmark_f_precedence() {
+        // 1. Item names/bases before `Item Level:` containing "Incurable Hide" / "Gold" / "Veiled"
+        //    must NEVER trigger `has_unrevealed_veil` or get stripped!
+        let item_tricky_name = "\
+Item Class: Amulets
+Rarity: Rare
+Incurable Hide
+Gold Amulet
+--------
+Item Level: 82
+--------
++44 to maximum Energy Shield
++30% to Fire Resistance
+";
+        assert!(!has_unrevealed_veil(item_tricky_name));
+        let info = strip_veiled_placeholder_detailed(item_tricky_name);
+        assert!(!info.is_forgemark, "pre-ilvl name must not set is_forgemark");
+        assert!(
+            info.stripped.contains("Incurable Hide"),
+            "pre-ilvl item name must not be stripped: {}",
+            info.stripped
+        );
+
+        // 2. Unquoted revealed `{ Desecrated Prefix Modifier }` followed by a revealed mod line
+        //    must NOT be misdetected as an unrevealed veil!
+        let revealed_no_quotes = "\
+Item Class: Gloves
+Rarity: Rare
+Doom Grasp
+Intricate Gloves
+--------
+Item Level: 81
+--------
+{ Desecrated Prefix Modifier }
++50 to maximum Energy Shield
++31% to Cold Resistance
+";
+        assert!(
+            !has_unrevealed_veil(revealed_no_quotes),
+            "revealed unquoted Desecrated header followed by stat line must NOT look unrevealed"
+        );
+        let stripped_rev = strip_veiled_placeholder(revealed_no_quotes);
+        assert!(
+            stripped_rev.contains("{ Desecrated Prefix Modifier }"),
+            "revealed Desecrated header must NOT be stripped"
+        );
+
+        // 3. When `is_forgemark == true`, Bloodmark pool takes precedence -> `"F"` badge!
+        let synth_json = r#"{
+          "_meta": {"version": "bm-prec-1.0"},
+          "Boots (INT)": {
+            "prefix": [],
+            "suffix": [
+              {"family": "MovementOverlap", "tiers": [
+                {"ilvl": 65, "weight": 500, "weight_known": true, "str": "(10—15)% increased Action Speed", "name": "of Tempo"}
+              ]}
+            ],
+            "desecrated_prefix": [],
+            "desecrated_suffix": [
+              {"ilvl": 65, "weight": 500, "weight_known": false, "str": "(10—15)% increased Action Speed", "family": "DesecTempo"}
+            ],
+            "essence": [],
+            "perfect_essence": [],
+            "bloodmark": [
+              {"side": "suffix", "ilvl": 65, "weight": 500, "weight_known": false, "str": "(10—15)% increased Action Speed", "family": "EldraTempo"}
+            ]
+          }
+        }"#;
+        let db = Poe2Db::load_from_str(synth_json).expect("load synth db");
+        let (_, _, fm_lbl, _) = resolve_choice_tier_and_side(
+            &db,
+            "Boots (INT)",
+            "12% increased Action Speed",
+            Some("suffix"),
+            true,
+        );
+        assert_eq!(
+            fm_lbl, "F",
+            "Bloodmark choice on Forgemark/Bloodmark reveal MUST get 'F' badge first"
+        );
+        let (_, _, wos_lbl, _) = resolve_choice_tier_and_side(
+            &db,
+            "Boots (INT)",
+            "12% increased Action Speed",
+            Some("suffix"),
+            false,
+        );
+        assert_eq!(
+            wos_lbl, "T1",
+            "Non-forgemark reveal keeps normal T1 precedence"
         );
     }
 }

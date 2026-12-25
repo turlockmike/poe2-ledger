@@ -151,19 +151,27 @@ impl StackDigitReader {
                 }
             }
 
-            if run.is_empty() || run.len() > 6 {
+            if run.is_empty() {
                 continue;
             }
 
-            // Split wide touching multi-digit components via vertical-projection valleys
-            let mut glyphs = Vec::with_capacity(run.len());
+            // Split wide touching multi-digit components via vertical-projection valleys.
+            // Do NOT discard the whole crop when trailing specular artwork pushes
+            // `run.len() > 6` or `glyphs.len() > 6`; collect up to 7 leading glyphs so the
+            // left-to-right matcher stops cleanly at the first trailing non-digit component
+            // while still rejecting genuinely implausible >6-digit runs.
+            let mut glyphs = Vec::with_capacity(run.len().min(7));
             for b in run {
+                if glyphs.len() >= 7 {
+                    break;
+                }
                 let crop = mask.crop(b.rect());
                 split_wide_glyph(crop, scale, 0, &mut glyphs);
             }
-            if glyphs.is_empty() || glyphs.len() > 6 {
+            if glyphs.is_empty() {
                 continue;
             }
+            glyphs.truncate(7);
 
             let mut digits = String::with_capacity(glyphs.len());
             let mut failed_leading = false;
@@ -204,7 +212,15 @@ impl StackDigitReader {
                         .filter(|&(_, s)| s >= 0.45)
                 };
                 match matched {
-                    Some((ch, _)) => digits.push(ch),
+                    Some((ch, _)) => {
+                        digits.push(ch);
+                        if digits.len() > 6 {
+                            // An implausible >6-digit contiguous run at the left margin must be
+                            // rejected outright rather than retrying from its 2nd digit as a
+                            // 6-digit suffix.
+                            return None;
+                        }
+                    }
                     None => {
                         // If we already read valid leading digits, treat a trailing non-digit
                         // component as adjacent item artwork (e.g. Bauble rim / Essence crystal)

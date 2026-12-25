@@ -738,7 +738,25 @@ fn run_craft_lab_worker(
                 league = new_league;
                 engine = load_engine_for_league(&state_dir, &data_dir, &league, prev_pr);
                 surface_cache.clear();
+                last_raw_report = None;
                 snap.league = league.clone();
+                snap.report = None;
+                snap.last_raw_text = None;
+                snap.last_error = None;
+                snap.last_unveil_card = None;
+                snap.valuation_source.clear();
+                snap.surface_used = false;
+                snap.surface_age_secs = None;
+                snap.surface_listings = 0;
+                snap.surface_total_queries = 0;
+                snap.surface_populated_queries = 0;
+                snap.surface_complete = false;
+                snap.live_comps_count = 0;
+                snap.live_comps_min_d = None;
+                snap.live_comps_max_d = None;
+                snap.live_comps = None;
+                snap.live_comps_error = None;
+                snap.live_comps_loading = false;
                 let new_league_dir = league_state_dir(&state_dir, &league);
                 let preloaded = preload_league_surfaces(&new_league_dir, &mut surface_cache);
                 snap.history = seed_history_from_disk(&new_league_dir, &mut next_history_id);
@@ -760,9 +778,41 @@ fn run_craft_lab_worker(
             CraftLabReq::ReloadSurface(slot_key) => {
                 let league_dir = league_state_dir(&state_dir, &league);
                 let path = live_surface_path(&league_dir, &slot_key);
-                if load_live_surface_valuator_cached(&path, &mut surface_cache).is_some() {
+                if let Some(valuator) =
+                    load_live_surface_valuator_cached(&path, &mut surface_cache)
+                {
                     tracing::info!(slot = %slot_key, "reloaded warmed live surface into craft worker cache");
+                    if snap
+                        .report
+                        .as_ref()
+                        .is_some_and(|r| r.slot_key.eq_ignore_ascii_case(&slot_key))
+                    {
+                        let surf_meta = valuator.surface();
+                        let now_s = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let active_tags =
+                            poe2_merchant::live_surface::active_spec_tags(&surf_meta.slot_key)
+                                .unwrap_or_default();
+                        snap.surface_age_secs =
+                            Some(now_s.saturating_sub(surf_meta.fetched_at_epoch_s));
+                        snap.surface_listings = surf_meta.listings.len();
+                        snap.surface_total_queries = active_tags.len();
+                        snap.surface_populated_queries = active_tags
+                            .iter()
+                            .filter(|tag| {
+                                surf_meta
+                                    .queries
+                                    .iter()
+                                    .any(|q| q.tag == **tag && q.fetched_count > 0)
+                            })
+                            .count();
+                        snap.surface_complete = surf_meta.is_complete();
+                        snap.last_error = None;
+                    }
                 }
+                push_snapshot(&mut snap, &evt_tx);
             }
             CraftLabReq::SetMinCraftNet(min_div) => {
                 let clamped = if min_div.is_finite() && min_div > 0.0 {
@@ -856,6 +906,9 @@ fn run_craft_lab_worker(
                 }
                 sync_engine_meta(&mut snap, &engine);
 
+                if snap.last_raw_text.as_deref() != Some(trimmed) {
+                    snap.last_unveil_card = None;
+                }
                 if !auto_triggered {
                     snap.solving = true;
                     snap.last_error = None;
@@ -914,7 +967,7 @@ fn run_craft_lab_worker(
                             engine.solve_parsed_with_valuator(
                                 parsed,
                                 clamped_depth,
-                                false,
+                                include_mdp,
                                 Some(valuator),
                             )
                         } else {
@@ -954,9 +1007,7 @@ fn run_craft_lab_worker(
                             &league, &report, trimmed, &telem,
                         ));
                         snap.last_req_id = req_id;
-                        if snap.last_raw_text.as_deref() != Some(trimmed)
-                            && !poe2_craft_solver::has_unrevealed_veil(trimmed)
-                        {
+                        if snap.last_raw_text.as_deref() != Some(trimmed) {
                             snap.last_unveil_card = None;
                         }
                         snap.last_raw_text = Some(trimmed.to_string());
@@ -1798,5 +1849,128 @@ Adds 117(93-119) to 182(142-182) Fire Damage
             "attack weapon telemetry must NOT populate projected_es with weapon DPS"
         );
         assert_eq!(telem.observed_es, None);
+    }
+
+    #[test]
+    fn set_league_clears_stale_state_reload_surface_pushes_and_new_veiled_item_clears_unveil() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_craft_lab_state_hygiene_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let req_tx = spawn_craft_lab_worker(
+            tmp.clone(),
+            tmp.clone(),
+            "Standard".into(),
+            PriceBook::new("Standard"),
+            evt_tx,
+        )
+        .unwrap();
+        let _ = evt_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("init");
+
+        let recv_settled_snap = |rx: &mpsc::Receiver<CraftLabEvt>| -> CraftLabSnapshot {
+            for _ in 0..5 {
+                if let CraftLabEvt::Snapshot(s) =
+                    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("snap")
+                    && !s.solving
+                {
+                    return *s;
+                }
+            }
+            panic!("did not receive settled snapshot");
+        };
+
+        // 1. Solve Item A and attach an unveil card
+        let veiled_a = format!("{SAMPLE_BOOTS}\nUnrevealed Desecrated Modifier");
+        req_tx
+            .send(CraftLabReq::SolveText {
+                req_id: 1,
+                item_text: veiled_a.clone(),
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+        let s1 = recv_settled_snap(&evt_rx);
+        assert!(s1.report.is_some());
+
+        let dummy_card = poe2_core::models::HudUnveilCard {
+            modal_title: "WELL OF SOULS".into(),
+            item_name: "Item A".into(),
+            base_type: "Sekhema Sandals".into(),
+            slot_key: "Boots (INT)".into(),
+            ilvl: 82,
+            reroll_ev_div: 1.0,
+            recommend_reroll: false,
+            verdict_banner: "PICK #1".into(),
+            choices: Vec::new(),
+            elapsed_ms: 12,
+            modal_right_x: None,
+            choice_y_centers: Vec::new(),
+        };
+        req_tx
+            .send(CraftLabReq::SetUnveilCard(Some(dummy_card)))
+            .unwrap();
+        let s_card = recv_settled_snap(&evt_rx);
+        assert!(s_card.last_unveil_card.is_some());
+
+        // 2. Solving a DIFFERENT item B that ALSO has an unrevealed veil MUST clear Item A's unveil card
+        let veiled_b = veiled_a.replace("Grim Tread", "Gale Stride");
+        assert_ne!(veiled_a, veiled_b);
+        req_tx
+            .send(CraftLabReq::SolveText {
+                req_id: 2,
+                item_text: veiled_b,
+                depth: DEFAULT_SOLVE_DEPTH,
+                include_mdp: false,
+                auto_triggered: false,
+            })
+            .unwrap();
+        let s2 = recv_settled_snap(&evt_rx);
+        assert!(
+            s2.last_unveil_card.is_none(),
+            "different item with unrevealed veil must clear previous item's unveil card"
+        );
+
+        // 3. ReloadSurface MUST push a fresh snapshot to the UI channel
+        let prev_seq = s2.seq;
+        req_tx
+            .send(CraftLabReq::ReloadSurface("Boots (INT)".into()))
+            .unwrap();
+        let s_reload = recv_settled_snap(&evt_rx);
+        assert!(
+            s_reload.seq > prev_seq,
+            "ReloadSurface must push an updated snapshot"
+        );
+
+        // 4. SetLeague MUST clear report, last_raw_text, last_unveil_card, live_comps, and surface metadata
+        req_tx
+            .send(CraftLabReq::SetLeague("Conquerors of Wraeclast".into()))
+            .unwrap();
+        let s_league = recv_settled_snap(&evt_rx);
+        assert_eq!(s_league.league, "Conquerors of Wraeclast");
+        assert!(s_league.report.is_none());
+        assert!(s_league.last_raw_text.is_none());
+        assert!(s_league.last_unveil_card.is_none());
+        assert!(s_league.live_comps.is_none());
+        assert!(!s_league.surface_used);
+        assert_eq!(s_league.surface_listings, 0);
+        assert!(s_league.surface_age_secs.is_none());
+
+        // Changing SetMinCraftNet after SetLeague must NOT resurrect old league's last_raw_report!
+        req_tx.send(CraftLabReq::SetMinCraftNet(2.0)).unwrap();
+        let s_after_net = recv_settled_snap(&evt_rx);
+        assert!(
+            s_after_net.report.is_none(),
+            "SetMinCraftNet after SetLeague must not resurrect old league report"
+        );
+
+        let _ = req_tx.send(CraftLabReq::Shutdown);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

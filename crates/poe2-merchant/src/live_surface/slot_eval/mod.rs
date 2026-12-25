@@ -66,6 +66,7 @@ pub(crate) struct StratumKey {
     pub(crate) spell_skills: u8,
     pub(crate) melee_skills: u8,
     pub(crate) proj_skills: u8,
+    pub(crate) all_skills: u8,
     pub(crate) spirit_tier: u8,
     pub(crate) has_grenade: bool,
     pub(crate) has_eldra: bool,
@@ -163,6 +164,8 @@ pub(crate) struct ExtractedStateStats {
     pub(crate) spell_dmg_inc: f64,
     pub(crate) ele_dmg_inc: f64,
     pub(crate) extra_ele_dmg: f64,
+    pub(crate) add_proj_chance: f64,
+    pub(crate) has_ready_stance: bool,
     pub(crate) flat_atk_dmg: f64,
     pub(crate) proj_speed: f64,
     pub(crate) bow_dmg: f64,
@@ -312,12 +315,14 @@ impl TopK64 {
     }
 }
 
-/// Cap any single isolated outlier listing's weight at `2.5×` the 3rd-largest weight when `>= 4`
-/// comps exist, preventing a single sparse outlier (e.g. one `10d` Life+Crit ring among 22 `1c`
-/// 0-Life Crit rings) from claiming >80% weight or dropping the real market below `w_floor`.
+/// Cap any single isolated outlier listing's weight so one lone overpriced comp in a sparse
+/// stratum (`len >= 3`) can NEVER claim >80% weight or push real market comps below `w_floor`:
+/// - For `len >= 4`: cap at `2.5×` the 3rd-largest weight `w3`.
+/// - For `len == 3`: cap at `2.5×` the 2nd-largest weight `w2` so a single overpriced listing in a
+///   3-listing Amulet/slot stratum cannot monopolize 100% weight after `w_floor` filtering!
 #[inline]
 fn cap_single_outlier_weights(weighted: &mut [(f64, f64)]) {
-    if weighted.len() < 4 {
+    if weighted.len() < 3 {
         return;
     }
     let mut w1 = 0.0f64;
@@ -335,8 +340,9 @@ fn cap_single_outlier_weights(weighted: &mut [(f64, f64)]) {
             w3 = w;
         }
     }
-    if w3 > 0.0 && w1 > w3 * 2.5 {
-        let cap = w3 * 2.5;
+    let ref_w = if weighted.len() >= 4 { w3 } else { w2 };
+    if ref_w > 0.0 && w1 > ref_w * 2.5 {
+        let cap = ref_w * 2.5;
         for (_, w) in weighted.iter_mut() {
             if *w > cap {
                 *w = cap;
@@ -420,14 +426,23 @@ pub(crate) fn robust_weighted_quantiles_cfg(
     let slice = &mut buf[..n];
     slice.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    // 1. Protect against up to 2 lowball snipe / price-fixer outliers dragging a stratum down!
+    // 1. Protect against up to 2 lowball snipe / price-fixer outliers dragging a stratum down,
+    //    ONLY when those low-priced comps are a genuine minority of kernel weight — never delete
+    //    the dominant matching neighborhood just because distant expensive comps crossed w_floor!
+    let raw_tot_w: f64 = slice.iter().map(|&(_, w)| w).sum();
     let mut start = 0usize;
-    if n >= 6 && slice[1].0 < slice[2].0 * 0.55 {
-        start = 2;
-    } else if (n >= 4 && slice[0].0 < slice[1].0 * 0.55)
-        || (n == 3 && slice[0].0 < slice[1].0 * 0.35)
-    {
-        start = 1;
+    if raw_tot_w > 0.0 {
+        let w0_frac = slice[0].1 / raw_tot_w;
+        let w01_frac = (slice[0].1 + slice[1].1) / raw_tot_w;
+        if n >= 6 && slice[1].0 < slice[2].0 * 0.55 && w01_frac <= 0.40 {
+            start = 2;
+        } else if (n >= 4
+            && slice[0].0 < slice[1].0 * 0.55
+            && (w0_frac <= 0.30 || (slice[0].0 < slice[1].0 * 0.20 && w0_frac <= 0.48)))
+            || (n == 3 && slice[0].0 < slice[1].0 * 0.35 && w0_frac <= 0.48)
+        {
+            start = 1;
+        }
     }
     let mut end = n;
     // 2. Drop extreme mirror/troll high outliers (> 3.0x median)
@@ -1018,7 +1033,7 @@ impl LiveSurfaceValuator {
         }
 
         let fair_q = spec.fair_quantile;
-        let (mut q_fast, mut q_fair) = if an >= 2 || (slot == SurfaceSlot::Amulet && an >= 1) {
+        let (mut q_fast, mut q_fair) = if an >= 2 {
             robust_weighted_quantiles_cfg(&active[..an], false, fair_q)
         } else {
             robust_weighted_quantiles_cfg(&weighted[..wn], true, fair_q)
@@ -1179,7 +1194,8 @@ impl LiveSurfaceValuator {
                     let has_skill = key.minion_skills > 0
                         || key.spell_skills > 0
                         || key.melee_skills > 0
-                        || key.proj_skills > 0;
+                        || key.proj_skills > 0
+                        || key.all_skills > 0;
                     if has_skill {
                         (proj_es / min_es_anchor).clamp(0.30, 1.0).powf(1.2)
                     } else {
@@ -1197,7 +1213,9 @@ impl LiveSurfaceValuator {
                     };
                     (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
                 }
-                SurfaceSlot::GlovesDexInt if key.melee_skills >= 2 => 1.0,
+                SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt if key.melee_skills >= 2 => {
+                    1.0
+                }
                 SurfaceSlot::GlovesInt
                 | SurfaceSlot::GlovesStr
                 | SurfaceSlot::GlovesStrDex
@@ -1209,8 +1227,12 @@ impl LiveSurfaceValuator {
                         .clamp(0.15, 1.0);
                     pow_decay.min(slope_decay)
                 }
+                SurfaceSlot::BootsDexInt => {
+                    // Hybrid EV/ES boots carrying Evasion/Life prefixes intentionally have lower ES;
+                    // use a gentle curve instead of pure-INT `powf(2.5)` crushing!
+                    (proj_es / min_es_anchor).clamp(0.45, 1.0).powf(1.2)
+                }
                 SurfaceSlot::BootsInt
-                | SurfaceSlot::BootsDexInt
                 | SurfaceSlot::HelmetInt
                 | SurfaceSlot::Focus
                 | SurfaceSlot::BodyArmourInt
@@ -1250,7 +1272,7 @@ impl LiveSurfaceValuator {
     ) -> Option<(f64, f64)> {
         match slot {
             SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
-                Some(self.eval_boots_state(s, st, meta))
+                self.eval_boots_state(s, st, meta)
             }
             SurfaceSlot::GlovesInt
             | SurfaceSlot::GlovesStr

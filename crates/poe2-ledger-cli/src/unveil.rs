@@ -7,10 +7,13 @@ use crate::craft_solve::{
 use anyhow::{Context, Result};
 use clap::Args;
 use poe2_core::market::NinjaClient;
+use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{
-    CraftSolverEngine, OcrTextLine, format_unveil_value_div, parse_well_of_souls_ocr,
-    parse_well_of_souls_ocr_positioned,
+    CraftSolverEngine, LeafValuator, OcrTextLine, UnveilReport, format_unveil_value_div,
+    parse_well_of_souls_ocr, parse_well_of_souls_ocr_positioned, rank_unveil_choices_with_valuator,
+    state_from_parsed,
 };
+use poe2_merchant::live_surface::{LiveSurfaceValuator, load_live_surface};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -90,14 +93,46 @@ pub fn run_unveil(
         engine.set_prices(solver_prices_from_book(&book));
     }
 
-    let report = engine
-        .rank_unveil(&item_text, &normalized_choices)
-        .map_err(|e| anyhow::anyhow!("Unveil ranking failed: {e}"))?;
+    let surface_valuator = load_cached_unveil_valuator(state_dir, league, &engine, &item_text);
+    let report = rank_unveil_choices_with_valuator(
+        &item_text,
+        &normalized_choices,
+        engine.gbdt_bank(),
+        surface_valuator
+            .as_ref()
+            .map(|v| v as &dyn LeafValuator),
+        engine.poe2db(),
+        engine.prices(),
+    )
+    .map_err(|e| anyhow::anyhow!("Unveil ranking failed: {e}"))?;
 
     if args.json {
         return Ok(serde_json::to_string_pretty(&report)?);
     }
 
+    Ok(format_unveil_report_text(&report))
+}
+
+/// Load the cached Live Trade2 Surface valuator for the item's slot from the active league directory
+/// (matching `hud_cards.rs` and `pcb craft-solve`), returning `None` if absent or uncovered.
+pub(crate) fn load_cached_unveil_valuator(
+    state_dir: &Path,
+    league: &str,
+    engine: &CraftSolverEngine,
+    item_text: &str,
+) -> Option<LiveSurfaceValuator> {
+    let parsed = engine.parse_item(item_text).ok()?;
+    let (_, meta) = state_from_parsed(&parsed);
+    let league_dir = league_state_dir(state_dir, league);
+    let surf_path = poe2_merchant::live_surface_path(&league_dir, &parsed.slot_key);
+    let surf = load_live_surface(&surf_path)?;
+    let val = LiveSurfaceValuator::from_surface(surf);
+    val.covers_item(&meta).then_some(val)
+}
+
+/// Format an [`UnveilReport`] for CLI text output, including `reroll_ev_div` and `recommend_reroll`
+/// whenever Abyssal Echoes rerolling applies (`!is_forgemark_reveal && reroll_ev_div > 0.0`).
+pub(crate) fn format_unveil_report_text(report: &UnveilReport) -> String {
     let mut out = String::new();
     let title = if report.item_name.is_empty() {
         report.base_type.clone()
@@ -143,5 +178,136 @@ pub fn run_unveil(
             box_n = c.index + 1,
         );
     }
-    Ok(out)
+    if !report.is_forgemark_reveal && report.reroll_ev_div.is_finite() && report.reroll_ev_div > 0.0
+    {
+        let best_ev = report
+            .choices
+            .iter()
+            .map(|c| c.ev_div)
+            .fold(0.0_f64, f64::max);
+        let delta = report.reroll_ev_div - best_ev;
+        let delta_s = if delta >= 0.0 {
+            format!("+{delta:.2}d")
+        } else {
+            format!("{delta:.2}d")
+        };
+        let reroll_s = format_unveil_value_div(report.reroll_ev_div, cpd);
+        let rec_tag = if report.recommend_reroll {
+            "REROLL RECOMMENDED"
+        } else {
+            "KEEP BEST"
+        };
+        let _ = writeln!(
+            out,
+            "  [ECHOES ] Reroll EV: {reroll_s} ({delta_s} vs best) | recommend_reroll={} ({rec_tag})",
+            report.recommend_reroll
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_craft_solver::UnveilChoiceRank;
+
+    fn sample_report(is_forgemark: bool, reroll_ev: f64, recommend_reroll: bool) -> UnveilReport {
+        UnveilReport {
+            item_name: "Dread Grip".into(),
+            base_type: "Sirenscale Gloves".into(),
+            slot_key: "Gloves (INT)".into(),
+            ilvl: 82,
+            chaos_per_div: 25.0,
+            is_forgemark_reveal: is_forgemark,
+            reroll_ev_div: reroll_ev,
+            recommend_reroll,
+            verdict_banner: if recommend_reroll {
+                "REROLL w/ ECHOES (Avg 14.2d) — Best here #1 only 1.8d!".into()
+            } else {
+                "PICK #1 · T1 Fire Dmg (10.0d) — Beats Reroll (~2.40d)".into()
+            },
+            choices: vec![
+                UnveilChoiceRank {
+                    index: 0,
+                    rank: 1,
+                    is_best: true,
+                    tier: 1,
+                    tier_label: "T1".into(),
+                    is_desecrated_exclusive: false,
+                    mod_side: "P".into(),
+                    mod_text: "Adds 26 to 44 Fire damage to Attacks".into(),
+                    sell_div: if recommend_reroll { 1.8 } else { 10.0 },
+                    mdp_ev_div: if recommend_reroll { 1.8 } else { 10.0 },
+                    ev_div: if recommend_reroll { 1.8 } else { 10.0 },
+                    floor_q30_div: if recommend_reroll { 1.4 } else { 8.5 },
+                    median_q50_div: if recommend_reroll { 1.8 } else { 10.0 },
+                    list_price: if recommend_reroll { "2d".into() } else { "10d".into() },
+                    delta_vs_second_div: 1.0,
+                    projected_es: 0,
+                    total_dps: 0.0,
+                },
+                UnveilChoiceRank {
+                    index: 1,
+                    rank: 2,
+                    is_best: false,
+                    tier: 4,
+                    tier_label: "T4".into(),
+                    is_desecrated_exclusive: false,
+                    mod_side: "P".into(),
+                    mod_text: "+35 to maximum Mana".into(),
+                    sell_div: 0.8,
+                    mdp_ev_div: 0.8,
+                    ev_div: 0.8,
+                    floor_q30_div: 0.6,
+                    median_q50_div: 0.8,
+                    list_price: "20c".into(),
+                    delta_vs_second_div: -1.0,
+                    projected_es: 0,
+                    total_dps: 0.0,
+                },
+            ],
+            elapsed_ms: 4.2,
+        }
+    }
+
+    #[test]
+    fn cli_unveil_text_output_prints_reroll_ev_and_recommend_reroll() {
+        let rep_reroll = sample_report(false, 14.2, true);
+        let txt_reroll = format_unveil_report_text(&rep_reroll);
+        assert!(txt_reroll.contains("WELL OF SOULS"), "txt={txt_reroll}");
+        assert!(txt_reroll.contains("Reroll EV: 14.2d"), "txt={txt_reroll}");
+        assert!(
+            txt_reroll.contains("recommend_reroll=true"),
+            "txt={txt_reroll}"
+        );
+        assert!(txt_reroll.contains("+12.40d vs best"), "txt={txt_reroll}");
+
+        let rep_keep = sample_report(false, 2.4, false);
+        let txt_keep = format_unveil_report_text(&rep_keep);
+        assert!(txt_keep.contains("Reroll EV: 2.40d"), "txt={txt_keep}");
+        assert!(txt_keep.contains("recommend_reroll=false"), "txt={txt_keep}");
+        assert!(txt_keep.contains("-7.60d vs best"), "txt={txt_keep}");
+
+        // Reforging Bench must not emit Echoes reroll row
+        let rep_fm = sample_report(true, 0.0, false);
+        let txt_fm = format_unveil_report_text(&rep_fm);
+        assert!(txt_fm.contains("REFORGING BENCH"), "txt={txt_fm}");
+        assert!(!txt_fm.contains("[ECHOES ]"), "txt={txt_fm}");
+    }
+
+    #[test]
+    fn cli_unveil_valuator_returns_none_when_surface_missing() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-ledger-cli-unveil-nosurf-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let engine = CraftSolverEngine::load_optional(None, None);
+        let item = "Item Class: Boots\nRarity: Rare\nTest Boots\nSekhema Sandals\n--------\nItem Level: 82\n--------\nDesecrated Prefix";
+        assert!(
+            load_cached_unveil_valuator(&tmp, "Conquerors of Wraeclast", &engine, item).is_none()
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

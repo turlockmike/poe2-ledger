@@ -11,8 +11,9 @@
 use crate::AtomicFlagGuard;
 use crate::hud_cards::{
     CraftHudMarketMeta, build_craft_solver_hud_card_with_meta, build_instant_price_card,
-    capture_and_build_unveil_card, is_poe2_clipboard_item, load_craft_prices_cached,
-    load_gbdt_bank_cached, load_market_comps_cached, load_poe2db_cached, next_pending_reprice_tab,
+    capture_and_build_unveil_card, compute_unveil_exempt_rects, is_poe2_clipboard_item,
+    load_craft_prices_cached, load_gbdt_bank_cached, load_market_comps_cached, load_poe2db_cached,
+    next_pending_reprice_tab, select_f8_unveil_item_text,
 };
 use crate::resolve_live_league;
 use crate::web::{CompanionSnapshot, WebCmd};
@@ -173,6 +174,7 @@ pub(crate) fn run_hud_worker(
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
     let mut craft_stash_tab_idx: Option<usize> = None;
     let mut craft_stash_panel_rect: Option<poe2_core::models::PixelBox> = None;
+    let mut active_unveil_exempt_rects: Vec<poe2_core::models::PixelBox> = Vec::new();
     let settings_path = state_dir.join("settings.json");
 
     // Automatic startup Ange sales sync when a session is stored in Windows Credential Manager
@@ -342,7 +344,11 @@ pub(crate) fn run_hud_worker(
             if let Some(h) = &mut hud {
                 h.clear();
             }
+            hud_visible = false;
             engine.last_scene = None;
+            pending_craft_hud = None;
+            pending_ctrl_c = None;
+            active_unveil_exempt_rects.clear();
         }
 
         // Focus-gated hotkeys & zero-capture movement/dismiss observers
@@ -450,6 +456,7 @@ pub(crate) fn run_hud_worker(
                 {
                     craft_stash_tab_idx = None;
                     craft_stash_panel_rect = None;
+                    active_unveil_exempt_rects.clear();
                     if let Some(ref win) = current_win
                         && win.visible_unobstructed
                         && let Some(sheet) =
@@ -472,10 +479,7 @@ pub(crate) fn run_hud_worker(
                                     labels: Vec::new(),
                                     summary_lines: vec!["F6 Reprice: Nothing left to reprice".to_string()],
                                     summary_anchor: Some(poe2_core::models::PixelBox::new(
-                                        win.client_box.x + 28,
-                                        win.client_box.y + 88,
-                                        320,
-                                        40,
+                                        28, 88, 320, 40,
                                     )),
                                     cutouts: Vec::new(),
                                     filter_badges: Vec::new(),
@@ -486,25 +490,45 @@ pub(crate) fn run_hud_worker(
                                 if hud.is_none()
                                     && hud_retry_after
                                         .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                    && let Ok(created) = CompositionHud::create(
+                                {
+                                    match CompositionHud::create(
                                         win.client_box,
                                         div_icon_path.as_deref(),
-                                    )
-                                {
-                                    hud = Some(created);
-                                    hud_retry_after = None;
-                                }
-                                if let Some(h) = &mut hud
-                                    && h.draw(&banner_scene).is_ok()
-                                {
-                                    hud_visible = true;
-                                    reprice_tab_name = None;
-                                    reprice_empty_banner = true;
-                                    reprice_panel_rect = None;
-                                    if let Ok(mut snap) = web_snap.lock() {
-                                        snap.hud_visible = true;
+                                    ) {
+                                        Ok(created) => {
+                                            hud = Some(created);
+                                            hud_retry_after = None;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "HUD create failed for F6 empty banner");
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
+                                        }
                                     }
-                                    tracing::info!("drew F6 banner: Nothing left to reprice");
+                                }
+                                if let Some(h) = &mut hud {
+                                    if let Err(e) = h.draw(&banner_scene) {
+                                        tracing::warn!(error = %e, "HUD draw failed for F6 empty banner");
+                                        hud = None;
+                                        hud_visible = false;
+                                        reprice_tab_name = None;
+                                        reprice_empty_banner = false;
+                                        reprice_panel_rect = None;
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = false;
+                                        }
+                                    } else {
+                                        hud_visible = true;
+                                        reprice_tab_name = None;
+                                        reprice_empty_banner = true;
+                                        reprice_panel_rect = None;
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        tracing::info!("drew F6 banner: Nothing left to reprice");
+                                    }
                                 }
                             }
                         } else if let Some((idx, tab_name)) = next_target {
@@ -572,6 +596,7 @@ pub(crate) fn run_hud_worker(
                     reprice_tab_name = None;
                     reprice_empty_banner = false;
                     reprice_panel_rect = None;
+                    active_unveil_exempt_rects.clear();
                     let Some(ref win) = current_win else {
                         tracing::warn!("F7 Craft Stash overlay skipped: PoE2 window unavailable");
                         continue;
@@ -699,12 +724,20 @@ pub(crate) fn run_hud_worker(
                     }
                 }
                 HotkeyAction::EscapeObserved
-                    if poe_in_front && (hud_visible || engine.has_active_scene()) =>
+                    if poe_in_front
+                        && (hud_visible
+                            || engine.has_active_scene()
+                            || pending_craft_hud.is_some()
+                            || pending_ctrl_c.is_some()) =>
                 {
                     clear_reason = Some("escape");
                 }
                 HotkeyAction::MovementObserved
-                    if poe_in_front && (hud_visible || engine.has_active_scene()) =>
+                    if poe_in_front
+                        && (hud_visible
+                            || engine.has_active_scene()
+                            || pending_craft_hud.is_some()
+                            || pending_ctrl_c.is_some()) =>
                 {
                     clear_reason = Some("movement");
                 }
@@ -713,7 +746,8 @@ pub(crate) fn run_hud_worker(
                         && (hud_visible || engine.has_active_scene())
                         && !engine.point_in_active_panels(x, y)
                         && !reprice_panel_rect.is_some_and(|r| r.holds(x, y))
-                        && !craft_stash_panel_rect.is_some_and(|r| r.holds(x, y)) =>
+                        && !craft_stash_panel_rect.is_some_and(|r| r.holds(x, y))
+                        && !active_unveil_exempt_rects.iter().any(|r| r.holds(x, y)) =>
                 {
                     clear_reason = Some("click_outside");
                 }
@@ -724,7 +758,10 @@ pub(crate) fn run_hud_worker(
         // Immediately clear HUD on Alt-Tab / window minimized / occluded (zero screen capture)
         if let Some(ref win) = current_win
             && !win.visible_unobstructed
-            && (hud_visible || engine.has_active_scene())
+            && (hud_visible
+                || engine.has_active_scene()
+                || pending_craft_hud.is_some()
+                || pending_ctrl_c.is_some())
         {
             clear_reason = Some("unobstructed");
         }
@@ -733,7 +770,12 @@ pub(crate) fn run_hud_worker(
         if last_log_poll.elapsed() >= Duration::from_millis(500) {
             last_log_poll = Instant::now();
             let prev_trades_logged = engine.trades_logged_count;
-            if engine.poll_client_log(None) && (hud_visible || engine.has_active_scene()) {
+            if engine.poll_client_log(None)
+                && (hud_visible
+                    || engine.has_active_scene()
+                    || pending_craft_hud.is_some()
+                    || pending_ctrl_c.is_some())
+            {
                 clear_reason = Some("zone_change");
             }
             if engine.trades_logged_count != prev_trades_logged
@@ -756,11 +798,14 @@ pub(crate) fn run_hud_worker(
                 }
             }
             engine.clear_active_stash();
+            pending_craft_hud = None;
+            pending_ctrl_c = None;
             reprice_tab_name = None;
             reprice_empty_banner = false;
             reprice_panel_rect = None;
             craft_stash_tab_idx = None;
             craft_stash_panel_rect = None;
+            active_unveil_exempt_rects.clear();
         }
 
         // Fire single clipboard read as soon as PoE2 updates the OS clipboard sequence counter
@@ -841,34 +886,57 @@ pub(crate) fn run_hud_worker(
                                 if hud.is_none()
                                     && hud_retry_after
                                         .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                    && let Ok(created) = CompositionHud::create(
+                                {
+                                    match CompositionHud::create(
                                         win.client_box,
                                         div_icon_path.as_deref(),
-                                    )
-                                {
-                                    hud = Some(created);
-                                    hud_retry_after = None;
-                                }
-                                if let Some(h) = &mut hud
-                                    && h.draw(&uscene).is_ok()
-                                {
-                                    hud_visible = true;
-                                    auto_unveil_drawn = true;
-                                    let _ = craft_req_tx.send(
-                                        crate::craft_lab_worker::CraftLabReq::SetUnveilCard(Some(
-                                            ucard.clone(),
-                                        )),
-                                    );
-                                    if let Ok(mut snap) = web_snap.lock() {
-                                        snap.hud_visible = true;
-                                        if let Some(ref mut cl) = snap.craft_lab {
-                                            cl.last_unveil_card = Some(ucard);
+                                    ) {
+                                        Ok(created) => {
+                                            hud = Some(created);
+                                            hud_retry_after = None;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(error = %e, "HUD create failed for auto-unveil card");
+                                            hud_retry_after =
+                                                Some(Instant::now() + Duration::from_millis(500));
                                         }
                                     }
-                                    tracing::info!(
-                                        ms = t0.elapsed().as_millis() as u64,
-                                        "auto-drew Well of Souls / Reforging unveil advisor HUD on Ctrl+C"
-                                    );
+                                }
+                                if let Some(h) = &mut hud {
+                                    if let Err(e) = h.draw(&uscene) {
+                                        tracing::warn!(error = %e, "HUD draw failed for auto-unveil card");
+                                        hud = None;
+                                        hud_visible = false;
+                                        active_unveil_exempt_rects.clear();
+                                        hud_retry_after =
+                                            Some(Instant::now() + Duration::from_millis(500));
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = false;
+                                        }
+                                    } else {
+                                        hud_visible = true;
+                                        auto_unveil_drawn = true;
+                                        reprice_panel_rect = None;
+                                        craft_stash_panel_rect = None;
+                                        active_unveil_exempt_rects =
+                                            compute_unveil_exempt_rects(win.client_box, &ucard)
+                                                .to_vec();
+                                        let _ = craft_req_tx.send(
+                                            crate::craft_lab_worker::CraftLabReq::SetUnveilCard(
+                                                Some(ucard.clone()),
+                                            ),
+                                        );
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
+                                            if let Some(ref mut cl) = snap.craft_lab {
+                                                cl.last_unveil_card = Some(ucard);
+                                            }
+                                        }
+                                        tracing::info!(
+                                            ms = t0.elapsed().as_millis() as u64,
+                                            "auto-drew Well of Souls / Reforging unveil advisor HUD on Ctrl+C"
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -983,6 +1051,7 @@ pub(crate) fn run_hud_worker(
                                             Some(Instant::now() + Duration::from_millis(500));
                                     } else {
                                         hud_visible = true;
+                                        active_unveil_exempt_rects.clear();
                                         if let Ok(mut snap) = web_snap.lock() {
                                             snap.hud_visible = true;
                                         }
@@ -1144,6 +1213,7 @@ pub(crate) fn run_hud_worker(
                                 hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
                             } else {
                                 hud_visible = true;
+                                active_unveil_exempt_rects.clear();
                                 if let Ok(mut snap) = web_snap.lock() {
                                     snap.hud_visible = true;
                                 }
@@ -1272,6 +1342,7 @@ pub(crate) fn run_hud_worker(
 
             if let Some((craft_card, _, ctrl_c_started)) = craft_card_to_draw
                 && enabled
+                && poe_in_front
                 && let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
@@ -1318,6 +1389,7 @@ pub(crate) fn run_hud_worker(
                         hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
                     } else {
                         hud_visible = true;
+                        active_unveil_exempt_rects.clear();
                         let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
                         last_draw_ms = Some(e2e_ms);
                         if let Ok(mut snap) = web_snap.lock() {
@@ -1425,24 +1497,27 @@ pub(crate) fn run_hud_worker(
 
         // Manual Well of Souls / Reforging Bench Unveil rescan (`F8`): captures the playfield
         // modal region and re-ranks choices after clicking Echoes Reroll (`⟳`) or opening the modal.
+        // Enforces the zero-in-map-capture invariant and refuses stale Item A fallback when the
+        // clipboard holds a different non-veiled PoE2 item.
         if trigger_unveil
             && enabled
+            && !engine.is_in_map()
             && let Some(ref win) = current_win
             && win.visible_unobstructed
         {
             let t0 = Instant::now();
-            let clip_item = read_clipboard_text().filter(|t| is_poe2_clipboard_item(t));
-            let item_text_opt = clip_item
-                .as_ref()
-                .filter(|t| poe2_craft_solver::has_unrevealed_veil(t))
-                .cloned()
-                .or_else(|| {
-                    web_snap
-                        .lock()
-                        .ok()
-                        .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()))
-                })
-                .or(clip_item);
+            let clip_raw = read_clipboard_text();
+            let last_craft_raw = web_snap
+                .lock()
+                .ok()
+                .and_then(|s| s.craft_lab.as_ref().and_then(|cl| cl.last_raw_text.clone()));
+            let item_text_opt =
+                select_f8_unveil_item_text(clip_raw.as_deref(), last_craft_raw.as_deref());
+            if item_text_opt.is_none() {
+                tracing::debug!(
+                    "F8 unveil rescan skipped: no veiled PoE2 item in clipboard (or clipboard holds a different non-veiled item)"
+                );
+            }
             if let Some(item_text) = item_text_opt
                 && let Some(ucard) = capture_and_build_unveil_card(
                     win.client_box,
@@ -1481,33 +1556,54 @@ pub(crate) fn run_hud_worker(
                 if hud.is_none()
                     && hud_retry_after
                         .is_none_or(|retry_at| Instant::now() >= retry_at)
-                    && let Ok(created) = CompositionHud::create(
+                {
+                    match CompositionHud::create(
                         win.client_box,
                         div_icon_path.as_deref(),
-                    )
-                {
-                    hud = Some(created);
-                    hud_retry_after = None;
-                }
-                if let Some(h) = &mut hud
-                    && h.draw(&uscene).is_ok()
-                {
-                    hud_visible = true;
-                    let _ = craft_req_tx.send(
-                        crate::craft_lab_worker::CraftLabReq::SetUnveilCard(Some(
-                            ucard.clone(),
-                        )),
-                    );
-                    if let Ok(mut snap) = web_snap.lock() {
-                        snap.hud_visible = true;
-                        if let Some(ref mut cl) = snap.craft_lab {
-                            cl.last_unveil_card = Some(ucard);
+                    ) {
+                        Ok(created) => {
+                            hud = Some(created);
+                            hud_retry_after = None;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "HUD create failed for F8 unveil card");
+                            hud_retry_after =
+                                Some(Instant::now() + Duration::from_millis(500));
                         }
                     }
-                    tracing::info!(
-                        ms = t0.elapsed().as_millis() as u64,
-                        "drew Well of Souls / Reforging unveil advisor HUD via F8"
-                    );
+                }
+                if let Some(h) = &mut hud {
+                    if let Err(e) = h.draw(&uscene) {
+                        tracing::warn!(error = %e, "HUD draw failed for F8 unveil card");
+                        hud = None;
+                        hud_visible = false;
+                        active_unveil_exempt_rects.clear();
+                        hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.hud_visible = false;
+                        }
+                    } else {
+                        hud_visible = true;
+                        reprice_panel_rect = None;
+                        craft_stash_panel_rect = None;
+                        active_unveil_exempt_rects =
+                            compute_unveil_exempt_rects(win.client_box, &ucard).to_vec();
+                        let _ = craft_req_tx.send(
+                            crate::craft_lab_worker::CraftLabReq::SetUnveilCard(Some(
+                                ucard.clone(),
+                            )),
+                        );
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.hud_visible = true;
+                            if let Some(ref mut cl) = snap.craft_lab {
+                                cl.last_unveil_card = Some(ucard);
+                            }
+                        }
+                        tracing::info!(
+                            ms = t0.elapsed().as_millis() as u64,
+                            "drew Well of Souls / Reforging unveil advisor HUD via F8"
+                        );
+                    }
                 }
             }
         }
@@ -1609,6 +1705,7 @@ pub(crate) fn run_hud_worker(
                                     let elapsed = t0.elapsed().as_millis() as u64;
                                     last_draw_ms = Some(elapsed);
                                     hud_visible = true;
+                                    active_unveil_exempt_rects.clear();
                                     if let Ok(mut snap) = web_snap.lock() {
                                         snap.hud_visible = true;
                                     }

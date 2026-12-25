@@ -286,8 +286,10 @@ pub(crate) fn extract_listing_mf(
         }
     };
 
-    let pure_minion_amulet =
-        slot == SurfaceSlot::Amulet && l.minion_skills > 0 && l.spell_skills == 0;
+    let pure_minion_amulet = slot == SurfaceSlot::Amulet
+        && l.minion_skills > 0
+        && l.spell_skills == 0
+        && l.all_skills == 0;
     let f7_cast = if pure_minion_amulet { 0.0 } else { l.cast_speed };
     let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
     let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
@@ -491,19 +493,25 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
                 + s.cooldown_recovery
         }
         SurfaceSlot::Ring => s.rithva_reseff * 6.0 + s.minion_score * 0.5,
-        SurfaceSlot::Wand
-        | SurfaceSlot::Bow
-        | SurfaceSlot::TwoHandSword
-        | SurfaceSlot::HelmetInt
-        | SurfaceSlot::Crossbow
-        | SurfaceSlot::Quarterstaff => s.ele_dmg_inc,
+        SurfaceSlot::Wand => s.ele_dmg_inc,
+        SurfaceSlot::Bow => s.add_proj_chance,
+        SurfaceSlot::TwoHandSword => {
+            if s.has_ready_stance {
+                45.0
+            } else {
+                s.ele_dmg_inc
+            }
+        }
+        SurfaceSlot::HelmetInt | SurfaceSlot::Crossbow | SurfaceSlot::Quarterstaff => s.ele_dmg_inc,
         SurfaceSlot::SapphireJewel | SurfaceSlot::RubyJewel | SurfaceSlot::EmeraldJewel => {
             s.pct_max_es * 1.5 + s.ele_dmg_inc
         }
     };
 
-    let pure_minion_amulet =
-        slot == SurfaceSlot::Amulet && s.minion_skills > 0 && s.spell_skills == 0;
+    let pure_minion_amulet = slot == SurfaceSlot::Amulet
+        && s.minion_skills > 0
+        && s.spell_skills == 0
+        && s.all_skills == 0;
     let f7_cast = if pure_minion_amulet { 0.0 } else { s.cast_speed };
     let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
     let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
@@ -984,6 +992,8 @@ fn listing_to_state_stats_and_meta(
         spell_dmg_inc: l.spell_dmg_inc,
         ele_dmg_inc: l.ele_dmg_inc,
         extra_ele_dmg: l.extra_ele_dmg,
+        add_proj_chance: l.add_proj_chance,
+        has_ready_stance: l.has_ready_stance(),
         flat_atk_dmg: l.flat_atk_dmg,
         proj_speed: l.proj_speed,
         bow_dmg: l.bow_dmg,

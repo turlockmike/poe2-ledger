@@ -355,31 +355,40 @@ impl LiveSurfaceValuator {
     pub(super) fn eval_amulet_state_opt(&self, s: ExtractedStateStats) -> Option<(f64, f64)> {
         let q_mf = extract_state_mf(&s, SurfaceSlot::Amulet);
         let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
-        let mk = |m: u8, sp: u8, me: u8, pr: u8| StratumKey {
+        let mk = |m: u8, sp: u8, me: u8, pr: u8, all: u8| StratumKey {
             minion_skills: m.min(4),
             spell_skills: sp.min(4),
             melee_skills: me.min(4),
             proj_skills: pr.min(4),
+            all_skills: all.min(4),
             ..Default::default()
         };
         let mk0_rarity = StratumKey {
             base_tier: 1,
             ..Default::default()
         };
-        let direct = mk(s.minion_skills, s.spell_skills, s.melee_skills, s.proj_skills);
+        let direct = mk(
+            s.minion_skills,
+            s.spell_skills,
+            s.melee_skills,
+            s.proj_skills,
+            s.all_skills,
+        );
         let max_skill = s
             .minion_skills
             .max(s.spell_skills)
             .max(s.melee_skills)
-            .max(s.proj_skills);
+            .max(s.proj_skills)
+            .max(s.all_skills);
 
         let eval_matching_plus3 = || -> Option<(f64, f64)> {
             let mut best: Option<(f64, f64)> = None;
             let candidates = [
-                (s.minion_skills >= 3, mk(3, 0, 0, 0)),
-                (s.spell_skills >= 3, mk(0, 3, 0, 0)),
-                (s.melee_skills >= 3, mk(0, 0, 3, 0)),
-                (s.proj_skills >= 3, mk(0, 0, 0, 3)),
+                (s.all_skills >= 3, mk(0, 0, 0, 0, 3)),
+                (s.minion_skills >= 3 || s.all_skills >= 3, mk(3, 0, 0, 0, 0)),
+                (s.spell_skills >= 3 || s.all_skills >= 3, mk(0, 3, 0, 0, 0)),
+                (s.melee_skills >= 3 || s.all_skills >= 3, mk(0, 0, 3, 0, 0)),
+                (s.proj_skills >= 3 || s.all_skills >= 3, mk(0, 0, 0, 3, 0)),
             ];
             for (active, k3) in candidates {
                 if active
@@ -409,7 +418,7 @@ impl LiveSurfaceValuator {
             }
             eval_k(mk0_rarity)?
         } else if max_skill == 0 {
-            let k0 = mk(0, 0, 0, 0);
+            let k0 = mk(0, 0, 0, 0, 0);
             if !self.strata.get(&k0).is_some_and(|v| v.len() >= 3) {
                 return None;
             }
@@ -427,16 +436,16 @@ impl LiveSurfaceValuator {
         } else if max_skill >= 3 {
             eval_matching_plus3()?
         } else {
-            let ratio = self.empirical_stratum_ratio(direct, mk(0, 0, 0, 0))?;
-            eval_k(mk(0, 0, 0, 0)).map(|(f, m)| (f * ratio, m * ratio))?
+            let ratio = self.empirical_stratum_ratio(direct, mk(0, 0, 0, 0, 0))?;
+            eval_k(mk(0, 0, 0, 0, 0)).map(|(f, m)| (f * ratio, m * ratio))?
         };
 
         if max_skill >= 1
             && self
                 .strata
-                .get(&mk(0, 0, 0, 0))
+                .get(&mk(0, 0, 0, 0, 0))
                 .is_some_and(|v| v.len() >= 3)
-            && let Some((f0, m0)) = eval_k(mk(0, 0, 0, 0))
+            && let Some((f0, m0)) = eval_k(mk(0, 0, 0, 0, 0))
             && q_fair < m0
         {
             q_fair = m0;

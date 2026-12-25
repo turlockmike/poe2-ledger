@@ -367,6 +367,14 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
             || f == FAM_ELDRA_S
             || f == FAM_DESEC_CB
             || (FAM_FLAT_EV..=FAM_FLAT_ELE).contains(&f)
+            || matches!(
+                f,
+                FAM_PCT_AR_ES
+                    | FAM_PCT_EV_ES
+                    | FAM_PCT_AR_EV
+                    | FAM_PCT_AR_EV_ES
+                    | FAM_HYB_ES_FLAT
+            )
         {
             if f == FAM_FLAT_ES && mod_tier(m) >= 5 {
                 let il = if mod_ilvl(m) < 20 { 8 } else { 35 };
@@ -385,6 +393,7 @@ fn abstract_mod(m: u64, collapse_s_ilvl: bool) -> u64 {
     }
     if f == FAM_MINION
         || f == FAM_ES_RECHARGE
+        || f == FAM_ALL_RES
         || f == FAM_CRAFTED_CHASE
         || (FAM_HORROR..=FAM_GOOD_INT).contains(&f)
         || (FAM_GOOD_LIFE..=FAM_GOOD_RARITY).contains(&f)
@@ -458,7 +467,12 @@ fn mdp_legal_actions(
     out.retain(|a| {
         !matches!(
             a.kind,
-            ACT_CHAOS_LOOP | ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S
+            ACT_CHAOS_LOOP
+                | ACT_ESSENCE_DESEC_CYCLE_P
+                | ACT_ESSENCE_DESEC_CYCLE_S
+                | ACT_BLAZING_FLUX
+                | ACT_CHILLING_FLUX
+                | ACT_CRACKLING_FLUX
         )
     });
 
@@ -1052,6 +1066,7 @@ impl<'a> ExpectimaxEngine<'a> {
             && self.caps.essences.iter().enumerate().any(|(ei, ess)| {
                 ess.is_perfect
                     && ess.side == opp_side
+                    && !ess.name.eq_ignore_ascii_case("Essence of the Breach")
                     && (ess.fam == FAM_HORROR || is_chase_family(ess.fam))
                     && self.rpr.essences.get(ei).copied().flatten().is_some()
                     && !(0..(base.len as usize)).any(|i| {
@@ -1241,14 +1256,25 @@ impl<'a> ExpectimaxEngine<'a> {
             return best;
         };
         let inv_n = 1.0 / (opp_unfrac_cnt as f64);
+        let is_fractured_or_fm_veiled =
+            self.meta.fractured_item || (st.flags_union() & (FLG_FRAC | FLG_FM_VEILED)) != 0;
         let n_ess = self.caps.essences.len();
         for ei in 0..n_ess {
-            let (side, fam, tier, ilvl, val, is_perfect) = {
+            let (side, fam, tier, ilvl, val, is_perfect, is_breach) = {
                 let ess = &self.caps.essences[ei];
-                (ess.side, ess.fam, ess.tier, ess.ilvl, ess.val, ess.is_perfect)
+                (
+                    ess.side,
+                    ess.fam,
+                    ess.tier,
+                    ess.ilvl,
+                    ess.val,
+                    ess.is_perfect,
+                    ess.name.eq_ignore_ascii_case("Essence of the Breach"),
+                )
             };
             if !is_perfect
                 || side != opp_side
+                || (is_breach && is_fractured_or_fm_veiled)
                 || !(fam == FAM_HORROR || is_chase_family(fam))
             {
                 continue;
@@ -1327,8 +1353,14 @@ impl<'a> ExpectimaxEngine<'a> {
                 self.transitions_cached(&st, &reveal_act, &mut pbuf, &mut pbuf2, &mut trans);
                 let res_opt = if !trans.is_empty() {
                     let mut ev = 0.0f64;
+                    let is_fm_reveal = reveal_act.kind == ACT_UNVEIL_FM;
                     for &(pr, ns) in &trans {
-                        ev += pr * self.eval_q50(&ns);
+                        ev += pr
+                            * if is_fm_reveal {
+                                self.eval_leaf_with_cycle(&ns)
+                            } else {
+                                self.eval_q50(&ns)
+                            };
                     }
                     Some((ev, reveal_act))
                 } else {
@@ -1374,7 +1406,7 @@ impl<'a> ExpectimaxEngine<'a> {
                                 } else {
                                     ACT_ESSENCE_DESEC_CYCLE_S
                                 },
-                                grade_perfect: false,
+                                grade_perfect: plan.bone_name.starts_with("Ancient "),
                                 target_idx: lone_idx as i8,
                                 cost_d: plan.first_cycle_cost_d,
                             };
@@ -1862,6 +1894,15 @@ pub fn run_expectimax_with_valuator(
         crate::orbs::ActionEmitFilter::root(),
         &mut root_acts,
     );
+    // Non-Void Elemental Fluxes (`Blazing`/`Chilling`/`Crackling Flux`) swap element identity
+    // without changing `CraftState` (paid `(1.0, *st)` no-op in valuation space); keep them in
+    // `legal_actions` for `legal-moves` reporting, but exclude them from Expectimax search.
+    root_acts.retain(|a| {
+        !matches!(
+            a.kind,
+            ACT_BLAZING_FLUX | ACT_CHILLING_FLUX | ACT_CRACKLING_FLUX
+        )
+    });
     let root_rare_ess_before = root_acts
         .iter()
         .filter(|a| {
@@ -2981,7 +3022,15 @@ impl<'a> MdpFrontierExpectimax<'a> {
                 self.act_ctx.chaos_c,
                 self.act_ctx.rpr.cpd,
             );
-            let net = ((raw_q50 - self.act_ctx.finishing_cost_div)
+            let eff_fin = if st.astrid_socketed
+                || st.has_crafted_chase()
+                || matches!(self.meta.slot_id, SLOT_RING | SLOT_AMULET)
+            {
+                compute_finishing_cost_for_state(st, &self.meta, self.act_ctx.pr).total_div
+            } else {
+                self.act_ctx.finishing_cost_div
+            };
+            let net = ((raw_q50 - eff_fin)
                 .max(floor)
                 .max(0.0)
                 * 100.0)
@@ -2998,6 +3047,48 @@ impl<'a> MdpFrontierExpectimax<'a> {
 
     fn solve(&mut self, st: CraftState, d: u8) -> f64 {
         if d == 0 || self.nodes_left == 0 {
+            let flg = st.flags_union();
+            if (flg & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                let ek = ExpKey { st, d: 0 };
+                let eh = ek.hash();
+                if let Some(&v) = self.memo.get(ek, eh) {
+                    return v;
+                }
+                let reveal_act = Action {
+                    kind: if (flg & FLG_VEILED) != 0 {
+                        ACT_UNVEIL_NO_ECHO
+                    } else {
+                        ACT_UNVEIL_FM
+                    },
+                    grade_perfect: false,
+                    target_idx: -1,
+                    cost_d: 0.0,
+                };
+                let mut trans = self
+                    .scratch_trans
+                    .pop()
+                    .unwrap_or_else(|| Vec::with_capacity(32));
+                mdp_transitions(
+                    &st,
+                    &reveal_act,
+                    &self.meta,
+                    self.pools,
+                    &mut self.scratch,
+                    &mut trans,
+                );
+                let v = if !trans.is_empty() {
+                    let mut ev = 0.0f64;
+                    for &(p, ns) in &trans {
+                        ev += p * self.eval_q50(&ns);
+                    }
+                    ev
+                } else {
+                    self.eval_q50(&st)
+                };
+                self.scratch_trans.push(trans);
+                self.memo.insert(ek, eh, v, |k| k.hash());
+                return v;
+            }
             return self.eval_q50(&st);
         }
         let ek = ExpKey { st, d };
@@ -3041,7 +3132,12 @@ impl<'a> MdpFrontierExpectimax<'a> {
             let mut ev = -act.cost_d;
             if next_d == 0 {
                 for &(p, ns) in &trans {
-                    ev += p * self.eval_q50(&ns);
+                    ev += p
+                        * if (ns.flags_union() & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                            self.solve(ns, 0)
+                        } else {
+                            self.eval_q50(&ns)
+                        };
                 }
             } else {
                 for &(p, ns) in &trans {

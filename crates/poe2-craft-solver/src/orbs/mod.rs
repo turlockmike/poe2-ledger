@@ -488,12 +488,13 @@ pub fn decode_orb_op(act: &Action, meta: &ItemMeta) -> OrbOp {
         ACT_FRACTURE => OrbOp::Fracture,
         ACT_ESSENCE_DESEC_CYCLE_P | ACT_ESSENCE_DESEC_CYCLE_S => {
             let side = u8::from(act.kind == ACT_ESSENCE_DESEC_CYCLE_S);
-            let (pres_nm, _, _) = slot_bone_names(meta.slot_id);
+            let (pres_nm, anc_nm, _) = slot_bone_names(meta.slot_id);
+            let use_ancient = act.grade_perfect && !anc_nm.is_empty();
             OrbOp::EssenceDesecCycle {
                 side,
                 target_idx: act.target_idx,
-                bone_name: pres_nm,
-                min_ilvl: 0,
+                bone_name: if use_ancient { anc_nm } else { pres_nm },
+                min_ilvl: if use_ancient { 40 } else { 0 },
                 lord_idx: None,
             }
         }

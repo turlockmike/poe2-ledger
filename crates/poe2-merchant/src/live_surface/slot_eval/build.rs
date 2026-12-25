@@ -89,29 +89,30 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
             l.has_life_as_es || l.has_cbf,
         ),
         SurfaceSlot::Amulet => {
-            let pure_minion = l.minion_skills > 0 && l.spell_skills == 0;
-            let raw_eff = if pure_minion {
-                (l.eff_res_score - 2.20 * l.cast_speed - 0.85 * l.crit_score).max(0.0)
-            } else {
-                l.eff_res_score
-            };
-            raw_eff.max(compute_amulet_suffix_score_for_skills(
+            // `parse.rs` already zeroes `cast_speed` and `crit_score` inside
+            // `compute_amulet_suffix_score_for_skills` when `minion_skills > 0 && spell_skills == 0`;
+            // NEVER subtract `2.20 * cast_speed + 0.85 * crit_score` a second time!
+            let recomputed = compute_amulet_suffix_score_for_skills(
                 l.minion_skills,
                 l.spell_skills,
-                0.0,
+                l.pct_max_es,
                 l.ele_res,
                 l.chaos_res,
                 l.int_attr,
                 l.rarity,
                 l.cast_speed,
                 l.crit_score,
-                0.0,
-            ))
+                l.flat_es,
+            ) + 0.35 * l.max_life
+                + 0.15 * l.max_mana
+                + 0.80 * l.minion_score
+                + 4.5 * l.rithva_reseff;
+            l.eff_res_score.max(recomputed)
         }
         SurfaceSlot::TwoHandSword | SurfaceSlot::Quarterstaff => {
             l.eff_res_score.max(compute_two_hand_sword_suffix_score(
                 l.atk_speed,
-                l.crit_score,
+                l.crit_score + 9.0 * l.base_crit_chance,
                 l.int_attr,
                 l.flat_atk_dmg,
                 l.more_spell_dmg,
@@ -120,7 +121,7 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
         SurfaceSlot::Crossbow | SurfaceSlot::Bow => {
             l.eff_res_score.max(compute_crossbow_suffix_score(
                 l.atk_speed,
-                l.crit_score,
+                l.crit_score + 9.0 * l.base_crit_chance,
                 l.int_attr,
                 l.flat_atk_dmg,
                 l.more_spell_dmg,
@@ -370,7 +371,8 @@ impl LiveSurfaceValuator {
                 | SurfaceSlot::GlovesDexInt => {
                     let base_es_cap = if is_hyb_gloves { 65.0 } else { 115.0 };
                     let min_stratum_es = if is_hyb_gloves { 35.0 } else { 55.0 };
-                    let stratify_melee = slot == SurfaceSlot::GlovesDexInt;
+                    let stratify_melee =
+                        matches!(slot, SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt);
                     if !l.fractured
                         && !l.crafted
                         && !l.has_horror
@@ -484,7 +486,8 @@ impl LiveSurfaceValuator {
                     let has_any_skill = l.minion_skills > 0
                         || l.spell_skills > 0
                         || l.melee_skills > 0
-                        || l.proj_skills > 0;
+                        || l.proj_skills > 0
+                        || l.all_skills > 0;
                     let rarity_tier = if !has_any_skill
                         && (l.rarity >= 30.0
                             || l.source_query == "a_gold_rarity_spirit"
@@ -499,6 +502,7 @@ impl LiveSurfaceValuator {
                         spell_skills: l.spell_skills.min(4),
                         melee_skills: l.melee_skills.min(4),
                         proj_skills: l.proj_skills.min(4),
+                        all_skills: l.all_skills.min(4),
                         base_tier: rarity_tier,
                         ..Default::default()
                     };
@@ -785,26 +789,48 @@ impl LiveSurfaceValuator {
             let (min_es_slope, max_es_slope, default_es_slope, min_d_es) = spec.es_slope_bounds;
             if pts.len() >= 8 {
                 let third = pts.len() / 3;
-                let lo_es: f64 =
-                    pts[..third].iter().map(|p| p.proj_es).sum::<f64>() / (third as f64);
-                let hi_es: f64 = pts[pts.len() - third..]
-                    .iter()
-                    .map(|p| p.proj_es)
-                    .sum::<f64>()
-                    / (third as f64);
-                let lo_pw: Vec<(f64, f64)> = pts[..third]
+                // Use median ES of lower & upper thirds (robust to single extreme ES outlier).
+                let lo_es = pts[third / 2].proj_es;
+                let hi_es = pts[pts.len() - third + third / 2].proj_es;
+                let mut lo_pw: Vec<(f64, f64)> = pts[..third]
                     .iter()
                     .map(|p| (p.price_div, p.age_weight))
                     .collect();
-                let hi_pw: Vec<(f64, f64)> = pts[pts.len() - third..]
+                let mut hi_pw: Vec<(f64, f64)> = pts[pts.len() - third..]
                     .iter()
                     .map(|p| (p.price_div, p.age_weight))
                     .collect();
+                // On thin strata (`n = 8..11`, `third < 4`), `robust_weighted_quantiles` cannot
+                // drop high troll outliers via its `len >= 4` rule. Winsorize bucket prices
+                // against the stratum-wide median and shrink/cap the slope toward `default_es_slope`
+                // so a single troll listing can NEVER saturate `stratum_es_slope` to `max_es_slope`!
+                if pts.len() < 12 {
+                    let mut all_p: Vec<f64> = pts.iter().map(|p| p.price_div).collect();
+                    all_p.sort_by(|a, b| a.total_cmp(b));
+                    let med_all = all_p[all_p.len() / 2].max(0.05);
+                    let p_lo = med_all * 0.25;
+                    let p_hi = med_all * 2.5;
+                    for (p, _) in &mut lo_pw {
+                        *p = p.clamp(p_lo, p_hi);
+                    }
+                    for (p, _) in &mut hi_pw {
+                        *p = p.clamp(p_lo, p_hi);
+                    }
+                }
                 let (_, lo_p) = robust_weighted_quantiles(&lo_pw);
                 let (_, hi_p) = robust_weighted_quantiles(&hi_pw);
                 let d_es = (hi_es - lo_es).max(min_d_es);
                 if lo_p > 0.05 && hi_p > lo_p {
-                    let slope = ((hi_p / lo_p).ln() / d_es).clamp(min_es_slope, max_es_slope);
+                    let raw_slope = (hi_p / lo_p).ln() / d_es;
+                    let slope = if pts.len() < 12 {
+                        let alpha = ((pts.len() as f64) - 6.0) / 10.0;
+                        let thin_max =
+                            default_es_slope + 0.50 * (max_es_slope - default_es_slope);
+                        let shrunk = default_es_slope + alpha * (raw_slope - default_es_slope);
+                        shrunk.clamp(min_es_slope, thin_max)
+                    } else {
+                        raw_slope.clamp(min_es_slope, max_es_slope)
+                    };
                     stratum_es_slope.insert(*key, slope);
                 } else {
                     stratum_es_slope.insert(*key, default_es_slope);
@@ -872,7 +898,8 @@ impl LiveSurfaceValuator {
                     && (key.minion_skills > 0
                         || key.spell_skills > 0
                         || key.melee_skills > 0
-                        || key.proj_skills > 0)
+                        || key.proj_skills > 0
+                        || key.all_skills > 0)
                 {
                     let split = pts.partition_point(|p| p.proj_es < 25.0);
                     let n_lo = split;

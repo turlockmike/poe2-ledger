@@ -256,20 +256,10 @@ pub(crate) fn generate_legal_actions_resolved(
             if let Some(echoes_c) = rpr.abyssal_echoes {
                 out.push(Action { kind: ACT_UNVEIL_ECHO, grade_perfect: false, target_idx: -1, cost_d: echoes_c / cpd });
             }
-            if !filter.inner_ply
-                && !has_fm_veiled
-                && let (Some(an_c), Some(ol_c)) = (rpr.annul, rpr.omen_light)
-            {
-                let (_, desec_cnt, _) = select_remove_indices(st, RemoveSelector::Desecrated);
-                if desec_cnt > 0 {
-                    out.push(Action {
-                        kind: ACT_OMEN_LIGHT,
-                        grade_perfect: false,
-                        target_idx: -1,
-                        cost_d: (ol_c + an_c) / cpd,
-                    });
-                }
-            }
+            // Strict dominance: NEVER emit `Omen of Light + Annul` on an unrevealed veiled
+            // Desecrated modifier. Unveiling at the Well of Souls is free (0c) and gives 3 looks
+            // first; if all 3 miss, `Omen of Light + Annul` remains legal on the revealed
+            // Desecrated modifier afterwards for the exact same cost.
         } else if filter.inner_ply && has_fm_veiled {
             // Fix FLG_FM_VEILED horizon mirage directly at emission time: while holding an
             // unrevealed paid Forgemark/Bloodmark veil at an inner ply, ONLY emit RevealForgemarks
@@ -1317,10 +1307,10 @@ fn emit_essence_desec_cycle(
 ) {
     let pres_c = rpr.bone_pres;
     let anc_c = if meta.ilvl >= 40 { rpr.bone_anc } else { None };
-    let min_bone_c = match (pres_c, anc_c) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
+    let (use_ancient, min_bone_c) = match (pres_c, anc_c) {
+        (Some(a), Some(b)) if b < a => (true, b),
+        (Some(a), _) => (false, a),
+        (None, Some(b)) => (true, b),
         (None, None) => return,
     };
 
@@ -1357,7 +1347,7 @@ fn emit_essence_desec_cycle(
             } else {
                 ACT_ESSENCE_DESEC_CYCLE_S
             },
-            grade_perfect: false,
+            grade_perfect: use_ancient,
             target_idx: lone_idx as i8,
             cost_d: first_c / cpd,
         });
@@ -1383,7 +1373,9 @@ fn emit_res_fluxes(
         let mf = mod_flags(m);
         let f = mod_fam(m);
         // Any explicit Chaos Res (including Crafted/Desecrated Chaos Res) blocks Void Flux!
-        if f == FAM_GOOD_CHAOS_RES || f == FAM_DESEC_S {
+        // `FAM_DESEC_S` only carries Dual Ele+Chaos Res when `mod_val(m) > 0`; a zero-value
+        // non-Chaos `FAM_DESEC_S` mod must NOT falsely block Void Flux.
+        if f == FAM_GOOD_CHAOS_RES || (f == FAM_DESEC_S && mod_val(m) > 0) {
             has_explicit_chaos = true;
             continue;
         }

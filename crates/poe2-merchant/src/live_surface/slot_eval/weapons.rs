@@ -375,18 +375,8 @@ impl LiveSurfaceValuator {
                 .empirical_stratum_ratio(mk(socks, proj_b, false), mk(alt_sk, proj_b, false))
                 .or_else(|| {
                     self.empirical_stratum_ratio(mk(socks, 0, false), mk(alt_sk, 0, false))
-                })
-                .unwrap_or(1.0);
-            if socks >= 3 {
-                eval_at_sock(2).map(|(f, m)| (f * ratio, m * ratio))?
-            } else {
-                let ratio_strict = self
-                    .empirical_stratum_ratio(mk(socks, proj_b, false), mk(alt_sk, proj_b, false))
-                    .or_else(|| {
-                        self.empirical_stratum_ratio(mk(socks, 0, false), mk(alt_sk, 0, false))
-                    })?;
-                eval_at_sock(alt_sk).map(|(f, m)| (f * ratio_strict, m * ratio_strict))?
-            }
+                })?;
+            eval_at_sock(alt_sk).map(|(f, m)| (f * ratio, m * ratio))?
         };
 
         if proj_b >= 5

@@ -3722,3 +3722,555 @@ fn hybrid_melee_gloves_and_eves_boots_surfaces_queries_parsing_and_valuation() {
     );
 }
 
+#[test]
+fn gloves_str_dex_gale_hold_no_lowball_trim_cliff_and_monotonic_prefixes() {
+    // 1. Direct unit check on `robust_weighted_quantiles_cfg`:
+    //    When the 2 cheapest comps (`25d`, `30d`) carry the majority (~69%) of total kernel weight
+    //    alongside 4 distant expensive comps (`97d`, `100d`, `270d`, `288d`), flipping from n=5 -> n=6
+    //    MUST NOT delete them as "lowball snipes" (preventing a 5x discontinuous cliff!).
+    let pts_5 = [
+        (25.0, 0.598),
+        (30.0, 0.346),
+        (97.0, 0.066),
+        (100.0, 0.085),
+        (270.0, 0.230),
+    ];
+    let pts_6 = [
+        (25.0, 0.598),
+        (30.0, 0.346),
+        (97.0, 0.066),
+        (100.0, 0.085),
+        (270.0, 0.230),
+        (288.0, 0.045),
+    ];
+    let (_, fair_5) = robust_weighted_quantiles_cfg(&pts_5, false, 0.42);
+    let (_, fair_6) = robust_weighted_quantiles_cfg(&pts_6, false, 0.42);
+    assert!(
+        (24.0..=35.0).contains(&fair_5) && (24.0..=35.0).contains(&fair_6),
+        "Dominant 25-30d neighborhood must NOT jump to 120d when 6th 3%-weight comp enters: n=5={fair_5:.2}d, n=6={fair_6:.2}d"
+    );
+
+    // 2. Realistic live-captured Gloves (STR/DEX) 2S +2 Melee + Horror surface (19 comps):
+    //    Top-end Life/Double-Flat gloves (125..325d) sit at lower AR+EV (318..381) while budget
+    //    single-flat AR/EV gloves (25..30d) sit at 335..588 AR+EV.
+    #[allow(clippy::too_many_arguments)]
+    let mk_sd = |id: &str,
+                 proj: f64,
+                 life: f64,
+                 flat: f64,
+                 atk_spd: f64,
+                 ele: f64,
+                 chaos: f64,
+                 attr: f64,
+                 rarity: f64,
+                 price: f64| SurfaceListing {
+        id: id.into(),
+        name: format!("Gauntlets {id}"),
+        base_type: "Blacksteel Gauntlets".into(),
+        ilvl: 81,
+        sockets: 2,
+        melee_skills: 2,
+        has_horror: true,
+        crafted: true,
+        listed_es: proj * 0.65,
+        proj_es: proj,
+        max_life: life,
+        flat_atk_dmg: flat,
+        atk_speed: atk_spd,
+        ele_res: ele,
+        chaos_res: chaos,
+        int_attr: attr,
+        rarity,
+        eff_res_score: compute_str_gloves_suffix_score(
+            life, ele, chaos, attr, rarity, atk_spd, 0.0, flat, false,
+        ),
+        price_amount: price,
+        price_currency: "divine".into(),
+        price_div: price,
+        price_label: format!("{price:.0}d"),
+        source_query: "gstrdex_melee2_horror_2s".into(),
+        ..Default::default()
+    };
+
+    let comps = vec![
+        mk_sd("c01", 588.0, 0.0, 24.0, 0.0, 13.0, 13.0, 0.0, 0.0, 25.0),
+        mk_sd("c02", 335.0, 0.0, 14.0, 0.0, 0.0, 0.0, 25.0, 0.0, 25.0),
+        mk_sd("c03", 432.0, 0.0, 23.0, 0.0, 0.0, 0.0, 0.0, 16.0, 30.0),
+        mk_sd("c04", 268.0, 0.0, 47.0, 0.0, 0.0, 20.0, 0.0, 0.0, 40.0),
+        mk_sd("c05", 352.0, 158.0, 13.0, 0.0, 38.0, 0.0, 0.0, 0.0, 78.0),
+        mk_sd("c06", 335.0, 0.0, 42.0, 0.0, 29.0, 0.0, 0.0, 0.0, 80.0),
+        mk_sd("c07", 381.0, 175.0, 28.0, 0.0, 0.0, 0.0, 29.0, 0.0, 92.0),
+        mk_sd("c08", 483.0, 0.0, 45.0, 14.0, 0.0, 0.0, 0.0, 0.0, 97.0),
+        mk_sd("c09", 447.0, 137.0, 0.0, 0.0, 0.0, 0.0, 35.0, 0.0, 100.0),
+        mk_sd("c10", 352.0, 0.0, 68.0, 0.0, 0.0, 0.0, 0.0, 0.0, 125.0),
+        mk_sd("c11", 318.0, 0.0, 65.0, 0.0, 31.0, 0.0, 0.0, 0.0, 150.0),
+        mk_sd("c12", 369.0, 0.0, 72.0, 0.0, 34.0, 0.0, 0.0, 0.0, 158.0),
+        mk_sd("c13", 318.0, 0.0, 68.0, 0.0, 13.0, 13.0, 0.0, 0.0, 160.0),
+        mk_sd("c14", 371.0, 33.0, 53.0, 0.0, 17.0, 17.0, 0.0, 0.0, 200.0),
+        mk_sd("c15", 369.0, 0.0, 57.0, 16.0, 0.0, 0.0, 0.0, 0.0, 258.0),
+        mk_sd("c16", 605.0, 129.0, 14.0, 0.0, 0.0, 0.0, 0.0, 0.0, 270.0),
+        mk_sd("c17", 437.0, 178.0, 17.0, 0.0, 0.0, 0.0, 0.0, 0.0, 288.0),
+        mk_sd("c18", 369.0, 143.0, 37.0, 16.0, 0.0, 0.0, 0.0, 0.0, 325.0),
+        mk_sd("c19", 1023.0, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 399.0),
+    ];
+
+    let val = LiveSurfaceValuator::from_listings("Gloves (STR/DEX)", comps);
+    let meta = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 103,
+        base_ev: 94,
+        base_es: 0,
+        ilvl: 80,
+        sockets: 2,
+        actual_sockets: 2,
+        quality: 20,
+        fractured_item: true,
+        extra_flat_ev: 56, // simulates secondary +56 EV on Flexible (+69 AR / +56 EV)
+        ..ItemMeta::default()
+    };
+    let meta_no_arev = ItemMeta {
+        extra_flat_ev: 0,
+        ..meta
+    };
+
+    // Gale Hold as-is: T2 AR/EV + T3 10-17 Phys (14) + Acc + [F] 13 Dex + +2 Melee + Horror
+    let st_as_is = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 2, 60, 69, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 35, 163, 0),
+        pack_mod(0, FAM_FLAT_ATK, 3, 55, 14, 0),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Removing T2 AR/EV (replaced by dead prefix) must NEVER jump UP in value!
+    let st_lost_arev = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 5, 35, 163, 0),
+        pack_mod(0, FAM_FLAT_ATK, 3, 55, 14, 0),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Unveiling a modest Flat Ele prefix (+25 -> total flat 39) must scale smoothly (not jump 5x!)
+    let st_add_flat_ele = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 2, 60, 69, 0),
+        pack_mod(0, FAM_FLAT_ELE, 2, 65, 25, FLG_DESEC),
+        pack_mod(0, FAM_FLAT_ATK, 3, 55, 14, 0),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Unveiling T1 Life (+145) must value clearly above as-is (~85..155d), without exploding to 270d!
+    let st_add_t1_life = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 2, 60, 69, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 145, FLG_DESEC),
+        pack_mod(0, FAM_FLAT_ATK, 3, 55, 14, 0),
+        pack_mod(1, FAM_GOOD_INT, 7, 15, 13, FLG_FRAC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+
+    let (_, v_as_is) = val.eval_state_checked(&st_as_is, &meta).unwrap();
+    let (_, v_lost_arev) = val.eval_state_checked(&st_lost_arev, &meta_no_arev).unwrap();
+    let (_, v_flat_ele) = val.eval_state_checked(&st_add_flat_ele, &meta).unwrap();
+    let (_, v_t1_life) = val.eval_state_checked(&st_add_t1_life, &meta).unwrap();
+
+    assert!(
+        (18.0..=32.0).contains(&v_as_is),
+        "Gale Hold as-is vs 25-30d twin comps should price 18..32d, got {v_as_is:.2}d"
+    );
+    assert!(
+        v_lost_arev <= v_as_is + 0.5,
+        "Losing T2 AR/EV ({v_lost_arev:.2}d) must NOT jump above keeping AR/EV ({v_as_is:.2}d)!"
+    );
+    assert!(
+        v_flat_ele > v_as_is && v_flat_ele <= 70.0,
+        "Unveiling modest Flat Ele ({v_flat_ele:.2}d) must beat as-is ({v_as_is:.2}d) without 5x cliff!"
+    );
+    assert!(
+        (75.0..=165.0).contains(&v_t1_life) && v_t1_life > v_flat_ele,
+        "Unveiling T1 Life ({v_t1_life:.2}d) must land in 75..165d above Flat Ele ({v_flat_ele:.2}d) without 270d outlier hijack!"
+    );
+}
+
+#[test]
+fn p0_1_p0_5_p1_8_p1_15_p2_21_armour_and_focus_regressions() {
+    // 1. P0 #1 — Substring base-type hijacking: Jewelled Gloves, Belted Coat, Ring Mail,
+    //    Fists of Stone, Grand Manchettes, Tethering Bands must classify from lookup_base FIRST!
+    let mk_raw = |base_type: &str, es: f64, ar: f64, ev: f64, mods: Vec<&str>| {
+        serde_json::json!({
+            "id": format!("id_{base_type}"),
+            "item": {
+                "name": "Test Item",
+                "baseType": base_type,
+                "ilvl": 82,
+                "sockets": [],
+                "properties": [{"name": "Quality", "values": [["+20%", 1]]}],
+                "corrupted": false,
+                "extended": { "es": es, "ar": ar, "ev": ev },
+                "explicitMods": mods
+            },
+            "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+        })
+    };
+    let jg = parse_trade2_surface_entry(
+        &mk_raw("Jewelled Gloves", 60.0, 0.0, 0.0, vec!["80% increased Energy Shield", "+40% to Fire Resistance"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .expect("Jewelled Gloves must parse as Gloves, NOT Jewel");
+    assert!(
+        jg.proj_es >= 50.0,
+        "Jewelled Gloves must project ES via lookup_base, NOT 0 as a Jewel (got {})",
+        jg.proj_es
+    );
+    assert_eq!(jg.eff_res_score, 40.0, "Jewelled Gloves must use Gloves suffix score");
+
+    let bc = parse_trade2_surface_entry(
+        &mk_raw("Belted Coat", 0.0, 0.0, 540.0, vec!["+100 to maximum Life", "+40% to Cold Resistance"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .expect("Belted Coat must parse as Body Armour, NOT Belt");
+    assert_eq!(
+        bc.proj_es, 0.0,
+        "Belted Coat must NOT score as Belt (would be proj_es=100 from max_life)"
+    );
+    assert_eq!(
+        bc.eff_res_score, 40.0,
+        "Belted Coat must use Body Armour suffix score (no 0.45*max_life Belt term)"
+    );
+
+    let rm = parse_trade2_surface_entry(
+        &mk_raw("Ring Mail", 0.0, 240.0, 220.0, vec!["+100 to maximum Life", "+30% increased Rarity of Items found"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .expect("Ring Mail must parse as Body Armour, NOT Ring");
+    assert_eq!(rm.proj_es, 0.0, "Ring Mail must NOT score as Ring");
+    assert_eq!(rm.eff_res_score, 0.0, "Body Armour ignores Rarity/Life in suffix score");
+
+    for glove_base in ["Fists of Stone", "Grand Manchettes", "Tethering Bands"] {
+        let g = parse_trade2_surface_entry(
+            &mk_raw(
+                glove_base,
+                40.0,
+                90.0,
+                0.0,
+                vec!["+2 to Level of all Melee Skills", "12% increased Attack Speed"],
+            ),
+            25.0,
+            250.0,
+            "",
+        )
+        .expect("obscure Gloves base must parse as Gloves");
+        assert!(
+            g.eff_res_score >= 50.0,
+            "{glove_base} must use Gloves suffix score (+2 Melee + 12% AS >= 62.4), got {}",
+            g.eff_res_score
+        );
+    }
+
+    // Free Artificer sockets on 0-socket Boots (max 1) and 0-socket Body Armour (max 2)
+    let boot_0s = parse_trade2_surface_entry(
+        &mk_raw("Luxurious Slippers", 150.0, 0.0, 0.0, vec!["80% increased Energy Shield"]),
+        25.0,
+        250.0,
+        "s1_ms30_es170",
+    )
+    .unwrap();
+    // 73 * (1 + 0.80 + 0.18) * 1.20 = 173.45 -> 173 (with 1 free Artificer socket!)
+    assert_eq!(boot_0s.proj_es, 173.0, "0S Boots must floor eff_sockets to 1");
+
+    let body_0s = parse_trade2_surface_entry(
+        &mk_raw("Vile Robe", 500.0, 0.0, 0.0, vec!["100% increased Energy Shield"]),
+        25.0,
+        250.0,
+        "b_es500",
+    )
+    .unwrap();
+    let body_base_es = lookup_base("Vile Robe").unwrap().es.round();
+    let expected_body_es = (body_base_es * (1.0 + 1.00 + 0.36) * 1.20).round();
+    assert_eq!(
+        body_0s.proj_es, expected_body_es,
+        "0S Body Armour must floor eff_sockets to 2 (2x18% = 36%)"
+    );
+
+    // Fallback Q20 scaling when lookup_base misses (synthetic armour & STR gloves bases at Q0)
+    let unknown_es = serde_json::json!({
+        "id": "unk_es",
+        "item": {
+            "name": "Mystery Wrap",
+            "baseType": "Mythic Unknown Vestment",
+            "ilvl": 82,
+            "sockets": [{}, {}],
+            "corrupted": false,
+            "extended": { "es": 500.0 },
+            "runeMods": ["18% increased Energy Shield", "18% increased Energy Shield"]
+        },
+        "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 2.0, "currency": "divine" } }
+    });
+    let u_es = parse_trade2_surface_entry(&unknown_es, 25.0, 250.0, "b_es500").unwrap();
+    assert_eq!(u_es.proj_es, 600.0, "Q0 fallback ES must scale by 1.20x");
+
+    let unknown_str_g = serde_json::json!({
+        "id": "unk_sg",
+        "item": {
+            "name": "Mystery Mitts",
+            "baseType": "Mythic Unknown Mitts",
+            "ilvl": 82,
+            "sockets": [{}],
+            "corrupted": false,
+            "extended": { "ar": 200.0 },
+            "runeMods": ["18% increased Armour"]
+        },
+        "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 2.0, "currency": "divine" } }
+    });
+    let u_sg = parse_trade2_surface_entry(&unknown_str_g, 25.0, 250.0, "gstr_1s").unwrap();
+    assert_eq!(u_sg.proj_es, 240.0, "Q0 fallback STR Gloves AR must scale by 1.20x");
+
+    // 2. P0 #5 — eval_focus_state_opt caster-focus loop must use TopK64 + outlier capping
+    //    instead of truncating at the first 64 lowest-ES comps!
+    let mut focus_listings = Vec::new();
+    for i in 0..70 {
+        let mut l = make_focus_listing(
+            &format!("lo_{i}"),
+            0,
+            0,
+            190.0 + (i as f64),
+            10.0,
+            0.0,
+            1.0,
+        );
+        l.cast_speed = 16.0;
+        l.spell_crit_chance = 55.0;
+        l.crit_score = 55.0;
+        focus_listings.push(l);
+    }
+    for (idx, (es, price)) in [
+        (445.0, 26.0),
+        (450.0, 28.0),
+        (454.0, 30.0),
+        (458.0, 32.0),
+        (462.0, 34.0),
+        (455.0, 350.0), // lone troll outlier at exact query ES!
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut l = make_focus_listing(&format!("hi_{idx}"), 0, 0, es, 10.0, 0.0, price);
+        l.cast_speed = 24.0;
+        l.spell_crit_chance = 90.0;
+        l.crit_score = 90.0;
+        focus_listings.push(l);
+    }
+    let val_foc = LiveSurfaceValuator::from_listings("Focus", focus_listings);
+    let meta_foc = ItemMeta {
+        slot_id: SLOT_FOCUS,
+        base_es: 90,
+        ilvl: 82,
+        sockets: 1,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_foc = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 1, 80, 90, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 80, 95, 0),
+        pack_mod(1, FAM_CAST_SPEED, 1, 75, 24, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 75, 90, 0),
+    ]);
+    let (_, foc_fair) = val_foc
+        .eval_state_checked(&st_foc, &meta_foc)
+        .expect("455 ES caster Focus must match high-ES comps past index 64");
+    assert!(
+        (22.0..=42.0).contains(&foc_fair),
+        "TopK64 must find the 445..462 ES caster comps (26-34d) & resist 350d troll, got {foc_fair:.2}d"
+    );
+
+    // 3. P1 #8a — STR Gloves +2 Melee with low AR (Life + Double-Flat) must NOT be rejected or crushed!
+    let mk_str_g = |id: &str, ar: f64, life: f64, flat: f64, price: f64| SurfaceListing {
+        id: id.into(),
+        base_type: "Titan Mitts".into(),
+        ilvl: 82,
+        sockets: 2,
+        melee_skills: 2,
+        has_horror: true,
+        proj_es: ar,
+        listed_ar: ar,
+        max_life: life,
+        flat_atk_dmg: flat,
+        atk_speed: 14.0,
+        eff_res_score: compute_str_gloves_suffix_score(life, 30.0, 0.0, 0.0, 0.0, 14.0, 0.0, flat, false),
+        price_div: price,
+        source_query: "gstr_2s_melee2".into(),
+        ..Default::default()
+    };
+    let str_g_listings = vec![
+        mk_str_g("sg1", 260.0, 120.0, 35.0, 22.0),
+        mk_str_g("sg2", 290.0, 125.0, 38.0, 25.0),
+        mk_str_g("sg3", 320.0, 130.0, 40.0, 28.0),
+        mk_str_g("sg4", 350.0, 130.0, 40.0, 30.0),
+    ];
+    let val_sg = LiveSurfaceValuator::from_listings("Gloves (STR)", str_g_listings);
+    let meta_sg = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 60,
+        base_es: 0,
+        base_ev: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    // Life + Double-Flat -> low AR (~112 AR vs anchor 290, ratio 0.39 < 0.72!)
+    let st_sg_low_ar = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 130, 0),
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 22, 0),
+        pack_mod(0, FAM_FLAT_ELE, 1, 75, 18, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 14, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, sg_fair) = val_sg
+        .eval_state_checked(&st_sg_low_ar, &meta_sg)
+        .expect("+2 Melee STR Gloves with low AR must NOT be rejected by < 0.72*anchor");
+    assert!(
+        sg_fair >= 18.0,
+        "+2 Melee Life+Double-Flat STR Gloves must NOT be crushed by low_ar_mult, got {sg_fair:.2}d"
+    );
+
+    // 4. P1 #8b — Gloves (STR/INT) stratifies +2 Melee AND exempts +2 Melee from low_es_mult!
+    let mk_si = |id: &str, melee: u8, es: f64, price: f64| {
+        let mut l = make_glove_listing(id, 2, es, true, 40.0, price, "g2_hyb_str_int");
+        l.base_type = "Tethering Bands".into();
+        l.melee_skills = melee;
+        l
+    };
+    let si_listings = vec![
+        mk_si("m0_1", 0, 120.0, 4.0),
+        mk_si("m0_2", 0, 130.0, 5.0),
+        mk_si("m0_3", 0, 140.0, 6.0),
+        mk_si("m0_4", 0, 150.0, 7.0),
+        mk_si("m2_1", 2, 95.0, 24.0),
+        mk_si("m2_2", 2, 110.0, 28.0),
+        mk_si("m2_3", 2, 125.0, 32.0),
+        mk_si("m2_4", 2, 140.0, 36.0),
+    ];
+    let val_si = LiveSurfaceValuator::from_listings("Gloves (STR/INT)", si_listings);
+    let meta_si = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 98,
+        base_es: 27,
+        base_ev: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_si_m2 = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 110, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, si_m2_fair) = val_si
+        .eval_state_checked(&st_si_m2, &meta_si)
+        .expect("Gloves (STR/INT) +2 Melee must evaluate");
+    assert!(
+        si_m2_fair >= 18.0,
+        "Gloves (STR/INT) +2 Melee must stratify into +2 Melee (24-36d) and skip low_es_mult, got {si_m2_fair:.2}d"
+    );
+
+    // 5. P1 #8c — Boots (DEX/INT) valid low-ES Evasion/Life 35% MS 2S Horror NOT double-crushed!
+    let mk_bdi = |id: &str, es: f64, price: f64| {
+        let mut l = make_listing(id, es, 35, true, 55.0, price);
+        l.base_type = "Fugitive Boots".into();
+        l.source_query = "bdi_2s_ms35_horror".into();
+        l
+    };
+    let bdi_listings = vec![
+        mk_bdi("b1", 65.0, 12.0),
+        mk_bdi("b2", 75.0, 14.0),
+        mk_bdi("b3", 90.0, 16.0),
+        mk_bdi("b4", 110.0, 19.0),
+    ];
+    let val_bdi = LiveSurfaceValuator::from_listings("Boots (DEX/INT)", bdi_listings);
+    let meta_bdi_low_es = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_ev: 112,
+        base_es: 26, // 26 * 1.56 * 1.20 = 49 ES (Evasion+Life prefixes, 0 ES prefix!)
+        base_ar: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_bdi_ev_life = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 110, 0),
+        pack_mod(0, FAM_PCT_EV, 1, 75, 90, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 42, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, bdi_low_fair) = val_bdi
+        .eval_state_checked(&st_bdi_ev_life, &meta_bdi_low_es)
+        .expect("low-ES EV/Life Boots (DEX/INT) must evaluate");
+    assert!(
+        bdi_low_fair >= 6.5,
+        "Valid EV/Life 35% MS 2S Horror Boots (DEX/INT) at 49 ES must NOT be double-crushed to <3d, got {bdi_low_fair:.2}d"
+    );
+
+    // 6. P1 #15a — Thin stratum (n=9) with 1 troll high listing must NOT saturate es_slope!
+    let thin_listings = vec![
+        make_listing("t1", 180.0, 35, true, 40.0, 10.0),
+        make_listing("t2", 185.0, 35, true, 40.0, 10.5),
+        make_listing("t3", 190.0, 35, true, 40.0, 11.0),
+        make_listing("t4", 195.0, 35, true, 40.0, 11.2),
+        make_listing("t5", 200.0, 35, true, 40.0, 11.5),
+        make_listing("t6", 205.0, 35, true, 40.0, 11.8),
+        make_listing("t7", 210.0, 35, true, 40.0, 12.0),
+        make_listing("t8", 215.0, 35, true, 40.0, 12.5),
+        make_listing("t_troll", 220.0, 35, true, 40.0, 350.0), // lone troll in n=9!
+    ];
+    let val_thin = LiveSurfaceValuator::from_listings("Boots (INT)", thin_listings);
+    let meta_boot = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_es: 73,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_boot_hi = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 45, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 95, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 75, 40, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, thin_fair) = val_thin.eval_state_checked(&st_boot_hi, &meta_boot).unwrap();
+    assert!(
+        thin_fair <= 25.0,
+        "n=9 stratum with 1 troll listing must dampen es_slope and avoid >25d explosion, got {thin_fair:.2}d"
+    );
+
+    // 7. P2 #21 — eval_boots_state returns None (for GBDT fallback) when no stratum matches!
+    let val_empty_ms = LiveSurfaceValuator::from_listings(
+        "Boots (INT)",
+        vec![make_listing("only_1s", 170.0, 25, false, 30.0, 1.0)],
+    );
+    let st_35_horror = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_PCT_ES, 1, 75, 90, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    assert_eq!(
+        val_empty_ms.eval_state_checked(&st_35_horror, &meta_boot),
+        None,
+        "Boots with no matching stratum must return None (GBDT fallback), NOT Some((0.0, 0.0))"
+    );
+}
+
+

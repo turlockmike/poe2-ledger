@@ -117,6 +117,7 @@ fn two_hand_sword_surface_queries_parsing_covers_and_monotonic_valuation() {
             "baseType": "Vicious Greatsword",
             "ilvl": 82,
             "sockets": [{"group": 0, "type": "rune"}, {"group": 0, "type": "rune"}],
+            "properties": [{"name": "Quality", "values": [["+20%", 1]]}],
             "corrupted": false,
             "extended": { "dps": 765.0, "pdps": 740.0, "subcategories": ["twosword"] },
             "explicitMods": [
@@ -349,6 +350,7 @@ fn crossbow_surface_queries_parsing_covers_and_monotonic_650_vs_450_dps_proj5() 
             "baseType": "Infernal Crossbow",
             "ilvl": 82,
             "sockets": [{"group": 0, "type": "rune"}, {"group": 0, "type": "rune"}],
+            "properties": [{"name": "Quality", "values": [["+20%", 1]]}],
             "corrupted": false,
             "extended": { "dps": 672.0, "pdps": 280.0, "subcategories": ["crossbow"] },
             "explicitMods": [
@@ -362,22 +364,22 @@ fn crossbow_surface_queries_parsing_covers_and_monotonic_650_vs_450_dps_proj5() 
     let parsed = parse_trade2_surface_entry(&entry, 22.5, 250.0, "xb_2s_dps600_proj5_desec")
         .expect("parse Crossbow entry");
     assert_eq!(parsed.sockets, 2);
-    // Un-runed 2S Crossbow (listed 672 DPS, 280 pDPS) normalizes to Q20 + 2x 18% Iron Runes (+36% phys -> ~773 DPS)
+    // Un-runed 2S Crossbow (listed 672 DPS, 280 pDPS) normalizes to Q20 + 2x 25% Weapon Iron Runes (+50% phys -> 812 DPS)
     assert_eq!(parsed.listed_es, 672.0);
     assert!(
-        parsed.proj_es >= 750.0 && parsed.proj_es <= 785.0,
-        "2S un-runed Crossbow should normalize to Q20 + 2x Iron Runes, got {}",
+        parsed.proj_es >= 800.0 && parsed.proj_es <= 825.0,
+        "2S un-runed Crossbow should normalize to Q20 + 2x 25% Weapon Iron Runes, got {}",
         parsed.proj_es
     );
     assert_eq!(parsed.proj_skills, 5);
     assert!(parsed.has_grenade_mod());
     assert!(parsed.eff_res_score >= 60.0);
 
-    // When 2x 18% Iron Runes are ALREADY socketed, normalization preserves exact 672 DPS without double-counting
+    // When 2x 25% Weapon Iron Runes are ALREADY socketed, normalization preserves exact 672 DPS without double-counting
     let mut entry_runed = entry.clone();
     entry_runed["item"]["runeMods"] = serde_json::json!([
-        "18% increased Physical Damage",
-        "18% increased Physical Damage"
+        "25% increased Physical Damage",
+        "25% increased Physical Damage"
     ]);
     let parsed_runed =
         parse_trade2_surface_entry(&entry_runed, 22.5, 250.0, "xb_2s_dps600_proj5_desec")
@@ -1652,4 +1654,287 @@ fn quarterstaff_stratifies_plus3_attack_melee_skills_and_avoids_1c_collapse() {
         "Quarterstaff +3 Attack must stratify above 1c 0-skill comps (0-skill={fair_0:.2}d, +3={fair_3:.2}d)"
     );
 }
+
+#[test]
+fn p0_1_p0_4_p1_9_p1_12_p2_22_p2_23_weapons_jewels_sceptre_regressions() {
+    // 1. P0 #1 — Tricky weapon/wand/jewel base types must NEVER misclassify!
+    let mk_entry = |bt: &str, dps: f64, pdps: f64, mods: Vec<&str>| {
+        serde_json::json!({
+            "id": format!("id_{bt}"),
+            "item": {
+                "name": "Test",
+                "baseType": bt,
+                "ilvl": 82,
+                "sockets": [],
+                "properties": [{"name": "Quality", "values": [["+20%", 1]]}],
+                "corrupted": false,
+                "extended": { "dps": dps, "pdps": pdps },
+                "explicitMods": mods
+            },
+            "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+        })
+    };
+
+    // Ring Flail (Flails, NOT Ring) & Crown Mace (One Hand Maces, NOT Helmet)
+    let rf = parse_trade2_surface_entry(
+        &mk_entry("Ring Flail", 420.0, 420.0, vec!["150% increased Physical Damage", "+100 to maximum Life"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .unwrap();
+    assert!(
+        rf.proj_es >= 350.0,
+        "Ring Flail must project weapon DPS, NOT Ring score (got {})",
+        rf.proj_es
+    );
+    let cm = parse_trade2_surface_entry(
+        &mk_entry("Crown Mace", 380.0, 380.0, vec!["140% increased Physical Damage", "+30% increased Rarity of Items found"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .unwrap();
+    assert!(
+        cm.proj_es >= 350.0,
+        "Crown Mace must project weapon DPS, NOT Helmet ES (got {})",
+        cm.proj_es
+    );
+
+    // 2H Swords (`Bastard Sword`, `Montante`, `Khanda`) + free 2S Artificer sockets + 25% Weapon Iron Rune!
+    for sw in ["Bastard Sword", "Montante", "Khanda"] {
+        let parsed = parse_trade2_surface_entry(
+            &mk_entry(sw, 500.0, 500.0, vec!["150% increased Physical Damage", "15% increased Attack Speed"]),
+            25.0,
+            250.0,
+            "",
+        )
+        .unwrap();
+        // With 0 listed sockets -> floored to 2 free Artificer sockets -> 2 * 25% = +50% phys!
+        // listed_pdps_norm = 500 * (1 + 2.00) / (1 + 1.50) = 600.0
+        assert!(
+            parsed.proj_es >= 590.0,
+            "{sw} must classify as 2H Sword with 2S Artificer floor & 25% Weapon Iron Runes (got {})",
+            parsed.proj_es
+        );
+    }
+
+    // Runic Fork -> Wand (NOT Boots)
+    let fork = parse_trade2_surface_entry(
+        &mk_entry("Runic Fork", 0.0, 0.0, vec!["80% increased Spell Damage", "20% increased Cast Speed"]),
+        25.0,
+        250.0,
+        "",
+    )
+    .unwrap();
+    assert!(
+        fork.proj_es >= 90.0,
+        "Runic Fork must classify as Wand (primary = spell*0.7 + cast*2 = 96), got {}",
+        fork.proj_es
+    );
+
+    // All 8 PoE2 1.0 Jewels classify as Jewel even with empty source_query & subcategories,
+    // AND P2 #23 extracts Jewel Minion Life / Minion Crit / Minion MS / Minion Res!
+    for jw_base in [
+        "Diamond",
+        "Emerald",
+        "Ruby",
+        "Sapphire",
+        "Time-Lost Diamond",
+        "Time-Lost Emerald",
+        "Time-Lost Ruby",
+        "Time-Lost Sapphire",
+    ] {
+        let jw = parse_trade2_surface_entry(
+            &mk_entry(
+                jw_base,
+                0.0,
+                0.0,
+                vec![
+                    "Minions have 15% increased maximum Life",
+                    "Minions have 20% increased Critical Hit Chance",
+                    "Minions have 22% increased Critical Damage Bonus",
+                    "Minions have 10% increased Movement Speed",
+                    "Minions have +12% to all Elemental Resistances",
+                ],
+            ),
+            25.0,
+            250.0,
+            "",
+        )
+        .unwrap();
+        assert_eq!(jw.minion_life, 15.0, "{jw_base} must extract minion_life");
+        assert_eq!(jw.minion_crit_chance, 20.0, "{jw_base} must extract minion_crit_chance");
+        assert_eq!(jw.minion_crit_damage, 22.0, "{jw_base} must extract minion_crit_damage");
+        assert!(
+            jw.proj_es >= 120.0 && jw.minion_score >= 150.0,
+            "{jw_base} must classify as Jewel and score all Minion Jewel mods (proj_es={}, minion_score={})",
+            jw.proj_es,
+            jw.minion_score
+        );
+    }
+
+    // 2. P2 #23 — Sceptre "Allies in your Presence deal X to Y additional ... Damage"
+    let sc = parse_trade2_surface_entry(
+        &mk_entry(
+            "Rattling Sceptre",
+            0.0,
+            0.0,
+            vec!["Allies in your Presence deal 14 to 26 additional Physical Damage"],
+        ),
+        25.0,
+        250.0,
+        "sc_m4_spirit",
+    )
+    .unwrap();
+    assert_eq!(sc.flat_atk_dmg, 20.0, "midpoint of 14 to 26 is 20");
+    assert_eq!(sc.ally_dmg, 30.0);
+    assert!(sc.eff_res_score >= 30.0);
+
+    // 3. P2 #23 — Conditional/global Attack Speed must NOT multiply local weapon eff_aps,
+    //    and local base crit must receive fair weight in weapon eff_res_score!
+    let cond_as = parse_trade2_surface_entry(
+        &serde_json::json!({
+            "id": "sw_cond_as",
+            "item": {
+                "name": "Cond Blade",
+                "baseType": "Montante",
+                "ilvl": 82,
+                "sockets": [{}, {}],
+                "properties": [{"name": "Quality", "values": [["+20%", 1]]}],
+                "corrupted": false,
+                "extended": { "dps": 300.0, "pdps": 300.0 },
+                "explicitMods": [
+                    "100% increased Physical Damage",
+                    "25% increased Attack Speed if you've dealt a Critical Hit Recently",
+                    "20% increased Attack Speed on Kill",
+                    "+4.80% to Critical Hit Chance"
+                ]
+            },
+            "listing": { "indexed": "2026-12-25T08:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+        }),
+        25.0,
+        250.0,
+        "tws_2s_pdps550_noskill",
+    )
+    .unwrap();
+    assert_eq!(
+        cond_as.atk_speed, 0.0,
+        "conditional/global attack speed lines must NOT pollute local weapon atk_speed"
+    );
+    // Montante base: (67+100)/2 = 83.5, aps = 1.15; with 100% phys + 50% runes (2x25%) * 1.20 * 1.15 = 288.075 -> max with listed_pdps_norm
+    // If conditional 45% AS had multiplied eff_aps, calc_pdps would jump to 418!
+    assert!(
+        cond_as.proj_es <= 385.0,
+        "conditional AS must NOT multiply local weapon eff_aps (got {})",
+        cond_as.proj_es
+    );
+    assert!(
+        cond_as.eff_res_score >= 40.0,
+        "+4.80% local base crit must receive fair ~43 weight in weapon eff_res_score, got {}",
+        cond_as.eff_res_score
+    );
+
+    // 4. P0 #4 — Elemental Quarterstaff `proj_es` in `extract_state_stats` preserves `tot_dps * 0.88`!
+    let meta_ele_qs = ItemMeta {
+        slot_id: SLOT_QUARTERSTAFF,
+        base_phys_avg_dmg: 72.0,
+        base_ele_avg_dmg: 320.0,
+        base_aps: 1.5,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_ele_qs = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ELE, 1, 78, 180, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 77, 20, 0),
+    ]);
+    let stats_ele_qs = LiveSurfaceValuator::extract_state_stats(&st_ele_qs, &meta_ele_qs);
+    // phys_dps ~ 72*(1+0.36)*1.20*1.8 ~ 211; tot_dps ~ 211 + 500*1.8 = 1111 -> 1111*0.88 = 978!
+    assert!(
+        stats_ele_qs.proj_es >= 850.0,
+        "Elemental Quarterstaff proj_es must use max(phys_dps, tot_dps * 0.88), got {}",
+        stats_ele_qs.proj_es
+    );
+
+    // 5. P1 #9 — Bow `add_proj_chance`, 2H Sword `has_ready_stance`, and Suffix `FAM_SPELL_DMG`!
+    let bow_proj_tok = pack_mod(1, FAM_BOW_PROJ_DMG, 1, 80, 54, 0); // 18% * 3
+    let mut meta_bow = ItemMeta {
+        slot_id: SLOT_BOW,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    meta_bow.root_mod_fam_hashes[0] = (bow_proj_tok, fnv1a_lower_hash("AdditionalProjectiles"));
+    let bow_stats = LiveSurfaceValuator::extract_state_stats(
+        &CraftState::from_slice(&[bow_proj_tok]),
+        &meta_bow,
+    );
+    assert!((bow_stats.add_proj_chance - 18.0).abs() < 1e-6);
+    let bow_mf = extract_state_mf(&bow_stats, SurfaceSlot::Bow);
+    assert!((bow_mf[15] - 18.0).abs() < 1e-4, "Bow f15 must wire add_proj_chance");
+
+    let rs_tok = pack_mod(0, FAM_BOW_PROJ_DMG, 1, 75, 92, FLG_DESEC);
+    let mut meta_sw = ItemMeta {
+        slot_id: SLOT_TWO_HAND_SWORD,
+        ilvl: 82,
+        sockets: 2,
+        ..ItemMeta::default()
+    };
+    meta_sw.root_mod_fam_hashes[0] = (rs_tok, fnv1a_lower_hash("ReadyStanceDamage"));
+    let sw_stats =
+        LiveSurfaceValuator::extract_state_stats(&CraftState::from_slice(&[rs_tok]), &meta_sw);
+    assert!(sw_stats.has_ready_stance);
+    let sw_mf = extract_state_mf(&sw_stats, SurfaceSlot::TwoHandSword);
+    assert_eq!(sw_mf[15], 45.0, "2H Sword f15 must wire has_ready_stance == 45.0");
+
+    // Suffix FAM_SPELL_DMG (e.g. 1.0.1 Essence of the Sanguar on Wand)
+    let sanguar_tok = pack_mod(1, FAM_SPELL_DMG, 1, 63, 28, FLG_CRAFTED);
+    let wand_stats = LiveSurfaceValuator::extract_state_stats(
+        &CraftState::from_slice(&[sanguar_tok]),
+        &ItemMeta {
+            slot_id: SLOT_WAND,
+            ilvl: 82,
+            ..ItemMeta::default()
+        },
+    );
+    assert_eq!(
+        wand_stats.more_spell_dmg, 28.0,
+        "Suffix FAM_SPELL_DMG (s == 1) must be extracted"
+    );
+
+    // 6. P2 #22 — Crossbow `socks >= 3` with NO 3S ratio must return None (GBDT fallback), NOT ratio=1.0!
+    let xb_2s_only: Vec<SurfaceListing> = (0..5)
+        .map(|i| SurfaceListing {
+            id: format!("xb2_{i}"),
+            base_type: "Infernal Crossbow".into(),
+            ilvl: 82,
+            sockets: 2,
+            proj_skills: 5,
+            proj_es: 620.0 + (i as f64) * 20.0,
+            eff_res_score: 30.0,
+            price_div: 15.0 + (i as f64) * 2.0,
+            source_query: "xb_2s_dps600_proj5".into(),
+            ..Default::default()
+        })
+        .collect();
+    let val_xb = LiveSurfaceValuator::from_listings("Crossbow", xb_2s_only);
+    let meta_xb_3s = ItemMeta {
+        slot_id: SLOT_CROSSBOW,
+        base_es: 660,
+        base_ev: 300,
+        ilvl: 82,
+        sockets: 3,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_xb = CraftState::from_slice(&[pack_mod(1, FAM_PROJ_LVL, 1, 82, 5, 0)]);
+    assert_eq!(
+        val_xb.eval_state_checked(&st_xb, &meta_xb_3s),
+        None,
+        "3S Crossbow with zero 3S comps must return None for GBDT fallback instead of ratio=1.0"
+    );
+}
+
 

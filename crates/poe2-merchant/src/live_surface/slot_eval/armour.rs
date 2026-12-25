@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    ExtractedStateStats, LiveSurfaceValuator, StratumKey, SurfaceSlot, body_base_tier_from_meta,
-    extract_state_mf, is_upper_ood_stats, robust_weighted_quantiles_cfg, round_surface_div,
-    slot_fair_quantile,
+    ExtractedStateStats, LiveSurfaceValuator, MF_DIM, StratumKey, SurfaceSlot, TopK64,
+    body_base_tier_from_meta, cap_single_outlier_weights, extract_state_mf, is_upper_ood_stats,
+    robust_weighted_quantiles_cfg, round_surface_div, slot_fair_quantile,
 };
 use poe2_craft_solver::state::{CraftState, ItemMeta, SLOT_FOCUS};
 
@@ -16,7 +16,7 @@ impl LiveSurfaceValuator {
         s: ExtractedStateStats,
         st: &CraftState,
         meta: &ItemMeta,
-    ) -> (f64, f64) {
+    ) -> Option<(f64, f64)> {
         let slot = self.surface_slot.unwrap_or(SurfaceSlot::BootsInt);
         let is_hybrid_boots = slot == SurfaceSlot::BootsDexInt;
         let q_mf = extract_state_mf(&s, slot);
@@ -31,18 +31,18 @@ impl LiveSurfaceValuator {
 
         if s.ms_tier == 0 {
             if socks < 2 {
-                return (0.01, 0.02);
+                return Some((0.01, 0.02));
             }
             if is_clean_base && self.clean_base_floor_div > 0.0 {
                 let base_v = self.clean_base_floor_div;
-                return (round_surface_div(base_v * 0.85), round_surface_div(base_v));
+                return Some((round_surface_div(base_v * 0.85), round_surface_div(base_v)));
             }
             let salvage = if s.fractured {
                 self.clean_base_floor_div * 0.20
             } else {
                 self.clean_base_floor_div * 0.35
             };
-            return (round_surface_div(salvage * 0.80), round_surface_div(salvage));
+            return Some((round_surface_div(salvage * 0.80), round_surface_div(salvage)));
         }
 
         let direct_key = StratumKey {
@@ -53,7 +53,7 @@ impl LiveSurfaceValuator {
         };
         let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
         {
-            eval_k(direct_key).unwrap_or((0.0, 0.0))
+            eval_k(direct_key)?
         } else if socks < 2 {
             let s1_key = [s.ms_tier, 30u8, 35, 25]
                 .into_iter()
@@ -65,7 +65,7 @@ impl LiveSurfaceValuator {
                 })
                 .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 2));
             if let Some(fk) = s1_key {
-                let (bf, bm) = eval_k(fk).unwrap_or((0.0, 0.0));
+                let (bf, bm) = eval_k(fk)?;
                 let ms_scale = match (s.ms_tier, fk.ms_tier) {
                     (a, b) if a == b => 1.0,
                     (35, 30) => 1.60,
@@ -88,16 +88,14 @@ impl LiveSurfaceValuator {
                     has_horror: true,
                     ..Default::default()
                 };
-                let (bf, bm) = eval_k(k2_nh)
-                    .or_else(|| {
-                        eval_k(k2_h).map(|(f, m)| {
-                            (
-                                f * self.horror_discount_ratio,
-                                m * self.horror_discount_ratio,
-                            )
-                        })
+                let (bf, bm) = eval_k(k2_nh).or_else(|| {
+                    eval_k(k2_h).map(|(f, m)| {
+                        (
+                            f * self.horror_discount_ratio,
+                            m * self.horror_discount_ratio,
+                        )
                     })
-                    .unwrap_or((0.0, 0.0));
+                })?;
                 (bf * 0.06, bm * 0.06)
             }
         } else if !s.has_horror {
@@ -105,7 +103,7 @@ impl LiveSurfaceValuator {
                 has_horror: true,
                 ..direct_key
             };
-            let (hf, hm) = eval_k(horror_key).unwrap_or((0.0, 0.0));
+            let (hf, hm) = eval_k(horror_key)?;
             (
                 hf * self.horror_discount_ratio,
                 hm * self.horror_discount_ratio,
@@ -119,11 +117,8 @@ impl LiveSurfaceValuator {
                     has_horror: true,
                     ..Default::default()
                 })
-                .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
-            match fallback_key {
-                Some(fk) => eval_k(fk).unwrap_or((0.0, 0.0)),
-                None => (0.0, 0.0),
-            }
+                .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))?;
+            eval_k(fallback_key)?
         };
 
         if !s.has_horror && s.crafted {
@@ -180,11 +175,13 @@ impl LiveSurfaceValuator {
 
         if s.has_horror {
             if is_hybrid_boots {
-                if s.proj_es < 65.0 {
-                    let t = ((s.proj_es - 35.0) / 30.0).clamp(0.15, 1.0);
-                    let atten = t * t;
-                    q_fast *= atten;
-                    q_fair *= atten;
+                // `eval_in_stratum_mf` already scales low-ES hybrid EV/ES boots smoothly; only
+                // attenuate degenerate `< 35` ES rolls so valid Evasion/Life `35% MS` `2S` Horror
+                // `Boots (DEX/INT)` are NEVER double-crushed!
+                if s.proj_es < 35.0 {
+                    let t = (s.proj_es / 35.0).clamp(0.35, 1.0);
+                    q_fast *= t;
+                    q_fair *= t;
                 }
             } else if s.proj_es < 150.0 {
                 let t = ((s.proj_es - 95.0) / 55.0).clamp(0.15, 1.0);
@@ -214,55 +211,74 @@ impl LiveSurfaceValuator {
             q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
         }
 
-        (round_surface_div(q_fast), round_surface_div(q_fair))
+        if q_fair <= 0.0 {
+            return None;
+        }
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
-    /// STR Gloves local kernel evaluation including `atk_speed` alongside projected Armour and
-    /// suffix score so keeping T1 Attack Speed (`15%`) alongside `+2 Melee` + `Horror` is
-    /// strictly valued above losing Attack Speed.
+    /// STR / STR+DEX Gloves local kernel evaluation combining empirical multi-feature modeling
+    /// (`StratumEmpiricalModel` over `max_life`, `flat_atk_dmg`, `atk_speed`, `ele_res`,
+    /// `chaos_res`, `crit`, `rarity`) with explicit `atk_speed` handling on thin strata (`n < 8`).
+    /// On `+2 Melee` attack gloves, AR/EV prefixes compete directly against Life and Flat Attack
+    /// Damage, so the entire stratum (up to 64 nearest-in-AR comps) is kept visible with a soft
+    /// AR bandwidth instead of slicing narrowly by `±18%` projected AR.
     fn eval_in_str_gloves_stratum(
         &self,
         key: StratumKey,
         proj_ar: f64,
         eff_res: f64,
         atk_speed: f64,
+        query_mf: Option<&[f32; MF_DIM]>,
     ) -> Option<(f64, f64)> {
         let pts = self.strata.get(&key)?;
         if pts.is_empty() {
             return None;
         }
+        let is_melee2 = key.melee_skills >= 2;
         let min_es_anchor = *self.stratum_min_es.get(&key).unwrap_or(&150.0);
-        if min_es_anchor > 100.0 && proj_ar < min_es_anchor * 0.72 {
+        if !is_melee2 && min_es_anchor > 100.0 && proj_ar < min_es_anchor * 0.72 {
             return None;
         }
-        let query_ar = proj_ar.max(min_es_anchor);
+        let query_ar = if is_melee2 {
+            proj_ar
+        } else {
+            proj_ar.max(min_es_anchor)
+        };
         let pos = pts.partition_point(|p| p.proj_es < query_ar);
-        let half_band = (query_ar * 0.18).max(65.0);
-        let wide_band = (query_ar * 0.35).max(130.0);
 
-        let mut lo = pos;
-        while lo > 0 && query_ar - pts[lo - 1].proj_es <= half_band {
-            lo -= 1;
-        }
-        let mut hi = pos;
-        while hi < pts.len() && pts[hi].proj_es - query_ar <= half_band {
-            hi += 1;
-        }
-        if hi - lo < 4 {
-            while lo > 0 && query_ar - pts[lo - 1].proj_es <= wide_band {
+        let (lo, hi) = if is_melee2 {
+            // On `+2 Melee` STR / STR+DEX gloves, top-end Life + Double/Triple-Flat gloves carry
+            // lower AR/EV than budget gloves with an AR/EV prefix; keep the whole stratum in play.
+            (0usize, pts.len())
+        } else {
+            let half_band = (query_ar * 0.18).max(65.0);
+            let wide_band = (query_ar * 0.35).max(130.0);
+            let mut lo = pos;
+            while lo > 0 && query_ar - pts[lo - 1].proj_es <= half_band {
                 lo -= 1;
             }
-            while hi < pts.len() && pts[hi].proj_es - query_ar <= wide_band {
+            let mut hi = pos;
+            while hi < pts.len() && pts[hi].proj_es - query_ar <= half_band {
                 hi += 1;
             }
-        }
-        if hi - lo < 4 {
-            lo = pos.saturating_sub(4);
-            hi = (lo + 8).min(pts.len());
-            if hi - lo < 8 {
-                lo = hi.saturating_sub(8);
+            if hi - lo < 4 {
+                while lo > 0 && query_ar - pts[lo - 1].proj_es <= wide_band {
+                    lo -= 1;
+                }
+                while hi < pts.len() && pts[hi].proj_es - query_ar <= wide_band {
+                    hi += 1;
+                }
             }
-        }
+            if hi - lo < 4 {
+                lo = pos.saturating_sub(4);
+                hi = (lo + 8).min(pts.len());
+                if hi - lo < 8 {
+                    lo = hi.saturating_sub(8);
+                }
+            }
+            (lo, hi)
+        };
 
         let (win_lo, win_hi) = if hi - lo > 64 {
             let rel_pos = pos.clamp(lo, hi);
@@ -279,29 +295,102 @@ impl LiveSurfaceValuator {
         let slice_min_ar = slice.first().map(|p| p.proj_es).unwrap_or(query_ar);
         let slice_max_ar = slice.last().map(|p| p.proj_es).unwrap_or(query_ar);
 
+        let mf_ctx = if let (Some(q), Some(model), Some(mf_all)) = (
+            query_mf,
+            self.stratum_mf_model.get(&key),
+            self.stratum_mf.get(&key),
+        ) {
+            if model.n_samples >= 8
+                && (model.active_mask & !1u16) != 0
+                && mf_all.len() == pts.len()
+                && (model.weight_sum_orth > 0.12 || model.beta_sum_orth > 0.03)
+            {
+                Some((q, model, &mf_all[win_lo..win_hi]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let (ar_bw, ar_w) = if is_melee2 {
+            (160.0, 0.25)
+        } else {
+            (65.0, 1.0)
+        };
+
         let mut weighted = [(0.0f64, 0.0f64); 64];
         let mut pts_ar = [0.0f64; 64];
         let mut pts_res = [0.0f64; 64];
         let mut pts_as = [0.0f64; 64];
         let mut wn = 0usize;
+
+        if let Some((q, model, mf_slice)) = mf_ctx {
+            let orth_mask = model.active_mask & !1u16;
+            let eff_res_w = if model.weight_sum_orth > 0.25 {
+                1.05 * 0.35
+            } else {
+                1.05
+            };
+            let mf_covers_as = (orth_mask & (1u16 << 8)) != 0 && model.weights[8] > 0.25;
+            let extra_as_w = if mf_covers_as { 0.0 } else { 0.90 };
+            for (idx, p) in slice.iter().take(64).enumerate() {
+                let l_as = self.surface.listings[p.listing_idx].atk_speed;
+                let d_ar = (p.proj_es - query_ar) / ar_bw;
+                let d_res = (p.eff_res - eff_res) / 34.0;
+                let d_as = (l_as - atk_speed) / 6.0;
+                let mp = &mf_slice[idx];
+                let mut mf_dist2 = 0.0f64;
+                let mut m = orth_mask;
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let wj = model.weights[j] as f64;
+                    if wj > 0.0 {
+                        let dz = ((mp.feats[j] - q[j]) / model.scales[j]) as f64;
+                        let dz_c = dz.clamp(-3.5, 3.5);
+                        mf_dist2 += wj * dz_c * dz_c;
+                    }
+                }
+                let dist2 = ar_w * d_ar * d_ar
+                    + eff_res_w * d_res * d_res
+                    + extra_as_w * d_as * d_as
+                    + mf_dist2;
+                let kernel_w = (-0.5 * dist2).exp().max(1e-4);
+                let w = kernel_w * p.age_weight;
+                weighted[wn] = (p.price_div, w);
+                pts_ar[wn] = p.proj_es;
+                pts_res[wn] = p.eff_res;
+                pts_as[wn] = l_as;
+                wn += 1;
+            }
+        } else {
+            for p in slice.iter().take(64) {
+                let l_as = self.surface.listings[p.listing_idx].atk_speed;
+                let d_ar = (p.proj_es - query_ar) / ar_bw;
+                let d_res = (p.eff_res - eff_res) / 34.0;
+                let d_as = (l_as - atk_speed) / 6.0;
+                let kernel_w =
+                    (-0.5 * (ar_w * d_ar * d_ar + 1.05 * d_res * d_res + 0.90 * d_as * d_as))
+                        .exp()
+                        .max(1e-4);
+                let w = kernel_w * p.age_weight;
+                weighted[wn] = (p.price_div, w);
+                pts_ar[wn] = p.proj_es;
+                pts_res[wn] = p.eff_res;
+                pts_as[wn] = l_as;
+                wn += 1;
+            }
+        }
+
+        // Prevent a single isolated overpriced comp in a sparse stratum from claiming >80% weight
+        // and pushing real market comps below `w_floor`.
+        cap_single_outlier_weights(&mut weighted[..wn]);
         let mut max_w = 0.0f64;
-        for p in slice.iter().take(64) {
-            let l_as = self.surface.listings[p.listing_idx].atk_speed;
-            let d_ar = (p.proj_es - query_ar) / 65.0;
-            let d_res = (p.eff_res - eff_res) / 34.0;
-            let d_as = (l_as - atk_speed) / 6.0;
-            let kernel_w = (-0.5 * (d_ar * d_ar + 1.05 * d_res * d_res + 0.90 * d_as * d_as))
-                .exp()
-                .max(1e-4);
-            let w = kernel_w * p.age_weight;
-            weighted[wn] = (p.price_div, w);
-            pts_ar[wn] = p.proj_es;
-            pts_res[wn] = p.eff_res;
-            pts_as[wn] = l_as;
+        for &(_, w) in &weighted[..wn] {
             if w > max_w {
                 max_w = w;
             }
-            wn += 1;
         }
 
         let w_floor = max_w * 0.05;
@@ -309,6 +398,7 @@ impl LiveSurfaceValuator {
         let mut mean_ar = 0.0f64;
         let mut mean_res = 0.0f64;
         let mut mean_as = 0.0f64;
+        let mut mean_mf = [0.0f64; MF_DIM];
         let mut active = [(0.0f64, 0.0f64); 64];
         let mut an = 0usize;
         for i in 0..wn {
@@ -318,6 +408,17 @@ impl LiveSurfaceValuator {
                 mean_ar += w * pts_ar[i];
                 mean_res += w * pts_res[i];
                 mean_as += w * pts_as[i];
+                if let Some((_, model, mf_slice)) = mf_ctx {
+                    let mp = &mf_slice[i];
+                    let mut m = model.active_mask & !1u16;
+                    while m != 0 {
+                        let j = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        if model.betas[j] > 0.0 {
+                            mean_mf[j] += w * (mp.feats[j] as f64);
+                        }
+                    }
+                }
                 if an < active.len() {
                     active[an] = weighted[i];
                     an += 1;
@@ -328,6 +429,16 @@ impl LiveSurfaceValuator {
             mean_ar /= sum_w;
             mean_res /= sum_w;
             mean_as /= sum_w;
+            if let Some((_, model, _)) = mf_ctx {
+                let mut m = model.active_mask & !1u16;
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    if model.betas[j] > 0.0 {
+                        mean_mf[j] /= sum_w;
+                    }
+                }
+            }
         }
 
         let fair_q = slot_fair_quantile(self.slot_id);
@@ -345,20 +456,51 @@ impl LiveSurfaceValuator {
         } else {
             slope
         };
-        let ar_mult = (eff_slope.min(0.0030) * d_ar).exp().clamp(0.80, 1.15);
+        let ar_mult = if is_melee2 {
+            (eff_slope.min(0.0012) * d_ar).exp().clamp(0.90, 1.08)
+        } else {
+            (eff_slope.min(0.0030) * d_ar).exp().clamp(0.80, 1.15)
+        };
 
         let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0045)).min(0.0045);
         let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
-        let res_mult = (r_slope * res_delta).exp().clamp(0.75, 1.18);
+        let raw_res_mult = (r_slope * res_delta).exp().clamp(0.75, 1.18);
 
-        // Explicit monotonic Attack Speed premium on STR Gloves so keeping T1 AS (15%) alongside
-        // +2 Melee + Horror strictly beats losing AS even when the cheapest comps lack AS,
-        // without double-counting AS inside `eff_res` or stacking 5.9x extrapolation.
-        let as_slope = if key.melee_skills >= 2 { 0.014 } else { 0.006 };
-        let as_delta = (atk_speed - mean_as).clamp(-16.0, 20.0);
-        let as_mult = (as_slope * as_delta).exp().clamp(0.80, 1.25);
+        let (res_mult, mf_mult, mf_covers_as_beta) = if let Some((q, model, _)) = mf_ctx
+            && sum_w > 0.0
+            && model.beta_sum_orth > 0.03
+        {
+            let mut mf_log_delta = 0.0f64;
+            let mut m = model.active_mask & !1u16;
+            while m != 0 {
+                let j = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let bj = model.betas[j] as f64;
+                if bj > 0.0 {
+                    let z_diff =
+                        ((q[j] as f64 - mean_mf[j]) / (model.scales[j] as f64)).clamp(-2.5, 2.5);
+                    mf_log_delta += bj * z_diff;
+                }
+            }
+            let mf_m = mf_log_delta.clamp(-0.45, 0.45).exp();
+            let damp_res = raw_res_mult.powf(0.45);
+            (damp_res, mf_m, model.betas[8] > 0.02)
+        } else {
+            (raw_res_mult, 1.0, false)
+        };
 
-        let low_ar_mult = if proj_ar < min_es_anchor && min_es_anchor > 1.0 {
+        // Explicit monotonic Attack Speed premium on STR / STR+DEX Gloves when not already
+        // captured by empirical `model.betas[8]` (e.g. thin/synthetic strata `n < 8`), so
+        // keeping T1 AS (15%) alongside +2 Melee + Horror strictly beats losing AS.
+        let as_mult = if mf_covers_as_beta {
+            1.0
+        } else {
+            let as_slope = if is_melee2 { 0.014 } else { 0.006 };
+            let as_delta = (atk_speed - mean_as).clamp(-16.0, 20.0);
+            (as_slope * as_delta).exp().clamp(0.80, 1.25)
+        };
+
+        let low_ar_mult = if !is_melee2 && proj_ar < min_es_anchor && min_es_anchor > 1.0 {
             let pow_decay = (proj_ar / min_es_anchor).clamp(0.20, 1.0).powf(2.0);
             let slope_decay = (slope.max(0.006) * (proj_ar - min_es_anchor))
                 .exp()
@@ -368,7 +510,7 @@ impl LiveSurfaceValuator {
             1.0
         };
 
-        let mult = ar_mult * res_mult * as_mult * low_ar_mult;
+        let mult = ar_mult * res_mult * mf_mult * as_mult * low_ar_mult;
         q_fast *= mult;
         q_fair *= mult;
 
@@ -380,6 +522,11 @@ impl LiveSurfaceValuator {
         s: ExtractedStateStats,
         meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
+        let slot = self.surface_slot.unwrap_or(SurfaceSlot::GlovesStr);
+        let q_mf = extract_state_mf(&s, slot);
+        let eval_k = |k: StratumKey| {
+            self.eval_in_str_gloves_stratum(k, s.proj_es, s.eff_res, s.atk_speed, Some(&q_mf))
+        };
         let socks = s.eff_sockets.clamp(1, 2);
         let m = s.melee_skills.min(2);
         let is_clean_2s_base = !s.fractured
@@ -402,7 +549,7 @@ impl LiveSurfaceValuator {
             {
                 return None;
             }
-            self.eval_in_str_gloves_stratum(direct, s.proj_es, s.eff_res, s.atk_speed)
+            eval_k(direct)
         } else {
             None
         };
@@ -413,16 +560,14 @@ impl LiveSurfaceValuator {
             let alt_hor = mk(socks, 0, true);
             let alt_m = mk(socks, m, false);
             if self.strata.get(&alt_hor).is_some_and(|v| v.len() >= 3) {
-                let mut base =
-                    self.eval_in_str_gloves_stratum(alt_hor, s.proj_es, s.eff_res, s.atk_speed)?;
+                let mut base = eval_k(alt_hor)?;
                 if m >= 2
                     && let Some(r) = self.empirical_stratum_ratio(mk(socks, 2, false), mk(socks, 0, false))
                 {
                     base.0 *= r;
                     base.1 *= r;
                 } else if m >= 2
-                    && let Some(m2_val) =
-                        self.eval_in_str_gloves_stratum(alt_m, s.proj_es, s.eff_res, s.atk_speed)
+                    && let Some(m2_val) = eval_k(alt_m)
                 {
                     base.0 = base.0.max(m2_val.0);
                     base.1 = base.1.max(m2_val.1);
@@ -434,8 +579,7 @@ impl LiveSurfaceValuator {
                 }
                 Some(base)
             } else if let Some(r) = self.empirical_stratum_ratio(direct, alt_m) {
-                self.eval_in_str_gloves_stratum(alt_m, s.proj_es, s.eff_res, s.atk_speed)
-                    .map(|(f, v)| (f * r, v * r))
+                eval_k(alt_m).map(|(f, v)| (f * r, v * r))
             } else {
                 None
             }
@@ -446,10 +590,9 @@ impl LiveSurfaceValuator {
                 .empirical_stratum_ratio(direct, alt)
                 .or_else(|| self.empirical_stratum_ratio(mk(socks, 0, false), mk(alt_sk, 0, false)))
             {
-                self.eval_in_str_gloves_stratum(alt, s.proj_es, s.eff_res, s.atk_speed)
-                    .map(|(f, v)| (f * r, v * r))
+                eval_k(alt).map(|(f, v)| (f * r, v * r))
             } else if m == 0 && self.strata.get(&mk(1, 0, false)).is_some_and(|v| v.len() >= 3) {
-                self.eval_in_str_gloves_stratum(mk(1, 0, false), s.proj_es, s.eff_res, s.atk_speed)
+                eval_k(mk(1, 0, false))
             } else {
                 None
             }
@@ -466,12 +609,7 @@ impl LiveSurfaceValuator {
 
         // Monotonicity floor: +2 Melee never drops below +0 Melee at same sockets & AR/suffixes.
         if m >= 2
-            && let Some((f0, m0)) = self.eval_in_str_gloves_stratum(
-                mk(socks, 0, s.has_horror),
-                s.proj_es,
-                s.eff_res,
-                s.atk_speed,
-            )
+            && let Some((f0, m0)) = eval_k(mk(socks, 0, s.has_horror))
             && q_fair < m0
         {
             q_fair = m0;
@@ -494,7 +632,7 @@ impl LiveSurfaceValuator {
         let q_mf = extract_state_mf(&s, slot);
         let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(1, 2);
-        let m_lvl = if slot == SurfaceSlot::GlovesDexInt {
+        let m_lvl = if matches!(slot, SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt) {
             s.melee_skills.min(2)
         } else {
             0
@@ -822,11 +960,10 @@ impl LiveSurfaceValuator {
                 return None;
             }
             if caster_comps >= 3 {
-                // Evaluate strictly against caster comps (`cast_speed` / `spell_crit_*`) so
-                // dead-suffix 1c `f_es400_noskill` Foci in the same `(0,0)` stratum cannot
-                // dilute a T1 Cast Speed + T1 Spell Crit Focus or fill the 64-slot buffer!
-                let mut weighted = [(0.0f64, 0.0f64); 64];
-                let mut wn = 0usize;
+                // Evaluate strictly against caster comps (`cast_speed` / `spell_crit_*`) across
+                // the ENTIRE stratum using `TopK64` (never truncating at the first 64 lowest-ES
+                // comps!) and cap single-outlier weights before computing quantiles.
+                let mut top = TopK64::new();
                 for p in pts {
                     let l = &self.surface.listings[p.listing_idx];
                     let is_caster_listing = l.cast_speed >= 12.0
@@ -842,20 +979,16 @@ impl LiveSurfaceValuator {
                     let l_crit = l.spell_crit_chance.max(l.crit_score);
                     let s_crit = s.spell_crit_chance.max(s.crit_score);
                     let d_crit = (l_crit - s_crit) / 30.0;
-                    let w = (-0.5
-                        * (d_es * d_es
-                            + 1.1 * d_res * d_res
-                            + 0.9 * d_cast * d_cast
-                            + 0.7 * d_crit * d_crit))
-                        .exp()
-                        .max(1e-4)
-                        * p.age_weight;
-                    if wn < weighted.len() {
-                        weighted[wn] = (p.price_div, w);
-                        wn += 1;
-                    }
+                    let dist2 = d_es * d_es
+                        + 1.1 * d_res * d_res
+                        + 0.9 * d_cast * d_cast
+                        + 0.7 * d_crit * d_crit;
+                    top.push(dist2, p.price_div, p.age_weight);
                 }
+                let mut weighted = [(0.0f64, 0.0f64); 64];
+                let wn = top.to_weighted(&mut weighted);
                 if wn >= 3 {
+                    cap_single_outlier_weights(&mut weighted[..wn]);
                     let (q_fast, q_fair) = robust_weighted_quantiles_cfg(
                         &weighted[..wn],
                         true,

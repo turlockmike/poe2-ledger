@@ -252,6 +252,16 @@ pub(crate) fn resolve_market_rows(
 }
 
 #[inline]
+pub(crate) fn should_commit_market_fetch(
+    current_gen: u64,
+    task_gen: u64,
+    current_league: &str,
+    task_league: &str,
+) -> bool {
+    current_gen == task_gen && current_league == task_league
+}
+
+#[inline]
 fn pf(p: Pixels) -> f32 {
     f32::from(p)
 }
@@ -367,6 +377,7 @@ impl LedgerApp {
             self.market_ui.last_error = None;
             self.market_ui.loading_category = None;
             self.market_ui.warming_all_exchange = false;
+            self.market_ui.fetch_gen = self.market_ui.fetch_gen.wrapping_add(1);
             self.market_ui.warm_gen = self.market_ui.warm_gen.wrapping_add(1);
             self.market_ui.show_all_rows = false;
         }
@@ -485,7 +496,12 @@ impl LedgerApp {
                     .await;
 
                 let keep_going = this.update(cx, |app, cx| {
-                    if app.market_ui.warm_gen != warm_seq {
+                    if !should_commit_market_fetch(
+                        app.market_ui.warm_gen,
+                        warm_seq,
+                        &app.snap.league,
+                        &league,
+                    ) {
                         return false;
                     }
                     if let Ok(snap) = res {
@@ -501,7 +517,12 @@ impl LedgerApp {
             }
 
             let _ = this.update(cx, |app, cx| {
-                if app.market_ui.warm_gen == warm_seq {
+                if should_commit_market_fetch(
+                    app.market_ui.warm_gen,
+                    warm_seq,
+                    &app.snap.league,
+                    &league,
+                ) {
                     app.market_ui.warming_all_exchange = false;
                     cx.notify();
                 }
@@ -528,6 +549,7 @@ impl LedgerApp {
 
         let state_dir = self.state_dir.clone();
         let league = self.snap.league.clone();
+        let league_check = league.clone();
 
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -539,9 +561,15 @@ impl LedgerApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                if app.market_ui.loading_category == Some(category)
-                    && app.market_ui.fetch_gen == fetch_seq
-                {
+                if !should_commit_market_fetch(
+                    app.market_ui.fetch_gen,
+                    fetch_seq,
+                    &app.snap.league,
+                    &league_check,
+                ) {
+                    return;
+                }
+                if app.market_ui.loading_category == Some(category) {
                     app.market_ui.loading_category = None;
                 }
                 match result {
@@ -585,6 +613,7 @@ impl LedgerApp {
 
         let state_dir = self.state_dir.clone();
         let league = self.snap.league.clone();
+        let league_check = league.clone();
 
         cx.spawn(async move |this, cx| {
             let fetched = cx
@@ -602,9 +631,15 @@ impl LedgerApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                if app.market_ui.fetch_gen == fetch_seq {
-                    app.market_ui.loading_category = None;
+                if !should_commit_market_fetch(
+                    app.market_ui.fetch_gen,
+                    fetch_seq,
+                    &app.snap.league,
+                    &league_check,
+                ) {
+                    return;
                 }
+                app.market_ui.loading_category = None;
                 if !fetched.is_empty() {
                     for (cat, snap) in fetched {
                         app.market_ui.snapshots.insert(cat, snap);
@@ -1846,5 +1881,17 @@ mod tests {
         ui.bump_revision();
         let (r5, _, _) = ui.resolved_rows_cached();
         assert!(!Arc::ptr_eq(&r4, &r5));
+    }
+
+    #[test]
+    fn should_commit_market_fetch_rejects_stale_gen_or_league_switch() {
+        assert!(should_commit_market_fetch(3, 3, "Standard", "Standard"));
+        assert!(!should_commit_market_fetch(4, 3, "Standard", "Standard"));
+        assert!(!should_commit_market_fetch(
+            3,
+            3,
+            "Conquerors of Wraeclast",
+            "Standard"
+        ));
     }
 }

@@ -18,7 +18,7 @@ pub const FAM_ELDRA_S: u8 = 9; // Eldra_S / Rithva / Komaki premium Bloodmark
 pub const FAM_ELDRA_DECOMP: u8 = 10; // Eldra_Decomp
 pub const FAM_DESEC_CB: u8 = 11; // Desec_CB / Spirit ResEff / T1 Lord Desecrated
 pub const FAM_DESEC_RES_T1: u8 = 12; // Desec_Res_T1
-pub const FAM_DESEC_S: u8 = 13; // Desec_S (Dual Chaos / Slowing / Mid Desec)
+pub const FAM_DESEC_S: u8 = 13; // Desec_S (val > 0: Dual Ele+Chaos Res; val == 0: non-Chaos Mid Desec)
 pub const FAM_GOOD_RES_T1: u8 = 14; // Good_Res_T1
 pub const FAM_GOOD_RES: u8 = 15; // Good_Res
 pub const FAM_GOOD_INT: u8 = 16; // Good_Int / AllAttr
@@ -2093,9 +2093,10 @@ pub fn build_feature_vec_into(
             FAM_GOOD_RES | FAM_GOOD_RES_T1 | FAM_DESEC_RES_T1 | FAM_ALL_RES => out[9] += v,
             FAM_GOOD_CHAOS_RES => out[10] += v,
             FAM_DESEC_S => {
-                let rv = if v > 0.0 { v } else { 15.0 };
-                out[9] += rv;
-                out[10] += rv;
+                if v > 0.0 {
+                    out[9] += v;
+                    out[10] += v;
+                }
             }
             FAM_GOOD_INT => out[11] += if v > 0.0 { v } else { 28.0 },
             FAM_GOOD_RARITY => out[12] += v,

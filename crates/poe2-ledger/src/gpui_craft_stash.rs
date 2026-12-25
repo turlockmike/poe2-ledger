@@ -135,7 +135,7 @@ impl MinCraftCutoff {
         }
     }
 
-    pub fn min_ev_d(self) -> Option<f64> {
+    pub fn min_gain_d(self) -> Option<f64> {
         match self {
             Self::TwoChaos => None,
             Self::QuarterDiv => Some(0.25),
@@ -145,7 +145,7 @@ impl MinCraftCutoff {
     }
 
     pub fn to_setting_div(self) -> f64 {
-        self.min_ev_d().unwrap_or(0.0)
+        self.min_gain_d().unwrap_or(0.0)
     }
 
     pub fn from_setting_div(v: f64) -> Self {
@@ -167,44 +167,33 @@ pub fn effective_verdict(item: &CraftStashItem, cutoff: MinCraftCutoff) -> Craft
 }
 
 /// Resolve the live display/actionable verdict for a Craft Stash item honoring BOTH
-/// the Craft Stash total-EV cutoff (`cutoff`) AND the global `min_craft_net_div` net-profit floor.
+/// the Craft Stash `Min Gain Cutoff (UI + F7 HUD)` (`cutoff`, matching
+/// `poe2_core::craft_stash::build_craft_stash_hud_scene`) AND the global `min_craft_net_div`
+/// net-profit floor.
 pub fn effective_verdict_with_min_net(
     item: &CraftStashItem,
     cutoff: MinCraftCutoff,
     min_craft_net_div: f64,
     cpd: f64,
 ) -> CraftVerdict {
-    let base = if let Some(min_d) = cutoff.min_ev_d() {
-        match item.verdict {
-            CraftVerdict::Craft => {
-                if item.opt_ev_d >= min_d {
-                    CraftVerdict::Craft
-                } else if item.as_is_d >= min_d {
-                    CraftVerdict::Sell
-                } else {
-                    CraftVerdict::Junk
-                }
-            }
-            CraftVerdict::Sell => CraftVerdict::Sell,
-            CraftVerdict::Junk => CraftVerdict::Junk,
-        }
+    let cutoff_d = cutoff.min_gain_d().unwrap_or(0.0);
+    let global_net_d = if min_craft_net_div.is_finite() && min_craft_net_div > 0.0 {
+        min_craft_net_div
     } else {
-        item.verdict
+        0.0
     };
-    if base == CraftVerdict::Craft
-        && min_craft_net_div.is_finite()
-        && min_craft_net_div > 0.0
-        && item.net_gain_d < min_craft_net_div - 1e-9
-    {
-        let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
-        let junk_floor_d = 2.0 / eff_cpd;
-        if item.as_is_d >= junk_floor_d {
-            CraftVerdict::Sell
-        } else {
-            CraftVerdict::Junk
+    let eff_min_gain = cutoff_d.max(global_net_d);
+    match item.verdict {
+        CraftVerdict::Craft if eff_min_gain > 0.0 && item.net_gain_d + 1e-9 < eff_min_gain => {
+            let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
+            let junk_floor_d = 2.0 / eff_cpd;
+            if item.as_is_d >= junk_floor_d {
+                CraftVerdict::Sell
+            } else {
+                CraftVerdict::Junk
+            }
         }
-    } else {
-        base
+        other => other,
     }
 }
 
@@ -1247,12 +1236,15 @@ fn render_craft_stash_inspector(
 
     let is_done = done_set.contains(&it.id);
     let eff_verdict = effective_verdict_with_min_net(it, cutoff, min_net_div, cpd);
-    let demoted_by_cutoff = it.verdict == CraftVerdict::Craft && eff_verdict == CraftVerdict::Junk;
-    let demoted_by_min_net = it.verdict == CraftVerdict::Craft
-        && eff_verdict == CraftVerdict::Sell
-        && min_net_div.is_finite()
-        && min_net_div > 0.0
-        && it.net_gain_d < min_net_div - 1e-9;
+    let cutoff_d = cutoff.min_gain_d().unwrap_or(0.0);
+    let global_net_d = if min_net_div.is_finite() && min_net_div > 0.0 {
+        min_net_div
+    } else {
+        0.0
+    };
+    let demoted = it.verdict == CraftVerdict::Craft && eff_verdict != CraftVerdict::Craft;
+    let demoted_by_min_net = demoted && global_net_d > cutoff_d;
+    let demoted_by_cutoff = demoted && !demoted_by_min_net;
     let v_col = match eff_verdict {
         CraftVerdict::Junk => RED_BRIGHT,
         CraftVerdict::Sell => BLUE,
@@ -1330,11 +1322,12 @@ fn render_craft_stash_inspector(
                             format!("{} · Done", eff_verdict.as_str())
                         } else if demoted_by_min_net {
                             format!(
-                                "SELL (<{} min)",
+                                "{} (<{} min)",
+                                eff_verdict.as_str(),
                                 poe2_craft_solver::fmt_min_div_threshold(min_net_div)
                             )
                         } else if demoted_by_cutoff {
-                            format!("JUNK (<{})", cutoff.label())
+                            format!("{} (<{} gain)", eff_verdict.as_str(), cutoff.label())
                         } else {
                             eff_verdict.as_str().to_string()
                         }),
@@ -1741,20 +1734,29 @@ mod tests {
     }
 
     #[test]
-    fn effective_verdict_demotes_low_ev_craft_items() {
-        let low = mk_item("a", CraftVerdict::Craft, 0.1, 0.2);
+    fn effective_verdict_demotes_low_net_gain_craft_items_matching_f7_hud() {
+        // Low net gain (+0.10d < 0.50d) with low as_is (0.05d < 2c junk floor) -> Junk
+        let low = mk_item("a", CraftVerdict::Craft, 0.05, 0.15);
         assert_eq!(effective_verdict(&low, MinCraftCutoff::HalfDiv), CraftVerdict::Junk);
+
+        // High net gain (+1.30d >= 0.50d) -> remains Craft
         let high = mk_item("b", CraftVerdict::Craft, 0.2, 1.5);
         assert_eq!(effective_verdict(&high, MinCraftCutoff::HalfDiv), CraftVerdict::Craft);
 
-        // Global min_craft_net_div demotes low-net crafts (+0.15d) from Craft -> Sell live
+        // High total EV (2.15d) but tiny net gain (+0.15d < 0.50d cutoff) with as_is >= junk floor
+        // MUST demote to Sell (matching F7 HUD `item.net_gain_d < eff_min_gain`), NOT stay Craft!
         let penny = mk_item("c", CraftVerdict::Craft, 2.0, 2.15);
         assert_eq!(
             effective_verdict_with_min_net(&penny, MinCraftCutoff::HalfDiv, 0.0, 22.5),
+            CraftVerdict::Sell
+        );
+        // Under "Any" cutoff (0.0d), penny craft stays Craft unless global min_craft_net_div demotes it
+        assert_eq!(
+            effective_verdict_with_min_net(&penny, MinCraftCutoff::TwoChaos, 0.0, 22.5),
             CraftVerdict::Craft
         );
         assert_eq!(
-            effective_verdict_with_min_net(&penny, MinCraftCutoff::HalfDiv, 1.5, 22.5),
+            effective_verdict_with_min_net(&penny, MinCraftCutoff::TwoChaos, 1.5, 22.5),
             CraftVerdict::Sell
         );
         let big = mk_item("d", CraftVerdict::Craft, 2.0, 5.0);

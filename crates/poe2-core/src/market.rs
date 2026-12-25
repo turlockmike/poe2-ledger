@@ -844,6 +844,7 @@ struct TradeState {
     failures: u32,
     circuit_until: Option<Instant>,
     static_currencies: HashMap<String, String>,
+    static_currencies_retry_after: Option<Instant>,
     cache: HashMap<String, (Instant, TradeQuote)>,
 }
 
@@ -875,6 +876,7 @@ impl TradeClient {
     const BASE: &'static str = "https://www.pathofexile.com";
     const MAX_WAIT: Duration = Duration::from_secs(30);
     const CACHE_TTL: Duration = Duration::from_secs(600);
+    const STATIC_RETRY_COOLDOWN: Duration = Duration::from_secs(300);
 
     fn build_agent() -> ureq::Agent {
         ureq::Agent::config_builder()
@@ -961,9 +963,9 @@ impl TradeClient {
             }
         }
 
-        self.ensure_static_currencies();
-
         let rl_path = self.rate_limit_path_for_league(league);
+        self.ensure_static_currencies(&rl_path);
+
         let search_url = format!(
             "{}/api/trade2/search/poe2/{}",
             Self::BASE,
@@ -1474,6 +1476,18 @@ impl TradeClient {
     ) -> anyhow::Result<serde_json::Value> {
         let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
         for attempt in 0..2 {
+            // 0. Check local search bucket BEFORE reserving a cross-process slot so an
+            //    already-exceeded local wait never persists a phantom hit in `trade2_rate_limit.json`.
+            let pre_local_wait = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .search_limit
+                .wait_needed();
+            if pre_local_wait > max_wait {
+                anyhow::bail!("trade search rate limit wait {:?} exceeds max", pre_local_wait);
+            }
+
             // 1. Unified cross-process search sliding-window guard (`>= 4.5s`, <=3/12s, <=9/65s,
             //    <=30/310s, plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
             let _ = poe2_merchant::wait_for_search_rate_limit_with_max(rl_path, max_wait_ms)?;
@@ -1503,10 +1517,14 @@ impl TradeClient {
                 .send_json(body)?;
             let status = resp.status().as_u16();
 
-            // 2. IMMEDIATELY persist ALL GGG rate-limit headers (including 429 Retry-After + 5s)
-            //    to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`.
-            let (ra_opt, _pace_ms) =
-                poe2_merchant::record_response_headers(rl_path, resp.headers(), status == 429);
+            // 2. IMMEDIATELY persist ALL GGG `/search` rate-limit headers (including 429
+            //    Retry-After + 5s) to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`
+            //    without contaminating `/fetch` pacing on 200 responses.
+            let (ra_opt, _pace_ms) = poe2_merchant::live_surface::record_search_response_headers(
+                rl_path,
+                resp.headers(),
+                status == 429,
+            );
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.search_limit, &resp);
@@ -1545,6 +1563,18 @@ impl TradeClient {
     ) -> anyhow::Result<serde_json::Value> {
         let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
         for attempt in 0..2 {
+            // 0. Check local fetch bucket BEFORE reserving a cross-process slot so an
+            //    already-exceeded local wait never persists a phantom hit in `trade2_rate_limit.json`.
+            let pre_local_wait = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fetch_limit
+                .wait_needed();
+            if pre_local_wait > max_wait {
+                anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", pre_local_wait);
+            }
+
             // 1. Unified cross-process fetch sliding-window guard (`>= 2.5s`, <=14/305s,
             //    plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
             let _ = poe2_merchant::wait_for_fetch_rate_limit_with_max(
@@ -1578,10 +1608,14 @@ impl TradeClient {
                 .call()?;
             let status = resp.status().as_u16();
 
-            // 2. IMMEDIATELY persist ALL GGG rate-limit headers (including 429 Retry-After + 5s)
-            //    to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`.
-            let (ra_opt, _pace_ms) =
-                poe2_merchant::record_response_headers(rl_path, resp.headers(), status == 429);
+            // 2. IMMEDIATELY persist ALL GGG `/fetch` rate-limit headers (including 429
+            //    Retry-After + 5s) to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`
+            //    without contaminating `/search` pacing on 200 responses.
+            let (ra_opt, _pace_ms) = poe2_merchant::live_surface::record_fetch_response_headers(
+                rl_path,
+                resp.headers(),
+                status == 429,
+            );
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 update_bucket_from_headers(&mut st.fetch_limit, &resp);
@@ -1612,39 +1646,103 @@ impl TradeClient {
         anyhow::bail!("trade fetch failed after retry")
     }
 
-    fn ensure_static_currencies(&self) {
-        if !self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .static_currencies
-            .is_empty()
+    fn should_attempt_static_currencies(&self, rl_path: &Path) -> bool {
         {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.static_currencies.is_empty() {
+                return false;
+            }
+            if let Some(until) = st.static_currencies_retry_after
+                && until > Instant::now()
+            {
+                return false;
+            }
+        }
+        let rem_cd = poe2_merchant::remaining_cooldown_secs(rl_path);
+        if rem_cd > 0 {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let target = Instant::now() + Duration::from_secs(rem_cd.max(1));
+            st.static_currencies_retry_after = Some(match st.static_currencies_retry_after {
+                Some(prev) => prev.max(target),
+                None => target,
+            });
+            return false;
+        }
+        true
+    }
+
+    fn note_static_currencies_failure(&self, cooldown: Duration) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = Instant::now() + cooldown;
+        st.static_currencies_retry_after = Some(match st.static_currencies_retry_after {
+            Some(prev) => prev.max(target),
+            None => target,
+        });
+    }
+
+    fn ensure_static_currencies(&self, rl_path: &Path) {
+        if !self.should_attempt_static_currencies(rl_path) {
             return;
         }
-        let url = format!("{}/api/trade2/data/static", Self::BASE);
-        if let Ok(mut resp) = self.agent.get(&url).header("Accept", "application/json").call()
-            && resp.status().as_u16() == 200
-            && let Ok(v) = resp.body_mut().read_json::<serde_json::Value>()
-            && let Some(groups) = v.get("result").and_then(|r| r.as_array())
+        let max_wait_ms = Self::MAX_WAIT.as_millis().min(u64::MAX as u128) as u64;
+        if poe2_merchant::wait_for_fetch_rate_limit_with_max(
+            rl_path,
+            poe2_merchant::FETCH_MIN_PACE_MS,
+            max_wait_ms,
+        )
+        .is_err()
         {
-            let mut map = HashMap::new();
-            for g in groups {
-                if let Some(entries) = g.get("entries").and_then(|e| e.as_array()) {
-                    for e in entries {
-                        if let (Some(id), Some(text)) = (
-                            e.get("id").and_then(|x| x.as_str()),
-                            e.get("text").and_then(|x| x.as_str()),
-                        ) {
-                            map.insert(id.to_string(), text.to_string());
+            self.note_static_currencies_failure(Self::STATIC_RETRY_COOLDOWN);
+            return;
+        }
+
+        let url = format!("{}/api/trade2/data/static", Self::BASE);
+        match self.agent.get(&url).header("Accept", "application/json").call() {
+            Ok(mut resp) => {
+                let status = resp.status().as_u16();
+                let (ra_opt, _) = poe2_merchant::live_surface::record_fetch_response_headers(
+                    rl_path,
+                    resp.headers(),
+                    status == 429,
+                );
+                if status == 429 {
+                    let retry_s = ra_opt
+                        .unwrap_or(60)
+                        .saturating_add(poe2_merchant::RETRY_AFTER_SAFETY_MARGIN_SECS);
+                    self.note_static_currencies_failure(
+                        Duration::from_secs(retry_s).max(Self::STATIC_RETRY_COOLDOWN),
+                    );
+                    return;
+                }
+                if status == 200
+                    && let Ok(v) = resp.body_mut().read_json::<serde_json::Value>()
+                    && let Some(groups) = v.get("result").and_then(|r| r.as_array())
+                {
+                    let mut map = HashMap::new();
+                    for g in groups {
+                        if let Some(entries) = g.get("entries").and_then(|e| e.as_array()) {
+                            for e in entries {
+                                if let (Some(id), Some(text)) = (
+                                    e.get("id").and_then(|x| x.as_str()),
+                                    e.get("text").and_then(|x| x.as_str()),
+                                ) {
+                                    map.insert(id.to_string(), text.to_string());
+                                }
+                            }
                         }
                     }
+                    if !map.is_empty() {
+                        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.static_currencies = map;
+                        st.static_currencies_retry_after = None;
+                        return;
+                    }
                 }
+                self.note_static_currencies_failure(Self::STATIC_RETRY_COOLDOWN);
             }
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .static_currencies = map;
+            Err(_) => {
+                self.note_static_currencies_failure(Self::STATIC_RETRY_COOLDOWN);
+            }
         }
     }
 
@@ -4431,5 +4529,79 @@ mod rate_state_tests {
             merged_txt.contains(r#"{ Prefix Modifier "Seraphim's" (Tier: 2) }"#),
             "mods[1] with empty flags must NOT inherit mods[0].flags.fractured:\n{merged_txt}"
         );
+    }
+
+    #[test]
+    fn local_wait_exceeding_max_does_not_persist_phantom_cross_process_hit() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_market_no_phantom_hit_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rl_path = tmp.join("trade2_rate_limit.json");
+
+        let client = TradeClient::with_rate_limit_path(&rl_path);
+        {
+            let mut st = client.state.lock().unwrap();
+            st.search_limit.block_for(Duration::from_secs(120));
+            st.fetch_limit.block_for(Duration::from_secs(120));
+        }
+
+        let err_search = client.post_search_with_backoff(
+            &rl_path,
+            "http://127.0.0.1:1/unused",
+            &serde_json::json!({}),
+            Duration::from_secs(5),
+        );
+        assert!(err_search.is_err());
+        assert!(
+            !rl_path.exists(),
+            "post_search_with_backoff must bail before persisting a phantom search hit"
+        );
+
+        let err_fetch = client.get_fetch_with_backoff(
+            &rl_path,
+            "http://127.0.0.1:1/unused",
+            Duration::from_secs(5),
+        );
+        assert!(err_fetch.is_err());
+        assert!(
+            !rl_path.exists(),
+            "get_fetch_with_backoff must bail before persisting a phantom fetch hit"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn static_currencies_cooldown_skips_rehammering_on_failure_or_active_cooldown() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2_market_static_cd_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let rl_path = tmp.join("trade2_rate_limit.json");
+
+        let client = TradeClient::with_rate_limit_path(&rl_path);
+        assert!(client.should_attempt_static_currencies(&rl_path));
+
+        // After recording a failed static fetch, subsequent checks are suppressed for cooldown
+        client.note_static_currencies_failure(Duration::from_secs(120));
+        assert!(
+            !client.should_attempt_static_currencies(&rl_path),
+            "failed static fetch must suppress immediate retries"
+        );
+
+        // Fresh client must also respect an active cross-process Trade2 cooldown
+        poe2_merchant::record_pace(&rl_path, 60_000, Some(60));
+        let client2 = TradeClient::with_rate_limit_path(&rl_path);
+        assert!(
+            !client2.should_attempt_static_currencies(&rl_path),
+            "active Trade2 cooldown must prevent hitting /api/trade2/data/static"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -894,22 +894,15 @@ fn render_top_bar(
         .gap(px(7.0))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(ref sk) = badge_slot {
-                if this.snap.surface_warming_slot.is_none() {
-                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
-                        slot_key: sk.clone(),
-                    });
-                    this.show_toast(format!("Warming {sk} surface in background…"), CYAN);
-                } else {
-                    this.show_toast("Surface warm already in progress…", AMBER);
-                }
+                this.trigger_warm_craft_surface(sk.clone(), CYAN, cx);
             } else {
                 this.craft_lab_ui.details_expanded = true;
                 let _ = this
                     .cmd_tx
                     .send(WebCmd::FetchCraftLiveComps { no_cache: false });
                 this.show_toast("Checking live Trade2 listings…", GOLD);
+                cx.notify();
             }
-            cx.notify();
         }))
         .child(glow_dot(surf_info.dot_color))
         .child(
@@ -1003,16 +996,7 @@ fn render_top_bar(
                                 b.border_color(rgb(CYAN)).text_color(rgb(CYAN))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.snap.surface_warming_slot.is_none() {
-                                    let _ = this.cmd_tx.send(WebCmd::WarmCraftSurface {
-                                        slot_key: sk_click.clone(),
-                                    });
-                                    this.show_toast(
-                                        format!("Warming {sk_click} surface in background…"),
-                                        CYAN,
-                                    );
-                                    cx.notify();
-                                }
+                                this.trigger_warm_craft_surface(sk_click.clone(), CYAN, cx);
                             }));
                     }
                     rhs = rhs.child(warm_btn);

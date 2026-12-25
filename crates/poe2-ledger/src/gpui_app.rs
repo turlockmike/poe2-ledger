@@ -250,6 +250,9 @@ struct SnapshotFingerprint {
     last_draw_ms: Option<u64>,
     prices_refreshing: bool,
     price_items: usize,
+    chaos_per_div_bits: u64,
+    ex_per_div_bits: u64,
+    prices_updated_at_ms: Option<i64>,
     diag_seq: u64,
     stash_total_bits: u64,
     stash_tabs: usize,
@@ -304,6 +307,9 @@ impl SnapshotFingerprint {
             last_draw_ms: s.last_draw_ms,
             prices_refreshing: s.prices_refreshing,
             price_items: s.price_items,
+            chaos_per_div_bits: s.chaos_per_div.to_bits(),
+            ex_per_div_bits: s.ex_per_div.to_bits(),
+            prices_updated_at_ms: s.prices_updated_at.map(|t| t.timestamp_millis()),
             diag_seq: s.diag_seq,
             stash_total_bits: s.state.stash_total_div.to_bits(),
             stash_tabs: s.state.stash.len(),
@@ -372,6 +378,7 @@ pub struct LedgerApp {
     filter_db: Arc<FilterDb>,
     item_icons_norm: HashMap<String, PathBuf>,
     pub(crate) state_dir: PathBuf,
+    pub(crate) data_dir: Option<PathBuf>,
     pub(crate) cmd_tx: mpsc::Sender<WebCmd>,
 
     pub(crate) snap: CompanionSnapshot,
@@ -561,12 +568,14 @@ impl LedgerApp {
                 item_icons_norm.entry(nk).or_insert_with(|| v.clone());
             }
         }
+        let data_dir = infer_data_dir_from_icons(&item_icons);
         Self {
             snap_shared,
             item_icons,
             item_icons_norm,
             filter_db,
             state_dir,
+            data_dir,
             cmd_tx,
             snap: initial_snap,
             last_fp: initial_fp,
@@ -775,6 +784,31 @@ impl LedgerApp {
         let _ = self.cmd_tx.send(WebCmd::UpdateSettings(payload));
         if let Some(m) = toast_msg {
             self.show_toast(m, GOLD);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn trigger_warm_craft_surface(
+        &mut self,
+        slot_key: String,
+        accent_color: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = warm_craft_surface_block_reason(
+            self.snap.trade2_cooldown_secs,
+            self.snap.surface_warming_slot.as_deref(),
+            self.snap.merchant_refreshing,
+            self.snap.craft_stash_scanning,
+        ) {
+            self.show_toast(reason, AMBER);
+        } else {
+            let _ = self.cmd_tx.send(WebCmd::WarmCraftSurface {
+                slot_key: slot_key.clone(),
+            });
+            self.show_toast(
+                format!("Warming {slot_key} surface in background…"),
+                accent_color,
+            );
         }
         cx.notify();
     }
@@ -1167,10 +1201,7 @@ impl LedgerApp {
                 _ => {}
             },
             "w" | "W" if self.active_tab == ActiveTab::CraftLab => {
-                if self.snap.surface_warming_slot.is_some() {
-                    self.show_toast("Surface warm already in progress…", AMBER);
-                    cx.notify();
-                } else if let Some(slot_key) = self
+                if let Some(slot_key) = self
                     .snap
                     .craft_lab
                     .as_ref()
@@ -1178,11 +1209,7 @@ impl LedgerApp {
                     .map(|r| r.slot_key.clone())
                     .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk))
                 {
-                    let _ = self.cmd_tx.send(WebCmd::WarmCraftSurface {
-                        slot_key: slot_key.clone(),
-                    });
-                    self.show_toast(format!("Warming {slot_key} surface in background…"), GOLD);
-                    cx.notify();
+                    self.trigger_warm_craft_surface(slot_key, GOLD, cx);
                 }
             }
             "t" | "T" => match self.active_tab {
@@ -4452,6 +4479,52 @@ pub(crate) fn handle_text_input_key(
     false
 }
 
+fn infer_data_dir_from_icons(item_icons: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+    for p in item_icons.values() {
+        for anc in p.ancestors() {
+            if anc.file_name().and_then(|n| n.to_str()) == Some("catalog")
+                && let Some(parent) = anc.parent()
+            {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let candidate = exe_dir.join("data");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    let cwd_data = PathBuf::from("data");
+    if cwd_data.is_dir() {
+        return Some(cwd_data);
+    }
+    None
+}
+
+pub(crate) fn warm_craft_surface_block_reason(
+    trade2_cooldown_secs: u64,
+    surface_warming_slot: Option<&str>,
+    merchant_refreshing: bool,
+    craft_stash_scanning: bool,
+) -> Option<String> {
+    if trade2_cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+        return Some(format!(
+            "Trade2 cooling down ({}) — surface warm paused",
+            poe2_merchant::format_cooldown_duration(trade2_cooldown_secs)
+        ));
+    }
+    if let Some(slot) = surface_warming_slot {
+        return Some(format!("Already warming {slot} surface…"));
+    }
+    if merchant_refreshing || craft_stash_scanning {
+        return Some("Another Trade2 sync is already in progress".to_string());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4603,5 +4676,54 @@ mod tests {
         assert_eq!(snapshot_poll_interval(true), Duration::from_millis(750));
         assert!(crate::desktop::should_run_vram_trim(false));
         assert!(!crate::desktop::should_run_vram_trim(true));
+    }
+
+    #[test]
+    fn snapshot_fingerprint_tracks_exchange_rates_and_prices_updated_at() {
+        let base = CompanionSnapshot {
+            chaos_per_div: 25.0,
+            ex_per_div: 250.0,
+            prices_updated_at: None,
+            ..Default::default()
+        };
+        let fp_base = SnapshotFingerprint::from_snap(&base);
+
+        let mut changed_cpd = base.clone();
+        changed_cpd.chaos_per_div = 28.5;
+        assert_ne!(fp_base, SnapshotFingerprint::from_snap(&changed_cpd));
+
+        let mut changed_epd = base.clone();
+        changed_epd.ex_per_div = 310.0;
+        assert_ne!(fp_base, SnapshotFingerprint::from_snap(&changed_epd));
+
+        let mut changed_ts = base;
+        changed_ts.prices_updated_at = Some(chrono::Utc::now());
+        assert_ne!(fp_base, SnapshotFingerprint::from_snap(&changed_ts));
+    }
+
+    #[test]
+    fn warm_craft_surface_block_reason_reports_cooldown_and_inflight_syncs() {
+        assert_eq!(warm_craft_surface_block_reason(0, None, false, false), None);
+        assert!(
+            warm_craft_surface_block_reason(
+                poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS + 5,
+                None,
+                false,
+                false
+            )
+            .is_some_and(|s| s.contains("cooling down"))
+        );
+        assert!(
+            warm_craft_surface_block_reason(0, Some("Boots (INT)"), false, false)
+                .is_some_and(|s| s.contains("Boots (INT)"))
+        );
+        assert!(
+            warm_craft_surface_block_reason(0, None, true, false)
+                .is_some_and(|s| s.contains("Another Trade2 sync"))
+        );
+        assert!(
+            warm_craft_surface_block_reason(0, None, false, true)
+                .is_some_and(|s| s.contains("Another Trade2 sync"))
+        );
     }
 }
