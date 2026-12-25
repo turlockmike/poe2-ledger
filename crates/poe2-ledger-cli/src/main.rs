@@ -9,8 +9,10 @@ mod craft_sim;
 mod craft_solve;
 mod craft_stash;
 mod featurize;
+mod filter_cmd;
 mod history;
 mod market_cmd;
+mod mcp_cmd;
 mod merchant;
 mod regex_cmd;
 mod sales;
@@ -32,9 +34,11 @@ use craft_solve::{
 };
 use craft_stash::{CraftStashArgs, run_craft_stash};
 use featurize::{FeaturizeArgs, run_featurize};
+use filter_cmd::{FilterArgs, run_filter};
 use brief::{BriefArgs, run_brief};
 use history::{HistoryArgs, LastArgs, run_history, run_last};
 use market_cmd::{MarketArgs, run_market};
+use mcp_cmd::{McpArgs, McpContext, run_mcp};
 use merchant::{MerchantArgs, run_merchant};
 use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
@@ -258,6 +262,10 @@ enum Cmd {
     Session(SessionArgs),
     /// Compile a 0-false-positive PoE2 Waystone / Tablet stash-search regex under a 50 or 250 char budget.
     Regex(RegexArgs),
+    /// Audit, heal, or non-destructively live-price sync a PoE2 1.0.1 ground loot `.filter` file.
+    Filter(FilterArgs),
+    /// Run the native zero-dep JSON-RPC 2.0 MCP stdio server (or `--print-config` for Claude/Codex/Antigravity).
+    Mcp(McpArgs),
     /// Test item filter rules offline against a PoE2 clipboard text file (or built-in sample).
     TestFilter {
         /// Optional path to a `Ctrl+C` item text file (defaults to built-in ES Magic Helm sample).
@@ -778,6 +786,21 @@ fn main() -> Result<()> {
         Cmd::Regex(args) => {
             let out = run_regex(&args, &cli.data_dir)?;
             print_output(&out);
+        }
+        Cmd::Filter(args) => {
+            let lg = resolve_league(None, &state_dir);
+            let out = run_filter(&args, &lg, &state_dir)?;
+            print_output(&out);
+        }
+        Cmd::Mcp(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let ctx = McpContext {
+                default_league: lg,
+                explicit_state_dir,
+                state_dir,
+                data_dir: cli.data_dir,
+            };
+            run_mcp(&args, &ctx)?;
         }
         Cmd::TestFilter { text_file, filters } => {
             let db = FilterDb::load(cli.data_dir.join("items").join("filter-db.json"))?;

@@ -578,7 +578,6 @@ pub fn run_advise(
     state_dir: &Path,
     data_dir: &Path,
 ) -> Result<String> {
-    let t0 = Instant::now();
     let item_text = if let Some(ref json_path) = args.trade2_json {
         read_trade2_json_item_text(json_path)?
     } else {
@@ -593,7 +592,19 @@ pub fn run_advise(
         };
         read_item_text(&input)?
     };
-    if let Some(reason) = non_craftable_reason(&item_text) {
+    run_advise_item_text(&item_text, args, league, state_dir, data_dir)
+}
+
+/// Execute `pcb advise` directly on an in-memory PoE2 item text string (used by `pcb mcp`).
+pub fn run_advise_item_text(
+    item_text: &str,
+    args: &AdviseArgs,
+    league: &str,
+    state_dir: &Path,
+    data_dir: &Path,
+) -> Result<String> {
+    let t0 = Instant::now();
+    if let Some(reason) = non_craftable_reason(item_text) {
         anyhow::bail!("{reason}");
     }
 
@@ -609,7 +620,7 @@ pub fn run_advise(
     engine.set_prices(prices.clone());
 
     let parsed = engine
-        .parse_item(&item_text)
+        .parse_item(item_text)
         .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
     let (root, meta) = state_from_parsed(&parsed);
 
@@ -663,18 +674,18 @@ pub fn run_advise(
         if valuator.covers_item(&meta) {
             let comps = valuator.matching_comps(&root, &meta, 5);
             let rep = engine
-                .solve_item_with_valuator(&item_text, args.depth, &valuator)
+                .solve_item_with_valuator(item_text, args.depth, &valuator)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
             (rep, comps, true, Some(age), n_listings, Some(valuator))
         } else {
             let rep = engine
-                .solve_item(&item_text, args.depth, false)
+                .solve_item(item_text, args.depth, false)
                 .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
             (rep, Vec::new(), false, None, 0, None)
         }
     } else {
         let rep = engine
-            .solve_item(&item_text, args.depth, false)
+            .solve_item(item_text, args.depth, false)
             .map_err(|e| anyhow::anyhow!("Advise solver failed: {e}"))?;
         (rep, Vec::new(), false, None, 0, None)
     };
@@ -846,7 +857,7 @@ pub fn run_advise(
     let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() * 0.1;
 
     // Best-effort Schema v2 telemetry log to `craft_history.jsonl` unless `--no-log` is passed.
-    if !args.no_log && is_craftable_clipboard_item(&item_text) {
+    if !args.no_log && is_craftable_clipboard_item(item_text) {
         let hist_path = craft_history_path(&league_dir);
         let click_target = if !target_slot.is_empty() && !target_mod.is_empty() {
             format!("{target_slot}: {target_mod}")
@@ -904,7 +915,7 @@ pub fn run_advise(
             schema_version: CRAFT_HISTORY_SCHEMA_VERSION,
             timestamp_utc: Utc::now().to_rfc3339(),
             league: league.to_string(),
-            hash: hash_item_text(&item_text),
+            hash: hash_item_text(item_text),
             item_name: parsed.name.clone(),
             base_type: parsed.base_type.clone(),
             slot_key: parsed.slot_key.clone(),
@@ -946,7 +957,7 @@ pub fn run_advise(
             warnings: warnings.clone(),
             listed_ask_div: report.listed_ask_div,
             listed_ask_label: report.listed_ask_label.clone(),
-            raw_text: item_text.clone(),
+            raw_text: item_text.to_string(),
         };
         let _ = append_history_record(&hist_path, &rec);
     }

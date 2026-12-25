@@ -1733,6 +1733,7 @@ mod tests {
                 chaos: 0.109,
                 listings: None,
                 category: "Forgemarks".into(),
+                ..Default::default()
             },
         );
         book.by_name.insert(
@@ -1743,6 +1744,7 @@ mod tests {
                 chaos: 0.0, // fallback to divine * cpd when chaos==0
                 listings: None,
                 category: "Forgemarks".into(),
+                ..Default::default()
             },
         );
         book.by_name.insert(
@@ -1753,6 +1755,7 @@ mod tests {
                 chaos: 0.0,
                 listings: None,
                 category: "Forgemarks".into(),
+                ..Default::default()
             },
         );
 

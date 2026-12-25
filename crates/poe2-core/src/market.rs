@@ -47,16 +47,48 @@ pub const UNIQUE_TYPES: &[&str] = &[
     "PrecursorTablets",
 ];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     pub divine: f64,
     pub exalted: f64,
     pub chaos: f64,
     pub listings: Option<u32>,
     pub category: String,
+    /// True when cross-source comparison (GGG Hourly CX vs poe.ninja) detected a >=10x ratio
+    /// discrepancy (fat-finger or manipulation spike).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub price_outlier: bool,
+    /// True when GGG Hourly CX shows fewer than 10 traded units over the 1-6h adaptive window
+    /// or no single trading pair holds >= 20% volume share.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub thin_liquidity: bool,
+    /// Optional GGG Hourly CX widest-volume-path price in Divine Orbs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cx_divine: Option<f64>,
+    /// Optional GGG Hourly CX total traded units across the adaptive 1-6h window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cx_volume_units: Option<u64>,
+    /// Original poe.ninja Divine price preserved whenever `apply_cx_guard` overrides an outlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ninja_divine: Option<f64>,
 }
 
 impl Price {
+    /// Construct a standard [`Price`] with default cross-source quality metadata.
+    pub fn simple(divine: f64, exalted: f64, chaos: f64, category: impl Into<String>) -> Self {
+        Self {
+            divine,
+            exalted,
+            chaos,
+            listings: None,
+            category: category.into(),
+            ..Default::default()
+        }
+    }
     /// Color tiers in Divines:
     /// - `< 1.0d`        -> Low (grey)
     /// - `1.0d ..= 5.0d` -> High (light yellow)
@@ -130,6 +162,9 @@ pub struct PriceBook {
     currency_rate_locked: bool,
     pub by_name: HashMap<String, Price>,
     pub images: HashMap<String, (String, String)>,
+    /// GGG/poe.ninja exchange slug (`"divine"`, `"exalted"`, `"perfect-exalted-orb"`) -> canonical item name.
+    #[serde(default)]
+    pub id_to_name: HashMap<String, String>,
 }
 
 impl PriceBook {
@@ -171,6 +206,8 @@ impl PriceBook {
                 ) {
                     let img = it.get("image").and_then(|x| x.as_str());
                     id_to_item.insert(id, (name, img));
+                    self.id_to_name
+                        .insert(id.to_ascii_lowercase(), name.to_string());
                 }
             }
         }
@@ -201,6 +238,7 @@ impl PriceBook {
                     chaos: ch,
                     listings: None,
                     category: category.to_string(),
+                    ..Default::default()
                 },
             );
             added += 1;
@@ -266,6 +304,7 @@ impl PriceBook {
                     chaos: divine * self.chaos_per_div,
                     listings: Some(listings),
                     category: category.to_string(),
+                    ..Default::default()
                 },
             );
         }
@@ -2732,6 +2771,867 @@ pub fn parse_trade2_merchant_entry(entry: &serde_json::Value) -> Option<TradeMer
         ilvl: base.ilvl,
         item_text: base.item_text,
     })
+}
+
+// ----------------------------------------------------------------------------- Native GGG Hourly Currency Exchange Digest + Cross-Source Outlier Guard
+
+/// Minimum traded units required in the adaptive 1–6h window before an item is considered liquid.
+pub const CX_MIN_WINDOW_UNITS: u64 = 10;
+/// Minimum share (`0.20` = 20%) of an item's total traded volume that a pair must carry to
+/// participate in primary widest-volume-path pricing.
+pub const CX_MIN_VOLUME_SHARE: f64 = 0.20;
+/// Maximum number of hourly buckets considered by the adaptive window (`1..=6` hours).
+pub const CX_MAX_WINDOW_HOURS: usize = 6;
+/// Cross-source disagreement ratio threshold (`10x`) between `poe.ninja` and GGG Hourly CX.
+pub const CX_OUTLIER_RATIO: f64 = 10.0;
+/// Public unauthenticated GGG PoE2 hourly Currency Exchange endpoint base URL.
+pub const GGG_CX_POE2_BASE: &str = "https://web.poecdn.com/api/currency-exchange/poe2";
+
+/// One market record inside a GGG hourly Currency Exchange digest payload.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CxMarketRecord {
+    pub league: String,
+    pub market_id: String,
+    #[serde(default)]
+    pub volume_traded: HashMap<String, f64>,
+    #[serde(default)]
+    pub lowest_stock: HashMap<String, f64>,
+    #[serde(default)]
+    pub highest_stock: HashMap<String, f64>,
+    #[serde(default)]
+    pub lowest_ratio: HashMap<String, f64>,
+    #[serde(default)]
+    pub highest_ratio: HashMap<String, f64>,
+}
+
+/// One hourly Currency Exchange snapshot fetched from `web.poecdn.com/api/currency-exchange/poe2/{ts}`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CxHourlySnapshot {
+    #[serde(default)]
+    pub timestamp_secs: u64,
+    #[serde(default)]
+    pub next_change_id: Option<u64>,
+    #[serde(default)]
+    pub markets: Vec<CxMarketRecord>,
+}
+
+impl CxHourlySnapshot {
+    /// Parse a raw GGG hourly CX JSON payload for `timestamp_secs`.
+    pub fn parse_json(timestamp_secs: u64, body: &str) -> anyhow::Result<Self> {
+        let mut snap: Self = serde_json::from_str(body)?;
+        snap.timestamp_secs = timestamp_secs;
+        Ok(snap)
+    }
+}
+
+/// Aggregated widest-volume-path price for a single currency slug from GGG Hourly CX.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CxItemPrice {
+    /// Canonical lowercase GGG currency slug (e.g. `"exalted"`, `"chaos"`, `"perfect-exalted-orb"`).
+    pub id: String,
+    /// Implied price in Divine Orbs along the widest-volume path from `"divine"`.
+    pub divine: f64,
+    /// Adaptive window length in hours (`1..=6`) used to reach liquidity.
+    pub window_hours: usize,
+    /// Total traded units of `id` across all pairs in the selected adaptive window.
+    pub total_units: u64,
+    /// Bottleneck Divine-equivalent volume along the chosen widest path.
+    pub bottleneck_div: f64,
+    /// Volume share (`0.0..=1.0`) of the chosen pricing edge among `id`'s trades in the window.
+    pub edge_volume_share: f64,
+    /// Hop path from `"divine"` to `id` (e.g. `["divine", "exalted", "chaos"]`).
+    pub path: Vec<String>,
+    /// True if `total_units < 10` after expanding to the full window or `edge_volume_share < 0.20`.
+    pub thin_liquidity: bool,
+}
+
+/// Complete widest-volume-path pricing digest derived from 1–6 GGG hourly CX snapshots.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CxDigest {
+    pub league: String,
+    pub hours_loaded: usize,
+    pub latest_timestamp_secs: u64,
+    pub prices: HashMap<String, CxItemPrice>,
+}
+
+/// Summary returned by [`PriceBook::apply_cx_guard`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CxGuardReport {
+    pub matched_items: usize,
+    pub outlier_count: usize,
+    pub thin_liquidity_count: usize,
+    pub overridden_with_cx: usize,
+    pub flagged_outliers: Vec<CxOutlierFlag>,
+}
+
+/// Detailed record of a >=10x cross-source disagreement detected by [`PriceBook::apply_cx_guard`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CxOutlierFlag {
+    pub name: String,
+    pub cx_id: String,
+    pub ninja_divine: f64,
+    pub cx_divine: f64,
+    pub ratio: f64,
+    pub cx_thin_liquidity: bool,
+    pub replaced_with_cx: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct EdgeAgg {
+    vol_a: f64,
+    vol_b: f64,
+}
+
+fn parse_market_pair(rec: &CxMarketRecord) -> Option<(String, String, f64, f64)> {
+    let (raw_a, raw_b) = rec.market_id.split_once('|')?;
+    let a = raw_a.trim().to_ascii_lowercase();
+    let b = raw_b.trim().to_ascii_lowercase();
+    if a.is_empty() || b.is_empty() || a == b {
+        return None;
+    }
+    let va = rec
+        .volume_traded
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&a))
+        .map(|(_, &v)| v)
+        .unwrap_or(0.0);
+    let vb = rec
+        .volume_traded
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&b))
+        .map(|(_, &v)| v)
+        .unwrap_or(0.0);
+    if !(va.is_finite() && vb.is_finite() && va > 0.0 && vb > 0.0) {
+        return None;
+    }
+    if a < b {
+        Some((a, b, va, vb))
+    } else {
+        Some((b, a, vb, va))
+    }
+}
+
+type CxPairMap = HashMap<(String, String), EdgeAgg>;
+type CxTotalsMap = HashMap<String, f64>;
+
+#[derive(Debug, Clone)]
+struct CxAdjEdge {
+    target: String,
+    vol_u: f64,
+    vol_v: f64,
+    share_v: f64,
+    window_h: usize,
+}
+
+fn aggregate_pairs_over_hours(
+    snapshots: &[CxHourlySnapshot],
+    league: &str,
+    hours: usize,
+) -> (CxPairMap, CxTotalsMap) {
+    let mut edges: HashMap<(String, String), EdgeAgg> = HashMap::new();
+    let mut item_totals: HashMap<String, f64> = HashMap::new();
+    let take_n = hours.min(snapshots.len());
+
+    for snap in snapshots.iter().take(take_n) {
+        for rec in &snap.markets {
+            if !league.is_empty() && !rec.league.eq_ignore_ascii_case(league) {
+                continue;
+            }
+            let Some((a, b, va, vb)) = parse_market_pair(rec) else {
+                continue;
+            };
+            let entry = edges.entry((a.clone(), b.clone())).or_default();
+            entry.vol_a += va;
+            entry.vol_b += vb;
+            *item_totals.entry(a).or_insert(0.0) += va;
+            *item_totals.entry(b).or_insert(0.0) += vb;
+        }
+    }
+    (edges, item_totals)
+}
+
+impl CxDigest {
+    /// Build a [`CxDigest`] from up to 6 hourly snapshots ordered newest-first (`snapshots[0]`
+    /// is the most recent completed hour).
+    ///
+    /// Algorithm:
+    /// 1. **Adaptive 1–6h volume window:** for each currency item, starts at 1 hour and expands
+    ///    up to 6 hours until total traded units `>= 10` AND its strongest trading pair holds
+    ///    `>= 20%` of its volume share (otherwise stops at the full available window and flags
+    ///    `thin_liquidity = true`).
+    /// 2. **Widest-volume-path pricing:** runs a bottleneck maximum-capacity Dijkstra search from
+    ///    `"divine"` (`price = 1.0`) where edge capacity is Divine-equivalent traded volume
+    ///    `vol_u * price_div[u]`, preferring edges carrying `>= 20%` share of the target item's
+    ///    window volume so thin 1-unit side-market spoofs cannot distort prices.
+    pub fn from_snapshots(league: &str, snapshots: &[CxHourlySnapshot]) -> Self {
+        let mut sorted: Vec<CxHourlySnapshot> = snapshots.to_vec();
+        sorted.sort_by_key(|s| std::cmp::Reverse(s.timestamp_secs));
+        sorted.truncate(CX_MAX_WINDOW_HOURS);
+
+        let latest_timestamp_secs = sorted.first().map(|s| s.timestamp_secs).unwrap_or(0);
+        let hours_loaded = sorted.len();
+        if hours_loaded == 0 {
+            return Self {
+                league: league.to_string(),
+                hours_loaded: 0,
+                latest_timestamp_secs: 0,
+                prices: HashMap::new(),
+            };
+        }
+
+        // Precompute cumulative edge aggregates for each window length h = 1..=hours_loaded.
+        let mut by_hour: Vec<(CxPairMap, CxTotalsMap)> = Vec::with_capacity(hours_loaded);
+        for h in 1..=hours_loaded {
+            by_hour.push(aggregate_pairs_over_hours(&sorted, league, h));
+        }
+
+        let all_items: Vec<String> = by_hour
+            .last()
+            .map(|(_, totals)| totals.keys().cloned().collect())
+            .unwrap_or_default();
+
+        // Step 1: Select each item's adaptive 1..=6h window (`>= 10` units and a pair with >= 20% share).
+        let mut item_window: HashMap<String, usize> = HashMap::with_capacity(all_items.len());
+        let mut item_window_units: HashMap<String, f64> = HashMap::with_capacity(all_items.len());
+        for item in &all_items {
+            let mut chosen_h = hours_loaded;
+            for h in 1..=hours_loaded {
+                let (ref edges, ref totals) = by_hour[h - 1];
+                let total_u = totals.get(item).copied().unwrap_or(0.0);
+                if total_u < CX_MIN_WINDOW_UNITS as f64 {
+                    continue;
+                }
+                let max_edge_u = edges
+                    .iter()
+                    .filter_map(|((a, b), agg)| {
+                        if a == item {
+                            Some(agg.vol_a)
+                        } else if b == item {
+                            Some(agg.vol_b)
+                        } else {
+                            None
+                        }
+                    })
+                    .fold(0.0f64, f64::max);
+                if total_u > 0.0 && (max_edge_u / total_u) >= CX_MIN_VOLUME_SHARE {
+                    chosen_h = h;
+                    break;
+                }
+            }
+            let units = by_hour[chosen_h - 1]
+                .1
+                .get(item)
+                .copied()
+                .unwrap_or(0.0);
+            item_window.insert(item.clone(), chosen_h);
+            item_window_units.insert(item.clone(), units);
+        }
+
+        // Step 2: Build adjacency list using each target item's selected adaptive window.
+        let mut adj: HashMap<String, Vec<CxAdjEdge>> = HashMap::new();
+        for item_v in &all_items {
+            let h_v = item_window[item_v];
+            let (ref edges, ref totals) = by_hour[h_v - 1];
+            let total_v = totals.get(item_v).copied().unwrap_or(0.0);
+            if total_v <= 0.0 {
+                continue;
+            }
+            for ((a, b), agg) in edges {
+                if a == item_v && agg.vol_a > 0.0 && agg.vol_b > 0.0 {
+                    let share_v = agg.vol_a / total_v;
+                    adj.entry(b.clone()).or_default().push(CxAdjEdge {
+                        target: a.clone(),
+                        vol_u: agg.vol_b,
+                        vol_v: agg.vol_a,
+                        share_v,
+                        window_h: h_v,
+                    });
+                } else if b == item_v && agg.vol_a > 0.0 && agg.vol_b > 0.0 {
+                    let share_v = agg.vol_b / total_v;
+                    adj.entry(a.clone()).or_default().push(CxAdjEdge {
+                        target: b.clone(),
+                        vol_u: agg.vol_a,
+                        vol_v: agg.vol_b,
+                        share_v,
+                        window_h: h_v,
+                    });
+                }
+            }
+        }
+
+        let mut prices: HashMap<String, CxItemPrice> = HashMap::new();
+        if !all_items.iter().any(|k| k == "divine") {
+            return Self {
+                league: league.to_string(),
+                hours_loaded,
+                latest_timestamp_secs,
+                prices,
+            };
+        }
+
+        // Widest-volume-path Dijkstra from `"divine"` (2 passes: Pass 1 requires >=20% share;
+        // Pass 2 fills any remaining disconnected thin-liquidity items without the 20% share gate).
+        #[derive(Clone)]
+        struct BestNode {
+            bottleneck_div: f64,
+            divine: f64,
+            share: f64,
+            window_h: usize,
+            path: Vec<String>,
+            used_fallback: bool,
+        }
+
+        let div_units = item_window_units.get("divine").copied().unwrap_or(0.0);
+        let div_h = item_window.get("divine").copied().unwrap_or(1);
+        let mut best: HashMap<String, BestNode> = HashMap::new();
+        best.insert(
+            "divine".to_string(),
+            BestNode {
+                bottleneck_div: f64::INFINITY,
+                divine: 1.0,
+                share: 1.0,
+                window_h: div_h,
+                path: vec!["divine".to_string()],
+                used_fallback: false,
+            },
+        );
+
+        let run_dijkstra = |best: &mut HashMap<String, BestNode>, enforce_share: bool| {
+            let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+            loop {
+                // Pick unvisited node with maximum bottleneck Divine volume
+                let next_u = best
+                    .iter()
+                    .filter(|(k, _)| !visited.contains(*k))
+                    .max_by(|a, b| a.1.bottleneck_div.total_cmp(&b.1.bottleneck_div))
+                    .map(|(k, v)| (k.clone(), v.clone()));
+                let Some((u, u_state)) = next_u else {
+                    break;
+                };
+                visited.insert(u.clone());
+                if u_state.path.len() >= 4 {
+                    continue; // Limit to 3 hops to avoid noisy long chains
+                }
+                let Some(neighbors) = adj.get(&u) else {
+                    continue;
+                };
+                for edge in neighbors {
+                    let v = &edge.target;
+                    if enforce_share && edge.share_v < CX_MIN_VOLUME_SHARE {
+                        continue;
+                    }
+                    if u_state.path.contains(v) {
+                        continue;
+                    }
+                    let edge_div_vol = edge.vol_u * u_state.divine;
+                    if !edge_div_vol.is_finite() || edge_div_vol <= 0.0 {
+                        continue;
+                    }
+                    let cand_cap = u_state.bottleneck_div.min(edge_div_vol);
+                    let cand_price = u_state.divine * (edge.vol_u / edge.vol_v);
+                    if !cand_price.is_finite() || cand_price <= 0.0 {
+                        continue;
+                    }
+                    let improve = match best.get(v) {
+                        None => true,
+                        Some(cur) => {
+                            if !enforce_share && !cur.used_fallback {
+                                false // Never overwrite a >=20% share path with a fallback path
+                            } else {
+                                cand_cap > cur.bottleneck_div
+                            }
+                        }
+                    };
+                    if improve {
+                        let mut p = u_state.path.clone();
+                        p.push(v.clone());
+                        best.insert(
+                            v.clone(),
+                            BestNode {
+                                bottleneck_div: cand_cap,
+                                divine: cand_price,
+                                share: edge.share_v,
+                                window_h: edge.window_h,
+                                path: p,
+                                used_fallback: !enforce_share || u_state.used_fallback,
+                            },
+                        );
+                    }
+                }
+            }
+        };
+
+        run_dijkstra(&mut best, true);
+        run_dijkstra(&mut best, false);
+
+        for (id, node) in best {
+            let total_units = item_window_units
+                .get(&id)
+                .copied()
+                .unwrap_or(0.0)
+                .round() as u64;
+            let bottleneck_div = if node.bottleneck_div.is_infinite() {
+                div_units
+            } else {
+                node.bottleneck_div
+            };
+            let thin_liquidity = total_units < CX_MIN_WINDOW_UNITS
+                || node.share < CX_MIN_VOLUME_SHARE
+                || node.used_fallback;
+            prices.insert(
+                id.clone(),
+                CxItemPrice {
+                    id,
+                    divine: node.divine,
+                    window_hours: node.window_h,
+                    total_units,
+                    bottleneck_div,
+                    edge_volume_share: node.share,
+                    path: node.path,
+                    thin_liquidity,
+                },
+            );
+        }
+
+        Self {
+            league: league.to_string(),
+            hours_loaded,
+            latest_timestamp_secs,
+            prices,
+        }
+    }
+}
+
+/// Align any Unix epoch timestamp down to the top of its UTC hour (`ts - ts % 3600`).
+pub const fn align_cx_hour(epoch_secs: u64) -> u64 {
+    epoch_secs - (epoch_secs % 3600)
+}
+
+/// Unauthenticated client for GGG's public hourly PoE2 Currency Exchange digest
+/// (`https://web.poecdn.com/api/currency-exchange/poe2/{ts}`) with immutable per-hour disk caching.
+pub struct CxClient {
+    cache_dir: PathBuf,
+    agent: ureq::Agent,
+    last_req: Mutex<Option<Instant>>,
+}
+
+impl CxClient {
+    const SPACING: Duration = Duration::from_secs(1);
+
+    pub fn new(cache_dir: impl AsRef<Path>) -> Self {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .user_agent(USER_AGENT)
+            .build();
+        Self {
+            cache_dir: cache_dir.as_ref().to_path_buf(),
+            agent: cfg.into(),
+            last_req: Mutex::new(None),
+        }
+    }
+
+    /// Fetch (or load from immutable per-hour disk cache) a single hourly snapshot at `hour_ts`.
+    pub fn fetch_hour(&self, hour_ts: u64) -> anyhow::Result<CxHourlySnapshot> {
+        let aligned = align_cx_hour(hour_ts);
+        let cache_path = self.cache_dir.join(format!("cx_poe2_{aligned}.json"));
+        if let Ok(raw) = std::fs::read_to_string(&cache_path)
+            && let Ok(snap) = CxHourlySnapshot::parse_json(aligned, &raw)
+        {
+            return Ok(snap);
+        }
+
+        // Enforce 1s spacing between live web.poecdn.com requests
+        {
+            let mut guard = self.last_req.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = *guard {
+                let elapsed = prev.elapsed();
+                if elapsed < Self::SPACING {
+                    std::thread::sleep(Self::SPACING - elapsed);
+                }
+            }
+            *guard = Some(Instant::now());
+        }
+
+        let url = format!("{GGG_CX_POE2_BASE}/{aligned}");
+        let mut resp = self.agent.get(&url).call()?;
+        let body = resp.body_mut().read_to_string()?;
+        let snap = CxHourlySnapshot::parse_json(aligned, &body)?;
+        let _ = std::fs::create_dir_all(&self.cache_dir);
+        let _ = std::fs::write(&cache_path, &body);
+        Ok(snap)
+    }
+
+    /// Fetch up to `max_hours` (`1..=6`) recent completed hourly snapshots ending at
+    /// `align_cx_hour(now_epoch_secs) - 3600` and aggregate them into a [`CxDigest`].
+    pub fn fetch_recent_digest(
+        &self,
+        league: &str,
+        now_epoch_secs: u64,
+        max_hours: usize,
+    ) -> anyhow::Result<CxDigest> {
+        let n = max_hours.clamp(1, CX_MAX_WINDOW_HOURS);
+        let base_hour = align_cx_hour(now_epoch_secs).saturating_sub(3600);
+        let mut snaps = Vec::with_capacity(n);
+        for i in 0..n {
+            let ts = base_hour.saturating_sub((i as u64) * 3600);
+            if let Ok(snap) = self.fetch_hour(ts) {
+                snaps.push(snap);
+            }
+        }
+        if snaps.is_empty() {
+            anyhow::bail!("Could not fetch any GGG hourly CX snapshots from {GGG_CX_POE2_BASE}");
+        }
+        Ok(CxDigest::from_snapshots(league, &snaps))
+    }
+}
+
+fn normalize_cx_slug(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_dash = true;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '\'' || ch == '’' {
+            // drop apostrophes ("hinekora's-lock" -> "hinekoras-lock")
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn builtin_cx_slug_name(slug: &str) -> Option<&'static str> {
+    match slug {
+        "divine" => Some("Divine Orb"),
+        "exalted" => Some("Exalted Orb"),
+        "chaos" => Some("Chaos Orb"),
+        "annul" => Some("Orb of Annulment"),
+        "mirror" => Some("Mirror of Kalandra"),
+        "regal" => Some("Regal Orb"),
+        "alch" | "alchemy" => Some("Orb of Alchemy"),
+        "vaal" => Some("Vaal Orb"),
+        "chance" => Some("Orb of Chance"),
+        "transmute" => Some("Orb of Transmutation"),
+        "aug" | "augment" => Some("Orb of Augmentation"),
+        "greater-exalted-orb" => Some("Greater Exalted Orb"),
+        "perfect-exalted-orb" => Some("Perfect Exalted Orb"),
+        "greater-chaos-orb" => Some("Greater Chaos Orb"),
+        "perfect-chaos-orb" => Some("Perfect Chaos Orb"),
+        "fracturing-orb" => Some("Fracturing Orb"),
+        _ => None,
+    }
+}
+
+impl PriceBook {
+    /// Cross-check this `poe.ninja`-derived [`PriceBook`] against a GGG Hourly Currency Exchange
+    /// [`CxDigest`].
+    ///
+    /// - Populates `cx_divine`, `cx_volume_units`, and `thin_liquidity` on every matched entry.
+    /// - When `poe.ninja` and GGG CX disagree by `>= 10x` ([`CX_OUTLIER_RATIO`]):
+    ///   - Sets `price_outlier = true` on the [`Price`] entry.
+    ///   - If GGG CX is liquid (`!cx.thin_liquidity` and `cx.total_units >= 10`) AND `poe.ninja`
+    ///     spiked `>= 10x` relative to CX, replaces `price.divine` (and `exalted`/`chaos`) with
+    ///     the verified CX price while preserving `price.ninja_divine = Some(original)` so
+    ///     downstream consumers never trust a fat-finger spike!
+    ///   - If GGG CX itself is thin (`cx.thin_liquidity`), preserves `poe.ninja`'s price while
+    ///     flagging both `price_outlier = true` and `thin_liquidity = true`.
+    pub fn apply_cx_guard(
+        &mut self,
+        digest: &CxDigest,
+        extra_id_to_name: Option<&HashMap<String, String>>,
+    ) -> CxGuardReport {
+        // Build normalized-slug -> exact key in `self.by_name` lookup for fallback matching
+        let mut slug_to_book_name: HashMap<String, String> =
+            HashMap::with_capacity(self.by_name.len());
+        for name in self.by_name.keys() {
+            slug_to_book_name.insert(normalize_cx_slug(name), name.clone());
+        }
+
+        let ex_per_div = self.ex_per_div;
+        let chaos_per_div = self.chaos_per_div;
+        let mut report = CxGuardReport::default();
+
+        for (cx_id, cx_item) in &digest.prices {
+            if !cx_item.divine.is_finite() || cx_item.divine <= 0.0 {
+                continue;
+            }
+            let cx_low = cx_id.to_ascii_lowercase();
+            let resolved_name = extra_id_to_name
+                .and_then(|m| m.get(&cx_low).or_else(|| m.get(cx_id)).cloned())
+                .or_else(|| self.id_to_name.get(&cx_low).cloned())
+                .or_else(|| builtin_cx_slug_name(&cx_low).map(str::to_string))
+                .or_else(|| slug_to_book_name.get(&normalize_cx_slug(&cx_low)).cloned());
+
+            let Some(book_name) = resolved_name else {
+                continue;
+            };
+            let Some(price) = self.by_name.get_mut(&book_name) else {
+                continue;
+            };
+
+            report.matched_items += 1;
+            price.cx_divine = Some(cx_item.divine);
+            price.cx_volume_units = Some(cx_item.total_units);
+            price.thin_liquidity = cx_item.thin_liquidity;
+            if cx_item.thin_liquidity {
+                report.thin_liquidity_count += 1;
+            }
+
+            if price.divine > 0.0 && price.divine.is_finite() {
+                let ratio = (price.divine / cx_item.divine).max(cx_item.divine / price.divine);
+                if ratio >= CX_OUTLIER_RATIO {
+                    let orig_ninja = price.divine;
+                    price.price_outlier = true;
+                    price.ninja_divine = Some(orig_ninja);
+                    report.outlier_count += 1;
+
+                    let replace_with_cx = !cx_item.thin_liquidity
+                        && cx_item.total_units >= CX_MIN_WINDOW_UNITS
+                        && cx_item.bottleneck_div >= 1.0;
+                    if replace_with_cx {
+                        price.divine = cx_item.divine;
+                        if ex_per_div > 0.0 {
+                            price.exalted = cx_item.divine * ex_per_div;
+                        }
+                        if chaos_per_div > 0.0 {
+                            price.chaos = cx_item.divine * chaos_per_div;
+                        }
+                        report.overridden_with_cx += 1;
+                    }
+
+                    report.flagged_outliers.push(CxOutlierFlag {
+                        name: book_name,
+                        cx_id: cx_id.clone(),
+                        ninja_divine: orig_ninja,
+                        cx_divine: cx_item.divine,
+                        ratio,
+                        cx_thin_liquidity: cx_item.thin_liquidity,
+                        replaced_with_cx: replace_with_cx,
+                    });
+                }
+            }
+        }
+
+        report
+    }
+}
+
+#[cfg(test)]
+mod cx_digest_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_window_expands_1_to_6h_until_10_units_and_flags_thin_liquidity() {
+        // Hour 0 (newest): "omen-of-light" only has 4 units; Hours 1 & 2 add 4 + 5 = 13 units (>=10 at h=3).
+        // "rare-shard" only gets 2 units across all 4 hours -> must flag `thin_liquidity = true`.
+        let h0 = CxHourlySnapshot::parse_json(
+            1_735_020_000,
+            r#"{
+                "next_change_id": 1735023600,
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|exalted",
+                        "volume_traded": { "divine": 100, "exalted": 20000 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|omen-of-light",
+                        "volume_traded": { "divine": 40, "omen-of-light": 4 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|rare-shard",
+                        "volume_traded": { "divine": 6, "rare-shard": 2 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let h1 = CxHourlySnapshot::parse_json(
+            1_735_016_400,
+            r#"{
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|omen-of-light",
+                        "volume_traded": { "divine": 44, "omen-of-light": 4 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let h2 = CxHourlySnapshot::parse_json(
+            1_735_012_800,
+            r#"{
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|omen-of-light",
+                        "volume_traded": { "divine": 46, "omen-of-light": 5 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        // Hour 3 should NOT be pulled into omen-of-light because h=3 already hit 13 >= 10 units!
+        let h3 = CxHourlySnapshot::parse_json(
+            1_735_009_200,
+            r#"{
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|omen-of-light",
+                        "volume_traded": { "divine": 900, "omen-of-light": 10 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let digest = CxDigest::from_snapshots("Conquerors of Wraeclast", &[h3, h0, h2, h1]);
+        assert_eq!(digest.hours_loaded, 4);
+
+        let ex = digest.prices.get("exalted").expect("exalted priced");
+        assert_eq!(ex.window_hours, 1);
+        assert!(!ex.thin_liquidity);
+        assert!((ex.divine - 0.005).abs() < 1e-9);
+
+        let light = digest.prices.get("omen-of-light").expect("omen-of-light priced");
+        assert_eq!(light.window_hours, 3, "must stop expanding at 3h once >=10 units reached");
+        assert_eq!(light.total_units, 13);
+        assert!(!light.thin_liquidity);
+        // (40 + 44 + 46) / (4 + 4 + 5) = 130 / 13 = 10.0 div (h3's 90d spike ignored!)
+        assert!((light.divine - 10.0).abs() < 1e-6, "got {}", light.divine);
+
+        let shard = digest.prices.get("rare-shard").expect("rare-shard priced");
+        assert_eq!(shard.window_hours, 4);
+        assert_eq!(shard.total_units, 2);
+        assert!(shard.thin_liquidity, "<10 units over full window must flag thin_liquidity");
+    }
+
+    #[test]
+    fn widest_volume_path_beats_thin_direct_divine_pair_spoof() {
+        // Direct divine|chaos has a 1-unit spoof at 1.0d (volume share 1/2001 = 0.05% < 20%).
+        // Wide path divine -> exalted (500 div) -> chaos (2000 chaos for 10000 ex = 50 div)
+        // implies 1 chaos = 50 / 2000 = 0.025 div (40c/div).
+        let snap = CxHourlySnapshot::parse_json(
+            1_735_020_000,
+            r#"{
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|exalted",
+                        "volume_traded": { "divine": 500, "exalted": 100000 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "exalted|chaos",
+                        "volume_traded": { "exalted": 10000, "chaos": 2000 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|chaos",
+                        "volume_traded": { "divine": 1, "chaos": 1 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let digest = CxDigest::from_snapshots("Conquerors of Wraeclast", &[snap]);
+        let chaos = digest.prices.get("chaos").expect("chaos priced");
+        assert_eq!(chaos.path, vec!["divine", "exalted", "chaos"]);
+        assert!(!chaos.thin_liquidity);
+        assert!(
+            (chaos.divine - 0.025).abs() < 1e-6,
+            "widest path must yield 0.025d, got {}",
+            chaos.divine
+        );
+        assert!((chaos.bottleneck_div - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cross_source_guard_rejects_10x_manipulation_spikes_in_both_directions() {
+        let snap = CxHourlySnapshot::parse_json(
+            1_735_020_000,
+            r#"{
+                "markets": [
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|exalted",
+                        "volume_traded": { "divine": 300, "exalted": 60000 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|omen-of-whittling",
+                        "volume_traded": { "divine": 150, "omen-of-whittling": 50 }
+                    },
+                    {
+                        "league": "Conquerors of Wraeclast",
+                        "market_id": "divine|obscure-catalyst",
+                        "volume_traded": { "divine": 40, "obscure-catalyst": 2 }
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let digest = CxDigest::from_snapshots("Conquerors of Wraeclast", &[snap]);
+
+        let mut book = PriceBook::new("Conquerors of Wraeclast");
+        book.ex_per_div = 200.0;
+        book.chaos_per_div = 25.0;
+        // 1) Healthy match: Exalted Orb ~0.005d vs CX 0.005d (ratio 1.0x)
+        book.by_name.insert(
+            "Exalted Orb".into(),
+            Price::simple(0.005, 1.0, 0.125, "Currency"),
+        );
+        // 2) poe.ninja fat-finger spike: Omen of Whittling at 45.0d vs liquid CX 3.0d (15x!)
+        book.by_name.insert(
+            "Omen of Whittling".into(),
+            Price::simple(45.0, 9000.0, 1125.0, "Ritual"),
+        );
+        // 3) Thin CX manipulation spike: Obscure Catalyst at 0.5d on ninja vs thin CX 20.0d (40x, 2 units!)
+        book.by_name.insert(
+            "Obscure Catalyst".into(),
+            Price::simple(0.5, 100.0, 12.5, "Breach"),
+        );
+
+        let guard = book.apply_cx_guard(&digest, None);
+        assert_eq!(guard.matched_items, 3);
+        assert_eq!(guard.outlier_count, 2);
+        assert_eq!(guard.thin_liquidity_count, 1);
+        assert_eq!(guard.overridden_with_cx, 1);
+
+        let ex = book.find("Exalted Orb").unwrap();
+        assert!(!ex.price_outlier);
+        assert!(!ex.thin_liquidity);
+
+        // Liquid CX must override the 15x poe.ninja fat-finger spike and preserve ninja_divine
+        let whittle = book.find("Omen of Whittling").unwrap();
+        assert!(whittle.price_outlier);
+        assert!(!whittle.thin_liquidity);
+        assert!((whittle.divine - 3.0).abs() < 1e-6);
+        assert_eq!(whittle.ninja_divine, Some(45.0));
+        assert_eq!(whittle.cx_divine, Some(3.0));
+        assert_eq!(whittle.cx_volume_units, Some(50));
+
+        // Thin CX spike must NOT override poe.ninja, and must flag BOTH price_outlier & thin_liquidity
+        let cat = book.find("Obscure Catalyst").unwrap();
+        assert!(cat.price_outlier);
+        assert!(cat.thin_liquidity);
+        assert!((cat.divine - 0.5).abs() < 1e-6);
+        assert_eq!(cat.cx_divine, Some(20.0));
+    }
 }
 
 #[cfg(test)]

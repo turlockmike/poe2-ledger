@@ -4,6 +4,7 @@ pub mod color;
 pub mod components;
 pub mod extra;
 pub mod filter;
+pub mod hdr;
 pub mod resize;
 pub mod template;
 
@@ -23,6 +24,11 @@ pub use extra::{
 pub use filter::{
     StructuringElement, box_blur_gray, dilate_gray, erode_gray, gaussian_blur_gray, integral_gray,
     sobel_x_gray, sobel_y_gray,
+};
+pub use hdr::{
+    DEFAULT_NAVY_REF_BGR, HDR_GAIN_EPSILON, HdrGainEstimate, apply_gain, apply_gain_gray,
+    build_gain_lut, estimate_hdr_gain, estimate_hdr_gain_with_ref, is_navy_cell_pixel_linear,
+    linear_to_srgb, srgb_to_linear, srgb_to_linear_lut, undo_gain, undo_gain_gray,
 };
 pub use resize::{Interpolation, resize_bgr, resize_gray, warp_affine_gray};
 pub use template::{

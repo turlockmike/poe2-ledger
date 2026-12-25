@@ -155,6 +155,7 @@ fn client_log_and_map_run_ledger_roundtrip() {
             chaos: 10.0,
             listings: None,
             category: "Currency".into(),
+            ..Default::default()
         },
     );
     book.by_name.insert(
@@ -165,6 +166,7 @@ fn client_log_and_map_run_ledger_roundtrip() {
             chaos: 0.05,
             listings: None,
             category: "Currency".into(),
+            ..Default::default()
         },
     );
 
@@ -221,6 +223,7 @@ fn make_price(divine: f64, category: &str) -> Price {
         chaos: divine * 10.0,
         listings: None,
         category: category.into(),
+        ..Default::default()
     }
 }
 
@@ -778,6 +781,7 @@ fn trade_whisper_parser_pairs_standard_bulk_duration_and_currency_conversion() {
             chaos: 5.0,
             listings: Some(100),
             category: "Currency".to_string(),
+            ..Default::default()
         },
     );
 
@@ -1129,6 +1133,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
             chaos: 27.0,
             listings: Some(500),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
     book.by_name.insert(
@@ -1139,6 +1144,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
             chaos: 0.09,
             listings: Some(500),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
     book.by_name.insert(
@@ -1149,6 +1155,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
             chaos: 2.7,
             listings: Some(200),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
 
@@ -1357,6 +1364,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
             chaos: 27.0,
             listings: Some(500),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
     book.by_name.insert(
@@ -1367,6 +1375,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
             chaos: 1.0,
             listings: Some(500),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
     book.by_name.insert(
@@ -1377,6 +1386,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
             chaos: 0.09,
             listings: Some(500),
             category: "Currency".into(),
+            ..Default::default()
         },
     );
 

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemInputSource {
     File(PathBuf),
+    Text(String),
     Stdin,
     Clipboard,
     Auto,
@@ -42,6 +43,7 @@ pub fn read_item_text(source: &ItemInputSource) -> Result<String> {
     let raw = match source {
         ItemInputSource::File(path) => std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read item file {}", path.display()))?,
+        ItemInputSource::Text(text) => text.clone(),
         ItemInputSource::Stdin => read_stdin_text()?,
         ItemInputSource::Clipboard => read_clipboard_text()?,
         ItemInputSource::Auto => {
@@ -1011,6 +1013,7 @@ mod tests {
             chaos,
             listings: None,
             category: "Currency".to_string(),
+            ..Default::default()
         };
         book.by_name
             .insert("Omen of Whittling".into(), mk(88.0, 88.0 / 35.0));

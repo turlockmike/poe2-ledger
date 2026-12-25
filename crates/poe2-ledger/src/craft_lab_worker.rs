@@ -1144,6 +1144,7 @@ Item Level: 82
                 chaos: 90.0,
                 listings: None,
                 category: "Ritual".to_string(),
+                ..Default::default()
             },
         );
         live_book.by_name.insert(
@@ -1154,6 +1155,7 @@ Item Level: 82
                 chaos: 300.0,
                 listings: None,
                 category: "Ritual".to_string(),
+                ..Default::default()
             },
         );
         req_tx
@@ -1252,6 +1254,7 @@ Item Level: 82
             chaos,
             listings: None,
             category: "Currency".to_string(),
+            ..Default::default()
         };
         book.by_name
             .insert("Omen of Whittling".into(), mk(123.5, 123.5 / 40.0));
