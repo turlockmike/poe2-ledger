@@ -108,6 +108,8 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
         | SurfaceSlot::Focus
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::TwoHandSword
         | SurfaceSlot::Crossbow
@@ -140,6 +142,8 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::Amulet
         | SurfaceSlot::Sceptre
@@ -162,6 +166,8 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::Amulet
         | SurfaceSlot::TwoHandSword
@@ -186,6 +192,7 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::RubyJewel
         | SurfaceSlot::EmeraldJewel => l.spell_dmg_inc.max(l.more_spell_dmg),
         SurfaceSlot::Sceptre => l.ally_dmg.max(l.more_spell_dmg),
+        SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => l.armour_to_ele,
         SurfaceSlot::BootsInt
         | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
@@ -217,6 +224,8 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
         | SurfaceSlot::Focus
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::TwoHandSword
         | SurfaceSlot::Crossbow
@@ -250,6 +259,9 @@ pub(crate) fn extract_listing_mf(
             } else {
                 0.0
             }) + l.cooldown_recovery
+        }
+        SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+            (if l.has_eldra_shield { 55.0 } else { 0.0 }) + l.cooldown_recovery
         }
         SurfaceSlot::Amulet => {
             l.pct_max_es * 1.5
@@ -294,7 +306,18 @@ pub(crate) fn extract_listing_mf(
     let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
     let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
     let f11_spell_eff = if pure_minion_amulet { 0.0 } else { f11_spell_dmg };
-    let f12_extra_eff = if pure_minion_amulet { 0.0 } else { l.extra_ele_dmg };
+    let f12_extra_eff = if matches!(slot, SurfaceSlot::TowerShield | SurfaceSlot::CrestShield) {
+        l.shield_pdr * 4.0
+    } else if pure_minion_amulet {
+        0.0
+    } else {
+        l.extra_ele_dmg
+    };
+    let f13_atk_or_block = if matches!(slot, SurfaceSlot::TowerShield | SurfaceSlot::CrestShield) {
+        l.shield_block
+    } else {
+        l.flat_atk_dmg + l.bow_dmg
+    };
 
     let _ = eff_res;
     [
@@ -311,7 +334,7 @@ pub(crate) fn extract_listing_mf(
         f10_crit_m_eff as f32,
         f11_spell_eff as f32,
         f12_extra_eff as f32,
-        (l.flat_atk_dmg + l.bow_dmg) as f32,
+        f13_atk_or_block as f32,
         f14_util as f32,
         f15_special as f32,
     ]
@@ -334,6 +357,8 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
         | SurfaceSlot::Focus
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::TwoHandSword
         | SurfaceSlot::Crossbow
@@ -366,6 +391,8 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::Amulet
         | SurfaceSlot::Sceptre
@@ -388,6 +415,8 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::Amulet
         | SurfaceSlot::TwoHandSword
@@ -412,6 +441,7 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::RubyJewel
         | SurfaceSlot::EmeraldJewel => s.spell_dmg_inc.max(s.more_spell_dmg),
         SurfaceSlot::Sceptre => s.ally_dmg.max(s.more_spell_dmg),
+        SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => s.armour_to_ele,
         SurfaceSlot::BootsInt
         | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
@@ -443,6 +473,8 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
         | SurfaceSlot::Focus
+        | SurfaceSlot::TowerShield
+        | SurfaceSlot::CrestShield
         | SurfaceSlot::BodyArmourInt
         | SurfaceSlot::TwoHandSword
         | SurfaceSlot::Crossbow
@@ -472,6 +504,9 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         }
         SurfaceSlot::Focus => {
             (if s.has_eldra_focus { 35.0 } else { 0.0 }) + s.cooldown_recovery
+        }
+        SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+            (if s.has_eldra_shield { 55.0 } else { 0.0 }) + s.cooldown_recovery
         }
         SurfaceSlot::Amulet => {
             s.pct_max_es * 1.5
@@ -516,7 +551,18 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
     let f9_crit_eff = if pure_minion_amulet { 0.0 } else { f9_crit };
     let f10_crit_m_eff = if pure_minion_amulet { 0.0 } else { f10_crit_multi };
     let f11_spell_eff = if pure_minion_amulet { 0.0 } else { f11_spell_dmg };
-    let f12_extra_eff = if pure_minion_amulet { 0.0 } else { s.extra_ele_dmg };
+    let f12_extra_eff = if matches!(slot, SurfaceSlot::TowerShield | SurfaceSlot::CrestShield) {
+        s.shield_pdr * 4.0
+    } else if pure_minion_amulet {
+        0.0
+    } else {
+        s.extra_ele_dmg
+    };
+    let f13_atk_or_block = if matches!(slot, SurfaceSlot::TowerShield | SurfaceSlot::CrestShield) {
+        s.shield_block
+    } else {
+        s.flat_atk_dmg + s.bow_dmg
+    };
 
     [
         s.proj_es as f32,
@@ -532,7 +578,7 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         f10_crit_m_eff as f32,
         f11_spell_eff as f32,
         f12_extra_eff as f32,
-        (s.flat_atk_dmg + s.bow_dmg) as f32,
+        f13_atk_or_block as f32,
         f14_util as f32,
         f15_special as f32,
     ]
@@ -854,6 +900,8 @@ fn listing_to_state_stats_and_meta(
         SurfaceSlot::GlovesStrInt => (45, 80, 0),
         SurfaceSlot::GlovesDexInt => (45, 0, 80),
         SurfaceSlot::BootsDexInt => (45, 0, 110),
+        SurfaceSlot::TowerShield => (0, 223, 0),
+        SurfaceSlot::CrestShield => (40, 145, 0),
         SurfaceSlot::BootsInt | SurfaceSlot::GlovesInt | SurfaceSlot::HelmetInt => (75, 0, 0),
         _ => (0, 0, 0),
     };
@@ -1018,6 +1066,10 @@ fn listing_to_state_stats_and_meta(
         has_cb: l.has_cb_imm,
         has_eldra_cull: l.has_eldra_cull,
         has_eldra_focus: l.has_eldra_focus || l.has_eldra_totem,
+        shield_pdr: l.shield_pdr,
+        shield_block: l.shield_block,
+        armour_to_ele: l.armour_to_ele,
+        has_eldra_shield: l.has_eldra_shield,
         open_affixes,
         fractured: l.fractured,
         crafted: l.crafted,

@@ -619,6 +619,18 @@ pub const fn mod_is_good_for_slot(m: u64, slot_id: u8) -> bool {
         let mt = mod_tier(m);
         return mana_slot && mt > 0 && mt <= 3;
     }
+    if slot_id == SLOT_SHIELD {
+        let mt = mod_tier(m);
+        if f == FAM_BOW_PROJ_DMG {
+            return (mt > 0 && mt <= 3) || mod_val(m) >= 15;
+        }
+        if f == FAM_SPELL_DMG {
+            return (mt > 0 && mt <= 4) || mod_val(m) >= 20;
+        }
+        if f == FAM_PHYS_PCT {
+            return (mt > 0 && mt <= 4) || mod_val(m) >= 4;
+        }
+    }
     if f == FAM_SPELL_DMG
         && matches!(
             slot_id,

@@ -55,6 +55,7 @@ impl LiveSurfaceValuator {
                 std::cmp::Reverse(k.ms_tier),
                 std::cmp::Reverse(k.has_horror),
                 std::cmp::Reverse(k.has_grenade),
+                std::cmp::Reverse(k.has_eldra),
             )
         });
         let mut out = Vec::with_capacity(keys.len());
@@ -126,6 +127,14 @@ impl LiveSurfaceValuator {
                     } else {
                         base
                     }
+                }
+                Some(SurfaceSlot::TowerShield) => {
+                    let e_tag = if k.has_eldra { " · Eldra" } else { "" };
+                    format!("{}S Tower Shield{e_tag}", k.sockets.max(1))
+                }
+                Some(SurfaceSlot::CrestShield) => {
+                    let e_tag = if k.has_eldra { " · Eldra" } else { "" };
+                    format!("{}S Crest Shield{e_tag}", k.sockets.max(1))
                 }
                 Some(SurfaceSlot::BodyArmourInt) => {
                     let b_tag = if k.base_tier >= 2 {
@@ -437,6 +446,26 @@ impl LiveSurfaceValuator {
                     mk(0, 1)
                 } else {
                     mk(0, 0)
+                }
+            }
+            SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                let socks = s.eff_sockets.clamp(1, 2);
+                let alt_sk = if socks >= 2 { 1 } else { 2 };
+                let mk = |sk: u8, eldra: bool| StratumKey {
+                    sockets: sk,
+                    has_eldra: eldra,
+                    ..Default::default()
+                };
+                if s.has_eldra_shield {
+                    [mk(socks, true), mk(alt_sk, true), mk(socks, false), mk(alt_sk, false)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                        .unwrap_or_else(|| mk(socks, false))
+                } else {
+                    [mk(socks, false), mk(alt_sk, false)]
+                        .into_iter()
+                        .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                        .unwrap_or_else(|| mk(socks, false))
                 }
             }
             SurfaceSlot::BodyArmourInt => {

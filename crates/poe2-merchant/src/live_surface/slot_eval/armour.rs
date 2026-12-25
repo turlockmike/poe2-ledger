@@ -1043,6 +1043,83 @@ impl LiveSurfaceValuator {
         res.map(|(q_fast, q_fair)| (round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
+    pub(super) fn eval_shield_state_opt(
+        &self,
+        s: ExtractedStateStats,
+        meta: &ItemMeta,
+    ) -> Option<(f64, f64)> {
+        let slot = self.surface_slot.unwrap_or(SurfaceSlot::TowerShield);
+        let q_mf = extract_state_mf(&s, slot);
+        let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
+        let socks = s.eff_sockets.clamp(1, 2);
+        let alt_sk = if socks >= 2 { 1 } else { 2 };
+        let is_clean_2s_base = !s.fractured
+            && !s.crafted
+            && !s.desecrated
+            && !s.fm_veiled
+            && meta.ilvl >= 80
+            && socks >= 2;
+        let mk = |sk: u8, eldra: bool| StratumKey {
+            sockets: sk,
+            has_eldra: eldra,
+            ..Default::default()
+        };
+
+        let eval_non_eldra = || -> Option<(f64, f64)> {
+            let direct = mk(socks, false);
+            if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
+                return eval_k(direct);
+            }
+            let alt = mk(alt_sk, false);
+            if self.strata.get(&alt).is_some_and(|v| v.len() >= 3) {
+                let ratio = self
+                    .empirical_stratum_ratio(direct, alt)
+                    .unwrap_or(if socks >= 2 { 1.15 } else { 0.75 });
+                return eval_k(alt).map(|(f, m)| (f * ratio, m * ratio));
+            }
+            eval_k(direct).or_else(|| eval_k(alt))
+        };
+
+        let pair_opt = if s.has_eldra_shield {
+            let direct_e = mk(socks, true);
+            let alt_e = mk(alt_sk, true);
+            let eldra_opt = if self.strata.get(&direct_e).is_some_and(|v| v.len() >= 3) {
+                eval_k(direct_e)
+            } else if self.strata.get(&alt_e).is_some_and(|v| v.len() >= 3) {
+                let ratio = self
+                    .empirical_stratum_ratio(mk(socks, false), mk(alt_sk, false))
+                    .unwrap_or(1.0);
+                eval_k(alt_e).map(|(f, m)| (f * ratio, m * ratio))
+            } else {
+                eval_k(direct_e).or_else(|| eval_k(alt_e))
+            };
+            match (eldra_opt, eval_non_eldra()) {
+                (Some((ef, em)), Some((bf, bm))) => Some((ef.max(bf), em.max(bm))),
+                (Some(e), None) => Some(e),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        } else {
+            eval_non_eldra()
+        };
+
+        let (mut q_fast, mut q_fair) = match pair_opt {
+            Some(p) => p,
+            None if is_clean_2s_base && self.clean_base_floor_div > 0.0 => (
+                self.clean_base_floor_div * 0.85,
+                self.clean_base_floor_div,
+            ),
+            None => return None,
+        };
+
+        if is_clean_2s_base && self.clean_base_floor_div > 0.0 {
+            q_fair = q_fair.max(self.clean_base_floor_div);
+            q_fast = q_fast.max(self.clean_base_floor_div * 0.85);
+        }
+
+        Some((round_surface_div(q_fast), round_surface_div(q_fair)))
+    }
+
     pub(super) fn eval_body_state_opt(&self, s: ExtractedStateStats, meta: &ItemMeta) -> Option<(f64, f64)> {
         let q_mf = extract_state_mf(&s, SurfaceSlot::BodyArmourInt);
         let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));

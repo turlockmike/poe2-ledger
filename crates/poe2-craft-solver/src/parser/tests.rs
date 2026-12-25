@@ -661,3 +661,145 @@ fn catalyzed_ring_header_quality_inc_pct_scales_empyrean_grip_and_apocalypse_who
     assert_eq!(a_cc, 46.0, "floor(33 * 1.40) == 46");
     assert_eq!(a_cd, 33.0, "floor(24 * 1.40) == 33");
 }
+
+#[test]
+fn shield_mods_parse_and_preserve_all_tower_and_crest_drivers() {
+    let mut extra = HashMap::new();
+
+    // 1. Tower Shield & Crest Shield core defensive / chase mods
+    let cases: &[(&str, &str, &str, bool, bool, u8, u16)] = &[
+        ("Tower Shield", "prefix", "+263 to Armour", false, false, FAM_FLAT_AR, 263),
+        ("Tower Shield", "prefix", "105% increased Armour", false, false, FAM_PCT_AR, 105),
+        ("Tower Shield", "prefix", "+190 to maximum Life", false, false, FAM_GOOD_LIFE, 190),
+        ("Tower Shield", "prefix", "28% increased Block chance", false, false, FAM_BOW_PROJ_DMG, 28),
+        ("Tower Shield", "prefix", "22% increased Block chance", false, true, FAM_BOW_PROJ_DMG, 22), // Essence of Hysteria
+        ("Crest Shield", "prefix", "105% increased Armour and Energy Shield", false, false, FAM_PCT_AR_ES, 105),
+        ("Tower Shield", "suffix", "8% additional Physical Damage Reduction", false, false, FAM_PHYS_PCT, 8),
+        ("Tower Shield", "suffix", "+47% of Armour also applies to Elemental Damage", false, false, FAM_SPELL_DMG, 47),
+        ("Tower Shield", "suffix", "+28% of Armour also applies to Chaos Damage", true, false, FAM_SPELL_DMG, 28),
+        ("Tower Shield", "suffix", "+3% to Maximum Fire Resistance", false, false, FAM_GOOD_RES_T1, 45),
+        ("Tower Shield", "suffix", "+3% to Maximum Cold Resistance", false, false, FAM_GOOD_RES_T1, 45),
+        ("Tower Shield", "suffix", "+3% to Maximum Lightning Resistance", false, false, FAM_GOOD_RES_T1, 45),
+        ("Tower Shield", "suffix", "+3% to Maximum Chaos Resistance", false, false, FAM_GOOD_RES_T1, 45),
+        ("Tower Shield", "suffix", "+2% to all Maximum Elemental Resistances", false, false, FAM_GOOD_RES_T1, 90),
+        ("Tower Shield", "suffix", "+1% to all maximum Resistances", true, false, FAM_GOOD_RES_T1, 60),
+        ("Crest Shield", "suffix", "+18% to all Elemental Resistances", false, false, FAM_ALL_RES, 54),
+        ("Crest Shield", "suffix", "26% increased Energy Shield Recharge Rate", false, false, FAM_ES_RECHARGE, 26),
+        ("Tower Shield", "suffix", "+2% to maximum Block chance", true, false, FAM_BOW_PROJ_DMG, 20), // Desecrated != Eldra
+    ];
+    for &(slot_key, side, text, desec, crafted, exp_fam, exp_val) in cases {
+        let pm = ParsedMod {
+            side: side.into(),
+            text: text.into(),
+            tier: if crafted || desec { 0 } else { 1 },
+            ilvl: if crafted { 1 } else { 81 },
+            desecrated: desec,
+            crafted,
+            ..Default::default()
+        };
+        let tok = parsed_mod_to_token(&pm, slot_key, &mut extra);
+        assert_eq!(
+            tok.fam, exp_fam,
+            "Shield mod `{text}` on `{slot_key}` expected fam {exp_fam}, got {}",
+            tok.fam
+        );
+        assert_eq!(
+            tok.val, exp_val,
+            "Shield mod `{text}` on `{slot_key}` expected val {exp_val}, got {}",
+            tok.val
+        );
+        assert!(
+            mod_is_good_for_slot(tok.pack(), SLOT_SHIELD),
+            "Shield mod `{text}` must be recognized as good on SLOT_SHIELD"
+        );
+    }
+
+    // 2. All 4 PoE2 1.0.1 Bloodvial of Eldra Shield Bloodmarks -> FAM_ELDRA_S
+    for slot_key in ["Tower Shield", "Crest Shield"] {
+        for text in [
+            "+1 to maximum number of Summoned Totems",
+            "26% increased Cooldown Recovery Rate",
+            "+4% to maximum Block chance",
+            "Hits against you have 90% reduced Critical Damage Bonus",
+        ] {
+            let pm = ParsedMod {
+                side: "suffix".into(),
+                text: text.into(),
+                tier: 1,
+                ilvl: 65,
+                fractured: true,
+                ..Default::default()
+            };
+            let tok = parsed_mod_to_token(&pm, slot_key, &mut extra);
+            assert_eq!(
+                tok.fam, FAM_ELDRA_S,
+                "Eldra Shield Bloodmark `{text}` on `{slot_key}` must parse to FAM_ELDRA_S"
+            );
+        }
+    }
+
+    // 3. Full Ctrl+C parse of Tower Shield & Crest Shield (including hybrid AR+ES flat prefix & Max Res Void Flux guard)
+    let pdb = crate::poe2db::Poe2Db::default();
+    let tawhoan = concat!(
+        "Item Class: Shields\n",
+        "Rarity: Rare\n",
+        "Bastion Wall\n",
+        "Tawhoan Tower Shield\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Block chance: 26%\n",
+        "Armour: 1450 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+255 to Armour\n",
+        "104% increased Armour\n",
+        "+188 to maximum Life\n",
+        "8% additional Physical Damage Reduction\n",
+        "+46% of Armour also applies to Elemental Damage\n",
+        "+3% to Maximum Fire Resistance\n",
+    );
+    let parsed_t = parse_poe2_item(tawhoan, &pdb).expect("parse Tawhoan Tower Shield");
+    assert_eq!(parsed_t.slot_key, "Tower Shield");
+    assert_eq!(parsed_t.sockets, 2);
+    let (st_t, meta_t) = state_from_parsed(&parsed_t);
+    assert_eq!(meta_t.slot_id, SLOT_SHIELD);
+    assert!(meta_t.base_ar > 0 && meta_t.base_es == 0 && meta_t.base_ev == 0);
+    assert_eq!(
+        meta_t.explicit_ele_mask, 0,
+        "+3% to Maximum Fire Resistance must NOT mark Fire Resistance as Void-Flux-eligible"
+    );
+    let (_, _, proj_ar) = projected_defences(&st_t, &meta_t, false);
+    assert!(proj_ar >= 1400, "Tawhoan 2S projected AR should be >= 1400, got {proj_ar}");
+
+    let crest = concat!(
+        "Item Class: Shields\n",
+        "Rarity: Rare\n",
+        "Aegis Ward\n",
+        "Blacksteel Crest Shield\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Block chance: 25%\n",
+        "Armour: 680 (augmented)\n",
+        "Energy Shield: 195 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "+138 to Armour\n",
+        "+39 to maximum Energy Shield\n",
+        "104% increased Armour and Energy Shield\n",
+        "+182 to maximum Life\n",
+        "+2% to all Maximum Elemental Resistances\n",
+        "+28% of Armour also applies to Chaos Damage\n",
+    );
+    let parsed_c = parse_poe2_item(crest, &pdb).expect("parse Blacksteel Crest Shield");
+    assert_eq!(parsed_c.slot_key, "Crest Shield");
+    let (st_c, meta_c) = state_from_parsed(&parsed_c);
+    assert!(meta_c.base_ar > 0 && meta_c.base_es > 0 && meta_c.base_ev == 0);
+    let (proj_es_c, _, proj_ar_c) = projected_defences(&st_c, &meta_c, false);
+    assert!(proj_ar_c >= 700 && proj_es_c >= 200, "Crest Shield projected AR={proj_ar_c}, ES={proj_es_c}");
+}

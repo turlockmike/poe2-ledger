@@ -7,11 +7,11 @@ use crate::live_surface::types::{SLOT_TWO_HAND_SWORD, SurfaceListing, SurfaceQue
 use poe2_craft_solver::state::{
     SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS,
     SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_WAND,
+    SLOT_SHIELD, SLOT_WAND,
 };
 use std::collections::HashSet;
 
-/// All 21 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
+/// All 23 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
 pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
     "Boots (INT)",
     "Boots (DEX/INT)",
@@ -22,6 +22,8 @@ pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
     "Gloves (DEX/INT)",
     "Helmet (INT)",
     "Focus",
+    "Tower Shield",
+    "Crest Shield",
     "Body Armour (INT)",
     "Amulet",
     "Two-Hand Sword",
@@ -122,6 +124,8 @@ pub(crate) fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static
         "gloves (dex/int)" | "gloves_dex_int" => Some(("Gloves (DEX/INT)", SLOT_GLOVES)),
         "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
         "focus" | "foci" => Some(("Focus", SLOT_FOCUS)),
+        "tower shield" | "tower_shield" => Some(("Tower Shield", SLOT_SHIELD)),
+        "crest shield" | "crest_shield" => Some(("Crest Shield", SLOT_SHIELD)),
         "body armour (int)" | "body_armour_int" | "body" => Some(("Body Armour (INT)", SLOT_BODY)),
         "amulet" | "amulets" => Some(("Amulet", SLOT_AMULET)),
         "two-hand sword" | "two_hand_sword" | "two hand sword" | "two-hand swords"
@@ -172,6 +176,7 @@ pub(crate) struct SurfaceQueryBuilder {
     max_sockets: Option<u64>,
     min_ilvl: Option<u64>,
     min_quality: Option<u64>,
+    min_price_div: Option<u64>,
     fractured_false: bool,
     desecrated_opt: Option<&'static str>,
     and_filters: Vec<serde_json::Value>,
@@ -196,6 +201,7 @@ impl SurfaceQueryBuilder {
             max_sockets: None,
             min_ilvl: None,
             min_quality: None,
+            min_price_div: None,
             fractured_false: false,
             desecrated_opt: None,
             and_filters: Vec::new(),
@@ -275,6 +281,10 @@ impl SurfaceQueryBuilder {
     }
     fn min_quality(mut self, v: u64) -> Self {
         self.min_quality = Some(v);
+        self
+    }
+    fn min_price_div(mut self, v: u64) -> Self {
+        self.min_price_div = Some(v);
         self
     }
     fn unfractured(mut self) -> Self {
@@ -388,6 +398,16 @@ impl SurfaceQueryBuilder {
             "misc_filters".into(),
             serde_json::json!({ "filters": serde_json::Value::Object(misc_f) }),
         );
+        if let Some(min_d) = self.min_price_div {
+            filters_obj.insert(
+                "trade_filters".into(),
+                serde_json::json!({
+                    "filters": {
+                        "price": { "option": "divine", "min": min_d }
+                    }
+                }),
+            );
+        }
 
         let mut query_obj = serde_json::Map::new();
         query_obj.insert("status".into(), serde_json::json!({ "option": "securable" }));
@@ -732,6 +752,54 @@ pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
         f().min_es(260).group(eldra_focus()).build("f_eldra_es300", 25),
         f().min_es(400).group(noskill()).build("f_es400_noskill", 20),
         f().min_es(490).group(noskill()).build("f_es490_noskill", 20),
+    ]
+}
+
+pub(crate) fn tower_shield_query_specs() -> Vec<SurfaceQuerySpec> {
+    let sh = || SurfaceQueryBuilder::new("armour.shield").pure_str().min_ilvl(75);
+    vec![
+        sh().sockets(1, None)
+            .min_ar(800)
+            .build("tsh_1s_ar800", 25),
+        sh().sockets(1, None)
+            .min_ar(1200)
+            .build("tsh_1s_ar1200", 25),
+        sh().sockets(2, None)
+            .min_ar(700)
+            .build("tsh_2s_ar700", 25),
+        sh().sockets(2, None)
+            .min_ar(400)
+            .stat_range(STAT_LIFE, Some(140), None)
+            .build("tsh_2s_life140", 25),
+        sh().min_ar(400)
+            .min_price_div(15)
+            .build("tsh_endgame_15d", 25),
+    ]
+}
+
+pub(crate) fn crest_shield_query_specs() -> Vec<SurfaceQuerySpec> {
+    let sh = || {
+        SurfaceQueryBuilder::new("armour.shield")
+            .hybrid_str_int()
+            .min_ilvl(75)
+    };
+    vec![
+        sh().sockets(1, None)
+            .min_es(120)
+            .build("csh_1s_es120", 25),
+        sh().sockets(1, None)
+            .min_es(180)
+            .build("csh_1s_es180", 25),
+        sh().sockets(2, None)
+            .min_es(100)
+            .build("csh_2s_es100", 25),
+        sh().sockets(2, None)
+            .min_es(50)
+            .stat_range(STAT_LIFE, Some(120), None)
+            .build("csh_2s_life120", 25),
+        sh().min_es(50)
+            .min_price_div(15)
+            .build("csh_endgame_15d", 25),
     ]
 }
 
@@ -1549,6 +1617,10 @@ pub(crate) fn query_specs_for_slot(canon_key: &str, slot_id: u8) -> Vec<SurfaceQ
         },
         SLOT_HELMET => helmet_int_query_specs(),
         SLOT_FOCUS => focus_query_specs(),
+        SLOT_SHIELD => match canon_key {
+            "Crest Shield" => crest_shield_query_specs(),
+            _ => tower_shield_query_specs(),
+        },
         SLOT_BODY => body_armour_int_query_specs(),
         SLOT_AMULET => amulet_query_specs(),
         SLOT_TWO_HAND_SWORD => two_hand_sword_query_specs(),

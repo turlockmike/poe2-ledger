@@ -261,6 +261,7 @@ fn is_quiver_ulaman_proj_speed_bow_dmg(low: &str) -> bool {
 const SHIELD_PATTERNS: &[(&str, bool, &str, usize)] = &[
     ("additional physical damage reduction", true, "PhysPct", 19),
     ("of armour also applies to elemental damage", false, "SpellDmg", 18),
+    ("of armour also applies to chaos damage", false, "SpellDmg", 18),
     ("increased block", false, "BowProjDmg", 21),
 ];
 
@@ -363,10 +364,11 @@ const JEWEL_PATTERNS: &[(&[&str], &str, usize)] = &[
     ),
 ];
 
-const MAX_SINGLE_ELE_RES_NEEDLES: &[&str] = &[
+const MAX_SINGLE_RES_NEEDLES: &[&str] = &[
     "to maximum fire resistance",
     "to maximum cold resistance",
     "to maximum lightning resistance",
+    "to maximum chaos resistance",
 ];
 
 const SINGLE_ATTR_NEEDLES: &[&str] = &["to intelligence", "to strength", "to dexterity"];
@@ -524,6 +526,9 @@ pub fn classify_universal_mod(
                 return (fam, val);
             }
         }
+        if low.contains("maximum block chance") {
+            return ("BowProjDmg", val.saturating_mul(10));
+        }
     }
 
     // Jewel-native & cross-side PoE2 1.0 affixes (28-feature parity with eval_model.py)
@@ -558,10 +563,13 @@ pub fn classify_universal_mod(
     if slot_id == SLOT_JEWEL && low.contains("to maximum rage") {
         return ("MeleeSkills", val.max(1));
     }
+    if !low.contains("minion") && low.contains("to all maximum resistances") {
+        return ("Good_Res_T1", val.saturating_mul(60));
+    }
     if !low.contains("minion") && low.contains("to all maximum elemental resistances") {
         return ("Good_Res_T1", val.saturating_mul(45));
     }
-    if !low.contains("minion") && contains_any(low, MAX_SINGLE_ELE_RES_NEEDLES) {
+    if !low.contains("minion") && contains_any(low, MAX_SINGLE_RES_NEEDLES) {
         return ("Good_Res_T1", val.saturating_mul(15));
     }
     if low.contains("recover ") && low.contains("on kill") {
@@ -1304,8 +1312,9 @@ pub fn parsed_mod_to_token(
             && (low.contains("reduced critical damage bonus")
                 || low.contains("increased cooldown recovery rate")
                 || (low.contains("maximum number of summoned totems")
-                    && !low.contains("which cast"))
-                || low.contains("maximum block chance")))
+                    && !low.contains("which cast")
+                    && !low.contains("which use"))
+                || (low.contains("maximum block chance") && (!m.desecrated || m.fractured))))
     {
         val = 2;
         ("Eldra_S".to_string(), 65)
@@ -1577,9 +1586,11 @@ fn accumulate_extra_line(
 
         // Resistances (exclude minion-only resistances)
         if !low.contains("minion") {
-            if low.contains("to all maximum elemental resistances") {
+            if low.contains("to all maximum resistances") {
+                extra[9] += 60.0 * v;
+            } else if low.contains("to all maximum elemental resistances") {
                 extra[9] += 45.0 * v;
-            } else if contains_any(&low, MAX_SINGLE_ELE_RES_NEEDLES) {
+            } else if contains_any(&low, MAX_SINGLE_RES_NEEDLES) {
                 extra[9] += 15.0 * v;
             } else if low.contains("to all elemental resistances") {
                 extra[9] += 3.0 * v;
@@ -2395,7 +2406,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             continue;
         }
         let low = m.text.to_ascii_lowercase();
-        if low.contains("minion") || !low.contains("resistance") {
+        if low.contains("minion") || !low.contains("resistance") || low.contains("maximum ") {
             continue;
         }
         let unfrac = !m.fractured && !m.desecrated && !low.contains("veiled");

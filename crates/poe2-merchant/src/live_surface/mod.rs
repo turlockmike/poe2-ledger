@@ -53,7 +53,7 @@ use crate::sheet::atomic_write_bytes;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use poe2_craft_solver::state::{
-    SLOT_BODY, SLOT_BOOTS, SLOT_CROSSBOW, SLOT_GLOVES, SLOT_HELMET, SLOT_SCEPTRE,
+    SLOT_BODY, SLOT_BOOTS, SLOT_CROSSBOW, SLOT_GLOVES, SLOT_HELMET, SLOT_SCEPTRE, SLOT_SHIELD,
 };
 use queries::{query_specs_for_slot, resolve_supported_surface_slot};
 use slot_eval::{robust_weighted_quantiles, round_surface_div};
@@ -223,6 +223,7 @@ pub(crate) fn compute_clean_base_floors_by_base(
                     }
                 }
                 SLOT_HELMET => l.ilvl >= 80 && l.sockets >= 2 && l.proj_es < 220.0,
+                SLOT_SHIELD => l.ilvl >= 80 && l.sockets >= 2 && l.proj_es < 600.0,
                 SLOT_BODY => {
                     l.ilvl >= 79 && l.sockets >= 3 && l.quality >= 25 && l.proj_es < 400.0
                 }

@@ -239,6 +239,19 @@ pub struct SurfaceListing {
     /// Parsed `Allies in your Presence have #% increased Critical Hit Chance / Critical Damage Bonus` (Sceptre).
     #[serde(default)]
     pub ally_crit: f64,
+    /// Parsed `#% additional Physical Damage Reduction` (Tower Shield / Chest).
+    #[serde(default)]
+    pub shield_pdr: f64,
+    /// Parsed `#% increased Block chance` (plus Desecrated `+#% to maximum Block chance * 10`) on Shields.
+    #[serde(default)]
+    pub shield_block: f64,
+    /// Parsed `+#% of Armour also applies to Elemental/Chaos Damage` on Shields.
+    #[serde(default)]
+    pub armour_to_ele: f64,
+    /// True when a Shield carries a PoE2 1.0.1 `Bloodvial of Eldra` fractured suffix
+    /// (`+1 Summoned Totems`, `20–30% CDR`, `+2–4% Max Block`, or `75–100% Reduced Crit Bonus`).
+    #[serde(default)]
+    pub has_eldra_shield: bool,
 }
 
 impl SurfaceListing {

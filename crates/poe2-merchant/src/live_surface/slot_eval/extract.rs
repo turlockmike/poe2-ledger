@@ -8,7 +8,7 @@ use crate::live_surface::parse::{
     compute_body_suffix_score_with_eldra, compute_boots_suffix_score,
     compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
     compute_gloves_suffix_score, compute_helmet_suffix_score, compute_quiver_scores,
-    compute_ring_suffix_score, compute_str_gloves_suffix_score,
+    compute_ring_suffix_score, compute_shield_suffix_score, compute_str_gloves_suffix_score,
     compute_two_hand_sword_suffix_score,
 };
 use crate::live_surface::types::SLOT_TWO_HAND_SWORD;
@@ -25,8 +25,8 @@ use poe2_craft_solver::state::{
     MINION_KIND_SPEED, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW,
     SLOT_FOCUS,
     SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_WAND, fnv1a_lower_hash, mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val,
-    projected_defences, projected_es,
+    SLOT_SHIELD, SLOT_WAND, fnv1a_lower_hash, mod_fam, mod_flags, mod_ilvl, mod_side, mod_tier,
+    mod_val, projected_defences, projected_es,
 };
 
 #[inline]
@@ -120,6 +120,10 @@ impl LiveSurfaceValuator {
             meta.slot_id == SLOT_GLOVES && meta.base_ar > 0 && meta.base_es == 0 && meta.base_ev == 0;
         let is_str_dex_gloves =
             meta.slot_id == SLOT_GLOVES && meta.base_ar > 0 && meta.base_ev > 0 && meta.base_es == 0;
+        let is_tower_shield =
+            meta.slot_id == SLOT_SHIELD && meta.base_ar > 0 && meta.base_es == 0 && meta.base_ev == 0;
+        let is_crest_shield =
+            meta.slot_id == SLOT_SHIELD && meta.base_ar > 0 && meta.base_es > 0 && meta.base_ev == 0;
 
         let mut ms = 0u8;
         let mut minion_skills = 0u8;
@@ -162,6 +166,10 @@ impl LiveSurfaceValuator {
         let mut has_life_as_es = false;
         let mut has_eldra_cull = false;
         let mut has_eldra_focus = false;
+        let mut shield_pdr = 0.0f64;
+        let mut shield_block = 0.0f64;
+        let mut armour_to_ele = 0.0f64;
+        let mut has_eldra_shield = false;
         let mut has_sevira = false;
         let mut has_max_quality_20 = false;
         let mut rithva_reseff = 0.0f64;
@@ -276,12 +284,12 @@ impl LiveSurfaceValuator {
             if meta.slot_id == SLOT_AMULET && is_all_skills_fam_hash(fam_hash) {
                 all_skills = all_skills.max((mod_val(m).min(5) as u8).max(1));
             }
-            if matches!(meta.slot_id, SLOT_BOOTS | SLOT_BELT | SLOT_FOCUS)
+            if matches!(meta.slot_id, SLOT_BOOTS | SLOT_BELT | SLOT_FOCUS | SLOT_SHIELD)
                 && is_cdr_fam_hash(fam_hash)
             {
                 let cdr_v = if v > 2.0 {
                     v
-                } else if meta.slot_id == SLOT_FOCUS {
+                } else if matches!(meta.slot_id, SLOT_FOCUS | SLOT_SHIELD) {
                     25.0
                 } else {
                     15.0
@@ -387,25 +395,29 @@ impl LiveSurfaceValuator {
                     }
                 }
                 FAM_SPELL_DMG => {
-                    more_spell_dmg += v;
-                    if is_ele_dmg_fam_hash(fam_hash) {
-                        ele_dmg_inc += v;
-                    } else if meta.slot_id == SLOT_WAND && v <= 30.0 && s == 0 {
-                        extra_ele_dmg += v;
-                    } else if matches!(
-                        meta.slot_id,
-                        SLOT_WAND | SLOT_AMULET | SLOT_FOCUS | SLOT_JEWEL
-                    ) {
-                        spell_dmg_inc += v;
-                        if meta.slot_id == SLOT_JEWEL && fam_hash == 0 {
+                    if meta.slot_id == SLOT_SHIELD {
+                        armour_to_ele += v;
+                    } else {
+                        more_spell_dmg += v;
+                        if is_ele_dmg_fam_hash(fam_hash) {
+                            ele_dmg_inc += v;
+                        } else if meta.slot_id == SLOT_WAND && v <= 30.0 && s == 0 {
+                            extra_ele_dmg += v;
+                        } else if matches!(
+                            meta.slot_id,
+                            SLOT_WAND | SLOT_AMULET | SLOT_FOCUS | SLOT_JEWEL
+                        ) {
+                            spell_dmg_inc += v;
+                            if meta.slot_id == SLOT_JEWEL && fam_hash == 0 {
+                                ele_dmg_inc += v;
+                            }
+                        } else if matches!(meta.slot_id, SLOT_RING | SLOT_HELMET) {
                             ele_dmg_inc += v;
                         }
-                    } else if matches!(meta.slot_id, SLOT_RING | SLOT_HELMET) {
-                        ele_dmg_inc += v;
-                    }
-                    if is_weapon_surface && !is_ele_dmg_fam_hash(fam_hash) {
-                        weapon_extra_dmg += v;
-                        extra_ele_dmg += v;
+                        if is_weapon_surface && !is_ele_dmg_fam_hash(fam_hash) {
+                            weapon_extra_dmg += v;
+                            extra_ele_dmg += v;
+                        }
                     }
                 }
                 FAM_FLAT_ATK => flat_atk_dmg += v,
@@ -417,7 +429,11 @@ impl LiveSurfaceValuator {
                     }
                 }
                 FAM_BOW_PROJ_DMG => {
-                    bow_proj_dmg += v;
+                    if meta.slot_id == SLOT_SHIELD {
+                        shield_block += v;
+                    } else {
+                        bow_proj_dmg += v;
+                    }
                     if meta.slot_id == SLOT_BOW
                         && (is_add_proj_fam_hash(fam_hash) || (s == 1 && fam_hash == 0))
                     {
@@ -451,6 +467,9 @@ impl LiveSurfaceValuator {
                             }
                         }
                     }
+                }
+                FAM_PHYS_PCT if meta.slot_id == SLOT_SHIELD => {
+                    shield_pdr += v;
                 }
                 FAM_PHYS_PCT if matches!(meta.slot_id, SLOT_QUIVER | SLOT_JEWEL) => {
                     bow_proj_dmg += v;
@@ -505,6 +524,15 @@ impl LiveSurfaceValuator {
                         // PoE2 1.0.1 `Bloodvial of Eldra` on Focus (`20–30% CDR`,
                         // `75–100% reduced Critical Damage Bonus`, or `+1 Summoned Totems`).
                         has_eldra_focus = true;
+                        if fam_hash == 0 || is_cdr_fam_hash(fam_hash) {
+                            cooldown_recovery =
+                                cooldown_recovery.max(if v > 2.0 { v } else { 20.0 });
+                        }
+                    }
+                    SLOT_SHIELD => {
+                        // PoE2 1.0.1 `Bloodvial of Eldra` on Shields (`+1 Summoned Totems`,
+                        // `20–30% CDR`, `+2–4% Max Block`, or `75–100% Reduced Crit Bonus`).
+                        has_eldra_shield = true;
                         if fam_hash == 0 || is_cdr_fam_hash(fam_hash) {
                             cooldown_recovery =
                                 cooldown_recovery.max(if v > 2.0 { v } else { 20.0 });
@@ -673,6 +701,18 @@ impl LiveSurfaceValuator {
                 bow_proj_dmg += meta.extra_bonus[21].max(0.0);
             }
         }
+        if meta.slot_id == SLOT_SHIELD {
+            max_life += meta.extra_bonus[3].max(0.0);
+            ele_res += meta.extra_bonus[9].max(0.0);
+            chaos_res += meta.extra_bonus[10].max(0.0);
+            int_attr += meta.extra_bonus[11].max(0.0);
+            armour_to_ele += meta.extra_bonus[18].max(0.0);
+            shield_pdr += meta.extra_bonus[19].max(0.0);
+            shield_block += meta.extra_bonus[21].max(0.0);
+            if meta.extra_bonus[26] > 0.0 {
+                has_eldra_shield = true;
+            }
+        }
         let has_ulaman_proj_to_bow =
             meta.slot_id == SLOT_QUIVER && (has_cb || meta.extra_bonus[27] > 0.0);
 
@@ -689,6 +729,18 @@ impl LiveSurfaceValuator {
                 (proj_ar + proj_ev) as f64
             }
             SLOT_GLOVES => projected_es(st, meta, false) as f64,
+            SLOT_SHIELD if is_tower_shield => {
+                let (_, _, proj_ar) = projected_defences(st, meta, false);
+                proj_ar as f64
+            }
+            SLOT_SHIELD if is_crest_shield => {
+                let (proj_es_v, _, proj_ar_v) = projected_defences(st, meta, false);
+                (proj_ar_v as f64) + 3.0 * (proj_es_v as f64)
+            }
+            SLOT_SHIELD => {
+                let (proj_es_v, proj_ev_v, proj_ar_v) = projected_defences(st, meta, false);
+                (proj_ar_v + proj_ev_v) as f64 + 3.0 * (proj_es_v as f64)
+            }
             SLOT_AMULET => spirit,
             SLOT_SCEPTRE => {
                 let q_mult = 1.0 + (meta.quality.max(20) as f64) * 0.01;
@@ -793,6 +845,17 @@ impl LiveSurfaceValuator {
             SLOT_HELMET => {
                 compute_helmet_suffix_score(ele_res, chaos_res, int_attr, rarity, es_recharge)
             }
+            SLOT_SHIELD => compute_shield_suffix_score(
+                max_life,
+                ele_res,
+                chaos_res,
+                int_attr,
+                es_recharge,
+                armour_to_ele,
+                shield_pdr,
+                shield_block,
+                has_eldra_shield,
+            ),
             SLOT_BODY => compute_body_suffix_score_with_eldra(
                 ele_res,
                 chaos_res,
@@ -970,6 +1033,10 @@ impl LiveSurfaceValuator {
             has_cb,
             has_eldra_cull,
             has_eldra_focus,
+            shield_pdr,
+            shield_block,
+            armour_to_ele,
+            has_eldra_shield,
             open_affixes,
             fractured,
             crafted,

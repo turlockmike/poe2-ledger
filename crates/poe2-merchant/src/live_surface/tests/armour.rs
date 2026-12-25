@@ -1067,7 +1067,7 @@ fn wave2b_focus_missing_pure_es_stratum_signals_fallback_and_16_slots_supported(
         "missing Pure-ES Focus stratum MUST return None from eval_state_checked so engine falls back to GBDT (never 0.00d!)"
     );
 
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 21);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 23);
     for slot in SUPPORTED_SURFACE_SLOTS {
         assert!(
             is_live_surface_supported(slot),
@@ -2306,7 +2306,7 @@ Fractured Item";
 
 #[test]
 fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 21);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 23);
     for alias in [
         "Gloves (STR/INT)",
         "gloves_str_int",
@@ -4270,6 +4270,432 @@ fn p0_1_p0_5_p1_8_p1_15_p2_21_armour_and_focus_regressions() {
         val_empty_ms.eval_state_checked(&st_35_horror, &meta_boot),
         None,
         "Boots with no matching stratum must return None (GBDT fallback), NOT Some((0.0, 0.0))"
+    );
+}
+
+#[test]
+fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation() {
+    use super::super::parse::compute_shield_suffix_score;
+    use super::super::queries::{crest_shield_query_specs, tower_shield_query_specs};
+    use super::super::slot_eval::{SurfaceSlot, extract_listing_mf, extract_state_mf};
+    use crate::paths::live_surface_filename;
+    use poe2_craft_solver::state::{
+        FAM_ALL_RES, FAM_BOW_PROJ_DMG, FAM_ELDRA_S, FAM_ES_RECHARGE, FAM_FLAT_AR, FAM_GOOD_LIFE,
+        FAM_GOOD_RES_T1, FAM_PCT_AR, FAM_PCT_AR_ES, FAM_PHYS_PCT, FAM_SPELL_DMG, FLG_FRAC,
+        SLOT_SHIELD,
+    };
+
+    // 1. Registration, filenames, and query spec contracts (<=4 stat filters, nonunique, ilvl>=75)
+    for (slot, alias, fname) in [
+        ("Tower Shield", "tower_shield", "live_surface_tower_shield.json"),
+        ("Crest Shield", "crest_shield", "live_surface_crest_shield.json"),
+    ] {
+        assert!(SUPPORTED_SURFACE_SLOTS.contains(&slot), "missing {slot}");
+        assert!(is_live_surface_supported(slot));
+        assert!(is_live_surface_supported(alias));
+        assert_eq!(live_surface_filename(slot), fname);
+    }
+
+    let tsh_specs = tower_shield_query_specs();
+    assert_eq!(tsh_specs.len(), 5);
+    for tag in [
+        "tsh_1s_ar800",
+        "tsh_1s_ar1200",
+        "tsh_2s_ar700",
+        "tsh_2s_life140",
+        "tsh_endgame_15d",
+    ] {
+        assert!(tsh_specs.iter().any(|s| s.tag == tag), "missing Tower Shield spec '{tag}'");
+    }
+    for s in &tsh_specs {
+        assert_eq!(
+            s.body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+            "armour.shield"
+        );
+        assert_eq!(
+            s.body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+            "nonunique"
+        );
+        assert_eq!(
+            s.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
+            75
+        );
+        let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
+        assert!(eq["ar"]["min"].as_u64().unwrap_or(0) >= 400);
+        assert_eq!(eq["ev"]["max"].as_u64(), Some(0));
+        assert_eq!(eq["es"]["max"].as_u64(), Some(0));
+    }
+    let tsh_15d = tsh_specs.iter().find(|s| s.tag == "tsh_endgame_15d").unwrap();
+    assert_eq!(
+        tsh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["option"],
+        "divine"
+    );
+    assert_eq!(
+        tsh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+        15
+    );
+
+    let csh_specs = crest_shield_query_specs();
+    assert_eq!(csh_specs.len(), 5);
+    for tag in [
+        "csh_1s_es120",
+        "csh_1s_es180",
+        "csh_2s_es100",
+        "csh_2s_life120",
+        "csh_endgame_15d",
+    ] {
+        assert!(csh_specs.iter().any(|s| s.tag == tag), "missing Crest Shield spec '{tag}'");
+    }
+    for s in &csh_specs {
+        assert_eq!(
+            s.body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+            "armour.shield"
+        );
+        assert_eq!(
+            s.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
+            75
+        );
+        let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
+        assert!(eq["ar"]["min"].as_u64().unwrap_or(0) >= 1);
+        assert!(eq["es"]["min"].as_u64().unwrap_or(0) >= 50);
+        assert_eq!(eq["ev"]["max"].as_u64(), Some(0));
+    }
+    let csh_15d = csh_specs.iter().find(|s| s.tag == "csh_endgame_15d").unwrap();
+    assert_eq!(
+        csh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+        15
+    );
+
+    // 2. Parse Tower Shield & Crest Shield Trade2 JSON + leak rejection + MF symmetry
+    let tawhoan_json = serde_json::json!({
+        "id": "tsh_parse_1",
+        "item": {
+            "name": "Bastion Bulwark",
+            "baseType": "Tawhoan Tower Shield",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{}, {}],
+            "extended": { "ar": 1240, "subcategories": ["shield"] },
+            "explicitMods": [
+                "+255 to Armour",
+                "104% increased Armour",
+                "+188 to maximum Life",
+                "8% additional Physical Damage Reduction",
+                "+46% of Armour also applies to Elemental Damage",
+                "+3% to Maximum Fire Resistance"
+            ]
+        },
+        "listing": { "indexed": "2026-12-25T10:00:00Z", "price": { "amount": 22.0, "currency": "divine" } }
+    });
+    let sl_t = parse_trade2_surface_entry(&tawhoan_json, 25.0, 250.0, "tsh_2s_ar700")
+        .expect("parse Tawhoan Tower Shield");
+    assert_eq!(sl_t.sockets, 2);
+    assert_eq!(sl_t.max_life, 188.0);
+    assert_eq!(sl_t.shield_pdr, 8.0);
+    assert_eq!(sl_t.armour_to_ele, 46.0);
+    assert_eq!(sl_t.ele_res, 45.0, "+3% Max Fire Res -> 45 ele_res equiv");
+    assert!(!sl_t.has_eldra_shield);
+    // (264 + 255) * (1 + (104 + 36)/100) * 1.20 = 519 * 2.40 * 1.20 = 1495
+    assert!(
+        (1470.0..=1520.0).contains(&sl_t.proj_es),
+        "Tawhoan 2S Q20+Iron AR projection should be ~1495, got {}",
+        sl_t.proj_es
+    );
+
+    // Verify strict extract_listing_mf <-> extract_state_mf symmetry on Tower Shield!
+    let meta_t = ItemMeta {
+        slot_id: SLOT_SHIELD,
+        base_ar: 264,
+        base_es: 0,
+        base_ev: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_t = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 255, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 104, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_PHYS_PCT, 1, 77, 8, 0),
+        pack_mod(1, FAM_SPELL_DMG, 1, 81, 46, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 81, 45, 0),
+    ]);
+    let s_t = LiveSurfaceValuator::extract_state_stats(&st_t, &meta_t);
+    let mf_list_t = extract_listing_mf(&sl_t, SurfaceSlot::TowerShield, sl_t.proj_es, sl_t.eff_res_score);
+    let mf_state_t = extract_state_mf(&s_t, SurfaceSlot::TowerShield);
+    for j in 0..mf_list_t.len() {
+        assert!(
+            (mf_list_t[j] - mf_state_t[j]).abs() < 1e-3,
+            "Tower Shield MF axis[{j}] mismatch: listing={} vs state={}",
+            mf_list_t[j],
+            mf_state_t[j]
+        );
+    }
+
+    // Parse Crest Shield (AR + 3*ES projection, All Ele Res, ES Recharge, Eldra Bloodmark)
+    let crest_json = serde_json::json!({
+        "id": "csh_parse_1",
+        "item": {
+            "name": "Templar Aegis",
+            "baseType": "Blacksteel Crest Shield",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{}, {}],
+            "extended": { "ar": 680, "es": 195, "subcategories": ["shield"] },
+            "explicitMods": [
+                "+138 to Armour",
+                "+39 to maximum Energy Shield",
+                "104% increased Armour and Energy Shield",
+                "+175 to maximum Life",
+                "+18% to all Elemental Resistances",
+                "25% increased Energy Shield Recharge Rate"
+            ],
+            "fracturedMods": ["+4% to maximum Block chance"]
+        },
+        "listing": { "indexed": "2026-12-25T10:00:00Z", "price": { "amount": 30.0, "currency": "divine" } }
+    });
+    let sl_c = parse_trade2_surface_entry(&crest_json, 25.0, 250.0, "csh_endgame_15d")
+        .expect("parse Blacksteel Crest Shield");
+    assert!(sl_c.has_eldra_shield);
+    assert_eq!(sl_c.ele_res, 54.0, "+18% all ele res -> 54");
+    assert_eq!(sl_c.es_recharge, 25.0);
+    // p_ar = (145+138)*2.40*1.20 = 815, p_es = (40+39)*2.40*1.20 = 228 -> 815 + 3*228 = 1499
+    assert!(
+        (1470.0..=1525.0).contains(&sl_c.proj_es),
+        "Crest Shield AR+3*ES projection should be ~1499, got {}",
+        sl_c.proj_es
+    );
+
+    // Leak rejection: Crest Shield rejected on tsh_*, Tower Shield rejected on csh_*
+    assert!(parse_trade2_surface_entry(&crest_json, 25.0, 250.0, "tsh_2s_ar700").is_none());
+    assert!(parse_trade2_surface_entry(&tawhoan_json, 25.0, 250.0, "csh_2s_es100").is_none());
+
+    // Desecrated +2% Max Block must NOT set has_eldra_shield (goes to shield_block = 20)
+    let desec_block_json = serde_json::json!({
+        "id": "tsh_desec_blk",
+        "item": {
+            "name": "Abyss Wall",
+            "baseType": "Tawhoan Tower Shield",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{}],
+            "extended": { "ar": 900, "subcategories": ["shield"] },
+            "desecratedMods": ["+2% to maximum Block chance"]
+        },
+        "listing": { "indexed": "2026-12-25T10:00:00Z", "price": { "amount": 4.0, "currency": "divine" } }
+    });
+    let sl_db = parse_trade2_surface_entry(&desec_block_json, 25.0, 250.0, "tsh_1s_ar800").unwrap();
+    assert!(!sl_db.has_eldra_shield);
+    assert_eq!(sl_db.shield_block, 20.0);
+
+    // 3. Tower Shield valuation: covers_item isolation, monotonic AR/Life/MaxRes/PDR/Eldra,
+    //    and realistic pricing on our sample `2S 1,450 AR + T1 Life` `Tawhoan Tower Shield`!
+    let mut tsh_comps = Vec::new();
+    let mk_tsh = |id: &str,
+                  socks: u8,
+                  ar: f64,
+                  life: f64,
+                  ele_res: f64,
+                  pdr: f64,
+                  a2e: f64,
+                  eldra: bool,
+                  price: f64| SurfaceListing {
+        id: id.into(),
+        name: format!("Tower {id}"),
+        base_type: "Tawhoan Tower Shield".into(),
+        ilvl: 82,
+        sockets: socks,
+        listed_es: ar,
+        listed_ar: ar,
+        proj_es: ar,
+        max_life: life,
+        ele_res,
+        shield_pdr: pdr,
+        armour_to_ele: a2e,
+        has_eldra_shield: eldra,
+        eff_res_score: compute_shield_suffix_score(life, ele_res, 0.0, 0.0, 0.0, a2e, pdr, 0.0, eldra),
+        price_div: price,
+        price_amount: price,
+        price_currency: "divine".into(),
+        price_label: format!("{price:.1}d"),
+        source_query: if eldra {
+            "tsh_endgame_15d"
+        } else if socks >= 2 {
+            "tsh_2s_ar700"
+        } else {
+            "tsh_1s_ar800"
+        }
+        .into(),
+        ..Default::default()
+    };
+    // 2S non-Eldra cohort spanning 850..1650 AR, Life 0..190, PDR/MaxRes/A2E scaling 4d..28d
+    for (i, &(ar, life, res, pdr, a2e, price)) in [
+        (850.0, 0.0, 20.0, 0.0, 0.0, 3.0),
+        (1000.0, 80.0, 30.0, 0.0, 0.0, 5.0),
+        (1150.0, 140.0, 35.0, 0.0, 0.0, 8.0),
+        (1300.0, 160.0, 40.0, 0.0, 0.0, 11.0),
+        (1420.0, 180.0, 40.0, 0.0, 0.0, 14.0),
+        (1480.0, 190.0, 45.0, 0.0, 0.0, 16.0),
+        (1520.0, 185.0, 80.0, 6.0, 40.0, 22.0),
+        (1600.0, 190.0, 90.0, 8.0, 46.0, 28.0),
+        (1650.0, 195.0, 120.0, 8.0, 48.0, 34.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        tsh_comps.push(mk_tsh(&format!("t2_{i}"), 2, ar, life, res, pdr, a2e, false, price));
+    }
+    // 1S non-Eldra cohort (cheaper than 2S)
+    for (i, &(ar, price)) in [(900.0, 1.0), (1100.0, 1.8), (1300.0, 3.0), (1450.0, 4.5)]
+        .iter()
+        .enumerate()
+    {
+        tsh_comps.push(mk_tsh(&format!("t1_{i}"), 1, ar, 160.0, 35.0, 0.0, 0.0, false, price));
+    }
+    // 2S Eldra Bloodmark cohort (legal 3-suffix shields: PDR + Armour-to-Ele + Eldra Bloodmark)
+    for (i, &(ar, price)) in [(1150.0, 26.0), (1350.0, 34.0), (1500.0, 44.0), (1600.0, 52.0)]
+        .iter()
+        .enumerate()
+    {
+        tsh_comps.push(mk_tsh(&format!("te_{i}"), 2, ar, 180.0, 0.0, 7.0, 45.0, true, price));
+    }
+
+    let val_tsh = LiveSurfaceValuator::from_listings("Tower Shield", tsh_comps);
+    let meta_crest = ItemMeta {
+        slot_id: SLOT_SHIELD,
+        base_ar: 145,
+        base_es: 40,
+        base_ev: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    assert!(val_tsh.covers_item(&meta_t));
+    assert!(!val_tsh.covers_item(&meta_crest), "Tower Shield surface must NOT cover Crest Shield");
+
+    // Sample `2S 1,450 AR + T1 Life` Tawhoan Tower Shield (proj AR = (264+245)*(1+1.00+0.36)*1.20 = 1442)
+    let st_sample_basic = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 245, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 100, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 42, 0),
+    ]);
+    let (_, v_sample) = val_tsh
+        .eval_state_checked(&st_sample_basic, &meta_t)
+        .expect("2S 1,450 AR + T1 Life Tawhoan Tower Shield must evaluate live");
+    assert!(
+        (11.0..=20.0).contains(&v_sample),
+        "Sample 2S ~1,450 AR + T1 Life Tawhoan Tower Shield must price realistically (11..20d), got {v_sample:.2}d"
+    );
+
+    // Monotonicity checks: lower AR < sample < +PDR +MaxRes +Armour-to-Ele < +Eldra Bloodmark
+    let st_low_ar = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 3, 60, 120, 0),
+        pack_mod(0, FAM_PCT_AR, 3, 60, 65, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 42, 0),
+    ]);
+    let st_no_life = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 245, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 100, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 42, 0),
+    ]);
+    let st_chase_suffix = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 245, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 100, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_PHYS_PCT, 1, 77, 8, 0),
+        pack_mod(1, FAM_SPELL_DMG, 1, 81, 46, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 81, 90, 0), // +2% All Max Ele Res
+    ]);
+    let st_eldra = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 75, 245, 0),
+        pack_mod(0, FAM_PCT_AR, 1, 75, 100, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_PHYS_PCT, 1, 77, 8, 0),
+        pack_mod(1, FAM_SPELL_DMG, 1, 81, 46, 0),
+        pack_mod(1, FAM_ELDRA_S, 1, 65, 2, FLG_FRAC),
+    ]);
+
+    let (_, v_low_ar) = val_tsh.eval_state_checked(&st_low_ar, &meta_t).unwrap();
+    let (_, v_no_life) = val_tsh.eval_state_checked(&st_no_life, &meta_t).unwrap();
+    let (_, v_chase) = val_tsh.eval_state_checked(&st_chase_suffix, &meta_t).unwrap();
+    let (_, v_eldra) = val_tsh.eval_state_checked(&st_eldra, &meta_t).unwrap();
+    assert!(
+        v_sample > v_low_ar,
+        "Higher AR ({v_sample:.2}d) must beat lower AR ({v_low_ar:.2}d)"
+    );
+    assert!(
+        v_sample > v_no_life,
+        "T1 Life ({v_sample:.2}d) must beat 0 Life ({v_no_life:.2}d)"
+    );
+    assert!(
+        v_chase > v_sample,
+        "PDR + Armour-to-Ele + Max Res ({v_chase:.2}d) must beat basic res ({v_sample:.2}d)"
+    );
+    assert!(
+        v_eldra > v_chase,
+        "Eldra Bloodmark Tower Shield ({v_eldra:.2}d) must beat non-Eldra ({v_chase:.2}d)"
+    );
+
+    // Strata summaries & matching_comps work cleanly
+    let summaries = val_tsh.strata_summaries();
+    assert!(summaries.iter().any(|s| s.label == "2S Tower Shield"));
+    assert!(summaries.iter().any(|s| s.label == "2S Tower Shield · Eldra"));
+    assert!(!val_tsh.matching_comps(&st_sample_basic, &meta_t, 5).is_empty());
+
+    // 4. Crest Shield valuation: covers_item isolation + monotonic AR/ES & Eldra valuation
+    let mut csh_comps = Vec::new();
+    for (i, &(comb, life, res, price)) in [
+        (750.0, 100.0, 35.0, 2.5),
+        (950.0, 140.0, 50.0, 5.0),
+        (1150.0, 165.0, 60.0, 9.0),
+        (1350.0, 180.0, 80.0, 15.0),
+        (1500.0, 190.0, 110.0, 22.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        csh_comps.push(SurfaceListing {
+            id: format!("c2_{i}"),
+            name: format!("Crest {i}"),
+            base_type: "Blacksteel Crest Shield".into(),
+            ilvl: 82,
+            sockets: 2,
+            listed_es: comb,
+            proj_es: comb,
+            max_life: life,
+            ele_res: res,
+            eff_res_score: compute_shield_suffix_score(life, res, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, false),
+            price_div: price,
+            source_query: "csh_2s_es100".into(),
+            ..Default::default()
+        });
+    }
+    let val_csh = LiveSurfaceValuator::from_listings("Crest Shield", csh_comps);
+    assert!(val_csh.covers_item(&meta_crest));
+    assert!(!val_csh.covers_item(&meta_t), "Crest Shield surface must NOT cover Tower Shield");
+
+    let st_crest_mid = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_AR_ES, 2, 65, 75, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 2, 65, 140, 0),
+        pack_mod(1, FAM_ALL_RES, 1, 80, 54, 0),
+    ]);
+    let st_crest_hi = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 1, 65, 138, 0),
+        pack_mod(0, FAM_PCT_AR_ES, 1, 75, 104, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 188, 0),
+        pack_mod(1, FAM_ALL_RES, 1, 80, 54, 0),
+        pack_mod(1, FAM_ES_RECHARGE, 1, 81, 26, 0),
+        pack_mod(1, FAM_BOW_PROJ_DMG, 1, 65, 25, 0),
+    ]);
+    let (_, v_c_mid) = val_csh.eval_state_checked(&st_crest_mid, &meta_crest).unwrap();
+    let (_, v_c_hi) = val_csh.eval_state_checked(&st_crest_hi, &meta_crest).unwrap();
+    assert!(
+        v_c_hi > v_c_mid + 5.0,
+        "High AR+ES + Life + All Res Crest Shield ({v_c_hi:.2}d) must strongly outvalue mid Crest Shield ({v_c_mid:.2}d)"
     );
 }
 

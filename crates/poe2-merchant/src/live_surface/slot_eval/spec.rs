@@ -1,5 +1,5 @@
 //! Exhaustive [`SurfaceSlot`] enum and central [`SurfaceSlotSpec`] parameter table covering all
-//! 23 supported Live Trade2 Slot Surface profiles with ZERO silent `_ =>` wildcard fallbacks.
+//! 25 supported Live Trade2 Slot Surface profiles with ZERO silent `_ =>` wildcard fallbacks.
 
 #![forbid(unsafe_code)]
 
@@ -7,10 +7,10 @@ use crate::live_surface::types::SLOT_TWO_HAND_SWORD;
 use poe2_craft_solver::state::{
     SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS, SLOT_BOW, SLOT_CROSSBOW, SLOT_FOCUS,
     SLOT_GLOVES, SLOT_HELMET, SLOT_JEWEL, SLOT_QUARTERSTAFF, SLOT_QUIVER, SLOT_RING, SLOT_SCEPTRE,
-    SLOT_WAND,
+    SLOT_SHIELD, SLOT_WAND,
 };
 
-/// Exhaustive enumeration of all 23 supported Live Trade2 Slot Surface profiles.
+/// Exhaustive enumeration of all 25 supported Live Trade2 Slot Surface profiles.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub(crate) enum SurfaceSlot {
     BootsInt,
@@ -22,6 +22,8 @@ pub(crate) enum SurfaceSlot {
     GlovesDexInt,
     HelmetInt,
     Focus,
+    TowerShield,
+    CrestShield,
     BodyArmourInt,
     Amulet,
     TwoHandSword,
@@ -38,9 +40,9 @@ pub(crate) enum SurfaceSlot {
     EmeraldJewel,
 }
 
-/// All 23 supported [`SurfaceSlot`] variants in canonical order.
+/// All 25 supported [`SurfaceSlot`] variants in canonical order.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const ALL_SURFACE_SLOTS: [SurfaceSlot; 23] = [
+pub(crate) const ALL_SURFACE_SLOTS: [SurfaceSlot; 25] = [
     SurfaceSlot::BootsInt,
     SurfaceSlot::BootsDexInt,
     SurfaceSlot::GlovesInt,
@@ -50,6 +52,8 @@ pub(crate) const ALL_SURFACE_SLOTS: [SurfaceSlot; 23] = [
     SurfaceSlot::GlovesDexInt,
     SurfaceSlot::HelmetInt,
     SurfaceSlot::Focus,
+    SurfaceSlot::TowerShield,
+    SurfaceSlot::CrestShield,
     SurfaceSlot::BodyArmourInt,
     SurfaceSlot::Amulet,
     SurfaceSlot::TwoHandSword,
@@ -133,6 +137,12 @@ impl SurfaceSlot {
             if k.eq_ignore_ascii_case("Focus") {
                 return Some(Self::Focus);
             }
+            if k.eq_ignore_ascii_case("Tower Shield") || k.eq_ignore_ascii_case("tower_shield") {
+                return Some(Self::TowerShield);
+            }
+            if k.eq_ignore_ascii_case("Crest Shield") || k.eq_ignore_ascii_case("crest_shield") {
+                return Some(Self::CrestShield);
+            }
             if k.eq_ignore_ascii_case("Body Armour (INT)")
                 || k.eq_ignore_ascii_case("Body Armour")
                 || k.eq_ignore_ascii_case("Body")
@@ -188,6 +198,7 @@ impl SurfaceSlot {
             SLOT_GLOVES => Some(Self::GlovesInt),
             SLOT_HELMET => Some(Self::HelmetInt),
             SLOT_FOCUS => Some(Self::Focus),
+            SLOT_SHIELD => Some(Self::TowerShield),
             SLOT_BODY => Some(Self::BodyArmourInt),
             SLOT_AMULET => Some(Self::Amulet),
             SLOT_TWO_HAND_SWORD => Some(Self::TwoHandSword),
@@ -217,6 +228,7 @@ impl SurfaceSlot {
             | Self::GlovesDexInt => SLOT_GLOVES,
             Self::HelmetInt => SLOT_HELMET,
             Self::Focus => SLOT_FOCUS,
+            Self::TowerShield | Self::CrestShield => SLOT_SHIELD,
             Self::BodyArmourInt => SLOT_BODY,
             Self::Amulet => SLOT_AMULET,
             Self::TwoHandSword => SLOT_TWO_HAND_SWORD,
@@ -246,6 +258,8 @@ impl SurfaceSlot {
             Self::GlovesDexInt => "Gloves (DEX/INT)",
             Self::HelmetInt => "Helmet (INT)",
             Self::Focus => "Focus",
+            Self::TowerShield => "Tower Shield",
+            Self::CrestShield => "Crest Shield",
             Self::BodyArmourInt => "Body Armour (INT)",
             Self::Amulet => "Amulet",
             Self::TwoHandSword => "Two-Hand Sword",
@@ -359,6 +373,30 @@ impl SurfaceSlot {
                 secondary_bw: 18.0,
                 res_w_scale: 1.45,
                 band_ratios: (0.09, 26.0, 0.18, 52.0),
+                res_slope_enabled: true,
+                uses_multi_feature: true,
+            },
+            Self::TowerShield => SurfaceSlotSpec {
+                fair_quantile: 0.42,
+                floor_anchor: 400.0,
+                ood_floor_ratio: 0.65,
+                es_slope_bounds: (0.0004, 0.0040, 0.0014, 120.0),
+                primary_bw: 140.0,
+                secondary_bw: 38.0,
+                res_w_scale: 0.95,
+                band_ratios: (0.14, 140.0, 0.28, 280.0),
+                res_slope_enabled: true,
+                uses_multi_feature: true,
+            },
+            Self::CrestShield => SurfaceSlotSpec {
+                fair_quantile: 0.42,
+                floor_anchor: 350.0,
+                ood_floor_ratio: 0.65,
+                es_slope_bounds: (0.0005, 0.0045, 0.0016, 100.0),
+                primary_bw: 120.0,
+                secondary_bw: 38.0,
+                res_w_scale: 0.95,
+                band_ratios: (0.14, 120.0, 0.28, 240.0),
                 res_slope_enabled: true,
                 uses_multi_feature: true,
             },
@@ -514,6 +552,8 @@ impl SurfaceSlot {
     pub(crate) const fn debug_comp_bw(self) -> (f64, f64, f64) {
         match self {
             Self::Focus => (26.0, 24.0, 0.90),
+            Self::TowerShield => (140.0, 38.0, 0.85),
+            Self::CrestShield => (120.0, 38.0, 0.85),
             Self::HelmetInt => (28.0, 30.0, 0.65),
             Self::BodyArmourInt => (32.0, 32.0, 0.65),
             Self::Amulet => (10.0, 34.0, 0.60),

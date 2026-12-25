@@ -14,8 +14,8 @@ use crate::live_surface::compute_clean_base_floors_by_base;
 use crate::live_surface::parse::{
     compute_amulet_suffix_score_for_skills, compute_body_suffix_score_with_eldra,
     compute_boots_suffix_score, compute_crossbow_suffix_score, compute_focus_suffix_score_detailed,
-    compute_gloves_suffix_score, compute_helmet_suffix_score, compute_str_gloves_suffix_score,
-    compute_two_hand_sword_suffix_score,
+    compute_gloves_suffix_score, compute_helmet_suffix_score, compute_shield_suffix_score,
+    compute_str_gloves_suffix_score, compute_two_hand_sword_suffix_score,
 };
 use crate::live_surface::types::{
     LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing, listing_age_weight,
@@ -71,6 +71,17 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
             l.int_attr,
             l.rarity,
             l.es_recharge,
+        ),
+        SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => compute_shield_suffix_score(
+            l.max_life,
+            l.ele_res,
+            l.chaos_res,
+            l.int_attr,
+            l.es_recharge,
+            l.armour_to_ele,
+            l.shield_pdr,
+            l.shield_block,
+            l.has_eldra_shield,
         ),
         SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => compute_boots_suffix_score(
             l.ele_res,
@@ -440,6 +451,42 @@ impl LiveSurfaceValuator {
                             minion_skills: l.minion_skills.min(2),
                             spell_skills: l.spell_skills.min(2),
                             has_eldra: l.has_eldra_focus || l.has_eldra_totem,
+                            ..Default::default()
+                        };
+                        strata.entry(key).or_default().push(CompactPoint {
+                            proj_es: l.proj_es,
+                            eff_res,
+                            price_div: l.price_div,
+                            age_weight: age_w,
+                            crafted: l.crafted,
+                            fractured: l.fractured,
+                            listing_idx: idx,
+                        });
+                    }
+                }
+                SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                    let min_def = if slot == SurfaceSlot::TowerShield {
+                        300.0
+                    } else {
+                        250.0
+                    };
+                    let base_cap = if slot == SurfaceSlot::TowerShield {
+                        600.0
+                    } else {
+                        550.0
+                    };
+                    if !l.fractured
+                        && !l.crafted
+                        && l.ilvl >= 80
+                        && l.sockets >= 2
+                        && (l.source_query.contains("base") || l.proj_es < base_cap)
+                    {
+                        base_prices.push((l.price_div, age_w));
+                    }
+                    if l.proj_es >= min_def || l.has_eldra_shield {
+                        let key = StratumKey {
+                            sockets: l.sockets.clamp(1, 2),
+                            has_eldra: l.has_eldra_shield,
                             ..Default::default()
                         };
                         strata.entry(key).or_default().push(CompactPoint {

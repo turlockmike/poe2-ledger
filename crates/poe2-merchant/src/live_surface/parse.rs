@@ -135,6 +135,9 @@ fn classify_parsed_slot_kind(
     if source_query.starts_with("f_") {
         return ParsedSlotKind::Focus;
     }
+    if source_query.starts_with("tsh_") || source_query.starts_with("csh_") {
+        return ParsedSlotKind::Shield;
+    }
     if source_query.starts_with("a_") {
         return ParsedSlotKind::Amulet;
     }
@@ -486,10 +489,14 @@ pub fn parse_trade2_surface_entry(
         source_query.starts_with("g1_hyb_") || source_query.starts_with("g2_hyb_");
     let is_str_gloves_query = source_query.starts_with("gstr_");
     let is_str_dex_gloves_query = source_query.starts_with("gstrdex_");
+    let is_tower_shield_query = source_query.starts_with("tsh_");
+    let is_crest_shield_query = source_query.starts_with("csh_");
     let is_pure_es_query = !is_hybrid_boots_query
         && !is_hybrid_gloves_query
         && !is_str_gloves_query
         && !is_str_dex_gloves_query
+        && !is_tower_shield_query
+        && !is_crest_shield_query
         && (source_query.starts_with("s1_")
             || source_query.starts_with("s2_")
             || source_query.starts_with("g1_")
@@ -507,6 +514,12 @@ pub fn parse_trade2_surface_entry(
         return None;
     }
     if is_str_dex_gloves_query && (listed_es > 0.0 || listed_ar <= 0.0 || listed_ev <= 0.0) {
+        return None;
+    }
+    if is_tower_shield_query && (listed_ev > 0.0 || listed_es > 0.0 || listed_ar <= 0.0) {
+        return None;
+    }
+    if is_crest_shield_query && (listed_ev > 0.0 || listed_ar <= 0.0 || listed_es <= 0.0) {
         return None;
     }
 
@@ -533,6 +546,19 @@ pub fn parse_trade2_surface_entry(
     let is_helmet = slot_kind == ParsedSlotKind::Helmet;
     let is_body = slot_kind == ParsedSlotKind::Body;
     let is_shield = slot_kind == ParsedSlotKind::Shield;
+    let is_tower_shield = is_shield
+        && (is_tower_shield_query
+            || base_spec.is_some_and(|s| s.ar > 0.0 && s.es == 0.0 && s.ev == 0.0)
+            || (base_spec.is_none_or(|s| s.ar == 0.0 && s.es == 0.0 && s.ev == 0.0)
+                && (bt_low.contains("tower shield")
+                    || (listed_ar > 0.0 && listed_es == 0.0 && listed_ev == 0.0))));
+    let is_crest_shield = is_shield
+        && !is_tower_shield
+        && (is_crest_shield_query
+            || base_spec.is_some_and(|s| s.ar > 0.0 && s.es > 0.0 && s.ev == 0.0)
+            || (base_spec.is_none_or(|s| s.ar == 0.0 && s.es == 0.0 && s.ev == 0.0)
+                && (bt_low.contains("crest")
+                    || (listed_ar > 0.0 && listed_es > 0.0 && listed_ev == 0.0))));
     let is_amulet = slot_kind == ParsedSlotKind::Amulet;
     let is_crossbow = slot_kind == ParsedSlotKind::Crossbow;
     let is_bow = slot_kind == ParsedSlotKind::Bow;
@@ -588,6 +614,10 @@ pub fn parse_trade2_surface_entry(
     let mut has_eldra_cull = false;
     let mut has_eldra_focus = false;
     let mut has_eldra_totem = false;
+    let mut has_eldra_shield = false;
+    let mut shield_pdr = 0.0f64;
+    let mut shield_block = 0.0f64;
+    let mut armour_to_ele = 0.0f64;
     let mut has_sevira = false;
     let mut has_max_quality_20 = false;
     let mut rithva_reseff = 0.0f64;
@@ -640,11 +670,19 @@ pub fn parse_trade2_surface_entry(
         };
         affix_count = affix_count.saturating_add(arr.len().min(6) as u8).min(6);
         for mv in arr {
+            let mut line_is_frac = field == "fracturedMods";
+            let mut line_is_desec = field == "desecratedMods";
             if let Some(dom) = mv.get("domain").and_then(|d| d.as_str()) {
                 match dom {
-                    "fractured" => fractured = true,
+                    "fractured" => {
+                        fractured = true;
+                        line_is_frac = true;
+                    }
                     "crafted" => crafted = true,
-                    "desecrated" => desecrated = true,
+                    "desecrated" => {
+                        desecrated = true;
+                        line_is_desec = true;
+                    }
                     _ => {}
                 }
             }
@@ -655,6 +693,7 @@ pub fn parse_trade2_surface_entry(
                 .unwrap_or(false)
             {
                 fractured = true;
+                line_is_frac = true;
             }
             let Some(raw) = mv
                 .as_str()
@@ -710,19 +749,58 @@ pub fn parse_trade2_surface_entry(
                     if is_focus {
                         has_eldra_focus = true;
                     }
+                    if is_shield {
+                        has_eldra_shield = true;
+                    }
                     continue;
                 }
-                if is_focus && low.contains("reduced critical damage bonus") {
-                    has_eldra_focus = true;
+                if (is_focus || is_shield) && low.contains("reduced critical damage bonus") {
+                    if is_focus {
+                        has_eldra_focus = true;
+                    }
+                    if is_shield {
+                        has_eldra_shield = true;
+                    }
                     continue;
                 }
-                if is_focus
+                if (is_focus || is_shield)
                     && low.contains("maximum number of summoned totems")
                     && !low.contains("which cast")
                     && !low.contains("which use")
                 {
-                    has_eldra_focus = true;
+                    if is_focus {
+                        has_eldra_focus = true;
+                    }
+                    if is_shield {
+                        has_eldra_shield = true;
+                    }
                     has_eldra_totem = true;
+                    continue;
+                }
+                if is_shield && low.contains("maximum block chance") {
+                    if line_is_desec && !line_is_frac && v <= 2.0 {
+                        shield_block += v * 10.0;
+                    } else {
+                        has_eldra_shield = true;
+                    }
+                    continue;
+                }
+                if is_shield
+                    && low.contains("additional physical damage reduction")
+                    && !low.contains("minion")
+                {
+                    shield_pdr += v;
+                    continue;
+                }
+                if is_shield
+                    && (low.contains("of armour also applies to elemental damage")
+                        || low.contains("of armour also applies to chaos damage"))
+                {
+                    armour_to_ele += v;
+                    continue;
+                }
+                if is_shield && low.contains("increased block") {
+                    shield_block += v;
                     continue;
                 }
                 if is_belt
@@ -817,7 +895,7 @@ pub fn parse_trade2_surface_entry(
                         continue;
                     }
                 }
-                if (is_str_gloves || is_str_dex_gloves)
+                if (is_str_gloves || is_str_dex_gloves || is_tower_shield || is_crest_shield)
                     && !low.contains("armour break")
                     && !low.contains("applies to")
                     && !low.contains("from equipped")
@@ -828,6 +906,11 @@ pub fn parse_trade2_surface_entry(
                     }
                     if low.contains("to evasion rating") && !low.contains("increased") {
                         flat_ev += v.round() as i32;
+                        continue;
+                    }
+                    if low.contains("increased armour") && low.contains("energy shield") {
+                        inc_ar += v.round() as i32;
+                        inc_es += v.round() as i32;
                         continue;
                     }
                     if low.contains("increased armour") && low.contains("evasion") {
@@ -1178,7 +1261,17 @@ pub fn parse_trade2_surface_entry(
                     && !low.contains("enemies")
                     && !low.contains("penetrates")
                 {
-                    if low.contains("to all elemental resistances") {
+                    if low.contains("to all maximum resistances") {
+                        ele_res += 60.0 * v;
+                    } else if low.contains("to all maximum elemental resistances") {
+                        ele_res += 45.0 * v;
+                    } else if low.contains("to maximum fire resistance")
+                        || low.contains("to maximum cold resistance")
+                        || low.contains("to maximum lightning resistance")
+                        || low.contains("to maximum chaos resistance")
+                    {
+                        ele_res += 15.0 * v;
+                    } else if low.contains("to all elemental resistances") {
                         ele_res += 3.0 * v;
                     } else if low.contains("to fire and cold resistances")
                         || low.contains("to fire and lightning resistances")
@@ -1506,7 +1599,7 @@ pub fn parse_trade2_surface_entry(
             listed_v * q_fallback_scale
         };
         (listed_v.round(), proj_v.round())
-    } else if is_str_gloves {
+    } else if is_str_gloves || is_tower_shield {
         let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
         let proj_ar = if let Some(spec) = base_spec.filter(|s| s.ar > 0.0) {
             let base_ar = spec.ar.round() as i32;
@@ -1527,6 +1620,39 @@ pub fn parse_trade2_surface_entry(
             0.0
         };
         (listed_ar.round(), proj_ar)
+    } else if is_crest_shield {
+        let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
+        let es_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_es);
+        let proj_ar_es = if let Some(spec) = base_spec.filter(|s| s.ar > 0.0 && s.es > 0.0) {
+            let base_ar = spec.ar.round() as i32;
+            let base_es = spec.es.round() as i32;
+            let p_ar = ((base_ar + flat_ar) as f64)
+                * (1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01)
+                * q_mult;
+            let p_es = ((base_es + flat_es) as f64)
+                * (1.0 + ((inc_es + es_rune_inc) as f64) * 0.01)
+                * q_mult;
+            (p_ar + 3.0 * p_es).round()
+        } else if listed_ar > 0.0 || listed_es > 0.0 {
+            let d_ar = 1.0 + ((inc_ar + obs_rune_ar) as f64) * 0.01;
+            let n_ar = 1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01;
+            let d_es = 1.0 + ((inc_es + obs_rune_es) as f64) * 0.01;
+            let n_es = 1.0 + ((inc_es + es_rune_inc) as f64) * 0.01;
+            let p_ar = if d_ar > 0.1 {
+                listed_ar * n_ar / d_ar
+            } else {
+                listed_ar
+            };
+            let p_es = if d_es > 0.1 {
+                listed_es * n_es / d_es
+            } else {
+                listed_es
+            };
+            ((p_ar + 3.0 * p_es) * q_fallback_scale).round()
+        } else {
+            0.0
+        };
+        ((listed_ar + 3.0 * listed_es).round(), proj_ar_es)
     } else if is_str_dex_gloves {
         let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
         let ev_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ev);
@@ -1741,6 +1867,18 @@ pub fn parse_trade2_surface_entry(
             crit_score,
             more_spell_dmg,
         )
+    } else if is_shield {
+        compute_shield_suffix_score(
+            max_life,
+            ele_res,
+            chaos_res,
+            int_attr,
+            es_recharge,
+            armour_to_ele,
+            shield_pdr,
+            shield_block,
+            has_eldra_shield,
+        )
     } else if is_helmet {
         compute_helmet_suffix_score(ele_res, chaos_res, int_attr, rarity, es_recharge)
     } else if is_body {
@@ -1879,6 +2017,10 @@ pub fn parse_trade2_surface_entry(
         ally_dmg,
         ally_speed,
         ally_crit,
+        shield_pdr,
+        shield_block,
+        armour_to_ele,
+        has_eldra_shield,
     })
 }
 
@@ -2019,6 +2161,30 @@ pub(crate) fn compute_helmet_suffix_score(
     es_recharge: f64,
 ) -> f64 {
     ele_res + 1.80 * chaos_res + 0.95 * int_attr + 1.60 * rarity + 1.20 * es_recharge
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_shield_suffix_score(
+    max_life: f64,
+    ele_res: f64,
+    chaos_res: f64,
+    int_attr: f64,
+    es_recharge: f64,
+    armour_to_ele: f64,
+    shield_pdr: f64,
+    shield_block: f64,
+    has_eldra_shield: bool,
+) -> f64 {
+    0.35 * max_life
+        + ele_res
+        + 1.85 * chaos_res
+        + 0.70 * int_attr
+        + 0.90 * es_recharge
+        + 1.25 * armour_to_ele
+        + 7.50 * shield_pdr
+        + 1.60 * shield_block
+        + if has_eldra_shield { 55.0 } else { 0.0 }
 }
 
 #[cfg(test)]

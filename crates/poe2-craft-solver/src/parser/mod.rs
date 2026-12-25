@@ -830,6 +830,16 @@ const GOOD_SUFFIX_PATTERNS: &[&str] = &[
     "melee splash",
     "increased rarity of items",
     "charm slot",
+    "additional physical damage reduction",
+    "of armour also applies to",
+    "to maximum block chance",
+    "increased cooldown recovery rate",
+    "to all maximum elemental resistances",
+    "to all maximum resistances",
+    "to maximum fire resistance",
+    "to maximum cold resistance",
+    "to maximum lightning resistance",
+    "to maximum chaos resistance",
 ];
 
 fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
@@ -845,6 +855,9 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
         }
         if (low.contains("to maximum energy shield")
             || low.contains("increased energy shield")
+            || low.contains("to armour")
+            || low.contains("increased armour")
+            || low.contains("increased block chance")
             || low.contains("to maximum life")
             || low.contains("increased physical damage")
             || low.contains("minions have")
@@ -852,6 +865,7 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
             || low.contains("increased minion damage")
             || low.contains("increased rarity of items"))
             && !low.contains("recharge")
+            && !low.contains("applies to")
         {
             return tier <= 3 || tier == 0;
         }
@@ -1017,11 +1031,24 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
     {
         return "suffix";
     }
+    if matches!(
+        slot_key,
+        "Focus" | "Tower Shield" | "Crest Shield" | "Targe" | "Buckler"
+    ) && low.contains("maximum number of summoned totems")
+        && !low.contains("which cast")
+        && !low.contains("which use")
+    {
+        return "suffix";
+    }
     if contains_any(
         low,
         &[
             "bloodmarked",
             "resistance",
+            "additional physical damage reduction",
+            "of armour also applies to",
+            "to maximum block chance",
+            "increased cooldown recovery rate",
             "to intelligence",
             "to strength",
             "to dexterity",

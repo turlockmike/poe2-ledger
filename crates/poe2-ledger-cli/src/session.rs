@@ -106,6 +106,8 @@ fn short_surface_label(slot_key: &str) -> &'static str {
         "Gloves (DEX/INT)" => "Gloves-DI",
         "Helmet (INT)" => "Helmet",
         "Focus" => "Focus",
+        "Tower Shield" => "Tower-Sh",
+        "Crest Shield" => "Crest-Sh",
         "Body Armour (INT)" => "Body",
         "Amulet" => "Amulet",
         "Two-Hand Sword" => "2H-Sword",
@@ -638,7 +640,7 @@ mod tests {
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
         assert_eq!(rep.surfaces.len(), SUPPORTED_SURFACE_SLOTS.len());
-        assert_eq!(rep.surfaces.len(), 21);
+        assert_eq!(rep.surfaces.len(), 23);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
@@ -657,6 +659,8 @@ mod tests {
         assert!(txt.contains("Crossbow 390m/2 [STALE]"));
         assert!(txt.contains("2H-Sword -- [STALE]"));
         assert!(txt.contains("Gloves-STR -- [STALE]"));
+        assert!(txt.contains("Tower-Sh -- [STALE]"));
+        assert!(txt.contains("Crest-Sh -- [STALE]"));
         assert!(!txt.contains("Slot "));
         assert!(txt.contains("Surfaces (1/6):"));
         assert!(txt.contains("Surfaces (6/6):"));
@@ -668,6 +672,8 @@ mod tests {
             );
         }
         assert_eq!(short_surface_label("Gloves (STR)"), "Gloves-STR");
+        assert_eq!(short_surface_label("Tower Shield"), "Tower-Sh");
+        assert_eq!(short_surface_label("Crest Shield"), "Crest-Sh");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

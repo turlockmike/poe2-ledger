@@ -191,6 +191,10 @@ pub(crate) struct ExtractedStateStats {
     #[allow(dead_code)]
     pub(crate) has_eldra_cull: bool,
     pub(crate) has_eldra_focus: bool,
+    pub(crate) shield_pdr: f64,
+    pub(crate) shield_block: f64,
+    pub(crate) armour_to_ele: f64,
+    pub(crate) has_eldra_shield: bool,
     pub(crate) open_affixes: u8,
     pub(crate) fractured: bool,
     pub(crate) crafted: bool,
@@ -751,6 +755,8 @@ impl LiveSurfaceValuator {
             SurfaceSlot::HelmetInt | SurfaceSlot::BodyArmourInt => {
                 meta.base_ar == 0 && meta.base_ev == 0
             }
+            SurfaceSlot::TowerShield => meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es == 0,
+            SurfaceSlot::CrestShield => meta.base_ar > 0 && meta.base_es > 0 && meta.base_ev == 0,
             SurfaceSlot::Focus
             | SurfaceSlot::Amulet
             | SurfaceSlot::TwoHandSword
@@ -816,6 +822,8 @@ impl LiveSurfaceValuator {
             | SurfaceSlot::GlovesDexInt
             | SurfaceSlot::HelmetInt
             | SurfaceSlot::Focus
+            | SurfaceSlot::TowerShield
+            | SurfaceSlot::CrestShield
             | SurfaceSlot::BodyArmourInt
             | SurfaceSlot::Amulet
             | SurfaceSlot::TwoHandSword
@@ -1077,6 +1085,16 @@ impl LiveSurfaceValuator {
                 let d = (query_es - mean_es).clamp(-80.0, 220.0);
                 (d, (slope.max(0.007) * d).exp().clamp(0.55, 4.50))
             }
+            SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                let d = (query_es - mean_es).clamp(-240.0, 260.0);
+                let inside_slice = query_es >= slice_min_es && query_es <= slice_max_es;
+                let eff_slope = if inside_slice && d < 0.0 {
+                    slope * 0.35
+                } else {
+                    slope
+                };
+                (d, (eff_slope * d).exp().clamp(0.50, 2.00))
+            }
             SurfaceSlot::BootsInt
             | SurfaceSlot::BootsDexInt
             | SurfaceSlot::GlovesInt
@@ -1116,6 +1134,11 @@ impl LiveSurfaceValuator {
                 let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0055)).min(0.0055);
                 let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
                 (r_slope * res_delta).exp().clamp(0.70, 1.25)
+            }
+            SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0065)).min(0.0085);
+                let res_delta = (eff_res - mean_res).clamp(-75.0, 95.0);
+                (r_slope * res_delta).exp().clamp(0.55, 1.95)
             }
             SurfaceSlot::Amulet => {
                 let r_slope = if query_es >= 25.0 {
@@ -1232,6 +1255,10 @@ impl LiveSurfaceValuator {
                     // use a gentle curve instead of pure-INT `powf(2.5)` crushing!
                     (proj_es / min_es_anchor).clamp(0.45, 1.0).powf(1.2)
                 }
+                SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                    // Life + Block + Max Res shields trade off raw AR/ES prefixes; keep decay gentle.
+                    (proj_es / min_es_anchor).clamp(0.35, 1.0).powf(1.5)
+                }
                 SurfaceSlot::BootsInt
                 | SurfaceSlot::HelmetInt
                 | SurfaceSlot::Focus
@@ -1281,6 +1308,9 @@ impl LiveSurfaceValuator {
             | SurfaceSlot::GlovesDexInt => self.eval_gloves_state_opt(s, meta),
             SurfaceSlot::HelmetInt => self.eval_helmet_state_opt(s, meta),
             SurfaceSlot::Focus => self.eval_focus_state_opt(s),
+            SurfaceSlot::TowerShield | SurfaceSlot::CrestShield => {
+                self.eval_shield_state_opt(s, meta)
+            }
             SurfaceSlot::BodyArmourInt => self.eval_body_state_opt(s, meta),
             SurfaceSlot::Amulet => self.eval_amulet_state_opt(s),
             SurfaceSlot::TwoHandSword => self.eval_two_hand_sword_state_opt(s, meta),
@@ -1349,7 +1379,9 @@ impl LeafValuator for LiveSurfaceValuator {
                 | SurfaceSlot::GlovesStrDex
                 | SurfaceSlot::GlovesStrInt
                 | SurfaceSlot::GlovesDexInt
-                | SurfaceSlot::HelmetInt,
+                | SurfaceSlot::HelmetInt
+                | SurfaceSlot::TowerShield
+                | SurfaceSlot::CrestShield,
             ) => {
                 if socks >= 2 && meta.ilvl >= 80 {
                     self.clean_base_floor_div
