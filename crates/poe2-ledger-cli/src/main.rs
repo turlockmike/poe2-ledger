@@ -8,6 +8,7 @@ mod brief;
 mod craft_sim;
 mod craft_solve;
 mod craft_stash;
+mod crafting_truth;
 mod featurize;
 mod filter_cmd;
 mod history;
@@ -17,13 +18,14 @@ mod merchant;
 mod regex_cmd;
 mod sales;
 mod session;
+mod skill_cmd;
 mod trades;
 mod train;
 mod unveil;
 
 use advise::{AdviseArgs, WarmSurfaceArgs, run_advise, run_warm_surface};
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use craft_sim::{
     FunnelArgs, MarkovArgs, OddsArgs, SweetspotArgs, run_funnel, run_markov, run_odds,
     run_sweetspot,
@@ -43,6 +45,7 @@ use merchant::{MerchantArgs, run_merchant};
 use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
 use session::{SessionArgs, run_session};
+use skill_cmd::render_skill_topic;
 use trades::{TradesArgs, run_trades};
 use train::{TrainArgs, run_train};
 use unveil::{UnveilArgs, run_unveil};
@@ -70,8 +73,11 @@ struct Cli {
     data_dir: PathBuf,
     #[arg(long)]
     state_dir: Option<PathBuf>,
+    /// Print built-in portable PoE2 1.0.1 LLM grounding manual (`overview`, `crafting-laws`, `traps`, `advise`, `filter`, `mcp`) and exit with zero disk/network I/O.
+    #[arg(long, value_name = "TOPIC", num_args = 0..=1, default_missing_value = "overview")]
+    skill: Option<String>,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -266,6 +272,12 @@ enum Cmd {
     Filter(FilterArgs),
     /// Run the native zero-dep JSON-RPC 2.0 MCP stdio server (or `--print-config` for Claude/Codex/Antigravity).
     Mcp(McpArgs),
+    /// Print built-in portable PoE2 1.0.1 LLM grounding manual (`overview`, `crafting-laws`, `traps`, `advise`, `filter`, `mcp`).
+    Skill {
+        /// Topic name (defaults to `overview`).
+        #[arg(default_value = "overview")]
+        topic: String,
+    },
     /// Test item filter rules offline against a PoE2 clipboard text file (or built-in sample).
     TestFilter {
         /// Optional path to a `Ctrl+C` item text file (defaults to built-in ES Magic Helm sample).
@@ -300,10 +312,25 @@ fn print_output(out: &str) {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(topic) = cli.skill {
+        let out = render_skill_topic(&topic)?;
+        print_output(&out);
+        return Ok(());
+    }
+    let Some(cmd) = cli.cmd else {
+        Cli::command().print_help()?;
+        println!();
+        std::process::exit(2);
+    };
+    if let Cmd::Skill { topic } = cmd {
+        let out = render_skill_topic(&topic)?;
+        print_output(&out);
+        return Ok(());
+    }
     let explicit_state_dir = cli.state_dir.clone();
     let state_dir = cli.state_dir.unwrap_or_else(default_state_dir);
 
-    match cli.cmd {
+    match cmd {
         Cmd::Prices {
             league,
             search,
@@ -802,6 +829,7 @@ fn main() -> Result<()> {
             };
             run_mcp(&args, &ctx)?;
         }
+        Cmd::Skill { .. } => unreachable!("handled before state_dir initialization"),
         Cmd::TestFilter { text_file, filters } => {
             let db = FilterDb::load(cli.data_dir.join("items").join("filter-db.json"))?;
             let cfg_path = filters.unwrap_or_else(|| state_dir.join("item-filters.json"));
@@ -904,7 +932,7 @@ mod tests {
         .expect("parse craft-solve");
 
         assert_eq!(cli.state_dir, Some(PathBuf::from("/tmp/state")));
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::CraftSolve {
                 file,
                 stdin,
@@ -930,7 +958,7 @@ mod tests {
     fn parse_solve_alias_maps_to_craft_solve() {
         let cli = Cli::try_parse_from(["pcb", "solve", "--clipboard", "--mdp"])
             .expect("parse pcb solve alias");
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::CraftSolve {
                 file,
                 stdin,
@@ -977,7 +1005,7 @@ mod tests {
             "--json",
         ])
         .expect("parse merchant");
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::Merchant {
                 refresh,
                 force,
@@ -1035,7 +1063,7 @@ mod tests {
         ])
         .expect("parse pcb odds");
 
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::Odds(args) => {
                 assert_eq!(args.slot, "Boots (INT)");
                 assert_eq!(args.target, vec!["MovementVelocity"]);
@@ -1074,7 +1102,7 @@ mod tests {
                 grade_str,
             ])
             .expect("parse grade variant");
-            match cli.cmd {
+            match cli.cmd.expect("subcommand") {
                 Cmd::Odds(a) => assert_eq!(a.grade, Some(expected_grade)),
                 other => panic!("unexpected command: {other:?}"),
             }
@@ -1098,7 +1126,7 @@ mod tests {
                 mech_str,
             ])
             .expect("parse mechanic variant");
-            match cli.cmd {
+            match cli.cmd.expect("subcommand") {
                 Cmd::Odds(a) => assert_eq!(a.mechanic, expected_mech),
                 other => panic!("unexpected command: {other:?}"),
             }
@@ -1123,7 +1151,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb sweetspot");
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::Sweetspot(args) => {
                 assert_eq!(args.slot, "Boots (INT)");
                 assert_eq!(args.target, vec!["MovementVelocity"]);
@@ -1148,7 +1176,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb markov");
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::Markov(args) => {
                 assert_eq!(args.file, PathBuf::from("chain.json"));
                 assert_eq!(args.stop_state.as_deref(), Some("MID"));
@@ -1162,7 +1190,7 @@ mod tests {
     fn parse_funnel_args_defaults_and_flags() {
         let defaults = Cli::try_parse_from(["pcb", "funnel", "--file", "recipe.json"])
             .expect("parse pcb funnel defaults");
-        match defaults.cmd {
+        match defaults.cmd.expect("subcommand") {
             Cmd::Funnel(args) => {
                 assert_eq!(args.file, PathBuf::from("recipe.json"));
                 assert_eq!(args.trials, 10_000);
@@ -1189,7 +1217,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb funnel custom");
-        match custom.cmd {
+        match custom.cmd.expect("subcommand") {
             Cmd::Funnel(args) => {
                 assert_eq!(args.file, PathBuf::from("recipe.json"));
                 assert_eq!(args.trials, 5_000);
@@ -1205,7 +1233,7 @@ mod tests {
     #[test]
     fn parse_history_args_defaults_and_flags() {
         let defaults = Cli::try_parse_from(["pcb", "history"]).expect("parse pcb history defaults");
-        match defaults.cmd {
+        match defaults.cmd.expect("subcommand") {
             Cmd::History(args) => {
                 assert_eq!(args.limit, 20);
                 assert!(args.league.is_none());
@@ -1226,7 +1254,7 @@ mod tests {
             "--full",
         ])
         .expect("parse pcb history custom");
-        match custom.cmd {
+        match custom.cmd.expect("subcommand") {
             Cmd::History(args) => {
                 assert_eq!(args.limit, 5);
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
@@ -1240,7 +1268,7 @@ mod tests {
     #[test]
     fn parse_featurize_args_defaults_and_flags() {
         let defaults = Cli::try_parse_from(["pcb", "featurize"]).expect("parse pcb featurize");
-        match defaults.cmd {
+        match defaults.cmd.expect("subcommand") {
             Cmd::Featurize(args) => {
                 assert_eq!(args.mode, featurize::FeaturizeModeArg::Actual);
                 assert!(args.league.is_none());
@@ -1257,7 +1285,7 @@ mod tests {
             "conquerors_of_wraeclast",
         ])
         .expect("parse pcb featurize custom");
-        match custom.cmd {
+        match custom.cmd.expect("subcommand") {
             Cmd::Featurize(args) => {
                 assert_eq!(args.mode, featurize::FeaturizeModeArg::Projected);
                 assert_eq!(args.league.as_deref(), Some("conquerors_of_wraeclast"));
@@ -1287,7 +1315,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb craft-stash");
-        match cli.cmd {
+        match cli.cmd.expect("subcommand") {
             Cmd::CraftStash(args) => {
                 assert!(args.refresh);
                 assert_eq!(args.account.as_deref(), Some("TestExile#1234"));
@@ -1305,7 +1333,7 @@ mod tests {
     #[test]
     fn parse_market_args_defaults_and_flags() {
         let defaults = Cli::try_parse_from(["pcb", "market"]).expect("parse pcb market defaults");
-        match defaults.cmd {
+        match defaults.cmd.expect("subcommand") {
             Cmd::Market(args) => {
                 assert_eq!(args.category, "currency");
                 assert!(args.search.is_none());
@@ -1335,7 +1363,7 @@ mod tests {
             "Conquerors of Wraeclast",
         ])
         .expect("parse pcb market flags");
-        match custom.cmd {
+        match custom.cmd.expect("subcommand") {
             Cmd::Market(args) => {
                 assert_eq!(args.category, "breach");
                 assert_eq!(args.search.as_deref(), Some("reaver"));
@@ -1360,7 +1388,7 @@ mod tests {
             "eval_trees_1_0.bin",
         ])
         .expect("parse pcb train minimal");
-        match minimal.cmd {
+        match minimal.cmd.expect("subcommand") {
             Cmd::Train(args) => {
                 assert_eq!(args.input, PathBuf::from("rows.jsonl"));
                 assert_eq!(args.output, PathBuf::from("eval_trees_1_0.bin"));
@@ -1387,7 +1415,7 @@ mod tests {
             "poe2db_1_0.json",
         ])
         .expect("parse pcb train full");
-        match full.cmd {
+        match full.cmd.expect("subcommand") {
             Cmd::Train(args) => {
                 assert_eq!(args.input, PathBuf::from("rows.jsonl"));
                 assert_eq!(args.output, PathBuf::from("out.bin"));
@@ -1403,7 +1431,7 @@ mod tests {
     #[test]
     fn parse_trades_args_defaults_and_flags() {
         let def = Cli::try_parse_from(["pcb", "trades"]).expect("parse pcb trades defaults");
-        match def.cmd {
+        match def.cmd.expect("subcommand") {
             Cmd::Trades(args) => {
                 assert_eq!(args.window, trades::TradeWindowArg::Days30);
                 assert_eq!(args.unit, trades::TradeUnitArg::Div);
@@ -1434,7 +1462,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb trades full");
-        match full.cmd {
+        match full.cmd.expect("subcommand") {
             Cmd::Trades(args) => {
                 assert_eq!(args.window, trades::TradeWindowArg::Days7);
                 assert_eq!(args.unit, trades::TradeUnitArg::Ex);
@@ -1451,7 +1479,7 @@ mod tests {
     #[test]
     fn parse_sales_and_login_flags() {
         let sales_def = Cli::try_parse_from(["pcb", "sales"]).expect("parse pcb sales defaults");
-        match sales_def.cmd {
+        match sales_def.cmd.expect("subcommand") {
             Cmd::Sales(args) => {
                 assert!(!args.refresh);
                 assert_eq!(args.limit, 25);
@@ -1473,7 +1501,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb sales full");
-        match sales_full.cmd {
+        match sales_full.cmd.expect("subcommand") {
             Cmd::Sales(args) => {
                 assert!(args.refresh);
                 assert_eq!(args.limit, 10);
@@ -1491,7 +1519,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb login");
-        match login.cmd {
+        match login.cmd.expect("subcommand") {
             Cmd::Login(args) => {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
@@ -1503,7 +1531,7 @@ mod tests {
     #[test]
     fn parse_session_defaults_and_flags() {
         let def = Cli::try_parse_from(["pcb", "session"]).expect("parse pcb session defaults");
-        match def.cmd {
+        match def.cmd.expect("subcommand") {
             Cmd::Session(args) => {
                 assert!(args.league.is_none());
                 assert!(!args.json);
@@ -1519,7 +1547,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb session full");
-        match full.cmd {
+        match full.cmd.expect("subcommand") {
             Cmd::Session(args) => {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
                 assert!(args.json);
@@ -1547,7 +1575,7 @@ mod tests {
             "--json",
         ])
         .expect("parse pcb regex");
-        match parsed.cmd {
+        match parsed.cmd.expect("subcommand") {
             Cmd::Regex(args) => {
                 assert_eq!(args.avoid, vec!["penetrate", "temporal"]);
                 assert_eq!(args.want, vec!["rarity"]);
@@ -1557,6 +1585,25 @@ mod tests {
                 assert!(args.round10);
                 assert!(args.json);
             }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_skill_flag_and_subcommand() {
+        let default_flag = Cli::try_parse_from(["pcb", "--skill"]).expect("parse pcb --skill");
+        assert_eq!(default_flag.skill.as_deref(), Some("overview"));
+        assert!(default_flag.cmd.is_none());
+
+        let topic_flag = Cli::try_parse_from(["pcb", "--skill", "crafting-laws"])
+            .expect("parse pcb --skill crafting-laws");
+        assert_eq!(topic_flag.skill.as_deref(), Some("crafting-laws"));
+        assert!(topic_flag.cmd.is_none());
+
+        let sub = Cli::try_parse_from(["pcb", "skill", "traps"]).expect("parse pcb skill traps");
+        assert!(sub.skill.is_none());
+        match sub.cmd.expect("subcommand") {
+            Cmd::Skill { topic } => assert_eq!(topic, "traps"),
             other => panic!("unexpected command: {other:?}"),
         }
     }

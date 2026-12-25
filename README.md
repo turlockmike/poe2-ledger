@@ -59,6 +59,25 @@ poe2-ledger-cli state
 poe2-ledger-cli runs
 ```
 
+## Zero-Hallucination LLM Grounding (`pcb mcp` + `pcb --skill`)
+
+`pcb.exe` ships with a built-in, zero-dependency **PoE2 1.0.1 (*Conquerors of Wraeclast*)** grounding layer so external AI assistants (Claude Code, Codex, Cursor, Gemini CLI, ChatGPT, Antigravity) stay locked to verified PoE2 crafting laws instead of falling back on Path of Exile 1 mechanics:
+
+```powershell
+# Portable zero-I/O grounding manuals straight from the binary
+pcb --skill                  # Overview + top PoE1->PoE2 traps + quickstart
+pcb --skill crafting-laws    # Full verified PoE2 1.0.1 crafting law sheet
+pcb --skill traps            # Complete PoE1/1.0.1 crafting trap & replacement table
+pcb --skill advise           # Craft solver & simulator CLI workflows
+pcb --skill filter           # 1.0.1 loot filter audit/heal/sync & 0-FP regex compiler
+pcb --skill mcp              # Native MCP stdio server, resources, prompts & claim guard
+
+# Native JSON-RPC 2.0 MCP stdio server (11 read-only tools, 2 resources, 2 prompts)
+pcb mcp --print-config       # Ready-to-paste mcpServers JSON for your AI client
+pcb mcp                      # Exposes pcb://crafting-laws, pcb://poe1-crafting-traps,
+                             # poe2_craft_plan, poe2_verify_craft, & pcb_check_crafting_claim
+```
+
 ## Workspace Architecture (8 Crates)
 
 | Crate | Role |

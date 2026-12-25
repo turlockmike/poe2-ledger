@@ -4,7 +4,8 @@
 //! - Strictly newline-delimited JSON-RPC 2.0 on stdin/stdout.
 //! - All diagnostics go to `stderr` ONLY (never corrupt stdout JSON-RPC frames).
 //! - Supports `initialize` (`"2025-06-18"` / `"2024-11-05"`), `notifications/initialized`,
-//!   `ping`, `tools/list`, and `tools/call`.
+//!   `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`,
+//!   `prompts/list`, and `prompts/get`.
 //! - Every tool declares `ToolAnnotations` (`readOnlyHint`, `idempotentHint`, etc.).
 //! - Structured `{ "error", "message", "tool", "next_tools" }` error envelopes.
 //! - 60 KB (`61440` bytes) JSON-preserving response budgeter so oversized tool outputs never
@@ -15,6 +16,9 @@ use crate::craft_sim::{
     GradeArg, MechanicArg, OddsArgs, SideArg, SweetspotArgs, run_odds, run_sweetspot,
 };
 use crate::craft_solve::{ItemInputSource, LegalMovesArgs, run_legal_moves};
+use crate::crafting_truth::{
+    check_crafting_claim, render_crafting_laws_markdown, render_traps_catalog_json,
+};
 use crate::merchant::{MerchantArgs, run_merchant};
 use crate::regex_cmd::{RegexArgs, RegexCatalogArg, run_regex};
 use crate::sales::{SalesArgs, run_sales};
@@ -281,7 +285,148 @@ pub fn tool_definitions() -> Vec<Value> {
             },
             "annotations": ro_local
         }),
+        json!({
+            "name": "pcb_check_crafting_claim",
+            "description": "Deterministically verify a free-text PoE2 crafting claim, recipe, or advice against verified PoE2 1.0.1 crafting rules (negation-aware; catches PoE1 crafting traps and 1.0.1 legality errors).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["claim"],
+                "properties": {
+                    "claim": { "type": "string", "description": "Free-text PoE2 crafting advice, step, or plan to verify." }
+                }
+            },
+            "annotations": ro_local
+        }),
     ]
+}
+
+/// Return the MCP `resources/list` specification.
+pub fn resource_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "uri": "pcb://crafting-laws",
+            "name": "PoE2 1.0.1 Crafting Laws",
+            "description": "Authoritative, solver-verified Path of Exile 2 1.0.1 (Conquerors of Wraeclast) crafting mechanics, currency ilvl gates, Forgemark/Bloodvial rules, Abyssal Desecration laws, and removed PoE1 mechanics.",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uri": "pcb://poe1-crafting-traps",
+            "name": "PoE2 1.0.1 Crafting Traps & Violations Catalog",
+            "description": "Structured JSON catalog of all PoE1-to-PoE2 crafting hallucinations, 1.0.1 legality traps, and exact verified replacements.",
+            "mimeType": "application/json"
+        }),
+    ]
+}
+
+/// Read an MCP resource by URI.
+pub fn read_resource(uri: &str) -> Result<Value, String> {
+    match uri {
+        "pcb://crafting-laws" => Ok(json!({
+            "contents": [{
+                "uri": "pcb://crafting-laws",
+                "mimeType": "text/markdown",
+                "text": render_crafting_laws_markdown()
+            }]
+        })),
+        "pcb://poe1-crafting-traps" => Ok(json!({
+            "contents": [{
+                "uri": "pcb://poe1-crafting-traps",
+                "mimeType": "application/json",
+                "text": render_traps_catalog_json()
+            }]
+        })),
+        other => Err(format!(
+            "Unknown resource URI `{other}`. Available URIs: pcb://crafting-laws, pcb://poe1-crafting-traps"
+        )),
+    }
+}
+
+/// Return the MCP `prompts/list` specification.
+pub fn prompt_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "poe2_craft_plan",
+            "description": "Zero-hallucination PoE2 1.0.1 crafting workflow: read pcb://crafting-laws, enumerate moves with pcb_legal_moves, solve EV with pcb_advise, and verify the final plan with pcb_check_crafting_claim.",
+            "arguments": [
+                {
+                    "name": "item_text",
+                    "description": "Optional raw PoE2 Ctrl+C / Ctrl+Alt+C item text to evaluate.",
+                    "required": false
+                }
+            ]
+        }),
+        json!({
+            "name": "poe2_verify_craft",
+            "description": "Audit a proposed PoE2 crafting plan or advice against pcb_check_crafting_claim and pcb://crafting-laws to eliminate PoE1 hallucinations and 1.0.1 legality traps.",
+            "arguments": [
+                {
+                    "name": "plan",
+                    "description": "Proposed crafting plan, step, or claim to audit.",
+                    "required": true
+                }
+            ]
+        }),
+    ]
+}
+
+/// Render an MCP prompt by name and arguments.
+pub fn get_prompt(name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "poe2_craft_plan" => {
+            let item_section = match arg_str(args, "item_text") {
+                Some(txt) => format!(
+                    "\n\nTarget item (`Ctrl+C` text):\n```\n{txt}\n```"
+                ),
+                None => "\n\nAsk the user for the raw PoE2 `Ctrl+C` / `Ctrl+Alt+C` item text (or base + ilvl + target mods) if not already provided.".to_string(),
+            };
+            let prompt_text = format!(
+                "Follow this zero-hallucination Path of Exile 2 (1.0.1 Conquerors of Wraeclast) crafting workflow:\n\
+                1. Read the `pcb://crafting-laws` resource first. NEVER fall back on Path of Exile 1 mechanics (no Crafting Bench, no Alteration/Scouring/Fusing/Chromatic, no Recombinator, no Metamods, no Prismatic Catalyst, no Omen of Homogenising).\n\
+                2. Call `pcb_legal_moves` on the item to confirm exact affixes, tags (`Crafted`, `Desecrated`, `Fractured`), legal moves, and blocked move reasons.\n\
+                3. Call `pcb_advise` (and `pcb_odds` / `pcb_sweetspot` for base ilvl or probability math) to rank positive-EV lines and check `warnings`.\n\
+                4. Before answering, pass your proposed step-by-step crafting plan to `pcb_check_crafting_claim` and confirm `\"clean\": true`.\n\
+                5. Present the verified step-by-step plan with exact currency costs, EV, and legality checks.{item_section}"
+            );
+            Ok(json!({
+                "description": "Zero-hallucination PoE2 1.0.1 crafting plan workflow",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": prompt_text
+                    }
+                }]
+            }))
+        }
+        "poe2_verify_craft" => {
+            let Some(plan) = arg_str(args, "plan") else {
+                return Err(
+                    "Invalid params: `poe2_verify_craft` requires non-empty string argument `plan`."
+                        .to_string(),
+                );
+            };
+            let prompt_text = format!(
+                "Audit the following Path of Exile 2 (1.0.1 Conquerors of Wraeclast) crafting plan for PoE1 hallucinations and 1.0.1 legality errors:\n\
+                1. Call `pcb_check_crafting_claim` with the plan text below.\n\
+                2. Cross-check every step against the `pcb://crafting-laws` resource (and `pcb_legal_moves` if an item is provided).\n\
+                3. Report whether the plan is LEGAL or ILLEGAL, list every detected violation with its exact PoE2 1.0.1 correction, and provide a repaired legal alternative if needed.\n\n\
+                Proposed plan:\n```\n{plan}\n```"
+            );
+            Ok(json!({
+                "description": "Audit a PoE2 1.0.1 crafting plan against crafting laws and claim verifier",
+                "messages": [{
+                    "role": "user",
+                    "content": {
+                        "type": "text",
+                        "text": prompt_text
+                    }
+                }]
+            }))
+        }
+        other => Err(format!(
+            "Unknown prompt `{other}`. Available prompts: poe2_craft_plan, poe2_verify_craft"
+        )),
+    }
 }
 
 /// Budget a JSON value so its compact serialized representation NEVER exceeds `budget_bytes`
@@ -889,6 +1034,22 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
             let val = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
             structured_tool_ok(val)
         }
+        "pcb_check_crafting_claim" => {
+            let Some(claim) = arg_str(args, "claim")
+                .or_else(|| arg_str(args, "text"))
+                .or_else(|| arg_str(args, "plan"))
+            else {
+                return structured_tool_error(
+                    "invalid_arguments",
+                    "Missing required `claim` string to verify against PoE2 1.0.1 crafting laws.",
+                    name,
+                    &["pcb_legal_moves", "pcb_advise"],
+                );
+            };
+            let report = check_crafting_claim(&claim);
+            let val = serde_json::to_value(&report).unwrap_or_else(|_| json!({}));
+            structured_tool_ok(val)
+        }
         unknown => structured_tool_error(
             "unknown_tool",
             format!("Unknown tool `{unknown}`."),
@@ -896,6 +1057,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
             &[
                 "pcb_advise",
                 "pcb_legal_moves",
+                "pcb_check_crafting_claim",
                 "pcb_price_item",
                 "pcb_regex",
                 "pcb_sales",
@@ -978,12 +1140,15 @@ pub fn handle_jsonrpc_line(line: &str, ctx: &McpContext) -> Option<Value> {
                 "result": {
                     "protocolVersion": negotiated,
                     "capabilities": {
-                        "tools": { "listChanged": false }
+                        "tools": {},
+                        "resources": { "subscribe": false, "listChanged": false },
+                        "prompts": { "listChanged": false }
                     },
                     "serverInfo": {
                         "name": "poe2-crafting-bench",
                         "version": env!("CARGO_PKG_VERSION")
-                    }
+                    },
+                    "instructions": "You are connected to PoE2 Crafting Bench for Path of Exile 2 1.0.1 (Conquerors of Wraeclast). Read the `pcb://crafting-laws` resource BEFORE proposing any PoE2 craft. ALWAYS verify legal moves with `pcb_legal_moves` / `pcb_advise` and validate any free-text crafting plan with `pcb_check_crafting_claim` — NEVER fall back on PoE1 crafting habits (no Crafting Bench, no Alteration/Scouring/Fusing/Chromatic, no Recombinator, no Metamods, no Prismatic Catalyst, no Omen of Homogenising)."
                 }
             }))
         }
@@ -1017,6 +1182,75 @@ pub fn handle_jsonrpc_line(line: &str, ctx: &McpContext) -> Option<Value> {
                 "id": id,
                 "result": result
             }))
+        }
+        "resources/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "resources": resource_definitions()
+            }
+        })),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(|v| v.as_str()) else {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": "Invalid params: `resources/read` requires string `uri`"
+                    }
+                }));
+            };
+            match read_resource(uri) {
+                Ok(result) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result
+                })),
+                Err(message) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": message
+                    }
+                })),
+            }
+        }
+        "prompts/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "prompts": prompt_definitions()
+            }
+        })),
+        "prompts/get" => {
+            let Some(prompt_name) = params.get("name").and_then(|v| v.as_str()) else {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": "Invalid params: `prompts/get` requires string `name`"
+                    }
+                }));
+            };
+            let prompt_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match get_prompt(prompt_name, &prompt_args) {
+                Ok(result) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result
+                })),
+                Err(message) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32602,
+                        "message": message
+                    }
+                })),
+            }
         }
         other => Some(json!({
             "jsonrpc": "2.0",
@@ -1100,6 +1334,15 @@ mod tests {
         assert_eq!(r1["id"], 1);
         assert_eq!(r1["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r1["result"]["serverInfo"]["name"], "poe2-crafting-bench");
+        assert!(r1["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(r1["result"]["capabilities"]["resources"]["subscribe"], false);
+        assert_eq!(r1["result"]["capabilities"]["resources"]["listChanged"], false);
+        assert_eq!(r1["result"]["capabilities"]["prompts"]["listChanged"], false);
+        let instructions = r1["result"]["instructions"]
+            .as_str()
+            .expect("initialize instructions");
+        assert!(instructions.contains("pcb://crafting-laws"));
+        assert!(instructions.contains("pcb_check_crafting_claim"));
 
         // 2. initialize with legacy 2024-11-05
         let r_leg = handle_jsonrpc_line(
@@ -1123,12 +1366,12 @@ mod tests {
             .expect("ping response");
         assert_eq!(r_ping["result"], json!({}));
 
-        // 5. tools/list contains all 10 typed tools with ToolAnnotations
+        // 5. tools/list contains all 11 typed tools with ToolAnnotations
         let r_list =
             handle_jsonrpc_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, &ctx)
                 .expect("tools/list response");
         let tools = r_list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1136,6 +1379,7 @@ mod tests {
         for expected in [
             "pcb_advise",
             "pcb_legal_moves",
+            "pcb_check_crafting_claim",
             "pcb_price_item",
             "pcb_regex",
             "pcb_sales",
@@ -1256,5 +1500,153 @@ mod tests {
         let srv = &cfg["mcpServers"]["poe2-crafting-bench"];
         assert!(srv["command"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(srv["args"].as_array().unwrap().contains(&json!("mcp")));
+    }
+
+    #[test]
+    fn resources_list_and_read_work_and_reject_unknown_uri() {
+        let ctx = test_ctx();
+
+        let r_list = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":20,"method":"resources/list"}"#,
+            &ctx,
+        )
+        .expect("resources/list");
+        let resources = r_list["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 2);
+        let uris: Vec<&str> = resources
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(uris.contains(&"pcb://crafting-laws"));
+        assert!(uris.contains(&"pcb://poe1-crafting-traps"));
+
+        let r_laws = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":21,"method":"resources/read","params":{"uri":"pcb://crafting-laws"}}"#,
+            &ctx,
+        )
+        .expect("resources/read crafting-laws");
+        assert_eq!(r_laws["result"]["contents"][0]["mimeType"], "text/markdown");
+        let laws_text = r_laws["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(laws_text.contains("PoE2 `1.0.1`"));
+        assert!(laws_text.contains("Family Retention"));
+
+        let r_traps = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":22,"method":"resources/read","params":{"uri":"pcb://poe1-crafting-traps"}}"#,
+            &ctx,
+        )
+        .expect("resources/read poe1-crafting-traps");
+        assert_eq!(r_traps["result"]["contents"][0]["mimeType"], "application/json");
+        let traps_json: Value =
+            serde_json::from_str(r_traps["result"]["contents"][0]["text"].as_str().unwrap())
+                .expect("valid traps JSON");
+        assert_eq!(traps_json["patch"], "1.0.1");
+        assert!(traps_json["rule_count"].as_u64().unwrap() >= 25);
+
+        let r_bad = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":23,"method":"resources/read","params":{"uri":"pcb://does-not-exist"}}"#,
+            &ctx,
+        )
+        .expect("unknown resource error");
+        assert_eq!(r_bad["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn prompts_list_and_get_work_and_validate_arguments() {
+        let ctx = test_ctx();
+
+        let r_list = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":30,"method":"prompts/list"}"#,
+            &ctx,
+        )
+        .expect("prompts/list");
+        let prompts = r_list["result"]["prompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), 2);
+        let names: Vec<&str> = prompts
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        assert!(names.contains(&"poe2_craft_plan"));
+        assert!(names.contains(&"poe2_verify_craft"));
+
+        let r_plan = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":31,"method":"prompts/get","params":{"name":"poe2_craft_plan","arguments":{"item_text":"Rarity: Rare\nSorcerer Boots"}}}"#,
+            &ctx,
+        )
+        .expect("poe2_craft_plan");
+        let msg = r_plan["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(msg.contains("pcb_legal_moves"));
+        assert!(msg.contains("pcb_advise"));
+        assert!(msg.contains("pcb_check_crafting_claim"));
+        assert!(msg.contains("Sorcerer Boots"));
+
+        let r_verify = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":32,"method":"prompts/get","params":{"name":"poe2_verify_craft","arguments":{"plan":"Use Omen of the Sovereign on a Preserved Rib"}}}"#,
+            &ctx,
+        )
+        .expect("poe2_verify_craft");
+        let v_msg = r_verify["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(v_msg.contains("pcb_check_crafting_claim"));
+        assert!(v_msg.contains("Preserved Rib"));
+
+        let r_missing = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":33,"method":"prompts/get","params":{"name":"poe2_verify_craft","arguments":{}}}"#,
+            &ctx,
+        )
+        .expect("missing plan error");
+        assert_eq!(r_missing["error"]["code"], -32602);
+
+        let r_unknown = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":34,"method":"prompts/get","params":{"name":"no_such_prompt"}}"#,
+            &ctx,
+        )
+        .expect("unknown prompt error");
+        assert_eq!(r_unknown["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn tools_call_check_crafting_claim_catches_traps_and_passes_valid_plan() {
+        let ctx = test_ctx();
+
+        let bad_req = json!({
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "tools/call",
+            "params": {
+                "name": "pcb_check_crafting_claim",
+                "arguments": {
+                    "claim": "Scour and alt spam this ring, then apply Prismatic Catalyst."
+                }
+            }
+        });
+        let resp = handle_jsonrpc_line(&bad_req.to_string(), &ctx).expect("claim check response");
+        assert_eq!(resp["result"]["isError"], false);
+        let parsed: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["patch"], "1.0.1");
+        assert_eq!(parsed["clean"], false);
+        assert!(parsed["violation_count"].as_u64().unwrap() >= 3);
+
+        let good_req = json!({
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "tools/call",
+            "params": {
+                "name": "pcb_check_crafting_claim",
+                "arguments": {
+                    "claim": "PoE2 has no Recombinator. Apply Bloodvial of Eldra to an ilvl 82 Focus."
+                }
+            }
+        });
+        let resp_ok = handle_jsonrpc_line(&good_req.to_string(), &ctx).expect("clean claim response");
+        assert_eq!(resp_ok["result"]["isError"], false);
+        let parsed_ok: Value =
+            serde_json::from_str(resp_ok["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(parsed_ok["clean"], true);
+        assert_eq!(parsed_ok["violation_count"], 0);
     }
 }
